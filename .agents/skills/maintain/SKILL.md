@@ -7,7 +7,7 @@ description: >-
 
 # Maintain Skill
 
-Runs the task loop of TASK_LOOP.md on one task at a time — the work, the checks, the review, the
+Runs the task loop of task-loop.md on one task at a time — the work, the checks, the review, the
 fixes, the landing — and shows the finished task to the user; or sets the loop up in a project that
 has none. It needs the project's requirements, plan and tracker. The steps that need judgment live
 here; the fixed ones are scripts: `gates.sh` for the checks, `review.sh` for review and triage,
@@ -21,22 +21,22 @@ for what the loop writes on the pull request. The loop calls them and never does
 Every step below, when `.review/gates.sh` does not exist.
 
 1. **Who writes to git.** Read the requirement "Who writes to git". With no answer, ask its question
-   in the words of PLANNING_GUIDE.md, "Three questions of every project", and write the answer into
-   the requirements. With no requirements, stop and point to PLANNING_GUIDE.md, Steps 0-4.
+   in the words of planning-guide.md, "Three questions of every project", and write the answer into
+   the requirements. With no requirements, stop and point to planning-guide.md, Steps 0-4.
 2. **The stack.** Read the build files and the Tech Stack of the requirements; ask only what they do
-   not say. Read the stack's own setup section (KOTLIN_MULTIPLATFORM.md for KMP) before touching any
+   not say. Read the stack's own setup section (kotlin-multiplatform.md for KMP) before touching any
    toolchain. When a check does not run, look for a setup step this project skipped — in the
    standard, then in a sibling project on the same machine — before installing anything.
-3. **Copy the project's templates:** run the commands of TASK_LOOP.md, "Install", except
+3. **Copy the project's templates:** run the commands of task-loop.md, "Install", except
    `git submodule add`, which is the user's. Never copy `review/lib/`: it runs from the submodule.
    Never write inside `CodingStandards/`.
 4. **Fill `.review/gates.sh`:** `build`, `test`, `format`, `lint`, `arch`, with the project's own
    tools. Where one is missing, propose the usual tool of the stack and ask before adding a
-   dependency; `arch` becomes architecture rules written as unit tests (ARCHITECTURE.md). Run it
+   dependency; `arch` becomes architecture rules written as unit tests (architecture.md). Run it
    until every check reports honestly; never leave a stub — a check is working, or reported as
    unfilled and why.
 5. **Permissions and hooks:** the deny, `ask` and allow lists of `.claude/settings.json`
-   (TASK_LOOP.md, "Landing"); format and lint on `PostToolUse`.
+   (task-loop.md, "Landing"); format and lint on `PostToolUse`.
 6. **`.review/land.conf`:** `LANDING` from the answer to "Who writes to git", its options in order:
    (a) `off`, (b) `push`, (c) `pr`, (d) `merge`. The answer is the permission; nothing is switched
    on by hand. `ADVANCE=ask`, at (d) too: it says whether the next task waits, and only the user
@@ -60,12 +60,12 @@ done directly.
 
 At `LANDING=pr` and `merge`, the pull request levels, the loop works as a developer does: the work
 and its own checks come before the commit, and the review, the end-to-end tests and `/qa` run on the
-pull request and post their results there (TASK_LOOP.md, "The Loop"). The steps then run in this
+pull request and post their results there (task-loop.md, "The Loop"). The steps then run in this
 order: 1–4; 11, which commits, pushes and opens the pull request; 5–10, with 11 again in each fix;
 11 once more, which commits the records and merges, or at `pr` says the pull request is ready; 12
 and 13. Throughout, read what people wrote on the pull request with `pr-post.sh comments`, which
 shows whole, with its id and place, everything not settled — `gh pr view` shows no comment on a
-line — weigh each like a finding (EXECUTION_GUIDE.md, "A review's findings"), act, and answer it
+line — weigh each like a finding (execution-guide.md, "A review's findings"), act, and answer it
 with `pr-post.sh reply <comment-id> <answer> <text-file>`, in its thread, the text in a file under
 `.review/runs/`: `fixed`, or why not — `not-a-problem`, `other-task`, `unsettled`. A person outranks
 the loop: what it answered `not-a-problem` or `other-task` goes to the user — an `unsettled` remark
@@ -76,11 +76,11 @@ on the pull request, is settled by a reply `user` that quotes it. The merge wait
 fixed or decided. At `off`, `on` and `push` the steps run in their order.
 
 1. **The task.** The one named, or the next unblocked `💡 to-do`; ask if the tracker is unclear.
-   No tracker is a stop: say so and point to PLANNING_GUIDE.md, Steps 1-2. When no task of its
+   No tracker is a stop: say so and point to planning-guide.md, Steps 1-2. When no task of its
    epic has started yet, run `/groom` on the epic first, which can change its tasks, and take the
    task again from the groomed tracker; if `/groom` is not among the skills of the session, link
    it (.agents/skills/README.md, "Setup") and tell the user. On the branch of an earlier task the
-   work will stack on it (TASK_LOOP.md, "Branches"), and only the user can move the checkout: if
+   work will stack on it (task-loop.md, "Branches"), and only the user can move the checkout: if
    that task is merged, ask them to go back to the base branch and update it first. At the pull
    request levels a task never stacks — `land.sh` refuses — so it starts from the updated base
    branch, never on another task's unmerged branch: until the earlier task is merged, it waits.
@@ -91,7 +91,7 @@ fixed or decided. At `off`, `on` and `push` the steps run in their order.
    harness, which lands with the task that changes it, and the requirements and the plan, which
    land with it only with `WITH_RECORDS=yes`; none of them is named in it. Where the tracker gives
    no `category` or `scope`, propose them and ask the user. The exit criteria are the ones the task
-   has gathered in the tracker, and none is a valid answer; none is written now (PLANNING_GUIDE.md,
+   has gathered in the tracker, and none is a valid answer; none is written now (planning-guide.md,
    "Task Rules").
 3. **The third copy.** If the work would make the third or later copy of an existing shape, stop
    and decide by the standards and the code: extend (the shape is right), refactor first (as its
@@ -159,7 +159,7 @@ fixed or decided. At `off`, `on` and `push` the steps run in their order.
    alone before anything else on that run — answers, `/qa` — which finds a review GitHub took and
    posts none twice. The merge refuses while any run on the pull request is not posted (M1, M7).
 6. **Fix round.** Work through the accepted findings and run again, as long as each run accepts
-   fewer findings than the one before (TASK_LOOP.md, "Job 2"); the count is the
+   fewer findings than the one before (task-loop.md, "Job 2"); the count is the
    `accepted (>= threshold)` line, and a run that ended with `2`, `5` or `1` is not compared.
    `review.sh` compares each run with the ones before it: a finding accepted again after its fix is
    named at the end of the run, `again after a change`, and a run that ended the same way as the one
@@ -184,7 +184,7 @@ fixed or decided. At `off`, `on` and `push` the steps run in their order.
 
    At the pull request levels a round is: the work; `land.sh` (step 11), only when files changed;
    then the record, in `<run-dir>/answers.json` of the run the findings came from — for each, one of
-   the four answers of EXECUTION_GUIDE.md, "A review's findings": `fixed`, `not-a-problem`,
+   the four answers of execution-guide.md, "A review's findings": `fixed`, `not-a-problem`,
    `other-task` or `unsettled`, with its text (format:
    `templates/review/project/answers.example.json`); then `pr-post.sh answers <run-dir>`, which
    replies with each to its finding on the pull request; then `review.sh` again. The merge refuses
@@ -256,7 +256,7 @@ fixed or decided. At `off`, `on` and `push` the steps run in their order.
     waits on. When the task changed something the plan rests on — a decision, a use case, the
     architecture, what a later task was to get — run `/groom --change`. All of this comes before
     the landing, because the tracker lands with the task, and with `WITH_RECORDS=yes` the
-    requirements and the plan too; otherwise they stay for the user to commit (TASK_LOOP.md,
+    requirements and the plan too; otherwise they stay for the user to commit (task-loop.md,
     "Landing"). At the pull request levels `land.sh` commits these records on the branch before the
     merge (step 11): the tracker and `qa/test-cases.md`, and the plan only with `WITH_RECORDS=yes`.
 11. **Land:**
@@ -297,7 +297,7 @@ fixed or decided. At `off`, `on` and `push` the steps run in their order.
    CodingStandards/templates/review/lib/land.sh --task-file .review/current-task.json
    ```
 
-   It checks the commit contract (TASK_LOOP.md, "The contract at the pull request levels") — the
+   It checks the commit contract (task-loop.md, "The contract at the pull request levels") — the
    branch, the scope, the checks now — commits on `task/<id>`, and `publish.sh` pushes and opens the
    pull request, or updates it. It runs after step 4; in a fix round, when files changed; and after
    step 10, for the records alone. Past `ASK_AFTER_RUNS` red or unfinished checks of the task it
@@ -419,10 +419,10 @@ check alone is never a question.
   would land; at the pull request levels the review then reviews the uncommitted work as at `push`,
   and nothing is posted.
 - Only `land.sh` and `publish.sh` write to git, and `pr-post.sh` to the pull request, only as far as
-  the answer to "Who writes to git" allows; nothing else here does (EXECUTION_GUIDE.md, "Who writes
+  the answer to "Who writes to git" allows; nothing else here does (execution-guide.md, "Who writes
   to git").
 - Only accepted findings reach whoever does the work.
-- Reviewer and maintainer each work in a fresh session (TASK_LOOP.md, "Role separation").
+- Reviewer and maintainer each work in a fresh session (task-loop.md, "Role separation").
 - An objection of the user at a task boundary goes to `/policy`.
 - When in doubt about advancing, ask.
 

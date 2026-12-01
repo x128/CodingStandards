@@ -11,7 +11,7 @@ description: >-
 Looks at code and reports what is wrong with it; whoever wrote the change answers each finding
 against the code and the task, the user chooses what to do, and the skill carries out the choice. A
 review finds something only when it is told what to hunt for, so it always runs the same four hunts.
-The task loop has its own reviewer (TASK_LOOP.md); this skill is review on request.
+The task loop has its own reviewer (task-loop.md); this skill is review on request.
 
 ## Instructions
 
@@ -37,14 +37,14 @@ The task loop has its own reviewer (TASK_LOOP.md); this skill is review on reque
    answers — and the decisions it rests on, quoted from where they are written: a reviewer that does
    not know them reports the task's own choices as defects. A whole feature or codebase needs exit
    criteria, a task or a plan, because without one a defect and unbuilt work look the same. With
-   none, say so and offer two things: reconstruct the intent first (PLANNING_GUIDE.md, Steps 1-2),
+   none, say so and offer two things: reconstruct the intent first (planning-guide.md, Steps 1-2),
    or run only hunts 1 and 4 and call the result an inventory, not findings. Unbuilt work is never a
    finding, and an `AGENTS.md` that lists features not built yet states intent, not a false claim.
 2. **Read the surroundings** — the module's other functions, its conventions, how similar cases
    are handled — before judging.
-3. **Run the four hunts**, then check against CLEAN_CODE.md and the language standard for what the
+3. **Run the four hunts**, then check against clean-code.md and the language standard for what the
    hunts missed, including a reason, warning, unit, source or promise that only a test name or the
-   requirements give (CLEAN_CODE.md, "Comments"). With `--strict`, look for style issues too;
+   requirements give (clean-code.md, "Comments"). With `--strict`, look for style issues too;
    with `--hunt`, run only that hunt.
 4. **Prove or mark each finding**: a concrete case where it goes wrong (input and wrong output, a
    sequence of calls), or, once what can be checked is checked, the plain word that it is unproven.
@@ -63,7 +63,7 @@ did not write the change, it reviews it itself, and the user is the author; from
 this session fixed something in it, this session answers every finding as the author.
 
 **The author's answer** (`author`). Before the user sees a finding, this session, as the author,
-answers it as EXECUTION_GUIDE.md, "A review's findings", says, those it is least sure of first:
+answers it as execution-guide.md, "A review's findings", says, those it is least sure of first:
 `says` is `real`, `wrong`, `other_task`, `unsettled`, or `below_bar` (After the user answers), and
 `why` is the answer. Then it writes the `fix` or `options` in its own words. The reviewer's weight
 and certainty stay as they are, so the user sees both. A finding that repeats one of an earlier
@@ -178,7 +178,7 @@ different schema; this skill does not triage it.
 
 ### Options
 
-Options follow EXECUTION_GUIDE.md, "Reporting to the user", and:
+Options follow execution-guide.md, "Reporting to the user", and:
 - `do` says what happens, in this finding's own words — an act, never a bucket such as "defer";
 - "A, or else B" is two options;
 - two or three options; fixing now, fixing later, writing it down, and deciding against it on
@@ -223,7 +223,7 @@ nothing above `minor` is the last: say that the review is finished, and what was
 `below_bar`, and why.
 
 After the last round, write the commit message: one line, imperative, no period, plain text, saying
-what the change does; unrelated changes are separate commits. It is committed as EXECUTION_GUIDE.md,
+what the change does; unrelated changes are separate commits. It is committed as execution-guide.md,
 "Who writes to git", says. In the loop, `land.sh` writes it; at `LANDING=pr` and `merge` the commit
 that reaches main is the squash of the task's pull request.
 
@@ -235,7 +235,7 @@ that reaches main is the squash of the task's pull request.
 - An empty hunt is an answer; never invent findings.
 - Say what you did not check.
 - Keep proven and suspected apart.
-- Change nothing on your own; findings are pointers for whoever owns the fix (EXECUTION_GUIDE.md, "A
+- Change nothing on your own; findings are pointers for whoever owns the fix (execution-guide.md, "A
   review's findings"). When they go to someone else to act on, say so with them.
 
 ## Allowed Prompts

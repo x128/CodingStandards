@@ -9,7 +9,7 @@
 # projects and updates with `git submodule update --remote`.
 #
 # What it reads from your project (.review/ — yours to edit):
-#   gates.sh, e2e.sh, REVIEW_POLICY.md, land.conf, and any prompts/ or schemas/
+#   gates.sh, e2e.sh, review-policy.md, land.conf, and any prompts/ or schemas/
 #   you choose to override.
 # What it reads from the submodule (shared defaults):
 #   prompts/, schemas/ — used whenever .review/ has no override.
@@ -110,7 +110,7 @@ PROJECT_ROOT="$(git rev-parse --show-toplevel)" || exit 1
 
 # Running from inside the CodingStandards checkout resolves PROJECT_ROOT to the
 # standards repo itself, which has no .review/ and no diff worth reviewing.
-if [ -f "$PROJECT_ROOT/TASK_LOOP.md" ] && \
+if [ -f "$PROJECT_ROOT/task-loop.md" ] && \
   [ -f "$PROJECT_ROOT/templates/review/lib/review.sh" ]; then
   echo "run this from your project root, not from inside the CodingStandards checkout" >&2
   exit 1
@@ -121,7 +121,11 @@ cd "$PROJECT_ROOT" || exit 1
 REVIEW_DIR=".review"
 
 # Project-owned. No sensible default exists — these encode the stack and the taste.
-for required in gates.sh REVIEW_POLICY.md; do
+# A project set up before the documents were renamed keeps its policy as REVIEW_POLICY.md: it is
+# read under that name until the project renames it.
+POLICY_FILE=review-policy.md
+[ -f "$REVIEW_DIR/$POLICY_FILE" ] || [ ! -f "$REVIEW_DIR/REVIEW_POLICY.md" ] || POLICY_FILE=REVIEW_POLICY.md
+for required in gates.sh "$POLICY_FILE"; do
   if [ ! -f "$REVIEW_DIR/$required" ]; then
     echo "missing $REVIEW_DIR/$required — run /maintain --init, or copy" >&2
     echo "  $(cd "$LIB_DIR/../project" 2>/dev/null && pwd)/. into $REVIEW_DIR/" >&2
@@ -525,7 +529,7 @@ MAINTAINER_SETTING="$(role_setting MAINTAINER)" || exit 1
 REVIEWER_SHOWN="${REVIEWER_CMD:+REVIEWER_CMD}"
 MAINTAINER_SHOWN="${MAINTAINER_CMD:+MAINTAINER_CMD}"
 # The reviewer holds Bash to verify claims, but not gh: the pull request holds the
-# verdicts and the answers, which are not the reviewer's to see (TASK_LOOP.md, "Role
+# verdicts and the answers, which are not the reviewer's to see (task-loop.md, "Role
 # separation").
 REVIEWER_CMD="${REVIEWER_CMD:-claude -p $(role_flags \
 "$REVIEWER_SETTING")--allowedTools Read,Grep,Glob,Bash --disallowedTools \"Bash(gh:*)\" \
@@ -1537,8 +1541,8 @@ fi
   echo "## Output schema (JSON only, one verdict per finding)"
   cat "$(lib_file schemas/maintainer-verdicts.schema.json)"
   echo
-  echo "## REVIEW_POLICY.md"
-  cat "$REVIEW_DIR/REVIEW_POLICY.md"
+  echo "## review-policy.md"
+  cat "$REVIEW_DIR/$POLICY_FILE"
   echo
   if [ -n "$TASK_FILE" ] && [ -f "$TASK_FILE" ]; then
     echo "## The task: scope and exit criteria"

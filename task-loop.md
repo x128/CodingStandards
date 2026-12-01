@@ -5,7 +5,7 @@
 >
 > Language-agnostic — everything stack-specific lives in `.review/gates.sh`.
 >
-> See `MAINTAINER_TRAINING.md` for teaching the maintainer your judgment.
+> See `maintainer-training.md` for teaching the maintainer your judgment.
 
 ---
 
@@ -15,8 +15,8 @@ Three things exist without this loop and are unchanged by it:
 
 | Ingredient | What it is | Defined in |
 |-----------|------------|-----------|
-| **Execution rules** | What doing a task means: one at a time, exit criteria are the definition of done, who decides a task is finished, who owns git | `EXECUTION_GUIDE.md` |
-| **Review** | Reading code for defects, inconsistency, replication | `.agents/skills/code-review/SKILL.md`, `CLEAN_CODE.md`, the language standards |
+| **Execution rules** | What doing a task means: one at a time, exit criteria are the definition of done, who decides a task is finished, who owns git | `execution-guide.md` |
+| **Review** | Reading code for defects, inconsistency, replication | `.agents/skills/code-review/SKILL.md`, `clean-code.md`, the language standards |
 | **Gates** | The project's own build, test, format, lint, and architecture commands | `.review/gates.sh` |
 
 You can execute tasks and review code with none of this document. People do it
@@ -170,7 +170,7 @@ The `arch` slot is the one teams skip and the one that pays for the pipeline.
 Architecture rules written as executable tests ("classes named `*UseCase` live
 in the `usecase` package", "the domain layer imports nothing from the data
 layer") turn architectural review from opinion into a gate. See
-`ARCHITECTURE.md` for the rules worth encoding.
+`architecture.md` for the rules worth encoding.
 
 ### Wiring a new language
 
@@ -371,7 +371,7 @@ Three jobs, in order. Only the first is a judgment call.
 
 ### Job 1 — Triage the findings
 
-Inputs: `findings.json`, `gates.json`, `REVIEW_POLICY.md`, the architecture context, and the task's
+Inputs: `findings.json`, `gates.json`, `review-policy.md`, the architecture context, and the task's
 exit criteria. One verdict per finding — `accept` / `reject` / `escalate` — against
 `maintainer-verdicts.schema.json`.
 
@@ -509,7 +509,7 @@ and says which condition failed.
 
 - Never adds findings the reviewer did not report; never rewrites a finding into a different
   problem.
-- Never edits code, tests, or `REVIEW_POLICY.md`. Policy changes are yours, apart from the rule
+- Never edits code, tests, or `review-policy.md`. Policy changes are yours, apart from the rule
   `/policy` writes when the loop answered the same escalation the same way twice.
 - Never resolves an escalation by guessing: it finds out — reads the code, runs the check that
   settles it — and decides, and only what is yours reaches you.
@@ -610,7 +610,7 @@ and the rest go to the squash commit.
 The commit is `git commit --only -- <those files>`, not a bare `git commit`. A bare commit writes
 the whole index, so anything the user had staged when the loop ran would ride along inside the
 task's commit without ever being scope-checked — `.review/land.conf` most of all, and
-`.review/REVIEW_POLICY.md` with `WITH_RECORDS=no`, since they are filtered out of the changed-file
+`.review/review-policy.md` with `WITH_RECORDS=no`, since they are filtered out of the changed-file
 list by design. The files that define this pipeline's limits must not be able to change unseen
 inside a commit the pipeline made on its own: the policy lands only by `WITH_RECORDS=yes`, and then
 among the files the commit names. Whatever the user had staged stays staged, untouched.
@@ -948,7 +948,7 @@ the same way, and `gh alias` and `gh extension` reach any command by another nam
 lines too.
 
 Keep this list in step with the prohibitions in
-[EXECUTION_GUIDE.md](./EXECUTION_GUIDE.md#who-writes-to-git): a subcommand that
+[execution-guide.md](./execution-guide.md#who-writes-to-git): a subcommand that
 is forbidden in prose but absent from the deny list is not forbidden at all.
 
 `LANDING=off` in `.review/land.conf` is the kill switch: the pipeline then runs to completion, and
@@ -961,7 +961,7 @@ goes further than the requirement, never when it stays behind.
 This delegation is scoped to the pipeline. The requirement "Who writes to git" says how far the loop
 goes, and only that. Outside the loop — in an ordinary chat session, or a project that has not set
 it up — git is read-only for agents at every answer. See
-[EXECUTION_GUIDE.md](./EXECUTION_GUIDE.md#who-writes-to-git). The difference is not the tool, it is
+[execution-guide.md](./execution-guide.md#who-writes-to-git). The difference is not the tool, it is
 that landing is a contract you defined, enabled, and can revoke, and the pipeline reaches it only
 through the conditions above.
 
@@ -1006,7 +1006,7 @@ next task waits for your merge all the same, since a task never stacks there, so
 `ask`. It unlocks per-category, never globally, and **only you unlock it**: you name a category in
 `ADVANCE_CATEGORIES` because you have decided you no longer want to see it. Nothing measures its way
 in. The maintainer may say it thinks a category has gone quiet; adding the line is your edit
-([MAINTAINER_TRAINING.md](./MAINTAINER_TRAINING.md) § Never decide whether the user looks). Rollback
+([maintainer-training.md](./maintainer-training.md) § Never decide whether the user looks). Rollback
 is not a calculation either: one task you should have seen, and the category goes back to `ask`.
 
 ### The asymmetry that should make you slow to unlock
@@ -1032,7 +1032,7 @@ So the pipeline splits by ownership:
 |------|----------|--------|-----------|
 | `review.sh`, `land.sh`, `publish.sh`, `pr-post.sh`, `device.sh`, `triage.py`, prompts, schemas | submodule — `CodingStandards/templates/review/lib/` | Never | Identical everywhere; `land.sh`, `publish.sh` and `pr-post.sh` in particular must not be widened by a project |
 | `gates.sh` | project — `.review/` | Always | Encodes the stack — the one language-specific file |
-| `REVIEW_POLICY.md` | project — `.review/` | Constantly | Your taste, this codebase |
+| `review-policy.md` | project — `.review/` | Constantly | Your taste, this codebase |
 | `land.conf` | project — `.review/` | Rarely | Landing and advancing switches |
 | `agents.conf` | project — `.claude/` | Rarely | The model and effort of each role |
 | `decisions/`, `eval/` | project — `.review/` | Constantly | Your decisions, your golden set |
@@ -1058,7 +1058,7 @@ my-project/
 ├── .review/                           # yours, versioned in this repo
 │   ├── gates.sh                       # ← the only file you must fill in
 │   ├── land.conf                      # ← LANDING / ADVANCE switches
-│   ├── REVIEW_POLICY.md               # ← grows with every disagreement
+│   ├── review-policy.md               # ← grows with every disagreement
 │   ├── current-task.json              # the task in flight — scope, exit criteria
 │   ├── decisions/{findings,tasks,escalations}.jsonl
 │   ├── eval/golden.jsonl              # your verdicts, for /policy --eval
@@ -1106,7 +1106,7 @@ commands.
 
 The loop is a **default**, not a rule for the user: any change can be made outside the pipeline, on
 request, without justification
-([EXECUTION_GUIDE.md § Who runs the work](./EXECUTION_GUIDE.md#who-runs-the-work) states this in
+([execution-guide.md § Who runs the work](./execution-guide.md#who-runs-the-work) states this in
 full, and `.agents/skills/maintain/SKILL.md` repeats it to the agents that need to hear it — the one
 duplication in this repo that is on purpose).
 
@@ -1119,7 +1119,7 @@ or schema by copying just that file. `land.sh`, `publish.sh` and `pr-post.sh` ar
 Prefer contributing improvements back to the submodule; an override is a fork you now maintain. An
 overridden schema is updated together with the submodule's prompt that fills it: a decision rule the
 prompt names and the schema lacks fails every run that reaches it (`selftest.sh` checks the shipped
-pair). Project-specific *content* (rules, examples) belongs in `.review/REVIEW_POLICY.md`, which is
+pair). Project-specific *content* (rules, examples) belongs in `.review/review-policy.md`, which is
 already in the maintainer's context.
 
 ### Hooks

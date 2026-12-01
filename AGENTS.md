@@ -6,24 +6,24 @@ Reusable coding standards and agent skills for consistent, clean code across pro
 
 ## Structure
 ```
-PLANNING_GUIDE.md  # FIRST: intake, requirements, plan, task tracker — before any code
-CLEAN_CODE.md      # Language-agnostic principles
-KOTLIN.md          # Kotlin/KMP standards
-SWIFT.md           # Swift/iOS standards
-CPP.md             # C++ core under native apps: the code owner's decisions
-ARCHITECTURE.md    # Clean Architecture, package organization, presentation patterns
-TESTING.md         # Testing pyramid, conventions, per-layer strategies
-KOTLIN_MULTIPLATFORM.md  # KMP project init, test locations, runners, frameworks
-EXECUTION_GUIDE.md # Rules for finishing a task — whoever does the work
-TASK_LOOP.md       # The machine that runs those rules: gates → executor → reviewer → maintainer
-MAINTAINER_TRAINING.md # How a correction becomes a rule, and which file it goes in
+planning-guide.md  # FIRST: intake, requirements, plan, task tracker — before any code
+clean-code.md      # Language-agnostic principles
+kotlin.md          # Kotlin/KMP standards
+swift.md           # Swift/iOS standards
+cpp.md             # C++ core under native apps: the code owner's decisions
+architecture.md    # Clean Architecture, package organization, presentation patterns
+testing.md         # Testing pyramid, conventions, per-layer strategies
+kotlin-multiplatform.md  # KMP project init, test locations, runners, frameworks
+execution-guide.md # Rules for finishing a task — whoever does the work
+task-loop.md       # The machine that runs those rules: gates → executor → reviewer → maintainer
+maintainer-training.md # How a correction becomes a rule, and which file it goes in
 .agents/skills/    # Skills, open Agent Skills format; .claude/skills/ links to them
 templates/         # Copy-and-fill starting points (.review/, .claude/agents/)
 templates/self-improve/ # Tools of /self-improve; never copied into a project that is measured
 tools/mdwrap.py    # Line breaks of the Markdown at 100 columns: check, fill
 ```
 
-Language-specific standards (KOTLIN.md, SWIFT.md, CPP.md) are per-stack. Everything else — including
+Language-specific standards (kotlin.md, swift.md, cpp.md) are per-stack. Everything else — including
 the review pipeline — is language-agnostic by design: only `templates/review/project/gates.sh` knows
 what language a project is written in.
 
@@ -39,7 +39,7 @@ project-specific.
 Reviewers — human or AI — find issues. They don't have your full context, and a finding may itself
 be wrong. Treat every review comment as a pointer to a possible problem, not as an instruction to
 follow. The reviewer identifies the issue, you own the fix: how each finding is checked and answered
-is in EXECUTION_GUIDE.md, "A review's findings".
+is in execution-guide.md, "A review's findings".
 
 ## Contributing Guidelines
 
@@ -52,7 +52,7 @@ is in EXECUTION_GUIDE.md, "A review's findings".
 ## Adding New Standards
 
 When adding a new language standard (e.g., `TYPESCRIPT.md`):
-1. Follow the structure of existing standards (KOTLIN.md, SWIFT.md)
+1. Follow the structure of existing standards (kotlin.md, swift.md)
 2. Cover: Naming, Functions, Types, Error Handling, Async, Testing
 3. Include language-specific idioms and best practices
 4. Add Summary Checklist at the end

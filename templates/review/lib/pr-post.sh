@@ -864,7 +864,7 @@ post_answers() {
     refuse "the review of $name is not on $PR_URL — pr-post.sh run $run posts it first, if "\
 "it was made on this pull request"
   head="$HEAD_COMMIT"
-  # The four answers of EXECUTION_GUIDE.md, "A review's findings", and the answers to
+  # The four answers of execution-guide.md, "A review's findings", and the answers to
   # escalations; a file that is there must be read whole. Whether it was is told by the
   # exit code of its own read, never by a word in what was read: an answer may say what
   # failed.
