@@ -114,7 +114,7 @@ run_gate arch yes "echo 'TODO: architecture rule tests' && false"
 
 # Examples (delete the stubs above and uncomment what fits):
 #
-# Kotlin / KMP (modules composeApp and androidApp, kotlin-multiplatform.md)
+# Kotlin / KMP (modules composeApp and androidApp, kmp.md)
 #   run_gate build yes  "./gradlew :composeApp:compileKotlinMetadata "\
 # ":composeApp:linkDebugFrameworkIosSimulatorArm64 :androidApp:assembleDebug"
 #   run_gate test  yes  "./gradlew :composeApp:allTests :androidApp:testDebugUnitTest"
