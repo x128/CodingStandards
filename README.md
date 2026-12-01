@@ -2,15 +2,11 @@
 
 Reusable coding standards and agent skills for consistent, clean code across projects.
 
-## Standards
+## Standards: `standards/`
 
-The guides for code and for requirements are in `standards/`, the documents of how the work goes in
-`workflows/`, the skills in `.agents/skills/`.
-
-Every project follows planning-guide, clean-code, architecture, testing and execution-guide, and the
+What the work must be like. Every project follows clean-code, architecture and testing, and the
 documents of its stack: kotlin for Kotlin, kotlin-multiplatform for KMP, swift where it has iOS, cpp
-for a C++ core. A language with no document here follows the language-agnostic ones. task-loop is
-for a project that runs the loop.
+for a C++ core. A language with no document here follows the language-agnostic ones.
 
 Who reads what: before a task a developer reads the rules in short of the stack, in
 `standards/checklists/`, and opens the section of a guide when a line there is not clear. A reviewer
@@ -20,27 +16,35 @@ where.
 
 | Document | Description |
 |----------|-------------|
-| [planning-guide.md](./workflows/planning-guide.md) | **First.** Product planning: intake, requirements, plan, task tracker — before any code |
 | [clean-code.md](./standards/clean-code.md) | Language-agnostic clean code principles (SOLID, DRY, naming, etc.) |
-| [kotlin.md](./standards/kotlin.md) | Kotlin / KMP coding standards |
-| [swift.md](./standards/swift.md) | Swift / iOS coding standards |
-| [cpp.md](./standards/cpp.md) | C++ core under native apps: the code owner's decisions, asked before the C++ code is written |
 | [architecture.md](./standards/architecture.md) | Clean Architecture, package organization, presentation patterns |
 | [testing.md](./standards/testing.md) | Testing pyramid, conventions, per-layer strategies |
+| [kotlin.md](./standards/kotlin.md) | Kotlin / KMP coding standards |
 | [kotlin-multiplatform.md](./standards/kotlin-multiplatform.md) | KMP project init, test locations, runners, frameworks |
-| [execution-guide.md](./workflows/execution-guide.md) | Rules for getting a task from to-do to committed — whoever does the work |
-| [task-loop.md](./workflows/task-loop.md) | The machine that runs task work: gates, executor, reviewer, maintainer, landing, advancing |
-| [maintainer-training.md](./workflows/maintainer-training.md) | How a correction becomes a rule, and which file it goes in |
+| [swift.md](./standards/swift.md) | Swift / iOS coding standards |
+| [cpp.md](./standards/cpp.md) | C++ core under native apps: the code owner's decisions, asked before the C++ code is written |
 | [requirements.md](./standards/requirements.md) | Requirements of a project in levels, from business goals to code: what they are, where their files are, their form |
 | [checklists/](./standards/checklists/) | The rules of each code guide, one sentence each: what a developer reads before a task |
 | [examples/](./standards/examples/) | The BAD/GOOD examples of the code guides, by guide and number |
 
-## Skills
+## Workflows: `workflows/`
+
+How the work goes. Every project follows planning-guide and execution-guide; task-loop is for a
+project that runs the loop.
+
+| Document | Description |
+|----------|-------------|
+| [planning-guide.md](./workflows/planning-guide.md) | **First.** Product planning: intake, requirements, plan, task tracker — before any code |
+| [execution-guide.md](./workflows/execution-guide.md) | Rules for getting a task from to-do to committed — whoever does the work |
+| [task-loop.md](./workflows/task-loop.md) | The machine that runs task work: gates, executor, reviewer, maintainer, landing, advancing |
+| [maintainer-training.md](./workflows/maintainer-training.md) | How a correction becomes a rule, and which file it goes in |
+
+## Skills: `.agents/skills/`
 
 Skills for enforcing standards, in the open Agent Skills format (Claude Code, Codex, Gemini CLI and
 others): see [.agents/skills/README.md](./.agents/skills/README.md).
 
-## Templates
+## Templates: `templates/`
 
 Copy-and-fill starting points, not documentation:
 
@@ -50,6 +54,11 @@ Copy-and-fill starting points, not documentation:
 | [templates/review/project/](./templates/review/project/) | `.review/` | Gates, policy, landing config, decision logs — yours to edit |
 | [templates/agents/](./templates/agents/) | `.claude/agents/`, `.claude/` | `reviewer` and `maintainer` subagents; `agents.conf`, the model of each role |
 | [templates/self-improve/](./templates/self-improve/) | — `setup.sh` copies the tools into the work folder | Tools, workflows and an example project for `/self-improve`. Never copied into a project that is measured |
+
+## Tools: `tools/`
+
+`mdwrap.py` keeps the line breaks of the Markdown at 100 columns (`check`, `fill`). It is for
+whoever edits the standards.
 
 ## Usage
 
@@ -155,74 +164,3 @@ MyApp/
 │   └── settings.json         # write-git deny list
 └── AGENTS.md                 # the product, how its code is made, the plan, the standards
 ```
-
-## What's Covered
-
-### clean-code.md
-- Naming conventions
-- Function design (single responsibility, minimal parameters)
-- Class design (cohesion, encapsulation)
-- SOLID principles
-- DRY, KISS, YAGNI
-- Error handling
-- Testing principles
-- Code smells reference
-
-### Language Standards
-- Naming conventions
-- Null safety
-- Error handling patterns
-- State management
-- Async/concurrency
-- Collections
-- Testing patterns
-- Summary checklists
-
-### architecture.md
-- Clean Architecture layers
-- Package organization
-- Presentation patterns (MVI/MVVM)
-
-### testing.md
-- Testing pyramid and conventions
-- Per-layer test strategies
-- Test naming and structure
-
-### kotlin-multiplatform.md
-- KMP project initialization (submodule, versions, Gradle setup)
-- Test locations and runners
-- Platform frameworks
-
-### planning-guide.md
-- Intake questions for new products
-- Requirements, how the code is made, plan: what is written where, and the rules
-- Task tracker format and conventions
-- Cross-check and maintenance process
-
-### execution-guide.md
-- Rules that hold by hand, on request, and inside the loop alike
-- One task at a time — never batch
-- How far the loop takes a finished task is the project's decision (the answer to "Who writes to
-  git"); outside the loop git is read-only for agents
-- The task boundary and the definition of done belong to the user
-- A review's findings: whoever wrote the change answers each; none is an instruction
-- Reporting: the user's terms, ranked by what blocks the product, findings in a file
-
-### task-loop.md
-- What it is built on: execution rules, review, gates — none of which it replaces
-- Three roles: executor, reviewer, maintainer — on deterministic gates
-- Layer 0 gate slots and how to wire them for any language
-- JSON contracts for findings and verdicts
-- Triage rules, round limits, escalation
-- Landing: how far the loop goes, the eight conditions, the merge contract of a pull request, and
-  why the authority is in scripts
-- Findings are pointers, not instructions — over-fitting to the reviewer
-- Advancing: when the maintainer may take the next task without asking
-
-### maintainer-training.md
-- Why a correction has to be a file in git, not something a session remembers
-- File it by the moment it happens, not by its topic — the table of moments
-- What never becomes a rule: a "not yet", a count of rejections, a threshold for not asking
-- The user is not an agent: nothing decides whether they look
-- The two calls on a review: is it about the right thing, is anything left
-- This project's rule versus the standard, and what it takes to move up

@@ -12,7 +12,8 @@ measurements show what a rule makes them do; every change of a rule is measured 
 The human sets the direction, corrects, and confirms the cost. It needs a direction — from the
 human, or from what a refactoring or a review found about the rules — and a work folder outside
 every repository; it gives back the changed standards with the evidence for each change. Its tools
-are in `templates/self-improve/`.
+are in `templates/self-improve/`: the paths `tools/` and `workflows/` in this skill are inside that
+folder.
 
 ## Instructions
 
