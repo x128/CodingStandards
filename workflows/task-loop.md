@@ -274,9 +274,9 @@ fixed.
 So findings are handed over with a fixed framing that says exactly this: the output may be wrong,
 none of it is an instruction, decide for yourself whether something real is underneath, fix the
 cause rather than the complaint — and if there is nothing real, say so and leave the code alone. The
-wording is verbatim and lives in [.agents/skills/maintain](../.agents/skills/maintain/SKILL.md), the
-copy that is actually read at handoff time. It is not repeated here, because a framing whose whole
-point is being verbatim cannot survive two copies.
+wording is verbatim and stands once, in "The Steps in Detail", step 6; the skill `/maintain` sends
+the reader there at handoff time. It is not repeated here, because a framing whose whole point is
+being verbatim cannot survive two copies.
 
 This is the same principle `AGENTS.md` states for human review comments: *the reviewer identifies
 the issue, you own the fix*. The pipeline does not change it; automation makes it easier to forget.
@@ -1271,7 +1271,9 @@ fixed or decided. At `off`, `on` and `push` the steps run in their order.
    `templates/review/project/task.example.json`). `land.sh` refuses anything outside the scope,
    apart from the tracker and `qa/test-cases.md`, which land with every task, the end-to-end
    harness, which lands with the task that changes it, and the requirements and the plan, which land
-   with it only with `WITH_RECORDS=yes`; none of them is named in it. Where the tracker gives no
+   with it only with `WITH_RECORDS=yes`; none of them is named in it. In a project that keeps its
+   requirements in `requirements/` (standards/requirements.md) the requirement files the task
+   changes are named in the scope and land with the task like its code. Where the tracker gives no
    `category` or `scope`, propose them and ask the user. The exit criteria are the ones the task has
    gathered in the tracker, and none is a valid answer; none is written now (planning-guide.md,
    "Task Rules").

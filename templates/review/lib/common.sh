@@ -1781,7 +1781,7 @@ qa_left() {
       turn loop "they are checked right after the merge (/qa --after-merge $task_id)"
     else
       turn loop "nothing merges at LANDING=$level: what is put off stands in the report of "\
-"the task (maintain, step 13)"
+"the task (task-loop.md, the steps in detail, step 13)"
     fi
   fi
   line="$(jq -r "$JQ_NOT_CHECKED"'
@@ -2072,7 +2072,7 @@ qa_failures_proven() {
       "$(run_e2e_record "$run")")" || refuse 7 "$(run_e2e_record "$run") is unreadable"
   fi
   # Only the user's answer counts, and only one that lets the task land: `fixed` means review
-  # again (maintain, step 7).
+  # again (task-loop.md, the steps in detail, step 7).
   answered="[]"
   if [ -f "$run/escalations-answered.json" ]; then
     require_array_length "$run/escalations-answered.json" >/dev/null && \

@@ -34,7 +34,7 @@
 #   2  gates red — no LLM review; or end-to-end tests red — the review is made all the
 #      same. Send the executor back with the output
 #   3  accepted findings remain — hand them to the executor
-#   4  escalations — answered before landing (maintain, step 7)
+#   4  escalations — answered before landing (task-loop.md, the steps in detail, step 7)
 #   5  review unusable — every finding failed quote verification; re-run
 #   6  nothing ran: the task is at its limit of reviews, or the script read a
 #      circle in its runs or in its /qa records, or the end-to-end tests of
@@ -270,11 +270,11 @@ say_stop() {
 "again"
       elif [ "$came_back" -gt 0 ]; then
         turn loop "a finding came back after its fix: find why the fix did not hold "\
-"(maintain, step 6), then run again with --past-limit --because \"<why it came back, and what "\
+"(task-loop.md, the steps in detail, step 6), then run again with --past-limit --because \"<why it came back, and what "\
 "is different now>\""
       else
         turn loop "the findings differ and do not get fewer: judge whether the work moves "\
-"toward the goal (maintain, step 6) — each was a defect of its own and is fixed: run again "\
+"toward the goal (task-loop.md, the steps in detail, step 6) — each was a defect of its own and is fixed: run again "\
 "with --past-limit --because \"<what moves>\"; each fix brings the next, or you cannot tell: "\
 "the work does not converge, and that is a question, asked with the lines above"
       fi ;;
@@ -461,7 +461,7 @@ act_on_stop() {
 # MIN_FREE_GB free, nothing runs; the run is not counted. Whose turn it is is read from
 # what the loop left under runs: where that is as much as is missing, the loop deletes
 # it; where it is less, only the user can free the disk. The measure is of all that is
-# under runs, and the loop may delete only a part of it (maintain, step 12): the script
+# under runs, and the loop may delete only a part of it (task-loop.md, the steps in detail, step 12): the script
 # cannot tell that part, so the loop's line ends with whose the stop is once nothing of it
 # is left — the user's, in the words of that kind (turn_words).
 MIN_FREE_GB="$(read_conf "$REVIEW_DIR/land.conf" MIN_FREE_GB 15)"
@@ -478,7 +478,7 @@ if [ "$FREE_GB" -lt "$MIN_FREE_GB" ]; then
   LEFT_KB="$(du -sk "$REVIEW_DIR/runs" 2>/dev/null | awk 'NR == 1 { print $1 }')"
   case "$LEFT_KB" in ''|*[!0-9]*) LEFT_KB=0 ;; esac
   if [ "$LEFT_KB" -ge $((MISSING_GB * 1048576)) ]; then
-    turn loop "delete what the loop left behind (maintain, step 12) — recordings, frames, "\
+    turn loop "delete what the loop left behind (task-loop.md, the steps in detail, step 12) — recordings, frames, "\
 "copies of the code and builds under $REVIEW_DIR/runs of tasks that landed — and run again. "\
 "With nothing of that left to delete: $(turn_words user:only-theirs): free $MISSING_GB GB on "\
 "this disk"
@@ -1258,9 +1258,9 @@ say_what_repeats() {
            + (.runs[:-1] | map(split("/") | last) | join(", "))),
         (if any(.came_back[]; .row >= 3)
          then "   that is \([.came_back[].row] | max) reviews in a row: the next run of "
-              + "review.sh stops and says whose turn it is (maintain, step 5)"
+              + "review.sh stops and says whose turn it is (task-loop.md, the steps in detail, step 5)"
          elif (.came_back | length) > 0
-         then "   a third time in a row review.sh stops (maintain, step 5)"
+         then "   a third time in a row review.sh stops (task-loop.md, the steps in detail, step 5)"
          else empty end)' ;;
   esac
   IFS=$'\t' read -r row before failed passed < <(printf '%s' "$reading" | jq -r '
