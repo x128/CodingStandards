@@ -20,6 +20,8 @@ maintainer-training.md # How a correction becomes a rule, and which file it goes
 .agents/skills/    # Skills, open Agent Skills format; .claude/skills/ links to them
 templates/         # Copy-and-fill starting points (.review/, .claude/agents/)
 templates/self-improve/ # Tools of /self-improve; never copied into a project that is measured
+examples/          # The BAD/GOOD examples of the guides, by guide and number
+checklists/        # The rules of each guide, one sentence each: what a developer reads before a task
 tools/mdwrap.py    # Line breaks of the Markdown at 100 columns: check, fill
 ```
 
@@ -44,9 +46,10 @@ is in execution-guide.md, "A review's findings".
 ## Contributing Guidelines
 
 ### Standards Documents
-- Use BAD/GOOD code examples for every rule
+- A rule stands in its guide in words; its BAD/GOOD example stands in `examples/<guide>.md`, and the
+  rule points at it by number
+- The rule in one sentence stands in `checklists/<guide>.md`
 - Keep examples concise but realistic
-- Include a Summary Checklist at the end
 - Follow the existing section structure (Table of Contents, clear headers)
 
 ## Adding New Standards
@@ -55,5 +58,5 @@ When adding a new language standard (e.g., `TYPESCRIPT.md`):
 1. Follow the structure of existing standards (kotlin.md, swift.md)
 2. Cover: Naming, Functions, Types, Error Handling, Async, Testing
 3. Include language-specific idioms and best practices
-4. Add Summary Checklist at the end
+4. Put its examples into `examples/` and its rules in short into `checklists/`
 5. Update README.md to include the new standard

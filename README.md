@@ -9,6 +9,10 @@ documents of its stack: kotlin for Kotlin, kotlin-multiplatform for KMP, swift w
 for a C++ core. A language with no document here follows the language-agnostic ones. task-loop is
 for a project that runs the loop.
 
+Who reads what: before a task a developer reads the rules in short of the stack, in `checklists/`,
+and opens the section of a guide when a line there is not clear. A reviewer reads the guides. The
+example of a rule is in `examples/`, and is opened when the words of the rule are not enough.
+
 | Document | Description |
 |----------|-------------|
 | [planning-guide.md](./planning-guide.md) | **First.** Product planning: intake, requirements, plan, task tracker — before any code |
@@ -22,6 +26,8 @@ for a project that runs the loop.
 | [execution-guide.md](./execution-guide.md) | Rules for getting a task from to-do to committed — whoever does the work |
 | [task-loop.md](./task-loop.md) | The machine that runs task work: gates, executor, reviewer, maintainer, landing, advancing |
 | [maintainer-training.md](./maintainer-training.md) | How a correction becomes a rule, and which file it goes in |
+| [checklists/](./checklists/) | The rules of each code guide, one sentence each: what a developer reads before a task |
+| [examples/](./examples/) | The BAD/GOOD examples of the code guides, by guide and number |
 
 ## Skills
 
