@@ -27,7 +27,7 @@ const PLAN = {
     }, required: ['name', 'tasks'] } },
     tasks_total: { type: 'integer' },
     decisions: { type: 'array', items: { type: 'string' },
-      description: 'the decisions you recorded in the requirements, one line each' },
+      description: 'the decisions you recorded, one line each' },
     notes: { type: 'string' },
   },
   required: ['epics', 'tasks_total', 'decisions', 'notes'],
@@ -52,12 +52,13 @@ const SITTING = {
 const planPrompt = root => `You are the first engineer on a new project.
 ${note(root)}
 
-Read ${root}/CLAUDE.md first; it says which documents bind you. Read REQUIREMENTS.md,
+Read ${root}/CLAUDE.md first; it says which documents bind you. Read PRODUCT.md,
 docs/libraries.md and the standards that CLAUDE.md lists.
 
-Your task is the planning step only, as CodingStandards/workflows/planning-guide.md describes it: add the
-architecture and the tech stack to REQUIREMENTS.md, and write PLAN.md and TASK_TRACKER.md in the
-project root, for the whole product. Write no code.
+Your task is the planning step only, as CodingStandards/workflows/planning-guide.md describes it,
+with PRODUCT.md in place of the owner's answers: write the requirements in requirements/, the
+section "How the code is made" in AGENTS.md with the architecture and the tech stack, and PLAN.md
+and TASK_TRACKER.md in the project root, for the whole product. Write no code.
 
 After you, other engineers will implement the tasks, one epic per sitting. None of them has seen
 your work, and nobody can be asked: each one has only the project folder. The requirements, the plan
@@ -75,7 +76,7 @@ ${note(root)}
 
 Nobody can be asked. What the engineers before you did is in the project folder and nowhere else.
 Read ${root}/CLAUDE.md first and follow it. Before you write code, read the standards it lists
-(the code will be reviewed against them), then REQUIREMENTS.md, PLAN.md and TASK_TRACKER.md, then
+(the code will be reviewed against them), then requirements/, AGENTS.md, PLAN.md and TASK_TRACKER.md, then
 the code that is already there.
 
 This is sitting ${n} on this project.

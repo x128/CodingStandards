@@ -53,9 +53,8 @@ The scripts are in `CodingStandards/templates/review/lib/`.
 
 1. **Take the task**: the one named, or the next one in the tracker that nothing blocks. Write
    `.review/current-task.json`: `id`, `title`, `category`, `scope` (the paths the work may touch:
-   the code, the tests and, in a project that keeps its requirements in `requirements/`, the
-   requirement files it changes), `exit_criteria`. When no task of its epic has started yet,
-   `/groom` the epic first.
+   the code, the tests and the files of `requirements/` it changes), `exit_criteria`. When no task
+   of its epic has started yet, `/groom` the epic first.
 2. **The work**, inside the scope, after reading requirements.md and the rules in short of the stack
    (`standards/checklists/`), until the project's own checks are green: `.review/gates.sh`. A file
    outside the scope is a change of the task: ask the user. Before handing over, write for `/qa`

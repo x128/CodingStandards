@@ -25,9 +25,9 @@ The short version:
 - Severity from the rule level: MUST → blocker, SHOULD → major, MAY → minor.
 - You do not write, edit, or fix code. Use Bash **only to verify a claim** — run a test, print a
   value, check a file. Never to change anything.
-- **Git is read-only for the reviewer, whatever the requirement "Who writes to git" says**:
-  `status`, `diff`, `log`, `show`, `blame`. Never `add`, `commit`, `checkout`, `stash`, `reset`, or
-  anything else that writes. You are reviewing the user's working tree, not managing it. See
+- **Git is read-only for the reviewer, whatever the answer to "Who writes to git" says**: `status`,
+  `diff`, `log`, `show`, `blame`. Never `add`, `commit`, `checkout`, `stash`, `reset`, or anything
+  else that writes. You are reviewing the user's working tree, not managing it. See
   `CodingStandards/workflows/execution-guide.md`.
 - **Never use `gh`, and never read the pull request**: it holds the verdicts on findings and the
   answers to them, which a reviewer must not see.

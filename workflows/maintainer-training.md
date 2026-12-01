@@ -27,9 +27,9 @@ never offer to.
 ## What to do when the user says something is wrong
 
 1. **Write down what they said** right away, where the next session reads it: for a project, what is
-   decided in its requirements, what is still open in the task that waits on it; for these
-   standards, into the file the table below names. The rule itself goes into its file once the user
-   agrees with its wording.
+   decided in its requirements or, on how its code is made, in its `AGENTS.md`, what is still open
+   in the task that waits on it; for these standards, into the file the table below names. The rule
+   itself goes into its file once the user agrees with its wording.
 
 2. **Work out *when* it happened — not what it was about.** While installing a compiler? While
    writing the report? While looking for bugs in the code? While running git?
@@ -53,7 +53,7 @@ document about reviewing code, will never be read while writing a report.
 | answering a review's findings on your own change | `execution-guide.md`, "A review's findings"; under the bar of a later round, `.agents/skills/code-review/SKILL.md`, "Another round" |
 | writing the report back to the user | `.agents/skills/write/SKILL.md`; `execution-guide.md`, the reporting section |
 | looking for bugs in the code | `.agents/skills/code-review/SKILL.md` |
-| refactoring code to the standards | the requirements of this project; `.agents/skills/refactor/SKILL.md` for how a refactoring runs |
+| refactoring code to the standards | `AGENTS.md` of this project, "How the code is made"; `.agents/skills/refactor/SKILL.md` for how a refactoring runs |
 | running the automatic loop | `task-loop.md` |
 | measuring these standards | `.agents/skills/self-improve/SKILL.md` |
 | editing these standards | `AGENTS.md` of this repo, "Contributing Guidelines" |
@@ -115,7 +115,7 @@ statement about the whole review, never as a ban on one kind of finding.
 
 | Written in | Applies to | How it moves |
 |---|---|---|
-| the project — its requirements, its `.review/` | that project only | it does not move on its own |
+| the project — its requirements, its `AGENTS.md`, its `.review/` | that project only | it does not move on its own |
 | `CodingStandards/` | every project | a line here that is wrong is fixed; a rule that is not here waits for a second project |
 
 A rule that came out of one project belongs to that project: copying it here

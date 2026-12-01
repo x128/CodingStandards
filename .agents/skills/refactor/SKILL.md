@@ -145,8 +145,8 @@ work on `EXECUTOR`.
    requirements, the plan and the code, runs the build and the tests, and lists where the code
    departs from a rule of the standards: the place, the rule (quoted in a few words), and what to
    change. Not taste. It decides nothing for the human: a decision the standards ask the project to
-   make that the plan does not have yet, or use case texts the requirements lack, are proposed to
-   the human.
+   make that it has not made yet, or use case texts the requirements lack, are proposed to the
+   human.
 4. **The work.** Fresh engineers do the items one at a time; the build and the tests pass after
    each. Where an item's suggestion would break the rule it cites, the rule wins. An item that needs
    a download not allowed, would change what must not change, or changes what the user sees, what

@@ -69,9 +69,9 @@ tested function may have up to 8 paths, an untested one two. Above 8 the functio
 named parts or covered by tests. A function that reads better whole, such as one `when` over the
 options of a command line or a flat list of checks in the order of the rules, each returning its
 refusal, may stay above 8; it is not wrapped in a helper type only to lower the score, and the
-exception is recorded in the requirements. (The formula is Savoia's and Evans' crap4j; 8 is the
-limit at which R. C. Martin's crap4java fails a build. crap4j's own limit of 30 was set for old,
-untested code.)
+exception is recorded in `AGENTS.md`, "How the code is made". (The formula is Savoia's and Evans'
+crap4j; 8 is the limit at which R. C. Martin's crap4java fails a build. crap4j's own limit of 30 was
+set for old, untested code.)
 
 (example 7 in [examples/clean-code.md](examples/clean-code.md))
 
@@ -198,13 +198,13 @@ until something does. Information is not lost.
 promise that only a test name, the requirements or the tracker gives gets a name in the code it
 explains, as the table shows.
 
-**A project may allow comments.** The requirement "Comments in the code" records the choice: (a)
-code without comments, or (b) comments the writer writes and updates where it sees fit. Under (a), a
+**A project may allow comments.** Its answer to "Comments in the code" is the choice: (a) code
+without comments, or (b) comments the writer writes and updates where it sees fit. Under (a), a
 kind a project needs, such as reference documentation of a library that other teams use, is added to
 it when it comes up, with where it goes; only those kinds are written, and only there.
 
 **The lint step checks it.** Under (a), the project's lint step fails when the source holds a
-comment other than the test markers and the kinds that the requirements allow
+comment other than the test markers and the kinds that the answer allows
 (`templates/review/project/gates.sh` has the commands). A license header that the project's license
 requires is not a comment to a reader, and neither is a directive that a tool reads from a comment,
 such as `// swiftlint:disable:next`; a directive is used only where an annotation cannot do the

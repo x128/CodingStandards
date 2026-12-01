@@ -28,8 +28,8 @@ commit.
 ### Presentation
 - [ ] ViewModels are thin coordinators: no `if` or `when` that decides something about the subject
 - [ ] ViewModels call use cases, map results to state, and catch `StorageException` — nothing more;
-      a request with nothing to check and nothing to decide follows the choice recorded in the
-      requirements
+      a request with nothing to check and nothing to decide follows the choice recorded in
+      `AGENTS.md`
 - [ ] One ViewModel per concern, not per screen
 - [ ] UI containers are dumb layout slots — no domain awareness
 - [ ] Immutable state data class

@@ -50,7 +50,7 @@ What that gets you, and what still needs your judgment:
    verify claims, and `Bash` reaches `git commit`. Deny every mutating `git` and `gh` command and
    pre-approve the three scripts that are allowed to write — `land.sh`, `publish.sh` and
    `pr-post.sh`. The block is in [task-loop.md](../workflows/task-loop.md#landing).
-6. **Set `LANDING` in `.review/land.conf`** from the requirement "Who writes to git": (a) `off`,
+6. **Set `LANDING` in `.review/land.conf`** from the answer to "Who writes to git": (a) `off`,
    (b) `push`, (c) `pr`, (d) `merge`. `/maintain --init` does this, and items 1 and 5.
 
 Run it from the project root. `/maintain` writes the task file itself; for a

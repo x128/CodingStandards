@@ -15,7 +15,8 @@ for a project that runs the loop.
 Who reads what: before a task a developer reads the rules in short of the stack, in
 `standards/checklists/`, and opens the section of a guide when a line there is not clear. A reviewer
 reads the guides. The example of a rule is in `standards/examples/`, and is opened when the words of
-the rule are not enough. A project that keeps its requirements in levels follows requirements.md.
+the rule are not enough. Everyone reads requirements.md: what a project's requirements are, and
+where.
 
 | Document | Description |
 |----------|-------------|
@@ -81,8 +82,8 @@ Read CodingStandards/AGENTS.md and CodingStandards/workflows/task-loop.md, then 
 project up to use those standards.
 
 1. Follow planning-guide.md Steps 0-3 first: ask me the intake questions, then
-   write REQUIREMENTS.md, PLAN.md and TASK_TRACKER.md. If I say they already
-   exist, show me the files.
+   write the requirements (requirements/), PLAN.md and TASK_TRACKER.md. If I say
+   they already exist, show me the files.
 2. Complete this project's AGENTS.md as planning-guide.md, Step 4, shows.
 3. Run /maintain --init to set up the review loop: detect the stack, fill in
    .review/gates.sh, and wire permissions.
@@ -102,13 +103,12 @@ that stays in the conversation leaves nothing for the loop or a later reviewer t
 ([planning-guide.md](./workflows/planning-guide.md) Steps 1–2). **"Do not write any feature code
 yet"** keeps setup from sliding into implementation before you have looked at the gates.
 
-Landing is what you answered to "Who writes to git" in the requirements, and `/maintain --init`
-writes it to `.review/land.conf`. At `off` the loop runs end to end and prints the commit instead of
-making it; at `push`, `pr` and `merge` it commits on a branch and takes that branch as far as you
-said. At `pr` and `merge` it opens the pull request before the review, and the review, the
-end-to-end tests and `/qa` run on it and leave their results there; at `merge` it merges it with
-squash, one commit per task. The loop reaches main only through a pull request, never a direct
-commit.
+Landing is what you answered to "Who writes to git", and `/maintain --init` writes it to
+`.review/land.conf`. At `off` the loop runs end to end and prints the commit instead of making it;
+at `push`, `pr` and `merge` it commits on a branch and takes that branch as far as you said. At `pr`
+and `merge` it opens the pull request before the review, and the review, the end-to-end tests and
+`/qa` run on it and leave their results there; at `merge` it merges it with squash, one commit per
+task. The loop reaches main only through a pull request, never a direct commit.
 
 ### If the code already exists
 
@@ -154,7 +154,7 @@ MyApp/
 ├── .claude/
 │   ├── agents/               # reviewer, maintainer
 │   └── settings.json         # write-git deny list
-└── AGENTS.md                 # the product, where the plan is, the standards
+└── AGENTS.md                 # the product, how its code is made, the plan, the standards
 ```
 
 ## What's Covered
@@ -196,14 +196,14 @@ MyApp/
 
 ### planning-guide.md
 - Intake questions for new products
-- Requirements and plan: structure and rules
+- Requirements, how the code is made, plan: what is written where, and the rules
 - Task tracker format and conventions
 - Cross-check and maintenance process
 
 ### execution-guide.md
 - Rules that hold by hand, on request, and inside the loop alike
 - One task at a time — never batch
-- How far the loop takes a finished task is the project's decision (the requirement "Who writes to
+- How far the loop takes a finished task is the project's decision (the answer to "Who writes to
   git"); outside the loop git is read-only for agents
 - The task boundary and the definition of done belong to the user
 - A review's findings: whoever wrote the change answers each; none is an instruction

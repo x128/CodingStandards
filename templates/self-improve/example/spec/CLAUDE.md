@@ -5,14 +5,16 @@ Shared expenses of people who travel together. Kotlin on the JVM.
 ## Standards
 Follow `CodingStandards/standards/clean-code.md` Follow `CodingStandards/standards/kotlin.md` Follow
 `CodingStandards/standards/architecture.md` Follow `CodingStandards/standards/testing.md` Follow
-`CodingStandards/workflows/planning-guide.md` Follow `CodingStandards/workflows/execution-guide.md`
+`CodingStandards/standards/requirements.md` Follow `CodingStandards/workflows/planning-guide.md`
+Follow `CodingStandards/workflows/execution-guide.md`
 
 ## Project
-- What to build: `REQUIREMENTS.md`. The product owner cannot be asked. Where a standard tells you to
-  ask the owner, take the answer from `REQUIREMENTS.md`, or decide yourself and record the decision
-  in the section of `REQUIREMENTS.md` it is about.
-- Plan: `PLAN.md` · Tasks: `TASK_TRACKER.md`. The whole of `REQUIREMENTS.md` is the first release:
-  nothing in it is put off.
+- What to build: `PRODUCT.md`, everything the product owner said. The product owner cannot be asked.
+  Where a standard tells you to ask the owner, take the answer from `PRODUCT.md`, or decide yourself
+  and record the decision where the standards say: in the requirement it is about, or under "How the
+  code is made" in `AGENTS.md`.
+- Requirements: `requirements/` · How the code is made: `AGENTS.md` · Plan: `PLAN.md` · Tasks:
+  `TASK_TRACKER.md`. The whole of `PRODUCT.md` is the first release: nothing in it is put off.
 - Package: `app.tripsplit`
 - Sources: `src/main/kotlin` · Tests: `src/test/kotlin`. The name of every test class ends in
   `Test`.
@@ -23,8 +25,8 @@ Follow `CodingStandards/standards/clean-code.md` Follow `CodingStandards/standar
   `// Act`, `// Assert` or `// Given`, `// When`, `// Then` (clean-code.md, "Comments"; a kind that
   "Comments in the code" allows is listed as a grep pattern in `comment-allowed.txt`), and on a
   function whose CRAP score is above 8 (clean-code.md, "One Thing per Function"; an exception
-  recorded in the requirements is listed as `Class.function` in `crap-exceptions.txt`). A task is
-  not done until `./build.sh` and `./lint.sh` pass.
+  recorded under "How the code is made" is listed as `Class.function` in `crap-exceptions.txt`). A
+  task is not done until `./build.sh` and `./lint.sh` pass.
 - This is Kotlin on the JVM only. There is no Android, iOS, Compose, Koin, SQLDelight or Voyager.
   Where a standard names one of them, apply the rule with what this project has: constructors and
   plain Kotlin in place of Koin, `lib.ui.ViewModel` in place of an Android or Voyager ViewModel,

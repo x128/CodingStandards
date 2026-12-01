@@ -27,7 +27,7 @@ runs them in a fixed order with roles that cannot mark their own work, and it
 adds two things that do not otherwise exist:
 
 - a **landing contract** — the conditions under which a commit may happen without you (`land.sh`),
-  and how far it then goes (`publish.sh`), where the requirement "Who writes to git" lets the loop
+  and how far it then goes (`publish.sh`), where the answer to "Who writes to git" lets the loop
   commit
 - an **advance decision** — whether the loop waits for you after a finished task, or goes on with
   one line saying what it finished (`land.conf`)
@@ -37,7 +37,7 @@ plumbing that makes them safe enough to use.
 
 **What it does not change.** The execution rules hold inside the loop exactly as they do outside it:
 one task at a time, exit criteria are the definition of done, and *you* decide a task is genuinely
-finished. Where the requirement "Who writes to git" lets the loop commit, it moves **mechanical**
+finished. Where the answer to "Who writes to git" lets the loop commit, it moves **mechanical**
 acts — committing and, as far as it says, pushing, opening a pull request and merging it — behind a
 contract you enable and can revoke. It never moves the judgment.
 
@@ -96,11 +96,11 @@ Three roles. The third one owns the tree.
 |------|---------|-------|
 | Executor | How to write it | Edits files inside the task's scope, and the end-to-end harness |
 | Reviewer | What is broken | None — emits JSON, touches nothing |
-| Maintainer | What counts, whether another round is needed, what lands | Lands through two narrow scripts as far as the requirement "Who writes to git" lets the loop go, and writes on its pull request through a third; otherwise none |
+| Maintainer | What counts, whether another round is needed, what lands | Lands through two narrow scripts as far as the answer to "Who writes to git" lets the loop go, and writes on its pull request through a third; otherwise none |
 
 The maintainer is the role this pipeline exists for. It is not a second reviewer: it never hunts for
 defects. It filters the reviewer's output, decides whether another round is needed, lands the task
-where the requirement "Who writes to git" lets the loop commit, and moves to the next one once the
+where the answer to "Who writes to git" lets the loop commit, and moves to the next one once the
 task is accepted and committed.
 
 **At the pull request levels**, `LANDING=pr` and `merge`, the loop works as a developer does. The
@@ -209,7 +209,7 @@ otherwise `HEAD`. A gate may write one summary line — test counts, lint counts
 - [ ] Fast enough to run per task, and again at landing (target: under 2 minutes). Scope `test` to
       affected modules if the full suite is slow, and run the full suite in CI.
 - [ ] One definition, three call sites: local, hook, CI.
-- [ ] Tool choices recorded in the Tech Stack of the requirements.
+- [ ] Tool choices recorded in the Tech Stack of `AGENTS.md`.
 
 **Gates run before the reviewer and again at landing** — at the pull request levels at landing
 first, before the commit, then before the reviewer on the pull request. A red build means the
@@ -523,12 +523,12 @@ and says which condition failed.
 
 ## Landing
 
-Where the requirement "Who writes to git" lets the loop commit, the maintainer commits. This is the
+Where the answer to "Who writes to git" lets the loop commit, the maintainer commits. This is the
 whole point of the role — but the authority is deliberately shaped so that "commit" means one
 specific, checkable thing. How far the task goes after that is your answer there, and
 `/maintain --init` writes it to `LANDING` in `.review/land.conf`, the first time and each time the
 answer changes. The answer is the permission: nothing is switched on by hand. The scripts do what
-`LANDING` says and cannot read the requirements, so `/maintain` compares the two before each landing
+`LANDING` says and cannot read the answer, so `/maintain` compares the two before each landing
 and stops if `LANDING` goes further than the answer; a lower `LANDING` is yours, and stands.
 
 | Answer | `LANDING` | What the loop does | What is left to you |
@@ -556,16 +556,16 @@ harness lands with the task that changed it too, but as reviewed work: it is in 
 and in the fingerprint of condition 2, so a harness changed to pass without a test running does not
 go unseen.
 
-`REQUIREMENTS.md` and `PLAN.md` change only with your answer, apart from the `[x]` of a finished
-task in the plan, and neither the reviewer nor conditions 2 and 6 count them as task work. Where
-`.review/land.conf` says `WITH_RECORDS=yes`, the task's commit holds them, with your policy rules
-and the decision logs under `.review/`; the reviewer is told of those that changed before it ran.
-Otherwise they stay in the working tree for you to read and commit, at every answer; the logs
-record what you said. A log committed on a task branch stops you going back to the base branch
-while its next line waits in the tree, until the branch is merged: with `WITH_RECORDS=yes` at
-`push` and `pr`, merge before the loop writes to a log again. The loop's settings, `land.conf` and
-`gates.sh`, never land with a task: what the loop may do is yours to commit. Nor does the task
-file, which the project ignores.
+The owner's files change only with your answer: `PLAN.md`, apart from the `[x]` of a finished task,
+and `AGENTS.md`. Neither the reviewer nor conditions 2 and 6 count them as task work, and no task
+names them in its scope. Where `.review/land.conf` says `WITH_RECORDS=yes`, the task's commit holds
+them, with your policy rules and the decision logs under `.review/`; the reviewer is told of those
+that changed before it ran. Otherwise they stay in the working tree for you to read and commit, at
+every answer; the logs record what you said. A log committed on a task branch stops you going back
+to the base branch while its next line waits in the tree, until the branch is merged: with
+`WITH_RECORDS=yes` at `push` and `pr`, merge before the loop writes to a log again. The loop's
+settings, `land.conf` and `gates.sh`, never land with a task: what the loop may do is yours to
+commit. Nor does the task file, which the project ignores.
 
 ### The contract
 
@@ -923,7 +923,7 @@ quietly widen them.
 The `ask` entries make any edit of `land.conf` stop for your yes, `/maintain --init` included: that
 file says how far the loop may go, and the scripts believe it. A shell redirect gets past them, as
 it gets past any entry here. That is the limit of a guardrail, and `/maintain`'s comparison with the
-requirement is the second one.
+answer is the second one.
 
 `gh` is never allowed as a whole: `Bash(gh:*)`, added to read pull requests, would let through every
 `gh` command this list does not name, each of which prompts today. Reading has its own entries;
@@ -955,12 +955,12 @@ is forbidden in prose but absent from the deny list is not forbidden at all.
 
 `LANDING=off` in `.review/land.conf` is the kill switch: the pipeline then runs to completion, and
 the maintainer gives you the files and the message instead of committing. `publish.sh` refuses at
-`off` too. `LANDING=off` holds whatever the requirement says: `/maintain` stops only when `LANDING`
-goes further than the requirement, never when it stays behind.
+`off` too. `LANDING=off` holds whatever the answer says: `/maintain` stops only when `LANDING` goes
+further than the answer, never when it stays behind.
 
 ### Interactive work is different
 
-This delegation is scoped to the pipeline. The requirement "Who writes to git" says how far the loop
+This delegation is scoped to the pipeline. The answer to "Who writes to git" says how far the loop
 goes, and only that. Outside the loop — in an ordinary chat session, or a project that has not set
 it up — git is read-only for agents at every answer. See
 [execution-guide.md](./execution-guide.md#who-writes-to-git). The difference is not the tool, it is
@@ -1089,7 +1089,7 @@ Then, in order:
 1. **Fill in `.review/gates.sh`** — the five slots. See
    [Wiring a new language](#wiring-a-new-language).
 2. **Add the permissions block above** to `.claude/settings.json`.
-3. **Set `LANDING`** in `.review/land.conf` from the requirement "Who writes to git": (a) `off`,
+3. **Set `LANDING`** in `.review/land.conf` from the answer to "Who writes to git": (a) `off`,
    (b) `push`, (c) `pr`, (d) `merge`.
 4. **Run a task.** `/maintain` writes `.review/current-task.json` itself, from the tracker entry.
    For a manual pass, start from the template:
@@ -1182,9 +1182,9 @@ Use hooks for invariants, never for logic:
 - [ ] The loop reaches main only through a pull request, never a direct commit; at `pr` and `merge`
       a task never stacks on another's unmerged commits
 - [ ] The tracker, the test cases and a changed end-to-end harness land with the task; a line left
-      in the tracker does not refuse the next one; the requirements, the plan and the decision logs
-      land with it with `WITH_RECORDS=yes`, and otherwise stay for you to commit
-- [ ] `LANDING` goes no further than the requirement "Who writes to git"; an unknown value refuses,
+      in the tracker does not refuse the next one; the owner's files and the decision logs land with
+      it with `WITH_RECORDS=yes`, and otherwise stay for you to commit
+- [ ] `LANDING` goes no further than the answer to "Who writes to git"; an unknown value refuses,
       and a change to `land.conf` asks you
 - [ ] `LANDING=off` kill switch works and is documented
 - [ ] `ADVANCE=ask` until you add a category yourself
@@ -1197,10 +1197,11 @@ Use hooks for invariants, never for logic:
 
 What `/maintain --init` does, when `.review/gates.sh` does not exist.
 
-1. **Who writes to git.** Read the requirement "Who writes to git". With no answer, ask its question
-   in the words of planning-guide.md, "Three questions of every project", and write the answer into
-   the requirements. With no requirements, stop and point to planning-guide.md, Steps 0-4.
-2. **The stack.** Read the build files and the Tech Stack of the requirements; ask only what they do
+1. **Who writes to git.** Read the answer to "Who writes to git" in `AGENTS.md`, "How the code is
+   made". With no answer, ask its question in the words of planning-guide.md, "Three questions of
+   every project", and write the answer there. With no requirements, stop and point to
+   planning-guide.md, Steps 0-4.
+2. **The stack.** Read the build files and the Tech Stack of `AGENTS.md`; ask only what they do
    not say. Read the stack's own setup section (kotlin-multiplatform.md for KMP) before touching any
    toolchain. When a check does not run, look for a setup step this project skipped — in the
    standard, then in a sibling project on the same machine — before installing anything.
@@ -1270,13 +1271,12 @@ fixed or decided. At `off`, `on` and `push` the steps run in their order.
    (path globs the work may touch), `exit_criteria` (format:
    `templates/review/project/task.example.json`). `land.sh` refuses anything outside the scope,
    apart from the tracker and `qa/test-cases.md`, which land with every task, the end-to-end
-   harness, which lands with the task that changes it, and the requirements and the plan, which land
-   with it only with `WITH_RECORDS=yes`; none of them is named in it. In a project that keeps its
-   requirements in `requirements/` (standards/requirements.md) the requirement files the task
-   changes are named in the scope and land with the task like its code. Where the tracker gives no
-   `category` or `scope`, propose them and ask the user. The exit criteria are the ones the task has
-   gathered in the tracker, and none is a valid answer; none is written now (planning-guide.md,
-   "Task Rules").
+   harness, which lands with the task that changes it, and the owner's files, which land with it
+   only with `WITH_RECORDS=yes`; none of them is named in it. The files of `requirements/` that the
+   task changes (standards/requirements.md) are named in the scope and land with the task like its
+   code. Where the tracker gives no `category` or `scope`, propose them and ask the user. The exit
+   criteria are the ones the task has gathered in the tracker, and none is a valid answer; none is
+   written now (planning-guide.md, "Task Rules").
 3. **The third copy.** If the work would make the third or later copy of an existing shape, stop and
    decide by the standards and the code: extend (the shape is right), refactor first (as its own
    task, landing before this one), or deviate (say why). Refactor first changes what the user pays
@@ -1439,10 +1439,10 @@ fixed or decided. At `off`, `on` and `push` the steps run in their order.
     that waits on it and in the report of step 13, together with the questions the next task waits
     on. When the task changed something the plan rests on — a decision, a use case, the
     architecture, what a later task was to get — run `/groom --change`. All of this comes before the
-    landing, because the tracker lands with the task, and with `WITH_RECORDS=yes` the requirements
-    and the plan too; otherwise they stay for the user to commit (task-loop.md, "Landing"). At the
-    pull request levels `land.sh` commits these records on the branch before the merge (step 11):
-    the tracker and `qa/test-cases.md`, and the plan only with `WITH_RECORDS=yes`.
+    landing, because the tracker lands with the task, and with `WITH_RECORDS=yes` the owner's files
+    too; otherwise they stay for the user to commit (task-loop.md, "Landing"). At the pull request
+    levels `land.sh` commits these records on the branch before the merge (step 11): the tracker and
+    `qa/test-cases.md`, and the owner's files only with `WITH_RECORDS=yes`.
 11. **Land:**
 
    ```bash
@@ -1543,10 +1543,10 @@ fixed or decided. At `off`, `on` and `push` the steps run in their order.
       at `push`, merge the branch; at `pr`, merge the pull request with squash, so that it lands as
       one commit; and at both, go back to the base branch and update it, so the next task starts
       there; at every level commit the decision logs and the policy rules under `.review/`, and the
-      requirements and the plan if they changed — with `LANDING=off`, all in the task's one commit;
-      with `WITH_RECORDS=yes` the loop's commit holds them — then what changed, the results of the
-      build, test, format, lint and architecture checks, what `/qa` checked and found, the commit,
-      the branch and the pull request, and the questions of step 10. The review's findings and their
+      owner's files if they changed — with `LANDING=off`, all in the task's one commit; with
+      `WITH_RECORDS=yes` the loop's commit holds them — then what changed, the results of the build,
+      test, format, lint and architecture checks, what `/qa` checked and found, the commit, the
+      branch and the pull request, and the questions of step 10. The review's findings and their
       answers stay in `.review/` (steps 6 and 7), and on the pull request for whoever opens it. Then
       wait. On acceptance — with `LANDING=off`, once the user says it is committed — log the task
       boundary (step 12) and go to step 1. At `merge` the task is already in main: an objection is a

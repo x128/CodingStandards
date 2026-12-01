@@ -98,7 +98,7 @@ cases that look alike today stay two when they change for different reasons.
 list of books and show it. There are two ways to write it. The caller uses the interface that the
 domain layer declares, and no use case is written. Or a use case is written whose body is that one
 call, and the caller uses only use cases. Neither is wrong. A project picks one, records it in its
-requirements, and follows it everywhere.
+`AGENTS.md`, and follows it everywhere.
 
 **Where a rule belongs.** To change a business rule, you edit domain code: a use case, an entity, or
 another type or function of the domain layer. If you have to edit a screen, storage code or wiring
@@ -198,8 +198,8 @@ Map between DB/API models and domain models at the repository boundary.
 ViewModels are **thin coordinators**. They receive events, call use cases, map results to UI state,
 and catch `StorageException` to show a general error. That's it. For a request with nothing to check
 and nothing to decide, a ViewModel calls a use case or the interface that the domain layer declares,
-as the project's requirements record. A ViewModel with an `if` or a `when` that decides something
-about the subject is a sign that business logic has leaked out of the domain layer.
+as the project chose. A ViewModel with an `if` or a `when` that decides something about the subject
+is a sign that business logic has leaked out of the domain layer.
 
 ### One ViewModel per Concern
 

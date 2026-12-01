@@ -127,7 +127,7 @@ else
   }
 fi
 
-# The records of the loop — the requirements and the plan, the decision logs and the
+# The records of the loop — the owner's files (common.sh), the decision logs and the
 # review policy — land in the task's commit with WITH_RECORDS=yes; with no, they stay
 # in the tree for the user. The loop's settings (land.conf, gates.sh) never land here:
 # what the loop may do is the user's to commit. Nor does the task file, which the
@@ -198,8 +198,8 @@ OUT_OF_SCOPE="$(printf '%s\n' "$CHANGED_FILES" | outside_scope "$TASK_FILE" \
   refuse 6 "files outside task scope:$OUT_OF_SCOPE — split them into their own task"
 
 # What the commit holds: the task's files, the loop's own, and the end-to-end harness
-# the task changed. The decision logs record what the user said, and the requirements
-# and the plan are the product owner's: they land here only with WITH_RECORDS=yes, and
+# the task changed. The decision logs record what the user said, and the owner's files
+# (common.sh) are the product owner's: they land here only with WITH_RECORDS=yes, and
 # otherwise stay in the tree for the user. A task of the harness alone has no file in
 # scope.
 TO_COMMIT=()
@@ -253,7 +253,7 @@ fi
 #    there is none — the user commits, on whatever branch they work on — so it
 #    is reported instead of refused. A detached HEAD refuses at every level: the
 #    files and the message would be for a commit no branch reaches; otherwise a
-#    project whose requirement "Who writes to git" leaves commits to the user and
+#    project whose answer to "Who writes to git" leaves commits to the user and
 #    that works on main could never get the files and the message out of the
 #    loop at all.
 #

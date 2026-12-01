@@ -46,12 +46,12 @@ The shape of every task:
 6. **Repeat** — the next task starts only once this one is settled
 
 Steps 4 and 5 are the only ones the loop changes: there, the user reviews the finished task rather
-than the raw diff, and, where the requirement "Who writes to git" lets the loop commit, the commit
+than the raw diff, and, where the answer to "Who writes to git" lets the loop commit, the commit
 happens through the landing contract instead of by hand, and before the user looks — where the loop
-opens a pull request, before the review too, which runs on it; where that requirement's last answer
-lets the loop merge, so does the merge into main. That order is what the user chose in that
-requirement. Who decides that the task is finished — step 4 — never moves: an objection to a task
-already in main is a new task on top of it, or a revert the user makes.
+opens a pull request, before the review too, which runs on it; where the last of its options lets
+the loop merge, so does the merge into main. That order is what the user chose with that answer. Who
+decides that the task is finished — step 4 — never moves: an objection to a task already in main is
+a new task on top of it, or a revert the user makes.
 
 ---
 
@@ -64,15 +64,15 @@ seem small or related, each one goes through the full cycle. No exceptions.
 
 ### Who writes to git
 
-The project decides, and records it in the requirement "Who writes to git"
+The project decides, and records its answer to "Who writes to git" in its `AGENTS.md`
 ([planning-guide.md](./planning-guide.md)): agents only read git and the user commits; or the loop
 takes a finished task further, through `land.sh` and `publish.sh` (below): it commits and pushes a
 branch, it also opens a pull request, or it also merges that pull request. Those answers are about
 the loop, in a project that has it. Everywhere else, and at every answer, git is read-only for
 agents. It is the user's preference, not a rule of these standards, and the user may change it.
 Before it presents its first finished work, the agent asks that question (planning-guide.md, "Three
-questions of every project") if it is not answered, and writes the answer into the requirements.
-When the user asks in chat for a commit, give the files and the message; the user makes it.
+questions of every project") if it is not answered, and writes the answer into `AGENTS.md`. When the
+user asks in chat for a commit, give the files and the message; the user makes it.
 
 Outside `land.sh` and `publish.sh`, `pr-post.sh` on the loop's own pull request, and `/research`'s
 own `land.sh` for its folder where the user answered that it commits, git is read-only for agents:
@@ -103,34 +103,34 @@ Print a git command only when they ask for one.
 
 ### The loop's landing: `land.sh`, `publish.sh` and `pr-post.sh`
 
-Where the requirement "Who writes to git" says so, the loop commits — that is the point of the
+Where the answer to "Who writes to git" says so, the loop commits — that is the point of the
 maintainer role — and, as far as it says, pushes, opens a pull request and merges it. It does so
 through two scripts, and writes on a pull request through a third. The answer is the permission:
 `/maintain --init` writes it to `.review/land.conf`, and one line there revokes it. `land.sh`
 refuses unless eight conditions hold, stages *and commits* only the task's declared files, the files
 the loop keeps as it goes (the tracker, the test cases), the end-to-end harness the task changed,
-and, where `land.conf` says `WITH_RECORDS=yes`, the requirements, the plan and the loop's records;
-it has no code path for push, amend or force, and the only branch it may create or move to is
-`task/<id>`. `publish.sh` has no code path for commit, amend or force, and publishes only what
-landings made. Where the loop opens a pull request, `land.sh` commits the work once the project's
-checks pass, before the review; at `merge` `publish.sh` merges it with squash only once the review,
-the end-to-end tests and `/qa` on the pull request, and the answers there, meet the merge contract,
-and at `pr` `publish.sh --check` says it is ready for the user to merge; `pr-post.sh` writes their
-results on the pull request and has no code path for push, commit or merge. The loop reaches
-main only through a pull request, never a direct commit
+and, where `land.conf` says `WITH_RECORDS=yes`, the owner's files and the loop's records; it has no
+code path for push, amend or force, and the only branch it may create or move to is `task/<id>`.
+`publish.sh` has no code path for commit, amend or force, and publishes only what landings made.
+Where the loop opens a pull request, `land.sh` commits the work once the project's checks pass,
+before the review; at `merge` `publish.sh` merges it with squash only once the review, the
+end-to-end tests and `/qa` on the pull request, and the answers there, meet the merge contract, and
+at `pr` `publish.sh --check` says it is ready for the user to merge; `pr-post.sh` writes their
+results on the pull request and has no code path for push, commit or merge. The loop reaches main
+only through a pull request, never a direct commit
 ([task-loop.md § Landing](./task-loop.md#landing)).
 
 Everything about the loop's landing is what makes it different from an agent running `git commit`:
 it is delegated in advance, narrow in what it can do, revocable, and auditable in the commit
 trailers. **Nothing generalizes from it.** In a chat session, and everywhere outside the loop, git
-is read-only for agents whatever the requirement says — including "just staging" and "just tidying
+is read-only for agents whatever the answer says — including "just staging" and "just tidying
 up".
 
 ### The task boundary belongs to the user
 
 By hand or on request, the user reviews the diff and commits it. Through the loop, the user reviews
 **the finished task** — what changed and what the checks showed — and the maintainer commits it
-where the requirement lets the loop commit; otherwise the user does.
+where the answer lets the loop commit; otherwise the user does.
 
 The unit of review differs; the authority does not. The user, never the agent, decides that a task
 is genuinely done and that work may continue. The maintainer may only stop asking for a category of
@@ -161,9 +161,9 @@ worse next to the skill ([measured.md](../.agents/skills/write/measured.md)).
 ### Work given to other agents
 
 Their assignment names the task and the standards they follow — these documents, the project's
-requirements and plan, its `.review/` — and adds no rule of its own. A rule they need that the
-standards lack goes to the user first. The one exception is a measurement of these standards, whose
-skill lists the rules its assignments add.
+`AGENTS.md`, requirements and plan, its `.review/` — and adds no rule of its own. A rule they need
+that the standards lack goes to the user first. The one exception is a measurement of these
+standards, whose skill lists the rules its assignments add.
 
 In a project with the task loop, each agent runs on the model and effort of its role in
 `.claude/agents.conf` (task-loop.md, "Models"), passed when it starts. Before agents start, the user

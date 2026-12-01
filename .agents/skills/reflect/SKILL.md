@@ -23,8 +23,8 @@ that did not do the work: the one who did it judges it too kindly.
    - What caused it? Quote the line of a standard, a skill or an assignment that the agents
      followed. "The agents did X" is what happened, not the cause.
    - Was a reason, a unit, a warning or a convention lost? Where did it go?
-   - Did anything go against a decision of the human — in the requirements, or in the file of
-     decisions that the caller names?
+   - Did anything go against a decision of the human — in the requirements, in `AGENTS.md`, or in
+     the file of decisions that the caller names?
    - Which correction of the human would the text have made unnecessary, and which file should
      say it ([maintainer-training.md](../../../workflows/maintainer-training.md))?
    - What worked and should stay?

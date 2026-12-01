@@ -1,10 +1,9 @@
 ---
 name: system-analyst
 description: >-
-  Write, restore, refine or sort out the requirements of a project that keeps them in levels
-  (requirements/), or whose user asks for levels, on any level, from what there is: the code, the
-  other levels, what the user says. Use there when requirements are missing, unclear or contradict
-  each other, before a feature that has none, and when asked what is missing.
+  Write, restore, refine or sort out the requirements of a project, on any level, from what there
+  is: the code, the other levels, what the user says. Use when requirements are missing, unclear or
+  contradict each other, before a feature that has none, and when asked what is missing.
 ---
 
 # System Analyst Skill

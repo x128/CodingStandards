@@ -123,8 +123,8 @@ abstract class ViewModel(dispatcher: kotlinx.coroutines.CoroutineDispatcher) {
 There is no `main` function and no drawing code. The system that hosts the app needs one place in
 the app from which it can get:
 
-- the ViewModel of each screen in `REQUIREMENTS.md`, section 9;
-- the daily job of `REQUIREMENTS.md`, section 6, as something it can run.
+- the ViewModel of each screen in `PRODUCT.md`, section 9;
+- the daily job of `PRODUCT.md`, section 6, as something it can run.
 
 The system gives that place: the directory for `Store`, a `RatesClient`, a `Notifications` object, a
 `CoroutineDispatcher`, and a way to ask for today's date. How this place looks is up to the project.

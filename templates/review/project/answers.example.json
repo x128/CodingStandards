@@ -8,7 +8,7 @@
   {
     "finding_id": "F-002",
     "answer": "not-a-problem",
-    "text": "Deliberate: REQUIREMENTS.md, \"Offline\", keeps this path free of the cache.",
+    "text": "Deliberate: requirement.read-offline, point 2, keeps this path free of the cache.",
     "commit": ""
   },
   {
