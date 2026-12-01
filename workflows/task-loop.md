@@ -1053,6 +1053,11 @@ library, and edits there are overwritten on the next
 `git submodule update --remote` or leak into every other project. The standards
 change in their own repository.
 
+When the submodule is behind its origin, `review.sh` says so in the first line of a run — by how
+many commits, and which of the files copied into the project changed there — and the review goes
+on; with no network it says nothing. Whether to update is yours to decide
+([templates/README.md](../templates/README.md)).
+
 So the pipeline splits by ownership:
 
 | Part | Lives in | Edited | Why there |

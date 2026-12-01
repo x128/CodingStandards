@@ -16,9 +16,11 @@ templates/
 └── qa/             the form of <host>/qa/test-cases.md
 ```
 
-The rule: **shared and identical everywhere → `lib/`. Project-specific → copied
-out.** Improvements to `lib/` reach every project with
-`git submodule update --remote`; nothing you copied out is disturbed.
+The rule: **shared and identical everywhere → `lib/`. Project-specific → copied out.** Improvements
+to `lib/` reach every project with `git submodule update --remote`; nothing you copied out is
+disturbed. Each run of `review.sh` fetches the origin of the submodule, and when the submodule is
+behind it says so in its first line: by how many commits, and which of the files copied out changed
+there, to carry over by hand; the review goes on. With no network it says nothing.
 
 ## Install
 

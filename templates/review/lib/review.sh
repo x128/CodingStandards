@@ -52,6 +52,10 @@
 #      from the base as last fetched, keeps its own exit code and says what it owes GitHub,
 #      which publish.sh alone sends when it answers
 #
+# Where the standards are a repository inside the project, each run first fetches their origin
+# (at most 20 s where `timeout` is there, never asking for a password) and says in its first
+# line when the project's copy is behind; with no network it says nothing.
+#
 # Requires: jq >= 1.6, git, and whichever agent CLIs REVIEWER_CMD / MAINTAINER_CMD use.
 # VERIFY CLI FLAGS against your installed versions before first use.
 
@@ -117,6 +121,33 @@ if [ -f "$PROJECT_ROOT/workflows/task-loop.md" ] && \
 fi
 
 cd "$PROJECT_ROOT" || exit 1
+
+# Whether the project's copy of the standards is behind their origin, so that the loop learns it
+# is time for the update (/maintain, "What goes to the user"; templates/README.md). Only where
+# the standards are a repository inside the project. With no network, or nothing new, nothing is
+# said. No stop: the review goes on, so the line is no turn line (turn, common.sh) and comes
+# before the run's own. The fetch never asks for a password, and where `timeout` is there it is
+# given 20 s.
+say_whether_standards_behind() {
+  local standards behind changed bound="" here commits="commits"
+  standards="$(git -C "$LIB_DIR" rev-parse --show-toplevel 2>/dev/null)" || return 0
+  case "$standards" in "$PROJECT_ROOT"/*) ;; *) return 0 ;; esac
+  command -v timeout >/dev/null 2>&1 && bound="timeout 20"
+  GIT_TERMINAL_PROMPT=0 $bound git -C "$standards" fetch -q >/dev/null 2>&1 || return 0
+  behind="$(git -C "$standards" rev-list --count HEAD..origin/HEAD 2>/dev/null)" || return 0
+  [ "${behind:-0}" -gt 0 ] 2>/dev/null || return 0
+  changed="$(git -C "$standards" diff --name-only HEAD...origin/HEAD -- \
+    templates/agents templates/review/project 2>/dev/null)"
+  here="${standards#"$PROJECT_ROOT"/}"
+  [ "$behind" -ne 1 ] || commits="commit"
+  {
+    echo "   The standards in $here/ are $behind $commits behind their origin: the update is"\
+" in $here/templates/README.md; the review goes on."
+    [ -z "$changed" ] || { echo "   changed there among the files copied into the project:"
+      printf '%s\n' "$changed" | sed 's/^/     /'; }
+  } >&2
+}
+say_whether_standards_behind
 
 REVIEW_DIR=".review"
 
