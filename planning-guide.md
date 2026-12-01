@@ -135,6 +135,10 @@ use cases, such as command handlers.
 
 ## Step 1: Write the Requirements and the Plan
 
+A project that keeps its requirements in levels — business goals, product features, system
+requirements — keeps them in `requirements/`, as [requirements.md](requirements.md) says, instead of
+the one file described here.
+
 The requirements say what the product owner wants: what the product is and does, why, and what it is
 built with. The plan says in what order it gets built: the epics and their tasks. The detail of each
 task is in the task tracker.

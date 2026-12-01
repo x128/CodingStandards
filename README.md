@@ -11,7 +11,8 @@ for a project that runs the loop.
 
 Who reads what: before a task a developer reads the rules in short of the stack, in `checklists/`,
 and opens the section of a guide when a line there is not clear. A reviewer reads the guides. The
-example of a rule is in `examples/`, and is opened when the words of the rule are not enough.
+example of a rule is in `examples/`, and is opened when the words of the rule are not enough. A
+project that keeps its requirements in levels follows requirements.md.
 
 | Document | Description |
 |----------|-------------|
@@ -26,6 +27,7 @@ example of a rule is in `examples/`, and is opened when the words of the rule ar
 | [execution-guide.md](./execution-guide.md) | Rules for getting a task from to-do to committed — whoever does the work |
 | [task-loop.md](./task-loop.md) | The machine that runs task work: gates, executor, reviewer, maintainer, landing, advancing |
 | [maintainer-training.md](./maintainer-training.md) | How a correction becomes a rule, and which file it goes in |
+| [requirements.md](./requirements.md) | Requirements of a project in levels, from business goals to code: what they are, where their files are, their form |
 | [checklists/](./checklists/) | The rules of each code guide, one sentence each: what a developer reads before a task |
 | [examples/](./examples/) | The BAD/GOOD examples of the code guides, by guide and number |
 
