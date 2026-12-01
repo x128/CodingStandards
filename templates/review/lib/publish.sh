@@ -24,7 +24,7 @@
 # is not pushed back, and a closed one is not replaced.
 #
 # At pr and merge, --check checks the merge contract and merges nothing; --merge, at
-# merge alone, checks it and merges the pull request with a squash. See TASK_LOOP.md
+# merge alone, checks it and merges the pull request with a squash. See task-loop.md
 # § Publishing and § The contract at the pull request levels.
 #
 # Whenever it finds the pull request of the task merged — by its own --merge, or by a

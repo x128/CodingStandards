@@ -1,8 +1,8 @@
 # C++ Coding Standards
 
 > What is particular to C++ in a product whose core is written in C++ and whose apps are native:
-> Swift on iOS, Kotlin on Android, or others. What holds in every language stays in CLEAN_CODE.md,
-> ARCHITECTURE.md and TESTING.md; this file only adds to them.
+> Swift on iOS, Kotlin on Android, or others. What holds in every language stays in clean-code.md,
+> architecture.md and testing.md; this file only adds to them.
 
 ---
 

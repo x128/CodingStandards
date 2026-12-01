@@ -113,7 +113,7 @@ mkdir -p "$(dirname "$1")"
 echo '{"build":{"status":"pass","blocking":true,"command":"true","output":""}}' >"$1"
 EOF
 chmod +x .review/gates.sh
-printf '# Review Policy\n' >.review/REVIEW_POLICY.md
+printf '# Review Policy\n' >.review/review-policy.md
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
 cat >.review/task.json <<'EOF'
 {"id": "T-001", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"],
@@ -922,7 +922,7 @@ printf '{"id": "T-102", "title": "Answer 42", "category": "bugfix", "scope": ["s
 holds="$DEVICE_LOCK_DIR"
 copy="$WORK/copy"
 git clone -q "$repository" "$copy" || fail_setup "the second copy"
-cp .review/gates.sh .review/REVIEW_POLICY.md .review/land.conf .review/T-102.json \
+cp .review/gates.sh .review/review-policy.md .review/land.conf .review/T-102.json \
   "$copy/.review/" && cp src/answer.kt "$copy/src/answer.kt" || fail_setup "the second copy"
 on_android() {
   mkdir -p "$1/app/src/main" && printf '<category android:name="android.intent.category.LAUNCHER"/>\n' \
@@ -3757,7 +3757,7 @@ published_project() {
   git remote add "$remote_name" "$GH_REMOTE" && git push -q "$remote_name" main \
     || fail_setup "published first push"
   cp "$WORK/gates.green" .review/gates.sh
-  printf '# Review Policy\n' >.review/REVIEW_POLICY.md
+  printf '# Review Policy\n' >.review/review-policy.md
   task_with_id T-001
 }
 
@@ -3797,7 +3797,7 @@ land_run() {
 }
 
 # At push and below the work is reviewed, then landed. At pr and merge the order is
-# the other way round (TASK_LOOP.md, "The contract at the pull request levels"): the
+# the other way round (task-loop.md, "The contract at the pull request levels"): the
 # work, land.sh — which commits, pushes and opens the pull request — review.sh on the
 # pull request, /qa, then publish.sh --check or --merge.
 land_change() {
@@ -4320,7 +4320,7 @@ project_with_a_plan() {
   printf '# Tracker\n' >TASK_TRACKER.md
   printf '# Cases\n' >qa/test-cases.md
   printf '{"task": "T-000"}\n' >.review/decisions/tasks.jsonl
-  git add PLAN.md TASK_TRACKER.md qa/test-cases.md .review/REVIEW_POLICY.md \
+  git add PLAN.md TASK_TRACKER.md qa/test-cases.md .review/review-policy.md \
     .review/decisions/tasks.jsonl
   git commit -q -m "the plan" && git push -q origin main
 }
@@ -4341,7 +4341,7 @@ holds "they do not wait in the tree" test -z "$(git status --porcelain -- TASK_T
 printf '{"task": "T-001"}\n' >>.review/decisions/tasks.jsonl
 printf 'T-002: what T-001 hands it\n' >>TASK_TRACKER.md
 printf 'the epic, groomed\n' >>PLAN.md
-printf 'a rule\n' >>.review/REVIEW_POLICY.md
+printf 'a rule\n' >>.review/review-policy.md
 task_with_id T-002
 reviewed_pull_request merge
 holds "the reviewer is not shown the plan or the tracker" \
@@ -4353,8 +4353,8 @@ holds "that plan is still in the tree" grep -q "the epic, groomed" PLAN.md
 holds "at merge too the decision logs are the user's to commit" \
   not remote_file_has main .review/decisions/tasks.jsonl '"T-001"'
 holds "a rule of the policy is the user's to commit" \
-  not remote_file_has main .review/REVIEW_POLICY.md "a rule"
-holds "that rule is still in the tree" grep -q "a rule" .review/REVIEW_POLICY.md
+  not remote_file_has main .review/review-policy.md "a rule"
+holds "that rule is still in the tree" grep -q "a rule" .review/review-policy.md
 
 project_with_a_plan
 set_level pr

@@ -4,7 +4,7 @@
 #
 # Runs from the submodule; not overridable. Sourced, never executed.
 
-# The files the loop itself keeps as it goes: the tracker at the root (PLANNING_GUIDE.md)
+# The files the loop itself keeps as it goes: the tracker at the root (planning-guide.md)
 # and the test cases of /qa. They are in no task's scope and are written after the
 # review, so neither the reviewer, nor the scope check, nor the fingerprint looks at
 # them. They land with the task: otherwise a line in the tracker would refuse the next
@@ -31,10 +31,13 @@ unset loop_file
 
 # The loop's records: the owner's files, the review policy and the decision logs. They land
 # with a task only with WITH_RECORDS=yes (land.sh).
-RECORDS=("${OWNER_FILES[@]}" .review/REVIEW_POLICY.md ':(glob).review/decisions/*.jsonl')
+RECORDS=("${OWNER_FILES[@]}" .review/review-policy.md .review/REVIEW_POLICY.md
+  ':(glob).review/decisions/*.jsonl')
 
 is_record() {
-  case "$1" in .review/decisions/*.jsonl | .review/REVIEW_POLICY.md) return 0 ;; esac
+  case "$1" in
+    .review/decisions/*.jsonl | .review/review-policy.md | .review/REVIEW_POLICY.md) return 0 ;;
+  esac
   is_owner_file "$1"
 }
 
@@ -1840,7 +1843,7 @@ qa_asks() {
 }
 
 # ---------------------------------------------------------------------------
-# The conditions of a review run. land.sh checks them before a commit (TASK_LOOP.md, "The
+# The conditions of a review run. land.sh checks them before a commit (task-loop.md, "The
 # contract"); publish.sh before a merge at the pull request levels, as items of the merge
 # contract; pr-post.sh shows them in the statuses it posts. Each reports through the caller's
 # `refuse <condition> <reason> [<whose> <what>]`, which does not return, and names the
@@ -1971,7 +1974,7 @@ run_escalations_answered() {
 # 7. Every exit criterion carries an explicit verification claim. Machine-checkable criteria
 #    belong in gates; the rest must at least be stated, so the claim lands in the commit and
 #    can be audited later. A task may have none: criteria are gathered before a task starts,
-#    never written at its start (PLANNING_GUIDE.md, "Task Rules"). A claim that starts with
+#    never written at its start (planning-guide.md, "Task Rules"). A claim that starts with
 #    `after the merge:` is not made yet: what follows the colon is the id of an item /qa
 #    put off until then (qa_after_merge_items), whose result after the merge is the evidence.
 criteria_verified() {

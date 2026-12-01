@@ -16,12 +16,12 @@
 # It refuses (exit 3) unless all eight landing conditions hold. A ninth switch,
 # LANDING, then decides how far the task goes: off only prints the commit, which
 # is not a refusal and exits 0; on commits; push, pr and merge commit and call
-# publish.sh. See TASK_LOOP.md § Landing.
+# publish.sh. See task-loop.md § Landing.
 #
 # At pr and merge the work is committed before its review, which runs on the pull
 # request: the commit checks conditions 8, 6 and the gates of 3, and takes no --run;
 # the rest of the eight are checked by publish.sh --check and --merge. See
-# TASK_LOOP.md § The contract at the pull request levels.
+# task-loop.md § The contract at the pull request levels.
 #
 # Usage, from the project root:
 #   land.sh --task-file <task.json> --run <run-dir> [--message "..."] [--dry-run]
@@ -731,7 +731,7 @@ fi
 # then --only with the same pathspec, because a bare `git commit` writes the
 # WHOLE INDEX. Anything the user had staged beforehand would ride along inside
 # the task's commit — including `.review/land.conf` and, with WITH_RECORDS=no,
-# `.review/REVIEW_POLICY.md`, which are filtered out of CHANGED_FILES above and so
+# `.review/review-policy.md`, which are filtered out of CHANGED_FILES above and so
 # are never scope-checked. The files that define the pipeline's limits are exactly
 # the ones that must not be able to change unnoticed in a commit the pipeline made
 # by itself: the policy lands only by WITH_RECORDS=yes, among the files the commit names.
