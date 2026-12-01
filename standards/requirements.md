@@ -4,9 +4,19 @@ What the product must do, written in levels, from what the business wants down t
 requirements are files in the project, in `requirements/`. Everyone who works on the product reads
 them, and whoever does a feature changes them together with the code.
 
+A project keeps its requirements either in levels, as this document says, or in one file,
+`REQUIREMENTS.md`, as planning-guide.md, Step 1, writes it. Which of the two a project has is seen
+by what lies in it. What the standards say about levels — the chain upward, requirement files in the
+scope of a task, the skill `/system-analyst` — holds for a project that has `requirements/`.
+
 A requirement is something that can be seen from outside the code: in the product's behaviour, in
 its terms, or in a contract with another system. How the code is made, its design and the plan are
-not requirements.
+not requirements. In a project with levels the decisions on how the code is made — the answers to
+planning-guide.md, "Three questions of every project", the tech stack, the architecture — stand in
+the project's `AGENTS.md`, section "How the code is made": where the standards say to read or write
+in the requirements a decision on how the code is made — the requirement "Who writes to git", the
+Tech Stack, the architecture, a recorded exception to a rule of the code — in such a project they
+mean that section.
 
 ## Levels
 
@@ -69,9 +79,11 @@ still at the door.
   mean.
 - What you decided yourself, where nobody had said, is marked in the requirement itself:
   `Decided by: agent`, or the mark the project already uses.
-- A question that cannot be asked now is written into the requirement it is about, with
-  `Status: waiting for an answer` and the answer you would choose.
+- A question that cannot be asked now is written into the task that waits on it, with the answer you
+  would choose (planning-guide.md); the requirement it is about has `Status: waiting for an answer`.
 - A requirement says what holds now: no record of who said what and when, and no quotes.
 
 Restoring requirements that are missing, and sorting out ones that contradict each other, is the
-work of the skill `/system-analyst`.
+work of the skill `/system-analyst` in a project with levels; a project with the one file restores
+it as planning-guide.md, Steps 1-2, says. A project that has neither yet gets the one file, unless
+its user asks for levels.

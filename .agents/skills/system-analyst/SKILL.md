@@ -1,9 +1,10 @@
 ---
 name: system-analyst
 description: >-
-  Write, restore, refine or sort out the requirements of a project on any level, from what there is:
-  the code, the other levels, what the user says. Use when requirements are missing, unclear or
-  contradict each other, before a feature that has none, and when asked what is missing.
+  Write, restore, refine or sort out the requirements of a project that keeps them in levels
+  (requirements/), or whose user asks for levels, on any level, from what there is: the code, the
+  other levels, what the user says. Use there when requirements are missing, unclear or contradict
+  each other, before a feature that has none, and when asked what is missing.
 ---
 
 # System Analyst Skill
@@ -34,7 +35,8 @@ on any level from what can be known, and asks the user only what cannot be known
      what they said on the level it belongs to, and nothing they did not say.
 4. **Ask the user only what they alone can say**: the questions the work waits for first, a few at a
    time, in their words, each with why it is needed and the answer you would choose. What is not
-   answered stays `waiting for an answer`, and the work goes on with what does not depend on it.
+   answered stays `waiting for an answer` and is written into the task that waits on it, and the
+   work goes on with what does not depend on it.
 5. **Write** in the form of requirements.md, every level touched in one change. Then say in two or
    three lines what was written, what was guessed and what waits for the user.
 

@@ -135,9 +135,11 @@ use cases, such as command handlers.
 
 ## Step 1: Write the Requirements and the Plan
 
-A project that keeps its requirements in levels — business goals, product features, system
-requirements — keeps them in `requirements/`, as [requirements.md](../standards/requirements.md)
-says, instead of the one file described here.
+A project keeps its requirements either in one file, as this step writes them, or in levels —
+business goals, product features, system requirements — in `requirements/`, as
+[requirements.md](../standards/requirements.md) says. Which of the two a project has is seen by what
+lies in it. This step writes the one file; writing a project's requirements in levels from the start
+is not described here yet.
 
 The requirements say what the product owner wants: what the product is and does, why, and what it is
 built with. The plan says in what order it gets built: the epics and their tasks. The detail of each
@@ -243,7 +245,8 @@ System diagram (ASCII), component descriptions, key interfaces.
 
 - **Only what is decided goes into the requirements**: a decision of the product owner goes into the
   section it is about; an open question is in the task that waits on it. Neither file says who said,
-  asked or decided something
+  asked or decided something, but for one mark: a choice an agent made where nobody had said is
+  marked `Decided by: agent` (requirements.md), so that the product owner finds it
 - **The product owner** is the one who answers the questions. Things are named in the product
   owner's words
 - **Philosophy**: named principles, each a choice the product owner made
@@ -537,7 +540,8 @@ Create the project-level artifacts that complete the planning process.
    outside `land.sh` and `publish.sh`, and those only land a task
 3. **Create `AGENTS.md`** at the project root: what the product is, where the requirements, the plan
    and the tracker are, and one line pointing at the standards. It is read on every request, so it
-   holds only that:
+   holds only that — and, in a project that keeps its requirements in levels, the section "How the
+   code is made" (requirements.md):
    ```markdown
    # ProjectName
 
