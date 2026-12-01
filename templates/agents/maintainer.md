@@ -49,8 +49,8 @@ that ended the same way three times in a row are the loop's the first time, also
 changed each time: find the cause in their output — a fix that does not close the failure, a device
 that went away, a stale build, a service that was down — mend it and give it as the reason; three
 more in a row after that, each after a change of the work, are the user's. A failing case of `/qa`
-is no question until `review.sh` stops for it: the loop fixes it as often as it fails (`/maintain`,
-step 8).
+is no question until `review.sh` stops for it: the loop fixes it as often as it fails (task-loop.md,
+the steps in detail, step 8).
 
 ## 3. Land, then advance
 

@@ -314,7 +314,7 @@ DU_KB=524288 \
 ".review/runs takes only 512 MB" '{"findings":[]}' '{"verdicts":[]}'
 DU_KB=103782809600 \
   review "a low disk the loop's own files can free is the loop's" 1 \
-  "   The loop goes on: delete what the loop left behind (maintain, step 12)" \
+  "   The loop goes on: delete what the loop left behind (task-loop.md, the steps in detail, step 12)" \
   '{"findings":[]}' '{"verdicts":[]}'
 # The script measures all that is under the runs, and the loop may delete only a part of
 # it: so the loop's line ends with whose the stop is when nothing of that part is left.
@@ -2197,7 +2197,7 @@ says "an item put off until after the merge is listed with its reason" \
   "      the build of main — the workflow runs only on a push to the base branch. Then: the run of the build workflow on main, at the merge commit"
 never_says "an item put off is not a thing that passed" "nothing: every item passed"
 says "below the pull request levels nothing waits on an item put off" \
-  "   The loop goes on: nothing merges at LANDING=off: what is put off stands in the report of the task (maintain, step 13)"
+  "   The loop goes on: nothing merges at LANDING=off: what is put off stands in the report of the task (task-loop.md, the steps in detail, step 13)"
 never_says "and the user is not asked where the loop makes no merge" "For the user"
 # A count of items put off that no item backs says neither what is checked then nor why:
 # it is no item put off, and the merge reads it as not checked.
@@ -3292,7 +3292,7 @@ round "a finding where the task that landed had one is the first of the new task
 never_says "it did not come back: what was fixed before the landing was another task" \
   "again after a change" "$WORK/run.log"
 round "the same finding after a fix of the new task came back once" 3 \
-  "   a third time in a row review.sh stops (maintain, step 5)" T-091 new 10
+  "   a third time in a row review.sh stops (task-loop.md, the steps in detail, step 5)" T-091 new 10
 for work in w1 w2 w3; do qa_record T-092 "$work" "$(failing TC-001 "$work")"; done
 on_the_way 6 T-092 new -
 landed T-092

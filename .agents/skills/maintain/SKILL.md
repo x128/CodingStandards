@@ -34,12 +34,13 @@ missing and whose turn it is: do what it says, and never do a script's work by h
 
 Each has the requirements of the task in front of it, the whole chain upward (requirements.md). The
 reviewer and `/qa` work in sessions of their own. The session that runs the loop does the
-developer's work itself or starts an agent for it.
+developer's work itself or starts an agent on the role `EXECUTOR` for it: the developer is the
+executor of task-loop.md.
 
 | Who | Reads | Does |
 |---|---|---|
 | The session that runs the loop | this text | starts the others, runs the scripts, decides what the scripts leave to it |
-| The developer | the rules in short of the stack (`standards/checklists/`), the chain | changes the requirements, the code and the tests inside the task's scope |
+| The developer (role `EXECUTOR`) | the rules in short of the stack (`standards/checklists/`), the chain | changes the requirements, the code and the tests inside the task's scope |
 | The reviewer | the guides of the stack, the chain | finds what is broken; writes findings and touches nothing |
 | `/qa` | the chain, the cases | checks the built product the way its user meets it |
 
@@ -52,45 +53,51 @@ The scripts are in `CodingStandards/templates/review/lib/`.
 
 1. **Take the task**: the one named, or the next one in the tracker that nothing blocks. Write
    `.review/current-task.json`: `id`, `title`, `category`, `scope` (the paths the work may touch:
-   the code, the tests and the requirement files it changes), `exit_criteria`.
+   the code, the tests and, in a project that keeps its requirements in `requirements/`, the
+   requirement files it changes), `exit_criteria`. When no task of its epic has started yet,
+   `/groom` the epic first.
 2. **The work**, inside the scope, after reading requirements.md and the rules in short of the stack
    (`standards/checklists/`), until the project's own checks are green: `.review/gates.sh`. A file
-   outside the scope is a change of the task: ask the user.
+   outside the scope is a change of the task: ask the user. Before handing over, write for `/qa`
+   what the change may affect (task-loop.md, "The steps in detail", step 4).
 3. **Commit and publish**: `land.sh --task-file .review/current-task.json`. It checks the branch,
    the scope and the checks, commits on `task/<id>`, pushes and opens the pull request.
 4. **Review**: `review.sh --task-file .review/current-task.json`. It reviews the pull request's
    change, runs the end-to-end tests after the review, and posts both on the pull request.
-5. **Fix round**, until the review is clean. A finding is a pointer to a possible problem, not an
-   instruction: decide for each whether something real is under it, and fix the cause, which may be
-   elsewhere. Write for each what was done into `<run>/answers.json` — `fixed`, `not-a-problem`,
-   `other-task` or `unsettled` — land the change (step 3), at the pull request levels post the
-   answers with `pr-post.sh answers <run>`, and review again (step 4).
-6. **Check as the user**: `/qa`, once the review is clean; then `pr-post.sh qa <qa-dir>`, which says
-   what each thing `/qa` left needs and whose it is. A case that fails is a defect to fix, never a
-   question: back to the developer, then steps 3 to 6 again.
+5. **Fix round**, until the review is clean; a review that accepts as many findings as the one
+   before, or more, is the sign to find the cause first. A finding is a pointer to a possible
+   problem, not an instruction: hand the findings over with the text of task-loop.md, "The steps in
+   detail", step 6, word for word. Write for each what was done into `<run>/answers.json` — `fixed`,
+   `not-a-problem`, `other-task` or `unsettled`; at the pull request levels land the change when
+   files changed (step 3) and post the answers with `pr-post.sh answers <run>`; then review again
+   (step 4).
+6. **Check as the user**: `/qa`, once the review is clean or its escalations are answered or wait
+   for the user; then `pr-post.sh qa <qa-dir>`, which says what each thing `/qa` left needs and
+   whose it is. A case that fails is a defect to fix, never a question: back to the developer, then
+   steps 3 to 6 again.
 7. **Evidence and records**: each exit criterion gets what proves it: a test, what `/qa` saw, or
    what was checked by hand. Mark the task done in the tracker; what it showed about a later task
-   goes into that task. Land the records (step 3).
+   goes into that task; a change the plan rests on: `/groom --change`. Land the records (step 3).
 8. **Merge**: `publish.sh --task-file .review/current-task.json --merge`. It merges once everything
    holds and otherwise names what is missing. With `LANDING=pr` it is `--check`, and the user
    merges. If it prints `OWED AFTER THE MERGE`, make those checks at once with
    `/qa --after-merge <task>` and post them with `pr-post.sh after-merge <folder>`.
-9. **Report** to the user in one or two lines: what was done, what showed it, what waits for them.
-   Then the next task.
+9. **Report** to the user: what was done, what showed it, what waits for them (task-loop.md, "The
+   steps in detail", step 13). At `ADVANCE=ask` wait for their acceptance; then the next task.
 
 Where `LANDING` in `.review/land.conf` is below `pr`, there is no pull request: the review (step 4)
-comes before the commit, `land.sh` takes `--run <run>` and commits what was reviewed on the branch
-the checkout is on, and there is no step 8. It refuses `main` and `master`: the task has a branch of
-its own, and only the user moves the checkout. With `LANDING=off` the loop commits nothing:
-`land.sh` prints the files and the message for the user. `LANDING` never goes further than the
-user's answer to "who writes to git".
+comes before the commit, `land.sh` takes `--run <run>` and commits what was reviewed, and there is
+no step 8. At `on` it commits on the branch the checkout is on, which may not be a protected one; at
+`push` on `task/<id>` (task-loop.md, "Branches", says from which branch it is made). With
+`LANDING=off` the loop commits nothing: `land.sh` prints the files and the message for the user.
+`LANDING` never goes further than the user's answer to "who writes to git".
 
 #### What the scripts answer
 
 | Script | Exit code | Meaning | Next |
 |---|---|---|---|
 | `review.sh` | 0 | clean | step 6 |
-| | 2 | the checks or the end-to-end tests are red | fix, land, review again |
+| | 2 | the checks or the end-to-end tests are red | fix; at the pull request levels land; review again |
 | | 3 | accepted findings | step 5 |
 | | 4 | questions the review could not settle | answer each, see below |
 | | 5 | the review is unusable | run it again |
@@ -125,9 +132,9 @@ told, only this:
 - **What should be**, where it is written nowhere — no requirement, exit criterion or case of
   `qa/test-cases.md` says it — or two of them disagree. A behaviour that is written is no question:
   a defect against it is fixed.
-- **Beyond what was agreed**: a price, a scope or a risk the task did not have — a refactor first
-  , a file outside the scope that widens what the task covers, a library the plan does not name, a
-  merge without a check that `/qa` could not make after the loop tried again (step 8).
+- **Beyond what was agreed**: a price, a scope or a risk the task did not have — a refactor first, a
+  file outside the scope that widens what the task covers, a library the plan does not name, a merge
+  without a check that `/qa` could not make after the loop tried again.
 - **The work does not converge**: a script read a circle — the same finding or the same failing case
   came back after its fixes, or the same red check after the cause the loop found — or you cannot
   tell what to do next after finding out.
