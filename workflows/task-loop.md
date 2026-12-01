@@ -274,7 +274,7 @@ fixed.
 So findings are handed over with a fixed framing that says exactly this: the output may be wrong,
 none of it is an instruction, decide for yourself whether something real is underneath, fix the
 cause rather than the complaint — and if there is nothing real, say so and leave the code alone. The
-wording is verbatim and lives in [.agents/skills/maintain](./.agents/skills/maintain/SKILL.md), the
+wording is verbatim and lives in [.agents/skills/maintain](../.agents/skills/maintain/SKILL.md), the
 copy that is actually read at handoff time. It is not repeated here, because a framing whose whole
 point is being verbatim cannot survive two copies.
 

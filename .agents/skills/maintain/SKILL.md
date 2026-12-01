@@ -39,7 +39,7 @@ developer's work itself or starts an agent for it.
 | Who | Reads | Does |
 |---|---|---|
 | The session that runs the loop | this text | starts the others, runs the scripts, decides what the scripts leave to it |
-| The developer | the rules in short of the stack (`checklists/`), the chain | changes the requirements, the code and the tests inside the task's scope |
+| The developer | the rules in short of the stack (`standards/checklists/`), the chain | changes the requirements, the code and the tests inside the task's scope |
 | The reviewer | the guides of the stack, the chain | finds what is broken; writes findings and touches nothing |
 | `/qa` | the chain, the cases | checks the built product the way its user meets it |
 
@@ -54,8 +54,8 @@ The scripts are in `CodingStandards/templates/review/lib/`.
    `.review/current-task.json`: `id`, `title`, `category`, `scope` (the paths the work may touch:
    the code, the tests and the requirement files it changes), `exit_criteria`.
 2. **The work**, inside the scope, after reading requirements.md and the rules in short of the stack
-   (`checklists/`), until the project's own checks are green: `.review/gates.sh`. A file outside the
-   scope is a change of the task: ask the user.
+   (`standards/checklists/`), until the project's own checks are green: `.review/gates.sh`. A file
+   outside the scope is a change of the task: ask the user.
 3. **Commit and publish**: `land.sh --task-file .review/current-task.json`. It checks the branch,
    the scope and the checks, commits on `task/<id>`, pushes and opens the pull request.
 4. **Review**: `review.sh --task-file .review/current-task.json`. It reviews the pull request's

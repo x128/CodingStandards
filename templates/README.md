@@ -30,25 +30,26 @@ out.** Improvements to `lib/` reach every project with
 
 ## Install
 
-Run `/maintain --init`, or follow [task-loop.md § Install](../task-loop.md#install) — the commands
-live there and only there, so the two lists cannot drift apart or miss the same step twice.
+Run `/maintain --init`, or follow [task-loop.md § Install](../workflows/task-loop.md#install) — the
+commands live there and only there, so the two lists cannot drift apart or miss the same step twice.
 
 What that gets you, and what still needs your judgment:
 
 1. **Fill in `.review/gates.sh`** — the five slots (`build`, `test`, `format`, `lint`, `arch`). The
    only file that knows what language the project is written in. Per-stack commands:
-   [task-loop.md](../task-loop.md#wiring-a-new-language).
+   [task-loop.md](../workflows/task-loop.md#wiring-a-new-language).
 2. **Run `.review/gates.sh`** until every slot reports honestly. Do not leave `TODO` stubs — a gate
    that cannot run is worse than no gate.
 3. **Replace the example rules in `.review/review-policy.md`** with your own. `R-001` (perf needs a
    measurement) is worth keeping; `R-002`–`R-004` are shape examples. Do not restate the built-in
    decision rules as policy — the file explains why.
 4. **Check the agent CLI flags** in `lib/review.sh` against your installed versions. The model and
-   effort of each role are in `.claude/agents.conf` ([task-loop.md](../task-loop.md), "Models").
+   effort of each role are in `.claude/agents.conf` ([task-loop.md](../workflows/task-loop.md),
+   "Models").
 5. **Deny write-git in `.claude/settings.json`.** The reviewer subagent holds `Bash` so it can
    verify claims, and `Bash` reaches `git commit`. Deny every mutating `git` and `gh` command and
    pre-approve the three scripts that are allowed to write — `land.sh`, `publish.sh` and
-   `pr-post.sh`. The block is in [task-loop.md](../task-loop.md#landing).
+   `pr-post.sh`. The block is in [task-loop.md](../workflows/task-loop.md#landing).
 6. **Set `LANDING` in `.review/land.conf`** from the requirement "Who writes to git": (a) `off`,
    (b) `push`, (c) `pr`, (d) `merge`. `/maintain --init` does this, and items 1 and 5.
 
