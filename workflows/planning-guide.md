@@ -67,7 +67,7 @@ project are asked all the same, on top of the 10–20, except one the user has a
 with nothing left to ask is skipped. An open question, such as what the product does or who uses it,
 is asked as text, without options: made up, they would read as already settled. The card of its
 block comes after the user's answer. Except the three below, each question is written as
-[.agents/skills/write](./.agents/skills/write/SKILL.md) says. The three questions of every project
+[.agents/skills/write](../.agents/skills/write/SKILL.md) says. The three questions of every project
 are never moved into an earlier block, nor asked next to the package name of Step 4. Asked among the
 first questions about a project, a question about use cases comes from nowhere; asked after the
 product is described, it has something to stand on.
@@ -136,8 +136,8 @@ use cases, such as command handlers.
 ## Step 1: Write the Requirements and the Plan
 
 A project that keeps its requirements in levels — business goals, product features, system
-requirements — keeps them in `requirements/`, as [requirements.md](requirements.md) says, instead of
-the one file described here.
+requirements — keeps them in `requirements/`, as [requirements.md](../standards/requirements.md)
+says, instead of the one file described here.
 
 The requirements say what the product owner wants: what the product is and does, why, and what it is
 built with. The plan says in what order it gets built: the epics and their tasks. The detail of each
@@ -550,7 +550,7 @@ Create the project-level artifacts that complete the planning process.
    Requirements — `REQUIREMENTS.md`, plan — `PLAN.md`, tasks — `TASK_TRACKER.md`.
    ```
    Link the skills into `.agents/skills/` and `.claude/skills/` as
-   [.agents/skills/README.md](./.agents/skills/README.md), "Setup", says.
+   [.agents/skills/README.md](../.agents/skills/README.md), "Setup", says.
 
 4. **The user commits the requirements, the plan, the tracker, `AGENTS.md`, `.claude/skills/`,
    `.agents/skills/`, and the files `/maintain --init` wrote if it ran, before a line of product

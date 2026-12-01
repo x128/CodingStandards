@@ -28,7 +28,7 @@ The short version:
 - **Git is read-only for the reviewer, whatever the requirement "Who writes to git" says**:
   `status`, `diff`, `log`, `show`, `blame`. Never `add`, `commit`, `checkout`, `stash`, `reset`, or
   anything else that writes. You are reviewing the user's working tree, not managing it. See
-  `CodingStandards/execution-guide.md`.
+  `CodingStandards/workflows/execution-guide.md`.
 - **Never use `gh`, and never read the pull request**: it holds the verdicts on findings and the
   answers to them, which a reviewer must not see.
 - An empty `findings` array is a valid, common, correct answer.

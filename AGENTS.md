@@ -6,24 +6,26 @@ Reusable coding standards and agent skills for consistent, clean code across pro
 
 ## Structure
 ```
-planning-guide.md  # FIRST: intake, requirements, plan, task tracker — before any code
-clean-code.md      # Language-agnostic principles
-kotlin.md          # Kotlin/KMP standards
-swift.md           # Swift/iOS standards
-cpp.md             # C++ core under native apps: the code owner's decisions
-architecture.md    # Clean Architecture, package organization, presentation patterns
-testing.md         # Testing pyramid, conventions, per-layer strategies
-kotlin-multiplatform.md  # KMP project init, test locations, runners, frameworks
-execution-guide.md # Rules for finishing a task — whoever does the work
-task-loop.md       # The machine that runs those rules: gates → executor → reviewer → maintainer
-maintainer-training.md # How a correction becomes a rule, and which file it goes in
-.agents/skills/    # Skills, open Agent Skills format; .claude/skills/ links to them
-templates/         # Copy-and-fill starting points (.review/, .claude/agents/)
-templates/self-improve/ # Tools of /self-improve; never copied into a project that is measured
-requirements.md    # Requirements of a project in levels: what they are, where their files are, their form
-examples/          # The BAD/GOOD examples of the guides, by guide and number
-checklists/        # The rules of each guide, one sentence each: what a developer reads before a task
-tools/mdwrap.py    # Line breaks of the Markdown at 100 columns: check, fill
+AGENTS.md, README.md
+standards/                 # What the work must be like
+  clean-code.md            #   language-agnostic principles
+  architecture.md          #   Clean Architecture, package organization, presentation patterns
+  testing.md               #   testing pyramid, conventions, per-layer strategies
+  kotlin.md, swift.md      #   per-stack standards
+  kotlin-multiplatform.md  #   KMP project init, test locations, runners, frameworks
+  cpp.md                   #   C++ core under native apps: the code owner's decisions
+  requirements.md          #   requirements of a project in levels: what they are, their form
+  checklists/              #   the rules of each guide, one sentence each: read before a task
+  examples/                #   the BAD/GOOD examples of the guides, by guide and number
+workflows/                 # How the work goes
+  planning-guide.md        #   FIRST: intake, requirements, plan, task tracker — before any code
+  execution-guide.md       #   rules for finishing a task — whoever does the work
+  task-loop.md             #   the machine that runs those rules: gates → executor → reviewer → maintainer
+  maintainer-training.md   #   how a correction becomes a rule, and which file it goes in
+.agents/skills/            # Skills, open Agent Skills format; .claude/skills/ links to them
+templates/                 # Copy-and-fill starting points (.review/, .claude/agents/)
+templates/self-improve/    # Tools of /self-improve; never copied into a project that is measured
+tools/mdwrap.py            # Line breaks of the Markdown at 100 columns: check, fill
 ```
 
 Language-specific standards (kotlin.md, swift.md, cpp.md) are per-stack. Everything else — including
@@ -47,9 +49,9 @@ is in execution-guide.md, "A review's findings".
 ## Contributing Guidelines
 
 ### Standards Documents
-- A rule stands in its guide in words; its BAD/GOOD example stands in `examples/<guide>.md`, and the
-  rule points at it by number
-- The rule in one sentence stands in `checklists/<guide>.md`
+- A rule stands in its guide in words; its BAD/GOOD example stands in
+  `standards/examples/<guide>.md`, and the rule points at it by number
+- The rule in one sentence stands in `standards/checklists/<guide>.md`
 - Keep examples concise but realistic
 - Follow the existing section structure (Table of Contents, clear headers)
 
@@ -59,5 +61,5 @@ When adding a new language standard (e.g., `TYPESCRIPT.md`):
 1. Follow the structure of existing standards (kotlin.md, swift.md)
 2. Cover: Naming, Functions, Types, Error Handling, Async, Testing
 3. Include language-specific idioms and best practices
-4. Put its examples into `examples/` and its rules in short into `checklists/`
+4. Put its examples into `standards/examples/` and its rules in short into `standards/checklists/`
 5. Update README.md to include the new standard

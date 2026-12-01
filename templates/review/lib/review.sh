@@ -110,7 +110,7 @@ PROJECT_ROOT="$(git rev-parse --show-toplevel)" || exit 1
 
 # Running from inside the CodingStandards checkout resolves PROJECT_ROOT to the
 # standards repo itself, which has no .review/ and no diff worth reviewing.
-if [ -f "$PROJECT_ROOT/task-loop.md" ] && \
+if [ -f "$PROJECT_ROOT/workflows/task-loop.md" ] && \
   [ -f "$PROJECT_ROOT/templates/review/lib/review.sh" ]; then
   echo "run this from your project root, not from inside the CodingStandards checkout" >&2
   exit 1

@@ -43,7 +43,8 @@ them: shall I restore them?" — and do not insist.
 
 ## The form
 
-The form of a requirement is in [requirements.md](../../../requirements.md), "The form". Beyond it:
+The form of a requirement is in [requirements.md](../../../standards/requirements.md), "The form".
+Beyond it:
 
 - A feature says for whom it is and what changes for them.
 - A goal says what the business wants. Where it can be measured, it names the measure and the value
