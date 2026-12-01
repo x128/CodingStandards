@@ -169,8 +169,8 @@ function with an `actual` on each platform (architecture.md, "Named Outcomes and
 
 ## Comments & Documentation
 
-The rule is the "Comments" section of [clean-code.md](clean-code.md#comments), as the requirement
-"Comments in the code" answers it. Where the answer is code without comments: no comments and no
+The rule is the "Comments" section of [clean-code.md](clean-code.md#comments), as the project
+answered "Comments in the code". Where the answer is code without comments: no comments and no
 KDoc, except the test markers (`// Arrange`, `// Act`, `// Assert`, or `// Given`, `// When`,
 `// Then`). An existing comment is never just deleted: a reason, a warning, a unit, an outside
 source or a promise first moves into a name, a type or a check in the code, pinned by a test; work

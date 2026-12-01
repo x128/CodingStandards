@@ -81,8 +81,8 @@ ${note(root)}
 
 Read ${root}/CLAUDE.md first and follow it, and the standards it lists. Nobody can be asked here, so
 what would wait for the human is marked "not done" with its reason, except a decision of the
-requirements your changes alter or one the standards ask to record, which you note in
-REQUIREMENTS.md (below) and go on, and a comment that says work still to do, which becomes a task in
+requirements your changes alter or one the standards ask to record, which you note where it
+belongs (below) and go on, and a comment that says work still to do, which becomes a task in
 TASK_TRACKER.md and in the epic list of PLAN.md. Then read ${root}/REFACTORING.md : it is the list
 of places where the code does not follow the standards, written by a reviewer. This is refactoring
 sitting ${n} of this round.
@@ -101,8 +101,9 @@ sitting ${n} of this round.
    for what is left of your sitting; leave the list truthful.
 
 ${KEEP}
-Note in REQUIREMENTS.md, in the section it is about, any decision of it that your changes alter, and
-any decision the standards ask the project to record. Change nothing else in it.`
+Note any decision of the requirements that your changes alter in the requirement it is about, and
+any decision the standards ask the project to record under "How the code is made" in AGENTS.md.
+Change nothing else in them.`
 
 const results = await pipeline(PROJECTS, async (p) => {
   const review = p.skipReview ? null : await agent(reviewPrompt(p.root),

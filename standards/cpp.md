@@ -11,10 +11,11 @@
 C++ leaves open choices that the other standards settle for Kotlin and Swift. The code owner of each
 project makes them once, before the C++ code they govern is written.
 
-An agent that reads this file in a project — when it writes the project's AGENTS.md, or when a task
-first touches C++ code — reads the requirements, section "How the code is made". For each decision
-below that is not answered there, it asks the code owner the question as written here, and writes
-the answer there as one line. No C++ code that a decision governs is written while it is open.
+An agent that reads this file in a project — when it writes the project's `AGENTS.md`, or when a
+task first touches C++ code — reads the section "How the code is made" of that `AGENTS.md`. For each
+decision below that is not answered there, it asks the code owner the question as written here, and
+writes the answer there as one line. No C++ code that a decision governs is written while it is
+open.
 
 The text of a question is copied, not written again: as it is for a code owner who writes in
 English, translated sentence by sentence for another language, keeping C++, Swift, Kotlin,
@@ -55,7 +56,7 @@ core.
   switched on in the build, may give a wrong value or corrupt memory. The core can also be reused in
   code built without exceptions, if the libraries it uses do not throw either.
 
-The line in the requirements: `- How the C++ core reports a failure: [the answer]`
+The line in that section: `- How the C++ core reports a failure: [the answer]`
 
 ### What a bug in the C++ code does
 
@@ -85,4 +86,4 @@ The line in the requirements: `- How the C++ core reports a failure: [the answer
   is a little smaller and faster, but there a bug goes on unchecked, and what follows cannot be
   known.
 
-The line in the requirements: `- What a bug in the C++ code does: [the answer]`
+The line in that section: `- What a bug in the C++ code does: [the answer]`

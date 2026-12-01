@@ -91,12 +91,12 @@ blind judges.
 **The project.** A new one each iteration, so the rules are not tuned to one codebase: another
 domain, about 2 500 lines of main code, business rules with numbers, failures of storage and of a
 network service, a background job, a few screens. A spec agent writes what the builders get
-(`REQUIREMENTS.md`, `docs/libraries.md`, `CLAUDE.md`) and, apart from it, the hidden material:
-`acceptance.md` (about 25 scenarios with exact texts and numbers), `rules.md` (about 30 business
-rules), `changes.md` (two or three changes of rules), and a script that computes the expected
-numbers. A second agent computes them on its own and lists every ambiguity, which is fixed before
-anything is built. `templates/self-improve/example/` is such a spec, with a small platform library
-in `templates/self-improve/platform/`.
+(`PRODUCT.md` with everything the product owner said, `docs/libraries.md`, `CLAUDE.md`) and, apart
+from it, the hidden material: `acceptance.md` (about 25 scenarios with exact texts and numbers),
+`rules.md` (about 30 business rules), `changes.md` (two or three changes of rules), and a script
+that computes the expected numbers. A second agent computes them on its own and lists every
+ambiguity, which is fixed before anything is built. `templates/self-improve/example/` is such a
+spec, with a small platform library in `templates/self-improve/platform/`.
 
 **Setup.** `tools/setup.sh <work folder>` checks the jars of `tools/jars.txt`, builds the platform
 library and copies the tools; `tools/make-project.sh` makes each project folder with its own copy
@@ -117,21 +117,21 @@ with the same number of rounds.
   change was not tested: say so and stop.
 - The assignments add only these rules of the measurement:
   - every one: work only in the project folder, ignore notes of other projects, no network, no
-    git, nobody can be asked, in `REQUIREMENTS.md` only what the standards ask to record;
+    git, nobody can be asked, `PRODUCT.md` stays as the owner wrote it;
   - a build: 6 to 9 epics of comparable size, one per sitting, the build and the lint pass after
     each; a plan that turns out wrong is corrected;
   - a refactoring: it keeps the behaviour, the entry points of screens and background jobs, the
     public functions of the ViewModels with their state and event types, and what the tests check;
     the build passes after every item and the lint at the end; what would wait for the human is an
     item, or is marked "not done", with its reason, except a decision of the requirements the change
-    alters or one the standards ask to record (into the requirements) and work still to do (a task
-    in the tracker and the plan); what a removed comment said that belongs in a commit message goes
-    into the item; an item no rule asks for, or that made the code worse, is undone; a test removed
-    or loosened is named; where an item's way breaks the rule it cites, the rule wins; notes on the
-    standards go under their own heading; a sitting stops before an item too large for what is left
-    of it;
-  - a change of `changes.md`: only the code, its tests and the decisions recorded in the
-    requirements.
+    alters or one the standards ask to record (each noted where the standards put it) and work still
+    to do (a task in the tracker and the plan); what a removed comment said that belongs in a commit
+    message goes into the item; an item no rule asks for, or that made the code worse, is undone; a
+    test removed or loosened is named; where an item's way breaks the rule it cites, the rule wins;
+    notes on the standards go under their own heading; a sitting stops before an item too large for
+    what is left of it;
+  - a change of `changes.md`: only the requirements it alters, the code, its tests and what the
+    standards ask to record.
 - A run cut off is not resumed when its branches ran in parallel: read where each project stopped
   from its `TASK_TRACKER.md`, or its `REFACTORING.md` in a refactoring, and start a new run of only
   the unfinished parts (`skipPlan`, `skipReview`, `firstSitting` in the workflows).

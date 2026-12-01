@@ -1163,8 +1163,8 @@ else
 fi
 # `.review/` is pipeline bookkeeping, not task code: land.sh never stages it as task
 # work, so the reviewer must not spend findings on it either. The same goes for the
-# tracker, which lands with the task but is not its code, and for the requirements,
-# the plan, the decision logs and the policy, which land beside it only with
+# tracker, which lands with the task but is not its code, and for the owner's files
+# (common.sh), the decision logs and the policy, which land beside it only with
 # WITH_RECORDS=yes and are then named to the reviewer below. The end-to-end harness
 # is the exception: it lands with the task that changes it, so it is reviewed.
 git diff "$DIFF_FROM" -- . "${NOT_TASK_WORK[@]}" >"$RUN_DIR/diff.patch"
@@ -1390,7 +1390,7 @@ run_end_to_end() {
   esac
 }
 
-# The requirements, the plan and the loop's records are not reviewed. With
+# The owner's files (common.sh) and the loop's records are not reviewed. With
 # WITH_RECORDS=yes they land in the task's commit all the same, and a review that
 # does not know it reads a plan moved to PLAN.md as a plan deleted, and cannot tell
 # that a commit of the loop changes the review policy.
@@ -1405,8 +1405,8 @@ say_records_landing() {
   [ -n "$RECORDS_LANDING" ] || return 0
   echo
   echo "## Not in the diff, landing with this task"
-  echo "The requirements, the plan and the loop's records are not reviewed, but these land in"
-  echo "the same commit; a file the diff seems to lose may be among them:"
+  echo "These are not reviewed, but they land in the same commit; a file the diff seems"
+  echo "to lose may be among them:"
   printf '%s\n' "$RECORDS_LANDING"
 }
 

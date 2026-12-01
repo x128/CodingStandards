@@ -124,7 +124,7 @@ run_gate arch yes "echo 'TODO: architecture rule tests' && false"
 # "| grep -viE '// (arrange|act|assert|given|when|then)\$'"
 #     (the grep fails the gate on any comment but the test markers, clean-code.md "Comments";
 #      add "| grep -v '<pattern>'" for a license header the license requires and for each kind of
-#      comment that the requirements allow; where they allow comments, drop the grep)
+#      comment that the project allows; where it allows comments, drop the grep)
 #   run_gate arch  yes  "./gradlew :architecture:test"
 #
 # Swift

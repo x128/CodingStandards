@@ -45,7 +45,7 @@ never renames it — code, tasks, the requirements and the plan keep the project
    - a glossary of every theoretical term the document uses: term, symbol, definition.
 
    Every claim points to a real type, function or data flow in the code, or, before there is code,
-   to the section of the requirements. Use formulas only where they make a mapping clearer.
+   to the requirement it rests on. Use formulas only where they make a mapping clearer.
 4. **Point to it:** one line in the project's `AGENTS.md` that names THEORY.md.
 
 ## Allowed Prompts

@@ -11,11 +11,13 @@
 # task, and they would reach main only by hand.
 LOOP_FILES=(TASK_TRACKER.md qa/test-cases.md)
 
-# The requirements and the plan change only with the product owner's answer, apart from
-# the `[x]` of a finished task in the plan. They are not task work: a landing commits
-# them only with WITH_RECORDS=yes (land.sh), and otherwise, like the policy under
-# .review/, the user reads and commits them.
-OWNER_FILES=(REQUIREMENTS.md PLAN.md)
+# The owner's files change only with the product owner's answer: the plan, apart from
+# the `[x]` of a finished task; AGENTS.md, which holds the answers on how the code is
+# made; and REQUIREMENTS.md, the one file of requirements of a project made before the
+# standards kept them in levels, which the standards no longer describe. They are not
+# task work: a landing commits them only with WITH_RECORDS=yes (land.sh), and otherwise,
+# like the policy under .review/, the user reads and commits them.
+OWNER_FILES=(REQUIREMENTS.md PLAN.md AGENTS.md)
 
 NOT_TASK_WORK=(':(exclude).review')
 

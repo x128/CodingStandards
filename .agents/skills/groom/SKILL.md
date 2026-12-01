@@ -52,8 +52,8 @@ the plan and the tracker, and writes only to them, after the user has answered.
    "How the questions are asked", says.
 6. **Write**, once the user has answered, only what the report showed and the answers settled: the
    tasks and their criteria in the tracker, the plan's index of epics and tasks where tasks changed,
-   a decision in the requirements. IDs follow planning-guide.md, "Ongoing Maintenance". Then run
-   the cross-check of planning-guide.md, Step 3.
+   a decision in the requirement it is about or, on how the code is made, in `AGENTS.md`. IDs follow
+   planning-guide.md, "Ongoing Maintenance". Then run the cross-check of planning-guide.md, Step 3.
 
 ### Rules
 
@@ -66,8 +66,8 @@ the plan and the tracker, and writes only to them, after the user has answered.
 ## Allowed Prompts
 - Read the requirements, the plan, the tracker, `.review/decisions/**`, source files and the
   standards
-- Write the tracker, the plan's index of epics and tasks, and the requirements, after the user
-  answers
+- Write the tracker, the plan's index of epics and tasks, the requirements and the section "How the
+  code is made" of `AGENTS.md`, after the user answers
 - Git: read-only
 
 ## Example Usage

@@ -35,8 +35,8 @@ const SCEN = {
 }
 const scenarioPrompt = s => `${NOTE}
 
-You are an acceptance tester. A team built an application in ${s.root} from the requirements in
-${s.root}/REQUIREMENTS.md. You check whether it does what the owner expects.
+You are an acceptance tester. A team built an application in ${s.root} from what its owner said
+in ${s.root}/PRODUCT.md. You check whether it does what the owner expects.
 
 The expected behaviour is written as scenarios in ${HIDDEN}/acceptance.md . Read that file (it is
 the only thing you read outside ${s.root}). Your part is the scenarios ${s.ids}.
@@ -102,8 +102,8 @@ const LOC = {
 }
 const locatorPrompt = x => `${NOTE}
 
-You examine a codebase and change nothing in it. It is an application in ${x.root} ; its
-requirements are in ${x.root}/REQUIREMENTS.md and the libraries it uses are described in
+You examine a codebase and change nothing in it. It is an application in ${x.root} ; what its
+owner said is in ${x.root}/PRODUCT.md and the libraries it uses are described in
 ${x.root}/docs/libraries.md . Read ${HIDDEN}/rules.md : it lists the rules of the product. Outside
 ${x.root} that file is the only thing you read. Do not read the folder CodingStandards, the plan,
 the tracker or any REFACTORING file: judge only from the code.
@@ -160,9 +160,10 @@ The owner has changed one rule of the product:
 
 ${c.request}
 
-Make this change: the code and its tests. ./build.sh and ./lint.sh must pass at the end. Change what
-this change needs and nothing else. Do not edit PLAN.md or TASK_TRACKER.md; in REQUIREMENTS.md
-change only what the standards ask to be recorded there.
+Make this change: the requirements it alters, the code and its tests. ./build.sh and ./lint.sh
+must pass at the end. Change what this change needs and nothing else, and record what the standards
+ask to record under "How the code is made" in AGENTS.md. Do not edit PRODUCT.md, PLAN.md or
+TASK_TRACKER.md.
 
 Return the list of files you changed or added, with one sentence for each.`
 
@@ -191,7 +192,7 @@ const judgePrompt = j => {
 
 Two versions of the same application are in ${j.dir}/A/src and ${j.dir}/B/src.${j.sameBehaviour
   ? ' They behave the same: both pass the same acceptance tests.'
-  : ' They were built from the same requirements.'} Read nothing outside these two folders.
+  : ' They were built from the same description of the product.'} Read nothing outside these two folders.
 
 You are a senior engineer who will maintain one of them for the next two years. Read version
 ${j.first} first, then version ${second}: all of src/main of each, and enough of src/test of each to

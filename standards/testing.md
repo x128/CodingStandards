@@ -182,8 +182,8 @@ Extract repeated navigation steps into `private` helper methods within the test 
 - Enum values
 - Direct delegation (a function that just calls another function)
 - Framework code (Compose UI rendering, Koin module wiring). A composable that makes decisions of
-  its own is covered by a UI test, or its CRAP exception is recorded in the requirements
-  (clean-code.md, "One Thing per Function")
+  its own is covered by a UI test, or its CRAP exception is recorded as clean-code.md, "One Thing
+  per Function", says
 - Third-party library behavior
 
 Focus testing effort on:

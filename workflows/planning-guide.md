@@ -30,7 +30,7 @@ questions — only ones whose answers materially change the plan.
 5. What's the core data model? (what are the "nouns" of the system?)
 6. What's the primary interaction loop? (what does the user do repeatedly?)
 
-**Scope & philosophy**
+**Scope & principles**
 
 7. What is explicitly NOT in MVP? (name 3+ things you're tempted to include)
 8. What's the relationship between the user and AI (if any)?
@@ -57,8 +57,9 @@ questions — only ones whose answers materially change the plan.
 - Are there regulatory or compliance concerns?
 - Is there a "done" state, or is the product a living process?
 
-**Stop asking when you have enough to write the philosophy section.** The three questions of every
-project are asked all the same, on top of the 10–20, except one the user has already answered.
+**Stop asking when you have enough to write the business goals and the policies.** The three
+questions of every project are asked all the same, on top of the 10–20, except one the user has
+already answered.
 
 ### How the questions are asked
 
@@ -135,90 +136,31 @@ use cases, such as command handlers.
 
 ## Step 1: Write the Requirements and the Plan
 
-A project keeps its requirements either in one file, as this step writes them, or in levels —
-business goals, product features, system requirements — in `requirements/`, as
-[requirements.md](../standards/requirements.md) says. Which of the two a project has is seen by what
-lies in it. This step writes the one file; writing a project's requirements in levels from the start
-is not described here yet.
+The requirements say what the product owner wants: what the product is and does, and why. They are
+written in levels, in `requirements/`, as [requirements.md](../standards/requirements.md) says;
+where code exists already, they are restored from it with `/system-analyst`. What the product is
+built with and how its code is made is not a requirement: it is the section "How the code is made"
+of the project's `AGENTS.md`. The plan says in what order the product gets built: the epics and
+their tasks. The detail of each task is in the task tracker.
 
-The requirements say what the product owner wants: what the product is and does, why, and what it is
-built with. The plan says in what order it gets built: the epics and their tasks. The detail of each
-task is in the task tracker.
-
-### Sample: REQUIREMENTS.md
+### Sample: AGENTS.md, "How the code is made"
 
 ```markdown
-# [Product Name] — Requirements
+## How the code is made
 
-> One-paragraph abstract: what it is, what makes it special, platform list.
-> Bold statement of direction.
+- A request with nothing to check or decide: [the answer]
+- Comments in the code: [the answer]
+- Who writes to git: [the answer]
 
----
-
-## 1. Core Philosophy
-
-### 1.1 [First principle]
-
-A choice the product owner made, and why.
-
-### 1.2 [Second principle]
-...
-
----
-
-## 2. [Core Interaction Model]
-
-Diagram(s) of primary flows. ASCII art is fine.
-
----
-
-## 3. [Domain Model]
-
-The conceptual model — vocabulary, "nouns", relationships.
-NOT implementation classes.
-
----
-
-## 4. Use Cases (MVP)
-
-### UC1: [Name]
-**Input**: ...
-**Output**: ...; or [each other outcome, by name]
-**Rules**:
-1. ...
-2. ...
-
-(Every use case has this form: a name, an input, an output that names
-every outcome, and rules, in the words of the product's subject. A filled
-example is in `architecture.md`, "Use Cases".)
-
----
-
-## 5. [Domain Taxonomy]
-
-Detailed data categories, items, types, examples. Tables work well here.
-
----
-
-## 6. Architecture
-
-System diagram (ASCII), component descriptions, key interfaces.
-
----
-
-## 7. Tech Stack
+### Tech Stack
 
 | Component | Library | Module |
 |-----------|---------|--------|
 | ... | ... | ... |
 
----
+### Architecture
 
-## 8. How the code is made
-
-- A request with nothing to check or decide: [the answer]
-- Comments in the code: [the answer]
-- Who writes to git: [the answer]
+System diagram (ASCII), component descriptions, key interfaces.
 ```
 
 ### Sample: PLAN.md
@@ -226,7 +168,7 @@ System diagram (ASCII), component descriptions, key interfaces.
 ```markdown
 # [Product Name] — Plan
 
-> How REQUIREMENTS.md gets built, in order. Task detail: TASK_TRACKER.md.
+> How the requirements get built, in order. Task detail: TASK_TRACKER.md.
 
 ---
 
@@ -244,14 +186,21 @@ System diagram (ASCII), component descriptions, key interfaces.
 ### Rules
 
 - **Only what is decided goes into the requirements**: a decision of the product owner goes into the
-  section it is about; an open question is in the task that waits on it. Neither file says who said,
-  asked or decided something, but for one mark: a choice an agent made where nobody had said is
-  marked `Decided by: agent` (requirements.md), so that the product owner finds it
+  requirement it is about; an open question is in the task that waits on it. Neither the
+  requirements nor the plan says who said, asked or decided something, but for one mark: a choice an
+  agent made where nobody had said is marked `Decided by: agent` (requirements.md), so that the
+  product owner finds it
 - **The product owner** is the one who answers the questions. Things are named in the product
   owner's words
-- **Philosophy**: named principles, each a choice the product owner made
-- **Use cases**: short — name, input, output that names every outcome, and at most 7 numbered rules,
-  in the words of the subject. Not one per user action
+- **What goes where**: the goals open with one paragraph — what the product is, what makes it
+  special and, in bold, where it is headed — and each thing the owner wants is a goal; a principle
+  the owner chose, with its reason, and the platforms are policies; a diagram of the main flow
+  (ASCII art is fine) opens the features; the product's terms and how they relate — not
+  implementation classes — and its kinds of data, each with its items, types and examples (tables
+  work well), are system requirements
+- **Use cases**: each is one system requirement, short — a name, an input, an output that names
+  every outcome, and at most 7 numbered points, which architecture.md calls its rules, in the words
+  of the subject. Not one per user action. A filled example is in architecture.md, "Use Cases"
 - **Epics & Tasks**: reference index only — `- [ ] T-NNN Title`, grouped by epic as "Epic Rules" of
   Step 2 says. Post-MVP uses `F-NNN`. No descriptions here.
 - **Research**: a study that an epic needs is a task of that epic, before the tasks that use it.
@@ -260,8 +209,8 @@ System diagram (ASCII), component descriptions, key interfaces.
 - **No week numbers** in epic names
 - **Theoretical foundation** (ML/AI projects): generate THEORY.md via the `/theory` skill
 
-**Write them to `REQUIREMENTS.md` and `PLAN.md` at the project root before moving on.** Step 4
-explains why this is the step that gets skipped and what it costs.
+**Write them to `requirements/`, `AGENTS.md` and `PLAN.md` at the project root before moving on.**
+Step 4 explains why this is the step that gets skipped and what it costs.
 
 ---
 
@@ -276,7 +225,7 @@ The tracker is the **single source of truth for all work**. Every task
 # [Product Name] — Task Tracker
 
 > All tasks. One file, one source of truth.
-> What the tasks build: REQUIREMENTS.md. How, and in what order: PLAN.md.
+> What the tasks build: requirements/. How, and in what order: PLAN.md.
 
 ---
 
@@ -396,7 +345,7 @@ measured on real data, what a task already done hands it. How another app does i
 it is a question for the product owner. A criterion does not say who said it.
 
 **A criterion is what the user sees, or what the product must match.** How the code is built is
-not one: the architecture is in the requirements, and the checks and the review hold it.
+not one: the architecture is in `AGENTS.md`, and the checks and the review hold it.
 
 **The description, too, says only what is decided.** It says what the task gives the user; a
 detail of how the product behaves that nobody decided is left as a question for the user.
@@ -510,7 +459,7 @@ them is still only in the conversation.
 - [ ] Epic names match exactly between files
 - [ ] T-000 is in tracker (example) but not in plan
 
-### Requirements and plan
+### Architecture and tasks
 - [ ] Architecture diagram names every component mentioned in tasks
 
 ### Tracker consistency
@@ -538,10 +487,9 @@ Create the project-level artifacts that complete the planning process.
    and every import.
 2. **Add `x128/CodingStandards` as a git submodule** — the user does it; agents never write to git
    outside `land.sh` and `publish.sh`, and those only land a task
-3. **Create `AGENTS.md`** at the project root: what the product is, where the requirements, the plan
-   and the tracker are, and one line pointing at the standards. It is read on every request, so it
-   holds only that — and, in a project that keeps its requirements in levels, the section "How the
-   code is made" (requirements.md):
+3. **Complete `AGENTS.md`** at the project root. Above the section of Step 1 it says what the
+   product is and where the requirements, the plan and the tracker are, and has one line pointing at
+   the standards. It is read on every request, so above that section it holds only this:
    ```markdown
    # ProjectName
 
@@ -551,7 +499,10 @@ Create the project-level artifacts that complete the planning process.
    says which to read and when. An empty folder means the submodule is not
    initialised.
 
-   Requirements — `REQUIREMENTS.md`, plan — `PLAN.md`, tasks — `TASK_TRACKER.md`.
+   Requirements — `requirements/`, plan — `PLAN.md`, tasks — `TASK_TRACKER.md`.
+
+   ## How the code is made
+   ...
    ```
    Link the skills into `.agents/skills/` and `.claude/skills/` as
    [.agents/skills/README.md](../.agents/skills/README.md), "Setup", says.
@@ -585,9 +536,12 @@ execution workflow.
 - **New tasks**: next unused ID. Add to both tracker and plan's epic listing.
 - **Cancelled tasks**: deleted while the plan is being drawn up; after Step 4, `❌ cancelled` with
   the reason. Never renumber.
-- **New decisions**: into the section of the requirements they are about.
+- **New decisions**: into the requirement they are about; one on how the code is made, into that
+  section of `AGENTS.md`.
 - **Bugs**: a bug found is fixed at once by whoever writes the code, or written into the task it
   belongs to as an exit criterion — what the user should see.
 - **New epics**: add to both files.
 - **An epic about to start, or a change the plan rests on**: `/groom`.
-- **Scope changes**: update philosophy. Rare — most changes are task-level.
+- **Scope changes**: start with the business goals and the features; every requirement that no
+  longer holds, on any level, becomes `dropped` (requirements.md), and the plan follows by
+  `/groom --change`. Rare — most changes are task-level.
