@@ -141,9 +141,8 @@ write this one myself" are complete instructions — see
 ```
 MyApp/
 ├── CodingStandards/          # this repo, as a submodule
-│   ├── clean-code.md
-│   ├── kotlin.md
-│   ├── task-loop.md
+│   ├── standards/            # clean-code.md, kotlin.md, …
+│   ├── workflows/            # task-loop.md, …
 │   ├── .agents/skills/
 │   └── templates/
 ├── .review/                  # copied out of templates/ — yours to edit
