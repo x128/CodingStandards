@@ -1,7 +1,8 @@
 # Architecture: the rules in short
 
 Each line is a rule of [architecture.md](../architecture.md) in one sentence. Read the guide's
-section when a line here is not clear, or when a review points at it.
+section when a line here is not clear, or when a review points at it. Check each line before a
+commit.
 
 ### Architecture
 - [ ] Three layers: Presentation -> Domain <- Data

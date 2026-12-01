@@ -1,7 +1,7 @@
 # Clean code: the rules in short
 
 Each line is a rule of [clean-code.md](../clean-code.md) in one sentence. Read the guide's section
-when a line here is not clear, or when a review points at it.
+when a line here is not clear, or when a review points at it. Check each line before a commit.
 
 ### Naming
 - [ ] Names reveal intent
