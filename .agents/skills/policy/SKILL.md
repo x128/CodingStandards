@@ -20,7 +20,7 @@ First work out which kind it is:
 | What happened | Track | Goes into |
 |---|---|---|
 | "that finding was real", or "this is right here on purpose" | A — findings | `.review/review-policy.md` |
-| the loop answered the same escalation the same way again (`/maintain`, step 7) | A — findings | `.review/review-policy.md` |
+| the loop answered the same escalation the same way again (task-loop.md, "The steps in detail", step 7) | A — findings | `.review/review-policy.md` |
 | "you should have shown me this task" | B — advancing | `.review/land.conf` |
 | a trigger of Track C fired | C — where it entered | wherever it entered |
 
