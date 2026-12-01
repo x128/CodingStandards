@@ -42,7 +42,8 @@ with a file per area.
   they serve, the goals and policies above them, as far up as there is text. In a small project read
   everything.
 - **A feature is done on every level at once.** One change edits the feature, the system
-  requirements, the code and the tests.
+  requirements, the code and the tests; it edits a goal or a policy only when the user said
+  something that belongs there.
 - **Decide by the chain.** With the goal and the feature in front of you, make the technical
   decisions yourself. Ask the user only what the levels above do not settle and what changes the
   product a user gets.
@@ -65,6 +66,7 @@ still at the door.
   words. An id never changes.
 - **Status**: `agreed`, `waiting for an answer`, `wanted, not planned` or `dropped`. **Serves**: the
   id of what it serves on the level above, or `nothing above`.
+- A dropped requirement stays in its file, under `## Dropped`, with one line of why.
 - A system requirement states its input and its outcomes, then numbered points of exact behaviour.
   Every point has an automated test, and a test counts only if it fails when the behaviour is
   broken. One that names another requirement whole takes on every point of it: name the points you

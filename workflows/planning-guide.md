@@ -543,5 +543,6 @@ execution workflow.
 - **New epics**: add to both files.
 - **An epic about to start, or a change the plan rests on**: `/groom`.
 - **Scope changes**: start with the business goals and the features; every requirement that no
-  longer holds, on any level, becomes `dropped` (requirements.md), and the plan follows by
-  `/groom --change`. Rare — most changes are task-level.
+  longer holds, on any level, becomes `dropped` (requirements.md); its code and tests go in the same
+  change, or in a task that `/groom --change` writes into the plan. Rare — most changes are
+  task-level.

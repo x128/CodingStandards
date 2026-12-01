@@ -50,4 +50,3 @@ Beyond it:
 - A feature says for whom it is and what changes for them.
 - A goal says what the business wants. Where it can be measured, it names the measure and the value
   wanted; a goal without them is still a goal.
-- A dropped requirement stays, under `## Dropped`, with one line of why.
