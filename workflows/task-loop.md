@@ -1202,9 +1202,9 @@ What `/maintain --init` does, when `.review/gates.sh` does not exist.
    every project", and write the answer there. With no requirements, stop and point to
    planning-guide.md, Steps 0-4.
 2. **The stack.** Read the build files and the Tech Stack of `AGENTS.md`; ask only what they do
-   not say. Read the stack's own setup section (kotlin-multiplatform.md for KMP) before touching any
-   toolchain. When a check does not run, look for a setup step this project skipped — in the
-   standard, then in a sibling project on the same machine — before installing anything.
+   not say. Read the stack's own setup section (kmp.md for KMP) before touching any toolchain. When
+   a check does not run, look for a setup step this project skipped — in the standard, then in a
+   sibling project on the same machine — before installing anything.
 3. **Copy the project's templates:** run the commands of task-loop.md, "Install", except
    `git submodule add`, which is the user's. Never copy `review/lib/`: it runs from the submodule.
    Never write inside `CodingStandards/`.

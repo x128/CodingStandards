@@ -1,4 +1,4 @@
-# Kotlin / KMP Coding Standards
+# Kotlin Coding Standards
 
 ## Table of Contents
 1. [Naming](#naming)

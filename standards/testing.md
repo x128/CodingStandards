@@ -1,6 +1,6 @@
 # Testing Standards
 
-Standards for writing maintainable, reliable tests in Kotlin Multiplatform projects.
+Standards for writing maintainable, reliable tests. The examples are in Kotlin.
 
 ## Table of Contents
 1. [Coverage Requirements](#coverage-requirements)
@@ -33,8 +33,7 @@ Every platform the app runs on must have end-to-end tests covering general user 
 A new test is seen failing once: break the code it covers, run it, put the code back. A test that
 passes with its code broken checks nothing.
 
-See [kotlin-multiplatform.md](kotlin-multiplatform.md) for test locations, runners, and
-platform-specific frameworks.
+See [kmp.md](kmp.md) for test locations, runners, and platform-specific frameworks.
 
 ---
 
@@ -57,9 +56,8 @@ platform-specific frameworks.
 
 Every test name must follow the pattern: **action [condition] → result**. A test that pins a reason
 or a source ends with it: `→ result because reason`, with no comma — Kotlin/Native refuses one in a
-backtick name (kotlin-multiplatform.md). Android device tests (`androidTest`) of an app whose
-`minSdk` is below 30 put underscores for the spaces: D8 refuses a space in a method name before
-DEX 040.
+backtick name (kmp.md). Android device tests (`androidTest`) of an app whose `minSdk` is below 30
+put underscores for the spaces: D8 refuses a space in a method name before DEX 040.
 
 ### Kotlin (backtick names)
 

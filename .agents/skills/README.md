@@ -30,7 +30,7 @@ it.
 Agents of the open Agent Skills format (Codex, Gemini CLI and others) find skills in
 `.agents/skills/`; Claude Code finds them only in `.claude/skills/`. Run this in the project root
 before you start the agent: it links each skill of the standards into both, with relative links that
-work in every clone where the submodule is initialised, and starts `AGENTS.md` with the line that
+work in every clone where the submodule is initialised, and adds to `AGENTS.md` the line that
 has every reply in the chat written with `/write`:
 
 ```bash

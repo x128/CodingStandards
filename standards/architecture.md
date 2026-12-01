@@ -1,6 +1,6 @@
 # Architecture Standards
 
-Standards for structuring Kotlin Multiplatform projects with Clean Architecture.
+Standards for structuring a project with Clean Architecture. The examples are in Kotlin.
 
 ## Table of Contents
 1. [Layer Separation](#layer-separation)

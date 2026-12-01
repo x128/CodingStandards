@@ -1,4 +1,4 @@
-# Dispatcher Training
+# Maintainer Training
 
 > How to stop making the same mistake twice.
 >
@@ -45,7 +45,7 @@ document about reviewing code, will never be read while writing a report.
 
 | It happened while | The rule goes in |
 |---|---|
-| installing or configuring a build | the language document (`kotlin-multiplatform.md`, …) |
+| installing or configuring a build | the language document (`kmp.md`, …) |
 | planning, before any code exists | `planning-guide.md` |
 | doing a task | `execution-guide.md` |
 | checking a finished change before it is shown as done | `.agents/skills/qa/SKILL.md` |
@@ -92,8 +92,8 @@ taking away the one judgment that has to be theirs.
 
 ## Two things to say about a review
 
-Both belong to the dispatcher. Neither belongs to the review itself — a review
-asked whether its own output was worth reading will always say yes.
+Both belong to the maintainer. Neither belongs to the review itself — a review asked whether its own
+output was worth reading will always say yes.
 
 **Is this review about the right thing?** Look at where the work actually stands
 before reading a single finding. If the plan is supposed to come before the code
@@ -105,9 +105,9 @@ not twenty.
 a bit of duplication, or something nobody ever sees, the review is finished,
 however long it is. Say so.
 
-The dispatcher learns these two the same way as everything else: say them out
-loud, and when the user disagrees, the reason goes into this file — as a
-statement about the whole review, never as a ban on one kind of finding.
+The maintainer learns these two the same way as everything else: say them out loud, and when the
+user disagrees, the reason goes into this file — as a statement about the whole review, never as a
+ban on one kind of finding.
 
 ---
 

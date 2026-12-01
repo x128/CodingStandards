@@ -389,9 +389,9 @@ prototype task follows the same standards as any other code.
 
 **No week or time estimates.** Epics provide sequencing, not scheduling.
 
-**T-001 is always project initialization.** Its description should reference
-the relevant platform-specific guide from CodingStandards for setup
-instructions (e.g., `kotlin-multiplatform.md` for KMP projects).
+**T-001 is always project initialization.** Its description should reference the relevant
+platform-specific guide from CodingStandards for setup instructions (e.g., `kmp.md` for KMP
+projects).
 
 ### Epic Rules
 
