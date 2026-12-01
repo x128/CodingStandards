@@ -7493,5 +7493,73 @@ else
   FAILURES=$((FAILURES + 1))
 fi
 
+# A project whose copy of the standards is behind their origin: review.sh says by how many
+# commits and which of the files copied into the project changed, then goes on (here to the
+# missing .review/), at every run while it is behind. With an origin it cannot reach, or a fetch
+# that does not end in its bound, it says nothing of it, though what it fetched before says behind;
+# not behind, nothing either.
+standards_origin="$WORK/standards-origin.git"
+behind_project="$WORK/behind-project"
+standards_copy="$behind_project/CodingStandards"
+git init -q --bare -b main "$standards_origin" && git init -q -b main "$behind_project" \
+  && git clone -q "$standards_origin" "$WORK/standards-author" 2>/dev/null \
+  || fail_setup "standards origin"
+(
+  cd "$WORK/standards-author" && git config user.email selftest@example.com \
+    && git config user.name selftest && mkdir -p templates/review templates/agents \
+    && cp -R "$LIB_DIR" templates/review/lib && printf 'one\n' >templates/agents/role.md \
+    && git add -A && git commit -q -m standards \
+    && git push -q origin HEAD:main 2>/dev/null
+) || fail_setup "standards"
+git clone -q "$standards_origin" "$standards_copy" || fail_setup "standards copy"
+(
+  cd "$WORK/standards-author" && printf 'two\n' >templates/agents/role.md \
+    && printf 'notes\n' >notes.md && git add -A && git commit -q -m newer \
+    && printf 'more\n' >>notes.md && git commit -qam newest \
+    && git push -q origin HEAD:main 2>/dev/null
+) || fail_setup "newer standards"
+behind_review() {
+  (cd "$behind_project" && "$@" CodingStandards/templates/review/lib/review.sh) \
+    >"$WORK/behind.log" 2>&1
+}
+git -C "$standards_copy" fetch -q && git -C "$standards_copy" remote set-url origin \
+  "$WORK/no-such-origin.git" || fail_setup "unreachable origin"
+behind_review env
+never_says "with an origin it cannot reach, nothing is said of it" "behind their origin" \
+  "$WORK/behind.log"
+says "and the review goes on" "missing .review/gates.sh" "$WORK/behind.log"
+git -C "$standards_copy" remote set-url origin "$standards_origin" || fail_setup "origin again"
+mkdir -p "$WORK/hung-bin" && cat >"$WORK/hung-bin/timeout" <<'HUNG' || fail_setup "hung timeout"
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$HUNG_ARGS"
+exit 124
+HUNG
+chmod +x "$WORK/hung-bin/timeout" || fail_setup "hung timeout"
+behind_review env HUNG_ARGS="$WORK/hung-args" PATH="$WORK/hung-bin:$PATH"
+says "the fetch of the standards' origin is bounded in time" "20 git -C" "$WORK/hung-args"
+never_says "and one that does not end in its bound says nothing of it" "behind their origin" \
+  "$WORK/behind.log"
+says "and the review goes on" "missing .review/gates.sh" "$WORK/behind.log"
+behind_review env
+says "a copy of the standards behind their origin is named with the count of commits" \
+  "The standards in CodingStandards/ are 2 commits behind their origin" "$WORK/behind.log"
+says "and with the copied files that changed" "     templates/agents/role.md" "$WORK/behind.log"
+never_says "but not with the others" "notes.md" "$WORK/behind.log"
+says "and the review goes on" "missing .review/gates.sh" "$WORK/behind.log"
+behind_review env
+says "it is said at every run while the copy is behind" \
+  "The standards in CodingStandards/ are 2 commits behind their origin" "$WORK/behind.log"
+(
+  cd "$WORK/standards-author" && printf 'yet more\n' >>notes.md && git commit -qam latest \
+    && git push -q origin HEAD:main 2>/dev/null
+) || fail_setup "latest standards"
+git -C "$standards_copy" merge -q --ff-only origin/HEAD || fail_setup "standards nearly updated"
+behind_review env
+says "one commit is said as one" \
+  "are 1 commit behind their origin" "$WORK/behind.log"
+git -C "$standards_copy" merge -q --ff-only origin/HEAD || fail_setup "standards updated"
+behind_review env
+never_says "a copy that is not behind says nothing of it" "behind their origin" "$WORK/behind.log"
+
 [ "$FAILURES" -eq 0 ] || { echo "$FAILURES case(s) failed"; exit 1; }
 echo "all cases behaved"

@@ -153,6 +153,11 @@ told, only this:
   and changes a person requested.
 - **The finished task**, at `ADVANCE=ask`.
 
+That the standards are behind is no stop: `review.sh` says it in a first line `The standards in
+<dir>/ are <n> commits behind their origin: …`, and the review goes on. The user is told it once,
+with the next message; whether to update is theirs to decide, and below the full cycle the update is
+theirs to make.
+
 A setting is told by what it does, in the user's words, never by its name: "the agent merges a
 finished task once its checks pass", not `LANDING=merge`; nor `WITH_RECORDS`, nor any other key.
 
