@@ -193,9 +193,9 @@ what each thing `/qa` left needs next and whose it is, and at the pull request l
 report, in several comments when it is long. The merge waits while a `/qa` since the newest one of
 the whole pull request left anything unproven or not checked: an unproven item goes back to whoever
 does the work, an item not checked because a tool or device failed is restored by the loop
-(`/maintain`, step 8), and what a second `/qa` of the whole pull request still leaves open is the
-user's to accept or not; the status lists the counts. What was put off until after the merge does
-not hold it.
+(task-loop.md, "The steps in detail", step 8), and what a second `/qa` of the whole pull request
+still leaves open is the user's to accept or not; the status lists the counts. What was put off
+until after the merge does not hold it.
 
 **After the merge.** `publish.sh` lists what `/qa` put off once the pull request is merged — by
 `--merge`, or at `pr` when it finds it merged — in `owed.json` in the folder it names:
