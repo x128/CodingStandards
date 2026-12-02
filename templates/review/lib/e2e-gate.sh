@@ -9,6 +9,11 @@
 # Usage, from the project root:
 #   e2e-gate.sh run <run-dir> [task-id]   runs .review/e2e.sh once per platform
 #                                         and writes <run-dir>/e2e.json
+#   e2e-gate.sh unreached <run-dir> [task-id]
+#                                         runs nothing and writes <run-dir>/e2e.json for
+#                                         a change that reaches none of E2E_PATHS of
+#                                         land.conf; review.sh decides that
+#                                         (change_reaches_app, common.sh)
 #   e2e-gate.sh check                     reads the newest e2e.json, runs nothing:
 #                                         of a run or of a repeat of its tests alone
 #                                         (<run>/e2e-again/<n>, review.sh)
@@ -36,9 +41,11 @@
 #      held the platform past E2E_WAIT, no hold on it could be made, or it did not
 #      end in E2E_TIMEOUT and left no failed test; nothing is known of the code
 #   1  no working harness, no test that ran, or a pipeline error
+# Exit codes, unreached: 0 the record is written; 1 it is not, or land.conf names no
+# E2E_PATHS.
 # Exit codes, check:
 #   0  the newest e2e.json had a harness on every platform the tree ships now,
-#      and its tests ran
+#      and its tests ran; or its change reached none of E2E_PATHS
 #   2  it did not, or the check itself could not run, with the reason on
 #      stderr — a PreToolUse hook blocks on 2 and lets any other code through
 #
@@ -64,12 +71,14 @@ hold_back() {
 }
 
 case "$MODE" in
-  run)   [ -n "$RUN_DIR" ] || { echo "usage: e2e-gate.sh run <run-dir> [task-id]" >&2; exit 1; }
+  run | unreached)
+         [ -n "$RUN_DIR" ] || { echo "usage: e2e-gate.sh $MODE <run-dir> [task-id]" >&2; exit 1; }
          mkdir -p "$RUN_DIR" || exit 1
          # Resolved before the cd below, as land.sh resolves its own arguments.
          RUN_DIR="$(abspath "$RUN_DIR")" || exit 1 ;;
   check) ;;
-  *)     echo "usage: e2e-gate.sh run <run-dir> [task-id] | e2e-gate.sh check" >&2; exit 1 ;;
+  *)     echo "usage: e2e-gate.sh run|unreached <run-dir> [task-id] | e2e-gate.sh check" >&2
+         exit 1 ;;
 esac
 
 PROJECT_ROOT="$(git rev-parse --show-toplevel)" || {
@@ -105,6 +114,7 @@ if [ "$MODE" = check ]; then
     "   only where they ran. The harness is a task of its own and comes first."
   RECORD="$(printf '%s' "$NEWEST" | jq -r '.file')"
   case "$(printf '%s' "$NEWEST" | jq -r '.status')" in
+    unreached) exit 0 ;;
     no-harness)
       hold_back "NO E2E HARNESS — the newest end-to-end run, $RECORD, found no working harness:" \
         "$(printf '%s' "$NEWEST" | jq -r '.reasons[]? | "   \(.)"')" \
@@ -260,6 +270,26 @@ QA_KNOWN="$(for record in "$REVIEW_DIR"/runs/*/qa.json; do
     jq -c --arg id "$TASK_ID" 'select(.task == $id) | [.failures[]?.case?]' "$record" 2>/dev/null
   done | jq -sc 'add // [] | map(select(type == "string" and test("^TC-[0-9]+$"))) | unique')" \
   || exit 1
+
+# A change that reaches none of E2E_PATHS: no test runs, and the record says so, bound to the
+# tree, the harness and the marks as a run's is, with the paths it was read against.
+if [ "$MODE" = unreached ]; then
+  PATHS="$(read_conf "$CONF" E2E_PATHS "")"
+  [ -n "$PATHS" ] || {
+    echo "   $CONF names no E2E_PATHS: every change reaches the app" >&2
+    exit 1
+  }
+  MARKED="$(printf '%s\n' "$MARKS" | marks_json)" || exit 1
+  jq -n --arg task "$TASK_ID" --arg fingerprint "$FINGERPRINT" --arg harness "$HARNESS_BEFORE" \
+        --argjson qa "$QA_KNOWN" --argjson marks "$MARKED" --argjson words "$CASE_DIGESTS" \
+        --arg paths "$PATHS" \
+    '{time: now, task: (if $task == "" then null else $task end),
+      fingerprint: $fingerprint, harness: $harness, platforms: [], qa_failures: $qa,
+      marks: $marks, cases: $words, status: "unreached", paths: $paths, reasons: [],
+      environment: [], busy: [], unmade: [], results: {}}' >"$RUN_DIR/e2e.json" || exit 1
+  echo "── e2e: not run — the change reaches none of E2E_PATHS ($PATHS)"
+  exit 0
+fi
 
 # One row per test case of the JUnit reports: `<classname>.<name>` TAB passed,
 # failed or skipped; and `#timestamp` TAB the time each testsuite gives. The

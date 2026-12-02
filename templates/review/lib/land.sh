@@ -148,7 +148,8 @@ say_after_merge_unsettled "$CONFIG"
 # ---------------------------------------------------------------------------
 # 1 to 5. The run is a completed review run (1) of THIS tree (2); its end-to-end
 #    tests passed on every platform the tree ships, through the harness as it is now,
-#    with every mark of qa/test-cases.md (3, end-to-end half); no accepted finding is
+#    with every mark of qa/test-cases.md, or its change reached none of E2E_PATHS as
+#    they still are (3, end-to-end half); no accepted finding is
 #    at or above its threshold (4) and no escalation waits for an answer (5). The
 #    checks are in common.sh, which publish.sh shares for the merge. At pr and merge
 #    there is no run yet: the review runs on the pull request this commit updates.

@@ -1046,6 +1046,47 @@ harness_blobs() {
   done | sort
 }
 
+# Whether a change reaches the app: change_reaches_app <land.conf> <diff-from> is 0 when it
+# does. E2E_PATHS of land.conf names, once for the project, the paths the end-to-end tests
+# depend on — globs as a task's scope has them, apart by blanks. A change reaches the app
+# when a file it changes since <diff-from>, or a new file, matches one of them, or is the
+# harness. A file that moved counts under both of its names, and a submodule under the
+# glob of what is inside it. With no E2E_PATHS every change reaches it, and so it does
+# while one of the globs matches no file of the project: a path written wrong would
+# otherwise be a change the tests never see, with nothing said. review.sh runs no
+# end-to-end test for a change that does not reach the app (e2e-gate.sh unreached).
+change_reaches_app() {
+  local paths files tracked file pattern
+  local -a patterns=()
+  paths="$(read_conf "$1" E2E_PATHS "")"
+  [ -n "$paths" ] || return 0
+  # read -a splits at the blanks and expands no glob against the files here.
+  read -r -a patterns <<<"$paths"
+  # What git cannot list reaches the app: the tests run rather than be skipped.
+  tracked="$(git -c core.quotePath=false ls-files)" || return 0
+  for pattern in "${patterns[@]}"; do
+    while IFS= read -r file; do
+      # shellcheck disable=SC2053
+      [[ "$file" != $pattern ]] && [[ "$file/" != $pattern ]] || continue 2
+    done <<<"$tracked"
+    echo "   E2E_PATHS of $1: $pattern matches no file of the project — every change runs the"\
+" end-to-end tests until it does" >&2
+    return 0
+  done
+  files="$(git -c core.quotePath=false diff --no-renames --name-only "$2")" || return 0
+  files="$files"$'\n'"$(git -c core.quotePath=false ls-files --others --exclude-standard)" \
+    || return 0
+  while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    ! is_harness "$file" || return 0
+    for pattern in "${patterns[@]}"; do
+      # shellcheck disable=SC2053
+      [[ "$file" != $pattern ]] && [[ "$file/" != $pattern ]] || return 0
+    done
+  done <<<"$files"
+  return 1
+}
+
 # The paths on stdin that no glob of the task's scope matches. In bash pattern matching `*`
 # also matches `/`, so `src/*` covers nested paths — write scopes accordingly.
 outside_scope() {
@@ -1146,6 +1187,7 @@ run_result() {
       no-test) printf '; no end-to-end test ran' ;;
       environment) printf '; the end-to-end tests could not run' ;;
       no-harness) printf '; no end-to-end harness' ;;
+      unreached) printf '; no end-to-end test: the change does not reach the app' ;;
       *) printf '; the end-to-end tests have not run' ;;
     esac
     echo
@@ -1894,9 +1936,20 @@ run_reviewed_this_tree() {
 #    review.sh, and condition 2 binds that run to this tree, the harness included: a change to
 #    the harness is in the reviewed diff and lands with the task. What is read is the newest
 #    try of the run's tests, a repeat of them on the same work included (run_e2e_record).
+#    A change that reached none of E2E_PATHS ran no test (e2e-gate.sh unreached): its record
+#    holds while the tree and E2E_PATHS are as the review found them.
 run_e2e_passed() {
   local run="$1" fingerprint="$2" platforms_now record
   record="$(run_e2e_record "$run")"
+  if jq -e '.status == "unreached"' "$record" >/dev/null 2>&1; then
+    jq -e --arg fingerprint "$fingerprint" \
+      --arg paths "$(read_conf .review/land.conf E2E_PATHS "")" \
+      '.fingerprint == $fingerprint and .paths == $paths' "$record" >/dev/null 2>&1 || \
+      refuse 3 "this run ran no end-to-end test, since the change reached none of E2E_PATHS, "\
+"and E2E_PATHS of .review/land.conf has changed since — review again"
+    marks_checked_by_run "$run"
+    return 0
+  fi
   platforms_now="$(platforms | jq -R . | jq -sc .)"
   jq -e --arg fingerprint "$fingerprint" --argjson need "$platforms_now" \
     '.status == "pass" and .fingerprint == $fingerprint and (($need - .platforms) | length) == 0' \
