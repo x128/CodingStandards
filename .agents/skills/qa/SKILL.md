@@ -21,7 +21,9 @@ the evidence. It never fixes anything: the report goes to whoever does the work.
 gets past it is a defect of this skill too, and the skill is corrected and replayed on that defect
 ("When a defect got past").
 
-It needs the project's requirements and tracker; a simulator, emulator or device for each platform
+It reads the project's requirements and tracker where there are; without a tracker the task's exit
+criteria are those the user gave, in the pull request's description at the pull request levels. It
+needs a simulator, emulator or device for each platform
 the project ships, taken with `device.sh take` and given back with `device.sh release`; `ffmpeg`;
 and the platform's command-line tools (`xcrun simctl`, `adb`). A check whose tool or device is
 missing is reported as not checked, never as passed. A check that can be made only once the change

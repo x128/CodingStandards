@@ -721,7 +721,8 @@ MERGE_ARGUMENTS=(--repo "$REPOSITORY" --squash --match-head-commit "$HEAD_COMMIT
 if ! MERGE_OUTPUT="$(gh pr merge "$PR_URL" "${MERGE_ARGUMENTS[@]}" 2>&1)"; then
   # gh tidies up after the merge, and can fail there with the pull request already
   # merged. The question is what happened to it, and, where it is not merged, whether it
-  # conflicts with the base branch: that merge is no step of the loop.
+  # conflicts with the base branch: the agent merges the base in, as the full cycle lets it,
+  # and the merged-in work is published, reviewed and checked again.
   # Neither the merge nor the look at it got an answer: whether it is merged is told when
   # GitHub answers, by the path of a merged pull request above. Nothing of it is kept.
   PR_AFTER="$(gh pr view "$PR_URL" --repo "$REPOSITORY" --json state,mergeable 2>/dev/null)" ||
@@ -734,8 +735,8 @@ if ! MERGE_OUTPUT="$(gh pr merge "$PR_URL" "${MERGE_ARGUMENTS[@]}" 2>&1)"; then
   if [ "$PR_STATE" != "MERGED" ]; then
     [ "$(printf '%s' "$PR_AFTER" | jq -r '.mergeable' 2>/dev/null)" != "CONFLICTING" ] || \
       waiting "gh did not merge $PR_URL: $MERGE_OUTPUT" \
-        user:only-theirs "merge $BASE into $BRANCH: the pull request conflicts with it; the "\
-"loop then publishes, reviews and checks it again"
+        loop "merge $BASE into $BRANCH, a merge and never a rebase: the pull request conflicts "\
+"with it; then publish.sh, a review and /qa again"
     waiting "gh did not merge $PR_URL: $MERGE_OUTPUT" \
       loop "gh's reason is above; run publish.sh --merge again once it no longer holds"
   fi

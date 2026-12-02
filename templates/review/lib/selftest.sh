@@ -6210,9 +6210,9 @@ says "trying the merge again is the loop's" \
   "   The loop goes on: gh's reason is above; run publish.sh --merge again once it no longer "\
 "holds" "$WORK/publish.log"
 on_pull_request 1 '.mergeable = "CONFLICTING"'
-publish "a merge gh refuses for a conflict is the user's" 5 \
-  "   For the user, only they can: merge main into task/T-001: the pull request conflicts "\
-"with it" --merge
+publish "a merge gh refuses for a conflict is the loop's: the full cycle lets the agent merge" 5 \
+  "   The loop goes on: merge main into task/T-001, a merge and never a rebase: the pull "\
+"request conflicts with it" --merge
 on_pull_request 1 '.mergeable = "MERGEABLE"'
 rm "$GH_STATE/refuses-merge"
 publish "publish.sh finishes the merge once nothing stands in the way" 0 "merged T-001" --merge

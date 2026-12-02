@@ -30,13 +30,14 @@ project up to use those standards.
 2. Complete this project's AGENTS.md as Step 4 of the planning guide shows.
 3. Run /maintain --init to set up the review loop: detect the stack, fill in .review/gates.sh,
    and wire permissions.
-4. Stop and list the files of the first commit for me to commit: the requirements, the plan, the
-   tracker, AGENTS.md, .claude/skills/, .agents/skills/, and the files /maintain --init wrote.
-   No feature code is in them.
+4. The first commit: the requirements, the plan, the tracker, AGENTS.md, .claude/skills/,
+   .agents/skills/, and the files /maintain --init wrote. No feature code is in them. If my answer
+   to "Who writes to git" is the full cycle, make it yourself through a pull request and merge it
+   once its checks pass; otherwise stop and list its files for me to commit.
 
-Report back, starting with what I have to do: the files to commit, and any check you could not
-fill and why. Then the requirements, plan and tracker paths, the five checks that run on every
-task with their commands, and the risk paths. Do not write any feature code yet.
+Report back, starting with what I have to do, if anything: the files to commit, and any check you
+could not fill and why. Then the requirements, plan and tracker paths, the five checks that run on
+every task with their commands, and the risk paths. Do not write any feature code yet.
 ```
 
 **The first item of the prompt produces files**: planning that stays in the conversation leaves
@@ -59,7 +60,7 @@ MyApp/
 │   ├── skills/            # links to CodingStandards/.agents/skills/
 │   ├── agents/            # from templates/agents/
 │   ├── agents.conf        # from templates/agents/
-│   └── settings.json      # write-git deny list
+│   └── settings.json      # permissions; below the full cycle, the write-git deny list
 ├── .review/               # from templates/review/project/
 └── qa/
     └── test-cases.md      # kept by /qa, in the form of templates/qa/

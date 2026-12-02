@@ -666,9 +666,9 @@ JQ_LANDED_SINCE='def landed_since($after):
 # what the branch holds. What the remote has is what it says now, as far as those
 # commits are known here, and what this repository last heard from it. At merge
 # nobody looks, so it is everything not yet on the base branch. A merge commit
-# counts as neither: agents cannot make one, it is how a person brings the base into
-# a branch that conflicts with it, and the commits it brings in from anywhere else
-# are listed themselves.
+# counts as neither: it is how the base is brought into a branch that conflicts with
+# it, by a person, or by the agent at the full cycle (below it agents cannot make one),
+# and the commits it brings in from anywhere else are listed themselves.
 commits_no_landing_made() {
   local level="$1" remote="$2" base="$3" published commit
   if [ "$level" = "merge" ] && git show-ref --verify --quiet "refs/remotes/$remote/$base"; then

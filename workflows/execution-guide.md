@@ -15,8 +15,8 @@ document does not describe it.
 
 - **By hand** — the user writes the code. Nothing here constrains that; the rules describe what
   makes a task finished, not who types.
-- **On request** — Claude implements, presents, the user reviews and commits (see "Who writes to
-  git").
+- **On request** — Claude implements, presents, the user reviews and commits, or at the full cycle
+  asks Claude to commit (see "Who writes to git").
 - **Through the loop** — where a project has `.review/`, this is the default path for task work,
   with or without the skill name being typed. See `task-loop.md`.
 
@@ -51,7 +51,7 @@ happens through the landing contract instead of by hand, and before the user loo
 opens a pull request, before the review too, which runs on it; where the last of its options lets
 the loop merge, so does the merge into main. That order is what the user chose with that answer. Who
 decides that the task is finished — step 4 — never moves: an objection to a task already in main is
-a new task on top of it, or a revert the user makes.
+a new task on top of it, or a revert the user makes or asks for.
 
 ---
 
@@ -67,25 +67,37 @@ seem small or related, each one goes through the full cycle. No exceptions.
 The project decides, and records its answer to "Who writes to git" in its `AGENTS.md`
 ([planning-guide.md](./planning-guide.md)): agents only read git and the user commits; or the loop
 takes a finished task further, through `land.sh` and `publish.sh` (below): it commits and pushes a
-branch, it also opens a pull request, or it also merges that pull request. Those answers are about
-the loop, in a project that has it. Everywhere else, and at every answer, git is read-only for
-agents. It is the user's preference, not a rule of these standards, and the user may change it.
-Before it presents its first finished work, the agent asks that question (planning-guide.md, "Three
-questions of every project") if it is not answered, and writes the answer into `AGENTS.md`. When the
-user asks in chat for a commit, give the files and the message; the user makes it.
+branch, it also opens a pull request, or, the full cycle, it also merges that pull request. It is
+the user's preference, not a rule of these standards, and the user may change it. Before it presents
+its first finished work, the agent asks that question (planning-guide.md, "Three questions of every
+project") if it is not answered, and writes the answer into `AGENTS.md`.
 
+**At the full cycle nothing forbids the agent git or `gh`.** It commits and opens the pull request
+itself: in the loop through `land.sh`, `publish.sh` and `pr-post.sh`, which do those steps of a
+task; outside them with git and `gh` — the first commit and pull request of the setup, a commit the
+user asks for in chat, made on a branch and brought to main by a pull request like any change, the
+checkout moved back to the updated base branch after a merge. One rule holds instead of a ban: the
+main branch (main or master) takes changes only through a pull request, merged once all its gates
+have passed — never a commit or a push onto it, never a force push, never history rewritten that a
+remote already has. Where the host protects a branch, its protection of the main branch holds this;
+where it does not, the process alone holds it: a free plan of GitHub does not protect a branch of a
+private repository.
+
+**At the other answers** the loop's scripts are the only way an agent writes to git, as far as the
+answer goes, and a commit the user asks for in chat is theirs: give the files and the message.
 Outside `land.sh` and `publish.sh`, `pr-post.sh` on the loop's own pull request, and `/research`'s
-own `land.sh` for its folder where the user answered that it commits, git is read-only for agents:
+own `land.sh` for its folder where the user answered that it commits, git is read-only for agents.
+The rest of this section is about those answers.
 
 These rules are about the project's repository and its submodules. A test script
 that builds a throwaway repository in a temporary folder and deletes it
 (`templates/review/lib/selftest.sh`) writes no git the user owns.
 
 **Never run a git command that changes anything.** Not `add`, `commit`, `reset`, `checkout`,
-`switch`, `restore`, `stash`, `rm`, `mv`, `branch`, `merge`, `rebase`, `push`, `pull`, `tag`, or
-`clean`. Read-only only: `status`, `diff`, `log`, `show`, `blame`, and `remote` to list the remotes.
-The same goes for `gh`: never `gh pr create`, `merge`, `close` or `edit`, `gh api`, or `gh repo`;
-`gh pr view`, `gh pr checks` and `gh auth status` only read.
+`switch`, `restore`, `stash`, `rm`, `mv`, `branch`, `merge`, `rebase`, `push`, `pull`, `fetch`,
+`tag`, or `clean`. Read-only only: `status`, `diff`, `log`, `show`, `blame`, and `remote` to list
+the remotes. The same goes for `gh`: never `gh pr create`, `merge`, `close` or `edit`, `gh api`, or
+`gh repo`; `gh pr view`, `gh pr checks` and `gh auth status` only read.
 
 This includes tidying up. A messy `git status` after moving files is the
 user's to read, not yours to clean. Staging is part of how the user reviews
@@ -122,15 +134,15 @@ only through a pull request, never a direct commit
 
 Everything about the loop's landing is what makes it different from an agent running `git commit`:
 it is delegated in advance, narrow in what it can do, revocable, and auditable in the commit
-trailers. **Nothing generalizes from it.** In a chat session, and everywhere outside the loop, git
-is read-only for agents whatever the answer says — including "just staging" and "just tidying
-up".
+trailers. **Nothing generalizes from it.** Below the full cycle, in a chat session and everywhere
+outside the loop, git is read-only for agents — including "just staging" and "just tidying up".
 
 ### The task boundary belongs to the user
 
-By hand or on request, the user reviews the diff and commits it. Through the loop, the user reviews
-**the finished task** — what changed and what the checks showed — and the maintainer commits it
-where the answer lets the loop commit; otherwise the user does.
+By hand or on request, the user reviews the diff and commits it, or at the full cycle asks the agent
+to. Through the loop, the user reviews **the finished task** — what changed and what the checks
+showed — and the maintainer commits it where the answer lets the loop commit; otherwise the user
+does.
 
 The unit of review differs; the authority does not. The user, never the agent, decides that a task
 is genuinely done and that work may continue. The maintainer may only stop asking for a category of

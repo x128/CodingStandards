@@ -130,7 +130,8 @@ use cases, such as command handlers.
   yourself.
 - *Full cycle up to the main branch (main or master)*: the agent commits, pushes, opens a pull
   request, fixes what the review and QA find and merges it into main as one commit. You look when
-  you want to.
+  you want to. Main takes changes only through a pull request; on a free plan of GitHub a private
+  repository has no protection of its branches, and then only the agent's process holds this.
 
 ---
 
@@ -485,8 +486,9 @@ Create the project-level artifacts that complete the planning process.
    or remote URL, the repo folder name, or `git config`. Offering a guess as a ready-made option is
    the same mistake as writing one: it reads as already established, and it propagates into signing
    and every import.
-2. **Add `x128/CodingStandards` as a git submodule** — the user does it; agents never write to git
-   outside `land.sh` and `publish.sh`, and those only land a task
+2. **Add `x128/CodingStandards` as a git submodule** — the user does it, or at the full cycle the
+   agent; below the full cycle agents never write to git outside `land.sh` and `publish.sh`, and
+   those only land a task
 3. **Complete `AGENTS.md`** at the project root. Above the section of Step 1 it says what the
    product is and where the requirements, the plan and the tracker are, and has one line pointing at
    the standards. It is read on every request, so above that section it holds only this:
@@ -507,9 +509,10 @@ Create the project-level artifacts that complete the planning process.
    Link the skills into `.agents/skills/` and `.claude/skills/` as
    [.agents/skills/README.md](../.agents/skills/README.md), "Setup", says.
 
-4. **The user commits the requirements, the plan, the tracker, `AGENTS.md`, `.claude/skills/`,
-   `.agents/skills/`, and the files `/maintain --init` wrote if it ran, before a line of product
-   code exists.** They are the first commit.
+4. **The requirements, the plan, the tracker, `AGENTS.md`, `.claude/skills/`, `.agents/skills/`,
+   and the files `/maintain --init` wrote if it ran are committed before a line of product code
+   exists.** They are the first commit: the user's, or at the full cycle the agent's, through a pull
+   request merged once its checks pass (task-loop.md, "Setting the Loop Up", step 7).
 
    **The failure to guard against is planning that never leaves the conversation.** Steps 0–3 can be
    run entirely in dialogue: the questions get asked, the answers are good, a complete plan takes
