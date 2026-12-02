@@ -1085,8 +1085,9 @@ So the pipeline splits by ownership:
 
 | Part | Lives in | Edited | Why there |
 |------|----------|--------|-----------|
-| `review.sh`, `land.sh`, `publish.sh`, `pr-post.sh`, `device.sh`, `setup-check.sh`, `triage.py`, prompts, schemas | submodule — `CodingStandards/templates/review/lib/` | Never | Identical everywhere; `land.sh`, `publish.sh` and `pr-post.sh` in particular must not be widened by a project |
+| `review.sh`, `e2e-gate.sh`, `land.sh`, `publish.sh`, `pr-post.sh`, `device.sh`, `setup-check.sh`, `export-version.sh`, `common.sh`, `selftest.sh`, `triage.py`, prompts, schemas | submodule — `CodingStandards/templates/review/lib/` | Never | Identical everywhere; `land.sh`, `publish.sh` and `pr-post.sh` in particular must not be widened by a project |
 | `gates.sh` | project — `.review/` | Always | Encodes the stack — the one language-specific file |
+| `e2e.sh` | project — `.review/` | With the app | The end-to-end tests of one platform; its stub never passes |
 | `review-policy.md` | project — `.review/` | Constantly | Your taste, this codebase |
 | `land.conf` | project — `.review/` | Rarely | Landing and advancing switches |
 | `agents.conf` | project — `.claude/` | Rarely | The model and effort of each role |
@@ -1099,6 +1100,7 @@ my-project/
 │   └── templates/review/
 │       ├── lib/                       # runs from here
 │       │   ├── review.sh              # one review pass (gates, review, triage)
+│       │   ├── e2e-gate.sh            # the end-to-end tests of a run, once per platform
 │       │   ├── land.sh                # the only thing that commits a task
 │       │   ├── publish.sh             # the only thing that pushes a task, opens or merges its
 │       │   │                          # pull request
@@ -1106,6 +1108,7 @@ my-project/
 │       │   ├── device.sh              # the hold on a platform for a check that drives a
 │       │   │                          # device by hand
 │       │   ├── setup-check.sh         # whether the loop is set up, and what is missing
+│       │   ├── common.sh              # what the scripts share: the conditions, the config
 │       │   ├── selftest.sh            # review.sh and the scripts that write, on throwaway repos
 │       │   ├── export-version.sh      # one version of the project into a folder of its own
 │       │   ├── triage.py              # you answer findings — terminal or browser
@@ -1113,7 +1116,8 @@ my-project/
 │       │   └── schemas/*.json
 │       └── project/                   # copied once into .review/
 ├── .review/                           # yours, versioned in this repo
-│   ├── gates.sh                       # ← the only file you must fill in
+│   ├── gates.sh                       # ← the five checks of your stack: fill it in
+│   ├── e2e.sh                         # ← the end-to-end tests of one platform: fill it in
 │   ├── land.conf                      # ← LANDING / ADVANCE switches
 │   ├── review-policy.md               # ← grows with every disagreement
 │   ├── current-task.json              # the task in flight — scope, exit criteria
