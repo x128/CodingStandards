@@ -19,7 +19,9 @@
 set -uo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
-WORK="$(mktemp -d)"
+# The real path, with no link in it: the scripts print real paths, and the cases compare them as
+# strings. On macOS mktemp gives /var/folders/…, a link to /private/var/folders/….
+WORK="$(cd "$(mktemp -d)" && pwd -P)" || { echo "setup failed: no temporary folder"; exit 1; }
 trap 'rm -rf "$WORK"' EXIT
 FAILURES=0
 
