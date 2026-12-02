@@ -42,13 +42,10 @@ What that gets you, and what still needs your judgment:
 4. **Check the agent CLI flags** in `lib/review.sh` against your installed versions. The model and
    effort of each role are in `.claude/agents.conf` ([task-loop.md](../workflows/task-loop.md),
    "Models").
-5. **Deny write-git in `.claude/settings.json`, below the full cycle.** The reviewer subagent holds
-   `Bash` so it can verify claims, and `Bash` reaches `git commit`. Deny every mutating `git` and
-   `gh` command and pre-approve the three scripts that are allowed to write — `land.sh`,
-   `publish.sh` and `pr-post.sh`. At the full cycle, answer (d), the agent commits and opens the
-   pull request itself: the block goes in without the `git` and `gh` lines of its `deny`, and with
-   git and `gh` allowed as a whole. The block is in
-   [task-loop.md](../workflows/task-loop.md#landing).
+5. **Add the permissions** of `review/project/settings.example.json` to `.claude/settings.json`: the
+   deny list of the `git` and `gh` commands that write, and the three scripts allowed to write. At
+   the full cycle, answer (d), without the `git` and `gh` lines of its `deny`, and with git and `gh`
+   allowed as a whole ([task-loop.md](../workflows/task-loop.md#permissions)).
 6. **Set `LANDING` in `.review/land.conf`** from the answer to "Who writes to git": (a) `off`,
    (b) `push`, (c) `pr`, (d) `merge`. `/maintain --init` does this, and items 1 and 5.
 
@@ -102,6 +99,7 @@ and needs no override.
 | `review/project/land.conf` | project | Landing and advancing switches |
 | `review/project/task.example.json` | project | Task contract format: scope and exit criteria |
 | `review/project/escalations-answered.example.json` | project | How the answer to an escalation is recorded |
+| `review/project/settings.example.json` | project | The permissions the setup adds to `.claude/settings.json` below the full cycle |
 | `review/project/answers.example.json` | project | How the answer to a finding is recorded, for the pull request |
 | `review/project/decisions/` | project | Decision log format (training data) |
 | `review/project/eval/` | project | The format of the golden set: your verdicts, which `/policy --eval` runs the maintainer against |

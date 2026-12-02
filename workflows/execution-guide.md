@@ -17,10 +17,9 @@ document does not describe it.
   makes a task finished, not who types.
 - **On request** — Claude implements, presents, the user reviews and commits, or at the full cycle
   asks Claude to commit (see "Who writes to git").
-- **Through the loop** — where the loop is set up, this is the default path for task work, with or
-  without the skill name being typed. Whether it is set up is told by `setup-check.sh` over the
-  whole set the loop needs, never by one file; a request to work by the loop where it is not set up
-  starts with the setup. See `task-loop.md`.
+- **Through the loop** — where the loop is set up (`setup-check.sh` says), this is the default path
+  for task work, with or without the skill name being typed; a request to work by the loop where it
+  is not set up starts with the setup. See `task-loop.md`.
 
 Default means default: any change can be made outside the loop on request,
 without a reason. "Just make this change", "skip the review", "I'll write it
@@ -74,16 +73,14 @@ the user's preference, not a rule of these standards, and the user may change it
 its first finished work, the agent asks that question (planning-guide.md, "Three questions of every
 project") if it is not answered, and writes the answer into `AGENTS.md`.
 
-**At the full cycle nothing forbids the agent git or `gh`.** It commits and opens the pull request
-itself: in the loop through `land.sh`, `publish.sh` and `pr-post.sh`, which do those steps of a
-task; outside them with git and `gh` — the first commit and pull request of the setup, a commit the
-user asks for in chat, made on a branch and brought to main by a pull request like any change, the
-checkout moved back to the updated base branch after a merge. One rule holds instead of a ban: the
-main branch (main or master) takes changes only through a pull request, merged once all its gates
-have passed — never a commit or a push onto it, never a force push, never history rewritten that a
-remote already has. Where the host protects a branch, its protection of the main branch holds this;
-where it does not, the process alone holds it: a free plan of GitHub does not protect a branch of a
-private repository.
+**At the full cycle nothing forbids the agent git or `gh`.** A task still lands through `land.sh`,
+`publish.sh` and `pr-post.sh`; outside a task the agent uses git and `gh` itself: the setup's first
+commit, a commit or a revert the user asks for in chat, the checkout moved to the updated base
+branch. One rule holds instead of a ban: the main branch takes changes only through a pull request,
+merged once its gates have passed — never a commit or a push onto it, never a force push, never
+history rewritten that a remote has. The host's protection of the branch holds this where there is
+one, the process where there is none: a free plan of GitHub does not protect a branch of a private
+repository.
 
 **At the other answers** the loop's scripts are the only way an agent writes to git, as far as the
 answer goes, and a commit the user asks for in chat is theirs: give the files and the message.
@@ -179,9 +176,8 @@ Their assignment names the task and the standards they follow — these document
 that the standards lack goes to the user first. The one exception is a measurement of these
 standards, whose skill lists the rules its assignments add.
 
-A task given to another session goes there through `/maintain`, which carries it to the end, at the
-full cycle the merge, or to the line that names what keeps it from being merged. The session that
-gave it does not carry it: nothing in the task waits for that session to wake.
+A task given to another session goes there through `/maintain`, which carries it to the merge or to
+the line that names what keeps it from being merged; nothing waits for the giving session.
 
 In a project with the task loop, each agent runs on the model and effort of its role in
 `.claude/agents.conf` (task-loop.md, "Models"), passed when it starts. Before agents start, the user
