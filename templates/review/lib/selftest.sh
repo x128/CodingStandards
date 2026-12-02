@@ -7253,6 +7253,176 @@ land_change "with no main and no answer from the remote the base branch is maste
   "landed T-001 on task/T-001" pr
 holds "the pull request goes to master" gh_called "--base master --head task/T-001"
 
+# The kind of work. A project of its own, whose app is src/ and whose E2E_PATHS say so: a
+# change of docs/ alone runs no end-to-end test, and the harness, which notes each run in
+# KIND_TOUCHED, is not called. A task of the category document is answer work: a finding
+# holds it only as an error in an answer (blocker), and the second review in a row that
+# accepts none ends the rounds. kind_review <task> <category> <severity or -> <line> runs
+# one review after a change of docs/notes.md, its finding at the line given.
+kind_project="$WORK/kind-project"
+mkdir -p "$kind_project/.review" "$kind_project/src" "$kind_project/docs" "$kind_project/qa" \
+  || fail_setup "kind-project"
+cd "$kind_project" || fail_setup "cd kind-project"
+git init -q -b main && git config user.email selftest@example.com \
+  && git config user.name selftest || fail_setup "git init kind-project"
+printf -- '- **TC-001 Answer.** Open the app: it shows 42. — e2e: `AnswerE2E.shows42`\n' \
+  >qa/test-cases.md && cp "$WORK/e2e.green" .review/e2e.sh || fail_setup "kind-project harness"
+printf 'fun answer() = 42\n' >src/answer.kt && printf 'plugins {}\n' >build.gradle \
+  && printf 'fun other() = 0\n' >src/other.kt || fail_setup "kind-project files"
+for line in $(seq 9); do printf 'Note %s.\n' "$line"; done >docs/notes.md
+git add . && git commit -q -m start || fail_setup "kind-project commit"
+cp "$WORK/gates.before-rounds" .review/gates.sh && printf '# Review Policy\n' \
+  >.review/review-policy.md || fail_setup "kind-project gates"
+kind_conf() {
+  printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nE2E_PATHS="src/* build.gradle"\n' \
+    >.review/land.conf
+}
+kind_conf
+KIND_TOUCHED="$WORK/kind-touched"
+kind_review() {
+  local task_id="$1" category="$2" severity="$3" at="${4:-1}"
+  [ -f ".review/$task_id.json" ] || printf '{"id": "%s", "title": "Notes", "category": "%s", '\
+'"scope": ["docs/*", "src/*"], "exit_criteria": []}' "$task_id" "$category" \
+    >".review/$task_id.json"
+  mkdir -p ".review/runs/0-qa-$task_id"
+  printf '{"task": "%s", "failures": []}' "$task_id" >".review/runs/0-qa-$task_id/qa.json"
+  printf 'More.\n' >>docs/notes.md
+  if [ "$severity" = - ]; then
+    printf '{"findings":[]}' >"$WORK/reviewer.json"
+    printf '{"verdicts":[]}' >"$WORK/maintainer.json"
+  else
+    printf '{"findings":[{"id":"F-001","file":"docs/notes.md","line":%s,"code_quote":"Note %s.",'\
+'"category":"bug","severity":"major","confidence":"confirmed",'\
+'"evidence":"the note says the opposite of the source it cites"}]}' "$at" "$at" \
+      >"$WORK/reviewer.json"
+    printf '{"verdicts":[{"finding_id":"F-001","verdict":"accept","severity":"%s",'\
+'"decision_rule":"no-rule-fired","reason":"the source says otherwise"}]}' "$severity" \
+      >"$WORK/maintainer.json"
+  fi
+  rm -f "$KIND_TOUCHED"
+  E2E_TOUCH="$KIND_TOUCHED" REVIEWER_CMD="cat $WORK/reviewer.json #" \
+    MAINTAINER_CMD="cat $WORK/maintainer.json #" \
+    "$LIB_DIR/review.sh" --task-file ".review/$task_id.json" >"$WORK/run.log" 2>&1
+}
+kind_case() {
+  local name="$1" expected_exit="$2" expected_line="$3"; shift 3
+  kind_review "$@"
+  check "$name" "$expected_exit" "$expected_line" $? "$WORK/run.log"
+}
+kind_land() {
+  "$LIB_DIR/land.sh" --task-file ".review/$2.json" --run "$(newest_run)" >"$WORK/land.log" 2>&1
+  check "$1" "$3" "$4" $? "$WORK/land.log"
+}
+harness_ran() {
+  local ran=false
+  [ ! -e "$KIND_TOUCHED" ] || ran=true
+  if [ "$ran" = "$2" ]; then
+    echo "ok    $1"
+  else
+    echo "FAIL  $1"
+    FAILURES=$((FAILURES + 1))
+  fi
+}
+
+kind_case "a change that reaches none of E2E_PATHS runs no end-to-end test" 0 \
+  "e2e: not run — the change reaches none of E2E_PATHS" T-200 document -
+harness_ran "and the harness is not called" false
+REVIEWER_CMD="cat $WORK/reviewer.json #" MAINTAINER_CMD="cat $WORK/maintainer.json #" \
+  "$LIB_DIR/review.sh" --task-file .review/T-200.json >"$WORK/run.log" 2>&1
+check "a run on the same work after it is no repeat of tests that never ran" 0 \
+  "e2e: not run — the change reaches none of E2E_PATHS" $? "$WORK/run.log"
+never_says "and does not say the work is reviewed already" "this work is reviewed already" \
+  "$WORK/run.log"
+unlisted_reaches_app() {
+  ( . "$LIB_DIR/common.sh" && change_reaches_app .review/land.conf no-such-revision ) \
+    >/dev/null 2>&1
+}
+holds "a change that git cannot list reaches the app: its tests run" unlisted_reaches_app
+e2e_check "/qa may go on after a change that reached no end-to-end test" 0 "check exited 0"
+kind_land "such a change lands" T-200 0 "Exit-Criteria: 0 verified"
+printf 'THRESHOLD=major\nLANDING=off\nE2E_PATHS="src/*"\n' >.review/land.conf
+kind_land "a landing refuses once E2E_PATHS changed after the review" T-200 3 \
+  "E2E_PATHS of .review/land.conf has changed since"
+kind_conf
+printf 'fun answer() = 43\n' >src/answer.kt
+kind_case "a change of the app runs the end-to-end tests" 0 "e2e: pass" T-201 bugfix -
+harness_ran "and the harness is called" true
+git checkout -q -- src/answer.kt
+printf '# a change of the harness\n' >>.review/e2e.sh
+kind_case "a change of the harness runs them too" 0 "e2e: pass" T-202 document -
+git checkout -q -- .review/e2e.sh
+printf 'E2E_PATHS=""\nTHRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
+kind_case "with no E2E_PATHS every change runs them" 0 "e2e: pass" T-203 document -
+kind_conf
+git mv src/answer.kt docs/answer.md || fail_setup "moved app file"
+kind_case "a file of the app that moved out of its paths runs them" 0 "e2e: pass" T-204 bugfix -
+git mv docs/answer.md src/answer.kt || fail_setup "app file back"
+printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nE2E_PATHS="src/ build.gradle"\n' \
+  >.review/land.conf
+kind_case "a path of E2E_PATHS that matches no file runs them on every change" 0 "e2e: pass" \
+  T-205 document -
+says "and the run says which path" "src/ matches no file of the project" "$WORK/run.log"
+kind_conf
+
+kind_case "answer work: a review with no error in an answer sends its findings to the executor" \
+  3 "answer work: no error in an answer to an exit criterion — fix these" T-210 document major 1
+says "the maintainer is told the task is answer work" "## This task is answer work" \
+  "$(newest_run)/maintainer-prompt.md"
+kind_case "the second such review in a row ends the rounds" 0 \
+  "the rounds end here; its 1 finding(s) are recorded in optional.json" T-210 document major 7
+says "and accepts none" "accepted (>= major): 0" "$WORK/run.log"
+holds "the run keeps how many it recorded" jq_true '.recorded == 1' "$(newest_run)/meta.json"
+kind_land "the task lands with its findings recorded" T-210 0 "Exit-Criteria: 0 verified"
+kind_case "answer work: an error in an answer holds the task" 3 "accepted (>= major): 1" \
+  T-211 research blocker 1
+kind_case "and goes on holding it in the next review" 3 "accepted (>= major): 1" \
+  T-211 research blocker 7
+kind_case "a review with no error in an answer after one with an error is the first in a row" 3 \
+  "fix these, and a second review like this ends the rounds" T-211 research major 1
+kind_case "the code's work: a review with a finding goes to the executor" 3 \
+  "accepted (>= major): 1" T-212 bugfix major 1
+kind_case "and so does the next one, as before" 3 "accepted (>= major): 1" T-212 bugfix major 7
+never_says "with nothing said of answer work" "answer work" "$WORK/run.log"
+never_says "nor to the maintainer" "## This task is answer work" \
+  "$(newest_run)/maintainer-prompt.md"
+printf 'fun answer() = 44\n' >src/answer.kt
+kind_case "a task of an answer category whose change reaches the app is no answer work" 3 \
+  "accepted (>= major): 1" T-214 document major 1
+kind_case "and its second review holds it as the code's work" 3 "accepted (>= major): 1" \
+  T-214 document major 7
+never_says "and nothing is said of answer work there" "answer work" "$WORK/run.log"
+git checkout -q -- src/answer.kt
+printf 'ANSWER_CATEGORIES=none\n' >>.review/land.conf
+kind_case "ANSWER_CATEGORIES=none makes no task answer work" 3 "accepted (>= major): 1" \
+  T-213 document major 1
+kind_case "and its second review holds the task as before" 3 "accepted (>= major): 1" \
+  T-213 document major 7
+cd "$WORK" || fail_setup "cd back"
+
+# On the pull request, a change that reaches none of E2E_PATHS: its review posts the tests as
+# not run and holds nothing, its summary and the runs of the description say why, and the
+# merge goes on (M2).
+published_project origin
+land_change "a pull request whose change reaches none of E2E_PATHS" 0 \
+  "pull request: https://example.test/pull/1" pr 'E2E_PATHS=".review/e2e.sh"'
+pr_review "its review runs no end-to-end test" 0 \
+  "e2e: not run — the change reaches none of E2E_PATHS"
+holds "the tests' status is green" status_is loop/e2e-app success
+holds "and says they did not run and why" status_says loop/e2e-app \
+  "not run: the change does not reach the app"
+holds "the summary of the review says so" posted \
+  "The end-to-end tests did not run: the change reaches none of the paths they depend on"
+qa_checked
+holds "the runs of the description say it" jq_true '.[0].body
+  | contains("no end-to-end test: the change does not reach the app")' "$GH_STATE/prs.json"
+publish "the merge is not held by tests that did not run" 0 "ready to merge" --check
+set_level pr 'E2E_PATHS="src/*"'
+publish "once E2E_PATHS changed the merge waits for a review" 3 \
+  "E2E_PATHS of .review/land.conf has changed since" --check
+pr_post "and the statuses posted again" 0 "statuses posted" statuses
+holds "say the tests' status no longer holds" status_is loop/e2e-app failure
+cd "$WORK" || fail_setup "cd back"
+
 rules_in_prompt="$(grep -oE '\(`[a-z-]+`\)' "$LIB_DIR/prompts/maintainer.md" \
   | tr -d '()`' | sort -u)"
 rules_in_schema="$(jq -r '.properties.verdicts.items.properties.decision_rule.enum[]' \

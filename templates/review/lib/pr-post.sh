@@ -463,13 +463,22 @@ post_statuses() {
   # pending: nothing is known of the code, and the next run on the same work repeats the
   # tests. A platform that passed fails while the harness is not as it ran or a mark of
   # qa/test-cases.md names a test the run was not checked against. A record with no outcome
-  # of its platforms is read by the status of the whole run.
+  # of its platforms is read by the status of the whole run. A change that reached none of
+  # E2E_PATHS ran no test, and holds nothing.
   if [ -n "$run" ] && [ -f "$(run_e2e_record "$run")" ]; then
     reason="$(why_not run_e2e_checked_now "$run")"
+    if [ -z "$reason" ] && jq -e --arg paths "$(read_conf "$CONFIG" E2E_PATHS "")" \
+        '.status == "unreached" and (.paths // "") != $paths' "$(run_e2e_record "$run")" \
+        >/dev/null 2>&1; then
+      reason="the paths the tests depend on have changed since — review again"
+    fi
     for platform in $(platforms); do
       result="$(jq -r --arg platform "$platform" --arg stale "$reason" '
         .results[$platform] as $tests
-        | if $tests == null then "failure\tdid not run"
+        | if .status == "unreached" then
+            (if $stale == "" then "success\tnot run: the change does not reach the app"
+             else "failure\tnot run — " + $stale end)
+          elif $tests == null then "failure\tdid not run"
           else ($tests.outcome // (if .status == "pass" then "pass" else "red" end)) as $outcome
           | if $outcome == "environment" then
               "pending\tcould not run: "
@@ -707,6 +716,9 @@ review_summary() {
           "</details>" end),
     "",
     (if $e2e == null then "The end-to-end tests did not run."
+     elif $e2e.status == "unreached"
+       then "The end-to-end tests did not run: the change reaches none of the paths they depend "
+            + "on, so not the app."
      else "| End-to-end | Passed | Of |", "|---|---|---|",
           ($e2e.results | to_entries[] | "| \(.key) | \(.value.passed | length) "
              + "| \(.value.passed + .value.failed + .value.skipped | length) |"),
@@ -717,7 +729,11 @@ review_summary() {
       + "\($findings.findings | length) verified; \($approved | length) accepted at "
       + "\($meta.threshold // "major")+, \($optional | length) below, "
       + "\([$verdicts.verdicts[] | select(.verdict == "reject")] | length) rejected, "
-      + "\($escalated | length) escalated.",
+      + "\($escalated | length) escalated."
+      + (if ($meta.recorded // 0) > 0
+         then " Of those below, \($meta.recorded) are recorded and hold nothing: the second "
+              + "review in a row of this answer work with no error in an answer."
+         else "" end),
     ([$findings.findings[].id] as $kept
      | [$raw.findings[] | select(.id as $id | $kept | index($id) == null)] as $dropped
      | if $dropped == [] then empty

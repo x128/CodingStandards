@@ -70,7 +70,8 @@ The scripts are in `CodingStandards/templates/review/lib/`.
 3. **Commit and publish**: `land.sh --task-file .review/current-task.json`. It checks the branch,
    the scope and the checks, commits on `task/<id>`, pushes and opens the pull request.
 4. **Review**: `review.sh --task-file .review/current-task.json`. It reviews the pull request's
-   change, runs the end-to-end tests after the review, and posts both on the pull request.
+   change, runs the end-to-end tests after the review where the change reaches the app
+   (`E2E_PATHS`), and posts both on the pull request.
 5. **Fix round**, until the review is clean; a review that accepts as many findings as the one
    before, or more, is the sign to find the cause first. A finding is a pointer to a possible
    problem, not an instruction: hand the findings over with the text of task-loop.md, "The steps in

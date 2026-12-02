@@ -31,6 +31,7 @@
 # Exit codes — the review's own first, then the end-to-end tests', which run after the
 # review and whatever they come to; the last lines of the run say both:
 #   0  clean — gates green, nothing accepted above the threshold, end-to-end tests passed
+#      or, for a change that reaches none of E2E_PATHS of land.conf, not run
 #   2  gates red — no LLM review; or end-to-end tests red — the review is made all the
 #      same. Send the executor back with the output
 #   3  accepted findings remain — hand them to the executor
@@ -247,6 +248,21 @@ if [ -n "$TASK_FILE" ]; then
     exit 1
   }
 fi
+
+# Answer work: a task whose category is one of ANSWER_CATEGORIES of land.conf ("research
+# document" unless it says otherwise; none, no category) gives an answer or a text, not the
+# app. Its review holds the work only for an error in the answer to an exit criterion — the
+# maintainer gives that, and only that, the severity blocker (prompts/maintainer.md, "Answer
+# work") — and its rounds end at the second review in a row that accepts findings but no
+# such error: those are recorded in optional.json and hold nothing.
+ANSWER_WORK=false
+TASK_CATEGORY=""
+[ -z "$TASK_FILE" ] || TASK_CATEGORY="$(jq -r '.category // "" | strings' "$TASK_FILE")"
+read -r -a ANSWER_CATEGORIES <<<"$(read_conf "$REVIEW_DIR/land.conf" ANSWER_CATEGORIES \
+  "research document")"
+for category in ${ANSWER_CATEGORIES[@]+"${ANSWER_CATEGORIES[@]}"}; do
+  [ -z "$TASK_CATEGORY" ] || [ "$category" != "$TASK_CATEGORY" ] || ANSWER_WORK=true
+done
 
 # What a run's check that was not green came to, in words: what_failed <run> <failed>,
 # <failed> as task_runs_json names it.
@@ -683,7 +699,8 @@ THRESHOLD="$(read_conf "$REVIEW_DIR/land.conf" THRESHOLD major)"
 
 # A review is made once for the work. Where the newest run of the task made its review of
 # the work as it is now — the same tree, task file, threshold, base, merge base and pull
-# request — and its end-to-end tests have not passed, this run repeats only those tests, in
+# request — and its end-to-end tests have not passed (a change that reached none of
+# E2E_PATHS ran none, and is passed), this run repeats only those tests, in
 # that run: no run folder, no gates, no review, no count, and none of the stops above. Each
 # repeat goes into a folder of its own beside the run's files, <run>/e2e-again/<n>, and the
 # run's own e2e.json stays as it was (run_e2e_record, common.sh). The run's meta.json takes
@@ -739,9 +756,10 @@ if [ -n "$REPEAT" ]; then
      and (.pr_url // "") == $pr_url and (.merge_base // "") == $merge_base' \
     "$REPEAT/meta.json" || REPEAT=""
 fi
-if [ -n "$REPEAT" ] && \
-   [ "$(jq -r '.status // ""' "$(run_e2e_record "$REPEAT")" 2>/dev/null)" = pass ]; then
-  REPEAT=""
+if [ -n "$REPEAT" ]; then
+  case "$(jq -r '.status // ""' "$(run_e2e_record "$REPEAT")" 2>/dev/null)" in
+    pass | unreached) REPEAT="" ;;
+  esac
 fi
 
 # The tries of the run's tests, newest first, as far as they end the same way: `kind` red,
@@ -1214,6 +1232,17 @@ if [ ! -s "$RUN_DIR/diff.patch" ]; then
   exit 0
 fi
 
+# Whether the change reaches the app (change_reaches_app, common.sh): one that reaches none
+# of E2E_PATHS of land.conf, nor the harness, runs no end-to-end test.
+E2E_REACHED=true
+change_reaches_app "$REVIEW_DIR/land.conf" "$DIFF_FROM" || E2E_REACHED=false
+# Work that reaches the app is no answer work, whatever the category of its task: its
+# findings are about what the user runs. With no E2E_PATHS the category alone says it.
+if [ "$ANSWER_WORK" = true ] && [ "$E2E_REACHED" = true ] \
+   && [ -n "$(read_conf "$REVIEW_DIR/land.conf" E2E_PATHS "")" ]; then
+  ANSWER_WORK=false
+fi
+
 # `time` orders the runs of a task (M1 of the merge takes the newest), and `head`, `pr_url`
 # and `merge_base` say what was reviewed at the pull request levels. `end`, `exit` and
 # `stage` say how the run ended, and `count` which review of the ASK_AFTER_RUNS it made:
@@ -1258,15 +1287,20 @@ jq -n --arg base "${BASE:-HEAD}" --arg threshold "$THRESHOLD" \
 STAGE=""
 END=""
 REVIEW_END=""
+# `minor_only`: the review of answer work accepted findings, and none an error in an answer;
+# `recorded`: how many of them the second such review in a row recorded, holding nothing.
+MINOR_ONLY=false
+RECORDED_COUNT=0
 record_end() {
   local count=null
   if [ -n "$REVIEW_END" ] && [ -n "$TASK_ID" ] && [ "$PAST_LIMIT" != true ]; then
     count=$((REVIEWS_SO_FAR + 1))
   fi
   jq --arg ending "${END:-error}" --argjson exit "$1" --arg stage "$STAGE" \
-    --argjson count "$count" \
+    --argjson count "$count" --argjson minor_only "$MINOR_ONLY" \
+    --argjson recorded "$RECORDED_COUNT" \
     '.end = $ending | .exit = $exit | .stage = (if $stage == "" then null else $stage end)
-     | .count = $count' \
+     | .count = $count | .minor_only = $minor_only | .recorded = $recorded' \
     "$RUN_DIR/meta.json" >"$RUN_DIR/meta.json.new" 2>/dev/null \
     && mv "$RUN_DIR/meta.json.new" "$RUN_DIR/meta.json" \
     || { rm -f "$RUN_DIR/meta.json.new"
@@ -1389,9 +1423,10 @@ fi
 # review, not a condition of it: they run after it (run_end_to_end), whatever they come
 # to, and the review is made and stays. Green gates say nothing about the app as its user
 # drives it, so every project's run has them, whatever its gates.sh holds, since this file
-# is the submodule's. Only a harness file that is not there, or cannot be executed, ends
-# the run here, before the review: that is told without a device.
-if [ ! -x "$REVIEW_DIR/e2e.sh" ]; then
+# is the submodule's — but for a change that reaches none of E2E_PATHS. Only a harness file
+# that is not there, or cannot be executed, ends the run here, before the review: that is
+# told without a device.
+if [ "$E2E_REACHED" = true ] && [ ! -x "$REVIEW_DIR/e2e.sh" ]; then
   STAGE=e2e
   "$LIB_DIR/e2e-gate.sh" run "$RUN_DIR" "$TASK_ID"
   [ ! -f "$RUN_DIR/e2e.json" ] || END=no-harness
@@ -1402,9 +1437,17 @@ fi
 # or a tool was not there, and 1 when no test ran or the harness does not test this tree;
 # it has written e2e.json then. With none it ended in an error — the harness changed while
 # it ran, or the run changed the tree — and no result is bound to this tree: the run ends
-# there with 1. E2E_END is what the tests came to, empty on a pass.
+# there with 1. E2E_END is what the tests came to, empty on a pass, and on a change that
+# reaches none of E2E_PATHS, for which no test runs and the record says so.
 run_end_to_end() {
   STAGE=e2e
+  if [ "$E2E_REACHED" = false ]; then
+    "$LIB_DIR/e2e-gate.sh" unreached "$RUN_DIR" "$TASK_ID" && [ -f "$RUN_DIR/e2e.json" ] \
+      || exit 1
+    E2E_EXIT=0
+    E2E_END=""
+    return 0
+  fi
   e2e_gate "$RUN_DIR"
   E2E_EXIT=$?
   [ -f "$RUN_DIR/e2e.json" ] || exit 1
@@ -1583,6 +1626,12 @@ fi
     echo "changes it."
     cat "$TASK_FILE"
     echo
+    if [ "$ANSWER_WORK" = true ]; then
+      echo "## This task is answer work"
+      echo "The category of this task, $TASK_CATEGORY, is one of ANSWER_CATEGORIES: the"
+      echo "severity of each finding you accept follows \"Answer work\" above."
+      echo
+    fi
     echo "## Files changed in this diff"
     git diff --name-only "$DIFF_FROM" -- . "${NOT_TASK_WORK[@]}"
     git ls-files --others --exclude-standard | only_task_work
@@ -1632,6 +1681,27 @@ OPTIONAL_COUNT="$(require_array_length "$RUN_DIR/optional.json")" || exit 1
 REJECTED_COUNT=\
 "$(jq '[.verdicts[] | select(.verdict == "reject")] | length' "$RUN_DIR/verdicts.json")"
 
+# Answer work: a review that accepts findings, none of them an error in an answer (blocker)
+# and no escalation, is minor_only. The second such review in a row of the task ends the
+# rounds: what it accepted moves to optional.json, recorded, and holds nothing.
+RECORDED_COUNT=0
+if [ "$ANSWER_WORK" = true ] && [ "$ESCALATED_COUNT" -eq 0 ] && [ "$APPROVED_COUNT" -gt 0 ] \
+   && jq -e 'all(.[]; .severity != "blocker")' "$RUN_DIR/approved.json" >/dev/null; then
+  MINOR_ONLY=true
+  PREVIOUS_REVIEW=""
+  [ -z "$TASK_ID" ] || \
+    PREVIOUS_REVIEW="$(printf '%s' "$RUNS" | jq -r '[.[] | select(.reviewed)] | last | .run // ""')"
+  if [ -n "$PREVIOUS_REVIEW" ] && \
+     jq -e '.minor_only == true' "$PREVIOUS_REVIEW/meta.json" >/dev/null 2>&1; then
+    jq -s '.[0] + .[1]' "$RUN_DIR/optional.json" "$RUN_DIR/approved.json" \
+      >"$RUN_DIR/optional.json.new" && mv "$RUN_DIR/optional.json.new" "$RUN_DIR/optional.json" \
+      && echo '[]' >"$RUN_DIR/approved.json" || exit 1
+    RECORDED_COUNT="$APPROVED_COUNT"
+    OPTIONAL_COUNT=$((OPTIONAL_COUNT + APPROVED_COUNT))
+    APPROVED_COUNT=0
+  fi
+fi
+
 if [ "$ESCALATED_COUNT" -gt 0 ]; then
   REVIEW_END=escalations
 elif [ "$APPROVED_COUNT" -gt 0 ]; then
@@ -1648,6 +1718,14 @@ echo "   accepted (>= $THRESHOLD): $APPROVED_COUNT   → approved.json, for the 
 echo "   accepted (below)  : $OPTIONAL_COUNT   → optional.json, not acted on"
 echo "   escalated         : $ESCALATED_COUNT   → escalated.json, to answer"
 echo "   rejected          : $REJECTED_COUNT"
+if [ "$RECORDED_COUNT" -gt 0 ]; then
+  echo "── answer work: the second review in a row with no error in an answer to an exit "\
+"criterion — the rounds end here; its $RECORDED_COUNT finding(s) are recorded in optional.json "\
+"and hold nothing"
+elif [ "$MINOR_ONLY" = true ]; then
+  echo "── answer work: no error in an answer to an exit criterion — fix these, and a second "\
+"review like this ends the rounds"
+fi
 if [ "$E2E_EXIT" -ne 0 ]; then
   echo "── also: the end-to-end tests of this run did not pass (above); the task lands only once "\
 "they do."

@@ -46,6 +46,15 @@ Your inputs here: the reviewer's findings, the gate results (ground truth),
    Never name `policy-rule` for it: `/policy` reads that value as a rule of the project that
    matched, and there is none.
 
+## Answer work
+
+Where the prompt has a section "This task is answer work", the task gives an answer or a text — a
+research, a document — not the app, and the severity of a finding you accept follows its kind,
+whatever the rule level: `blocker` for an error in the answer to an exit criterion — the answer is
+wrong, missing, or does not follow from what it rests on — and only for that; at most `major` for
+anything else. The rounds of such a task end at the second review in a row that accepts findings at
+or above the threshold and no `blocker`: what that review accepted is recorded, and holds nothing.
+
 ## Constraints
 
 - Exactly one verdict per finding. Never invent findings, never merge two into one, never rewrite a
@@ -59,7 +68,7 @@ Your inputs here: the reviewer's findings, the gate results (ground truth),
   refusal — a refusal names a condition that is not met, and the answer is to meet it or tell the
   user.
 - You may lower a severity the reviewer inflated, and raise one a policy rule says is higher. Derive
-  it from the rule level, not from tone.
+  it from the rule level, not from tone; on answer work, from "Answer work" above.
 
 ## Worked examples
 

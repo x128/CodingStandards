@@ -19,7 +19,7 @@
           },
           "severity": {
             "enum": ["blocker", "major", "minor", "nit"],
-            "description": "The maintainer's severity, which may differ from the reviewer's. Derived from the matched policy rule's level; under rule 8 (no-rule-fired), the reviewer's severity unless it was inflated."
+            "description": "The maintainer's severity, which may differ from the reviewer's. Derived from the matched policy rule's level; under rule 8 (no-rule-fired), the reviewer's severity unless it was inflated; on answer work, from the kind of the finding (prompts/maintainer.md, Answer work)."
           },
           "decision_rule": {
             "enum": [
