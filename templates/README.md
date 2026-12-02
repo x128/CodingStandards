@@ -85,6 +85,7 @@ and needs no override.
 | `review/lib/e2e-gate.sh` | submodule | The end-to-end tests: runs `.review/e2e.sh` once per platform the tree ships and writes the result the review and the landing read; not overridable |
 | `review/lib/common.sh` | submodule | Tree fingerprint, fail-closed counts, config read as data, branch, remote and base branch, the conditions `land.sh` and `publish.sh` share |
 | `review/lib/selftest.sh` | submodule | `review.sh`, `land.sh`, `publish.sh` and `pr-post.sh` on throwaway repositories with fixed answers; run after changing any of them, the schemas or the decision rules |
+| `review/lib/setup-check.sh` | submodule | Whether the loop is set up, over the whole set it needs to run, naming each part that is missing; `/maintain` runs it before task work |
 | `review/lib/device.sh` | submodule | The hold on a platform for a check that drives a device by hand: take, switch a device off, release, and who holds each platform |
 | `review/lib/export-version.sh` | submodule | One version of the project into a folder of its own, by reading git only — for `/qa` replays and comparisons |
 | `review/lib/triage.py` | submodule | The user answers findings, in the terminal or in the browser |

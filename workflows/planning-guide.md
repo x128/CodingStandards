@@ -525,8 +525,10 @@ Create the project-level artifacts that complete the planning process.
    tell a defect from unstarted work, and will report the second as the first.
 
    If you find a project in that state (`AGENTS.md` or `CLAUDE.md` and code, no requirements, no
-   plan, no tracker), reconstruct Steps 1–2 from what was built before doing anything else, and
-   treat that file's feature list as the surviving evidence of what was intended.
+   plan, no tracker), offer to reconstruct Steps 1–2 from what was built, as work of its own, and
+   treat that file's feature list as the surviving evidence of what was intended. A task the user
+   asked for, and the setup of the loop it needs, do not wait for it (task-loop.md, "Setting the
+   Loop Up", step 1).
 
 **Planning is now complete.** The artifacts are: requirements, plan, task tracker, AGENTS.md, and
 CodingStandards submodule. Task execution starts with T-001. See `execution-guide.md` for the task

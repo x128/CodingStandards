@@ -2,7 +2,8 @@
 name: maintain
 description: >-
   Run the task loop on one task at a time — work, checks, review, fixes, landing — or set the loop
-  up with --init. Use for task work in a project with .review/: "next task", "do T-014", "continue".
+  up with --init. Use for task work: "next task", "do T-014", "continue"; and for a request to work
+  by the loop or the full cycle, which starts with the setup where the loop is not set up.
 ---
 
 # Maintain Skill
@@ -20,8 +21,12 @@ them and never does their work by hand.
 
 ### Setup: `--init`
 
-When `.review/gates.sh` does not exist, set the loop up: every step of task-loop.md, "Setting the
-loop up".
+Whether the loop is set up is told by `setup-check.sh`, over the whole set the loop needs, never by
+one file: `.review/gates.sh` alone is no set-up loop. Run it before task work; where it names what
+is missing, set the loop up: every step of task-loop.md, "Setting the loop up", until it says the
+loop is set up. A request to work by the loop where it is not set up starts here, and the answers
+the user already gave in the conversation — "the full cycle up to the merge" is the answer to "Who
+writes to git" — are used, never asked again. Then the task they asked for goes through the loop.
 
 ### The loop: `--task T-014`, no argument, or any request to do task work
 
@@ -179,13 +184,17 @@ goes into the project's standards or its tracker, not only into the assistant's 
 - Reviewer and maintainer each work in a fresh session (task-loop.md, "Role separation").
 - An objection of the user at a task boundary goes to `/policy`.
 - When in doubt about advancing, ask.
-- With no `.review/` in the project the loop is not imitated by hand: set it up, or say that it is
-  not set up.
+- Where the loop is not set up it is not imitated by hand, nor set up by a file taken from the
+  templates: it is set up, or said not to be.
+- A task given to another session goes there as `/maintain` with the task, and that session carries
+  it to the end, the merge included, or to the last line of `publish.sh` that names what keeps it
+  from being merged. The session that gave it does not carry it, and nothing waits for it to wake.
 
 ## Allowed Prompts
 - Read the requirements, the plan, the tracker, the diff, source files, `.review/**` and the
   standards
-- Run `gates.sh`, `review.sh`, `land.sh`, `publish.sh`, `pr-post.sh`, `device.sh`, tests and linters
+- Run `setup-check.sh`, `gates.sh`, `review.sh`, `land.sh`, `publish.sh`, `pr-post.sh`, `device.sh`,
+  tests and linters
 - Start the `reviewer` and `maintainer` subagents; run `/qa`, `/qa --after-merge` for what a merged
   task owes, `/groom`, and `/policy` for an escalation answered the same way again
 - Write `.review/runs/**`, `.review/current-task.json` and `.review/decisions/*.jsonl`; the task's

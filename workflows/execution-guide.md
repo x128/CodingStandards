@@ -17,8 +17,10 @@ document does not describe it.
   makes a task finished, not who types.
 - **On request** — Claude implements, presents, the user reviews and commits, or at the full cycle
   asks Claude to commit (see "Who writes to git").
-- **Through the loop** — where a project has `.review/`, this is the default path for task work,
-  with or without the skill name being typed. See `task-loop.md`.
+- **Through the loop** — where the loop is set up, this is the default path for task work, with or
+  without the skill name being typed. Whether it is set up is told by `setup-check.sh` over the
+  whole set the loop needs, never by one file; a request to work by the loop where it is not set up
+  starts with the setup. See `task-loop.md`.
 
 Default means default: any change can be made outside the loop on request,
 without a reason. "Just make this change", "skip the review", "I'll write it
@@ -176,6 +178,10 @@ Their assignment names the task and the standards they follow — these document
 `AGENTS.md`, requirements and plan, its `.review/` — and adds no rule of its own. A rule they need
 that the standards lack goes to the user first. The one exception is a measurement of these
 standards, whose skill lists the rules its assignments add.
+
+A task given to another session goes there through `/maintain`, which carries it to the end, at the
+full cycle the merge, or to the line that names what keeps it from being merged. The session that
+gave it does not carry it: nothing in the task waits for that session to wake.
 
 In a project with the task loop, each agent runs on the model and effort of its role in
 `.claude/agents.conf` (task-loop.md, "Models"), passed when it starts. Before agents start, the user
