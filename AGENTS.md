@@ -38,8 +38,8 @@ CodingStandards/
 ```
 
 Language-specific standards (kotlin.md, kmp.md, swift.md, cpp.md) are per-stack. Everything else —
-including the review pipeline — is language-agnostic by design: only
-`templates/review/project/gates.sh` knows what language a project is written in.
+including the review pipeline — is language-agnostic by design: only `gates.sh` and `e2e.sh` of
+`templates/review/project/` know what language a project is written in.
 
 This repo is consumed as a submodule at `CodingStandards/`. Templates are split by ownership:
 `templates/review/lib/` runs from the submodule and is never copied or edited by host projects;

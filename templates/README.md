@@ -29,11 +29,13 @@ commands live there and only there, so the two lists cannot drift apart or miss 
 
 What that gets you, and what still needs your judgment:
 
-1. **Fill in `.review/gates.sh`** — the five slots (`build`, `test`, `format`, `lint`, `arch`). The
-   only file that knows what language the project is written in. Per-stack commands:
-   [task-loop.md](../workflows/task-loop.md#wiring-a-new-language).
+1. **Fill in `.review/gates.sh`** — the five slots (`build`, `test`, `format`, `lint`, `arch`) — and
+   `.review/e2e.sh`, the end-to-end tests of each platform. They are the only files that know what
+   language the project is written in. Per-stack commands:
+   [task-loop.md](../workflows/task-loop.md#wiring-a-new-language); the examples of `e2e.sh` are in
+   the file.
 2. **Run `.review/gates.sh`** until every slot reports honestly. Do not leave `TODO` stubs — a gate
-   that cannot run is worse than no gate.
+   that cannot run is worse than no gate — nor the stub of `.review/e2e.sh`, which never passes.
 3. **Replace the example rules in `.review/review-policy.md`** with your own. `R-001` (perf needs a
    measurement) is worth keeping; `R-002`–`R-004` are shape examples. Do not restate the built-in
    decision rules as policy — the file explains why.

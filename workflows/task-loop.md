@@ -3,7 +3,7 @@
 > A machine that runs task work end to end: `executor → reviewer → maintainer`,
 > over deterministic gates.
 >
-> Language-agnostic — everything stack-specific lives in `.review/gates.sh`.
+> Language-agnostic — everything stack-specific lives in `.review/gates.sh` and `.review/e2e.sh`.
 >
 > See `maintainer-training.md` for teaching the maintainer your judgment.
 
@@ -157,8 +157,8 @@ an argument between two chatbots with commit access.
 
 ### The five gate slots
 
-Every language fills the same five slots. Nothing else about the pipeline
-changes between projects.
+Every language fills the same five slots, and `.review/e2e.sh` beside them. Nothing else about the
+pipeline changes between projects.
 
 | Slot | Question it answers | Blocking |
 |------|--------------------|----------|
@@ -176,7 +176,8 @@ layer") turn architectural review from opinion into a gate. See
 
 ### Wiring a new language
 
-Fill in `.review/gates.sh`. Reference commands:
+Fill in `.review/gates.sh`; reference commands are below. Fill in `.review/e2e.sh` from the examples
+in the file.
 
 | Stack | build | test | format | lint | arch |
 |-------|-------|------|--------|------|------|
@@ -1086,8 +1087,8 @@ So the pipeline splits by ownership:
 | Part | Lives in | Edited | Why there |
 |------|----------|--------|-----------|
 | `review.sh`, `e2e-gate.sh`, `land.sh`, `publish.sh`, `pr-post.sh`, `device.sh`, `setup-check.sh`, `export-version.sh`, `common.sh`, `selftest.sh`, `triage.py`, prompts, schemas | submodule — `CodingStandards/templates/review/lib/` | Never | Identical everywhere; `land.sh`, `publish.sh` and `pr-post.sh` in particular must not be widened by a project |
-| `gates.sh` | project — `.review/` | Always | Encodes the stack — the one language-specific file |
-| `e2e.sh` | project — `.review/` | With the app | The end-to-end tests of one platform; its stub never passes |
+| `gates.sh` | project — `.review/` | Always | Encodes the stack: the five checks of its language |
+| `e2e.sh` | project — `.review/` | Always | The end-to-end tests of one platform, by the stack's own command; its stub never passes |
 | `review-policy.md` | project — `.review/` | Constantly | Your taste, this codebase |
 | `land.conf` | project — `.review/` | Rarely | Landing and advancing switches |
 | `agents.conf` | project — `.claude/` | Rarely | The model and effort of each role |
@@ -1139,14 +1140,16 @@ cp CodingStandards/templates/agents/agents.conf .claude/
 for f in decisions/findings decisions/tasks decisions/escalations eval/golden; do
   : > ".review/$f.jsonl"
 done
-chmod +x .review/gates.sh
+chmod +x .review/gates.sh .review/e2e.sh
 printf '%s\n' .review/runs/ .review/current-task.json >> .gitignore
 ```
 
 Then, in order:
 
 1. **Fill in `.review/gates.sh`** — the five slots. See
-   [Wiring a new language](#wiring-a-new-language).
+   [Wiring a new language](#wiring-a-new-language). **Fill in `.review/e2e.sh`** too: the command
+   that runs the end-to-end tests of each platform the tree ships, from the examples in it; while it
+   is the stub, no end-to-end test passes, and no task whose change reaches the app lands.
 2. **Add the permissions block above** to `.claude/settings.json`; at the full cycle without the
    `git` and `gh` lines of its `deny`, with `Bash(git:*)` and `Bash(gh:*)` in its `allow`, and with
    its `ask` entries only after step 3.
@@ -1164,8 +1167,8 @@ Then, in order:
 /maintain --task T-001
 ```
 
-`/maintain --init` does the first three, including detecting the stack and writing the gate
-commands.
+`/maintain --init` does the first three, including detecting the stack and writing the gate commands
+and the command of the end-to-end tests.
 
 The loop is a **default**, not a rule for the user: any change can be made outside the pipeline, on
 request, without justification
@@ -1283,7 +1286,10 @@ up starts here, and the task asked for goes through the loop once the setup is d
    tools. Where one is missing, propose the usual tool of the stack and ask before adding a
    dependency; `arch` becomes architecture rules written as unit tests (architecture.md). Run it
    until every check reports honestly; never leave a stub — a check is working, or reported as
-   unfilled and why.
+   unfilled and why. Fill `.review/e2e.sh` the same way, from the examples in it: the command that
+   runs the end-to-end tests of each platform the tree ships and leaves their JUnit reports; it is
+   working, or reported as unfilled and why, like a check. An app with no end-to-end test yet still
+   gets the command: its first task writes the first test (testing.md).
 5. **Permissions and hooks:** the deny, `ask` and allow lists of `.claude/settings.json`
    (task-loop.md, "Landing"), at the full cycle without a line on `git` or `gh` in `deny`, with git
    and `gh` allowed as a whole, and with the `ask` entries added only after step 6 wrote
@@ -1302,26 +1308,28 @@ up starts here, and the task asked for goes through the loop once the setup is d
    leave it empty. Keep `ANSWER_CATEGORIES` unless the tracker names the research and document kinds
    otherwise.
 7. **The first commit, then the protection of the base branch.** At `merge` the agent makes the
-   commit: the setup's files on a branch of their own, pushed, a pull request opened,
-   `.review/gates.sh` and the host's checks, where it has any, on it green, merged with squash; then
-   it moves the checkout to the updated base branch. Below `merge` the commit is the user's. Then
-   the protection of the base branch: it should take changes only through a pull request, with the
-   loop's statuses required and squash merges only. At `merge` the agent turns that on itself where
-   the host offers it (with `gh api`), after the first commit is merged, which has no statuses of
-   the loop yet; a free plan of GitHub does not protect a branch of a private repository, and there
-   the process alone holds the rule: say so in the report. At `pr` tell the user in the report how
-   their host can do it, where it can; change nothing there yourself.
+   commit: the setup's files on a branch of their own, pushed, a pull request opened, the checks of
+   `.review/gates.sh` that are filled and the host's checks, where it has any, on it green, merged
+   with squash; then it moves the checkout to the updated base branch. Below `merge` the commit is
+   the user's. Then the protection of the base branch: it should take changes only through a pull
+   request, with the loop's statuses required and squash merges only. At `merge` the agent turns
+   that on itself where the host offers it (with `gh api`), after the first commit is merged, which
+   has no statuses of the loop yet; a free plan of GitHub does not protect a branch of a private
+   repository, and there the process alone holds the rule: say so in the report. At `pr` tell the
+   user in the report how their host can do it, where it can; change nothing there yourself.
 8. **Check**: `setup-check.sh` says the loop is set up; what it names is done first, but for the
-   commit that is the user's below `merge`, which the report hands over. What it says the agent
-   does with a finished task is what the answer to "Who writes to git" says, in the user's words:
-   the script cannot read those words, so the agent compares them.
+   commit that is the user's below `merge`, which the report hands over, and for a check or `e2e.sh`
+   that step 4 reported as unfilled: until it is filled the loop lands no task that it checks. What
+   it says the agent does with a finished task is what the answer to "Who writes to git" says, in
+   the user's words: the script cannot read those words, so the agent compares them.
 9. **Report**, in the user's language, starting with what the user has to do — add a missing remote,
    log `gh` in, fill what only they can; below `merge` also commit the new files, and at `push` and
    `pr` push that commit too (condition 8 refuses to publish a commit no landing made) — then each
-   check with its command, the risk paths, and the paths that run the end-to-end tests. At `merge`,
-   with a remote there and `gh` logged in, nothing of the setup is left to the user. Each setting is
-   told by what it does, in the user's words, never by its name: "the agent merges a finished task
-   into main once its checks pass", not `LANDING=merge`.
+   check and the end-to-end tests with their commands, or why one is unfilled, the risk paths, and
+   the paths that run the end-to-end tests. At `merge`, with a remote there and `gh` logged in,
+   nothing of the setup is left to the user. Each setting is told by what it does, in the user's
+   words, never by its name: "the agent merges a finished task into main once its checks pass", not
+   `LANDING=merge`.
 
 ---
 

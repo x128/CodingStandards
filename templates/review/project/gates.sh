@@ -6,8 +6,9 @@
 # Copied once from CodingStandards/templates/review/project/ into your repo's
 # .review/, then edited freely — submodule updates never touch it.
 #
-# It is also the only language-specific file in the pipeline: fill in the five
-# slots at the bottom for your stack and nothing else changes between projects.
+# It and e2e.sh beside it are the only language-specific files in the pipeline: fill in
+# the five slots at the bottom for your stack, and e2e.sh, and nothing else changes
+# between projects.
 #
 # Usage:   .review/gates.sh [output-path]
 # Writes:  JSON gate results (default .review/runs/latest/gates.json): each gate's
