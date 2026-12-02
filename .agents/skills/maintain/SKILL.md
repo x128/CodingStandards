@@ -10,24 +10,20 @@ description: >-
 
 Runs the task loop of task-loop.md on one task at a time — the work, the checks, the review, the
 fixes, the landing — and shows the finished task to the user; or sets the loop up in a project that
-has none. It reads the project's requirements, plan and tracker where they are; without a tracker a
-task is what the user asked, and at the pull request levels the pull request and its description.
-The steps that need judgment live here; the fixed ones are scripts: `gates.sh` for the checks,
-`review.sh` for review and triage, `land.sh` for the commit, `publish.sh` for the push, the pull
-request and the merge, `pr-post.sh` for what the loop writes on the pull request. The loop calls
-them and never does their work by hand.
+has none. Without a tracker a task is what the user asked. The steps that need judgment live here;
+the fixed ones are scripts: `gates.sh` for the checks, `review.sh` for review and triage, `land.sh`
+for the commit, `publish.sh` for the push, the pull request and the merge, `pr-post.sh` for what the
+loop writes on the pull request. The loop calls them and never does their work by hand.
 
 ## Instructions
 
 ### Setup: `--init`
 
-Whether the loop is set up is told by `setup-check.sh`, over the whole set the loop needs, never by
-one file: `.review/gates.sh` alone is no set-up loop. Run it before task work; where it names what
-is missing, set the loop up: every step of task-loop.md, "Setting the Loop Up", until it says the
-loop is set up, or names only what the setup reported as unfilled. A request to work by the loop
-where it is not set up starts here, and the answers the user already gave in the conversation — "the
-full cycle up to the merge" is the answer to "Who writes to git" — are used, never asked again. Then
-the task they asked for goes through the loop.
+Run `setup-check.sh` before task work: it says whether the loop is set up, never one file such as
+`.review/gates.sh`. Where it names what is missing, do the steps of task-loop.md, "Setting the Loop
+Up", until it says the loop is set up or names only what the setup reported as unfilled; then the
+task goes through the loop. What the user already said — "the full cycle up to the merge" is the
+answer to "Who writes to git" — is used, never asked again.
 
 ### The loop: `--task T-014`, no argument, or any request to do task work
 
@@ -155,13 +151,9 @@ told, only this:
   and changes a person requested.
 - **The finished task**, at `ADVANCE=ask`.
 
-That the standards are behind is no stop: `review.sh` says it in a first line `The standards in
-<dir>/ are <n> commits behind their origin: …`, and the review goes on. The user is told it once,
-with the next message; whether to update is theirs to decide, and below the full cycle the update is
-theirs to make.
-
-A setting is told by what it does, in the user's words, never by its name: "the agent merges a
-finished task once its checks pass", not `LANDING=merge`; nor `WITH_RECORDS`, nor any other key.
+When the first line of `review.sh` says the standards are behind their origin, the review goes on
+and the user is told once: whether to update is theirs. A setting is told by what it does, never by
+its name: "the agent merges a finished task once its checks pass", not `LANDING=merge`.
 
 A question says, in this order: what they decide, as two or more actions they can picture; why it is
 theirs — what is written nowhere and where you looked, what it costs, what repeats; what the loop
@@ -182,20 +174,17 @@ goes into the project's standards or its tracker, not only into the assistant's 
 - `--dry-run` runs every step with `land.sh --dry-run`, to show the files and the message that
   would land; at the pull request levels the review then reviews the uncommitted work as at `push`,
   and nothing is posted.
-- In a task only `land.sh` and `publish.sh` write to git, and `pr-post.sh` to the pull request, only
-  as far as the answer to "Who writes to git" allows. At the full cycle nothing forbids the agent
-  git or `gh` besides: the setup's first commit and pull request, and the checkout moved to the
-  updated base branch, are its own; the base branch takes changes only through a pull request
+- In a task only `land.sh` and `publish.sh` write to git, and `pr-post.sh` to the pull request, as
+  far as the answer to "Who writes to git" allows. Outside a task, at the full cycle, the agent's
+  own git is free, and the base branch takes changes only through a pull request
   (execution-guide.md, "Who writes to git").
 - Only accepted findings reach whoever does the work.
 - Reviewer and maintainer each work in a fresh session (task-loop.md, "Role separation").
 - An objection of the user at a task boundary goes to `/policy`.
 - When in doubt about advancing, ask.
-- Where the loop is not set up it is not imitated by hand, nor set up by a file taken from the
-  templates: it is set up, or said not to be.
-- A task given to another session goes there as `/maintain` with the task, and that session carries
-  it to the end, the merge included, or to the last line of `publish.sh` that names what keeps it
-  from being merged. The session that gave it does not carry it, and nothing waits for it to wake.
+- Where the loop is not set up it is not imitated by hand: it is set up, or said not to be.
+- A task given to this session is carried to the end: the merge at the full cycle, or the line of
+  `publish.sh` that names what keeps it from being merged.
 
 ## Allowed Prompts
 - Read the requirements, the plan, the tracker, the diff, source files, `.review/**` and the
@@ -212,9 +201,8 @@ goes into the project's standards or its tracker, not only into the assistant's 
 - Git below the full cycle: read-only (`status`, `diff`, `log`, `show`, and `remote` in `--init`);
   `gh`: read-only (`pr view`, its comments and reviews included, `pr checks`, and `auth status` in
   `--init`)
-- Git and `gh` at the full cycle: any command, never a commit or a push onto the base branch, which
-  changes only by the merge of a pull request whose gates have passed, nor a change of history a
-  remote already has
+- Git and `gh` at the full cycle: any command but a commit or a push onto the base branch and a
+  change of history a remote already has
 
 ## Example Usage
 
