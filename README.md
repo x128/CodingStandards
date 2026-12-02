@@ -28,8 +28,8 @@ project up to use those standards.
    questions, then write the requirements (requirements/), PLAN.md and TASK_TRACKER.md. If I say
    they already exist, show me the files.
 2. Complete this project's AGENTS.md as Step 4 of the planning guide shows.
-3. Run /maintain --init to set up the review loop: detect the stack, fill in .review/gates.sh,
-   and wire permissions.
+3. Run /maintain --init to set up the review loop: detect the stack, fill in .review/gates.sh
+   and .review/e2e.sh, and wire permissions.
 4. The first commit: the requirements, the plan, the tracker, AGENTS.md, .claude/skills/,
    .agents/skills/, and the files /maintain --init wrote. No feature code is in them. If my answer
    to "Who writes to git" is the full cycle, make it yourself through a pull request and merge it
@@ -37,7 +37,8 @@ project up to use those standards.
 
 Report back, starting with what I have to do, if anything: the files to commit, and any check you
 could not fill and why. Then the requirements, plan and tracker paths, the five checks that run on
-every task with their commands, and the risk paths. Do not write any feature code yet.
+every task and the end-to-end tests, with their commands, and the risk paths. Do not write any
+feature code yet.
 ```
 
 **The first item of the prompt produces files**: planning that stays in the conversation leaves

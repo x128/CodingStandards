@@ -7513,7 +7513,8 @@ set_up_project() {
       : >".review/$file.jsonl"
     done
     printf '#!/usr/bin/env bash\nrun_gate build yes "true"\n' >.review/gates.sh
-    chmod +x .review/gates.sh
+    printf '#!/usr/bin/env bash\nexit 0\n' >.review/e2e.sh
+    chmod +x .review/gates.sh .review/e2e.sh
     printf 'LANDING=%s\n' "$level" >.review/land.conf
     cp "$TEMPLATES/../agents/reviewer.md" "$TEMPLATES/../agents/maintainer.md" .claude/agents/ \
       && cp "$TEMPLATES/../agents/agents.conf" .claude/ || exit 1
@@ -7572,6 +7573,13 @@ set_up_project "$whole" merge
 printf 'run_gate test yes "echo '"'"'TODO: test command'"'"' && false"\n' >>"$whole/.review/gates.sh"
 setup_check "a check left as the template's stub is named" 3 \
   ".review/gates.sh: the checks test are still the template's stubs" "$whole"
+
+set_up_project "$whole" merge
+cp "$TEMPLATES/project/e2e.sh" "$whole/.review/e2e.sh" || fail_setup "stub harness"
+setup_check "the end-to-end tests left as the template's stub are named" 3 \
+  ".review/e2e.sh is still the template's stub" "$whole"
+rm "$whole/.review/e2e.sh"
+setup_check "and so is their script when it is not there" 3 "   - .review/e2e.sh" "$whole"
 
 set_up_project "$whole" merge
 printf -- '- Who writes to git: [the answer]\n' >"$whole/AGENTS.md"

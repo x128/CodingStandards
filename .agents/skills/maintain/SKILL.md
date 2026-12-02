@@ -23,10 +23,11 @@ them and never does their work by hand.
 
 Whether the loop is set up is told by `setup-check.sh`, over the whole set the loop needs, never by
 one file: `.review/gates.sh` alone is no set-up loop. Run it before task work; where it names what
-is missing, set the loop up: every step of task-loop.md, "Setting the loop up", until it says the
-loop is set up. A request to work by the loop where it is not set up starts here, and the answers
-the user already gave in the conversation — "the full cycle up to the merge" is the answer to "Who
-writes to git" — are used, never asked again. Then the task they asked for goes through the loop.
+is missing, set the loop up: every step of task-loop.md, "Setting the Loop Up", until it says the
+loop is set up, or names only what the setup reported as unfilled. A request to work by the loop
+where it is not set up starts here, and the answers the user already gave in the conversation — "the
+full cycle up to the merge" is the answer to "Who writes to git" — are used, never asked again. Then
+the task they asked for goes through the loop.
 
 ### The loop: `--task T-014`, no argument, or any request to do task work
 

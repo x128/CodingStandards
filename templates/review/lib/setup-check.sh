@@ -9,7 +9,8 @@
 #
 # The set (task-loop.md, "Install" and "Setting the Loop Up"):
 #   - the answer to "Who writes to git" in AGENTS.md;
-#   - `.review/gates.sh`, executable, with no slot left as its template's TODO stub;
+#   - `.review/gates.sh`, executable, with no slot left as its template's TODO stub, and
+#     `.review/e2e.sh`, executable and no longer the template's stub, which never passes;
 #   - `.review/land.conf` with a LANDING line of a known level — setup step 6 writes one,
 #     so a file without it was not filled; `.review/review-policy.md`, the decision logs
 #     and the golden set;
@@ -71,6 +72,14 @@ else
   [ -z "$stubs" ] || missing ".review/gates.sh: the checks $stubs are still the template's stubs"
 fi
 
+if [ ! -f .review/e2e.sh ]; then
+  missing ".review/e2e.sh"
+elif [ ! -x .review/e2e.sh ]; then
+  missing ".review/e2e.sh is not executable"
+elif grep -qxF 'echo "TODO: end-to-end tests of $PLATFORM" >&2' .review/e2e.sh; then
+  missing ".review/e2e.sh is still the template's stub, which never passes"
+fi
+
 LEVEL=""
 if [ ! -f .review/land.conf ]; then
   missing ".review/land.conf"
@@ -112,7 +121,8 @@ elif [ -n "$LEVEL" ] && ! denied "git commit"; then
 fi
 
 if landing_publishes "$LEVEL"; then
-  for file in AGENTS.md .gitignore .review/gates.sh .review/land.conf .claude/settings.json \
+  for file in AGENTS.md .gitignore .review/gates.sh .review/e2e.sh .review/land.conf \
+    .claude/settings.json \
     .claude/agents/reviewer.md .claude/agents/maintainer.md .claude/agents.conf \
     .claude/skills/maintain; do
     [ ! -e "$file" ] || git ls-files --error-unmatch -- "$file" >/dev/null 2>&1 \
