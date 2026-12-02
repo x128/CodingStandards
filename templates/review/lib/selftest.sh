@@ -7323,6 +7323,120 @@ else
   FAILURES=$((FAILURES + 1))
 fi
 
+# Whether the loop is set up is told over the whole set it needs (setup-check.sh), never by
+# one file. set_up_project <folder> <LANDING> makes a project with all of it, committed, and
+# with no requirements, plan or tracker, which the loop does not need; a case then takes a
+# part away. The templates are the ones /maintain --init copies.
+TEMPLATES="$LIB_DIR/.."
+set_up_project() {
+  local dir="$1" level="$2" file
+  rm -rf "${dir:?}" && mkdir -p "$dir" || fail_setup "set-up project"
+  (
+    cd "$dir" || exit 1
+    git init -q -b main && git config user.email selftest@example.com \
+      && git config user.name selftest || exit 1
+    mkdir -p .review .claude/agents .claude/skills/maintain || exit 1
+    cp -r "$TEMPLATES/project/." .review/ || exit 1
+    for file in decisions/findings decisions/tasks decisions/escalations eval/golden; do
+      : >".review/$file.jsonl"
+    done
+    printf '#!/usr/bin/env bash\nrun_gate build yes "true"\n' >.review/gates.sh
+    chmod +x .review/gates.sh
+    printf 'LANDING=%s\n' "$level" >.review/land.conf
+    cp "$TEMPLATES/../agents/reviewer.md" "$TEMPLATES/../agents/maintainer.md" .claude/agents/ \
+      && cp "$TEMPLATES/../agents/agents.conf" .claude/ || exit 1
+    printf -- '---\nname: maintain\n---\n' >.claude/skills/maintain/SKILL.md
+    printf '%s\n' .review/runs/ .review/current-task.json >.gitignore
+    printf '## How the code is made\n\n- Who writes to git: full cycle up to the main branch\n' \
+      >AGENTS.md
+    if [ "$level" = "merge" ]; then
+      printf '{"permissions":{"deny":["Bash(adb kill-server:*)"]}}\n' >.claude/settings.json
+    else
+      printf '{"permissions":{"deny":["Bash(git commit:*)","Bash(gh pr merge:*)"]}}\n' \
+        >.claude/settings.json
+    fi
+    git add -A && git commit -q -m "the setup"
+  ) || fail_setup "set-up project in $dir"
+}
+setup_check() {
+  local name="$1" expected_exit="$2" expected_line="$3" dir="$4"
+  (cd "$dir" && "$LIB_DIR/setup-check.sh") >"$WORK/setup-check.log" 2>&1
+  check "$name" "$expected_exit" "$expected_line" $? "$WORK/setup-check.log"
+}
+
+bare="$WORK/setup/bare"
+mkdir -p "$bare" && git -C "$bare" init -q -b main || fail_setup "bare project"
+setup_check "a project with no .review/ has no loop" 3 "   - .review/gates.sh" "$bare"
+says "and the line after it is the loop's: set it up" \
+  "   The loop goes on: set the loop up with /maintain --init" "$WORK/setup-check.log"
+mkdir -p "$bare/.review" && printf '#!/usr/bin/env bash\ntrue\n' >"$bare/.review/gates.sh" \
+  && chmod +x "$bare/.review/gates.sh" || fail_setup "gates.sh alone"
+setup_check "one .review/gates.sh is not a set-up loop" 3 "   - .review/land.conf" "$bare"
+says "it names the rest that is missing" "   - .claude/agents/maintainer.md" "$WORK/setup-check.log"
+says "the answer on git among it" \
+  "   - the answer to \"Who writes to git\" in AGENTS.md" "$WORK/setup-check.log"
+
+whole="$WORK/setup/whole"
+set_up_project "$whole" merge
+setup_check "the whole set at merge, with no requirements, plan or tracker, is a set-up loop" 0 \
+  "── the loop is set up: the agent merges each finished task into the main branch once its "\
+"checks pass" "$whole"
+never_says "it tells the level by what the agent does, never by its key" "LANDING" \
+  "$WORK/setup-check.log"
+printf '{"permissions":{"deny":["Bash(git fetch:*)"]}}\n' >"$whole/.claude/settings.json"
+setup_check "at the full cycle a ban on git is not a set-up loop" 3 \
+  "denies git or gh, which the full cycle gives the agent" "$whole"
+printf '{"permissions":{"deny":["Bash(gh pr merge:*)"]}}\n' >"$whole/.claude/settings.json"
+setup_check "nor is a ban on gh" 3 "denies git or gh" "$whole"
+printf '{"permissions":{"deny":["Bash(git:*)"]}}\n' >"$whole/.claude/settings.json"
+setup_check "nor a ban on the whole of git in one line" 3 "denies git or gh" "$whole"
+printf '{"permissions":{"deny":["Bash(gh:*)"]}}\n' >"$whole/.claude/settings.json"
+setup_check "nor on the whole of gh" 3 "denies git or gh" "$whole"
+printf '{"permissions":{"deny":["Bash(adb kill-server:*)","Bash(github-backup:*)"]}}\n' \
+  >"$whole/.claude/settings.json"
+setup_check "a ban on another command is no ban on git or gh" 0 "── the loop is set up" "$whole"
+
+set_up_project "$whole" merge
+printf 'run_gate test yes "echo '"'"'TODO: test command'"'"' && false"\n' >>"$whole/.review/gates.sh"
+setup_check "a check left as the template's stub is named" 3 \
+  ".review/gates.sh: the checks test are still the template's stubs" "$whole"
+
+set_up_project "$whole" merge
+printf -- '- Who writes to git: [the answer]\n' >"$whole/AGENTS.md"
+setup_check "the sample's placeholder is no answer on git" 3 \
+  "   - the answer to \"Who writes to git\" in AGENTS.md" "$whole"
+
+set_up_project "$whole" pr
+setup_check "the whole set at pr is a set-up loop" 0 \
+  "── the loop is set up: the agent opens a pull request for each finished task" "$whole"
+printf '{"permissions":{"deny":[]}}\n' >"$whole/.claude/settings.json"
+setup_check "below the full cycle the deny list on git is part of it" 3 \
+  ".claude/settings.json: the deny list on git" "$whole"
+
+set_up_project "$whole" merge
+git -C "$whole" rm -q --cached .review/land.conf && git -C "$whole" commit -q -m "uncommit" \
+  || fail_setup "uncommitted land.conf"
+setup_check "at push and up a setup that is not committed is not set up" 3 \
+  "   - .review/land.conf is not committed" "$whole"
+set_up_project "$whole" merge
+git -C "$whole" rm -q --cached .claude/agents/maintainer.md .claude/settings.json \
+  && git -C "$whole" commit -q -m "uncommit" || fail_setup "uncommitted subagent"
+setup_check "nor is one whose subagent another copy would miss" 3 \
+  "   - .claude/agents/maintainer.md is not committed" "$whole"
+says "nor one whose permissions it would miss" "   - .claude/settings.json is not committed" \
+  "$WORK/setup-check.log"
+set_up_project "$whole" off
+git -C "$whole" rm -q --cached .review/land.conf && git -C "$whole" commit -q -m "uncommit" \
+  || fail_setup "uncommitted land.conf at off"
+setup_check "at off the setup works uncommitted" 0 \
+  "── the loop is set up: the agent does not touch git" "$whole"
+printf 'WITH_RECORDS=no\n' >"$whole/.review/land.conf"
+setup_check "a land.conf with no LANDING line was not filled, though it reads as off" 3 \
+  "   - .review/land.conf says nothing of how far the agent takes a finished task" "$whole"
+printf 'LANDING = merge\n' >"$whole/.review/land.conf"
+setup_check "a LANDING line that only looks like one is named" 3 \
+  "is not LANDING=<level>" "$whole"
+
 # The scripts send the user only what is theirs. A script that stops for the user says so
 # through `turn user:<kind>` (common.sh), so a line of a script that names the user or a
 # person and holds no kind of USER_DECIDES would send them what no kind covers.
@@ -7368,7 +7482,8 @@ says "and one whose kind is not of the list" "/no-kind.sh:1:" "$WORK/names.log"
 never_says "a comment that names them is none" "/comment.sh" "$WORK/names.log"
 never_says "nor is a line that says the kind" "/kind.sh" "$WORK/names.log"
 named="$(cd "$LIB_DIR" && \
-  names_a_person review.sh land.sh publish.sh pr-post.sh e2e-gate.sh device.sh common.sh)"
+  names_a_person review.sh land.sh publish.sh pr-post.sh e2e-gate.sh device.sh common.sh \
+    setup-check.sh)"
 if [ -z "$named" ]; then
   echo "ok    the scripts send the user only what is theirs"
 else

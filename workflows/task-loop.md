@@ -1057,7 +1057,7 @@ So the pipeline splits by ownership:
 
 | Part | Lives in | Edited | Why there |
 |------|----------|--------|-----------|
-| `review.sh`, `land.sh`, `publish.sh`, `pr-post.sh`, `device.sh`, `triage.py`, prompts, schemas | submodule — `CodingStandards/templates/review/lib/` | Never | Identical everywhere; `land.sh`, `publish.sh` and `pr-post.sh` in particular must not be widened by a project |
+| `review.sh`, `land.sh`, `publish.sh`, `pr-post.sh`, `device.sh`, `setup-check.sh`, `triage.py`, prompts, schemas | submodule — `CodingStandards/templates/review/lib/` | Never | Identical everywhere; `land.sh`, `publish.sh` and `pr-post.sh` in particular must not be widened by a project |
 | `gates.sh` | project — `.review/` | Always | Encodes the stack — the one language-specific file |
 | `review-policy.md` | project — `.review/` | Constantly | Your taste, this codebase |
 | `land.conf` | project — `.review/` | Rarely | Landing and advancing switches |
@@ -1077,6 +1077,7 @@ my-project/
 │       │   ├── pr-post.sh             # what the loop writes on a pull request: statuses, replies
 │       │   ├── device.sh              # the hold on a platform for a check that drives a
 │       │   │                          # device by hand
+│       │   ├── setup-check.sh         # whether the loop is set up, and what is missing
 │       │   ├── selftest.sh            # review.sh and the scripts that write, on throwaway repos
 │       │   ├── export-version.sh      # one version of the project into a folder of its own
 │       │   ├── triage.py              # you answer findings — terminal or browser
@@ -1224,12 +1225,20 @@ Use hooks for invariants, never for logic:
 
 ## Setting the Loop Up
 
-What `/maintain --init` does, when `.review/gates.sh` does not exist.
+What `/maintain --init` does where the loop is not set up. That is told by
+`CodingStandards/templates/review/lib/setup-check.sh`, over the whole set the loop needs to run —
+the answer on git, `.review/` with its filled checks, the subagents, the skill, the permissions, and
+from `push` up the setup committed — and the script names each part that is missing. One file, such
+as `.review/gates.sh` alone, is not a set-up loop. A request to work by the loop where it is not set
+up starts here, and the task asked for goes through the loop once the setup is done.
 
 1. **Who writes to git.** Read the answer to "Who writes to git" in `AGENTS.md`, "How the code is
-   made". With no answer, ask its question in the words of planning-guide.md, "Three questions of
-   every project", and write the answer there. With no requirements, stop and point to
-   planning-guide.md, Steps 0-4.
+   made". An answer the user already gave in the conversation, such as "the full cycle up to the
+   merge", is that answer: write it there, in a new `AGENTS.md` where the project has none. With
+   none, ask its question in the words of planning-guide.md, "Three questions of every project", and
+   write the answer there. The requirements, the plan and the tracker are not needed: without them
+   the setup goes on, and the report offers planning (planning-guide.md, Steps 0-4) as work of its
+   own.
 2. **The stack.** Read the build files and the Tech Stack of `AGENTS.md`; ask only what they do
    not say. Read the stack's own setup section (kmp.md for KMP) before touching any toolchain. When
    a check does not run, look for a setup step this project skipped — in the standard, then in a
@@ -1265,7 +1274,11 @@ What `/maintain --init` does, when `.review/gates.sh` does not exist.
    the loop yet; a free plan of GitHub does not protect a branch of a private repository, and there
    the process alone holds the rule: say so in the report. At `pr` tell the user in the report how
    their host can do it, where it can; change nothing there yourself.
-8. **Report**, in the user's language, starting with what the user has to do — add a missing remote,
+8. **Check**: `setup-check.sh` says the loop is set up; what it names is done first, but for the
+   commit that is the user's below `merge`, which the report hands over. What it says the agent
+   does with a finished task is what the answer to "Who writes to git" says, in the user's words:
+   the script cannot read those words, so the agent compares them.
+9. **Report**, in the user's language, starting with what the user has to do — add a missing remote,
    log `gh` in, fill what only they can; below `merge` also commit the new files, and at `push` and
    `pr` push that commit too (condition 8 refuses to publish a commit no landing made) — then each
    check with its command, and the risk paths. At `merge`, with a remote there and `gh` logged in,
@@ -1280,7 +1293,7 @@ What `/maintain --init` does, when `.review/gates.sh` does not exist.
 The loop in short is the skill `/maintain`. Here is every step with all it holds; the numbering of
 the steps is this section's own.
 
-With `.review/` present this is the way task work is done, named or not: "next task", "do T-014",
+Where the loop is set up this is the way task work is done, named or not: "next task", "do T-014",
 "continue", accepting a finished task. A question, a typo fix, a rename, or "skip the review" is
 done directly.
 
