@@ -9,10 +9,12 @@ description: >-
 
 Runs the task loop of task-loop.md on one task at a time — the work, the checks, the review, the
 fixes, the landing — and shows the finished task to the user; or sets the loop up in a project that
-has none. It needs the project's requirements, plan and tracker. The steps that need judgment live
-here; the fixed ones are scripts: `gates.sh` for the checks, `review.sh` for review and triage,
-`land.sh` for the commit, `publish.sh` for the push, the pull request and the merge, `pr-post.sh`
-for what the loop writes on the pull request. The loop calls them and never does their work by hand.
+has none. It reads the project's requirements, plan and tracker where they are; without a tracker a
+task is what the user asked, and at the pull request levels the pull request and its description.
+The steps that need judgment live here; the fixed ones are scripts: `gates.sh` for the checks,
+`review.sh` for review and triage, `land.sh` for the commit, `publish.sh` for the push, the pull
+request and the merge, `pr-post.sh` for what the loop writes on the pull request. The loop calls
+them and never does their work by hand.
 
 ## Instructions
 
@@ -51,7 +53,8 @@ The model of each role is in `.claude/agents.conf`.
 
 The scripts are in `CodingStandards/templates/review/lib/`.
 
-1. **Take the task**: the one named, or the next one in the tracker that nothing blocks. Write
+1. **Take the task**: the one named, or the next one in the tracker that nothing blocks, or without
+   a tracker what the user asked, its exit criteria in their words. Write
    `.review/current-task.json`: `id`, `title`, `category`, `scope` (the paths the work may touch:
    the code, the tests and the files of `requirements/` it changes), `exit_criteria`. When no task
    of its epic has started yet, `/groom` the epic first.
@@ -137,12 +140,16 @@ told, only this:
 - **The work does not converge**: a script read a circle — the same finding or the same failing case
   came back after its fixes, or the same red check after the cause the loop found — or you cannot
   tell what to do next after finding out.
-- **Only they can**: an act no agent may do or can do — the merge at `pr`, moving the checkout,
-  reopening a pull request, a conflict with the base branch, their machine, their accounts,
-  `land.conf`. It is told, with the act, not asked.
+- **Only they can**: an act no agent may do or can do — the merge at `pr`, moving the checkout below
+  the full cycle, reopening a pull request a person closed, their machine, their accounts, an edit
+  of `land.conf` after the setup. A conflict with the base branch is theirs below the full cycle; at
+  the full cycle it is the loop's, which merges the base in. It is told, with the act, not asked.
 - **What a person wrote** on the pull request and the loop answered `not-a-problem` or `other-task`,
   and changes a person requested.
 - **The finished task**, at `ADVANCE=ask`.
+
+A setting is told by what it does, in the user's words, never by its name: "the agent merges a
+finished task once its checks pass", not `LANDING=merge`; nor `WITH_RECORDS`, nor any other key.
 
 A question says, in this order: what they decide, as two or more actions they can picture; why it is
 theirs — what is written nowhere and where you looked, what it costs, what repeats; what the loop
@@ -163,9 +170,11 @@ goes into the project's standards or its tracker, not only into the assistant's 
 - `--dry-run` runs every step with `land.sh --dry-run`, to show the files and the message that
   would land; at the pull request levels the review then reviews the uncommitted work as at `push`,
   and nothing is posted.
-- Only `land.sh` and `publish.sh` write to git, and `pr-post.sh` to the pull request, only as far as
-  the answer to "Who writes to git" allows; nothing else here does (execution-guide.md, "Who writes
-  to git").
+- In a task only `land.sh` and `publish.sh` write to git, and `pr-post.sh` to the pull request, only
+  as far as the answer to "Who writes to git" allows. At the full cycle nothing forbids the agent
+  git or `gh` besides: the setup's first commit and pull request, and the checkout moved to the
+  updated base branch, are its own; the base branch takes changes only through a pull request
+  (execution-guide.md, "Who writes to git").
 - Only accepted findings reach whoever does the work.
 - Reviewer and maintainer each work in a fresh session (task-loop.md, "Role separation").
 - An objection of the user at a task boundary goes to `/policy`.
@@ -184,8 +193,12 @@ goes into the project's standards or its tracker, not only into the assistant's 
   the plan; in `--init`, the files of setup steps 1 to 6
 - Delete what the checks left under `.review/runs` and erase the simulators they created, and take
   and release a platform with `device.sh`
-- Git: read-only (`status`, `diff`, `log`, `show`, and `remote` in `--init`); `gh`: read-only
-  (`pr view`, its comments and reviews included, `pr checks`, and `auth status` in `--init`)
+- Git below the full cycle: read-only (`status`, `diff`, `log`, `show`, and `remote` in `--init`);
+  `gh`: read-only (`pr view`, its comments and reviews included, `pr checks`, and `auth status` in
+  `--init`)
+- Git and `gh` at the full cycle: any command, never a commit or a push onto the base branch, which
+  changes only by the merge of a pull request whose gates have passed, nor a change of history a
+  remote already has
 
 ## Example Usage
 

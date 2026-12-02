@@ -120,7 +120,8 @@ doThing()
 4. **Execute refactoring**:
    - Make one change at a time
    - Run tests after each change
-   - Name the files and the message of each commit (execution-guide.md, "Who writes to git")
+   - Name the files and the message of each commit, or at the full cycle make it
+     (execution-guide.md, "Who writes to git")
 
 5. **Verify**:
    - Ensure tests still pass
@@ -159,8 +160,8 @@ work on `EXECUTOR`.
    What they find is repaired.
 6. **Report.** First what is needed from the human: answers to what waits, whether to go on ("finish
    what waited", "one more pass over the whole project", "stop"), and the commit, which the human
-   makes (execution-guide.md, "Who writes to git"). Then what was done, what waits, and what could
-   not be run. The repository gets only the project.
+   makes unless they answered the full cycle (execution-guide.md, "Who writes to git"). Then what
+   was done, what waits, and what could not be run. The repository gets only the project.
 
 ## How the Rules Worked
 
@@ -183,7 +184,7 @@ would cost.
 ## Refactoring: [target]
 
 ### What is needed from you
-[Decisions, the commits to make, or "nothing"]
+[Decisions, the commits to make unless the agent made them, or "nothing"]
 
 ### Issues Identified
 1. [Issue] at [location]

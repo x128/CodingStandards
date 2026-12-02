@@ -38,10 +38,13 @@ What that gets you, and what still needs your judgment:
 4. **Check the agent CLI flags** in `lib/review.sh` against your installed versions. The model and
    effort of each role are in `.claude/agents.conf` ([task-loop.md](../workflows/task-loop.md),
    "Models").
-5. **Deny write-git in `.claude/settings.json`.** The reviewer subagent holds `Bash` so it can
-   verify claims, and `Bash` reaches `git commit`. Deny every mutating `git` and `gh` command and
-   pre-approve the three scripts that are allowed to write — `land.sh`, `publish.sh` and
-   `pr-post.sh`. The block is in [task-loop.md](../workflows/task-loop.md#landing).
+5. **Deny write-git in `.claude/settings.json`, below the full cycle.** The reviewer subagent holds
+   `Bash` so it can verify claims, and `Bash` reaches `git commit`. Deny every mutating `git` and
+   `gh` command and pre-approve the three scripts that are allowed to write — `land.sh`,
+   `publish.sh` and `pr-post.sh`. At the full cycle, answer (d), the agent commits and opens the
+   pull request itself: the block goes in without the `git` and `gh` lines of its `deny`, and with
+   git and `gh` allowed as a whole. The block is in
+   [task-loop.md](../workflows/task-loop.md#landing).
 6. **Set `LANDING` in `.review/land.conf`** from the answer to "Who writes to git": (a) `off`,
    (b) `push`, (c) `pr`, (d) `merge`. `/maintain --init` does this, and items 1 and 5.
 
@@ -76,9 +79,9 @@ and needs no override.
 | File | Owner | Purpose |
 |------|-------|---------|
 | `review/lib/review.sh` | submodule | One review pass: diff → gates → reviewer → quote verification → triage → filtered output |
-| `review/lib/land.sh` | submodule | The only thing that commits; refuses unless eight conditions hold — at `pr` and `merge` three, before the review — and calls `publish.sh` at `LANDING=push`, `pr` and `merge` |
-| `review/lib/publish.sh` | submodule | The only thing that pushes, opens or merges a pull request; publishes only what landings made, never a protected branch; merges with squash once the merge contract holds |
-| `review/lib/pr-post.sh` | submodule | The only thing that writes on a pull request apart from opening and merging it: statuses, the review with its findings and verdicts, answers, replies to people, the `/qa` report, the description; and reads what people wrote that is not settled (`comments`) and the work as it is (`work`) |
+| `review/lib/land.sh` | submodule | The only thing that commits a task; refuses unless eight conditions hold — at `pr` and `merge` three, before the review — and calls `publish.sh` at `LANDING=push`, `pr` and `merge` |
+| `review/lib/publish.sh` | submodule | The only thing that pushes a task, opens or merges its pull request; publishes only what landings made, never a protected branch; merges with squash once the merge contract holds |
+| `review/lib/pr-post.sh` | submodule | The only thing that writes on a task's pull request apart from opening and merging it: statuses, the review with its findings and verdicts, answers, replies to people, the `/qa` report, the description; and reads what people wrote that is not settled (`comments`) and the work as it is (`work`) |
 | `review/lib/e2e-gate.sh` | submodule | The end-to-end tests: runs `.review/e2e.sh` once per platform the tree ships and writes the result the review and the landing read; not overridable |
 | `review/lib/common.sh` | submodule | Tree fingerprint, fail-closed counts, config read as data, branch, remote and base branch, the conditions `land.sh` and `publish.sh` share |
 | `review/lib/selftest.sh` | submodule | `review.sh`, `land.sh`, `publish.sh` and `pr-post.sh` on throwaway repositories with fixed answers; run after changing any of them, the schemas or the decision rules |
@@ -100,7 +103,7 @@ and needs no override.
 | `qa/test-cases.example.md` | project | The format of the project's `qa/test-cases.md`: every case of the product, walked by `/qa` or run by an end-to-end test |
 | `agents/agents.conf` | project | The model and effort of each role |
 | `agents/reviewer.md` | project | Reviewer subagent, least-privilege tools |
-| `agents/maintainer.md` | project | Maintainer subagent; Bash limited to land.sh, publish.sh, pr-post.sh and read-only git and gh |
+| `agents/maintainer.md` | project | Maintainer subagent; in a task it writes to git only through land.sh, publish.sh and pr-post.sh |
 
 ## Self-improve
 

@@ -148,7 +148,10 @@ questions the research has for the user, and the absolute path of `REPORT.md`.
   follow it.
 - Download or install only after the user's yes to that file or tool.
 - The skill commits only through SKILL/land.sh, and only as `research/land.conf` says. No branch is
-  made or switched: the run works on the branch that is checked out.
+  made or switched: the run works on the branch that is checked out. Where that is the main branch
+  of a project whose answer to "Who writes to git" is the full cycle, the agent first makes a branch
+  for the research, and it reaches main through a pull request like any change (execution-guide.md,
+  "Who writes to git").
 
 ## Allowed Prompts
 

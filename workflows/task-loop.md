@@ -517,7 +517,8 @@ and says which condition failed.
   settles it — and decides, and only what is yours reaches you.
 - Never runs git directly, and reads a pull request only with `gh pr view`, `gh pr checks` and
   `pr-post.sh comments`. Its only write paths are `land.sh` and `publish.sh`, and on a pull request
-  `pr-post.sh`.
+  `pr-post.sh`. What a task needs of git beside them at the full cycle — a conflicting base branch
+  merged in — is the `/maintain` session's.
 
 ---
 
@@ -546,7 +547,8 @@ it; below, they run before the commit, and their results stay in the run folders
 At (d) the merge does not wait for you: that is what the answer gives away, and it is why "you look
 when you want to" is about main, not about the next task. `ADVANCE` still says whether the next task
 waits for you ([Advancing](#advancing)). What you object to afterwards is already in main: the
-objection becomes a new task on top of it, or a revert you make, since no agent can revert.
+objection becomes a new task on top of it, or a revert, which you make or ask the agent for; the
+revert too reaches main through a pull request.
 
 At every answer a commit of the loop holds the task's files and the files the loop keeps as it goes:
 `TASK_TRACKER.md` and `qa/test-cases.md`. These are in no task's scope and are written after the
@@ -565,7 +567,8 @@ every answer; the logs record what you said. A log committed on a task branch st
 to the base branch while its next line waits in the tree, until the branch is merged: with
 `WITH_RECORDS=yes` at `push` and `pr`, merge before the loop writes to a log again. The loop's
 settings, `land.conf` and `gates.sh`, never land with a task: what the loop may do is yours to
-commit. Nor does the task file, which the project ignores.
+commit, but for the first commit of the setup at the full cycle, which holds them. Nor does the task
+file, which the project ignores.
 
 ### The contract
 
@@ -677,8 +680,9 @@ may stay uncommitted; `.review/` apart.
 An item that does not hold refuses, exit 3, naming it; M8 and M9 wait, exit 5. A failed gate that is
 not blocking is posted as success, "fail (not blocking)". The statuses are for people to see; the
 script decides the merge, since the repository may enforce nothing. Where your host can enforce it,
-you can make the base branch take changes only through a pull request, with the loop's statuses
-required and squash merges only; `/maintain --init` says how, and changes nothing there itself.
+the base branch takes changes only through a pull request, with the loop's statuses required and
+squash merges only: at `merge` `/maintain --init` turns that on itself, at `pr` it says how and
+changes nothing there ("Setting the Loop Up", step 7).
 
 A person outranks the loop on the pull request. What you write there is weighed like a finding; the
 loop fixes it, or answers why not — an `unsettled` remark is the loop's to find out and answer
@@ -708,14 +712,15 @@ At `push`, `pr` and `merge` the commit never goes onto a protected branch: `main
 - If `task/<id>` exists, here or on the remote, and is not the current branch, condition 8 refuses
   before the gates: the work on that task is somewhere else.
 
-A next task starts where the last one left the checkout, and agents cannot move it. At `push` that
-is the branch of the earlier task, so the next one stacks on it, merged or not: its branch starts
-from the earlier one, and a pull request of it to the base branch shows the earlier commits too
-until those are in the base branch, and merging it merges them. After you merge, go back to the base
-branch and update it before the next task starts; a squash merge above all leaves the stack showing
-those commits again. At `pr` and `merge` a task never stacks: `land.sh` refuses (8) while HEAD
-carries a commit of another task that is not on the base branch of the remote. At `merge` a task
-ends on the base branch, so the next one starts there; at `pr`, once you have merged and updated it.
+A next task starts where the last one left the checkout, and below the full cycle agents cannot move
+it. At `push` that is the branch of the earlier task, so the next one stacks on it, merged or not:
+its branch starts from the earlier one, and a pull request of it to the base branch shows the
+earlier commits too until those are in the base branch, and merging it merges them. After you merge,
+go back to the base branch and update it before the next task starts; a squash merge above all
+leaves the stack showing those commits again. At `pr` and `merge` a task never stacks: `land.sh`
+refuses (8) while HEAD carries a commit of another task that is not on the base branch of the
+remote. At `merge` a task ends on the base branch, so the next one starts there; at `pr`, once you
+have merged and updated it.
 
 **Remote:** `REMOTE` in `land.conf`, else `origin` if it exists, else the only remote, else a
 refusal. **Base branch:** `BASE_BRANCH` in `land.conf`, else the HEAD of the remote, asked at every
@@ -737,16 +742,18 @@ a pull request that was not opened, without another commit. It merges only with 
    also refuses a branch that carries commits no landing made: among those the push would add to the
    remote and, at `merge`, among all that are not yet on the base branch. At `push` and `pr` a
    person merges and sees what the branch holds, so what they pushed themselves stands; at `merge`
-   nobody does. A merge commit counts as neither: only a person can make one, and it is how the base
-   gets into a branch that conflicts with it, so with one on top the trailer is read from the commit
-   under it.
+   nobody does. A merge commit counts as neither: it is how the base gets into a branch that
+   conflicts with it, made by a person, or at `merge` by the loop, so with one on top the trailer is
+   read from the commit under it.
 2. **Looks at what is there**, at `pr` and `merge`, before it pushes. A pull request of this branch
    into the base branch that was closed without a merge is somebody's no: nothing is pushed or
    opened, it exits `5`, and only a person reopens it. One merged at this very commit is finished:
    nothing is pushed back.
 3. **Pushes** with `git push -u`, never forced, with both sides of the refspec written out, so
    `remote.<name>.push` cannot force or redirect it. A rejected push is an error that says the
-   remote branch moved, and that bringing the two together is yours.
+   remote branch moved, and that bringing the two together is yours, at every answer: what came to
+   the task's branch from elsewhere is work the loop did not make, and whether it stays is not the
+   loop's to decide.
 4. **At `pr` and `merge`, opens the pull request**, never as a draft, if the branch has none open:
    the title `<id>: <title>`, the description from `pr-post.sh body`. If one is open it opens none,
    so a rerun never opens a second one, and it prints the URL. Then `pr-post.sh owed` sends what the
@@ -795,10 +802,13 @@ Checks still running are not a failure. Each run of `publish.sh --check` or `--m
 once, and comes back to it. Set `CHECKS_WAIT` a little over what your checks take and a merge ends
 in one run, with `0`, which is what the next task waits for at `ADVANCE=auto`.
 
-A conflict with the base branch goes to you, since no agent can merge or rebase: `gh` refuses the
-merge and `publish.sh --merge` exits `5` with its reason. Merge the base into the branch, or merge
-the pull request yourself. The base merged in changes the work, so the loop then publishes it with
-`publish.sh` alone, reviews it and checks it with `/qa` again before `publish.sh --merge`.
+A conflict with the base branch: `gh` refuses the merge and `publish.sh --merge` exits `5` with its
+reason. At the full cycle nothing forbids the agent git, so the `/maintain` session merges the base
+into the branch itself — a merge, never a rebase of what the remote has. At `pr` the conflict shows
+on the pull request and is yours, since below the full cycle no agent can merge or rebase: merge the
+base into the branch, or resolve the conflict on the pull request. The base merged in changes the
+work, so the loop then publishes it with `publish.sh` alone, reviews it and checks it with `/qa`
+again before `publish.sh --merge`.
 
 ### Without GitHub
 
@@ -831,16 +841,16 @@ What you do by hand is yours.
 
 ### Why the authority is a script, not a permission
 
-Agents get **no write-git permission by policy**. `.claude/settings.json` denies the mutating `git`
-subcommands and their flag forms, and the `gh` commands that write or reach around the list, and
-pre-approves three commands that write so they do not prompt: `land.sh`, `publish.sh` and
-`pr-post.sh`. `device.sh` is pre-approved beside them: a check takes and releases a platform many
-times. Those allow entries are a convenience, not the boundary — `review.sh`, `gates.sh`, tests and
-linters are ordinary `Bash` calls under the project's normal permission settings. What makes the
-three special is that they are the only ones that can write to git or to a pull request at all;
-`review.sh` posts through `pr-post.sh`. The deny list is what stops an agent from merging by
-hand; `gh pr view` and `gh pr checks` stay allowed, and `pr-post.sh comments` reads, because reading
-is how the loop sees a pull request: its checks and what people wrote on it.
+Below the full cycle, agents get **no write-git permission by policy**. `.claude/settings.json`
+denies the mutating `git` subcommands and their flag forms, and the `gh` commands that write or
+reach around the list, and pre-approves three commands that write so they do not prompt: `land.sh`,
+`publish.sh` and `pr-post.sh`. `device.sh` is pre-approved beside them: a check takes and releases a
+platform many times. Those allow entries are a convenience, not the boundary — `review.sh`,
+`gates.sh`, tests and linters are ordinary `Bash` calls under the project's normal permission
+settings. What makes the three special is that they are the only ones that can write to git or to a
+pull request at all; `review.sh` posts through `pr-post.sh`. The deny list is what stops an agent
+from merging by hand; `gh pr view` and `gh pr checks` stay allowed, and `pr-post.sh comments` reads,
+because reading is how the loop sees a pull request: its checks and what people wrote on it.
 
 Be precise about what this is: permission patterns match by prefix, so the list covers the
 invocations an agent would actually write, not every syntactically possible one. It is a strong
@@ -920,14 +930,14 @@ quietly widen them.
 }
 ```
 
-The `ask` entries make any edit of `land.conf` stop for your yes, `/maintain --init` included: that
-file says how far the loop may go, and the scripts believe it. A shell redirect gets past them, as
-it gets past any entry here. That is the limit of a guardrail, and `/maintain`'s comparison with the
-answer is the second one.
+The `ask` entries make any edit of `land.conf` stop for your yes, below the full cycle
+`/maintain --init` included: that file says how far the loop may go, and the scripts believe it. A
+shell redirect gets past them, as it gets past any entry here. That is the limit of a guardrail, and
+`/maintain`'s comparison with the answer is the second one.
 
-`gh` is never allowed as a whole: `Bash(gh:*)`, added to read pull requests, would let through every
-`gh` command this list does not name, each of which prompts today. Reading has its own entries;
-`gh run view` and `gh auth status` stay open and prompt.
+Below the full cycle `gh` is never allowed as a whole: `Bash(gh:*)`, added to read pull requests,
+would let through every `gh` command this list does not name, each of which prompts today. Reading
+has its own entries; `gh run view` and `gh auth status` stay open and prompt.
 
 The three lines on `adb` and `xcrun simctl` keep an agent from switching a device off under another
 run: it does so only through `device.sh`, which asks the hold first. `adb -s <serial> emu kill`
@@ -953,6 +963,21 @@ Keep this list in step with the prohibitions in
 [execution-guide.md](./execution-guide.md#who-writes-to-git): a subcommand that
 is forbidden in prose but absent from the deny list is not forbidden at all.
 
+**At the full cycle, answer (d), there is no ban.** The user gave the agent git and `gh` with that
+answer: it commits and opens the pull request itself, and a ban would forbid the very thing they
+asked for — after it the agent could not even fetch, and only the user could lift it. So the setup
+leaves every `git` and `gh` line out of `deny` and adds `Bash(git:*)` and `Bash(gh:*)` to the allow
+entries, so the agent's own git stops for no prompt; the three lines on `adb` and `xcrun`, the `ask`
+entries and the other allow entries stay. The setup writes `land.conf` before it adds the `ask`
+entries, so at the full cycle the setup itself stops for nothing; a later edit of that file stops
+for your yes. The loop still lands a task through its three scripts, which do those steps; the
+agent's own git is for what lies outside a task — the setup's first commit and pull request, the
+checkout moved back to the updated base branch after a merge. What a ban held below the full cycle
+holds here by one rule (execution-guide.md, "Who writes to git"): the base branch takes changes only
+through a pull request, merged once all its gates have passed. The host's protection of the branch
+holds that where the host offers it; where it does not, the process alone does — and a free plan of
+GitHub does not protect a branch of a private repository.
+
 `LANDING=off` in `.review/land.conf` is the kill switch: the pipeline then runs to completion, and
 the maintainer gives you the files and the message instead of committing. `publish.sh` refuses at
 `off` too. `LANDING=off` holds whatever the answer says: `/maintain` stops only when `LANDING` goes
@@ -960,9 +985,9 @@ further than the answer, never when it stays behind.
 
 ### Interactive work is different
 
-This delegation is scoped to the pipeline. The answer to "Who writes to git" says how far the loop
-goes, and only that. Outside the loop — in an ordinary chat session, or a project that has not set
-it up — git is read-only for agents at every answer. See
+Below the full cycle this delegation is scoped to the pipeline. The answer to "Who writes to git"
+says how far the loop goes, and only that. Outside the loop — in an ordinary chat session, or a
+project that has not set it up — git is read-only for agents at every answer but the full cycle. See
 [execution-guide.md](./execution-guide.md#who-writes-to-git). The difference is not the tool, it is
 that landing is a contract you defined, enabled, and can revoke, and the pipeline reaches it only
 through the conditions above.
@@ -1046,8 +1071,9 @@ my-project/
 │   └── templates/review/
 │       ├── lib/                       # runs from here
 │       │   ├── review.sh              # one review pass (gates, review, triage)
-│       │   ├── land.sh                # the only thing that commits
-│       │   ├── publish.sh             # the only thing that pushes, opens or merges a pull request
+│       │   ├── land.sh                # the only thing that commits a task
+│       │   ├── publish.sh             # the only thing that pushes a task, opens or merges its
+│       │   │                          # pull request
 │       │   ├── pr-post.sh             # what the loop writes on a pull request: statuses, replies
 │       │   ├── device.sh              # the hold on a platform for a check that drives a
 │       │   │                          # device by hand
@@ -1088,13 +1114,15 @@ Then, in order:
 
 1. **Fill in `.review/gates.sh`** — the five slots. See
    [Wiring a new language](#wiring-a-new-language).
-2. **Add the permissions block above** to `.claude/settings.json`.
+2. **Add the permissions block above** to `.claude/settings.json`; at the full cycle without the
+   `git` and `gh` lines of its `deny`, with `Bash(git:*)` and `Bash(gh:*)` in its `allow`, and with
+   its `ask` entries only after step 3.
 3. **Set `LANDING`** in `.review/land.conf` from the answer to "Who writes to git": (a) `off`,
-   (b) `push`, (c) `pr`, (d) `merge`.
-4. **Run a task.** `/maintain` writes `.review/current-task.json` itself, from the tracker entry.
-   For a manual pass, start from the template:
-   `cp .review/task.example.json .review/current-task.json` and fill in `id`, `scope`, and
-   `exit_criteria`.
+   (b) `push`, (c) `pr`, (d) `merge`; at (d) also `WITH_RECORDS=yes`.
+4. **Run a task.** `/maintain` writes `.review/current-task.json` itself, from the tracker entry, or
+   without a tracker from what the user asked (step 2 of "The Steps in Detail"). For a manual pass,
+   start from the template: `cp .review/task.example.json .review/current-task.json` and fill in
+   `id`, `scope`, and `exit_criteria`.
 
 ```bash
 # the loop is driven by the /maintain skill, which calls review.sh, land.sh and, at pr
@@ -1144,7 +1172,7 @@ Use hooks for invariants, never for logic:
 | Landed commits you would have rejected | `ADVANCE=auto` too broad | Revert that category to `ask`; tighten thresholds |
 | Landing refused and nobody knows why | Contract failure not surfaced | `land.sh` names the failing condition — read it, do not bypass it |
 | Pull request stuck open | An item of the merge contract: a status or check failing or pending, a person's comment not settled, changes requested, `/qa` left something unproven | `publish.sh --check` or `--merge` says which; fix through the loop on the same branch, answer the comment, or run it again later; its last line says when it is the user's |
-| Pull request will not merge | It conflicts with the base branch | `gh` says so at exit 5; merge the base into the branch yourself; the loop publishes, reviews and checks it again |
+| Pull request will not merge | It conflicts with the base branch | `gh` says so at exit 5; at `merge` the loop merges the base into the branch, at `pr` you do; the loop then publishes, reviews and checks it again |
 | Next task's branch repeats merged commits | The loop started on the earlier task's branch | After a merge at `push`, go back to the base branch and update it; at `pr` and `merge` `land.sh` refuses to stack |
 | Maintainer metrics improve, real quality doesn't | Reward hacking in the loop | Re-separate roles, lower `ASK_AFTER_RUNS`, strengthen Layer 0 |
 | Cost per task is high | Broad scope | Narrow the task; diff + touched deps only; cheap model for triage |
@@ -1173,8 +1201,9 @@ Use hooks for invariants, never for logic:
 - [ ] `lib/selftest.sh` passes after any change to `review.sh`, `land.sh`, `publish.sh`,
       `pr-post.sh`, the schemas or the output contract — it is the only run of the validation that
       does not need a model to answer with findings
-- [ ] Agents have no write-git or write-`gh` permission; `land.sh`, `publish.sh` and `pr-post.sh`
-      are the only pre-approved commands that write
+- [ ] Below the full cycle agents have no write-git or write-`gh` permission; `land.sh`,
+      `publish.sh` and `pr-post.sh` are the only pre-approved commands that write. At the full cycle
+      nothing bans git or `gh`, and the base branch takes changes only through a pull request
 - [ ] `land.sh` never pushes, amends, forces, or moves to a branch but `task/<id>`
 - [ ] `publish.sh` never commits or forces, publishes only what landings made, and merges only this
       task's commits, with squash
@@ -1206,29 +1235,43 @@ What `/maintain --init` does, when `.review/gates.sh` does not exist.
    a check does not run, look for a setup step this project skipped — in the standard, then in a
    sibling project on the same machine — before installing anything.
 3. **Copy the project's templates:** run the commands of task-loop.md, "Install", except
-   `git submodule add`, which is the user's. Never copy `review/lib/`: it runs from the submodule.
-   Never write inside `CodingStandards/`.
+   `git submodule add`, which is the user's below the full cycle. Never copy `review/lib/`: it runs
+   from the submodule. Never write inside `CodingStandards/`.
 4. **Fill `.review/gates.sh`:** `build`, `test`, `format`, `lint`, `arch`, with the project's own
    tools. Where one is missing, propose the usual tool of the stack and ask before adding a
    dependency; `arch` becomes architecture rules written as unit tests (architecture.md). Run it
    until every check reports honestly; never leave a stub — a check is working, or reported as
    unfilled and why.
 5. **Permissions and hooks:** the deny, `ask` and allow lists of `.claude/settings.json`
-   (task-loop.md, "Landing"); format and lint on `PostToolUse`.
+   (task-loop.md, "Landing"), at the full cycle without a line on `git` or `gh` in `deny`, with git
+   and `gh` allowed as a whole, and with the `ask` entries added only after step 6 wrote
+   `land.conf`; format and lint on `PostToolUse`.
 6. **`.review/land.conf`:** `LANDING` from the answer to "Who writes to git", its options in order:
    (a) `off`, (b) `push`, (c) `pr`, (d) `merge`. The answer is the permission; nothing is switched
-   on by hand. `ADVANCE=ask`, at (d) too: it says whether the next task waits, and only the user
-   changes it. Fill `RISK_PATHS` with the project's sensitive folders. At `push` and up, look for
-   the remote with `git remote`; at `pr` and `merge`, for `gh` with `gh auth status`; a name the
-   project needs goes into `REMOTE` or `BASE_BRANCH`. Landing refuses by condition 8 until these are
-   there. At `pr` and `merge`, set `CHECKS_WAIT` a little over what the project's checks take, or to
-   `0` if it has none, and tell the user in the report how their host can make the base branch take
-   changes only through a pull request, with the loop's statuses required and squash merges only,
-   where it can; change nothing there yourself.
-7. **Report**, in the user's language, starting with what the user has to do — commit the new files,
-   at `push` and up, push that commit too (condition 8 refuses to publish a commit no landing made),
-   add a missing remote, log `gh` in, fill what only they can — then each check with its command,
-   and the risk paths.
+   on by hand. At (d) also `WITH_RECORDS=yes`: the loop's records land with each task, and nothing
+   is left for the user to commit. `ADVANCE=ask`, at (d) too: it says whether the next task waits,
+   and only the user changes it. Fill `RISK_PATHS` with the project's sensitive folders. At `push`
+   and up, look for the remote with `git remote`; at `pr` and `merge`, for `gh` with
+   `gh auth status`; a name the project needs goes into `REMOTE` or `BASE_BRANCH`. Landing refuses
+   by condition 8 until these are there. At `pr` and `merge`, set `CHECKS_WAIT` a little over what
+   the project's checks take, or to `0` if it has none.
+7. **The first commit, then the protection of the base branch.** At `merge` the agent makes the
+   commit: the setup's files on a branch of their own, pushed, a pull request opened,
+   `.review/gates.sh` and the host's checks, where it has any, on it green, merged with squash; then
+   it moves the checkout to the updated base branch. Below `merge` the commit is the user's. Then
+   the protection of the base branch: it should take changes only through a pull request, with the
+   loop's statuses required and squash merges only. At `merge` the agent turns that on itself where
+   the host offers it (with `gh api`), after the first commit is merged, which has no statuses of
+   the loop yet; a free plan of GitHub does not protect a branch of a private repository, and there
+   the process alone holds the rule: say so in the report. At `pr` tell the user in the report how
+   their host can do it, where it can; change nothing there yourself.
+8. **Report**, in the user's language, starting with what the user has to do — add a missing remote,
+   log `gh` in, fill what only they can; below `merge` also commit the new files, and at `push` and
+   `pr` push that commit too (condition 8 refuses to publish a commit no landing made) — then each
+   check with its command, and the risk paths. At `merge`, with a remote there and `gh` logged in,
+   nothing of the setup is left to the user. Each setting is told by what it does, in the user's
+   words, never by its name: "the agent merges a finished task into main once its checks pass", not
+   `LANDING=merge`.
 
 ---
 
@@ -1258,25 +1301,29 @@ loop's answer it decides. A comment that asks for no change, such as the user's 
 on the pull request, is settled by a reply `user` that quotes it. The merge waits until each is
 fixed or decided. At `off`, `on` and `push` the steps run in their order.
 
-1. **The task.** The one named, or the next unblocked `💡 to-do`; ask if the tracker is unclear. No
-   tracker is a stop: say so and point to planning-guide.md, Steps 1-2. When no task of its epic has
-   started yet, run `/groom` on the epic first, which can change its tasks, and take the task again
-   from the groomed tracker; if `/groom` is not among the skills of the session, link it
-   (.agents/skills/README.md, "Setup") and tell the user. On the branch of an earlier task the work
-   will stack on it (task-loop.md, "Branches"), and only the user can move the checkout: if that
-   task is merged, ask them to go back to the base branch and update it first. At the pull request
-   levels a task never stacks — `land.sh` refuses — so it starts from the updated base branch, never
-   on another task's unmerged branch: until the earlier task is merged, it waits.
-2. **Write `.review/current-task.json`** from the tracker entry: `id`, `title`, `category`, `scope`
-   (path globs the work may touch), `exit_criteria` (format:
-   `templates/review/project/task.example.json`). `land.sh` refuses anything outside the scope,
-   apart from the tracker and `qa/test-cases.md`, which land with every task, the end-to-end
+1. **The task.** The one named, or the next unblocked `💡 to-do`; ask if the tracker is unclear.
+   Without a tracker the task is what the user asked, and at the pull request levels the pull
+   request and its description, which `pr-post.sh` writes from the task file, are where it stands;
+   there is no epic to groom and no tracker to mark. When no task of its epic has started yet, run
+   `/groom` on the epic first, which can change its tasks, and take the task again from the groomed
+   tracker; if `/groom` is not among the skills of the session, link it (.agents/skills/README.md,
+   "Setup") and tell the user. On the branch of an earlier task the work will stack on it
+   (task-loop.md, "Branches"). If that task is merged, the checkout goes back to the base branch,
+   updated, first: at the full cycle the agent moves it; below it only the user can, and is asked
+   to. At the pull request levels a task never stacks — `land.sh` refuses — so it starts from the
+   updated base branch, never on another task's unmerged branch: until the earlier task is merged,
+   it waits.
+2. **Write `.review/current-task.json`** from the tracker entry, or without a tracker from the
+   user's words: `id`, `title`, `category`, `scope` (path globs the work may touch), `exit_criteria`
+   (format: `templates/review/project/task.example.json`). `land.sh` refuses anything outside the
+   scope, apart from the tracker and `qa/test-cases.md`, which land with every task, the end-to-end
    harness, which lands with the task that changes it, and the owner's files, which land with it
    only with `WITH_RECORDS=yes`; none of them is named in it. The files of `requirements/` that the
    task changes (standards/requirements.md) are named in the scope and land with the task like its
    code. Where the tracker gives no `category` or `scope`, propose them and ask the user. The exit
    criteria are the ones the task has gathered in the tracker, and none is a valid answer; none is
-   written now (planning-guide.md, "Task Rules").
+   written now (planning-guide.md, "Task Rules"). Without a tracker they are what the user said the
+   change must do, in their words.
 3. **The third copy.** If the work would make the third or later copy of an existing shape, stop and
    decide by the standards and the code: extend (the shape is right), refactor first (as its own
    task, landing before this one), or deviate (say why). Refactor first changes what the user pays
@@ -1501,8 +1548,9 @@ fixed or decided. At `off`, `on` and `push` the steps run in their order.
    `OWED AFTER THE MERGE` when `/qa` put checks off until then. Make them at once, with
    `/qa --after-merge <task>`: the results go into `results.json` beside the list, with a report,
    and into the report of step 13. A check that fails then is a defect like any other: write it into
-   the tracker as a task, and name the task in its result. One that still cannot be made is the
-   user's to accept, in `open-answered.json` beside the results, written as
+   the tracker as a task, and name the task in its result; in a project without a tracker that task
+   starts `TASK_TRACKER.md`, since a defect put off has to stand somewhere. One that still cannot be
+   made is the user's to accept, in `open-answered.json` beside the results, written as
    `{"by": "human", "answer": "accepted-as-is"}`. After `/qa --after-merge`, post the report on the
    merged pull request with `pr-post.sh after-merge <folder>`, so that the report of the last task
    is not left on this machine. No later task merges while a result is missing; its review and its
@@ -1519,11 +1567,11 @@ fixed or decided. At `off`, `on` and `push` the steps run in their order.
    approves or dismisses it: once the fix is in, that wait goes to the user, and so does a comment
    the loop answered `not-a-problem` or `other-task`. What needs fixing — a failing check, a
    person's comment — goes through the loop on the same branch: the work (step 4), `land.sh`, a
-   review run (step 5). What no agent can do goes to the user: a conflict with the base branch,
-   which they merge in, and the loop then publishes, reviews and checks it again; a pull request
-   closed without a merge, which only they reopen; a base branch that could not fast-forward after a
-   merge. The same `4` or `5` for any other reason twice in a row is found out as in step 6; a merge
-   `publish.sh` refused is never done by hand.
+   review run (step 5). At `merge` the loop merges a conflicting base branch in itself, then
+   publishes, reviews and checks it again. What goes to the user: at `pr` that conflict, which they
+   merge in; a pull request closed without a merge, a person's no that only they reopen; a base
+   branch that could not fast-forward after a merge. The same `4` or `5` for any other reason twice
+   in a row is found out as in step 6; a merge `publish.sh` refused is never done by hand.
 12. **Log the task boundary:** one line in `.review/decisions/tasks.jsonl` — the signals, the
     decision, and what the user said (format:
     `templates/review/project/decisions/tasks.example.jsonl`) — written once the user has answered
@@ -1550,7 +1598,7 @@ fixed or decided. At `off`, `on` and `push` the steps run in their order.
       answers stay in `.review/` (steps 6 and 7), and on the pull request for whoever opens it. Then
       wait. On acceptance — with `LANDING=off`, once the user says it is committed — log the task
       boundary (step 12) and go to step 1. At `merge` the task is already in main: an objection is a
-      new task on top of it, or a revert the user makes.
+      new task on top of it, or a revert the user makes or asks for.
     - `ADVANCE=auto`, at any `LANDING` but `off` and `pr`: go on without waiting, with one line
       saying which task landed and which starts, only when `land.sh`, or the last `publish.sh` after
       it — at `merge` with `--merge` — ended with `0`, the task's category is in
