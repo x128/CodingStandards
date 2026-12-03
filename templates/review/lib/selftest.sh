@@ -65,6 +65,8 @@ printf 'fun answer() = 41\n' >src/answer.kt
 # as a harness does whose device is not there. E2E_SLEEP is how many seconds the harness
 # takes before it writes its report, E2E_HANG how many after, and E2E_STAMPS a file it
 # appends `<platform> start <pid>` to when it begins and `<platform> end <pid>` when it ends.
+# By default shows42 passes; with E2E_FIXED_BY it fails where src/answer.kt lacks that text,
+# and with E2E_TEST_FILE it does not run where that file is not there.
 # Each published project
 # below commits the same harness. The gate tries a platform once more after an exit 75 with
 # no pause here.
@@ -92,8 +94,14 @@ platform_xml="E2E_XML_$1"
 if [ -n "${E2E_REPORT:-}" ]; then
   cp "$E2E_REPORT" "$report"
 elif [ "$1" = "${E2E_ONLY:-$1}" ]; then
-  passing="<testsuite hostname=\"$1\"><testcase classname=\"AnswerE2E\" name=\"shows42\"/>"\
-"<testcase classname=\"AnswerE2E\" name=\"starts\"/></testsuite>"
+  shows42='<testcase classname="AnswerE2E" name="shows42"/>'
+  if [ -n "${E2E_TEST_FILE:-}" ] && [ ! -f "$E2E_TEST_FILE" ]; then
+    shows42=""
+  elif [ -n "${E2E_FIXED_BY:-}" ] && ! grep -qF "$E2E_FIXED_BY" src/answer.kt; then
+    shows42='<testcase classname="AnswerE2E" name="shows42"><failure message="41"/></testcase>'
+  fi
+  passing="<testsuite hostname=\"$1\">$shows42<testcase classname=\"AnswerE2E\" "\
+"name=\"starts\"/></testsuite>"
   printf '%s' "${!platform_xml:-${E2E_XML:-$passing}}" >"$report"
 fi
 if [ -n "${E2E_ALSO:-}" ] && [ -f "$report" ]; then
@@ -906,6 +914,83 @@ e2e_repeat "the fix in a task of its own passes" 0 "CLEAN — gates green" .revi
 e2e_land "a red repeat of another task proves nothing" 3 \
   "a /qa failure without an end-to-end test seen red, then green: TC-001" \
   .review/T-107.json "$(newest_run)"
+cp "$WORK/answer.kt" src/answer.kt
+rm -f "$WORK/reviewer-ran"
+# A fix and its test in one change: the test is never red in a run of the task. e2e-gate.sh
+# before runs the tests of now on the version /qa failed — the head of its qa.json, when its
+# work is that commit, with the named test files of now — and its red there is the red side;
+# nothing of the tree changes. The harness here runs shows42 only where src/answer_e2e.kt is,
+# and fails it where src/answer.kt lacks the fix.
+before_run() {
+  local name="$1" expected_exit="$2" expected_line="$3" task_id="$4"
+  shift 4
+  "$LIB_DIR/e2e-gate.sh" before ".review/runs/before-$task_id" "$task_id" "$@" \
+    >"$WORK/before.log" 2>&1
+  check "$name" "$expected_exit" "$expected_line" $? "$WORK/before.log"
+}
+head_work="$( . "$LIB_DIR/common.sh"; commit_fingerprint HEAD )"
+for task_id in T-108 T-109 T-110 T-111; do
+  printf '{"id": "%s", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
+'"exit_criteria": []}' "$task_id" >".review/$task_id.json"
+  mkdir -p ".review/runs/0-qa-$task_id"
+  printf '{"task": "%s", "head": "%s", "work": "%s", "failures": [{"case": "TC-001"}]}' \
+    "$task_id" "$(git rev-parse HEAD)" "$head_work" >".review/runs/0-qa-$task_id/qa.json"
+done
+printf '{"task": "T-110", "failures": [{"case": "TC-001"}]}' >.review/runs/0-qa-T-110/qa.json
+printf '{"task": "T-111", "head": "%s", "work": "other", "failures": [{"case": "TC-001"}]}' \
+  "$(git rev-parse HEAD)" >.review/runs/0-qa-T-111/qa.json
+cp src/answer.kt "$WORK/answer.kt"
+printf '// the fix\n' >>src/answer.kt
+printf 'the test of TC-001\n' >src/answer_e2e.kt
+status_before="$(git status --porcelain; git rev-parse HEAD; git stash list)"
+E2E_FIXED_BY='// the fix' E2E_TEST_FILE=src/answer_e2e.kt \
+  before_run "the test of now fails on the version /qa failed" 0 \
+  "── e2e before the fix: red on $(git rev-parse HEAD)" T-108 src/answer_e2e.kt
+if [ "$(git status --porcelain; git rev-parse HEAD; git stash list)" = "$status_before" ]; then
+  echo "ok    and the tree, the index and the history are as they were"
+else
+  echo "FAIL  the run before the fix changed the tree, the index or the history"
+  FAILURES=$((FAILURES + 1))
+fi
+if [ ! -e .review/runs/before-T-108/e2e.json ] && [ -f .review/runs/before-T-108/e2e-before.json ]
+then
+  echo "ok    and its record is no run of the tests of the work"
+else
+  echo "FAIL  the run before the fix left an e2e.json, or no e2e-before.json"
+  FAILURES=$((FAILURES + 1))
+fi
+E2E_FIXED_BY='// the fix' E2E_TEST_FILE=src/answer_e2e.kt \
+  e2e_review "the fix and its test are reviewed together" 0 "CLEAN — gates green" \
+  .review/T-108.json
+e2e_land "a failure seen red on the version /qa failed lands with no other run" 0 \
+  "For the user to commit" .review/T-108.json "$last_run"
+E2E_TEST_FILE=src/answer_e2e.kt \
+  before_run "a test that passes on the version /qa failed does not catch the defect" 2 \
+  "BEFORE THE FIX NOT RED — no marked test of TC-001 failed on" T-109 src/answer_e2e.kt
+E2E_TEST_FILE=src/answer_e2e.kt \
+  e2e_review "its fix is reviewed" 0 "CLEAN — gates green" .review/T-109.json
+e2e_land "and the failure stays unproven" 3 \
+  "a /qa failure without an end-to-end test seen red, then green: TC-001" \
+  .review/T-109.json "$last_run"
+E2E_FIXED_BY='// the fix' \
+  before_run "the fix put back as a test file proves nothing" 2 "BEFORE THE FIX NOT RED" \
+  T-108 src/answer.kt
+E2E_XML='<testsuite tests="0"/>' \
+  before_run "a run before the fix that ran no test" 1 "NO END-TO-END TEST RAN" \
+  T-108 src/answer_e2e.kt
+if [ ! -e .review/runs/before-T-108/e2e-before.json ]; then
+  echo "ok    and it leaves no record, not even the one before it"
+else
+  echo "FAIL  a run before the fix that ran no test left a record"
+  FAILURES=$((FAILURES + 1))
+fi
+before_run "a /qa record that names no commit has no version to run" 1 \
+  "names a commit as the version /qa checked" T-110 src/answer_e2e.kt
+before_run "work /qa checked beside uncommitted changes cannot be run again" 1 \
+  "/qa checked work that was not committed beside" T-111 src/answer_e2e.kt
+before_run "a test file is named from the project root" 1 "named from the project root" \
+  T-108 "$PWD/src/answer_e2e.kt"
+rm -rf .review/runs/before-T-1[01][0-9] src/answer_e2e.kt
 cp "$WORK/answer.kt" src/answer.kt
 rm -f "$WORK/reviewer-ran"
 
