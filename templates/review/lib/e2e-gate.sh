@@ -14,6 +14,9 @@
 #                                         a change that reaches none of E2E_PATHS of
 #                                         land.conf; review.sh decides that
 #                                         (change_reaches_app, common.sh)
+#   e2e-gate.sh before <run-dir> <task-id> <test-file>...
+#                                         runs the tests of now on the version /qa
+#                                         failed and writes <run-dir>/e2e-before.json
 #   e2e-gate.sh check                     reads the newest e2e.json, runs nothing:
 #                                         of a run or of a repeat of its tests alone
 #                                         (<run>/e2e-again/<n>, review.sh)
@@ -71,13 +74,14 @@ hold_back() {
 }
 
 case "$MODE" in
-  run | unreached)
+  run | unreached | before)
          [ -n "$RUN_DIR" ] || { echo "usage: e2e-gate.sh $MODE <run-dir> [task-id]" >&2; exit 1; }
          mkdir -p "$RUN_DIR" || exit 1
          # Resolved before the cd below, as land.sh resolves its own arguments.
          RUN_DIR="$(abspath "$RUN_DIR")" || exit 1 ;;
   check) ;;
-  *)     echo "usage: e2e-gate.sh run|unreached <run-dir> [task-id] | e2e-gate.sh check" >&2
+  *)     echo "usage: e2e-gate.sh run|unreached <run-dir> [task-id] | e2e-gate.sh check" \
+           "| e2e-gate.sh before <run-dir> <task-id> <test-file>..." >&2
          exit 1 ;;
 esac
 
@@ -92,6 +96,92 @@ REVIEW_DIR=".review"
 HARNESS="$REVIEW_DIR/e2e.sh"
 
 as_json_array() { jq -R . | jq -sc 'map(select(length > 0)) | unique'; }
+
+# ---------------------------------------------------------------------------
+# before — a /qa failure whose fix and test came in one change: the tests of now,
+# run on the version /qa failed, show that the test catches the defect. That version
+# is the head of the newest qa.json of the task with failures, and it counts only
+# where it is the work /qa checked: nothing uncommitted beside it. It goes into a
+# throwaway repository in a temporary folder; the named test files, the harness and
+# qa/test-cases.md of now are put into it, and `run` runs there. Its e2e.json, with
+# the version and the cases that record failed, becomes <run-dir>/e2e-before.json,
+# which land.sh and publish.sh read as the red side of those cases
+# (qa_failures_proven). Nothing of the project's tree, index or history changes, and
+# nothing is published.
+# Exit: 0 a marked test of each case failed there; 2 one did not, and its test does
+# not catch the defect; 75 the environment; 1 anything else.
+# ---------------------------------------------------------------------------
+
+if [ "$MODE" = before ]; then
+  shift 3 2>/dev/null || set --
+  [ -n "$TASK_ID" ] && [ $# -gt 0 ] || {
+    echo "usage: e2e-gate.sh before <run-dir> <task-id> <test-file>..." >&2
+    exit 1
+  }
+  for file in "$@"; do
+    case "$file" in
+      /* | ../* | */../* | *.. ) echo "a test file is named from the project root: $file" >&2
+                                exit 1 ;;
+    esac
+    [ -f "$file" ] || { echo "no such test file: $file" >&2; exit 1; }
+  done
+  FAILED="$(for record in "$REVIEW_DIR"/runs/*/qa.json; do
+      [ -f "$record" ] || continue
+      jq -c --arg id "$TASK_ID" 'select(.task == $id and (.failures // []) != [])
+        | {time: (.time // 0), head: (.head // ""), work: (.work // ""),
+           cases: [.failures[].case]}' "$record" 2>/dev/null
+    done | jq -sc 'sort_by(.time) | last // empty')"
+  REF="$(printf '%s' "$FAILED" | jq -r '.head // empty' 2>/dev/null)"
+  [ -n "$REF" ] && REF="$(git rev-parse --verify --quiet "$REF^{commit}")" || {
+    echo "no qa.json of $TASK_ID with a failure names a commit as the version /qa checked" \
+      "(head, which pr-post.sh work prints)" >&2
+    exit 1
+  }
+  WORK_CHECKED="$(printf '%s' "$FAILED" | jq -r '.work')"
+  [ -z "$WORK_CHECKED" ] || [ "$(commit_fingerprint "$REF")" = "$WORK_CHECKED" ] || {
+    echo "/qa checked work that was not committed beside $REF: that version cannot be built" \
+      "again, and its failure is seen red only in a run of the task" >&2
+    exit 1
+  }
+  rm -rf "$RUN_DIR/before" "$RUN_DIR/e2e-before.json" || exit 1
+  COPY="$(mktemp -d)" || exit 1
+  trap 'rm -rf "$COPY"' EXIT
+  "$LIB_DIR/export-version.sh" "$REF" "$COPY/tree" >/dev/null || exit 1
+  for file in "$@" "$HARNESS" "$REVIEW_DIR"/e2e-* qa/test-cases.md "$REVIEW_DIR/land.conf"; do
+    [ -e "$file" ] || [ -L "$file" ] || continue
+    mkdir -p "$COPY/tree/$(dirname "$file")" && cp -P -p "$file" "$COPY/tree/$file" || exit 1
+  done
+  ( cd "$COPY/tree" && git init -q && git add -A \
+      && git -c user.name=loop -c user.email=loop@localhost -c commit.gpgsign=false \
+             -c core.hooksPath=/dev/null commit -q --no-verify -m before ) >/dev/null 2>&1 || {
+    echo "could not make $REF a repository of its own" >&2
+    exit 1
+  }
+  echo "── e2e before the fix: $REF, with $*" >&2
+  ( cd "$COPY/tree" && "$LIB_DIR/e2e-gate.sh" run "$RUN_DIR/before" "$TASK_ID" ) >&2
+  status=$?
+  case "$status" in 0 | 2) ;; *) exit "$status" ;; esac
+  jq --arg ref "$REF" --argjson cases "$(printf '%s' "$FAILED" | jq -c '.cases')" \
+    '.qa_failures = $cases | .before = {ref: $ref, cases: $cases, tests: $ARGS.positional}' \
+    "$RUN_DIR/before/e2e.json" --args "$@" >"$RUN_DIR/e2e-before.json" || exit 1
+  # Each case that record failed and that has a marked test: red where one failed there.
+  UNCAUGHT="$(case_marks | jq -Rrn --slurpfile record "$RUN_DIR/e2e-before.json" "$JQ_HIT"'
+    [inputs | split("\t") | select(.[1] != "") | {case: .[0], test: .[1]}] as $marks
+    | [$record[0].results[]?.failed[]?] as $failed
+    | [$record[0].before.cases[] as $case
+       | [$marks[] | select(.case == $case) | .test] as $tests
+       | select($tests != [])
+       | select([$failed[] as $row | $tests[] as $test | select($row | hit($test))] == [])
+       | $case]
+    | join(", ")')" || exit 1
+  if [ -n "$UNCAUGHT" ]; then
+    echo "BEFORE THE FIX NOT RED — no marked test of $UNCAUGHT failed on $REF: the test does" \
+      "not catch the defect /qa found"
+    exit 2
+  fi
+  echo "── e2e before the fix: red on $REF — the tests catch what /qa found"
+  exit 0
+fi
 
 # ---------------------------------------------------------------------------
 # check — for the hook of /qa: no driving of the app by hand where the

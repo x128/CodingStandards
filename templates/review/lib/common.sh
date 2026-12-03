@@ -111,6 +111,20 @@ tree_fingerprint() {
   rm -rf "$scratch"
 }
 
+# The fingerprint tree_fingerprint gives a working tree that is exactly <commit>, with
+# nothing uncommitted: commit_fingerprint <commit>. e2e-gate.sh before compares it with
+# the work /qa checked.
+commit_fingerprint() {
+  local scratch
+  scratch="$(mktemp -d)" || return 1
+  GIT_INDEX_FILE="$scratch/index" git read-tree "$1" 2>/dev/null || { rm -rf "$scratch"; return 1; }
+  {
+    GIT_INDEX_FILE="$scratch/index" git ls-files -s -- . "${NOT_TASK_WORK[@]}"
+    GIT_INDEX_FILE="$scratch/index" git ls-files -s -- "${HARNESS[@]}"
+  } | sha256_stdin
+  rm -rf "$scratch"
+}
+
 # The paths under the pathspecs that differ from HEAD, tracked or new, one per line, named
 # as they are (core.quotePath=false). Only read: the index is never written.
 uncommitted() {
@@ -2064,12 +2078,14 @@ criteria_verified() {
 #    - it has a marked test: that test failed in a try of another run of this task made
 #      after /qa recorded the failure — the run's own or a repeat's (run_e2e_tries) —, and
 #      passes in the newest try of this run, or is skipped in it under a tag of the case for
-#      the task it belongs to — and the words of the case are those the newest /qa that
-#      failed it failed it with (cases.json beside its record, kept by pr-post.sh qa), or,
-#      where none was kept, those the oldest such red try recorded (cases in its e2e.json;
-#      a run made before they were recorded is not compared): a case reworded since /qa
-#      failed it proves nothing. A test red and then green in tries of this run proves no
-#      fix. A pass of /qa never stands in for a case that has a test.
+#      the task it belongs to — the red side may also be the tests of now run on the
+#      version /qa failed (e2e-before.json of e2e-gate.sh before, in any folder) —, and the
+#      words of the case are those the newest /qa that failed it failed it with (cases.json
+#      beside its record, kept by pr-post.sh qa), or, where none was kept, those the oldest
+#      such red try recorded (cases in its e2e.json; a run made before they were recorded is
+#      not compared): a case reworded since /qa failed it proves nothing. A test red and
+#      then green in tries of this run proves no fix. A pass of /qa never stands in for a
+#      case that has a test.
 #    - it has no test and says why none can see it (case_manual): the newest /qa record of
 #      the task with items of the case passed them all — and among them each item of the
 #      case that failed in the failing record (`TC-nnn on <platform>`): a pass on another
@@ -2106,10 +2122,13 @@ qa_failures_proven() {
   # A try of the run that is landed is never the red side (`landed`).
   runs="$(for folder in .review/runs/*/; do
       folder="${folder%/}"
-      run_e2e_tries "$folder" | while IFS= read -r record; do
+      { run_e2e_tries "$folder"
+        [ ! -f "$folder/e2e-before.json" ] || printf '%s\n' "$folder/e2e-before.json"
+      } | while IFS= read -r record; do
         jq -c --arg run "${record#.review/runs/}" --arg folder "$(basename "$folder")" \
           --arg landed "$(basename "$run")" \
-          '. + {run: ($run | sub("/e2e.json$"; "")), landed: ($folder == $landed)}' \
+          '. + {run: ($run | sub("/e2e.json$"; "")),
+                landed: ($folder == $landed and .before == null)}' \
           "$record" || exit 1
       done || exit 1
     done | jq -sc --arg id "$task_id" '[.[] | select(.task == $id)
@@ -2216,7 +2235,9 @@ qa_failures_proven() {
   [ -z "$reason" ] || \
     refuse 7 "a /qa failure $reason" loop \
 "fix it — the case says what is to be seen, so this is no question: mark the case with its "\
-"test (e2e: \`<test>\`), see it fail in a run of $task_id made after /qa recorded it, then pass; "\
+"test (e2e: \`<test>\`), see it fail in a run of $task_id made after /qa recorded it, or on the "\
+"version /qa failed (e2e-gate.sh before .review/runs/before-$task_id $task_id <test-file>...), "\
+"then pass; "\
 "a case no end-to-end test can see, which /qa marks — manual: <why>, is proven by the next /qa "\
 "that passes it after the fix, each /qa recording the work it checked (pr-post.sh work prints "\
 "it); a mark stays on a failing case, and so do its words"

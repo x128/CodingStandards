@@ -387,12 +387,13 @@ decision is posted as the answer `user`; an `unsettled` remark is the loop's to 
    `/policy`.
 8. **Check as the user:** `/qa`, then `pr-post.sh qa <qa-dir>` after every `/qa`. A failing case is
    a defect, never a question: it goes back to the work with the text of step 6, its end-to-end test
-   is written and seen failing before the fix, and the case is marked `e2e: <test>`, or
-   `— manual: <why>` where no test can see it. What `/qa` saw that nothing written describes is a
-   question for the user, asked once; the task does not wait for it. A check that can be made only
-   after the merge is recorded as `after_merge` and made right after it. A check a device or a tool
-   kept from being made is the loop's to restore and repeat; what a second `/qa` still leaves open
-   is the user's to accept, in `open-answered.json`.
+   is written and seen failing before the fix — in a run of the task, or, where the fix and the test
+   come together, by `e2e-gate.sh before` on the version `/qa` failed — and the case is marked
+   `e2e: <test>`, or `— manual: <why>` where no test can see it. What `/qa` saw that nothing written
+   describes is a question for the user, asked once; the task does not wait for it. A check that can
+   be made only after the merge is recorded as `after_merge` and made right after it. A check a
+   device or a tool kept from being made is the loop's to restore and repeat; what a second `/qa`
+   still leaves open is the user's to accept, in `open-answered.json`.
 9. **Evidence:** each exit criterion gets a `verified_by` — the test, the `/qa` artefact, or
    `manual: <what was checked>`. Never claim a check that was not made.
 10. **The tasks ahead.** Mark the task done in the tracker and the plan; what it showed about a
