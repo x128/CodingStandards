@@ -1263,11 +1263,12 @@ fi
 # the lines changed since the last full review are no more than FULL_REVIEW_AFTER percent
 # of the lines of the whole change. Past that share the review is full again, so that a row
 # of small fixes is read as a whole too; so it is with --base, with FULL_REVIEW_AFTER=0,
-# and where a tree of those reviews is not there to read. The files compared are those of
-# the task's change at either review: a base that moved between them brings in nothing
-# the task does not touch.
+# where a tree of those reviews is not there to read, and where one of them had another
+# threshold or task file. The files compared are those of the task's change at either
+# review: a base that moved between them brings in nothing the task does not touch, and
+# where it changed a file the task touches, the review is full.
 WORK_TREE="$(work_tree_id)" || WORK_TREE=""
-DIFF_FROM_COMMIT="$(git rev-parse "$DIFF_FROM^{commit}")" || exit 1
+DIFF_FROM_COMMIT="$(git rev-parse --verify -q "$DIFF_FROM^{commit}")" || DIFF_FROM_COMMIT=""
 REVIEW_KIND=full
 REVIEW_AFTER=""
 REVIEW_AFTER_TREE=""
@@ -1279,7 +1280,10 @@ WHOLE_LINES=null
 # repository still has it.
 run_object() {
   local object
-  object="$(jq -r --arg field "$2" '.[$field] // "" | strings' "$1/meta.json" 2>/dev/null)"
+  object="$(jq -r --arg field "$2" --arg threshold "$THRESHOLD" --arg task "$TASK_FILE" '
+    select(.threshold == $threshold and (.base // "HEAD") == "HEAD"
+           and (.task_file // "") == $task)
+    | .[$field] // "" | strings' "$1/meta.json" 2>/dev/null)"
   [ -n "$object" ] && git cat-file -e "$object^{$3}" 2>/dev/null && printf '%s\n' "$object"
 }
 # files_of <command>...: the files the command prints, NUL after each, into FILES.
@@ -1296,7 +1300,7 @@ change_then_and_now() {
 }
 review_kind() {
   local before full="" run before_tree before_from full_tree full_from
-  [ -n "$TASK_ID" ] && [ -z "$BASE" ] && [ -n "$WORK_TREE" ] \
+  [ -n "$TASK_ID" ] && [ -z "$BASE" ] && [ -n "$WORK_TREE" ] && [ -n "$DIFF_FROM_COMMIT" ] \
     && [ "$FULL_REVIEW_AFTER" -gt 0 ] || return 0
   before="$(printf '%s' "$RUNS" | jq -r '[.[] | select(.reviewed)] | last | .run // ""')"
   [ -n "$before" ] || return 0
@@ -1315,8 +1319,12 @@ review_kind() {
   [ "${#FILES[@]}" -gt 0 ] || return 0
   WHOLE_LINES="$(lines_between "$DIFF_FROM_COMMIT" "$WORK_TREE" "${FILES[@]}")"
   files_of change_then_and_now "$full_from" "$full_tree"
+  git --literal-pathspecs diff --quiet "$full_from" "$DIFF_FROM_COMMIT" -- "${FILES[@]}" \
+    || return 0
   SINCE_FULL_LINES="$(lines_between "$full_tree" "$WORK_TREE" "${FILES[@]}")"
   files_of change_then_and_now "$before_from" "$before_tree"
+  git --literal-pathspecs diff --quiet "$before_from" "$DIFF_FROM_COMMIT" -- "${FILES[@]}" \
+    || { SINCE_FULL_LINES=null; return 0; }
   CHANGED_LINES="$(lines_between "$before_tree" "$WORK_TREE" "${FILES[@]}")"
   [ "$CHANGED_LINES" -gt 0 ] \
     && [ $((SINCE_FULL_LINES * 100)) -le $((FULL_REVIEW_AFTER * WHOLE_LINES)) ] || return 0
@@ -1353,7 +1361,8 @@ jq -n --arg base "${BASE:-HEAD}" --arg threshold "$THRESHOLD" \
       --arg review_kind "$REVIEW_KIND" --argjson changed "$CHANGED_LINES" \
       --argjson since_full "$SINCE_FULL_LINES" --argjson whole "$WHOLE_LINES" \
       '{base: $base, threshold: $threshold, tree_fingerprint: $fingerprint,
-        work_tree: (if $work_tree == "" then null else $work_tree end), diff_from: $diff_from,
+        work_tree: (if $work_tree == "" then null else $work_tree end),
+        diff_from: (if $diff_from == "" then null else $diff_from end),
         review_kind: $review_kind, changed_lines: $changed, since_full_lines: $since_full,
         whole_lines: $whole,
         task_file: (if $task == "" then null else $task end),
@@ -1596,8 +1605,9 @@ say_records_landing() {
     echo "This change was reviewed before. Under review now: what changed since then, the"
     echo "first diff; what that breaks in the rest of the change, which the second diff"
     echo "shows as a whole; and whether the findings the last review accepted are closed."
-    echo "A line that was reviewed and did not change gets no other finding, except a"
-    echo "\`bug\` or \`security\` finding that is \`confirmed\`."
+    echo "A line that was reviewed and did not change gets a finding in two cases only: a"
+    echo "finding of the list below is still open, whatever its category; or the finding"
+    echo "is a \`bug\` or \`security\` one that is \`confirmed\`."
     jq -r 'if length == 0 then empty else
              "", "Accepted by the last review; one that is still open is reported again:",
              (.[] | .finding
@@ -1606,7 +1616,8 @@ say_records_landing() {
     echo
     echo "## Changed since the last review"
     echo '```diff'
-    git --literal-pathspecs diff "$REVIEW_AFTER_TREE" "$WORK_TREE" -- "${CHANGED_FILES[@]}"
+    git --literal-pathspecs diff --no-renames "$REVIEW_AFTER_TREE" "$WORK_TREE" -- \
+      "${CHANGED_FILES[@]}"
     echo '```'
     echo
     echo "## The change as a whole"

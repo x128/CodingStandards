@@ -7894,8 +7894,10 @@ never_says "a copy that is not behind says nothing of it" "behind their origin" 
 # review of the task is full. After a change of one line the reviewer gets that change, the
 # finding the review before accepted and the whole change beside them; a commit that moves
 # the base brings nothing into what changed. Past FULL_REVIEW_AFTER percent of the whole
-# change since the last full review, with FULL_REVIEW_AFTER=0, and where the tree of the
-# review before is gone, the review is full again.
+# change since the last full review, with FULL_REVIEW_AFTER=0, where the tree of the
+# review before is gone, where the base changed a file of the task, and after a review
+# with another threshold, the review is full again. A renamed file is in what changed
+# under both its names, and a run that ended at red gates is no review to count from.
 fix_project="$WORK/fix-project"
 mkdir -p "$fix_project/.review/runs/0-qa-T-001" "$fix_project/src" "$fix_project/qa" \
   "$fix_project/app" \
@@ -7911,9 +7913,10 @@ printf 'fun other() = 0\n' >src/other.kt && printf 'Notes.\n' >notes.md \
 cp "$WORK/gates.green" .review/gates.sh && printf '# Review Policy\n' \
   >.review/review-policy.md || fail_setup "fix-project gates"
 fix_conf() {
-  printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nE2E_PATHS="app/*"\n%s\n' "${1:-}" \
-    >.review/land.conf
+  printf 'THRESHOLD=%s\nLANDING=off\nASK_AFTER_RUNS=100\nE2E_PATHS="app/*"\n%s\n' \
+    "$fix_threshold" "${1:-}" >.review/land.conf
 }
+fix_threshold=major
 fix_conf
 printf '{"id": "T-001", "title": "Values", "category": "feature", "scope": ["src/*"], '\
 '"exit_criteria": []}' >.review/T-001.json
@@ -7993,6 +7996,40 @@ fix_review "where the tree of the review before is gone the review is full" 0 "C
 holds "its record says full, with nothing compared" jq_true \
   '.review_kind == "full" and .changed_lines == null' "$last_run/meta.json"
 
+printf 'fun more() = 1\n' >>src/other.kt
+fix_review "a fix in a file the base has is a review of the fix" 0 \
+  "a review after fixes: 1 line(s) changed since"
+git commit -q -m other src/other.kt || fail_setup "fix-project base in a task file"
+set_line 33 'val v33 = 0'
+fix_review "where the base changed a file of the task the review is full" 0 "CLEAN — gates green"
+holds "its record says full, with nothing compared" jq_true \
+  '.review_kind == "full" and .changed_lines == null and .since_full_lines == null' \
+  "$last_run/meta.json"
+
+git mv src/other.kt src/renamed.kt || fail_setup "fix-project rename"
+fix_review "a renamed file is a fix of two files" 0 "a review after fixes: 4 line(s) changed since"
+holds "what changed holds the name it lost" changed_says "--- a/src/other.kt"
+holds "and the name it got" changed_says "+++ b/src/renamed.kt"
+
+fix_threshold=minor
+fix_conf
+set_line 34 'val v34 = 0'
+fix_review "after a review with another threshold the review is full" 0 "CLEAN — gates green"
+holds "its record says full" jq_true '.review_kind == "full"' "$last_run/meta.json"
+
+set_line 35 'val v35 = 0'
+cat >.review/gates.sh <<'EOF'
+#!/usr/bin/env bash
+echo '{"build":{"status":"fail","blocking":true,"command":"false","output":"no"}}' >"$1"
+exit 1
+EOF
+fix_review "red gates end a run before its review" 2 "GATES RED — no LLM review"
+cp "$WORK/gates.green" .review/gates.sh
+set_line 36 'val v36 = 0'
+fix_review "a review after a run with red gates" 0 "a review after fixes: 4 line(s) changed since"
+holds "counts from the review before that run" jq_true \
+  '.review_kind == "fix" and .changed_lines == 4' "$last_run/meta.json"
+
 fix_conf FULL_REVIEW_AFTER=0
 set_line 32 'val v32 = 0'
 fix_review "with FULL_REVIEW_AFTER=0 every review is full" 0 "CLEAN — gates green"
@@ -8002,6 +8039,24 @@ for share in 101 many 05; do
   fix_review "FULL_REVIEW_AFTER=$share is refused" 1 "must be a whole number from 0 to 100"
 done
 
+
+# A project with no commit yet has nothing to compare a review with, and is reviewed.
+unborn_project="$WORK/unborn-project"
+mkdir -p "$unborn_project/.review/runs/0-qa-T-001" "$unborn_project/src" "$unborn_project/app" \
+  "$unborn_project/qa" || fail_setup "unborn-project"
+cd "$unborn_project" || fail_setup "cd unborn-project"
+git init -q -b main && git config user.email selftest@example.com \
+  && git config user.name selftest || fail_setup "git init unborn-project"
+cp "$fix_project/qa/test-cases.md" qa/ && cp "$WORK/e2e.green" .review/e2e.sh \
+  && cp "$WORK/gates.green" .review/gates.sh && cp "$fix_project/.review/review-policy.md" \
+  "$fix_project/.review/T-001.json" .review/ \
+  && cp "$fix_project/.review/runs/0-qa-T-001/qa.json" .review/runs/0-qa-T-001/ \
+  && printf 'fun main() {}\n' >app/main.kt && printf 'val v = 1\n' >src/answer.kt \
+  || fail_setup "unborn-project files"
+fix_conf
+fix_review "a project with no commit yet is reviewed" 0 "CLEAN — gates green"
+holds "its record names nothing to compare with" jq_true \
+  '.review_kind == "full" and .diff_from == null' "$last_run/meta.json"
 
 [ "$FAILURES" -eq 0 ] || { echo "$FAILURES case(s) failed"; exit 1; }
 echo "all cases behaved"
