@@ -79,6 +79,7 @@ trap 'rm -rf "$SCRATCH"' EXIT
 CARRIED=()
 KEPT=()
 THEIRS=()
+GONE=()
 FAILED=()
 while IFS=$'\t' read -r template file; do
   ! git -C "$HERE" diff --quiet "$OLD" "$NEW" -- "$template" 2>/dev/null || continue
@@ -91,14 +92,16 @@ while IFS=$'\t' read -r template file; do
     *) FAILED+=("$file"); continue ;;
   esac
   [ "$CARRY_KEPT" = false ] || KEPT+=("$file")
+  [ -z "$CARRY_DROPPED" ] || GONE+=("$file: $CARRY_DROPPED")
   changed=false
   if ! cmp -s "$SCRATCH/carried" "$file"; then
-    # A setting with changes of its own that are not committed is no longer what the
-    # update alone makes of the committed file, so land.sh leaves it to the user.
+    # A setting that is not the committed file — changed and not committed, or never
+    # committed — is no longer what the update alone makes of the committed one, so
+    # land.sh leaves it to the user.
     case "$file" in
       .review/*)
-        is_harness "$file" || is_record "$file" || git diff --quiet HEAD -- "$file" 2>/dev/null \
-          || THEIRS+=("$file") ;;
+        [ -z "$mine" ] || is_harness "$file" || is_record "$file" \
+          || { git show "HEAD:$file" 2>/dev/null | cmp -s - "$file"; } || THEIRS+=("$file") ;;
     esac
     { mkdir -p "$(dirname "$file")" && cat "$SCRATCH/carried" >"$file"; } 2>/dev/null \
       || { FAILED+=("$file"); continue; }
@@ -128,6 +131,11 @@ if [ "${#THEIRS[@]}" -gt 0 ]; then
   echo "   these had changes of their own that are not committed, so they do not land with the"
   echo "   update's task and stay to be committed with those changes:"
   printf '     %s\n' "${THEIRS[@]}"
+fi
+if [ "${#GONE[@]}" -gt 0 ]; then
+  echo "   settings the project had set and the standards no longer have; their values are"
+  echo "   not carried — see what took their place in the template:"
+  printf '     %s\n' "${GONE[@]}"
 fi
 if [ -n "$DROPPED" ]; then
   echo "   the standards no longer have these templates; the project's copies stay as they are:"
