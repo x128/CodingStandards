@@ -47,6 +47,10 @@ is_harness() {
   case "$1" in .review/e2e.sh | .review/e2e-*) return 0 ;; *) return 1 ;; esac
 }
 
+# What an earlier revision of the loop kept under `.review/` and no script reads now: the
+# removal of one lands with any task (land.sh), and update.sh names one that is still there.
+RETIRED=(.review/agents.conf)
+
 is_loop_file() {
   local file
   for file in "${LOOP_FILES[@]}"; do
@@ -159,7 +163,10 @@ carried_over() {
     if git -C "$standards" cat-file -e "$old:$template" 2>/dev/null; then status=2
     else cat "$scratch/new"; fi
   else
-    git -C "$standards" show "$old:$template" >"$scratch/old" 2>/dev/null || : >"$scratch/old"
+    # The policy's template had another name before the documents were renamed.
+    git -C "$standards" show "$old:$template" >"$scratch/old" 2>/dev/null \
+      || git -C "$standards" show "$old:${template%review-policy.md}REVIEW_POLICY.md" \
+        >"$scratch/old" 2>/dev/null || : >"$scratch/old"
     cp "$mine" "$scratch/mine" || { rm -rf "$scratch"; return 1; }
     case "$template" in
       *.conf)

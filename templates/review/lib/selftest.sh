@@ -8076,6 +8076,8 @@ git init -q --bare -b main "$update_origin" && git clone -q "$update_origin" \
     && printf '{"permissions": {"allow": ["Bash(a)"]}}\n' \
       >templates/review/project/settings.example.json \
     && printf '{}\n' >templates/review/project/old.example.json \
+    && printf '%s\n' '# Review Policy' '' 'rule one' '' 'rule two' \
+      >templates/review/project/REVIEW_POLICY.md \
     && printf '%s\n' '# The threshold' THRESHOLD=major '# The level' LANDING=off '#' '#' '#' \
       '# The runs' ASK_AFTER_RUNS=5 OLD_NAME=1 MIN_FREE_GB=15 >templates/review/project/land.conf \
     && git add -A && git commit -q -m standards && git push -q origin HEAD:main 2>/dev/null
@@ -8086,8 +8088,11 @@ mkdir -p "$update_project/.review/runs/0-qa-T-001" "$update_project/.claude/agen
   && git config user.name selftest && git clone -q "$update_origin" CodingStandards \
   || fail_setup "update-project"
 cp "$fix_project/qa/test-cases.md" qa/ && cp "$WORK/e2e.green" .review/e2e.sh \
-  && cp "$WORK/gates.green" .review/gates.sh && printf '# Review Policy\n' \
-    >.review/review-policy.md && printf 'fun main() {}\n' >app/main.kt \
+  && cp "$WORK/gates.green" .review/gates.sh && printf '%s\n' '# Review Policy' \
+    'a rule of the project' '' 'rule one' '' 'rule two' >.review/REVIEW_POLICY.md \
+  && printf 'REVIEWER=opus\n' >.review/agents.conf \
+  && printf '{"permissions": {"allow": ["Bash(c)"]}}\n' >.claude/settings.json \
+  && cp .claude/settings.json "$WORK/settings.before" && printf 'fun main() {}\n' >app/main.kt \
   && cp CodingStandards/templates/agents/role.md .claude/agents/ \
   && sed -e 's/^LANDING=off/LANDING=on/' -e 's/^ASK_AFTER_RUNS=5/  ASK_AFTER_RUNS=100/' \
     -e 's/^OLD_NAME=1/OLD_NAME=2/' -e '/^MIN_FREE_GB=/d' \
@@ -8109,8 +8114,12 @@ update "standards at the head of their origin have nothing to update" 0 "nothing
 (
   cd "$WORK/update-author" && printf 'two\n' >templates/agents/role.md \
     && printf '# stub, timed\nexit 1\n' >templates/review/project/gates.sh \
-    && printf '{"permissions": {"allow": ["Bash(a)", "Bash(b)"]}}\n' \
+    && printf '{"permissions": {"allow": ["Bash(a)", "Bash(b)", "Bash(c)"]}}\n' \
       >templates/review/project/settings.example.json \
+    && git mv templates/review/project/REVIEW_POLICY.md \
+      templates/review/project/review-policy.md \
+    && printf '%s\n' '# Review Policy' '' 'rule one' '' 'rule two, said better' \
+      >templates/review/project/review-policy.md \
     && printf '{}\n' >templates/review/project/new.example.json \
     && : >templates/review/project/empty.example.json \
     && git rm -q templates/review/project/old.example.json \
@@ -8135,8 +8144,18 @@ says "a setting of the project's that the standards dropped is named" \
   "     .review/land.conf: OLD_NAME" "$WORK/update.log"
 holds "also where the template did not change them" grep -qx 'LANDING=on' .review/land.conf
 holds "the project's own gates stay" cmp -s "$WORK/gates.green" .review/gates.sh
+says "and the command that shows what the template changed there is named" \
+  "     .review/gates.sh — git -C CodingStandards diff " "$WORK/update.log"
+says "a policy under the name of before the documents were renamed gets the new name" \
+  ".review/REVIEW_POLICY.md is .review/review-policy.md now" "$WORK/update.log"
+holds "the old name is gone" [ ! -e .review/REVIEW_POLICY.md ]
+holds "the project's rule is in it" grep -qx 'a rule of the project' .review/review-policy.md
+holds "and what the template changed" grep -qx 'rule two, said better' .review/review-policy.md
 says "the permissions the template adds are named" "     + allow: Bash(b)" "$WORK/update.log"
-holds "and not written" [ ! -e .claude/settings.json ]
+never_says "but not one the project already has" "Bash(c)" "$WORK/update.log"
+holds "and not written" cmp -s "$WORK/settings.before" .claude/settings.json
+says "a file no script reads any more is named" \
+  "no script reads .review/agents.conf any more" "$WORK/update.log"
 says "a template the standards dropped is named" \
   "     templates/review/project/old.example.json" "$WORK/update.log"
 says "the last line says what follows" "next: the update is a task of its own" "$WORK/update.log"
@@ -8180,11 +8199,15 @@ update_land "a setting that changes while the gates run stops the landing" 3 \
   "a setting the update of the standards carried changed while the gates ran"
 cp "$WORK/gates.green" .review/gates.sh
 cp "$WORK/land.conf.carried" .review/land.conf
-update_land "the update lands" 0 "landed T-001"
+git rm -q .review/agents.conf || fail_setup "update-project removal"
+update_land "the update lands, with a removal that is staged already" 0 "landed T-001"
 landed_files="$(git show --name-only --format= HEAD)"
-for file in CodingStandards .claude/agents/role.md .review/land.conf .review/new.example.json; do
+for file in CodingStandards .claude/agents/role.md .review/land.conf .review/new.example.json \
+  .review/agents.conf; do
   holds "its commit holds $file" grep -qxF "$file" <<<"$landed_files"
 done
+holds "the file no script reads is gone with it" \
+  not git cat-file -e HEAD:.review/agents.conf 2>/dev/null
 holds "and not the gates, which did not change" not grep -qxF .review/gates.sh <<<"$landed_files"
 (
   cd CodingStandards && git config user.email selftest@example.com \
