@@ -8167,6 +8167,8 @@ holds "and with a setting that is new" grep -qx 'HELPER=low' .claude/agents.conf
 says "the moved file is named among the carried" "     .claude/agents.conf" "$WORK/update.log"
 never_says "a template that only moved is not named as dropped" \
   "templates/review/project/agents.conf" "$WORK/update.log"
+never_says "nor one that only got a new name" \
+  "templates/review/project/REVIEW_POLICY.md" "$WORK/update.log"
 says "a template the standards dropped is named" \
   "     templates/review/project/old.example.json" "$WORK/update.log"
 says "the last line says what follows" "next: the update is a task of its own" "$WORK/update.log"
