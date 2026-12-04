@@ -694,6 +694,18 @@ if [ -z "$MESSAGE" ]; then
   MESSAGE="$TASK_ID: $(jq -r '.title // .id' "$TASK_FILE")"
 fi
 
+# A removal that is staged already (git rm, git mv) is in neither the tree nor the index:
+# `git add` fails on such a path, and `git commit --only` takes it as it is.
+to_add() {
+  local file
+  TO_ADD=()
+  for file in "${TO_COMMIT[@]}"; do
+    [ -e "$file" ] || [ -L "$file" ] \
+      || git --literal-pathspecs ls-files --error-unmatch -- "$file" >/dev/null 2>&1 || continue
+    TO_ADD+=("$file")
+  done
+}
+
 if [ "$DRY_RUN" -eq 1 ]; then
   if [ "$LANDING" = "off" ]; then
     echo "LANDING=off in $CONFIG — not committing. For the user to commit:"
@@ -716,9 +728,12 @@ if [ "$DRY_RUN" -eq 1 ]; then
   if [ "$LANDING_BRANCH" != "$BRANCH" ]; then
     printf '  git switch -c %q\n' "$LANDING_BRANCH"
   fi
-  printf '  git add --'
-  printf ' %q' "${TO_COMMIT[@]}"
-  printf '\n'
+  to_add
+  if [ "${#TO_ADD[@]}" -gt 0 ]; then
+    printf '  git add --'
+    printf ' %q' "${TO_ADD[@]}"
+    printf '\n'
+  fi
   printf '  git commit --only -m %q -m %q --' "$MESSAGE" "$COMMIT_BODY"
   printf ' %q' "${TO_COMMIT[@]}"
   printf '\n'
@@ -757,14 +772,7 @@ if [ -n "$CARRIED_SETTINGS" ] && [ "$(carried_settings)" != "$CARRIED_SETTINGS" 
   refuse 2 "a setting the update of the standards carried changed while the gates ran — "\
 "land again"
 fi
-# A removal that is staged already (git rm, git mv) is in neither the tree nor the index:
-# `git add` fails on such a path, and --only below takes it as it is.
-TO_ADD=()
-for file in "${TO_COMMIT[@]}"; do
-  [ -e "$file" ] || [ -L "$file" ] \
-    || git --literal-pathspecs ls-files --error-unmatch -- "$file" >/dev/null 2>&1 || continue
-  TO_ADD+=("$file")
-done
+to_add
 [ "${#TO_ADD[@]}" -eq 0 ] || git add -- "${TO_ADD[@]}" || { echo "staging failed" >&2; exit 1; }
 git commit --only -m "$MESSAGE" -m "$COMMIT_BODY" -- "${TO_COMMIT[@]}" || {
   # The add already happened, so the task's files are staged and the commit is
