@@ -100,21 +100,26 @@ copied_out() {
 # come in, and where the project and the template changed the same lines, or lines next to
 # each other, the project's stay and the template's there are left out: CARRY_KEPT is then
 # true. A file of settings, *.conf, is carried by its settings instead (conf_carried_over),
-# so that no setting of the template is left out. <mine> is the project's file, or empty
+# so that no setting of the template is left out; CARRY_DROPPED then names the settings the
+# project had set and the template no longer has. <mine> is the project's file, or empty
 # where it has none: a template new in <new> is copied, and one the project had and dropped
 # stays dropped (exit 2, nothing printed). Exit 1: the template is not in <new>, or the merge
 # did not run.
 #
 # conf_carried_over <old> <mine> <new>: the new template, with each setting the project
 # gave a value of its own — a line KEY=... that differs from the old template's — kept as
-# the project has it, and the settings only the project has added at the end. A setting
-# the template dropped is dropped; comments are the template's.
+# the project has it, a setting the project took out left out, and the settings only the
+# project has added at the end. Comments are the template's. A line is read as read_conf
+# reads it, blanks before the key and a CR at its end apart. A setting the template dropped
+# is dropped; where the project had given it a value of its own, its name goes to stderr.
 conf_carried_over() {
   awk -v old="$1" -v mine="$2" '
+    function plain(line) { sub(/\r$/, "", line); sub(/^[ \t]+/, "", line); return line }
     function key(line) {
+      line = plain(line)
       return match(line, /^[A-Za-z_][A-Za-z0-9_]*=/) ? substr(line, 1, RLENGTH - 1) : ""
     }
-    FILENAME == old { name = key($0); if (name != "") was[name] = $0; next }
+    FILENAME == old { name = key($0); if (name != "") was[name] = plain($0); next }
     FILENAME == mine {
       name = key($0)
       if (name != "") { if (!(name in own)) order[++count] = name; own[name] = $0 }
@@ -124,21 +129,29 @@ conf_carried_over() {
       name = key($0)
       if (name != "") {
         seen[name] = 1
-        if ((name in own) && own[name] != ((name in was) ? was[name] : "")) { print own[name]; next }
+        if ((name in was) && !(name in own)) next
+        if ((name in own) && plain(own[name]) != ((name in was) ? was[name] : "")) {
+          print own[name]
+          next
+        }
       }
       print
     }
     END {
       for (at = 1; at <= count; at++) {
         name = order[at]
-        if (!(name in seen) && !(name in was)) print own[name]
+        if (name in seen) continue
+        if (!(name in was)) print own[name]
+        else if (plain(own[name]) != was[name]) print name >"/dev/stderr"
       }
     }' "$1" "$2" "$3"
 }
 CARRY_KEPT=false
+CARRY_DROPPED=""
 carried_over() {
   local standards="$1" old="$2" new="$3" template="$4" mine="$5" scratch status=0
   CARRY_KEPT=false
+  CARRY_DROPPED=""
   scratch="$(mktemp -d)" || return 1
   git -C "$standards" show "$new:$template" >"$scratch/new" 2>/dev/null \
     || { rm -rf "$scratch"; return 1; }
@@ -150,8 +163,10 @@ carried_over() {
     cp "$mine" "$scratch/mine" || { rm -rf "$scratch"; return 1; }
     case "$template" in
       *.conf)
-        conf_carried_over "$scratch/old" "$scratch/mine" "$scratch/new" >"$scratch/out"
-        status=$? ;;
+        conf_carried_over "$scratch/old" "$scratch/mine" "$scratch/new" >"$scratch/out" \
+          2>"$scratch/dropped"
+        status=$?
+        CARRY_DROPPED="$(tr '\n' ' ' <"$scratch/dropped")" ;;
       *)
         git merge-file -p -q "$scratch/mine" "$scratch/old" "$scratch/new" >"$scratch/out" \
           2>/dev/null

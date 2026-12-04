@@ -8077,7 +8077,7 @@ git init -q --bare -b main "$update_origin" && git clone -q "$update_origin" \
       >templates/review/project/settings.example.json \
     && printf '{}\n' >templates/review/project/old.example.json \
     && printf '%s\n' '# The threshold' THRESHOLD=major '# The level' LANDING=off '#' '#' '#' \
-      '# The runs' ASK_AFTER_RUNS=5 >templates/review/project/land.conf \
+      '# The runs' ASK_AFTER_RUNS=5 OLD_NAME=1 MIN_FREE_GB=15 >templates/review/project/land.conf \
     && git add -A && git commit -q -m standards && git push -q origin HEAD:main 2>/dev/null
 ) || fail_setup "update standards"
 mkdir -p "$update_project/.review/runs/0-qa-T-001" "$update_project/.claude/agents" \
@@ -8089,7 +8089,8 @@ cp "$fix_project/qa/test-cases.md" qa/ && cp "$WORK/e2e.green" .review/e2e.sh \
   && cp "$WORK/gates.green" .review/gates.sh && printf '# Review Policy\n' \
     >.review/review-policy.md && printf 'fun main() {}\n' >app/main.kt \
   && cp CodingStandards/templates/agents/role.md .claude/agents/ \
-  && sed -e 's/^LANDING=off/LANDING=on/' -e 's/^ASK_AFTER_RUNS=5/ASK_AFTER_RUNS=100/' \
+  && sed -e 's/^LANDING=off/LANDING=on/' -e 's/^ASK_AFTER_RUNS=5/  ASK_AFTER_RUNS=100/' \
+    -e 's/^OLD_NAME=1/OLD_NAME=2/' -e '/^MIN_FREE_GB=/d' \
     CodingStandards/templates/review/project/land.conf >.review/land.conf \
   && printf '.review/runs/\n.review/T-*.json\n' >.gitignore \
   && git -c advice.addEmbeddedRepo=false add -A && git commit -q -m start \
@@ -8115,7 +8116,7 @@ update "standards at the head of their origin have nothing to update" 0 "nothing
     && git rm -q templates/review/project/old.example.json \
     && printf '%s\n' '# The threshold' THRESHOLD=major '# The paths' 'E2E_PATHS="app/*"' \
       '# The level' LANDING=off 'E2E_TRIES=3' '#' '#' '#' '# The runs' ASK_AFTER_RUNS=7 \
-      >templates/review/project/land.conf \
+      NEW_NAME=1 MIN_FREE_GB=20 >templates/review/project/land.conf \
     && git add -A && git commit -q -m newer && git push -q origin HEAD:main 2>/dev/null
 ) || fail_setup "newer update standards"
 update "an update moves the standards to the head of their origin" 0 "── the standards in CodingStandards/ moved from"
@@ -8127,7 +8128,11 @@ says "the settings are carried" "     .review/land.conf" "$WORK/update.log"
 holds "a new setting comes in" grep -qx 'E2E_PATHS="app/\*"' .review/land.conf
 holds "also one the template put right after a line of the project's own" \
   grep -qx 'E2E_TRIES=3' .review/land.conf
-holds "the project's own values stay" grep -qx 'ASK_AFTER_RUNS=100' .review/land.conf
+holds "the project's own values stay, also on a line that starts with blanks" \
+  grep -qx '  ASK_AFTER_RUNS=100' .review/land.conf
+holds "a setting the project took out stays out" not grep -q 'MIN_FREE_GB' .review/land.conf
+says "a setting of the project's that the standards dropped is named" \
+  "     .review/land.conf: OLD_NAME" "$WORK/update.log"
 holds "also where the template did not change them" grep -qx 'LANDING=on' .review/land.conf
 holds "the project's own gates stay" cmp -s "$WORK/gates.green" .review/gates.sh
 says "the permissions the template adds are named" "     + allow: Bash(b)" "$WORK/update.log"
