@@ -31,9 +31,8 @@ project up to use those standards.
 3. Run /maintain --init to set up the review loop: detect the stack, fill in .review/gates.sh
    and .review/e2e.sh, and wire permissions.
 4. The first commit: the requirements, the plan, the tracker, AGENTS.md, .claude/skills/,
-   .agents/skills/, and the files /maintain --init wrote. No feature code is in them. If my answer
-   to "Who writes to git" is the full cycle, make it yourself through a pull request and merge it
-   once its checks pass; otherwise stop and list its files for me to commit.
+   .agents/skills/, and the files /maintain --init wrote. No feature code is in them. Make it
+   yourself through a pull request and merge it once its checks pass.
 
 Report back, starting with what I have to do, if anything: the files to commit, and any check you
 could not fill and why. Then the requirements, plan and tracker paths, the five checks that run on
@@ -99,15 +98,16 @@ landing), not just an edit. The agent starts the skill `/maintain` for it by the
 description, so you do not type `/maintain`: "next task", "do T-014" and "continue" start it as
 well.
 
-How far a run goes is your answer to the intake question
-["Who writes to git"](./workflows/execution-guide.md#who-writes-to-git); `/maintain --init` writes
+A run goes the full cycle, `merge`, unless you say that you want less
+(["Who writes to git"](./workflows/execution-guide.md#who-writes-to-git)); `/maintain --init` writes
 it to `.review/land.conf`:
 
-- `off`: the loop runs to the end and prints the commit instead of making it.
-- `push`: it commits on a branch and pushes the branch.
-- `pr`: it also opens a pull request before the review; the review, the end-to-end tests and `/qa`
-  leave their results on it.
-- `merge`: it also merges the pull request with squash, one commit per task.
+- `merge`: the loop commits on a branch, pushes it, opens a pull request before the review — the
+  review, the end-to-end tests and `/qa` leave their results on it — and merges it with squash, one
+  commit per task.
+- `pr`: it stops at the pull request, and you merge.
+- `push`: it stops at the pushed branch.
+- `off`: it runs to the end and prints the commit instead of making it.
 
 Whatever the answer, the loop never commits to main directly: a change reaches main only through a
 pull request.
