@@ -79,7 +79,11 @@ The scripts are in `CodingStandards/templates/review/lib/`.
 6. **Check as the user**: `/qa`, once the review is clean or its escalations are answered or wait
    for the user; then `pr-post.sh qa <qa-dir>`, which says what each thing `/qa` left needs and
    whose it is. A case that fails is a defect to fix, never a question: back to the developer, then
-   steps 3 to 6 again.
+   steps 3 to 6 again. A defect this task did not bring and that is not quick to fix goes to the
+   task of the tracker it belongs to, or a new one: the defect is written into it, and its case
+   names it, `— task: T-nnn`, until that task writes its test. What `/qa` saw that nothing describes
+   and that has one reasonable answer, the loop decides before `pr-post.sh qa`: into the case or the
+   requirement, and into `<qa-dir>/decided.json`.
 7. **Evidence and records**: each exit criterion gets what proves it: a test, what `/qa` saw, or
    what was checked by hand. Mark the task done in the tracker; what it showed about a later task
    goes into that task; a change the plan rests on: `/groom --change`. Land the records (step 3).
@@ -135,8 +139,10 @@ and is done without a question. Where no script speaks, the same list holds. The
 told, only this:
 
 - **What should be**, where it is written nowhere — no requirement, exit criterion or case of
-  `qa/test-cases.md` says it — or two of them disagree. A behaviour that is written is no question:
-  a defect against it is fixed.
+  `qa/test-cases.md` says it — or two of them disagree, and the reasonable answers differ noticeably
+  in what the user gets or what it costs. One reasonable answer is no question: take it, write it
+  where it belongs, say it in the report. A behaviour that is written is no question: a defect
+  against it is fixed, or goes to a task (step 6).
 - **Beyond what was agreed**: a price, a scope or a risk the task did not have — a refactor first, a
   file outside the scope that widens what the task covers, a library the plan does not name, a merge
   without a check that `/qa` could not make after the loop tried again.

@@ -871,10 +871,10 @@ case_marks() {
 # without its list marker and without its mark, runs of blanks as one blank. The mark is
 # `e2e:` with the ids after it, as case_marks reads them, and the dash before it, or, after
 # a blank and a dash, `manual` with its reason: what else stands after an end-to-end mark
-# is words of the case, and so is a word that ends in `-manual:`. The words stay as they
-# are when a mark is added or grows, when the case is wrapped another way, when a note is
-# added under it and when `manual` gets its reason; they change when what the user does
-# and sees is written anew.
+# is words of the case, and so is a word that ends in `-manual:`; a dash and `task: T-nnn`
+# (case_tasks) are no words either. The words stay as they are when a mark is added or
+# grows, when the case is wrapped another way, when a note is added under it and when
+# `manual` gets its reason; they change when what the user does and sees is written anew.
 case_words() {
   [ -f qa/test-cases.md ] || return 0
   awk "$AWK_MARK"'
@@ -895,6 +895,7 @@ case_words() {
         text = after
       }
       text = words text
+      gsub(/ (—|--|-) ?task: ?T-[0-9]+/, "", text)
       sub(/ (—|--|-) ?manual( ?:.*)?$/, "", text)
       while (sub(/( |-|—)+$/, "", text)) ;
       print current "\t" text
@@ -960,6 +961,7 @@ case_manual() {
       text = block
       gsub(/[ \t]+/, " ", text); sub(/ $/, "", text)
       sub(/ ?(—|--|-)? ?e2e:.*$/, "", text)
+      gsub(/ (—|--|-) ?task: ?T-[0-9]+/, "", text)
       if (match(text, / (—|--|-) ?manual ?:.*$/)) {
         text = substr(text, RSTART)
         sub(/^ (—|--|-) ?manual ?: ?/, "", text)
@@ -979,6 +981,51 @@ case_manual() {
     current != "" && open && block != "" && /^[ \t]*([-*+]|[0-9]+[.)])[ \t]/ { open = 0 }
     current != "" && open { block = block " " $0 }
     END { flush() }' qa/test-cases.md
+}
+
+# The task of the tracker that takes a defect /qa found in a case, one `TC-nnn` TAB `T-nnn`
+# per line: a case whose text, up to the first list item after it, holds a dash and
+# `task: T-nnn`. The loop writes it when the defect is not this task's to fix now: the task
+# it belongs to, or a new one, writes its test and its fix.
+case_tasks() {
+  [ -f qa/test-cases.md ] || return 0
+  awk '
+    function flush(   text) {
+      if (current == "") return
+      text = block
+      gsub(/[ \t]+/, " ", text)
+      if (match(text, / (—|--|-) ?task: ?T-[0-9]+/)) {
+        text = substr(text, RSTART, RLENGTH)
+        match(text, /T-[0-9]+/)
+        print current "\t" substr(text, RSTART, RLENGTH)
+      }
+      current = ""
+    }
+    /^#/ { flush(); next }
+    /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+(\*\*)?TC-[0-9]+/ {
+      flush()
+      match($0, /TC-[0-9]+/)
+      current = substr($0, RSTART, RLENGTH)
+      block = ""
+      open = 1
+    }
+    current != "" && open && block != "" && /^[ \t]*([-*+]|[0-9]+[.)])[ \t]/ { open = 0 }
+    current != "" && open { block = block " " $0 }
+    END { flush() }' qa/test-cases.md
+}
+
+# The tasks of TASK_TRACKER.md, as a JSON array of ids: each heading `### T-nnn: `; with
+# `open`, only those whose status line under it says neither done nor cancelled, and never
+# the tracker's example, T-000.
+tracker_tasks() {
+  awk -v open="${1:-}" '
+    function keep() { if (id != "" && !(open != "" && (closed || id == "T-000"))) print id }
+    /^### / { keep(); id = ""; closed = 0
+              line = substr($0, 5); at = index(line, ": ")
+              if (at > 1) id = substr(line, 1, at - 1); next }
+    id != "" && /\*\*Status\*\*/ && /(✅|❌|[Dd]one|[Cc]ancel)/ { closed = 1 }
+    END { keep() }' TASK_TRACKER.md 2>/dev/null \
+    | jq -R . | jq -sc .
 }
 
 # The line of qa/test-cases.md on which a case starts, or nothing when it has no such case.
@@ -1755,7 +1802,7 @@ qa_left_items() {
 qa_left() {
   local task_id="$1" qa_dir="$2" level="$3" record="$2/qa.json" times entry case_id count runs
   local line
-  local words tests why next said=false
+  local words tests why next decided said=false
   times="$(qa_times "$task_id" "$record")" || return 1
   echo "── what /qa left in $(basename "$qa_dir"), and whose it is:"
   while IFS=$'\t' read -r case_id count runs; do
@@ -1793,6 +1840,9 @@ qa_left() {
     fi
     [ "$count" -lt 2 ] || \
       echo "      it failed in $count /qa of this task, each on other work: $runs"
+    [ -z "$next" ] || next="$next; or, for a defect this task did not bring and does not fix "\
+"now, name in the case the task of the tracker that takes it (— task: T-nnn), and write the "\
+"defect into that task"
     if [ "$count" -ge 3 ]; then
       turn user:not-converging "$case_id failed again after each of $((count - 1)) fixes — "\
 "whether to go on trying, to stop the task here, or to change what the case expects; say "\
@@ -1852,22 +1902,29 @@ qa_left() {
     turn loop "have /qa list each as an item, with its reason and the check that will be "\
 "made then (items), or check it now"
   fi
+  # What the loop decided, in decided.json beside the record, is no question.
+  decided="$(jq -c '[.[]? | .what? | strings]' "$(dirname "$record")/decided.json" 2>/dev/null)"
   while IFS= read -r entry; do
     [ -n "$entry" ] || continue
     said=true
     qa_question "$entry"
-  done < <(jq -c '.behaviour_without_requirement[]?' "$record")
+  done < <(jq -c --argjson decided "${decided:-[]}" '.behaviour_without_requirement[]?
+             | select(.what as $what | $decided | index($what) | not)' "$record")
   [ "$said" = true ] || echo "   nothing: every item passed"
 }
 
 # What the /qa of a task saw that no requirement, exit criterion or case describes, each
 # once, the oldest first: a JSON array of {what, where}.
 qa_questions() {
-  local records
+  local records decided
   records="$(qa_records_of "$1" 2>/dev/null)" || return 1
-  printf '%s' "$records" | jq -c '
+  decided="$(printf '%s' "$records" | jq -r '.[].run' | while IFS= read -r run; do
+      [ ! -f "$run/decided.json" ] || jq -c '[.[]? | .what? | strings]' "$run/decided.json"
+    done | jq -sc 'add // []')" || return 1
+  printf '%s' "$records" | jq -c --argjson decided "$decided" '
     reduce .[].behaviour_without_requirement[]? as $seen ([];
-      if any(.[]; .what == $seen.what) then . else . + [$seen] end)'
+      if any(.[]; .what == $seen.what) or ($decided | index($seen.what)) != null then .
+      else . + [$seen] end)'
 }
 
 # One of them, as a line of `turn`: the one question a /qa leaves the user. `pr-post.sh qa`,
@@ -1884,7 +1941,9 @@ qa_question() {
   else
     turn user:what-should-be "$seen no requirement, exit criterion or case says what should "\
 "happen: ask it once, in their words; the task does not wait for the answer unless one of its "\
-"own criteria does"
+"own criteria does. Where one answer is reasonable it is no question: the loop takes it, writes "\
+"it into the case or the requirement, and lists it in decided.json beside the /qa record, "\
+"[{\"what\": <as /qa wrote it>, \"written\": <where>}]"
   fi
 }
 
@@ -2073,6 +2132,9 @@ criteria_verified() {
 #    qa_failures an e2e.json of this task took from one, which outlasts a qa.json rewritten or
 #    removed — is proven. For each failing case the first of these that holds decides:
 #    - the user answered it: proven. The loop never asks for that answer.
+#    - its case names a task of the tracker that takes the defect (case_tasks), open and
+#      none of this task's ids, and the case's mark was not taken off (below): proven. Its
+#      test and its fix are that task's, and so is taking the task off the case.
 #    - it has no marked test now and a run of the task recorded one for it: the mark was
 #      taken off a failing case, and nothing proves it.
 #    - it has a marked test: that test failed in a try of another run of this task made
@@ -2098,7 +2160,7 @@ criteria_verified() {
 #    never reads as "no failures".
 qa_failures_proven() {
   local run="$1" task_id="$2" records record tags task still runs failures now answered
-  local case_id tests manual digests kept verdict reason
+  local case_id tests manual moved digests kept verdict reason
   local unproven="" unpassed="" lost="" reworded=""
   records="$(qa_records_of "$task_id")" || \
     refuse 7 "a qa.json is unreadable or not {task, failures: [{case: TC-nnn}]}, or its items "\
@@ -2157,6 +2219,11 @@ qa_failures_proven() {
   fi
   manual="$(case_manual | cut -f1 | jq -R . | jq -sc .)" || \
     refuse 7 "could not read the cases of qa/test-cases.md"
+  moved="$(case_tasks | jq -Rn --argjson tracker "$(tracker_tasks open)" --arg task "$task_id" '
+    ($task | split("+")) as $own
+    | [inputs | split("\t") | select(.[1] as $to | ($tracker | index($to)) != null
+                                     and ($own | index($to)) == null) | .[0]]')" || \
+    refuse 7 "could not read the cases of qa/test-cases.md or the tasks of TASK_TRACKER.md"
   digests="$(case_digests)" || refuse 7 "could not read the cases of qa/test-cases.md"
   # The words each failing case had when /qa failed it, the newest such /qa last.
   kept="$(printf '%s' "$records" | jq -r '.[].run' | while IFS= read -r record; do
@@ -2178,11 +2245,12 @@ qa_failures_proven() {
     verdict="$(jq -rn --argjson tests "$tests" --argjson runs "$runs" --argjson now "$now" \
           --argjson answered "$answered" --argjson records "$records" \
           --argjson manual "$manual" --argjson digests "$digests" --argjson kept "$kept" \
-          --arg case "$case_id" \
+          --argjson moved "$moved" --arg case "$case_id" \
           "$JQ_HIT$JQ_OF_CASE"'
       def among($rows): . as $id | any($rows[]; hit($id));
       if ($answered | index($case)) != null then "proven"
       elif ($tests | length) == 0 and any($runs[]; any(.marks[]; .case == $case)) then "lost"
+      elif ($moved | index($case)) != null then "proven"
       elif ($tests | length) > 0 then
         [$tests[] | select(. as $mark | ($mark.test | among($now.passed))
                            or ($mark.tagged and ($mark.test | among($now.skipped))))] as $green
@@ -2238,6 +2306,8 @@ qa_failures_proven() {
 "test (e2e: \`<test>\`), see it fail in a run of $task_id made after /qa recorded it, or on the "\
 "version /qa failed (e2e-gate.sh before .review/runs/before-$task_id $task_id <test-file>...), "\
 "then pass; "\
+"a defect this task did not bring and does not fix now goes to the task of the tracker that "\
+"takes it, named in its case (— task: T-nnn), and that task writes its test; "\
 "a case no end-to-end test can see, which /qa marks — manual: <why>, is proven by the next /qa "\
 "that passes it after the fix, each /qa recording the work it checked (pr-post.sh work prints "\
 "it); a mark stays on a failing case, and so do its words"
@@ -2463,10 +2533,7 @@ after_merge_unsettled() {
   for list in .review/runs/after-merge-*/owed.json; do
     [ -f "$list" ] || continue
     folder="${list%/owed.json}"
-    [ -n "$tasks" ] || \
-      tasks="$(awk '/^### / { line = substr($0, 5); at = index(line, ": ")
-                              if (at > 1) print substr(line, 1, at - 1) }' TASK_TRACKER.md \
-                 2>/dev/null | jq -R . | jq -sc .)"
+    [ -n "$tasks" ] || tasks="$(tracker_tasks)"
     results="$(jq -sc 'if length == 1 and (.[0] | type) == "array" then .[0] else empty end' \
       "$folder/results.json" 2>/dev/null)"
     accepted=false
