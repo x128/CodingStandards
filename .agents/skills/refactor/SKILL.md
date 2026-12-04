@@ -160,8 +160,8 @@ work on `EXECUTOR`.
    What they find is repaired.
 6. **Report.** First what is needed from the human: answers to what waits, whether to go on ("finish
    what waited", "one more pass over the whole project", "stop"), and the commit, where they said
-   that they commit themselves (execution-guide.md, "Who writes to git"). Then what
-   was done, what waits, and what could not be run. The repository gets only the project.
+   that they commit themselves (execution-guide.md, "Who writes to git"). Then what was done, what
+   waits, and what could not be run. The repository gets only the project.
 
 ## How the Rules Worked
 
