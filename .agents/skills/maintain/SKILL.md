@@ -159,8 +159,9 @@ told, only this:
 - **The finished task**, at `ADVANCE=ask`.
 
 When the first line of `review.sh` says the standards are behind their origin, the review goes on
-and the user is told once: whether to update is theirs. A setting is told by what it does, never by
-its name: "the agent merges a finished task once its checks pass", not `LANDING=merge`.
+and the user is told once: whether to update is theirs. When they say so, `update.sh` makes the
+update and says what follows. A setting is told by what it does, never by its name: "the agent
+merges a finished task once its checks pass", not `LANDING=merge`.
 
 A question says, in this order: what they decide, as two or more actions they can picture; why it is
 theirs — what is written nowhere and where you looked, what it costs, what repeats; what the loop
@@ -197,7 +198,7 @@ goes into the project's standards or its tracker, not only into the assistant's 
 - Read the requirements, the plan, the tracker, the diff, source files, `.review/**` and the
   standards
 - Run `setup-check.sh`, `gates.sh`, `review.sh`, `land.sh`, `publish.sh`, `pr-post.sh`, `device.sh`,
-  tests and linters
+  `update.sh`, tests and linters
 - Start the `reviewer` and `maintainer` subagents; run `/qa`, `/qa --after-merge` for what a merged
   task owes, `/groom`, and `/policy` for an escalation answered the same way again
 - Write `.review/runs/**`, `.review/current-task.json` and `.review/decisions/*.jsonl`; the task's

@@ -72,6 +72,88 @@ only_task_work() {
   done
 }
 
+# The standards as a repository inside the project: standards_here prints their folder,
+# from the project's root; fails where they are elsewhere.
+standards_here() {
+  local standards root
+  standards="$(git -C "$LIB_DIR" rev-parse --show-toplevel 2>/dev/null)" || return 1
+  root="$(git rev-parse --show-toplevel 2>/dev/null)" || return 1
+  case "$standards" in "$root"/*) printf '%s\n' "${standards#"$root"/}" ;; *) return 1 ;; esac
+}
+
+# The files a project copies out of the standards and keeps as its own, by the templates
+# of <commit>: copied_out <standards> <commit> prints "<template><TAB><the project's file>".
+copied_out() {
+  local template
+  git -C "$1" ls-tree -r --name-only "$2" -- templates/review/project templates/agents \
+    | while IFS= read -r template; do
+        case "$template" in
+          templates/agents/agents.conf) printf '%s\t.claude/agents.conf\n' "$template" ;;
+          templates/agents/*) printf '%s\t.claude/agents/%s\n' "$template" "${template##*/}" ;;
+          *) printf '%s\t.review/%s\n' "$template" "${template#templates/review/project/}" ;;
+        esac
+      done
+}
+
+# What the project's copy of a template becomes when the standards move from <old> to <new>:
+# carried_over <standards> <old> <new> <template> <mine> prints it. The template's changes
+# come in, and where the project and the template changed the same lines the project's
+# stay: CARRY_KEPT is then true. <mine> is the project's file, or empty where it has none: a
+# template new in <new> is copied, and one the project had and dropped stays dropped (exit
+# 2, nothing printed). Exit 1: the template is not in <new>, or the merge did not run.
+CARRY_KEPT=false
+carried_over() {
+  local standards="$1" old="$2" new="$3" template="$4" mine="$5" scratch status=0
+  CARRY_KEPT=false
+  scratch="$(mktemp -d)" || return 1
+  git -C "$standards" show "$new:$template" >"$scratch/new" 2>/dev/null \
+    || { rm -rf "$scratch"; return 1; }
+  if [ -z "$mine" ]; then
+    if git -C "$standards" cat-file -e "$old:$template" 2>/dev/null; then status=2
+    else cat "$scratch/new"; fi
+  else
+    git -C "$standards" show "$old:$template" >"$scratch/old" 2>/dev/null || : >"$scratch/old"
+    cp "$mine" "$scratch/mine" || { rm -rf "$scratch"; return 1; }
+    git merge-file -p -q "$scratch/mine" "$scratch/old" "$scratch/new" >"$scratch/out" 2>/dev/null
+    status=$?
+    if [ "$status" -gt 0 ] && [ "$status" -lt 128 ]; then
+      CARRY_KEPT=true
+      git merge-file -p -q --ours "$scratch/mine" "$scratch/old" "$scratch/new" \
+        >"$scratch/out" 2>/dev/null
+      status=$?
+    fi
+    if [ "$status" -eq 0 ]; then cat "$scratch/out"; else status=1; fi
+  fi
+  rm -rf "$scratch"
+  return "$status"
+}
+
+# The loop's settings under .review/ that an update of the standards carried (update.sh),
+# one a line: carried_settings. A setting is the user's to commit, and it lands with a task
+# in one case: the task moves the standards forward along their origin, and the file is
+# exactly what that move makes of the committed one — no line more. The harness and the
+# records land by their own rules.
+carried_settings() {
+  local here old new template file mine scratch
+  here="$(standards_here)" || return 0
+  old="$(git rev-parse -q --verify "HEAD:$here" 2>/dev/null)" || return 0
+  new="$(git -C "$here" rev-parse -q --verify HEAD 2>/dev/null)" || return 0
+  [ "$old" != "$new" ] && git -C "$here" merge-base --is-ancestor "$old" "$new" 2>/dev/null \
+    && git -C "$here" merge-base --is-ancestor "$new" origin/HEAD 2>/dev/null || return 0
+  scratch="$(mktemp -d)" || return 0
+  while IFS=$'\t' read -r template file; do
+    case "$file" in .review/*) ;; *) continue ;; esac
+    ! is_harness "$file" && ! is_record "$file" && [ -f "$file" ] || continue
+    mine=""
+    ! git show "HEAD:$file" >"$scratch/mine" 2>/dev/null || mine="$scratch/mine"
+    carried_over "$here" "$old" "$new" "$template" "$mine" >"$scratch/carried" 2>/dev/null \
+      || continue
+    cmp -s "$scratch/carried" "$file" && ! cmp -s "$file" "${mine:-/dev/null}" \
+      && printf '%s\n' "$file"
+  done < <(copied_out "$here" "$new")
+  rm -rf "$scratch"
+}
+
 # Fingerprint of everything the reviewer saw: the content of the task's work — the tree
 # outside `.review/`, the loop's own files and the owner's, and the end-to-end harness.
 # review.sh records it; land.sh and publish.sh recompute it and refuse when it differs — a

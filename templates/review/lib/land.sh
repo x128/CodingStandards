@@ -129,9 +129,10 @@ fi
 
 # The records of the loop — the owner's files (common.sh), the decision logs and the
 # review policy — land in the task's commit with WITH_RECORDS=yes; with no, they stay
-# in the tree for the user. The loop's settings (land.conf, gates.sh) never land here:
-# what the loop may do is the user's to commit. Nor does the task file, which the
-# project ignores.
+# in the tree for the user. The loop's settings (land.conf, gates.sh) land here in one
+# case, as an update of the standards carried them (carried_settings, common.sh); any
+# other change of what the loop may do is the user's to commit. Nor does the task file
+# land, which the project ignores.
 WITH_RECORDS="$(read_conf "$CONFIG" WITH_RECORDS no)"
 case "$WITH_RECORDS" in
   yes | no) ;;
@@ -217,6 +218,14 @@ done <<<"$EVERY_CHANGE"
 while IFS= read -r file; do
   [ -z "$file" ] || TO_COMMIT+=("$file")
 done <<<"$HARNESS_CHANGED"
+# The settings an update of the standards carried land with the task that moves the
+# standards, and with no other.
+STANDARDS_HERE="$(standards_here)" || STANDARDS_HERE=""
+if [ -n "$STANDARDS_HERE" ] && printf '%s\n' "$CHANGED_FILES" | grep -qxF -- "$STANDARDS_HERE"; then
+  while IFS= read -r file; do
+    [ -z "$file" ] || TO_COMMIT+=("$file")
+  done < <(carried_settings)
+fi
 
 # A commit of the loop's files and records alone — the tracker's done, the cases of /qa,
 # the plan's [x], the logs — changes no task work, so at pr and merge it lands on the

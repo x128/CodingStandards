@@ -8058,5 +8058,114 @@ fix_review "a project with no commit yet is reviewed" 0 "CLEAN — gates green"
 holds "its record names nothing to compare with" jq_true \
   '.review_kind == "full" and .diff_from == null' "$last_run/meta.json"
 
+# An update of the standards. A project that holds the standards as a submodule and copied
+# their templates out, with a value and the gates of its own. update.sh moves the submodule to
+# the head of its origin and carries the templates' changes into the project's files: a new
+# setting comes in, the project's own lines stay, a new template is copied, and the agent's
+# permissions are named and not written. The update lands as a task: land.sh takes a setting
+# under .review/ as update.sh left it, and not one with a line more.
+update_origin="$WORK/update-origin.git"
+update_project="$WORK/update-project"
+git init -q --bare -b main "$update_origin" && git clone -q "$update_origin" \
+  "$WORK/update-author" 2>/dev/null || fail_setup "update origin"
+(
+  cd "$WORK/update-author" && git config user.email selftest@example.com \
+    && git config user.name selftest && mkdir -p templates/review/project templates/agents \
+    && cp -R "$LIB_DIR" templates/review/lib && printf 'one\n' >templates/agents/role.md \
+    && printf '# stub\nexit 1\n' >templates/review/project/gates.sh \
+    && printf '{"permissions": {"allow": ["Bash(a)"]}}\n' \
+      >templates/review/project/settings.example.json \
+    && printf '%s\n' '# The threshold' THRESHOLD=major '# The level' LANDING=off '#' '#' '#' \
+      '# The runs' ASK_AFTER_RUNS=5 >templates/review/project/land.conf \
+    && git add -A && git commit -q -m standards && git push -q origin HEAD:main 2>/dev/null
+) || fail_setup "update standards"
+mkdir -p "$update_project/.review/runs/0-qa-T-001" "$update_project/.claude/agents" \
+  "$update_project/app" "$update_project/qa" && cd "$update_project" \
+  && git init -q -b main && git config user.email selftest@example.com \
+  && git config user.name selftest && git clone -q "$update_origin" CodingStandards \
+  || fail_setup "update-project"
+cp "$fix_project/qa/test-cases.md" qa/ && cp "$WORK/e2e.green" .review/e2e.sh \
+  && cp "$WORK/gates.green" .review/gates.sh && printf '# Review Policy\n' \
+    >.review/review-policy.md && printf 'fun main() {}\n' >app/main.kt \
+  && cp CodingStandards/templates/agents/role.md .claude/agents/ \
+  && sed -e 's/^LANDING=off/LANDING=on/' -e 's/^ASK_AFTER_RUNS=5/ASK_AFTER_RUNS=100/' \
+    CodingStandards/templates/review/project/land.conf >.review/land.conf \
+  && printf '.review/runs/\n.review/T-*.json\n' >.gitignore \
+  && git -c advice.addEmbeddedRepo=false add -A && git commit -q -m start \
+  || fail_setup "update-project files"
+printf '{"id": "T-001", "title": "The standards", "category": "chore", '\
+'"scope": ["CodingStandards", ".claude/agents/*"], "exit_criteria": [{"text": "the standards '\
+'are the newest", "verified_by": "manual: read the submodule"}]}' >.review/T-001.json
+printf '{"task": "T-001", "failures": []}' >.review/runs/0-qa-T-001/qa.json
+update_lib=CodingStandards/templates/review/lib
+update() {
+  local name="$1" expected_exit="$2" expected_line="$3"
+  "$update_lib/update.sh" >"$WORK/update.log" 2>&1
+  check "$name" "$expected_exit" "$expected_line" $? "$WORK/update.log"
+}
+update "standards at the head of their origin have nothing to update" 0 "nothing to update"
+(
+  cd "$WORK/update-author" && printf 'two\n' >templates/agents/role.md \
+    && printf '# stub, timed\nexit 1\n' >templates/review/project/gates.sh \
+    && printf '{"permissions": {"allow": ["Bash(a)", "Bash(b)"]}}\n' \
+      >templates/review/project/settings.example.json \
+    && printf '{}\n' >templates/review/project/new.example.json \
+    && printf '%s\n' '# The threshold' THRESHOLD=major '# The paths' 'E2E_PATHS="app/*"' \
+      '# The level' LANDING=off '#' '#' '#' '# The runs' ASK_AFTER_RUNS=7 \
+      >templates/review/project/land.conf \
+    && git add -A && git commit -q -m newer && git push -q origin HEAD:main 2>/dev/null
+) || fail_setup "newer update standards"
+update "an update moves the standards to the head of their origin" 0 "── the standards in CodingStandards/ moved from"
+holds "the submodule is there" [ "$(git -C CodingStandards rev-parse HEAD)" = \
+  "$(git -C "$WORK/update-author" rev-parse HEAD)" ]
+says "a changed role is carried" "     .claude/agents/role.md" "$WORK/update.log"
+says "a new template is copied" "     .review/new.example.json" "$WORK/update.log"
+says "the settings are carried" "     .review/land.conf" "$WORK/update.log"
+holds "a new setting comes in" grep -qx 'E2E_PATHS="app/\*"' .review/land.conf
+holds "the project's own values stay" grep -qx 'ASK_AFTER_RUNS=100' .review/land.conf
+holds "also where the template did not change them" grep -qx 'LANDING=on' .review/land.conf
+holds "the project's own gates stay" cmp -s "$WORK/gates.green" .review/gates.sh
+says "the permissions the template adds are named" "     + allow: Bash(b)" "$WORK/update.log"
+holds "and not written" [ ! -e .claude/settings.json ]
+says "the last line says what follows" "next: the update is a task of its own" "$WORK/update.log"
+update "an update run again changes nothing" 0 "no file the project copied out of them changed"
+
+update_review() {
+  local runs_listed
+  runs_listed="$(ls .review/runs)"
+  printf '{"findings":[]}' >"$WORK/reviewer.json"
+  REVIEWER_CMD="cat $WORK/reviewer.json #" MAINTAINER_CMD="cat $WORK/maintainer.json #" \
+    "$update_lib/review.sh" --task-file .review/T-001.json >"$WORK/run.log" 2>&1
+  check "$1" 0 "CLEAN — gates green" $? "$WORK/run.log"
+  last_run=".review/runs/$(comm -13 <(printf '%s\n' "$runs_listed") <(ls .review/runs))"
+}
+update_land() {
+  local name="$1" expected_exit="$2" expected_line="$3"
+  shift 3
+  "$update_lib/land.sh" --task-file .review/T-001.json --run "$last_run" "$@" \
+    >"$WORK/land.log" 2>&1
+  check "$name" "$expected_exit" "$expected_line" $? "$WORK/land.log"
+}
+git switch -q -c work || fail_setup "update-project branch"
+update_review "the update is reviewed as a task"
+cp .review/land.conf "$WORK/land.conf.carried"
+printf 'THRESHOLD=nit\n' >>.review/land.conf
+update_land "a setting with a line more than the update carried" 0 "  CodingStandards" --dry-run
+never_says "does not land with the task" "  .review/land.conf" "$WORK/land.log"
+says "while a new template does" "  .review/new.example.json" "$WORK/land.log"
+cp "$WORK/land.conf.carried" .review/land.conf
+update_land "the update lands" 0 "landed T-001"
+landed_files="$(git show --name-only --format= HEAD)"
+for file in CodingStandards .claude/agents/role.md .review/land.conf .review/new.example.json; do
+  holds "its commit holds $file" grep -qxF "$file" <<<"$landed_files"
+done
+holds "and not the gates, which did not change" not grep -qxF .review/gates.sh <<<"$landed_files"
+(
+  cd CodingStandards && git config user.email selftest@example.com \
+    && git config user.name selftest && printf 'THRESHOLD=nit\n' \
+      >>templates/review/project/land.conf && git commit -qam lax
+) || fail_setup "a revision of its own"
+update "a revision the origin does not hold is not carried" 1 "the head of its origin does not hold"
+
 [ "$FAILURES" -eq 0 ] || { echo "$FAILURES case(s) failed"; exit 1; }
 echo "all cases behaved"

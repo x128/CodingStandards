@@ -255,7 +255,8 @@ scripts run from `CodingStandards/templates/review/lib/` and are the same everyw
 owns is copied once into `.review/` and `.claude/`: `gates.sh` and `e2e.sh`, which it fills in,
 `land.conf`, `review-policy.md`, the decision logs and the golden set, `agents.conf` and the two
 subagents. [templates/README.md](../templates/README.md) lists every file. `review.sh` says in its
-first line when the submodule is behind its origin; whether to update is the user's to decide.
+first line when the submodule is behind its origin; whether to update is the user's to decide, and
+the update is `update.sh`, then a task of its own.
 
 ### Install
 
