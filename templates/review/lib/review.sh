@@ -6,7 +6,7 @@
 # Landing lives in land.sh.
 #
 # Runs FROM THE SUBMODULE. Never copy or edit this file: it is shared across
-# projects and updates with `git submodule update --remote`.
+# projects and updates with update.sh.
 #
 # What it reads from your project (.review/ — yours to edit):
 #   gates.sh, e2e.sh, review-policy.md, land.conf, and any prompts/ or schemas/
@@ -145,7 +145,7 @@ say_whether_standards_behind() {
   [ "$behind" -ne 1 ] || commits="commit"
   {
     echo "   The standards in $here/ are $behind $commits behind their origin: the update is"\
-" $here/templates/review/lib/update.sh, when the user says so; the review goes on."
+" $here/templates/review/lib/update.sh; the review goes on."
     [ -z "$changed" ] || { echo "   changed there among the files copied into the project:"
       printf '%s\n' "$changed" | sed 's/^/     /'; }
   } >&2

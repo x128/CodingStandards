@@ -4,7 +4,8 @@
 #
 # THIS FILE BELONGS TO YOUR PROJECT, NOT TO THE SUBMODULE.
 # Copied once from CodingStandards/templates/review/project/ into your repo's
-# .review/, then edited freely — submodule updates never touch it.
+# .review/, then edited freely — an update of the standards (update.sh) carries the
+# template's changes in and keeps your lines.
 #
 # It and e2e.sh beside it are the only language-specific files in the pipeline: fill in
 # the five slots at the bottom for your stack, and e2e.sh, and nothing else changes

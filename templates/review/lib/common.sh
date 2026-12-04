@@ -97,10 +97,44 @@ copied_out() {
 
 # What the project's copy of a template becomes when the standards move from <old> to <new>:
 # carried_over <standards> <old> <new> <template> <mine> prints it. The template's changes
-# come in, and where the project and the template changed the same lines the project's
-# stay: CARRY_KEPT is then true. <mine> is the project's file, or empty where it has none: a
-# template new in <new> is copied, and one the project had and dropped stays dropped (exit
-# 2, nothing printed). Exit 1: the template is not in <new>, or the merge did not run.
+# come in, and where the project and the template changed the same lines, or lines next to
+# each other, the project's stay and the template's there are left out: CARRY_KEPT is then
+# true. A file of settings, *.conf, is carried by its settings instead (conf_carried_over),
+# so that no setting of the template is left out. <mine> is the project's file, or empty
+# where it has none: a template new in <new> is copied, and one the project had and dropped
+# stays dropped (exit 2, nothing printed). Exit 1: the template is not in <new>, or the merge
+# did not run.
+#
+# conf_carried_over <old> <mine> <new>: the new template, with each setting the project
+# gave a value of its own — a line KEY=... that differs from the old template's — kept as
+# the project has it, and the settings only the project has added at the end. A setting
+# the template dropped is dropped; comments are the template's.
+conf_carried_over() {
+  awk -v old="$1" -v mine="$2" '
+    function key(line) {
+      return match(line, /^[A-Za-z_][A-Za-z0-9_]*=/) ? substr(line, 1, RLENGTH - 1) : ""
+    }
+    FILENAME == old { name = key($0); if (name != "") was[name] = $0; next }
+    FILENAME == mine {
+      name = key($0)
+      if (name != "") { if (!(name in own)) order[++count] = name; own[name] = $0 }
+      next
+    }
+    {
+      name = key($0)
+      if (name != "") {
+        seen[name] = 1
+        if ((name in own) && own[name] != ((name in was) ? was[name] : "")) { print own[name]; next }
+      }
+      print
+    }
+    END {
+      for (at = 1; at <= count; at++) {
+        name = order[at]
+        if (!(name in seen) && !(name in was)) print own[name]
+      }
+    }' "$1" "$2" "$3"
+}
 CARRY_KEPT=false
 carried_over() {
   local standards="$1" old="$2" new="$3" template="$4" mine="$5" scratch status=0
@@ -114,8 +148,15 @@ carried_over() {
   else
     git -C "$standards" show "$old:$template" >"$scratch/old" 2>/dev/null || : >"$scratch/old"
     cp "$mine" "$scratch/mine" || { rm -rf "$scratch"; return 1; }
-    git merge-file -p -q "$scratch/mine" "$scratch/old" "$scratch/new" >"$scratch/out" 2>/dev/null
-    status=$?
+    case "$template" in
+      *.conf)
+        conf_carried_over "$scratch/old" "$scratch/mine" "$scratch/new" >"$scratch/out"
+        status=$? ;;
+      *)
+        git merge-file -p -q "$scratch/mine" "$scratch/old" "$scratch/new" >"$scratch/out" \
+          2>/dev/null
+        status=$? ;;
+    esac
     if [ "$status" -gt 0 ] && [ "$status" -lt 128 ]; then
       CARRY_KEPT=true
       git merge-file -p -q --ours "$scratch/mine" "$scratch/old" "$scratch/new" \
@@ -131,8 +172,10 @@ carried_over() {
 # The loop's settings under .review/ that an update of the standards carried (update.sh),
 # one a line: carried_settings. A setting is the user's to commit, and it lands with a task
 # in one case: the task moves the standards forward along their origin, and the file is
-# exactly what that move makes of the committed one — no line more. The harness and the
-# records land by their own rules.
+# exactly what that move makes of the committed one — no line more, and a plain file, no
+# link. The harness and the records land by their own rules. The origin is read as the
+# standards' repository has it: this keeps a setting from changing by oversight, and is
+# no lock against an agent that may write to git.
 carried_settings() {
   local here old new template file mine scratch
   here="$(standards_here)" || return 0
@@ -143,13 +186,13 @@ carried_settings() {
   scratch="$(mktemp -d)" || return 0
   while IFS=$'\t' read -r template file; do
     case "$file" in .review/*) ;; *) continue ;; esac
-    ! is_harness "$file" && ! is_record "$file" && [ -f "$file" ] || continue
+    ! is_harness "$file" && ! is_record "$file" && [ -f "$file" ] && [ ! -L "$file" ] || continue
     mine=""
     ! git show "HEAD:$file" >"$scratch/mine" 2>/dev/null || mine="$scratch/mine"
     carried_over "$here" "$old" "$new" "$template" "$mine" >"$scratch/carried" 2>/dev/null \
       || continue
-    cmp -s "$scratch/carried" "$file" && ! cmp -s "$file" "${mine:-/dev/null}" \
-      && printf '%s\n' "$file"
+    cmp -s "$scratch/carried" "$file" || continue
+    [ -n "$mine" ] && cmp -s "$file" "$mine" || printf '%s\n' "$file"
   done < <(copied_out "$here" "$new")
   rm -rf "$scratch"
 }

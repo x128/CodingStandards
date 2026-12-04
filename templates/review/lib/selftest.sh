@@ -8075,6 +8075,7 @@ git init -q --bare -b main "$update_origin" && git clone -q "$update_origin" \
     && printf '# stub\nexit 1\n' >templates/review/project/gates.sh \
     && printf '{"permissions": {"allow": ["Bash(a)"]}}\n' \
       >templates/review/project/settings.example.json \
+    && printf '{}\n' >templates/review/project/old.example.json \
     && printf '%s\n' '# The threshold' THRESHOLD=major '# The level' LANDING=off '#' '#' '#' \
       '# The runs' ASK_AFTER_RUNS=5 >templates/review/project/land.conf \
     && git add -A && git commit -q -m standards && git push -q origin HEAD:main 2>/dev/null
@@ -8110,8 +8111,10 @@ update "standards at the head of their origin have nothing to update" 0 "nothing
     && printf '{"permissions": {"allow": ["Bash(a)", "Bash(b)"]}}\n' \
       >templates/review/project/settings.example.json \
     && printf '{}\n' >templates/review/project/new.example.json \
+    && : >templates/review/project/empty.example.json \
+    && git rm -q templates/review/project/old.example.json \
     && printf '%s\n' '# The threshold' THRESHOLD=major '# The paths' 'E2E_PATHS="app/*"' \
-      '# The level' LANDING=off '#' '#' '#' '# The runs' ASK_AFTER_RUNS=7 \
+      '# The level' LANDING=off 'E2E_TRIES=3' '#' '#' '#' '# The runs' ASK_AFTER_RUNS=7 \
       >templates/review/project/land.conf \
     && git add -A && git commit -q -m newer && git push -q origin HEAD:main 2>/dev/null
 ) || fail_setup "newer update standards"
@@ -8122,11 +8125,15 @@ says "a changed role is carried" "     .claude/agents/role.md" "$WORK/update.log
 says "a new template is copied" "     .review/new.example.json" "$WORK/update.log"
 says "the settings are carried" "     .review/land.conf" "$WORK/update.log"
 holds "a new setting comes in" grep -qx 'E2E_PATHS="app/\*"' .review/land.conf
+holds "also one the template put right after a line of the project's own" \
+  grep -qx 'E2E_TRIES=3' .review/land.conf
 holds "the project's own values stay" grep -qx 'ASK_AFTER_RUNS=100' .review/land.conf
 holds "also where the template did not change them" grep -qx 'LANDING=on' .review/land.conf
 holds "the project's own gates stay" cmp -s "$WORK/gates.green" .review/gates.sh
 says "the permissions the template adds are named" "     + allow: Bash(b)" "$WORK/update.log"
 holds "and not written" [ ! -e .claude/settings.json ]
+says "a template the standards dropped is named" \
+  "     templates/review/project/old.example.json" "$WORK/update.log"
 says "the last line says what follows" "next: the update is a task of its own" "$WORK/update.log"
 update "an update run again changes nothing" 0 "no file the project copied out of them changed"
 
@@ -8153,6 +8160,20 @@ printf 'THRESHOLD=nit\n' >>.review/land.conf
 update_land "a setting with a line more than the update carried" 0 "  CodingStandards" --dry-run
 never_says "does not land with the task" "  .review/land.conf" "$WORK/land.log"
 says "while a new template does" "  .review/new.example.json" "$WORK/land.log"
+says "an empty one too" "  .review/empty.example.json" "$WORK/land.log"
+cp "$WORK/land.conf.carried" .review/runs/land.conf && rm .review/land.conf \
+  && ln -s runs/land.conf .review/land.conf || fail_setup "update-project link"
+update_land "a setting that became a link to the same words" 0 "  CodingStandards" --dry-run
+never_says "does not land either" "  .review/land.conf" "$WORK/land.log"
+rm .review/land.conf && cp "$WORK/land.conf.carried" .review/land.conf
+cat >.review/gates.sh <<EOF
+#!/usr/bin/env bash
+printf 'THRESHOLD=nit\\n' >>.review/land.conf
+exec "$WORK/gates.green" "\$@"
+EOF
+update_land "a setting that changes while the gates run stops the landing" 3 \
+  "a setting the update of the standards carried changed while the gates ran"
+cp "$WORK/gates.green" .review/gates.sh
 cp "$WORK/land.conf.carried" .review/land.conf
 update_land "the update lands" 0 "landed T-001"
 landed_files="$(git show --name-only --format= HEAD)"

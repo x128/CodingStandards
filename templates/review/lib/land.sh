@@ -220,11 +220,13 @@ while IFS= read -r file; do
 done <<<"$HARNESS_CHANGED"
 # The settings an update of the standards carried land with the task that moves the
 # standards, and with no other.
+CARRIED_SETTINGS=""
 STANDARDS_HERE="$(standards_here)" || STANDARDS_HERE=""
 if [ -n "$STANDARDS_HERE" ] && printf '%s\n' "$CHANGED_FILES" | grep -qxF -- "$STANDARDS_HERE"; then
+  CARRIED_SETTINGS="$(carried_settings)"
   while IFS= read -r file; do
     [ -z "$file" ] || TO_COMMIT+=("$file")
-  done < <(carried_settings)
+  done <<<"$CARRIED_SETTINGS"
 fi
 
 # A commit of the loop's files and records alone — the tracker's done, the cases of /qa,
@@ -745,6 +747,12 @@ fi
 # are never scope-checked. The files that define the pipeline's limits are exactly
 # the ones that must not be able to change unnoticed in a commit the pipeline made
 # by itself: the policy lands only by WITH_RECORDS=yes, among the files the commit names.
+# The carried settings are not in the fingerprint, so they are read once more here: one
+# that changed while the gates ran is no longer what the update carried.
+if [ -n "$CARRIED_SETTINGS" ] && [ "$(carried_settings)" != "$CARRIED_SETTINGS" ]; then
+  refuse 2 "a setting the update of the standards carried changed while the gates ran — "\
+"land again"
+fi
 git add -- "${TO_COMMIT[@]}" || { echo "staging failed" >&2; exit 1; }
 git commit --only -m "$MESSAGE" -m "$COMMIT_BODY" -- "${TO_COMMIT[@]}" || {
   # The add already happened, so the task's files are staged and the commit is
