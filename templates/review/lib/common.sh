@@ -150,23 +150,34 @@ conf_carried_over() {
       }
     }' "$1" "$2" "$3"
 }
+# template_before <standards> <old> <template>: the name the template has at <old> — its
+# own, or REVIEW_POLICY.md for the policy, its name before the documents were renamed.
+# Fails where <old> has no such template.
+template_before() {
+  local standards="$1" old="$2" template="$3" before
+  for before in "$template" "${template%review-policy.md}REVIEW_POLICY.md"; do
+    git -C "$standards" cat-file -e "$old:$before" 2>/dev/null || continue
+    printf '%s\n' "$before"
+    return 0
+  done
+  return 1
+}
+
 CARRY_KEPT=false
 CARRY_DROPPED=""
 carried_over() {
-  local standards="$1" old="$2" new="$3" template="$4" mine="$5" scratch status=0
+  local standards="$1" old="$2" new="$3" template="$4" mine="$5" scratch before status=0
   CARRY_KEPT=false
   CARRY_DROPPED=""
   scratch="$(mktemp -d)" || return 1
   git -C "$standards" show "$new:$template" >"$scratch/new" 2>/dev/null \
     || { rm -rf "$scratch"; return 1; }
+  before="$(template_before "$standards" "$old" "$template")" || before=""
   if [ -z "$mine" ]; then
-    if git -C "$standards" cat-file -e "$old:$template" 2>/dev/null; then status=2
-    else cat "$scratch/new"; fi
+    if [ -n "$before" ]; then status=2; else cat "$scratch/new"; fi
   else
-    # The policy's template had another name before the documents were renamed.
-    git -C "$standards" show "$old:$template" >"$scratch/old" 2>/dev/null \
-      || git -C "$standards" show "$old:${template%review-policy.md}REVIEW_POLICY.md" \
-        >"$scratch/old" 2>/dev/null || : >"$scratch/old"
+    [ -n "$before" ] && git -C "$standards" show "$old:$before" >"$scratch/old" 2>/dev/null \
+      || : >"$scratch/old"
     cp "$mine" "$scratch/mine" || { rm -rf "$scratch"; return 1; }
     case "$template" in
       *.conf)

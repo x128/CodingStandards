@@ -13,8 +13,9 @@
 # the script names the file and the command that shows what the template changed. A file
 # of settings (*.conf) gets every setting of the template and keeps each value the project
 # set. A new template is copied; one the project dropped stays dropped; one the standards
-# dropped is named and the project's copy stays. A policy kept as REVIEW_POLICY.md, the
-# name of before the documents were renamed, moves to review-policy.md.
+# dropped is named and the project's copy stays. What a project keeps under a name or in
+# a place of before moves first: the policy REVIEW_POLICY.md to review-policy.md, the
+# roles' settings .review/agents.conf to .claude/agents.conf.
 #
 # .claude/settings.json is never written: what the agent may run is the user's to change.
 # Where the template of the permissions changed, the script names what it adds that the
@@ -79,21 +80,29 @@ git -C "$HERE" merge-base --is-ancestor "$NEW" origin/HEAD 2>/dev/null \
 
 SCRATCH="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
-# The scripts read the policy under its old name only where the new one is not there, and
-# the roles name the new one: a blank template beside the project's policy would hide it.
-RENAMED=""
-if [ -f .review/REVIEW_POLICY.md ] && [ ! -e .review/review-policy.md ]; then
-  mv .review/REVIEW_POLICY.md .review/review-policy.md \
-    || die ".review/REVIEW_POLICY.md could not be moved to .review/review-policy.md"
-  RENAMED=".review/REVIEW_POLICY.md is .review/review-policy.md now"
-fi
+# A file the project keeps under the name or in the place of before goes where the scripts
+# and the roles look now, with what the project wrote in it: a blank template beside the
+# project's policy would hide it, and the roles' settings would be the template's.
+MOVED=()
+moved_first() {
+  local from="$1" to="$2"
+  [ -f "$from" ] && [ ! -e "$to" ] && [ ! -L "$to" ] || return 0
+  mkdir -p "$(dirname "$to")" && mv "$from" "$to" || die "$from could not be moved to $to"
+  MOVED+=("$to")
+  echo "── $from is $to now"
+}
+moved_first .review/REVIEW_POLICY.md .review/review-policy.md
+moved_first .review/agents.conf .claude/agents.conf
+[ ! -f .review/REVIEW_POLICY.md ] || echo "── .review/REVIEW_POLICY.md and"\
+" .review/review-policy.md are both there: the scripts read the second"
 CARRIED=()
 KEPT=()
 THEIRS=()
 GONE=()
 FAILED=()
 while IFS=$'\t' read -r template file; do
-  ! git -C "$HERE" diff --quiet "$OLD" "$NEW" -- "$template" 2>/dev/null || continue
+  ! git -C "$HERE" diff --quiet "$OLD" "$NEW" -- "$template" 2>/dev/null \
+    || [[ " ${MOVED[*]:-} " == *" $file "* ]] || continue
   mine="$file"
   [ -f "$file" ] || mine=""
   carried_over "$HERE" "$OLD" "$NEW" "$template" "$mine" >"$SCRATCH/carried"
@@ -102,8 +111,12 @@ while IFS=$'\t' read -r template file; do
     2) continue ;;
     *) FAILED+=("$file"); continue ;;
   esac
-  [ "$CARRY_KEPT" = false ] \
-    || KEPT+=("$file — git -C $HERE diff ${OLD:0:7} ${NEW:0:7} -- $template")
+  if [ "$CARRY_KEPT" = true ]; then
+    paths="-- $template"
+    ! before="$(template_before "$HERE" "$OLD" "$template")" || [ "$before" = "$template" ] \
+      || paths="-M -- $before $template"
+    KEPT+=("$file — git -C $HERE diff ${OLD:0:7} ${NEW:0:7} $paths")
+  fi
   [ -z "$CARRY_DROPPED" ] || GONE+=("$file: $CARRY_DROPPED")
   changed=false
   if ! cmp -s "$SCRATCH/carried" "$file"; then
@@ -128,7 +141,6 @@ DROPPED="$(git -C "$HERE" diff --no-renames --diff-filter=D --name-only "$OLD" "
   templates/review/project templates/agents 2>/dev/null | grep -v '/REVIEW_POLICY\.md$')"
 
 echo "── the standards in $HERE/ moved from ${OLD:0:7} to ${NEW:0:7}"
-[ -z "$RENAMED" ] || echo "   $RENAMED"
 if [ "${#CARRIED[@]}" -gt 0 ]; then
   echo "   carried into the project:"
   printf '     %s\n' "${CARRIED[@]}"
@@ -163,17 +175,20 @@ if ! git -C "$HERE" diff --quiet "$OLD" "$NEW" -- "$PERMISSIONS" 2>/dev/null \
    && git -C "$HERE" show "$NEW:$PERMISSIONS" >"$SCRATCH/new.json" 2>/dev/null; then
   git -C "$HERE" show "$OLD:$PERMISSIONS" >"$SCRATCH/old.json" 2>/dev/null \
     || echo '{}' >"$SCRATCH/old.json"
-  jq -e . .claude/settings.json >"$SCRATCH/has.json" 2>/dev/null || echo '{}' >"$SCRATCH/has.json"
+  cp .claude/settings.json "$SCRATCH/has.json" 2>/dev/null || echo '{}' >"$SCRATCH/has.json"
   ASKED="$(jq -rn --slurpfile old "$SCRATCH/old.json" --slurpfile new "$SCRATCH/new.json" \
     --slurpfile has "$SCRATCH/has.json" '
+    def entries($list): (.[0].permissions[$list]? // []) | if type == "array" then . else [] end;
     ("allow", "deny", "ask") as $list
-    | ($old[0].permissions[$list] // []) as $before | ($new[0].permissions[$list] // []) as $after
-    | ($has[0].permissions[$list] // []) as $has
+    | ($old | entries($list)) as $before | ($new | entries($list)) as $after
+    | ($has | entries($list)) as $has
     | ($after - $before - $has) as $added
     | (if ($added | length) > 10
        then "     + \($list): \($added | length) entries, in .review/settings.example.json"
        else $added[] | "     + \($list): \(.)" end),
-      (($before - $after - ($before - $after - $has))[] | "     - \($list): \(.)")' 2>/dev/null)"
+      (($before - $after - ($before - $after - $has))[] | "     - \($list): \(.)")' 2>/dev/null)" \
+    || ASKED="     what it adds could not be told from .claude/settings.json: the template is"\
+" .review/settings.example.json"
   if [ -n "$ASKED" ]; then
     echo "── the template of the agent's permissions changed. .claude/settings.json is the"
     echo "   user's to change: tell them what each line lets the loop do; the loop works without."

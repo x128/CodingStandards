@@ -8101,7 +8101,7 @@ cp "$fix_project/qa/test-cases.md" qa/ && cp "$WORK/e2e.green" .review/e2e.sh \
   && git -c advice.addEmbeddedRepo=false add -A && git commit -q -m start \
   || fail_setup "update-project files"
 printf '{"id": "T-001", "title": "The standards", "category": "chore", '\
-'"scope": ["CodingStandards", ".claude/agents/*"], "exit_criteria": [{"text": "the standards '\
+'"scope": ["CodingStandards", ".claude/agents/*", ".claude/agents.conf"], "exit_criteria": [{"text": "the standards '\
 'are the newest", "verified_by": "manual: read the submodule"}]}' >.review/T-001.json
 printf '{"task": "T-001", "failures": []}' >.review/runs/0-qa-T-001/qa.json
 update_lib=CodingStandards/templates/review/lib
@@ -8154,12 +8154,19 @@ holds "and what the template changed" grep -qx 'rule two, said better' .review/r
 says "the permissions the template adds are named" "     + allow: Bash(b)" "$WORK/update.log"
 never_says "but not one the project already has" "Bash(c)" "$WORK/update.log"
 holds "and not written" cmp -s "$WORK/settings.before" .claude/settings.json
-says "a file no script reads any more is named" \
-  "no script reads .review/agents.conf any more" "$WORK/update.log"
+says "the roles' settings of the place of before go to the new one" \
+  ".review/agents.conf is .claude/agents.conf now" "$WORK/update.log"
+holds "with the project's values" grep -qx 'REVIEWER=opus' .claude/agents.conf
 says "a template the standards dropped is named" \
   "     templates/review/project/old.example.json" "$WORK/update.log"
 says "the last line says what follows" "next: the update is a task of its own" "$WORK/update.log"
+git checkout -q -- .review/agents.conf .review/REVIEW_POLICY.md || fail_setup "update-project old"
 update "an update run again changes nothing" 0 "no file the project copied out of them changed"
+says "a file no script reads any more is named" \
+  "no script reads .review/agents.conf any more" "$WORK/update.log"
+says "and a policy that is there under both names" \
+  ".review/REVIEW_POLICY.md and .review/review-policy.md are both there" "$WORK/update.log"
+rm .review/REVIEW_POLICY.md
 
 update_review() {
   local runs_listed
@@ -8201,9 +8208,9 @@ cp "$WORK/gates.green" .review/gates.sh
 cp "$WORK/land.conf.carried" .review/land.conf
 git rm -q .review/agents.conf || fail_setup "update-project removal"
 update_land "the update lands, with a removal that is staged already" 0 "landed T-001"
-landed_files="$(git show --name-only --format= HEAD)"
+landed_files="$(git show --no-renames --name-only --format= HEAD)"
 for file in CodingStandards .claude/agents/role.md .review/land.conf .review/new.example.json \
-  .review/agents.conf; do
+  .review/agents.conf .claude/agents.conf; do
   holds "its commit holds $file" grep -qxF "$file" <<<"$landed_files"
 done
 holds "the file no script reads is gone with it" \
