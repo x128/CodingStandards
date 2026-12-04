@@ -22,6 +22,8 @@
 # A review is made once for the work: where the newest run of the task reviewed the work as
 # it is now and its end-to-end tests have not passed, the run repeats only those tests, in
 # that run — no review, no run folder, no count. --again reviews the work all the same.
+# A review after fixes reads what changed since the review before it, with the whole
+# change beside it, up to FULL_REVIEW_AFTER of land.conf.
 # With --base <ref>, reviews the whole branch since that ref (a final pass).
 # At LANDING=pr and merge, reviews the task's pull request instead: its change since
 # the merge base with the base branch, committed and pushed by land.sh; the run is
@@ -240,6 +242,19 @@ case "$ASK_AFTER_RUNS" in
 "not '$ASK_AFTER_RUNS'" >&2
     exit 1 ;;
 esac
+
+FULL_REVIEW_AFTER="$(read_conf "$REVIEW_DIR/land.conf" FULL_REVIEW_AFTER 30)"
+case "$FULL_REVIEW_AFTER" in
+  ''|*[!0-9]*|0?*|????*)
+    echo "FULL_REVIEW_AFTER in $REVIEW_DIR/land.conf must be a whole number from 0 to 100, "\
+"not '$FULL_REVIEW_AFTER'" >&2
+    exit 1 ;;
+esac
+[ "$FULL_REVIEW_AFTER" -le 100 ] || {
+  echo "FULL_REVIEW_AFTER in $REVIEW_DIR/land.conf must be a whole number from 0 to 100, "\
+"not '$FULL_REVIEW_AFTER'" >&2
+  exit 1
+}
 
 TASK_ID=""
 if [ -n "$TASK_FILE" ]; then
@@ -1243,6 +1258,75 @@ if [ "$ANSWER_WORK" = true ] && [ "$E2E_REACHED" = true ] \
   ANSWER_WORK=false
 fi
 
+# A review after fixes. The first review of a task reads the whole change. A later one
+# reads what changed since the review before it, with the whole change beside it, while
+# the lines changed since the last full review are no more than FULL_REVIEW_AFTER percent
+# of the lines of the whole change. Past that share the review is full again, so that a row
+# of small fixes is read as a whole too; so it is with --base, with FULL_REVIEW_AFTER=0,
+# and where a tree of those reviews is not there to read. The files compared are those of
+# the task's change at either review: a base that moved between them brings in nothing
+# the task does not touch.
+WORK_TREE="$(work_tree_id)" || WORK_TREE=""
+DIFF_FROM_COMMIT="$(git rev-parse "$DIFF_FROM^{commit}")" || exit 1
+REVIEW_KIND=full
+REVIEW_AFTER=""
+REVIEW_AFTER_TREE=""
+CHANGED_FILES=()
+CHANGED_LINES=null
+SINCE_FULL_LINES=null
+WHOLE_LINES=null
+# run_object <run> <field> <type>: the tree or commit the run's meta.json names, where the
+# repository still has it.
+run_object() {
+  local object
+  object="$(jq -r --arg field "$2" '.[$field] // "" | strings' "$1/meta.json" 2>/dev/null)"
+  [ -n "$object" ] && git cat-file -e "$object^{$3}" 2>/dev/null && printf '%s\n' "$object"
+}
+# files_of <command>...: the files the command prints, NUL after each, into FILES.
+files_of() {
+  local file
+  FILES=()
+  while IFS= read -r -d '' file; do
+    FILES+=("$file")
+  done < <("$@" | sort -zu)
+}
+change_then_and_now() {
+  task_files_between "$1" "$2"
+  task_files_between "$DIFF_FROM_COMMIT" "$WORK_TREE"
+}
+review_kind() {
+  local before full="" run before_tree before_from full_tree full_from
+  [ -n "$TASK_ID" ] && [ -z "$BASE" ] && [ -n "$WORK_TREE" ] \
+    && [ "$FULL_REVIEW_AFTER" -gt 0 ] || return 0
+  before="$(printf '%s' "$RUNS" | jq -r '[.[] | select(.reviewed)] | last | .run // ""')"
+  [ -n "$before" ] || return 0
+  while IFS= read -r run; do
+    if [ "$(jq -r '.review_kind // "full"' "$run/meta.json" 2>/dev/null)" != fix ]; then
+      full="$run"
+      break
+    fi
+  done < <(printf '%s' "$RUNS" | jq -r '[.[] | select(.reviewed) | .run] | reverse | .[]')
+  [ -n "$full" ] || return 0
+  before_tree="$(run_object "$before" work_tree tree)" \
+    && before_from="$(run_object "$before" diff_from commit)" \
+    && full_tree="$(run_object "$full" work_tree tree)" \
+    && full_from="$(run_object "$full" diff_from commit)" || return 0
+  files_of task_files_between "$DIFF_FROM_COMMIT" "$WORK_TREE"
+  [ "${#FILES[@]}" -gt 0 ] || return 0
+  WHOLE_LINES="$(lines_between "$DIFF_FROM_COMMIT" "$WORK_TREE" "${FILES[@]}")"
+  files_of change_then_and_now "$full_from" "$full_tree"
+  SINCE_FULL_LINES="$(lines_between "$full_tree" "$WORK_TREE" "${FILES[@]}")"
+  files_of change_then_and_now "$before_from" "$before_tree"
+  CHANGED_LINES="$(lines_between "$before_tree" "$WORK_TREE" "${FILES[@]}")"
+  [ "$CHANGED_LINES" -gt 0 ] \
+    && [ $((SINCE_FULL_LINES * 100)) -le $((FULL_REVIEW_AFTER * WHOLE_LINES)) ] || return 0
+  REVIEW_KIND=fix
+  REVIEW_AFTER="$before"
+  REVIEW_AFTER_TREE="$before_tree"
+  CHANGED_FILES=("${FILES[@]}")
+}
+review_kind
+
 # `time` orders the runs of a task (M1 of the merge takes the newest), and `head`, `pr_url`
 # and `merge_base` say what was reviewed at the pull request levels. `end`, `exit` and
 # `stage` say how the run ended, and `count` which review of the ASK_AFTER_RUNS it made:
@@ -1252,6 +1336,10 @@ fi
 # the work converges — `because` is the loop's reason, and `user_decided` is true when the
 # user decided to go on. All four are null on a plain run. `offline` is true when the remote
 # or GitHub gave no answer and the run was made here, on the pull request last heard.
+# `work_tree` and `diff_from` are the work and what it is compared with, as git objects;
+# `review_kind` is full or fix, a review after fixes; `changed_lines`, `since_full_lines`
+# and `whole_lines` are the lines changed since the review before, since the last full
+# review, and in the whole change — null where there was nothing to compare with.
 REVIEWED_FINGERPRINT="$(tree_fingerprint)"
 jq -n --arg base "${BASE:-HEAD}" --arg threshold "$THRESHOLD" \
       --arg fingerprint "$REVIEWED_FINGERPRINT" --arg task "$TASK_FILE" \
@@ -1261,7 +1349,13 @@ jq -n --arg base "${BASE:-HEAD}" --arg threshold "$THRESHOLD" \
       --arg reviewer "$REVIEWER_CMD" --arg maintainer "$MAINTAINER_CMD" --arg models "$MODELS" \
       --arg head "$(git rev-parse HEAD)" --arg pr_url "$PR_URL" --arg merge_base "$MERGE_BASE" \
       --argjson offline "$([ -n "$OFFLINE" ] && echo true || echo false)" \
+      --arg work_tree "$WORK_TREE" --arg diff_from "$DIFF_FROM_COMMIT" \
+      --arg review_kind "$REVIEW_KIND" --argjson changed "$CHANGED_LINES" \
+      --argjson since_full "$SINCE_FULL_LINES" --argjson whole "$WHOLE_LINES" \
       '{base: $base, threshold: $threshold, tree_fingerprint: $fingerprint,
+        work_tree: (if $work_tree == "" then null else $work_tree end), diff_from: $diff_from,
+        review_kind: $review_kind, changed_lines: $changed, since_full_lines: $since_full,
+        whole_lines: $whole,
         task_file: (if $task == "" then null else $task end),
         task: (if $task_id == "" then null else $task_id end),
         past_limit: $past_limit, epoch: $epoch, count: null, time: now, head: $head,
@@ -1497,12 +1591,40 @@ say_records_landing() {
   echo "## Gate results"
   jq 'map_values(.status)' "$RUN_DIR/gates.json"
   echo
-  echo "## Diff under review"
+  if [ "$REVIEW_KIND" = fix ]; then
+    echo "## A review after fixes"
+    echo "This change was reviewed before. Under review now: what changed since then, the"
+    echo "first diff; what that breaks in the rest of the change, which the second diff"
+    echo "shows as a whole; and whether the findings the last review accepted are closed."
+    echo "A line that was reviewed and did not change gets no other finding, except a"
+    echo "\`bug\` or \`security\` finding that is \`confirmed\`."
+    jq -r 'if length == 0 then empty else
+             "", "Accepted by the last review; one that is still open is reported again:",
+             (.[] | .finding
+              | "- \(.file):\(.line) [\(.category)] \(.evidence | gsub("\\s+"; " "))")
+           end' "$REVIEW_AFTER/approved.json"
+    echo
+    echo "## Changed since the last review"
+    echo '```diff'
+    git --literal-pathspecs diff "$REVIEW_AFTER_TREE" "$WORK_TREE" -- "${CHANGED_FILES[@]}"
+    echo '```'
+    echo
+    echo "## The change as a whole"
+  else
+    echo "## Diff under review"
+  fi
   echo '```diff'
   cat "$RUN_DIR/diff.patch"
   echo '```'
   say_records_landing
 } >"$RUN_DIR/reviewer-prompt.md"
+if [ "$REVIEW_KIND" = fix ]; then
+  echo "── a review after fixes: $CHANGED_LINES line(s) changed since ${REVIEW_AFTER##*/}; "\
+"$SINCE_FULL_LINES of the $WHOLE_LINES of the change since its last full review"
+elif [ "$CHANGED_LINES" != null ] && [ "$CHANGED_LINES" -gt 0 ]; then
+  echo "── a full review: $SINCE_FULL_LINES of the $WHOLE_LINES line(s) of the change changed "\
+"since its last full review, more than FULL_REVIEW_AFTER=$FULL_REVIEW_AFTER percent"
+fi
 
 STAGE=reviewer
 run_agent "$REVIEWER_CMD" "$RUN_DIR/reviewer-prompt.md" "$RUN_DIR/findings.raw.json" \
