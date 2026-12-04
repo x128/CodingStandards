@@ -113,12 +113,14 @@ tree_fingerprint() {
 
 # The work as a git tree, of the files tree_fingerprint reads: work_tree_id. The tree is
 # written into the object store, where nothing refers to it; review.sh reads from two of
-# them what changed between two reviews. Nothing where the tree cannot be written.
+# them what changed between two reviews. Nothing where the tree cannot be written, or a
+# file of the work cannot be read into it.
 work_tree_id() {
   local scratch harness tree
   scratch="$(mktemp -d)" || return 1
   cp -p "$(git rev-parse --git-path index)" "$scratch/index" 2>/dev/null
-  GIT_INDEX_FILE="$scratch/index" git add -A -- . "${NOT_TASK_WORK[@]}" 2>/dev/null
+  GIT_INDEX_FILE="$scratch/index" git add -A -- . "${NOT_TASK_WORK[@]}" 2>/dev/null \
+    || { rm -rf "$scratch"; return 1; }
   for harness in "${HARNESS[@]}"; do
     GIT_INDEX_FILE="$scratch/index" git add -A -- "$harness" 2>/dev/null
   done
@@ -129,15 +131,16 @@ work_tree_id() {
 
 # task_files_between <from> <to>: the task's files that differ between two commits or
 # trees, NUL after each. lines_between <from> <to> <file>...: how many lines of those
-# files were added or removed between the two.
+# files were added or removed between the two. A renamed file is one removed and one
+# added, so that both its names are among the files.
 task_files_between() {
-  git diff --name-only -z "$1" "$2" -- . "${NOT_TASK_WORK[@]}"
-  git diff --name-only -z "$1" "$2" -- "${HARNESS[@]}"
+  git diff --no-renames --name-only -z "$1" "$2" -- . "${NOT_TASK_WORK[@]}"
+  git diff --no-renames --name-only -z "$1" "$2" -- "${HARNESS[@]}"
 }
 lines_between() {
   local from="$1" to="$2"
   shift 2
-  git --literal-pathspecs diff --numstat "$from" "$to" -- "$@" \
+  git --literal-pathspecs diff --no-renames --numstat "$from" "$to" -- "$@" \
     | awk '{ lines += $1 + $2 } END { print lines + 0 }'
 }
 
