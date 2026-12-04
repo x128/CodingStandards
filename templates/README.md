@@ -44,10 +44,11 @@ What that gets you, and what still needs your judgment:
    "Models").
 5. **Add the permissions** of `review/project/settings.example.json` to `.claude/settings.json`: the
    deny list of the `git` and `gh` commands that write, and the three scripts allowed to write. At
-   the full cycle, answer (d), without the `git` and `gh` lines of its `deny`, and with git and `gh`
-   allowed as a whole ([task-loop.md](../workflows/task-loop.md#permissions)).
-6. **Set `LANDING` in `.review/land.conf`** from the answer to "Who writes to git": (a) `off`,
-   (b) `push`, (c) `pr`, (d) `merge`. `/maintain --init` does this, and items 1 and 5.
+   the full cycle, without the `git` and `gh` lines of its `deny`, and with git and `gh` allowed as
+   a whole ([task-loop.md](../workflows/task-loop.md#permissions)).
+6. **Set `LANDING` in `.review/land.conf`** from the answer to "Who writes to git"
+   ([task-loop.md](../workflows/task-loop.md#landing)). `/maintain --init` does this, and items 1
+   and 5.
 
 Run it from the project root. `/maintain` writes the task file itself; for a
 manual pass, start from the template:

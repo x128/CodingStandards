@@ -135,10 +135,10 @@ the user's, and stands.
 
 | Answer | `LANDING` | What the loop does | Left to the user |
 |-----|-----------|--------------------|------------------|
-| (a) | `off` | Shows the files and the message | The commit |
-| (b) | `push` | Commits on `task/<id>`, pushes the branch | The merge |
-| (c) | `pr` | Commits, pushes, opens a pull request before the review; the review, the end-to-end tests and `/qa` run on it and post there | The merge, with squash |
-| (d) | `merge` | The same, and merges it with squash once the merge contract holds | Looking when they want to |
+| The user commits | `off` | Shows the files and the message | The commit |
+| Up to the pushed branch | `push` | Commits on `task/<id>`, pushes the branch | The merge |
+| Up to the pull request | `pr` | Commits, pushes, opens a pull request before the review; the review, the end-to-end tests and `/qa` run on it and post there | The merge, with squash |
+| The full cycle | `merge` | The same, and merges it with squash once the merge contract holds | Looking when they want to |
 
 `on` commits on the current branch and publishes nothing; any other value is a refusal. Below `pr`
 the review and `/qa` come before the commit, and their results stay in `.review/runs/`.
@@ -224,13 +224,13 @@ scripts allowed without a prompt. Git is read there without a global option (`gi
 from the project root, or the entries do not match. It is a guardrail, not a sandbox: what the
 scripts cannot do is the guarantee.
 
-At the full cycle, answer (d), there is no ban: the setup leaves the `git` and `gh` lines out of
-`deny` and adds `Bash(git:*)` and `Bash(gh:*)` to `allow`; the lines on `adb` and `xcrun`, which
-keep a device from being switched off under another run, and the `ask` entries stay, the latter
-added after `land.conf` is written. One rule holds instead (execution-guide.md, "Who writes to
-git"): the base branch takes changes only through a pull request, merged once its gates have passed.
-The host's protection of the branch holds that where the host offers it, the process where it does
-not: a free plan of GitHub does not protect a branch of a private repository.
+At the full cycle there is no ban: the setup leaves the `git` and `gh` lines out of `deny` and adds
+`Bash(git:*)` and `Bash(gh:*)` to `allow`; the lines on `adb` and `xcrun`, which keep a device from
+being switched off under another run, and the `ask` entries stay, the latter added after `land.conf`
+is written. One rule holds instead (execution-guide.md, "Who writes to git"): the base branch takes
+changes only through a pull request, merged once its gates have passed. The host's protection of the
+branch holds that where the host offers it, the process where it does not: a free plan of GitHub
+does not protect a branch of a private repository.
 
 `LANDING=off` is the switch that takes the commit away at any answer: the loop then runs to the end
 and shows the files and the message.
@@ -273,9 +273,9 @@ printf '%s\n' .review/runs/ .review/current-task.json >> .gitignore
 ```
 
 Then: fill in `.review/gates.sh` and `.review/e2e.sh` ("Wiring a new language"); add the permissions
-("Permissions"); set `LANDING` in `.review/land.conf` from the answer to "Who writes to git",
-(a) `off`, (b) `push`, (c) `pr`, (d) `merge`, and at (d) also `WITH_RECORDS=yes`. `/maintain --init`
-does all of it ("Setting the Loop Up").
+("Permissions"); set `LANDING` in `.review/land.conf` from the answer to "Who writes to git"
+("Landing"), and at `merge` also `WITH_RECORDS=yes`. `/maintain --init` does all of it ("Setting the
+Loop Up").
 
 ### Overriding a shared file
 
@@ -292,10 +292,11 @@ set the loop needs, and it names each part that is missing; one file, such as `.
 alone, is no set-up loop. A request to work by the loop where it is not set up starts here, and the
 task asked for goes through the loop afterwards.
 
-1. **Who writes to git.** The answer is in `AGENTS.md`, "How the code is made". An answer the user
-   already gave in the conversation is that answer; with none it is the full cycle, and it is not
-   asked. Write it there, in a new `AGENTS.md` where the project has none. Requirements, a plan and
-   a tracker are not needed: the report offers planning as work of its own.
+1. **Who writes to git.** The answer is in `AGENTS.md`, "How the code is made". What the user
+   already said in the conversation is that answer. With none, a project whose `.review/land.conf`
+   has a `LANDING` keeps that level as its answer; any other gets the full cycle, and it is not
+   asked. Write the answer there, in a new `AGENTS.md` where the project has none. Requirements, a
+   plan and a tracker are not needed: the report offers planning as work of its own.
 2. **The stack.** Read the build files and the Tech Stack of `AGENTS.md`, and the stack's own setup
    section (kmp.md for KMP); ask only what they do not say.
 3. **Copy the project's templates** with the commands of "Install"; `git submodule add` is the
@@ -306,10 +307,14 @@ task asked for goes through the loop afterwards.
    app with no end-to-end test yet still gets the command, and its first task writes the first test.
 5. **Permissions and hooks** ("Permissions"); the `ask` entries after step 6 wrote `land.conf`;
    format and lint on `PostToolUse`.
-6. **`.review/land.conf`:** `LANDING` from the answer, (a) `off`, (b) `push`, (c) `pr`, (d) `merge`;
-   at (d) also `WITH_RECORDS=yes`; `ADVANCE=ask`; `RISK_PATHS`; `E2E_PATHS`, every path the app is
-   built from, or empty where the build files do not say; where the level needs them, the remote,
-   `gh` logged in, and `CHECKS_WAIT` a little over what the project's checks take.
+6. **`.review/land.conf`:** `LANDING` from the answer ("Landing"); at `merge` also
+   `WITH_RECORDS=yes`; `ADVANCE=ask`; `RISK_PATHS`; `E2E_PATHS`, every path the app is built from,
+   or empty where the build files do not say; where the level needs them, the remote, `gh` logged
+   in, and `CHECKS_WAIT` a little over what the project's checks take. The full cycle needs the
+   repository on GitHub and `gh` logged in. Where the answer is the full cycle and the project has
+   neither yet, `LANDING` is the highest level the project can run — `push` with a remote `gh`
+   cannot see, `off` with none — until it has them; the answer in `AGENTS.md` stays the full cycle,
+   and the report says first what is missing.
 7. **The first commit, then the protection of the base branch.** At `merge` the agent makes the
    commit: the setup's files on a branch, a pull request, the filled checks and the host's checks
    green, a squash merge, the checkout moved to the updated base branch. Then it turns on the host's

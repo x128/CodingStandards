@@ -99,7 +99,7 @@ comes before the commit, `land.sh` takes `--run <run>` and commits what was revi
 no step 8. At `on` it commits on the branch the checkout is on, which may not be a protected one; at
 `push` on `task/<id>` (task-loop.md, "Branches", says from which branch it is made). With
 `LANDING=off` the loop commits nothing: `land.sh` prints the files and the message for the user.
-`LANDING` never goes further than the user's answer to "who writes to git".
+`LANDING` never goes further than the answer to "Who writes to git" in `AGENTS.md`.
 
 #### What the scripts answer
 

@@ -49,10 +49,10 @@ The shape of every task:
 Steps 4 and 5 are the only ones the loop changes: there, the user reviews the finished task rather
 than the raw diff, and, where the answer to "Who writes to git" lets the loop commit, the commit
 happens through the landing contract instead of by hand, and before the user looks — where the loop
-opens a pull request, before the review too, which runs on it; where the last of its options lets
-the loop merge, so does the merge into main. That order is what the user chose with that answer. Who
-decides that the task is finished — step 4 — never moves: an objection to a task already in main is
-a new task on top of it, or a revert the user makes or asks for.
+opens a pull request, before the review too, which runs on it; at the full cycle, so does the merge
+into main. That order comes with the answer. Who decides that the task is finished — step 4 — never
+moves: an objection to a task already in main is a new task on top of it, or a revert the user makes
+or asks for.
 
 ---
 
