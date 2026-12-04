@@ -126,7 +126,7 @@ fi
 cd "$PROJECT_ROOT" || exit 1
 
 # Whether the project's copy of the standards is behind their origin, so that the loop learns it
-# is time for the update (/maintain, "What goes to the user"; templates/README.md). Only where
+# is time for the update (/maintain, "What goes to the user"; update.sh). Only where
 # the standards are a repository inside the project. With no network, or nothing new, nothing is
 # said. No stop: the review goes on, so the line is no turn line (turn, common.sh) and comes
 # before the run's own. The fetch never asks for a password, and where `timeout` is there it is
@@ -145,7 +145,7 @@ say_whether_standards_behind() {
   [ "$behind" -ne 1 ] || commits="commit"
   {
     echo "   The standards in $here/ are $behind $commits behind their origin: the update is"\
-" in $here/templates/README.md; the review goes on."
+" $here/templates/review/lib/update.sh, when the user says so; the review goes on."
     [ -z "$changed" ] || { echo "   changed there among the files copied into the project:"
       printf '%s\n' "$changed" | sed 's/^/     /'; }
   } >&2
