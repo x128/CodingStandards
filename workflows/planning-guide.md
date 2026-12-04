@@ -47,7 +47,7 @@ questions — only ones whose answers materially change the plan.
 13. What's the deployment model?
 14. Any AI/ML components? What size/where?
 
-**Architecture, comments, git** — asked as "Three questions of every project" writes them
+**Architecture, comments** — asked as "Two questions of every project" writes them
 
 ### Ask if relevant:
 
@@ -57,9 +57,9 @@ questions — only ones whose answers materially change the plan.
 - Are there regulatory or compliance concerns?
 - Is there a "done" state, or is the product a living process?
 
-**Stop asking when you have enough to write the business goals and the policies.** The three
-questions of every project are asked all the same, on top of the 10–20, except one the user has
-already answered.
+**Stop asking when you have enough to write the business goals and the policies.** The two questions
+of every project are asked all the same, on top of the 10–20, except one the user has already
+answered.
 
 ### How the questions are asked
 
@@ -67,8 +67,8 @@ already answered.
 "Always ask" is one block; a question of "Ask if relevant" joins the block of its topic, and a block
 with nothing left to ask is skipped. An open question, such as what the product does or who uses it,
 is asked as text, without options: made up, they would read as already settled. The card of its
-block comes after the user's answer. Except the three below, each question is written as
-[.agents/skills/write](../.agents/skills/write/SKILL.md) says. The three questions of every project
+block comes after the user's answer. Except the two below, each question is written as
+[.agents/skills/write](../.agents/skills/write/SKILL.md) says. The two questions of every project
 are never moved into an earlier block, nor asked next to the package name of Step 4. Asked among the
 first questions about a project, a question about use cases comes from nowhere; asked after the
 product is described, it has something to stand on.
@@ -82,7 +82,7 @@ about where the app runs.", and every question says in its own text what it asks
 silence, a question they did not see, a recommendation, a conclusion from their other answers settle
 nothing; the question stays open, in the task that waits on it.
 
-### Three questions of every project
+### Two questions of every project
 
 Their text is copied, not written again: as it is for a user who writes in English, translated
 sentence by sentence for another language. Nothing is added or cut, and no example from the product
@@ -117,21 +117,11 @@ use cases, such as command handlers.
   each with its own job, clear names.
 - *Comments are fine*: the agent writes and updates them where it sees fit.
 
-**Who writes to git**
-
-> How far does an agent take a finished task? Finished means it has passed the checks and the
-> review; with a pull request, the agent opens it first, and the review, the tests and QA run on it
-> and leave their results there. You can change this at any time.
-
-- *The agent does not touch git*: you look at the changes and commit them yourself.
-- *The agent commits and pushes to a remote branch*: you look at the branch and merge it into main
-  yourself.
-- *The agent commits, pushes and opens a pull request*: you look at the pull request and merge it
-  yourself.
-- *Full cycle up to the main branch (main or master)*: the agent commits, pushes, opens a pull
-  request, fixes what the review and QA find and merges it into main as one commit. You look when
-  you want to. Main takes changes only through a pull request; on a free plan of GitHub a private
-  repository has no protection of its branches, and then only the agent's process holds this.
+**Who writes to git** is not asked. The agent takes a finished task through the full cycle: it
+commits, pushes, opens a pull request, fixes what the review and QA find, and merges it into the
+main branch as one commit. `AGENTS.md` gets that as the answer. A user who wants less says so, at
+any time, and that is the answer then: the agent does not touch git; it commits and pushes a branch;
+or it also opens a pull request and the user merges.
 
 ---
 
@@ -151,7 +141,7 @@ their tasks. The detail of each task is in the task tracker.
 
 - A request with nothing to check or decide: [the answer]
 - Comments in the code: [the answer]
-- Who writes to git: [the answer]
+- Who writes to git: the agent, the full cycle up to the main branch
 
 ### Tech Stack
 

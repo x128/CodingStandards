@@ -293,10 +293,9 @@ alone, is no set-up loop. A request to work by the loop where it is not set up s
 task asked for goes through the loop afterwards.
 
 1. **Who writes to git.** The answer is in `AGENTS.md`, "How the code is made". An answer the user
-   already gave in the conversation is that answer: write it there, in a new `AGENTS.md` where the
-   project has none. With none, ask the question in the words of planning-guide.md, "Three questions
-   of every project". Requirements, a plan and a tracker are not needed: the report offers planning
-   as work of its own.
+   already gave in the conversation is that answer; with none it is the full cycle, and it is not
+   asked. Write it there, in a new `AGENTS.md` where the project has none. Requirements, a plan and
+   a tracker are not needed: the report offers planning as work of its own.
 2. **The stack.** Read the build files and the Tech Stack of `AGENTS.md`, and the stack's own setup
    section (kmp.md for KMP); ask only what they do not say.
 3. **Copy the project's templates** with the commands of "Install"; `git submodule add` is the

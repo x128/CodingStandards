@@ -65,13 +65,12 @@ seem small or related, each one goes through the full cycle. No exceptions.
 
 ### Who writes to git
 
-The project decides, and records its answer to "Who writes to git" in its `AGENTS.md`
-([planning-guide.md](./planning-guide.md)): agents only read git and the user commits; or the loop
-takes a finished task further, through `land.sh` and `publish.sh` (below): it commits and pushes a
-branch, it also opens a pull request, or, the full cycle, it also merges that pull request. It is
-the user's preference, not a rule of these standards, and the user may change it. Before it presents
-its first finished work, the agent asks that question (planning-guide.md, "Three questions of every
-project") if it is not answered, and writes the answer into `AGENTS.md`.
+The agent does, the full cycle: the loop takes a finished task through `land.sh` and `publish.sh`
+(below) — it commits and pushes a branch, opens a pull request and merges it. That is the answer to
+"Who writes to git" in the project's `AGENTS.md` ([planning-guide.md](./planning-guide.md)); it is
+not asked, and where `AGENTS.md` has none the agent writes it there. A user who wants less says so
+and may change it at any time: agents only read git and the user commits; or the loop stops at the
+pushed branch, or at the pull request.
 
 **At the full cycle nothing forbids the agent git or `gh`.** A task still lands through `land.sh`,
 `publish.sh` and `pr-post.sh`; outside a task the agent uses git and `gh` itself: the setup's first
