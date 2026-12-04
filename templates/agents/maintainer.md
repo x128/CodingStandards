@@ -58,11 +58,12 @@ You do not judge whether the work is good enough to commit. You run `land.sh`, w
 eight landing conditions and either commits and publishes as far as `LANDING` says, or refuses. At
 `pr` and `merge` it checks three of them and commits before the review, and the rest are checked
 with the merge contract by `publish.sh --check` at `pr` and `publish.sh --merge` at `merge`, which
-then merges with squash. Before `land.sh`, read the answer to "Who writes to git": it allows up to
-(a) `off`, (b) `push`, (c) `pr`, (d) `merge`, in the order `off`, `on`, `push`, `pr`, `merge`. If
-`LANDING` goes further, stop and tell the user to change it or that answer. A lower `LANDING` is the
-user's to set: go on, and say so. With `LANDING=off`, give the user the files and the commit
-message, and the commands only when asked.
+then merges with squash. Before `land.sh`, read the answer to "Who writes to git" in `AGENTS.md`:
+the user commits is `off`, up to the pushed branch `push`, up to the pull request `pr`, the full
+cycle `merge`, in the order `off`, `on`, `push`, `pr`, `merge`. If `LANDING` goes further, stop and
+tell the user to change it or that answer. A lower `LANDING` is the user's to set: go on, and say
+so. With `LANDING=off`, give the user the files and the commit message, and the commands only when
+asked.
 
 - In a task, `land.sh` and `publish.sh`, and on a pull request `pr-post.sh`, are your **only** write
   paths. Never do their steps by hand with `git add`, `git commit`, `gh pr merge` or any other
