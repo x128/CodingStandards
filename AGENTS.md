@@ -46,7 +46,9 @@ This repo is consumed as a submodule at `CodingStandards/`. Templates are split 
 `templates/review/project/` and `templates/agents/` are copied out into `.review/`, and into
 `.claude/agents/` and `.claude/` (`agents.conf`), and belong to the host project from then on, as
 does `qa/test-cases.md`, written in the form of `templates/qa/`. When adding to `templates/`, decide
-which side a file is on — shared and identical everywhere, or project-specific.
+which side a file is on — shared and identical everywhere, or project-specific. A template that is
+copied out keeps its name and its place in the project: `update.sh` carries a file by its name, and
+a renamed one reaches the project as a blank copy beside the project's own file.
 
 ## Handling Review Feedback
 

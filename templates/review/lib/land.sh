@@ -228,6 +228,10 @@ if [ -n "$STANDARDS_HERE" ] && printf '%s\n' "$CHANGED_FILES" | grep -qxF -- "$S
     [ -z "$file" ] || TO_COMMIT+=("$file")
   done <<<"$CARRIED_SETTINGS"
 fi
+for file in "${RETIRED[@]}"; do
+  [ -e "$file" ] || [ -L "$file" ] || ! git cat-file -e "HEAD:$file" 2>/dev/null \
+    || TO_COMMIT+=("$file")
+done
 
 # A commit of the loop's files and records alone — the tracker's done, the cases of /qa,
 # the plan's [x], the logs — changes no task work, so at pr and merge it lands on the
@@ -753,7 +757,15 @@ if [ -n "$CARRIED_SETTINGS" ] && [ "$(carried_settings)" != "$CARRIED_SETTINGS" 
   refuse 2 "a setting the update of the standards carried changed while the gates ran — "\
 "land again"
 fi
-git add -- "${TO_COMMIT[@]}" || { echo "staging failed" >&2; exit 1; }
+# A removal that is staged already (git rm, git mv) is in neither the tree nor the index:
+# `git add` fails on such a path, and --only below takes it as it is.
+TO_ADD=()
+for file in "${TO_COMMIT[@]}"; do
+  [ -e "$file" ] || [ -L "$file" ] \
+    || git --literal-pathspecs ls-files --error-unmatch -- "$file" >/dev/null 2>&1 || continue
+  TO_ADD+=("$file")
+done
+[ "${#TO_ADD[@]}" -eq 0 ] || git add -- "${TO_ADD[@]}" || { echo "staging failed" >&2; exit 1; }
 git commit --only -m "$MESSAGE" -m "$COMMIT_BODY" -- "${TO_COMMIT[@]}" || {
   # The add already happened, so the task's files are staged and the commit is
   # not there — a pre-commit hook rejecting the change is the usual cause. This

@@ -10,14 +10,17 @@
 # the new one changes the project's file: .review/ for templates/review/project,
 # .claude/agents/ and .claude/agents.conf for templates/agents. The template's changes come
 # in; where the project and the template changed the same lines, the project's stay, and
-# the script names the file: a line the template put next to them may be missing there. A
-# file of settings (*.conf) gets every setting of the template and keeps each value the
-# project set. A new template is copied; one the project dropped stays dropped; one the
-# standards dropped is named and the project's copy stays.
+# the script names the file and the command that shows what the template changed. A file
+# of settings (*.conf) gets every setting of the template and keeps each value the project
+# set. A new template is copied; one the project dropped stays dropped; one the standards
+# dropped is named and the project's copy stays. A policy kept as REVIEW_POLICY.md, the
+# name of before the documents were renamed, moves to review-policy.md.
 #
 # .claude/settings.json is never written: what the agent may run is the user's to change.
-# Where the template of the permissions changed, the script says what it adds and drops,
-# for the agent to tell the user by what it lets the loop do; the loop works without it.
+# Where the template of the permissions changed, the script names what it adds that the
+# project's settings lack — by their number where they are many — and what it dropped
+# that they still have, for the agent to tell the user by what it lets the loop do; the
+# loop works without it.
 #
 # The update is a task of its own for the loop: its scope is the standards' folder and the
 # files carried outside .review/. land.sh takes the loop's settings under .review/ into
@@ -76,6 +79,14 @@ git -C "$HERE" merge-base --is-ancestor "$NEW" origin/HEAD 2>/dev/null \
 
 SCRATCH="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
+# The scripts read the policy under its old name only where the new one is not there, and
+# the roles name the new one: a blank template beside the project's policy would hide it.
+RENAMED=""
+if [ -f .review/REVIEW_POLICY.md ] && [ ! -e .review/review-policy.md ]; then
+  mv .review/REVIEW_POLICY.md .review/review-policy.md \
+    || die ".review/REVIEW_POLICY.md could not be moved to .review/review-policy.md"
+  RENAMED=".review/REVIEW_POLICY.md is .review/review-policy.md now"
+fi
 CARRIED=()
 KEPT=()
 THEIRS=()
@@ -91,7 +102,8 @@ while IFS=$'\t' read -r template file; do
     2) continue ;;
     *) FAILED+=("$file"); continue ;;
   esac
-  [ "$CARRY_KEPT" = false ] || KEPT+=("$file")
+  [ "$CARRY_KEPT" = false ] \
+    || KEPT+=("$file — git -C $HERE diff ${OLD:0:7} ${NEW:0:7} -- $template")
   [ -z "$CARRY_DROPPED" ] || GONE+=("$file: $CARRY_DROPPED")
   changed=false
   if ! cmp -s "$SCRATCH/carried" "$file"; then
@@ -113,9 +125,10 @@ while IFS=$'\t' read -r template file; do
   [ "$changed" = false ] || CARRIED+=("$file")
 done < <(copied_out "$HERE" "$NEW")
 DROPPED="$(git -C "$HERE" diff --no-renames --diff-filter=D --name-only "$OLD" "$NEW" -- \
-  templates/review/project templates/agents 2>/dev/null)"
+  templates/review/project templates/agents 2>/dev/null | grep -v '/REVIEW_POLICY\.md$')"
 
 echo "── the standards in $HERE/ moved from ${OLD:0:7} to ${NEW:0:7}"
+[ -z "$RENAMED" ] || echo "   $RENAMED"
 if [ "${#CARRIED[@]}" -gt 0 ]; then
   echo "   carried into the project:"
   printf '     %s\n' "${CARRIED[@]}"
@@ -124,7 +137,7 @@ else
 fi
 if [ "${#KEPT[@]}" -gt 0 ]; then
   echo "   the project's own lines stayed where the template changed the same ones; a line the"
-  echo "   template put next to them may be missing — compare with the template in $HERE/:"
+  echo "   template put next to them may be missing — what the template changed:"
   printf '     %s\n' "${KEPT[@]}"
 fi
 if [ "${#THEIRS[@]}" -gt 0 ]; then
@@ -141,17 +154,31 @@ if [ -n "$DROPPED" ]; then
   echo "   the standards no longer have these templates; the project's copies stay as they are:"
   printf '%s\n' "$DROPPED" | sed 's/^/     /'
 fi
+for file in "${RETIRED[@]}"; do
+  [ ! -e "$file" ] || echo "   no script reads $file any more: remove it, the removal lands"\
+" with the task"
+done
 PERMISSIONS=templates/review/project/settings.example.json
 if ! git -C "$HERE" diff --quiet "$OLD" "$NEW" -- "$PERMISSIONS" 2>/dev/null \
-   && git -C "$HERE" show "$OLD:$PERMISSIONS" >"$SCRATCH/old.json" 2>/dev/null \
    && git -C "$HERE" show "$NEW:$PERMISSIONS" >"$SCRATCH/new.json" 2>/dev/null; then
-  echo "── the template of the agent's permissions changed. .claude/settings.json is the"
-  echo "   user's to change: tell them what each line lets the loop do; the loop works without."
-  jq -rn --slurpfile old "$SCRATCH/old.json" --slurpfile new "$SCRATCH/new.json" '
+  git -C "$HERE" show "$OLD:$PERMISSIONS" >"$SCRATCH/old.json" 2>/dev/null \
+    || echo '{}' >"$SCRATCH/old.json"
+  jq -e . .claude/settings.json >"$SCRATCH/has.json" 2>/dev/null || echo '{}' >"$SCRATCH/has.json"
+  ASKED="$(jq -rn --slurpfile old "$SCRATCH/old.json" --slurpfile new "$SCRATCH/new.json" \
+    --slurpfile has "$SCRATCH/has.json" '
     ("allow", "deny", "ask") as $list
     | ($old[0].permissions[$list] // []) as $before | ($new[0].permissions[$list] // []) as $after
-    | (($after - $before)[] | "     + \($list): \(.)"),
-      (($before - $after)[] | "     - \($list): \(.)")' 2>/dev/null
+    | ($has[0].permissions[$list] // []) as $has
+    | ($after - $before - $has) as $added
+    | (if ($added | length) > 10
+       then "     + \($list): \($added | length) entries, in .review/settings.example.json"
+       else $added[] | "     + \($list): \(.)" end),
+      (($before - $after - ($before - $after - $has))[] | "     - \($list): \(.)")' 2>/dev/null)"
+  if [ -n "$ASKED" ]; then
+    echo "── the template of the agent's permissions changed. .claude/settings.json is the"
+    echo "   user's to change: tell them what each line lets the loop do; the loop works without."
+    printf '%s\n' "$ASKED"
+  fi
 fi
 if [ "${#FAILED[@]}" -gt 0 ]; then
   echo "── not carried, the template could not be merged into the file — by hand:" >&2
