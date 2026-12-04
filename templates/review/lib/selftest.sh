@@ -8078,6 +8078,7 @@ git init -q --bare -b main "$update_origin" && git clone -q "$update_origin" \
     && printf '{}\n' >templates/review/project/old.example.json \
     && printf '%s\n' '# Review Policy' '' 'rule one' '' 'rule two' \
       >templates/review/project/REVIEW_POLICY.md \
+    && printf '%s\n' REVIEWER=sonnet QA=sonnet >templates/review/project/agents.conf \
     && printf '%s\n' '# The threshold' THRESHOLD=major '# The level' LANDING=off '#' '#' '#' \
       '# The runs' ASK_AFTER_RUNS=5 OLD_NAME=1 MIN_FREE_GB=15 >templates/review/project/land.conf \
     && git add -A && git commit -q -m standards && git push -q origin HEAD:main 2>/dev/null
@@ -8090,7 +8091,7 @@ mkdir -p "$update_project/.review/runs/0-qa-T-001" "$update_project/.claude/agen
 cp "$fix_project/qa/test-cases.md" qa/ && cp "$WORK/e2e.green" .review/e2e.sh \
   && cp "$WORK/gates.green" .review/gates.sh && printf '%s\n' '# Review Policy' \
     'a rule of the project' '' 'rule one' '' 'rule two' >.review/REVIEW_POLICY.md \
-  && printf 'REVIEWER=opus\n' >.review/agents.conf \
+  && printf '%s\n' REVIEWER=opus QA=sonnet >.review/agents.conf \
   && printf '{"permissions": {"allow": ["Bash(c)"]}}\n' >.claude/settings.json \
   && cp .claude/settings.json "$WORK/settings.before" && printf 'fun main() {}\n' >app/main.kt \
   && cp CodingStandards/templates/agents/role.md .claude/agents/ \
@@ -8120,6 +8121,9 @@ update "standards at the head of their origin have nothing to update" 0 "nothing
       templates/review/project/review-policy.md \
     && printf '%s\n' '# Review Policy' '' 'rule one' '' 'rule two, said better' \
       >templates/review/project/review-policy.md \
+    && git mv templates/review/project/agents.conf templates/agents/agents.conf \
+    && printf '%s\n' '# The roles' REVIEWER=sonnet QA=haiku HELPER=low \
+      >templates/agents/agents.conf \
     && printf '{}\n' >templates/review/project/new.example.json \
     && : >templates/review/project/empty.example.json \
     && git rm -q templates/review/project/old.example.json \
@@ -8156,14 +8160,20 @@ never_says "but not one the project already has" "Bash(c)" "$WORK/update.log"
 holds "and not written" cmp -s "$WORK/settings.before" .claude/settings.json
 says "the roles' settings of the place of before go to the new one" \
   ".review/agents.conf is .claude/agents.conf now" "$WORK/update.log"
-holds "with the project's values" grep -qx 'REVIEWER=opus' .claude/agents.conf
+holds "with the value the project set" grep -qx 'REVIEWER=opus' .claude/agents.conf
+holds "with the template's new value where the project had set none" \
+  grep -qx 'QA=haiku' .claude/agents.conf
+holds "and with a setting that is new" grep -qx 'HELPER=low' .claude/agents.conf
+says "the moved file is named among the carried" "     .claude/agents.conf" "$WORK/update.log"
+never_says "a template that only moved is not named as dropped" \
+  "templates/review/project/agents.conf" "$WORK/update.log"
 says "a template the standards dropped is named" \
   "     templates/review/project/old.example.json" "$WORK/update.log"
 says "the last line says what follows" "next: the update is a task of its own" "$WORK/update.log"
-git checkout -q -- .review/agents.conf .review/REVIEW_POLICY.md || fail_setup "update-project old"
 update "an update run again changes nothing" 0 "no file the project copied out of them changed"
-says "a file no script reads any more is named" \
-  "no script reads .review/agents.conf any more" "$WORK/update.log"
+git checkout -q -- .review/agents.conf .review/REVIEW_POLICY.md || fail_setup "update-project old"
+update "with the old files back beside the new ones, the one no script reads is named" 0 \
+  "no script reads .review/agents.conf any more"
 says "and a policy that is there under both names" \
   ".review/REVIEW_POLICY.md and .review/review-policy.md are both there" "$WORK/update.log"
 rm .review/REVIEW_POLICY.md
@@ -8207,6 +8217,9 @@ update_land "a setting that changes while the gates run stops the landing" 3 \
 cp "$WORK/gates.green" .review/gates.sh
 cp "$WORK/land.conf.carried" .review/land.conf
 git rm -q .review/agents.conf || fail_setup "update-project removal"
+update_land "a dry run with a removal that is staged already" 0 "  .review/agents.conf" --dry-run
+holds "prints no git add of it" \
+  not grep -q '^  git add --.* \.review/agents\.conf' "$WORK/land.log"
 update_land "the update lands, with a removal that is staged already" 0 "landed T-001"
 landed_files="$(git show --no-renames --name-only --format= HEAD)"
 for file in CodingStandards .claude/agents/role.md .review/land.conf .review/new.example.json \

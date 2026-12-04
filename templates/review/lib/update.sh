@@ -86,7 +86,7 @@ trap 'rm -rf "$SCRATCH"' EXIT
 MOVED=()
 moved_first() {
   local from="$1" to="$2"
-  [ -f "$from" ] && [ ! -e "$to" ] && [ ! -L "$to" ] || return 0
+  [ -f "$from" ] && [ ! -L "$from" ] && [ ! -e "$to" ] && [ ! -L "$to" ] || return 0
   mkdir -p "$(dirname "$to")" && mv "$from" "$to" || die "$from could not be moved to $to"
   MOVED+=("$to")
   echo "── $from is $to now"
@@ -137,8 +137,13 @@ while IFS=$'\t' read -r template file; do
   esac
   [ "$changed" = false ] || CARRIED+=("$file")
 done < <(copied_out "$HERE" "$NEW")
+# A moved file is new to the tree also where the carry left its words as they were.
+for file in ${MOVED[@]+"${MOVED[@]}"}; do
+  [[ " ${CARRIED[*]:-} " == *" $file "* ]] || CARRIED+=("$file")
+done
 DROPPED="$(git -C "$HERE" diff --no-renames --diff-filter=D --name-only "$OLD" "$NEW" -- \
-  templates/review/project templates/agents 2>/dev/null | grep -v '/REVIEW_POLICY\.md$')"
+  templates/review/project templates/agents 2>/dev/null \
+  | grep -v '/REVIEW_POLICY\.md$\|^templates/review/project/agents\.conf$')"
 
 echo "── the standards in $HERE/ moved from ${OLD:0:7} to ${NEW:0:7}"
 if [ "${#CARRIED[@]}" -gt 0 ]; then
