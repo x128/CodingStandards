@@ -7890,5 +7890,118 @@ git -C "$standards_copy" merge -q --ff-only origin/HEAD || fail_setup "standards
 behind_review env
 never_says "a copy that is not behind says nothing of it" "behind their origin" "$WORK/behind.log"
 
+# A review after fixes. A project of its own, whose task adds a file of 40 lines. The first
+# review of the task is full. After a change of one line the reviewer gets that change, the
+# finding the review before accepted and the whole change beside them; a commit that moves
+# the base brings nothing into what changed. Past FULL_REVIEW_AFTER percent of the whole
+# change since the last full review, with FULL_REVIEW_AFTER=0, and where the tree of the
+# review before is gone, the review is full again.
+fix_project="$WORK/fix-project"
+mkdir -p "$fix_project/.review/runs/0-qa-T-001" "$fix_project/src" "$fix_project/qa" \
+  "$fix_project/app" \
+  || fail_setup "fix-project"
+cd "$fix_project" || fail_setup "cd fix-project"
+git init -q -b main && git config user.email selftest@example.com \
+  && git config user.name selftest || fail_setup "git init fix-project"
+printf -- '- **TC-001 Answer.** Open the app: it shows 42. — e2e: `AnswerE2E.shows42`\n' \
+  >qa/test-cases.md && cp "$WORK/e2e.green" .review/e2e.sh || fail_setup "fix-project harness"
+printf 'fun other() = 0\n' >src/other.kt && printf 'Notes.\n' >notes.md \
+  && printf 'fun main() {}\n' >app/main.kt \
+  && git add . && git commit -q -m start || fail_setup "fix-project commit"
+cp "$WORK/gates.green" .review/gates.sh && printf '# Review Policy\n' \
+  >.review/review-policy.md || fail_setup "fix-project gates"
+fix_conf() {
+  printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nE2E_PATHS="app/*"\n%s\n' "${1:-}" \
+    >.review/land.conf
+}
+fix_conf
+printf '{"id": "T-001", "title": "Values", "category": "feature", "scope": ["src/*"], '\
+'"exit_criteria": []}' >.review/T-001.json
+printf '{"task": "T-001", "failures": []}' >.review/runs/0-qa-T-001/qa.json
+for line in $(seq 40); do printf 'val v%s = %s\n' "$line" "$line"; done >src/answer.kt
+set_line() {
+  awk -v at="$1" -v text="$2" 'NR == at { print text; next } { print }' src/answer.kt \
+    >"$WORK/answer.new" && mv "$WORK/answer.new" src/answer.kt
+}
+fix_review() {
+  local name="$1" expected_exit="$2" expected_line="$3" runs_listed
+  runs_listed="$(ls .review/runs)"
+  local no_findings='{"findings":[]}' no_verdicts='{"verdicts":[]}'
+  printf '%s' "${4:-$no_findings}" >"$WORK/reviewer.json"
+  printf '%s' "${5:-$no_verdicts}" >"$WORK/maintainer.json"
+  REVIEWER_CMD="cat $WORK/reviewer.json #" MAINTAINER_CMD="cat $WORK/maintainer.json #" \
+    "$LIB_DIR/review.sh" --task-file .review/T-001.json >"$WORK/run.log" 2>&1
+  check "$name" "$expected_exit" "$expected_line" $? "$WORK/run.log"
+  last_run=".review/runs/$(comm -13 <(printf '%s\n' "$runs_listed") <(ls .review/runs))"
+}
+prompt_says() { grep -qF -- "$1" "$last_run/reviewer-prompt.md"; }
+changed_says() {
+  sed -n '/^## Changed since the last review$/,/^## The change as a whole$/p' \
+    "$last_run/reviewer-prompt.md" | grep -qF -- "$1"
+}
+fix_review "the first review of a task is full" 3 "accepted (>= major): 1" \
+  '{"findings":[{"id":"F-001","file":"src/answer.kt","line":3,"code_quote":"val v3 = 3",
+    "category":"bug","severity":"major","confidence":"confirmed",
+    "evidence":"v3 is read as 30\n   where it is used"}]}' \
+  '{"verdicts":[{"finding_id":"F-001","verdict":"accept","severity":"major",
+    "decision_rule":"no-rule-fired","reason":"its user reads 30"}]}'
+holds "and says so in its record, with the work as a tree" jq_true \
+  '.review_kind == "full" and (.work_tree | type) == "string" and .changed_lines == null' \
+  "$last_run/meta.json"
+holds "its reviewer gets one diff" prompt_says "## Diff under review"
+holds "and no word of fixes" not prompt_says "A review after fixes"
+
+set_line 3 'val v3 = 30'
+fix_review "a review after a small fix is a review of the fix" 0 \
+  "a review after fixes: 2 line(s) changed since"
+holds "its record says the kind and the lines" jq_true \
+  '.review_kind == "fix" and .changed_lines == 2 and .since_full_lines == 2
+   and .whole_lines == 40' "$last_run/meta.json"
+holds "the reviewer is told it is a review after fixes" prompt_says "## A review after fixes"
+holds "and gets the finding the review before accepted, in one line" prompt_says \
+  "- src/answer.kt:3 [bug] v3 is read as 30 where it is used"
+holds "what changed holds the fix" changed_says "+val v3 = 30"
+holds "and not the lines that stayed" not changed_says "v20"
+holds "the whole change is beside it" prompt_says "+val v20 = 20"
+
+printf 'More.\n' >>notes.md && git commit -q -m other notes.md || fail_setup "fix-project base"
+set_line 5 'val v5 = 50'
+fix_review "a review after a fix on a base that moved" 0 \
+  "a review after fixes: 2 line(s) changed since"
+holds "what the base brought is not in what changed" not changed_says "notes.md"
+holds "a clean review before it leaves no finding to name" not prompt_says "Accepted by the last"
+holds "the lines since the last full review add up" jq_true \
+  '.review_kind == "fix" and .since_full_lines == 4' "$last_run/meta.json"
+
+for line in $(seq 10 25); do set_line "$line" "val v$line = 0"; done
+fix_review "past the share of the whole change the review is full again" 0 \
+  "a full review: 36 of the 40 line(s) of the change changed"
+holds "its record says full" jq_true \
+  '.review_kind == "full" and .changed_lines == 32 and .since_full_lines == 36' \
+  "$last_run/meta.json"
+holds "and its reviewer gets one diff" not prompt_says "A review after fixes"
+
+set_line 30 'val v30 = 0'
+fix_review "after that full review a small fix is counted from it" 0 \
+  "a review after fixes: 2 line(s) changed since"
+holds "in its record too" jq_true '.since_full_lines == 2' "$last_run/meta.json"
+
+jq '.work_tree = "1234567890123456789012345678901234567890"' "$last_run/meta.json" \
+  >"$WORK/meta.new" && mv "$WORK/meta.new" "$last_run/meta.json" || fail_setup "fix-project tree"
+set_line 31 'val v31 = 0'
+fix_review "where the tree of the review before is gone the review is full" 0 "CLEAN — gates green"
+holds "its record says full, with nothing compared" jq_true \
+  '.review_kind == "full" and .changed_lines == null' "$last_run/meta.json"
+
+fix_conf FULL_REVIEW_AFTER=0
+set_line 32 'val v32 = 0'
+fix_review "with FULL_REVIEW_AFTER=0 every review is full" 0 "CLEAN — gates green"
+holds "its record says full" jq_true '.review_kind == "full"' "$last_run/meta.json"
+for share in 101 many 05; do
+  fix_conf "FULL_REVIEW_AFTER=$share"
+  fix_review "FULL_REVIEW_AFTER=$share is refused" 1 "must be a whole number from 0 to 100"
+done
+
+
 [ "$FAILURES" -eq 0 ] || { echo "$FAILURES case(s) failed"; exit 1; }
 echo "all cases behaved"
