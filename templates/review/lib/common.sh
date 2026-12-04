@@ -151,11 +151,17 @@ conf_carried_over() {
     }' "$1" "$2" "$3"
 }
 # template_before <standards> <old> <template>: the name the template has at <old> — its
-# own, or REVIEW_POLICY.md for the policy, its name before the documents were renamed.
-# Fails where <old> has no such template.
+# own, or the one of before for the two that were renamed: the policy was REVIEW_POLICY.md,
+# the roles' settings were among the templates of `.review/`. Fails where <old> has no
+# such template.
 template_before() {
   local standards="$1" old="$2" template="$3" before
-  for before in "$template" "${template%review-policy.md}REVIEW_POLICY.md"; do
+  case "$template" in
+    */review-policy.md) before="${template%review-policy.md}REVIEW_POLICY.md" ;;
+    templates/agents/agents.conf) before=templates/review/project/agents.conf ;;
+    *) before="$template" ;;
+  esac
+  for before in "$template" "$before"; do
     git -C "$standards" cat-file -e "$old:$before" 2>/dev/null || continue
     printf '%s\n' "$before"
     return 0
