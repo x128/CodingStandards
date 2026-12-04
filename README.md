@@ -32,8 +32,8 @@ project up to use those standards.
    and .review/e2e.sh, and wire permissions.
 4. The first commit: the requirements, the plan, the tracker, AGENTS.md, .claude/skills/,
    .agents/skills/, and the files /maintain --init wrote. No feature code is in them. Make it
-   yourself through a pull request and merge it once its checks pass; if I said that I commit
-   myself, stop and list its files for me.
+   yourself through a pull request and merge it once its checks pass; if I said that I want less
+   than the full cycle, stop and list its files for me to commit.
 
 Report back, starting with what I have to do, if anything, and any check you could not fill and
 why. Then the requirements, plan and tracker paths, the five checks that run on

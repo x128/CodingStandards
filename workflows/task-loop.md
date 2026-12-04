@@ -293,10 +293,12 @@ alone, is no set-up loop. A request to work by the loop where it is not set up s
 task asked for goes through the loop afterwards.
 
 1. **Who writes to git.** The answer is in `AGENTS.md`, "How the code is made". What the user
-   already said in the conversation is that answer. With none, a project whose `.review/land.conf`
-   has a `LANDING` keeps that level as its answer; any other gets the full cycle, and it is not
-   asked. Write the answer there, in a new `AGENTS.md` where the project has none. Requirements, a
-   plan and a tracker are not needed: the report offers planning as work of its own.
+   already said in the conversation is that answer. With none it is the full cycle, and it is not
+   asked — except where the loop was set up before, which is where `setup-check.sh` names nothing
+   but the answer as missing: there the `LANDING` of `.review/land.conf` is the answer, in the words
+   of "Landing" (`on`: the agent commits and publishes nothing). Write the answer there, in a new
+   `AGENTS.md` where the project has none. Requirements, a plan and a tracker are not needed: the
+   report offers planning as work of its own.
 2. **The stack.** Read the build files and the Tech Stack of `AGENTS.md`, and the stack's own setup
    section (kmp.md for KMP); ask only what they do not say.
 3. **Copy the project's templates** with the commands of "Install"; `git submodule add` is the
@@ -311,10 +313,8 @@ task asked for goes through the loop afterwards.
    `WITH_RECORDS=yes`; `ADVANCE=ask`; `RISK_PATHS`; `E2E_PATHS`, every path the app is built from,
    or empty where the build files do not say; where the level needs them, the remote, `gh` logged
    in, and `CHECKS_WAIT` a little over what the project's checks take. The full cycle needs the
-   repository on GitHub and `gh` logged in. Where the answer is the full cycle and the project has
-   neither yet, `LANDING` is the highest level the project can run — `push` with a remote `gh`
-   cannot see, `off` with none — until it has them; the answer in `AGENTS.md` stays the full cycle,
-   and the report says first what is missing.
+   repository on GitHub and `gh` logged in: where one is missing the level stays `merge`, the report
+   says first what is missing, and no task lands until it is there.
 7. **The first commit, then the protection of the base branch.** At `merge` the agent makes the
    commit: the setup's files on a branch, a pull request, the filled checks and the host's checks
    green, a squash merge, the checkout moved to the updated base branch. Then it turns on the host's
