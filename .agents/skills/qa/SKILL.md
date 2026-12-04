@@ -86,14 +86,14 @@ and the report says so.
 
 ### 2. The checks
 
-Each check is run by its own agent, on the model of the role `QA` in `.claude/agents.conf`. It
-gets the list and the standards, never the reasoning of whoever made the change, and returns a
-verdict per item — pass, fail, unproven, not checked or after the merge — with its evidence: a test
-report, a log, a frame, a measurement, each by path. A pass with no evidence is not a pass. What the
-app does that no requirement, exit criterion or case describes is none of these: nothing says what
+Each check is run by its own agent, on the model of the role `QA` in `.claude/agents.conf`. It gets
+the list and the standards, never the reasoning of whoever made the change, and returns a verdict
+per item — pass, fail, unproven, not checked or after the merge — with its evidence: a test report,
+a log, a frame, a measurement, each by path. A pass with no evidence is not a pass. What the app
+does that no requirement, exit criterion or case describes is none of these: nothing says what
 should be, and `/qa` does not decide it. The check reports it apart, with what the user does and
 sees and where — unless it is a crash, a hang or lost data, which fail whatever is written — and
-`/qa` writes no case for it until the user has said what should be.
+`/qa` writes no case for it until what should be is decided (`/maintain`, "What goes to the user").
 
 An item is after the merge only when nothing can check it while the pull request is open. Its reason
 says why, and its `check` says what will be looked at then. An item that a tool or a device kept
@@ -173,8 +173,8 @@ user sees, how to reproduce it and the evidence by path, and with each the case 
 `qa/test-cases.md` that reproduces it; then what is unproven and why — it does not count as passed;
 then what passed, with its evidence; then what was not checked and why; then what can be checked
 only after the merge, with the check that will be made then; then what the app does that nothing
-written describes — a question for the user, not a failure. Never "everything works": the report
-says what was checked.
+written describes — a question, not a failure. Never "everything works": the report says what was
+checked.
 
 Each run, one where nothing failed too, is kept in a folder of its own, `.review/runs/qa-<time>/`:
 the report as `report.md`, and its record as `qa.json` — `task`; `time`, in seconds since 1970;

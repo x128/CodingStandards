@@ -994,6 +994,60 @@ rm -rf .review/runs/before-T-1[01][0-9] src/answer_e2e.kt
 cp "$WORK/answer.kt" src/answer.kt
 rm -f "$WORK/reviewer-ran"
 
+# A defect this task did not bring and does not fix now goes to the task of the tracker that
+# takes it: its case names that task (— task: T-nnn), and the failure is proven with no test
+# and no answer of the user. The task must be in the tracker and must not be this one; the
+# mark is no part of the words of the case.
+for task_id in T-112 T-113 T-114; do
+  printf '{"id": "%s", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
+'"exit_criteria": []}' "$task_id" >".review/$task_id.json"
+  mkdir -p ".review/runs/0-qa-$task_id"
+  printf '{"task": "%s", "failures": [{"case": "TC-001"}]}' "$task_id" \
+    >".review/runs/0-qa-$task_id/qa.json"
+done
+printf '# Task tracker\n\n### T-090: Tabs\n\n### T-113: Answer 42\n' >TASK_TRACKER.md
+words_unmarked="$( . "$LIB_DIR/common.sh"; case_digests )"
+moved_to() {
+  sed "s/it shows 42\\./it shows 42. — task: $1/" "$WORK/test-cases.md" >qa/test-cases.md
+}
+moved_to T-090
+if [ "$( . "$LIB_DIR/common.sh"; case_digests )" = "$words_unmarked" ]; then
+  echo "ok    the task a case names is no part of its words"
+else
+  echo "FAIL  naming the task of a case changed its words"
+  FAILURES=$((FAILURES + 1))
+fi
+e2e_review "a failure moved to a task of the tracker: the work is reviewed" 0 \
+  "CLEAN — gates green" .review/T-112.json
+e2e_land "a failure whose case names a task of the tracker lands" 0 "For the user to commit" \
+  .review/T-112.json "$last_run"
+moved_to T-113
+e2e_review "a failure moved to its own task: the work is reviewed" 0 "CLEAN — gates green" \
+  .review/T-113.json
+e2e_land "a failure whose case names the task itself is not moved" 3 \
+  "a /qa failure without an end-to-end test seen red, then green: TC-001" \
+  .review/T-113.json "$last_run"
+moved_to T-091
+e2e_review "a failure moved to a task the tracker lacks: the work is reviewed" 0 \
+  "CLEAN — gates green" .review/T-114.json
+e2e_land "a failure whose case names no task of the tracker is not moved" 3 \
+  "goes to the task of the tracker that takes it" .review/T-114.json "$last_run"
+printf '# Task tracker\n\n### T-090: Tabs\n- **Status**: ✅ done\n' >TASK_TRACKER.md
+moved_to T-090
+e2e_land "a failure moved to a task that is done is not moved" 3 \
+  "a /qa failure without an end-to-end test seen red, then green: TC-001" \
+  .review/T-114.json "$last_run"
+printf '# Task tracker\n\n### T-090: Tabs\n- **Status**: 💡 to-do\n' >TASK_TRACKER.md
+e2e_land "and one that is to do takes it" 0 "For the user to commit" .review/T-114.json "$last_run"
+sed 's/it shows 42\. — e2e: `AnswerE2E.shows42`/it shows 42. — task: T-090/' "$WORK/test-cases.md" \
+  >qa/test-cases.md
+e2e_review "a failure moved with its test taken off: the work is reviewed" 0 \
+  "CLEAN — gates green" .review/T-114.json
+e2e_land "the test of a failing case is not taken off by naming a task" 3 \
+  "lost its end-to-end test after /qa failed it: TC-001" .review/T-114.json "$last_run"
+cp "$WORK/test-cases.md" qa/test-cases.md
+rm -f TASK_TRACKER.md "$WORK/reviewer-ran"
+
 # The hold on a platform. One run of the end-to-end tests uses android or ios at a time, in
 # every copy of every project on the machine: e2e-gate.sh holds the platform with a folder in
 # DEVICE_LOCK_DIR ($WORK/devices here) while it runs the harness, waits while another holds
@@ -2194,6 +2248,16 @@ says "the question is asked once, and holds nothing" \
 says "the task waits for the answer only where one of its own criteria does" \
   "the task does not wait for the answer unless one of its own criteria does"
 never_says "a question is not a thing that passed" "nothing: every item passed"
+says "one the loop can decide is no question" "Where one answer is reasonable it is no question"
+qa_record T-026 decided "{\"failures\": [], $double_tap}"
+printf '[{"what": "a double tap on a shelf opens it twice", "written": "qa/test-cases.md"}]' \
+  >.review/runs/0-qa-T-026-decided/decided.json
+qa_record T-028 decided "{\"failures\": [], $double_tap}"
+printf '[{"what": "a double tap on a shelf opens it twice", "written": "qa/test-cases.md"}]' \
+  >.review/runs/0-qa-T-028-decided/decided.json
+qa_says "what the loop decided is asked of nobody" 0 "" .review/runs/0-qa-T-028-decided
+never_says "and the user is not asked it" "For the user, what should be"
+rm -rf .review/runs/0-qa-T-028-decided
 
 qa_record T-027 items "{\"counts\": {\"pass\": 3}, \"failures\": [], \"items\": [$two_passes]}"
 qa_says "a record that does not hold says what" 1 \
