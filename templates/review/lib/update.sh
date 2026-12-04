@@ -86,7 +86,12 @@ trap 'rm -rf "$SCRATCH"' EXIT
 MOVED=()
 moved_first() {
   local from="$1" to="$2"
-  [ -f "$from" ] && [ ! -L "$from" ] && [ ! -e "$to" ] && [ ! -L "$to" ] || return 0
+  [ -f "$from" ] && [ ! -e "$to" ] && [ ! -L "$to" ] || return 0
+  # A link moved to another folder would point at nothing.
+  if [ -L "$from" ] && [ "$(dirname "$from")" != "$(dirname "$to")" ]; then
+    echo "── $from is a link and stays: what it points at is the project's to put into $to"
+    return 0
+  fi
   mkdir -p "$(dirname "$to")" && mv "$from" "$to" || die "$from could not be moved to $to"
   MOVED+=("$to")
   echo "── $from is $to now"
@@ -143,7 +148,7 @@ for file in ${MOVED[@]+"${MOVED[@]}"}; do
 done
 DROPPED="$(git -C "$HERE" diff --no-renames --diff-filter=D --name-only "$OLD" "$NEW" -- \
   templates/review/project templates/agents 2>/dev/null \
-  | grep -v '/REVIEW_POLICY\.md$\|^templates/review/project/agents\.conf$')"
+  | grep -v -e '/REVIEW_POLICY\.md$' -e '^templates/review/project/agents\.conf$')"
 
 echo "── the standards in $HERE/ moved from ${OLD:0:7} to ${NEW:0:7}"
 if [ "${#CARRIED[@]}" -gt 0 ]; then
