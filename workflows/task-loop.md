@@ -295,10 +295,10 @@ task asked for goes through the loop afterwards.
 1. **Who writes to git.** The answer is in `AGENTS.md`, "How the code is made". What the user
    already said in the conversation is that answer. With none it is the full cycle, and it is not
    asked — except where the loop was set up before, which is where the base branch already holds
-   `.review/land.conf`: there its `LANDING` is the answer, in the words of "Landing" (`on`: the
-   agent commits and publishes nothing). Write the answer there, in a new `AGENTS.md` where the
-   project has none. Requirements, a plan and a tracker are not needed: the report offers planning
-   as work of its own.
+   `.review/land.conf`: there the `LANDING` it holds on that branch is the answer, in the words of
+   "Landing" (`on`: the agent commits and publishes nothing). Write the answer there, in a new
+   `AGENTS.md` where the project has none. Requirements, a plan and a tracker are not needed: the
+   report offers planning as work of its own.
 2. **The stack.** Read the build files and the Tech Stack of `AGENTS.md`, and the stack's own setup
    section (kmp.md for KMP); ask only what they do not say.
 3. **Copy the project's templates** with the commands of "Install"; `git submodule add` is the
