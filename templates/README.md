@@ -18,7 +18,9 @@ templates/
 
 The rule: **shared and identical everywhere → `lib/`. Project-specific → copied out.** Improvements
 reach a project with `lib/update.sh`: it moves the submodule and carries what changed in the
-templates into the files you copied out, keeping your own lines. Each run of `review.sh` fetches the
+templates into the files you copied out, keeping your own lines; a project whose revision of the
+standards has no `update.sh` yet moves the submodule first, with `git submodule update --remote`,
+and runs it then. Each run of `review.sh` fetches the
 origin of the submodule, and when the submodule is behind it says so in its first line: by how many
 commits, and which of the files copied out changed there; the review goes on. With no network it
 says nothing.

@@ -147,8 +147,9 @@ the review and `/qa` come before the commit, and their results stay in `.review/
 `qa/test-cases.md`, which are in no scope; the end-to-end harness when the task changed it, as
 reviewed work. The owner's files — `PLAN.md` apart from the `[x]` of the task, `AGENTS.md` — the
 policy and the decision logs land with it only with `WITH_RECORDS=yes`; otherwise they wait in the
-tree for the user. `land.conf`, `gates.sh` and the task file never land with a task; the first
-commit of the setup holds the first two.
+tree for the user. `land.conf` and `gates.sh` land with a task only as an update of the standards
+carried them (`update.sh`), and the task file never; the first commit of the setup holds the first
+two.
 
 ### The contract
 
