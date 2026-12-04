@@ -22,7 +22,8 @@ loop writes on the pull request. The loop calls them and never does their work b
 Run `setup-check.sh` before task work: it says whether the loop is set up, never one file such as
 `.review/gates.sh`. Where it names what is missing, do the steps of task-loop.md, "Setting the Loop
 Up", until it says the loop is set up or names only what the setup reported as unfilled; then the
-task goes through the loop. What the user already said — "the full cycle up to the merge" is the
+task goes through the loop. Where the setup ends at its step 6, for want of the repository on
+GitHub, the task waits with it. What the user already said — "the full cycle up to the merge" is the
 answer to "Who writes to git" — is used, never asked again.
 
 ### The loop: `--task T-014`, no argument, or any request to do task work
