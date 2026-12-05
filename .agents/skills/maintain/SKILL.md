@@ -159,9 +159,10 @@ told, only this:
 - **The finished task**, at `ADVANCE=ask`.
 
 When the first line of `review.sh` says the standards are behind their origin, the review goes on
-and the user is told once: whether to update is theirs. When they say so, `update.sh` makes the
-update and says what follows. A setting is told by what it does, never by its name: "the agent
-merges a finished task once its checks pass", not `LANDING=merge`.
+and the user is told once: whether to update is theirs. When they say so,
+`CodingStandards/update.sh` makes the update and says what follows. A setting is told by what it
+does, never by its name: "the agent merges a finished task once its checks pass", not
+`LANDING=merge`.
 
 A question says, in this order: what they decide, as two or more actions they can picture; why it is
 theirs — what is written nowhere and where you looked, what it costs, what repeats; what the loop
