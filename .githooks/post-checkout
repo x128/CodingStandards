@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+#
+# post-checkout — where the standards are a project's submodule and their commit was moved
+# by hand, carries what changed in the templates into the project's files (update.sh).
+# update.sh turns the hooks on in a project's copy of the standards the first time it runs.
+#
+# Quiet where there is nothing to carry: no project around, a checkout of files or one that
+# moved no commit, a revision the project's HEAD records already, one that is not ahead of
+# it or one the head of the origin does not hold. Where the copy went back from a revision
+# update.sh carried to and the project has files of the loop that are not committed, the
+# hook says that they stay as they are.
+
+[ "${3:-1}" = 1 ] && [ "${1:-}" != "${2:-none}" ] || exit 0
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars)
+standards="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+project="$(git rev-parse --show-superproject-working-tree 2>/dev/null)"
+[ -n "$project" ] && [ -x "$standards/update.sh" ] && cd "$project" || exit 0
+old="$(git rev-parse -q --verify "HEAD:${standards#"$project"/}" 2>/dev/null)" || exit 0
+new="$(git -C "$standards" rev-parse -q --verify HEAD)" || exit 0
+if [ "$old" = "$new" ] || ! git -C "$standards" merge-base --is-ancestor "$old" "$new" 2>/dev/null
+then
+  carried="$(git -C "$standards" config --local update.carried 2>/dev/null)"
+  case "$carried" in
+    "$old $new" | "") ;;
+    "$old "*)
+      carried="${carried#* }"
+      [ -z "$(git status --porcelain -- .review .claude 2>/dev/null)" ] \
+        || echo "── ${standards#"$project"/}/ is at ${new:0:7} now, and the project's files" \
+             "stay as update.sh carried them to ${carried:0:7}: git status shows them" >&2 ;;
+  esac
+  exit 0
+fi
+git -C "$standards" merge-base --is-ancestor "$new" origin/HEAD 2>/dev/null || exit 0
+"$standards/update.sh"
+exit 0

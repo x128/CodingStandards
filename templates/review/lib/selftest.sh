@@ -8137,6 +8137,7 @@ git init -q --bare -b main "$update_origin" && git clone -q "$update_origin" \
   cd "$WORK/update-author" && git config user.email selftest@example.com \
     && git config user.name selftest && mkdir -p templates/review/project templates/agents \
     && cp -R "$LIB_DIR" templates/review/lib && cp "$LIB_DIR/../../../update.sh" . \
+    && cp -R "$LIB_DIR/../../../.githooks" . \
     && printf 'one\n' >templates/agents/role.md \
     && printf '# stub\nexit 1\n' >templates/review/project/gates.sh \
     && printf '{"permissions": {"allow": ["Bash(a)"]}}\n' \
@@ -8178,6 +8179,8 @@ update() {
   check "$name" "$expected_exit" "$expected_line" $? "$WORK/update.log"
 }
 update "standards at the head of their origin have nothing to update" 0 "nothing to update"
+says "the first run says that the hooks of the copy are on" "from now on" "$WORK/update.log"
+holds "and they are" [ "$(git -C CodingStandards config --local core.hooksPath)" = .githooks ]
 (
   cd "$WORK/update-author" && printf 'two\n' >templates/agents/role.md \
     && printf '# stub, timed\nexit 1\n' >templates/review/project/gates.sh \
@@ -8201,6 +8204,8 @@ update "standards at the head of their origin have nothing to update" 0 "nothing
 update "an update moves the standards to the head of their origin" 0 "── the standards in CodingStandards/ moved from"
 holds "the submodule is there" [ "$(git -C CodingStandards rev-parse HEAD)" = \
   "$(git -C "$WORK/update-author" rev-parse HEAD)" ]
+holds "its own move of the standards runs no hook: the templates are carried once" \
+  [ "$(grep -c 'the standards in CodingStandards/ moved from' "$WORK/update.log")" = 1 ]
 says "a changed role is carried" "     .claude/agents/role.md" "$WORK/update.log"
 says "a new template is copied" "     .review/new.example.json" "$WORK/update.log"
 says "the settings are carried" "     .review/land.conf" "$WORK/update.log"
@@ -8239,6 +8244,7 @@ says "a template the standards dropped is named" \
   "     templates/review/project/old.example.json" "$WORK/update.log"
 says "the last line says what follows" "next: the update is a task of its own" "$WORK/update.log"
 update "an update run again changes nothing" 0 "no file the project copied out of them changed"
+never_says "and it says once only that the hooks are on" "from now on" "$WORK/update.log"
 git checkout -q -- .review/agents.conf .review/REVIEW_POLICY.md || fail_setup "update-project old"
 update "with the old files back beside the new ones, the one no script reads is named" 0 \
   "no script reads .review/agents.conf any more"
@@ -8302,14 +8308,79 @@ holds "and not the gates, which did not change" not grep -qxF .review/gates.sh <
 # is run.
 (
   cd "$WORK/update-author" && printf 'three\n' >templates/agents/role.md \
+    && sed 's/^NEW_NAME=.*/NEW_NAME=2/' templates/review/project/land.conf >"$WORK/land.conf" \
+    && cp "$WORK/land.conf" templates/review/project/land.conf \
     && git commit -qam newest && git push -q origin HEAD:main 2>/dev/null
 ) || fail_setup "newest update standards"
-git -C CodingStandards fetch -q && git -C CodingStandards checkout -q --detach origin/HEAD \
-  || fail_setup "standards moved as before"
+git -C CodingStandards fetch -q && git -C CodingStandards -c core.hooksPath=/dev/null \
+  checkout -q --detach origin/HEAD || fail_setup "standards moved as before"
 CodingStandards/templates/review/lib/update.sh >"$WORK/update.log" 2>&1
 check "standards an update.sh of before moved are carried from the place it had" 0 \
   "     .claude/agents/role.md" $? "$WORK/update.log"
 holds "the role is the newest" grep -qx three .claude/agents/role.md
+# The hooks: the standards' commit moved by hand carries the templates too — also a second
+# time with the first move not committed, when the role is what the first carry left and a
+# setting was changed by hand since: the carry is made from the committed files again, and
+# what the user changed is laid over it.
+holds "the first move brought the template's value" grep -qx NEW_NAME=2 .review/land.conf
+sed 's/^THRESHOLD=.*/THRESHOLD=minor/' .review/land.conf >"$WORK/land.conf" \
+  && cp "$WORK/land.conf" .review/land.conf || fail_setup "a setting changed by hand"
+(
+  cd "$WORK/update-author" && printf 'four\n' >templates/agents/role.md \
+    && sed 's/^NEW_NAME=.*/NEW_NAME=3/' templates/review/project/land.conf >"$WORK/land.conf" \
+    && cp "$WORK/land.conf" templates/review/project/land.conf \
+    && git commit -qam four && git push -q origin HEAD:main 2>/dev/null
+) || fail_setup "a fourth revision of the standards"
+git -C CodingStandards fetch -q || fail_setup "the fourth revision fetched"
+git -C CodingStandards checkout -q --detach origin/HEAD >"$WORK/hook.log" 2>&1
+says "a checkout inside the standards carries what changed" "     .claude/agents/role.md" \
+  "$WORK/hook.log"
+holds "the role is the newest, over the one of the move that was not committed" \
+  grep -qx four .claude/agents/role.md
+holds "a setting gets the newest value of the template over the one of that move" \
+  grep -qx NEW_NAME=3 .review/land.conf
+holds "and the one changed by hand since stays" grep -qx THRESHOLD=minor .review/land.conf
+holds "which is named as a change of the user's own" bash -c \
+  'grep -A1 "stay to be committed with those changes" "$1" | grep -qxF "     .review/land.conf"' \
+  _ "$WORK/hook.log"
+git -C CodingStandards checkout -q -b aside >"$WORK/hook.log" 2>&1
+holds "a checkout that moves no commit says nothing" [ ! -s "$WORK/hook.log" ]
+git -C CodingStandards checkout -q --detach "$(git rev-parse HEAD:CodingStandards)" \
+  >"$WORK/hook.log" 2>&1
+says "back at the revision the project records, the hook says that the files stay carried" \
+  "the project's files stay as update.sh carried them to" "$WORK/hook.log"
+holds "and it carries nothing back" grep -qx four .claude/agents/role.md
+(
+  cd "$WORK/update-author" && printf 'five\n' >templates/agents/role.md \
+    && sed 's/^NEW_NAME=.*/NEW_NAME=1/' templates/review/project/land.conf >"$WORK/land.conf" \
+    && cp "$WORK/land.conf" templates/review/project/land.conf \
+    && git commit -qam five && git push -q origin HEAD:main 2>/dev/null
+) || fail_setup "a fifth revision of the standards"
+git -C CodingStandards fetch -q || fail_setup "the fifth revision fetched"
+git -C CodingStandards merge -q --ff-only origin/HEAD >"$WORK/hook.log" 2>&1
+holds "a pull inside the standards carries too" grep -qx five .claude/agents/role.md
+holds "a template back as the project's HEAD has it takes the earlier move's value back" \
+  grep -qx NEW_NAME=1 .review/land.conf
+holds "and the setting changed by hand stays" grep -qx THRESHOLD=minor .review/land.conf
+# The work of the earlier moves taken back, then a setting changed by hand: the file is
+# nearer to the committed one than to what the earlier move made, and is carried as any other.
+for name in 6 7; do
+  (
+    cd "$WORK/update-author" && sed "s/^NEW_NAME=.*/NEW_NAME=$name/" \
+      templates/review/project/land.conf >"$WORK/land.conf" \
+      && cp "$WORK/land.conf" templates/review/project/land.conf \
+      && git commit -qam "revision $name" && git push -q origin HEAD:main 2>/dev/null
+  ) || fail_setup "revision $name of the standards"
+  git -C CodingStandards fetch -q || fail_setup "revision $name fetched"
+  git -C CodingStandards checkout -q --detach origin/HEAD >"$WORK/hook.log" 2>&1
+  [ "$name" = 7 ] || { grep -qx NEW_NAME=6 .review/land.conf && git checkout -q -- \
+    .review/land.conf && sed 's/^THRESHOLD=.*/THRESHOLD=nit/' .review/land.conf \
+    >"$WORK/land.conf" && cp "$WORK/land.conf" .review/land.conf; } \
+    || fail_setup "the carry taken back and edited"
+done
+holds "a carry taken back and then changed by hand gets the template's newest value" \
+  grep -qx NEW_NAME=7 .review/land.conf
+holds "and keeps what the hand changed" grep -qx THRESHOLD=nit .review/land.conf
 (
   cd CodingStandards && git config user.email selftest@example.com \
     && git config user.name selftest && printf 'THRESHOLD=nit\n' \

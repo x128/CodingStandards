@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+#
+# post-merge — a pull inside a project's copy of the standards moves their commit too.
+exec "$(dirname "${BASH_SOURCE[0]}")/post-checkout"
