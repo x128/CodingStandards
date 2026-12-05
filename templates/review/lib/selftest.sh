@@ -7873,6 +7873,8 @@ says "and the review goes on" "missing .review/gates.sh" "$WORK/behind.log"
 behind_review env
 says "a copy of the standards behind their origin is named with the count of commits" \
   "The standards in CodingStandards/ are 2 commits behind their origin" "$WORK/behind.log"
+says "and with the command of the update" "the update is CodingStandards/update.sh;" \
+  "$WORK/behind.log"
 says "and with the copied files that changed" "     templates/agents/role.md" "$WORK/behind.log"
 never_says "but not with the others" "notes.md" "$WORK/behind.log"
 says "and the review goes on" "missing .review/gates.sh" "$WORK/behind.log"
@@ -8114,8 +8116,6 @@ update() {
   check "$name" "$expected_exit" "$expected_line" $? "$WORK/update.log"
 }
 update "standards at the head of their origin have nothing to update" 0 "nothing to update"
-CodingStandards/templates/review/lib/update.sh >"$WORK/update.log" 2>&1
-check "the place it had before hands over to it" 0 "nothing to update" $? "$WORK/update.log"
 (
   cd "$WORK/update-author" && printf 'two\n' >templates/agents/role.md \
     && printf '# stub, timed\nexit 1\n' >templates/review/project/gates.sh \
@@ -8235,6 +8235,18 @@ done
 holds "the file no script reads is gone with it" \
   not git cat-file -e HEAD:.review/agents.conf 2>/dev/null
 holds "and not the gates, which did not change" not grep -qxF .review/gates.sh <<<"$landed_files"
+# The update.sh of a revision that kept it among the loop's scripts moves the standards and
+# hands over to the place it had there: here the move is made the way it makes it.
+(
+  cd "$WORK/update-author" && printf 'three\n' >templates/agents/role.md \
+    && git commit -qam newest && git push -q origin HEAD:main 2>/dev/null
+) || fail_setup "newest update standards"
+git -C CodingStandards fetch -q && git -C CodingStandards checkout -q --detach origin/HEAD \
+  || fail_setup "standards moved as before"
+CodingStandards/templates/review/lib/update.sh >"$WORK/update.log" 2>&1
+check "standards an update.sh of before moved are carried from the place it had" 0 \
+  "     .claude/agents/role.md" $? "$WORK/update.log"
+holds "the role is the newest" grep -qx three .claude/agents/role.md
 (
   cd CodingStandards && git config user.email selftest@example.com \
     && git config user.name selftest && printf 'THRESHOLD=nit\n' \

@@ -129,7 +129,7 @@ CodingStandards/update.sh
 It moves the submodule to the newest revision and carries what changed in the templates into the
 files the project copied out of them; the project's own lines stay. It commits nothing: the update
 lands as a task of the loop, or you commit it. A project whose revision of the standards has no
-`update.sh` yet runs `git submodule update --remote CodingStandards` first.
+`update.sh` there yet runs `git submodule update --remote CodingStandards` first.
 
 ## Structure
 
