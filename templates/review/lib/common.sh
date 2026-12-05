@@ -2340,8 +2340,9 @@ criteria_verified() {
 
 # Whether a /qa failure of a case was the tests' own: failure_of_the_tests <case> <the /qa
 # records> <what e2e-gate.sh before recorded where it found the app the same: the files
-# it was given and the cases, as JSON>. Prints `proven` when no /qa record made after the
-# newest one that fails the case fails an item of it, and the work one of them checked
+# it was given and the cases, as JSON>. Prints `proven` when the newest /qa record with
+# items of the case, among those made after the newest one that fails it, passes them all
+# — or none of them has such an item —, and the work one of them checked
 # differs from the version that one failed only in the files of one list for the case:
 # the app /qa then did not fail is the app it had failed. Prints `unpassed` with a list
 # for the case and no such /qa, nothing with no list. The version
@@ -2359,7 +2360,9 @@ failure_of_the_tests() {
     ([.[] | select(any(.failures[]; .case == $case))] | last) as $failed
     | select($failed != null and ($failed.work // "") != "" and ($failed.head // "") != "")
     | [.[] | select((.time // 0) > ($failed.time // 0))] as $after
-    | select(any($after[]; any(.items[]?; (.id | of_case($case)) and .verdict != "pass")) | not)
+    | ([$after[] | select(any(.items[]?; .id | of_case($case)))] | last) as $checked
+    | select($checked == null
+             or (any($checked.items[]; (.id | of_case($case)) and .verdict != "pass") | not))
     | [$after[] | select((.work // "") != "" and .work != $failed.work)]
     | reverse[] | [$failed.head, $failed.work, (.head // "" | if . == "" then "-" else . end),
                    .work] | @tsv')" || return 1
