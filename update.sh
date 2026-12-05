@@ -3,7 +3,8 @@
 # update.sh — moves the project's copy of the standards to the head of their origin and
 # carries what changed in the templates into the files the project copied out of them.
 #
-# Runs FROM THE SUBMODULE, from the project's root, when the user said to update.
+# Run from the project's root, by the user or by the agent when the user said to update:
+#   CodingStandards/update.sh
 #
 # The standards move first, unless they were moved already and the move is not committed.
 # Then each template that changed between the revision the project's HEAD records and
@@ -36,8 +37,8 @@
 
 set -uo pipefail
 
-LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
-# shellcheck source=common.sh
+LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/templates/review/lib" && pwd)" || exit 1
+# shellcheck source=templates/review/lib/common.sh
 . "$LIB_DIR/common.sh"
 
 die() { echo "update.sh: $1" >&2; exit 1; }
@@ -69,9 +70,9 @@ if [ "$NEW" = "$OLD" ]; then
     || die "the head of the origin of $HERE/ does not hold the project's revision"
   git -C "$HERE" checkout -q --detach "$NEW" || die "$HERE/ could not be moved to $NEW"
   # The rest is the new revision's to do.
-  [ -x "$HERE/templates/review/lib/update.sh" ] \
+  [ -x "$HERE/update.sh" ] \
     || die "$HERE/ moved to ${NEW:0:7}, which has no update.sh: carry the templates over by hand"
-  exec "$HERE/templates/review/lib/update.sh"
+  exec "$HERE/update.sh"
 fi
 git -C "$HERE" merge-base --is-ancestor "$OLD" "$NEW" 2>/dev/null \
   || die "$HERE/ is not ahead of the revision the project's HEAD records"
