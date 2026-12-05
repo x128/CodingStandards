@@ -1032,7 +1032,13 @@ jq '.failures = [] | .counts = {unproven: 1}
   .review/runs/2-qa-T-112/qa.json || fail_setup "a /qa of T-112 with an item of the case not passed"
 e2e_land "nor with an item of it that a newer /qa did not pass" 3 "$own_unproven" \
   .review/T-112.json "$last_run"
-rm -rf .review/runs/2-qa-T-112
+mkdir -p .review/runs/3-qa-T-112 && jq '.time = (now + 3) | .counts = {pass: 1}
+    | .items = [{id: "TC-001 on android", verdict: "pass"}]' \
+  .review/runs/2-qa-T-112/qa.json >.review/runs/3-qa-T-112/qa.json \
+  || fail_setup "a /qa of T-112 that passes the item"
+e2e_land "passed by a /qa after that one, it is proven again" 0 "For the user to commit" \
+  .review/T-112.json "$last_run"
+rm -rf .review/runs/2-qa-T-112 .review/runs/3-qa-T-112
 printf '// the fix\n' >>src/answer.kt
 E2E_TEST_FILE=src/answer_e2e.kt \
   e2e_review "a change of the app after that /qa is reviewed" 0 "CLEAN — gates green" \
