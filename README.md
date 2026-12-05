@@ -128,9 +128,12 @@ CodingStandards/update.sh
 
 It moves the submodule to the newest revision and carries what changed in the templates into the
 files the project copied out of them; the project's own lines stay. It commits nothing: the update
-lands as a task of the loop, or you commit it. A project whose revision of the standards has no
-`update.sh` there yet runs `git submodule update --remote CodingStandards` first and does not commit
-that move: a move that is committed leaves the program nothing to carry.
+lands as a task of the loop, or you commit it. Its first run in a clone turns on the hooks of the
+standards' copy (`CodingStandards/.githooks`): from then on the submodule's commit moved by hand,
+with a checkout or a pull inside it or with `git submodule update --remote`, carries the templates
+too. A project whose revision of the standards has no `update.sh` there yet runs
+`git submodule update --remote CodingStandards` first and does not commit that move: a move that is
+committed leaves the program nothing to carry.
 
 ## Structure
 
@@ -139,6 +142,7 @@ CodingStandards/
 ├── README.md
 ├── AGENTS.md              # for agents: what each document holds, how this repository is changed
 ├── update.sh              # updates the standards in a project, run from the project's root
+├── .githooks/             # run update.sh when the commit of a project's copy is moved by hand
 ├── standards/             # what the work must be like
 │   ├── clean-code.md
 │   ├── architecture.md

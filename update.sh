@@ -18,6 +18,17 @@
 # a place of before moves first: the policy REVIEW_POLICY.md to review-policy.md, the
 # roles' settings .review/agents.conf to .claude/agents.conf.
 #
+# The first run in a project's copy of the standards turns the copy's hooks on (.githooks),
+# where the copy has none of its own: from then on their commit moved by hand — a checkout
+# or a pull inside the copy, git submodule update --remote — runs this script too.
+#
+# A run remembers in the copy's own configuration which revision it carried to
+# (update.carried). The next one, where that move was not committed, carries from the
+# committed file again and lays over it what the user changed since: the lines the earlier
+# run brought would otherwise stand against the template's as the project's own. Whether a
+# file is that run's work with changes, or the committed one with changes, is told by which
+# of the two it is nearer to.
+#
 # .claude/settings.json is never written: what the agent may run is the user's to change.
 # Where the template of the permissions changed, the script names what it adds that the
 # project's settings lack — by their number where they are many — and what it dropped
@@ -52,6 +63,15 @@ OLD="$(git rev-parse -q --verify "HEAD:$HERE" 2>/dev/null)" \
   || die "the project's HEAD records no revision of $HERE/ — it is no submodule there, so "\
 "there is nothing to compare the templates with"
 NEW="$(git -C "$HERE" rev-parse -q --verify HEAD)" || die "$HERE/ has no commit checked out"
+# From here on the commit of the standards moved by hand carries the templates too.
+if [ -x "$HERE/.githooks/post-checkout" ] \
+   && [ -z "$(git -C "$HERE" config --local core.hooksPath 2>/dev/null)" ] \
+   && [ -z "$(ls "$(git -C "$HERE" rev-parse --absolute-git-dir 2>/dev/null)/hooks" \
+                2>/dev/null | grep -v '\.sample$')" ] \
+   && git -C "$HERE" config --local core.hooksPath .githooks 2>/dev/null; then
+  echo "── from now on $HERE/'s commit moved by hand carries the templates too"\
+" ($HERE/.githooks)"
+fi
 
 if [ "$NEW" = "$OLD" ]; then
   [ -z "$(git -C "$HERE" status --porcelain 2>/dev/null)" ] \
@@ -68,7 +88,9 @@ if [ "$NEW" = "$OLD" ]; then
   fi
   git -C "$HERE" merge-base --is-ancestor "$OLD" "$NEW" 2>/dev/null \
     || die "the head of the origin of $HERE/ does not hold the project's revision"
-  git -C "$HERE" checkout -q --detach "$NEW" || die "$HERE/ could not be moved to $NEW"
+  # The hook would carry here what the new revision carries below.
+  git -C "$HERE" -c core.hooksPath=/dev/null checkout -q --detach "$NEW" \
+    || die "$HERE/ could not be moved to $NEW"
   # The rest is the new revision's to do.
   [ -x "$HERE/update.sh" ] \
     || die "$HERE/ moved to ${NEW:0:7}, which has no update.sh: carry the templates over by hand"
@@ -81,9 +103,21 @@ git -C "$HERE" merge-base --is-ancestor "$NEW" origin/HEAD 2>/dev/null \
 
 SCRATCH="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
+# The revision an earlier run carried to from the same one, the move not committed since.
+EARLIER="$(git -C "$HERE" config --local update.carried 2>/dev/null)"
+case "$EARLIER" in "$OLD "*) EARLIER="${EARLIER#* }" ;; *) EARLIER="" ;; esac
 # A file the project keeps under the name or in the place of before goes where the scripts
 # and the roles look now, with what the project wrote in it: a blank template beside the
 # project's policy would hide it, and the roles' settings would be the template's.
+# In how many lines two files differ.
+lines_apart() { diff "$1" "$2" 2>/dev/null | grep -c '^[<>]'; }
+name_before() {
+  case "$1" in
+    .review/review-policy.md) echo .review/REVIEW_POLICY.md ;;
+    .claude/agents.conf) echo .review/agents.conf ;;
+    *) echo "$1" ;;
+  esac
+}
 MOVED=()
 moved_first() {
   local from="$1" to="$2"
@@ -97,8 +131,8 @@ moved_first() {
   MOVED+=("$to")
   echo "── $from is $to now"
 }
-moved_first .review/REVIEW_POLICY.md .review/review-policy.md
-moved_first .review/agents.conf .claude/agents.conf
+moved_first "$(name_before .review/review-policy.md)" .review/review-policy.md
+moved_first "$(name_before .claude/agents.conf)" .claude/agents.conf
 [ ! -f .review/REVIEW_POLICY.md ] || echo "── .review/REVIEW_POLICY.md and"\
 " .review/review-policy.md are both there: the scripts read the second"
 CARRIED=()
@@ -107,12 +141,72 @@ THEIRS=()
 GONE=()
 FAILED=()
 while IFS=$'\t' read -r template file; do
+  # Also a template the earlier run carried and that is now as the project's HEAD has it.
   ! git -C "$HERE" diff --quiet "$OLD" "$NEW" -- "$template" 2>/dev/null \
+    || { [ -n "$EARLIER" ] \
+         && ! git -C "$HERE" diff --quiet "$OLD" "$EARLIER" -- "$template" 2>/dev/null; } \
     || [[ " ${MOVED[*]:-} " == *" $file "* ]] || continue
   mine="$file"
   [ -f "$file" ] || mine=""
-  carried_over "$HERE" "$OLD" "$NEW" "$template" "$mine" >"$SCRATCH/carried"
-  case $? in
+  # After an earlier run whose move was not committed the file is what that run made of
+  # the committed one, with what the user changed since. It is carried from the committed
+  # one again, and the user's changes are laid over: the lines the earlier run brought
+  # would otherwise stand against the template's as the project's own. A file that is the
+  # committed one — the earlier run's work taken back —, or is nearer to it than to what
+  # that run made, is carried as any other; one that run made and the user took out stays
+  # out.
+  again=false
+  edited=false
+  if [ -n "$EARLIER" ]; then
+    committed=""
+    for before in "$file" "$(name_before "$file")"; do
+      git show "HEAD:$before" >"$SCRATCH/committed" 2>/dev/null || continue
+      committed="$SCRATCH/committed"
+      break
+    done
+    if carried_over "$HERE" "$OLD" "$EARLIER" "$template" "$committed" \
+         >"$SCRATCH/earlier" 2>/dev/null; then
+      if [ -z "$mine" ]; then
+        [ -n "$committed" ] || continue
+      elif cmp -s "$SCRATCH/earlier" "$file"; then
+        again=true
+      elif [ -n "$committed" ] && cmp -s "$committed" "$file"; then
+        :
+      elif [ "$(lines_apart "$SCRATCH/earlier" "$file")" \
+             -le "$(lines_apart "${committed:-/dev/null}" "$file")" ]; then
+        again=true
+        edited=true
+      fi
+    fi
+  fi
+  if [ "$again" = true ]; then
+    carried_over "$HERE" "$OLD" "$NEW" "$template" "$committed" >"$SCRATCH/carried"
+    status=$?
+    if [ "$status" -eq 0 ] && [ "$edited" = true ]; then
+      cp "$SCRATCH/carried" "$SCRATCH/fresh" || status=1
+      case "$template" in
+        *.conf)
+          conf_carried_over "$SCRATCH/earlier" "$file" "$SCRATCH/fresh" \
+            >"$SCRATCH/carried" 2>"$SCRATCH/dropped" || status=1
+          CARRY_DROPPED="$CARRY_DROPPED$(tr '\n' ' ' <"$SCRATCH/dropped")" ;;
+        *)
+          git merge-file -p -q "$file" "$SCRATCH/earlier" "$SCRATCH/fresh" \
+            >"$SCRATCH/carried" 2>/dev/null
+          merged=$?
+          if [ "$merged" -gt 0 ] && [ "$merged" -lt 128 ]; then
+            CARRY_KEPT=true
+            git merge-file -p -q --ours "$file" "$SCRATCH/earlier" "$SCRATCH/fresh" \
+              >"$SCRATCH/carried" 2>/dev/null
+            merged=$?
+          fi
+          [ "$merged" -eq 0 ] || status=1 ;;
+      esac
+    fi
+  else
+    carried_over "$HERE" "$OLD" "$NEW" "$template" "$mine" >"$SCRATCH/carried"
+    status=$?
+  fi
+  case "$status" in
     0) ;;
     2) continue ;;
     *) FAILED+=("$file"); continue ;;
@@ -131,8 +225,13 @@ while IFS=$'\t' read -r template file; do
     # land.sh leaves it to the user.
     case "$file" in
       .review/*)
-        [ -z "$mine" ] || is_harness "$file" || is_record "$file" \
-          || { git show "HEAD:$file" 2>/dev/null | cmp -s - "$file"; } || THEIRS+=("$file") ;;
+        if [ "$again" = true ]; then
+          [ "$edited" = false ] || is_harness "$file" || is_record "$file" \
+            || THEIRS+=("$file")
+        else
+          [ -z "$mine" ] || is_harness "$file" || is_record "$file" \
+            || { git show "HEAD:$file" 2>/dev/null | cmp -s - "$file"; } || THEIRS+=("$file")
+        fi ;;
     esac
     { mkdir -p "$(dirname "$file")" && cat "$SCRATCH/carried" >"$file"; } 2>/dev/null \
       || { FAILED+=("$file"); continue; }
@@ -206,6 +305,7 @@ if ! git -C "$HERE" diff --quiet "$OLD" "$NEW" -- "$PERMISSIONS" 2>/dev/null \
     printf '%s\n' "$ASKED"
   fi
 fi
+git -C "$HERE" config --local update.carried "$OLD $NEW" 2>/dev/null
 if [ "${#FAILED[@]}" -gt 0 ]; then
   echo "── not carried, the template could not be merged into the file — by hand:" >&2
   printf '     %s\n' "${FAILED[@]}" >&2
