@@ -8236,7 +8236,8 @@ holds "the file no script reads is gone with it" \
   not git cat-file -e HEAD:.review/agents.conf 2>/dev/null
 holds "and not the gates, which did not change" not grep -qxF .review/gates.sh <<<"$landed_files"
 # The update.sh of a revision that kept it among the loop's scripts moves the standards and
-# hands over to the place it had there: here the move is made the way it makes it.
+# hands over to the place it had there: here the standards are moved by hand, then that place
+# is run.
 (
   cd "$WORK/update-author" && printf 'three\n' >templates/agents/role.md \
     && git commit -qam newest && git push -q origin HEAD:main 2>/dev/null
