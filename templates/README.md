@@ -17,13 +17,10 @@ templates/
 ```
 
 The rule: **shared and identical everywhere → `lib/`. Project-specific → copied out.** Improvements
-reach a project with `CodingStandards/update.sh`, run from the project's root: it moves the
-submodule and carries what changed in the templates into the files you copied out, keeping your own
-lines; a project whose revision of the standards has no `update.sh` yet moves the submodule first,
-with `git submodule update --remote`, and runs it then. Each run of `review.sh` fetches the origin
-of the submodule, and when the submodule is behind it says so in its first line: by how many
-commits, and which of the files copied out changed there; the review goes on. With no network it
-says nothing.
+reach a project with `CodingStandards/update.sh` ([README](../README.md#updating-the-standards)).
+Each run of `review.sh` fetches the origin of the submodule, and when the submodule is behind it
+says so in its first line: by how many commits, and which of the files copied out changed there; the
+review goes on. With no network it says nothing.
 
 ## Install
 
@@ -91,6 +88,7 @@ and needs no override.
 | `review/lib/common.sh` | submodule | Tree fingerprint, fail-closed counts, config read as data, branch, remote and base branch, the conditions `land.sh` and `publish.sh` share |
 | `review/lib/selftest.sh` | submodule | `review.sh`, `land.sh`, `publish.sh` and `pr-post.sh` on throwaway repositories with fixed answers; run after changing any of them, the schemas or the decision rules |
 | `review/lib/setup-check.sh` | submodule | Whether the loop is set up, over the whole set it needs to run, naming each part that is missing; `/maintain` runs it before task work |
+| `review/lib/update.sh` | submodule | Hands over to `update.sh` at the root of the standards, for the revisions that kept the update here |
 | `review/lib/device.sh` | submodule | The hold on a platform for a check that drives a device by hand: take, switch a device off, release, and who holds each platform |
 | `review/lib/export-version.sh` | submodule | One version of the project into a folder of its own, by reading git only — for `/qa` replays and comparisons |
 | `review/lib/triage.py` | submodule | The user answers findings, in the terminal or in the browser |
