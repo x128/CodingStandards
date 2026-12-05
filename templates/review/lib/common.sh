@@ -301,6 +301,19 @@ task_files_between() {
   git diff --no-renames --name-only -z "$1" "$2" -- . "${NOT_TASK_WORK[@]}"
   git diff --no-renames --name-only -z "$1" "$2" -- "${HARNESS[@]}"
 }
+# changed_beside <from> <to> <file>...: the task's files that differ between two commits or
+# trees, the harness and the named files apart, one a line.
+changed_beside() {
+  local from="$1" to="$2" file named
+  shift 2
+  task_files_between "$from" "$to" | while IFS= read -r -d '' file; do
+    ! is_harness "$file" || continue
+    for named in "$@"; do
+      [ "$file" != "${named#./}" ] || continue 2
+    done
+    printf '%s\n' "$file"
+  done
+}
 lines_between() {
   local from="$1" to="$2"
   shift 2
@@ -2325,6 +2338,52 @@ criteria_verified() {
 "have /qa record the item with its check, or claim what was checked"
 }
 
+# Whether a /qa failure of a case was the tests' own: failure_of_the_tests <case> <the /qa
+# records> <the lists of files e2e-gate.sh before was given where it found the app the
+# same, as JSON>. Prints `proven` when a /qa record made after the newest one that fails
+# the case does not fail it, and the work it checked differs from the version that one
+# failed only in the files of one list: the app /qa then did not fail is the app it had
+# failed. Prints `unpassed` with a list and no such /qa, nothing with no list. The version
+# /qa failed is its head, where its work is that commit; the work a later /qa checked is
+# known where it is the work as it is now, or the commit it names as head.
+failure_of_the_tests() {
+  local case_id="$1" records="$2" lists="$3" pairs count index file now=""
+  local from from_work head work tree
+  local -a files
+  count="$(printf '%s' "$lists" | jq 'length')" || return 1
+  [ "$count" -gt 0 ] || return 0
+  pairs="$(printf '%s' "$records" | jq -r --arg case "$case_id" "$JQ_OF_CASE"'
+    ([.[] | select(any(.failures[]; .case == $case))] | last) as $failed
+    | select($failed != null and ($failed.work // "") != "" and ($failed.head // "") != "")
+    | [.[] | select((.time // 0) > ($failed.time // 0) and (.work // "") != ""
+                    and .work != $failed.work
+                    and (any(.items[]?; (.id | of_case($case)) and .verdict != "pass") | not))]
+    | reverse[] | [$failed.head, $failed.work, (.head // "" | if . == "" then "-" else . end),
+                   .work] | @tsv')" || return 1
+  while IFS=$'\t' read -r from from_work head work; do
+    [ -n "$from" ] && [ "$(commit_fingerprint "$from" 2>/dev/null)" = "$from_work" ] || continue
+    [ -n "$now" ] || now="$(tree_fingerprint)" || return 1
+    tree=""
+    if [ "$work" = "$now" ]; then
+      tree="$(work_tree_id)" || return 1
+    elif [ "$head" != - ] && [ "$(commit_fingerprint "$head" 2>/dev/null)" = "$work" ]; then
+      tree="$head"
+    fi
+    [ -n "$tree" ] && [ -n "$(task_files_between "$from" "$tree" | tr '\0' '\n')" ] || continue
+    index=0
+    while [ "$index" -lt "$count" ]; do
+      files=()
+      while IFS= read -r file; do
+        files+=("$file")
+      done < <(printf '%s' "$lists" | jq -r --argjson index "$index" '.[$index][]')
+      index=$((index + 1))
+      [ -n "$(changed_beside "$from" "$tree" ${files[@]+"${files[@]}"})" ] \
+        || { echo proven; return 0; }
+    done
+  done <<<"$pairs"
+  echo unpassed
+}
+
 # 7, /qa. /qa checked the task, and each failure it recorded — in a qa.json, or in the
 #    qa_failures an e2e.json of this task took from one, which outlasts a qa.json rewritten or
 #    removed — is proven. For each failing case the first of these that holds decides:
@@ -2344,10 +2403,11 @@ criteria_verified() {
 #      such red try recorded (cases in its e2e.json; a run made before they were recorded is
 #      not compared): a case reworded since /qa failed it proves nothing. A test red and
 #      then green in tries of this run proves no fix. A pass of /qa never stands in for a
-#      case that has a test — but where the failure was the tests' own: the work differs
-#      from the version /qa failed only in the test files (e2e-before.json says same_app),
-#      so no test can be red on that version, the test passes in the newest try of this
-#      run, and the newest /qa of other work made after the failing one does not fail it.
+#      case that has a test — but where the failure was the tests' own: the work of a /qa
+#      made after the failing one, which does not fail the case, differs from the version
+#      that one failed only in the files e2e-gate.sh before was given as the tests
+#      (failure_of_the_tests), so no test can be red on that version; the test passes in
+#      the newest try of this run, and the words of the case are those it failed with.
 #    - it has no test and says why none can see it (case_manual): the newest /qa record of
 #      the task with items of the case passed them all — and among them each item of the
 #      case that failed in the failing record (`TC-nnn on <platform>`): a pass on another
@@ -2360,7 +2420,7 @@ criteria_verified() {
 #    never reads as "no failures".
 qa_failures_proven() {
   local run="$1" task_id="$2" records record tags task still runs failures now answered
-  local case_id tests manual moved digests kept verdict reason
+  local case_id tests manual moved digests kept verdict reason named own_state
   local unproven="" unpassed="" lost="" reworded="" own=""
   records="$(qa_records_of "$task_id")" || \
     refuse 7 "a qa.json is unreadable or not {task, failures: [{case: TC-nnn}]}, or its items "\
@@ -2395,7 +2455,7 @@ qa_failures_proven() {
       done || exit 1
     done | jq -sc --arg id "$task_id" '[.[] | select(.task == $id)
       | {run, landed, time: (.time // 0), qa: (.qa_failures // []),
-         same_app: (.before.same_app // false),
+         named: (if .before.same_app == true then .before.tests else null end),
          failed: [.results[]?.failed[]?], marks: (.marks // []), cases: (.cases // {})}]')" || \
     refuse 7 "an e2e.json is unreadable — refusing to read it as no failures"
   failures="$(jq -nc --argjson records "$records" --argjson runs "$runs" \
@@ -2435,7 +2495,10 @@ qa_failures_proven() {
     done | jq -sc 'add // {}')" || \
     refuse 7 "a cases.json beside a qa.json of $task_id is unreadable — pr-post.sh qa writes it"
 
+  named="$(printf '%s' "$runs" | jq -c '[.[].named | arrays]')" || \
+    refuse 7 "could not read the records of e2e-gate.sh before"
   for case_id in $(printf '%s' "$failures" | jq -r '.[]'); do
+    own_state="$(failure_of_the_tests "$case_id" "$records" "$named")" || own_state=""
     tests="$(case_tests "$case_id" | while IFS= read -r test_id; do
         tagged=false
         skip_tag_on "$tags" "$case_id" "$test_id" && tagged=true
@@ -2446,7 +2509,7 @@ qa_failures_proven() {
     verdict="$(jq -rn --argjson tests "$tests" --argjson runs "$runs" --argjson now "$now" \
           --argjson answered "$answered" --argjson records "$records" \
           --argjson manual "$manual" --argjson digests "$digests" --argjson kept "$kept" \
-          --argjson moved "$moved" --arg case "$case_id" \
+          --argjson moved "$moved" --arg case "$case_id" --arg own "$own_state" \
           "$JQ_HIT$JQ_OF_CASE"'
       def among($rows): . as $id | any($rows[]; hit($id));
       def passed_later:
@@ -2467,18 +2530,6 @@ qa_failures_proven() {
                   + "the items of \($later)")] as $missing
             | if $missing == [] then "proven" else "unpassed \($missing | join(", "))" end
           else "unpassed" end;
-      # A failure that was of the tests themselves: the newest /qa record of other work,
-      # made after the one that failed the case, does not fail it, nor does an item of it.
-      def not_failed_later:
-        ([$records[] | select(any(.failures[]; .case == $case))] | last) as $failed
-        | ([$records[] | select($failed != null and (.time // 0) > ($failed.time // 0)
-                                and ($failed.work // "") != "" and (.work // "") != ""
-                                and .work != $failed.work)] | last) as $checked
-        | if $checked == null or any($checked.failures[]; .case == $case) then "unpassed"
-          else [$checked.items[]? | select(.id | of_case($case)) | select(.verdict != "pass")
-                | "item \(.id) says \(.verdict) in \($checked.run | split("/") | last)"]
-               | if . == [] then "proven" else "unpassed \(join(", "))" end
-          end;
       if ($answered | index($case)) != null then "proven"
       elif ($tests | length) == 0 and any($runs[]; any(.marks[]; .case == $case)) then "lost"
       elif ($moved | index($case)) != null then "proven"
@@ -2492,9 +2543,11 @@ qa_failures_proven() {
            // ([$reds[] | select(.cases[$case] != null)] | first
                | if . == null then null else {digest: .cases[$case], run} end)) as $said
         | if ($reds | length) == 0 then
-            if ($green | length) > 0
-               and any($runs[]; .same_app and (.qa | index($case)) != null)
-            then not_failed_later | if . == "proven" then . else "own " + . end
+            if $own == "proven" and any($tests[]; .test | among($now.passed)) then
+              if $kept[$case] != null and $digests[$case] != null
+                 and $kept[$case].digest != $digests[$case]
+              then "words \($kept[$case].run)" else "proven" end
+            elif $own == "unpassed" then "own unpassed"
             else "unproven" end
           elif $said != null and $digests[$case] != null and $said.digest != $digests[$case]
             then "words \($said.run)"
@@ -2507,7 +2560,6 @@ qa_failures_proven() {
       unpassed) unpassed="$unpassed${unpassed:+,} $case_id" ;;
       "unpassed "*) unpassed="$unpassed${unpassed:+,} $case_id (${verdict#unpassed })" ;;
       "own unpassed") own="$own${own:+,} $case_id" ;;
-      "own unpassed "*) own="$own${own:+,} $case_id (${verdict#own unpassed })" ;;
       "words "*) reworded="$reworded${reworded:+,} $case_id (as recorded in ${verdict#words })" ;;
       *) unproven="$unproven $case_id" ;;
     esac
@@ -2516,8 +2568,9 @@ qa_failures_proven() {
   [ -z "$unproven" ] || reason="without an end-to-end test seen red, then green:$unproven"
   [ -z "$unpassed" ] || reason="${reason:+$reason; }of a case /qa marks manual, not passed by "\
 "a later /qa on other work:$unpassed"
-  [ -z "$own" ] || reason="${reason:+$reason; }that was the tests' own, with no later /qa on "\
-"other work that does not fail it:$own"
+  [ -z "$own" ] || reason="${reason:+$reason; }said to be the tests' own (e2e-gate.sh "\
+"before), with no later /qa that does not fail it on work that differs from the version it "\
+"failed only in the files named there:$own"
   [ -z "$lost" ] || \
     reason="${reason:+$reason; }lost its end-to-end test after /qa failed it:$lost"
   [ -z "$reworded" ] || \
@@ -2527,8 +2580,9 @@ qa_failures_proven() {
 "fix it — the case says what is to be seen, so this is no question: mark the case with its "\
 "test (e2e: \`<test>\`), see it fail in a run of $task_id made after /qa recorded it, or on the "\
 "version /qa failed (e2e-gate.sh before .review/runs/before-$task_id $task_id <test-file>...), "\
-"then pass; where the tests alone were wrong and are mended, that command says so, and the "\
-"next /qa that passes the case proves it; "\
+"then pass; where the tests alone were wrong and are mended, that command says so, given "\
+"every file of the mending, and a /qa of the mended tests that does not fail the case proves "\
+"it; "\
 "a defect this task did not bring and does not fix now goes to the task of the tracker that "\
 "takes it, named in its case (— task: T-nnn), and that task writes its test; "\
 "a case no end-to-end test can see, which /qa marks — manual: <why>, is proven by the next /qa "\

@@ -991,14 +991,15 @@ before_run "work /qa checked beside uncommitted changes cannot be run again" 1 \
 before_run "a test file is named from the project root" 1 "named from the project root" \
   T-108 "$PWD/src/answer_e2e.kt"
 # A failure that was the tests' own: the whole change since the version /qa failed is in the
-# test files named, so the tests of now cannot be red on that version. Nothing runs, the
-# record says that the app is the same, and the case is proven by its test green in the run
-# and a later /qa on other work that passes it — with no answer of the user.
+# files named, so the tests of now cannot be red on that version. Nothing runs, the record
+# names the files, and the case is proven by its test green in the run and a later /qa that
+# does not fail it, on work that differs from the failed version only in those files — with
+# no answer of the user.
 git show HEAD:src/answer.kt >src/answer.kt || fail_setup "the app as /qa checked it"
 before_run "a change in the named test files alone is a failure of the tests' own" 0 \
   "the failure was the tests' own" T-112 src/answer_e2e.kt
 if [ ! -e .review/runs/before-T-112/before ] \
-   && jq -e '.before.same_app == true and .results == [] and .qa_failures == ["TC-001"]' \
+   && jq -e '.before.same_app == true and .results == [] and .before.cases == ["TC-001"]' \
         .review/runs/before-T-112/e2e-before.json >/dev/null 2>&1; then
   echo "ok    and no test ran: its record says that the app is the one /qa failed"
 else
@@ -1007,9 +1008,10 @@ else
 fi
 E2E_TEST_FILE=src/answer_e2e.kt \
   e2e_review "the mended test is reviewed" 0 "CLEAN — gates green" .review/T-112.json
-e2e_land "with no later /qa of the mended tests it is not proven" 3 \
-  "a /qa failure that was the tests' own, with no later /qa on other work that does not fail "\
-"it: TC-001" \
+own_unproven="a /qa failure said to be the tests' own (e2e-gate.sh before), with no later /qa "\
+"that does not fail it on work that differs from the version it failed only in the files named "\
+"there: TC-001"
+e2e_land "with no later /qa of the mended tests it is not proven" 3 "$own_unproven" \
   .review/T-112.json "$last_run"
 mkdir -p .review/runs/1-qa-T-112 && jq -n \
   --arg work "$(jq -r '.tree_fingerprint' "$last_run/meta.json")" \
@@ -1018,7 +1020,19 @@ mkdir -p .review/runs/1-qa-T-112 && jq -n \
   || fail_setup "a later /qa of T-112"
 e2e_land "not failed by a later /qa on the mended tests it lands, and the user is not asked" 0 \
   "For the user to commit" .review/T-112.json "$last_run"
+mkdir -p .review/runs/2-qa-T-112 && jq -n \
+  --arg work "$(jq -r '.work' .review/runs/1-qa-T-112/qa.json)" \
+  '{task: "T-112", time: (now + 1), work: $work, failures: [{case: "TC-001"}]}' \
+  >.review/runs/2-qa-T-112/qa.json || fail_setup "a /qa of T-112 that fails the case again"
+e2e_land "failed again by a newer /qa it is not proven" 3 "$own_unproven" \
+  .review/T-112.json "$last_run"
+rm -rf .review/runs/2-qa-T-112
 printf '// the fix\n' >>src/answer.kt
+E2E_TEST_FILE=src/answer_e2e.kt \
+  e2e_review "a change of the app after that /qa is reviewed" 0 "CLEAN — gates green" \
+  .review/T-112.json
+e2e_land "and the record of before proves nothing of the work with it" 3 "$own_unproven" \
+  .review/T-112.json "$last_run"
 before_run "with a change of the app beside the test the tests run as before" 2 \
   "BEFORE THE FIX NOT RED" T-112 src/answer_e2e.kt
 rm -rf .review/runs/before-T-1[01][0-9] src/answer_e2e.kt
