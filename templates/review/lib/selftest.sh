@@ -1026,13 +1026,24 @@ mkdir -p .review/runs/2-qa-T-112 && jq -n \
   >.review/runs/2-qa-T-112/qa.json || fail_setup "a /qa of T-112 that fails the case again"
 e2e_land "failed again by a newer /qa it is not proven" 3 "$own_unproven" \
   .review/T-112.json "$last_run"
+jq '.failures = [] | .counts = {unproven: 1}
+    | .items = [{id: "TC-001 on android", verdict: "unproven", reason: "no device"}]' \
+  .review/runs/2-qa-T-112/qa.json >"$WORK/qa.json" && cp "$WORK/qa.json" \
+  .review/runs/2-qa-T-112/qa.json || fail_setup "a /qa of T-112 with an item of the case not passed"
+e2e_land "nor with an item of it that a newer /qa did not pass" 3 "$own_unproven" \
+  .review/T-112.json "$last_run"
 rm -rf .review/runs/2-qa-T-112
 printf '// the fix\n' >>src/answer.kt
 E2E_TEST_FILE=src/answer_e2e.kt \
   e2e_review "a change of the app after that /qa is reviewed" 0 "CLEAN — gates green" \
   .review/T-112.json
-e2e_land "and the record of before proves nothing of the work with it" 3 "$own_unproven" \
-  .review/T-112.json "$last_run"
+mkdir -p .review/runs/2-qa-T-112 && jq -n \
+  --arg work "$(jq -r '.tree_fingerprint' "$last_run/meta.json")" \
+  '{task: "T-112", time: (now + 2), work: $work, counts: {pass: 1}, failures: []}' \
+  >.review/runs/2-qa-T-112/qa.json || fail_setup "a /qa of T-112 with the app changed"
+e2e_land "a /qa of work with the app changed proves nothing by the files named" 3 \
+  "$own_unproven" .review/T-112.json "$last_run"
+rm -rf .review/runs/2-qa-T-112
 before_run "with a change of the app beside the test the tests run as before" 2 \
   "BEFORE THE FIX NOT RED" T-112 src/answer_e2e.kt
 rm -rf .review/runs/before-T-1[01][0-9] src/answer_e2e.kt
