@@ -10,6 +10,7 @@ Reusable coding standards and agent skills for consistent, clean code across pro
 CodingStandards/
 ├── README.md                  # the first page: how a project uses the standards
 ├── AGENTS.md                  # this file: what each document holds, how the repository is changed
+├── update.sh                  # updates the standards in a project, run from the project's root
 ├── standards/                 # what the work must be like
 │   ├── clean-code.md          #   principles of clean code in any language
 │   ├── architecture.md        #   Clean Architecture: layers, packages, presentation patterns

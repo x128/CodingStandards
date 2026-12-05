@@ -145,7 +145,7 @@ say_whether_standards_behind() {
   [ "$behind" -ne 1 ] || commits="commit"
   {
     echo "   The standards in $here/ are $behind $commits behind their origin: the update is"\
-" $here/templates/review/lib/update.sh; the review goes on."
+" $here/update.sh; the review goes on."
     [ -z "$changed" ] || { echo "   changed there among the files copied into the project:"
       printf '%s\n' "$changed" | sed 's/^/     /'; }
   } >&2

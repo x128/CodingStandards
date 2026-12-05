@@ -7634,7 +7634,8 @@ says "and a variable bound with no blank after as" "/variable-close.sh:1:" "$WOR
 says "and a label with no blank before its name" "/label-close.sh:1:" "$WORK/jq-names.log"
 never_says "written so, a key of a pattern and a longer name are none either" \
   "/none-close.sh" "$WORK/jq-names.log"
-bound="$(jq_words_bound "$LIB_DIR"/*.sh "$LIB_DIR"/../project/*.sh)"
+bound="$(jq_words_bound "$LIB_DIR"/*.sh "$LIB_DIR"/../project/*.sh \
+  "$LIB_DIR"/../../../update.sh)"
 if [ -z "$bound" ]; then
   echo "ok    no jq program of the scripts names a variable or a lone key by a word jq 1.6 keeps"
 else
@@ -8071,7 +8072,8 @@ git init -q --bare -b main "$update_origin" && git clone -q "$update_origin" \
 (
   cd "$WORK/update-author" && git config user.email selftest@example.com \
     && git config user.name selftest && mkdir -p templates/review/project templates/agents \
-    && cp -R "$LIB_DIR" templates/review/lib && printf 'one\n' >templates/agents/role.md \
+    && cp -R "$LIB_DIR" templates/review/lib && cp "$LIB_DIR/../../../update.sh" . \
+    && printf 'one\n' >templates/agents/role.md \
     && printf '# stub\nexit 1\n' >templates/review/project/gates.sh \
     && printf '{"permissions": {"allow": ["Bash(a)"]}}\n' \
       >templates/review/project/settings.example.json \
@@ -8108,7 +8110,7 @@ printf '{"task": "T-001", "failures": []}' >.review/runs/0-qa-T-001/qa.json
 update_lib=CodingStandards/templates/review/lib
 update() {
   local name="$1" expected_exit="$2" expected_line="$3"
-  "$update_lib/update.sh" >"$WORK/update.log" 2>&1
+  CodingStandards/update.sh >"$WORK/update.log" 2>&1
   check "$name" "$expected_exit" "$expected_line" $? "$WORK/update.log"
 }
 update "standards at the head of their origin have nothing to update" 0 "nothing to update"

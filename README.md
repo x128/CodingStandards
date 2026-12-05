@@ -118,12 +118,26 @@ write this one myself" are complete instructions:
 [workflows/execution-guide.md](./workflows/execution-guide.md#who-runs-the-work), "Who runs the
 work".
 
+### Updating the standards
+
+From the project's root:
+
+```bash
+CodingStandards/update.sh
+```
+
+It moves the submodule to the newest revision and carries what changed in the templates into the
+files the project copied out of them; the project's own lines stay. It commits nothing: the update
+lands as a task of the loop, or you commit it. A project whose revision of the standards has no
+`update.sh` yet runs `git submodule update --remote CodingStandards` first.
+
 ## Structure
 
 ```
 CodingStandards/
 ├── README.md
 ├── AGENTS.md              # for agents: what each document holds, how this repository is changed
+├── update.sh              # updates the standards in a project, run from the project's root
 ├── standards/             # what the work must be like
 │   ├── clean-code.md
 │   ├── architecture.md
