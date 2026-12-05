@@ -8114,6 +8114,8 @@ update() {
   check "$name" "$expected_exit" "$expected_line" $? "$WORK/update.log"
 }
 update "standards at the head of their origin have nothing to update" 0 "nothing to update"
+CodingStandards/templates/review/lib/update.sh >"$WORK/update.log" 2>&1
+check "the place it had before hands over to it" 0 "nothing to update" $? "$WORK/update.log"
 (
   cd "$WORK/update-author" && printf 'two\n' >templates/agents/role.md \
     && printf '# stub, timed\nexit 1\n' >templates/review/project/gates.sh \
