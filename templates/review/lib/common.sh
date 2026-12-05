@@ -2339,25 +2339,28 @@ criteria_verified() {
 }
 
 # Whether a /qa failure of a case was the tests' own: failure_of_the_tests <case> <the /qa
-# records> <the lists of files e2e-gate.sh before was given where it found the app the
-# same, as JSON>. Prints `proven` when a /qa record made after the newest one that fails
-# the case does not fail it, and the work it checked differs from the version that one
-# failed only in the files of one list: the app /qa then did not fail is the app it had
-# failed. Prints `unpassed` with a list and no such /qa, nothing with no list. The version
+# records> <what e2e-gate.sh before recorded where it found the app the same: the files
+# it was given and the cases, as JSON>. Prints `proven` when no /qa record made after the
+# newest one that fails the case fails an item of it, and the work one of them checked
+# differs from the version that one failed only in the files of one list for the case:
+# the app /qa then did not fail is the app it had failed. Prints `unpassed` with a list
+# for the case and no such /qa, nothing with no list. The version
 # /qa failed is its head, where its work is that commit; the work a later /qa checked is
 # known where it is the work as it is now, or the commit it names as head.
 failure_of_the_tests() {
   local case_id="$1" records="$2" lists="$3" pairs count index file now=""
   local from from_work head work tree
   local -a files
+  lists="$(printf '%s' "$lists" | jq -c --arg case "$case_id" \
+    '[.[] | select(.cases | index($case)) | .files]')" || return 1
   count="$(printf '%s' "$lists" | jq 'length')" || return 1
   [ "$count" -gt 0 ] || return 0
   pairs="$(printf '%s' "$records" | jq -r --arg case "$case_id" "$JQ_OF_CASE"'
     ([.[] | select(any(.failures[]; .case == $case))] | last) as $failed
     | select($failed != null and ($failed.work // "") != "" and ($failed.head // "") != "")
-    | [.[] | select((.time // 0) > ($failed.time // 0) and (.work // "") != ""
-                    and .work != $failed.work
-                    and (any(.items[]?; (.id | of_case($case)) and .verdict != "pass") | not))]
+    | [.[] | select((.time // 0) > ($failed.time // 0))] as $after
+    | select(any($after[]; any(.items[]?; (.id | of_case($case)) and .verdict != "pass")) | not)
+    | [$after[] | select((.work // "") != "" and .work != $failed.work)]
     | reverse[] | [$failed.head, $failed.work, (.head // "" | if . == "" then "-" else . end),
                    .work] | @tsv')" || return 1
   while IFS=$'\t' read -r from from_work head work; do
@@ -2455,7 +2458,8 @@ qa_failures_proven() {
       done || exit 1
     done | jq -sc --arg id "$task_id" '[.[] | select(.task == $id)
       | {run, landed, time: (.time // 0), qa: (.qa_failures // []),
-         named: (if .before.same_app == true then .before.tests else null end),
+         named: (if .before.same_app == true
+                 then {files: .before.tests, cases: .before.cases} else null end),
          failed: [.results[]?.failed[]?], marks: (.marks // []), cases: (.cases // {})}]')" || \
     refuse 7 "an e2e.json is unreadable — refusing to read it as no failures"
   failures="$(jq -nc --argjson records "$records" --argjson runs "$runs" \
@@ -2495,7 +2499,7 @@ qa_failures_proven() {
     done | jq -sc 'add // {}')" || \
     refuse 7 "a cases.json beside a qa.json of $task_id is unreadable — pr-post.sh qa writes it"
 
-  named="$(printf '%s' "$runs" | jq -c '[.[].named | arrays]')" || \
+  named="$(printf '%s' "$runs" | jq -c '[.[].named | objects]')" || \
     refuse 7 "could not read the records of e2e-gate.sh before"
   for case_id in $(printf '%s' "$failures" | jq -r '.[]'); do
     own_state="$(failure_of_the_tests "$case_id" "$records" "$named")" || own_state=""
