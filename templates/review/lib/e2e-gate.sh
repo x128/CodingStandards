@@ -107,9 +107,10 @@ as_json_array() { jq -R . | jq -sc 'map(select(length > 0)) | unique'; }
 # the version and the cases that record failed, becomes <run-dir>/e2e-before.json,
 # which land.sh and publish.sh read as the red side of those cases
 # (qa_failures_proven). Nothing of the project's tree, index or history changes, and
-# nothing is published.
-# Exit: 0 a marked test of each case failed there; 2 one did not, and its test does
-# not catch the defect; 75 the environment; 1 anything else.
+# nothing is published. Where the work differs from that version only in the named test
+# files, the failure was the tests' own: nothing runs, and the record says that.
+# Exit: 0 a marked test of each case failed there, or the failure was the tests' own; 2 one
+# did not, and its test does not catch the defect; 75 the environment; 1 anything else.
 # ---------------------------------------------------------------------------
 
 if [ "$MODE" = before ]; then
@@ -144,6 +145,26 @@ if [ "$MODE" = before ]; then
     exit 1
   }
   rm -rf "$RUN_DIR/before" "$RUN_DIR/e2e-before.json" || exit 1
+  # The whole change since that version is in the files named — the tests and what they
+  # need of the app to be built: the app is the one /qa failed, the tests of now cannot be
+  # red on it, and the failure was the tests' own. No test runs, and the record says so
+  # (qa_failures_proven). The names are taken on trust: the review reads the change, and
+  # the record names the files.
+  NOW="$(work_tree_id)" || { echo "the work as it is now cannot be read" >&2; exit 1; }
+  CHANGED="$(task_files_between "$REF" "$NOW" | tr '\0' '\n' | sort -u)" || exit 1
+  APP="$(printf '%s\n' "$CHANGED" | while IFS= read -r file; do
+      is_harness "$file" || printf '%s\n' "$file"
+    done | grep -vxF -f <(printf '%s\n' "$@"))"
+  if [ -n "$CHANGED" ] && [ -z "$APP" ]; then
+    mkdir -p "$RUN_DIR" && jq -n --arg task "$TASK_ID" --arg ref "$REF" \
+      --argjson cases "$(printf '%s' "$FAILED" | jq -c '.cases')" \
+      '{time: now, task: $task, status: "same-app", results: [], qa_failures: $cases,
+        before: {ref: $ref, cases: $cases, tests: $ARGS.positional, same_app: true}}' \
+      --args "$@" >"$RUN_DIR/e2e-before.json" || exit 1
+    echo "── e2e before the fix: the work differs from $REF only in $* — the app is the one" \
+      "/qa failed, and the failure was the tests' own"
+    exit 0
+  fi
   COPY="$(mktemp -d)" || exit 1
   trap 'rm -rf "$COPY"' EXIT
   "$LIB_DIR/export-version.sh" "$REF" "$COPY/tree" >/dev/null || exit 1

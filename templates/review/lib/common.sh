@@ -2344,7 +2344,10 @@ criteria_verified() {
 #      such red try recorded (cases in its e2e.json; a run made before they were recorded is
 #      not compared): a case reworded since /qa failed it proves nothing. A test red and
 #      then green in tries of this run proves no fix. A pass of /qa never stands in for a
-#      case that has a test.
+#      case that has a test — but where the failure was the tests' own: the work differs
+#      from the version /qa failed only in the test files (e2e-before.json says same_app),
+#      so no test can be red on that version, the test passes in the newest try of this
+#      run, and the newest /qa of other work made after the failing one does not fail it.
 #    - it has no test and says why none can see it (case_manual): the newest /qa record of
 #      the task with items of the case passed them all — and among them each item of the
 #      case that failed in the failing record (`TC-nnn on <platform>`): a pass on another
@@ -2358,7 +2361,7 @@ criteria_verified() {
 qa_failures_proven() {
   local run="$1" task_id="$2" records record tags task still runs failures now answered
   local case_id tests manual moved digests kept verdict reason
-  local unproven="" unpassed="" lost="" reworded=""
+  local unproven="" unpassed="" lost="" reworded="" own=""
   records="$(qa_records_of "$task_id")" || \
     refuse 7 "a qa.json is unreadable or not {task, failures: [{case: TC-nnn}]}, or its items "\
 "do not hold — refusing to read it as no failures; the line before this one says what"
@@ -2392,6 +2395,7 @@ qa_failures_proven() {
       done || exit 1
     done | jq -sc --arg id "$task_id" '[.[] | select(.task == $id)
       | {run, landed, time: (.time // 0), qa: (.qa_failures // []),
+         same_app: (.before.same_app // false),
          failed: [.results[]?.failed[]?], marks: (.marks // []), cases: (.cases // {})}]')" || \
     refuse 7 "an e2e.json is unreadable — refusing to read it as no failures"
   failures="$(jq -nc --argjson records "$records" --argjson runs "$runs" \
@@ -2445,23 +2449,7 @@ qa_failures_proven() {
           --argjson moved "$moved" --arg case "$case_id" \
           "$JQ_HIT$JQ_OF_CASE"'
       def among($rows): . as $id | any($rows[]; hit($id));
-      if ($answered | index($case)) != null then "proven"
-      elif ($tests | length) == 0 and any($runs[]; any(.marks[]; .case == $case)) then "lost"
-      elif ($moved | index($case)) != null then "proven"
-      elif ($tests | length) > 0 then
-        [$tests[] | select(. as $mark | ($mark.test | among($now.passed))
-                           or ($mark.tagged and ($mark.test | among($now.skipped))))] as $green
-        | ([$runs[] | select((.landed | not) and (.qa | index($case)) != null)
-            | select(. as $run | any($green[]; .test | among($run.failed)))]
-           | sort_by(.time)) as $reds
-        | ($kept[$case]
-           // ([$reds[] | select(.cases[$case] != null)] | first
-               | if . == null then null else {digest: .cases[$case], run} end)) as $said
-        | if ($reds | length) == 0 then "unproven"
-          elif $said != null and $digests[$case] != null and $said.digest != $digests[$case]
-            then "words \($said.run)"
-          else "proven" end
-      elif ($manual | index($case)) != null then
+      def passed_later:
         ([$records[] | select(any(.failures[]; .case == $case))] | last) as $failed
         | ([$records[] | select(any(.items[]?; .id | of_case($case)))] | last) as $checked
         | if $failed != null and $checked != null
@@ -2478,13 +2466,48 @@ qa_failures_proven() {
                 | "item \(.) failed in \($failed.run | split("/") | last) and is not among "
                   + "the items of \($later)")] as $missing
             | if $missing == [] then "proven" else "unpassed \($missing | join(", "))" end
-          else "unpassed" end
+          else "unpassed" end;
+      # A failure that was of the tests themselves: the newest /qa record of other work,
+      # made after the one that failed the case, does not fail it, nor does an item of it.
+      def not_failed_later:
+        ([$records[] | select(any(.failures[]; .case == $case))] | last) as $failed
+        | ([$records[] | select($failed != null and (.time // 0) > ($failed.time // 0)
+                                and ($failed.work // "") != "" and (.work // "") != ""
+                                and .work != $failed.work)] | last) as $checked
+        | if $checked == null or any($checked.failures[]; .case == $case) then "unpassed"
+          else [$checked.items[]? | select(.id | of_case($case)) | select(.verdict != "pass")
+                | "item \(.id) says \(.verdict) in \($checked.run | split("/") | last)"]
+               | if . == [] then "proven" else "unpassed \(join(", "))" end
+          end;
+      if ($answered | index($case)) != null then "proven"
+      elif ($tests | length) == 0 and any($runs[]; any(.marks[]; .case == $case)) then "lost"
+      elif ($moved | index($case)) != null then "proven"
+      elif ($tests | length) > 0 then
+        [$tests[] | select(. as $mark | ($mark.test | among($now.passed))
+                           or ($mark.tagged and ($mark.test | among($now.skipped))))] as $green
+        | ([$runs[] | select((.landed | not) and (.qa | index($case)) != null)
+            | select(. as $run | any($green[]; .test | among($run.failed)))]
+           | sort_by(.time)) as $reds
+        | ($kept[$case]
+           // ([$reds[] | select(.cases[$case] != null)] | first
+               | if . == null then null else {digest: .cases[$case], run} end)) as $said
+        | if ($reds | length) == 0 then
+            if ($green | length) > 0
+               and any($runs[]; .same_app and (.qa | index($case)) != null)
+            then not_failed_later | if . == "proven" then . else "own " + . end
+            else "unproven" end
+          elif $said != null and $digests[$case] != null and $said.digest != $digests[$case]
+            then "words \($said.run)"
+          else "proven" end
+      elif ($manual | index($case)) != null then passed_later
       else "unproven" end' 2>/dev/null)"
     case "$verdict" in
       proven) ;;
       lost) lost="$lost $case_id" ;;
       unpassed) unpassed="$unpassed${unpassed:+,} $case_id" ;;
       "unpassed "*) unpassed="$unpassed${unpassed:+,} $case_id (${verdict#unpassed })" ;;
+      "own unpassed") own="$own${own:+,} $case_id" ;;
+      "own unpassed "*) own="$own${own:+,} $case_id (${verdict#own unpassed })" ;;
       "words "*) reworded="$reworded${reworded:+,} $case_id (as recorded in ${verdict#words })" ;;
       *) unproven="$unproven $case_id" ;;
     esac
@@ -2493,6 +2516,8 @@ qa_failures_proven() {
   [ -z "$unproven" ] || reason="without an end-to-end test seen red, then green:$unproven"
   [ -z "$unpassed" ] || reason="${reason:+$reason; }of a case /qa marks manual, not passed by "\
 "a later /qa on other work:$unpassed"
+  [ -z "$own" ] || reason="${reason:+$reason; }that was the tests' own, with no later /qa on "\
+"other work that does not fail it:$own"
   [ -z "$lost" ] || \
     reason="${reason:+$reason; }lost its end-to-end test after /qa failed it:$lost"
   [ -z "$reworded" ] || \
@@ -2502,7 +2527,8 @@ qa_failures_proven() {
 "fix it — the case says what is to be seen, so this is no question: mark the case with its "\
 "test (e2e: \`<test>\`), see it fail in a run of $task_id made after /qa recorded it, or on the "\
 "version /qa failed (e2e-gate.sh before .review/runs/before-$task_id $task_id <test-file>...), "\
-"then pass; "\
+"then pass; where the tests alone were wrong and are mended, that command says so, and the "\
+"next /qa that passes the case proves it; "\
 "a defect this task did not bring and does not fix now goes to the task of the tracker that "\
 "takes it, named in its case (— task: T-nnn), and that task writes its test; "\
 "a case no end-to-end test can see, which /qa marks — manual: <why>, is proven by the next /qa "\
