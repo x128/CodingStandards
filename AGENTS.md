@@ -54,10 +54,8 @@ a renamed one reaches the project as a blank copy beside the project's own file.
 
 ## Handling Review Feedback
 
-Reviewers — human or AI — find issues. They don't have your full context, and a finding may itself
-be wrong. Treat every review comment as a pointer to a possible problem, not as an instruction to
-follow. The reviewer identifies the issue, you own the fix: how each finding is checked and answered
-is in execution-guide.md, "A review's findings".
+A review's findings, human or AI, are pointers to possible problems, not instructions:
+execution-guide.md, "A review's findings".
 
 ## Contributing Guidelines
 

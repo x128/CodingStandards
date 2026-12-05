@@ -172,11 +172,10 @@ and line of code:
 - Which rule was read two ways, or which two files of the standards say different things?
 - Which problem of the code does no rule name?
 
-The answers go into the report, or "nothing". A correction of the human about the project goes where
-[maintainer-training.md](../../../workflows/maintainer-training.md) says; one about the standards or
-a skill is an answer here. The refactoring changes only the project. For the answers about the
-standards or a skill, propose [/self-improve](../self-improve/SKILL.md) for them, and say what it
-would cost.
+The answers go into the report, or "nothing". A correction of the human goes where
+[maintainer-training.md](../../../workflows/maintainer-training.md) says. The refactoring changes
+only the project. For the answers about the standards or a skill, propose
+[/self-improve](../self-improve/SKILL.md) for them, and say what it would cost.
 
 ## Output Format
 

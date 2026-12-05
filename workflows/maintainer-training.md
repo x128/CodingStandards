@@ -1,20 +1,13 @@
 # Maintainer Training
 
 > How to stop making the same mistake twice.
->
-> The user says something is wrong. That becomes a line in a file. The file gets
-> read the next time the same situation comes up.
 
 ---
 
 ## Why a file
 
-Everything worked out during a session disappears when the window closes. A
-correction that was only said in the conversation is gone the same day, and the
-same mistake comes back tomorrow.
-
-A file in git is the only place it survives. That is the whole reason this
-document exists.
+A correction that was only said is gone when the session ends; a file in git is the only place it
+survives.
 
 **"Remembered" is not a place.** Assistant-side memory — a memory directory, a
 `MEMORY.md`, any store the tool writes on its own — sits on one machine, outside
@@ -28,20 +21,22 @@ never offer to.
 
 1. **Write down what they said** right away, where the next session reads it: for a project, what is
    decided in its requirements or, on how its code is made, in its `AGENTS.md`, what is still open
-   in the task that waits on it; for these standards, into the file the table below names. The rule
-   itself goes into its file once the user agrees with its wording.
+   in the task that waits on it. The rule itself goes into its file once the user agrees with its
+   wording. In a project, a correction of how you worked by these standards is, unasked, in the
+   reply that admits it, a new issue in `x128/CodingStandards-Experiments`, its link given: what you
+   did, what went wrong, which document led there; where you cannot write there, tell the user. A
+   project's copy of the standards is never edited.
 
 2. **Work out *when* it happened — not what it was about.** While installing a compiler? While
    writing the report? While looking for bugs in the code? While running git?
 
-3. **Put the rule in the file that gets read at that point.**
+3. **Put the rule in the file that gets read at that point**; in a project, name the file of these
+   standards in the issue.
 
-4. **Have it committed**: a rule of these standards by the user, in their own repository; a rule of
-   `.review/` by the user too, or in the task's commit where the project's `.review/land.conf` says
-   `WITH_RECORDS=yes` (task-loop.md, "Landing"). A rule that is not committed lasted one session.
-
-Step 2 is the one that goes wrong. A rule about writing reports, put into the
-document about reviewing code, will never be read while writing a report.
+4. **Have it committed**: a rule of these standards in their own repository, in a project through
+   the issue; a rule of `.review/` by the user, or in the task's commit where the project's
+   `.review/land.conf` says `WITH_RECORDS=yes` (task-loop.md, "Landing"). A rule that is not
+   committed lasted one session.
 
 | It happened while | The rule goes in |
 |---|---|
@@ -123,14 +118,3 @@ after one project turns one project's accident into everyone's rule. Fixing a
 line already here is not that. Wrong means two documents here say different
 things, or a project followed a line here and got a result these documents call
 a mistake.
-
----
-
-## Checklist
-
-- [ ] The correction is written in a file, not only said in the conversation
-- [ ] Filed by when it happens, not by what it is about
-- [ ] No "not yet" was turned into a rule
-- [ ] Nothing was counted or scored
-- [ ] Nothing decided for the user whether they look
-- [ ] Nothing was copied into `CodingStandards/` out of a single project

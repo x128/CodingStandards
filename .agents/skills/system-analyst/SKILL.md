@@ -28,7 +28,8 @@ on any level from what can be known, and asks the user only what cannot be known
      gets from that behaviour is the feature. What the feature is for is the goal. Each step up is a
      guess about intent: write it and mark it `Decided by: agent`.
    - *Downward from a goal or a feature.* Choose the feature or the exact behaviour that meets it.
-     Where the choice changes what a user gets and nothing above settles it, it is a question.
+     Where the choice changes what a user gets and nothing above settles it, it is a question; so is
+     the look of an element a licence or a store demands, the demand written with its source.
    - *From the user's words.* What they want is a goal; what a user can do is a feature; exact
      behaviour is a system requirement; what must hold whatever the features are is a policy. Write
      what they said on the level it belongs to, and nothing they did not say.

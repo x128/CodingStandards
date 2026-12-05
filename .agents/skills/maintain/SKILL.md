@@ -143,10 +143,12 @@ told, only this:
   `qa/test-cases.md` says it — or two of them disagree, and the reasonable answers differ noticeably
   in what the user gets or what it costs. One reasonable answer is no question: take it, write it
   where it belongs, say it in the report. A behaviour that is written is no question: a defect
-  against it is fixed, or goes to a task (step 6).
+  against it is fixed, or goes to a task (step 6). The look and place of an element a licence or a
+  store demands is never one answer.
 - **Beyond what was agreed**: a price, a scope or a risk the task did not have — a refactor first, a
   file outside the scope that widens what the task covers, a library the plan does not name, a merge
-  without a check that `/qa` could not make after the loop tried again.
+  without a check that `/qa` could not make after the loop tried again. Where it serves the
+  product's main goal, recommend the check, not the merge.
 - **The work does not converge**: a script read a circle — the same finding or the same failing case
   came back after its fixes, or the same red check after the cause the loop found — or you cannot
   tell what to do next after finding out.
@@ -173,7 +175,7 @@ check alone is never a question.
 
 Never a question: how the code is written; tidying the working tree after a merge; what the
 description of a tool tells an agent to ask. A correction of the user that is to hold from now on
-goes into the project's standards or its tracker, not only into the assistant's memory.
+goes at once where maintainer-training.md says, never into the assistant's memory.
 
 ### Rules
 

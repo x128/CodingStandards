@@ -23,12 +23,12 @@ gets past it is a defect of this skill too, and the skill is corrected and repla
 
 It reads the project's requirements and tracker where there are; without a tracker the task's exit
 criteria are those the user gave, in the pull request's description at the pull request levels. It
-needs a simulator, emulator or device for each platform
-the project ships, taken with `device.sh take` and given back with `device.sh release`; `ffmpeg`;
-and the platform's command-line tools (`xcrun simctl`, `adb`). A check whose tool or device is
-missing is reported as not checked, never as passed. A check that can be made only once the change
-is merged — a build of the base branch, a job that runs when the pull request closes — is reported
-as after the merge, with why and with the check that will be made then.
+needs a simulator, emulator or device for each platform the project ships, taken with
+`device.sh take` and given back with `device.sh release`; `ffmpeg`; and the platform's command-line
+tools (`xcrun simctl`, `adb`). A check whose tool or device is missing is reported as not checked,
+never as passed. A check that can be made only once the change is merged — a build of the base
+branch, a job that runs when the pull request closes — is reported as after the merge, with why and
+with the check that will be made then.
 
 ## Instructions
 
@@ -120,7 +120,12 @@ device, it takes the platform with `CodingStandards/templates/review/lib/device.
 which waits while a run of the end-to-end tests, or a check of another copy of the project, is on
 it; it takes it again to keep it, and the last check gives it back with
 `device.sh release <platform>`. A device is switched off only with `device.sh off`, never another
-way.
+way. A device of the user's own: execution-guide.md, "The user's own device".
+
+**Measuring.** Smoothness and the frame rate are checked only on a real device of the class the
+requirements name, never on a simulator. A measurement repeats what the user or the requirement
+described, under the heaviest load — an empty cache, data not seen before, the fastest gestures —
+with its scenario written beside the result.
 
 **Recording a transition.** A screenshot after a transition shows where it ended, not what the
 user saw on the way.
@@ -223,8 +228,9 @@ task — is a defect of this skill as well as of the code.
 3. **Correct where it went wrong**: this file when a check missed it, a case was never written or
    `/qa` did not see how far the change reaches; `/maintain`, where it asks the author what the
    change may affect, when that account left the place out; the general instruction that would have
-   caught it, never the single case (maintainer-training.md). The standards are committed by the
-   user, in their own repository.
+   caught it, never the single case. In a project the correction is an issue, never an edit of the
+   project's copy of the standards (maintainer-training.md), and the replay is made where the issue
+   is taken up.
 4. **Replay**: run the skill on the commit that still has the defect and see the defect reported.
    A correction that was not replayed is a guess.
 5. **Replay the other cases** of `qa/test-cases.md` that got past `/qa` too, so that the correction
@@ -238,8 +244,8 @@ task — is a defect of this skill as well as of the code.
 - Take another version of the code out into a folder of its own, break code only there, and delete
   it and its builds once the run no longer needs them
 - Write recordings, frames and reports under `.review/runs/` when the project has `.review/`, and
-  otherwise under a temporary directory; write `qa/test-cases.md`; correct this file, or
-  `/maintain`, after a defect got past
+  otherwise under a temporary directory; write `qa/test-cases.md`; outside a project, correct this
+  file, or `/maintain`, after a defect got past
 - At every level, read `pr-post.sh work` and run `pr-post.sh qa <qa-dir>`
 - The working tree's source and tests: read only — QA reports, the work is done elsewhere
 - Git: read-only (`status`, `diff`, `log`, `show`, `ls-tree`, `cat-file`)
