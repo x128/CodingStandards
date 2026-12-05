@@ -196,7 +196,9 @@ System diagram (ASCII), component descriptions, key interfaces.
   Step 2 says. Post-MVP uses `F-NNN`. No descriptions here.
 - **Research**: a study that an epic needs is a task of that epic, before the tasks that use it.
   Research that no epic needs yet, such as competitors, market or pricing, is an epic of its own,
-  `Research`
+  `Research`. A choice the product's main goal rests on — the engine, the database — is such a study
+  (`/research`): the candidates tried on the target device against the goal's numbers, the decision
+  the product owner's
 - **No week numbers** in epic names
 - **Theoretical foundation** (ML/AI projects): generate THEORY.md via the `/theory` skill
 
@@ -504,15 +506,9 @@ Create the project-level artifacts that complete the planning process.
    exists.** They are the first commit: the user's, or at the full cycle the agent's, through a pull
    request merged once its checks pass (task-loop.md, "Setting the Loop Up", step 7).
 
-   **The failure to guard against is planning that never leaves the conversation.** Steps 0–3 can be
-   run entirely in dialogue: the questions get asked, the answers are good, a complete plan takes
-   shape, `AGENTS.md` gets written from it, and the code starts. The plan is real to everyone
-   present — and it is gone when the session ends. Nothing was forgotten or dropped; it was simply
-   never a file. **A plan that exists only in a session's context does not exist.**
-
-   What survives is an `AGENTS.md` listing features nobody built, and no record anywhere of whether
-   they were cut, deferred, or just not reached yet. The next person — or the next session — cannot
-   tell a defect from unstarted work, and will report the second as the first.
+   **A plan that exists only in a session's context does not exist.** What survives is an
+   `AGENTS.md` listing features nobody built, and the next session cannot tell a defect from work
+   never started.
 
    If you find a project in that state (`AGENTS.md` or `CLAUDE.md` and code, no requirements, no
    plan, no tracker), offer to reconstruct Steps 1–2 from what was built, as work of its own, and

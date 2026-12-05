@@ -97,43 +97,16 @@ that builds a throwaway repository in a temporary folder and deletes it
 the remotes. The same goes for `gh`: never `gh pr create`, `merge`, `close` or `edit`, `gh api`, or
 `gh repo`; `gh pr view`, `gh pr checks` and `gh auth status` only read.
 
-This includes tidying up. A messy `git status` after moving files is the
-user's to read, not yours to clean. Staging is part of how the user reviews
-work: `git add` on their behalf empties `git diff` and destroys the review
-they were about to do.
+This includes tidying up and staging: `git add` on the user's behalf empties the `git diff` they
+review. A git command is not pasted into a reply either, unless they ask for one: say which files
+changed and what is in each.
 
-**Do not hand over the command either.** `git add …` or `git commit -m …`
-pasted into a reply is blind: the user cannot see from it what would be staged
-or what would land, and a stray keystroke runs it. It also assumes they commit
-from a terminal.
+### The loop's landing
 
-Say what changed instead — which files, and what is in each — and stop there.
-They commit in their own tool, where staging is visible before it happens.
-Print a git command only when they ask for one.
-
-### The loop's landing: `land.sh`, `publish.sh` and `pr-post.sh`
-
-Where the answer to "Who writes to git" says so, the loop commits — that is the point of the
-maintainer role — and, as far as it says, pushes, opens a pull request and merges it. It does so
-through two scripts, and writes on a pull request through a third. The answer is the permission:
-`/maintain --init` writes it to `.review/land.conf`, and one line there revokes it. `land.sh`
-refuses unless eight conditions hold, stages *and commits* only the task's declared files, the files
-the loop keeps as it goes (the tracker, the test cases), the end-to-end harness the task changed,
-and, where `land.conf` says `WITH_RECORDS=yes`, the owner's files and the loop's records; it has no
-code path for push, amend or force, and the only branch it may create or move to is `task/<id>`.
-`publish.sh` has no code path for commit, amend or force, and publishes only what landings made.
-Where the loop opens a pull request, `land.sh` commits the work once the project's checks pass,
-before the review; at `merge` `publish.sh` merges it with squash only once the review, the
-end-to-end tests and `/qa` on the pull request, and the answers there, meet the merge contract, and
-at `pr` `publish.sh --check` says it is ready for the user to merge; `pr-post.sh` writes their
-results on the pull request and has no code path for push, commit or merge. The loop reaches main
-only through a pull request, never a direct commit
-([task-loop.md § Landing](./task-loop.md#landing)).
-
-Everything about the loop's landing is what makes it different from an agent running `git commit`:
-it is delegated in advance, narrow in what it can do, revocable, and auditable in the commit
-trailers. **Nothing generalizes from it.** Below the full cycle, in a chat session and everywhere
-outside the loop, git is read-only for agents — including "just staging" and "just tidying up".
+Where the answer to "Who writes to git" says so, the loop commits and, as far as it says, pushes,
+opens a pull request and merges it — only through `land.sh`, `publish.sh` and `pr-post.sh`
+([task-loop.md § Landing](./task-loop.md#landing)). **Nothing generalizes from it.** Below the full
+cycle, in a chat session and everywhere outside the loop, git is read-only for agents.
 
 ### The task boundary belongs to the user
 
@@ -167,6 +140,14 @@ worse next to the skill ([measured.md](../.agents/skills/write/measured.md)).
 - **Each option says something the others do not, and its label keeps it**: who does what, as a
   phrase, never one word cut out of it. Two wordings of one meaning are not a choice; take the one
   the user already used, and do not ask.
+
+### The user's own device
+
+A device of the user's own, not one the project keeps for checks, is theirs: installing, recording
+and driving each need their yes, given for a term — this once, this session, today — that every
+agent using it is told and that is not asked again. A step only they can do at a certain moment is a
+question that waits: a recording started before the answer, or one where nothing happened, is a
+check not made, never their fault.
 
 ### Work given to other agents
 
@@ -217,12 +198,3 @@ is accepted before picking up the next one.
 
 A task is done when all its exit criteria are met and its behavior is covered by
 tests. If a criterion can't be verified, flag it — don't skip it silently.
-
----
-
-## Why
-
-- Small, reviewed increments catch mistakes early
-- Each commit is a clean, reviewable unit of work
-- The user stays in control of what enters the repository
-- Rolling back a single task is trivial
