@@ -86,7 +86,7 @@ and needs no override.
 | `review/lib/pr-post.sh` | submodule | The only thing that writes on a task's pull request apart from opening and merging it: statuses, the review with its findings and verdicts, answers, replies to people, the `/qa` report, the description; and reads what people wrote that is not settled (`comments`) and the work as it is (`work`) |
 | `review/lib/e2e-gate.sh` | submodule | The end-to-end tests: runs `.review/e2e.sh` once per platform the tree ships, or records that a change does not reach the app, and writes the result the review and the landing read; not overridable |
 | `review/lib/common.sh` | submodule | Tree fingerprint, fail-closed counts, config read as data, branch, remote and base branch, the conditions `land.sh` and `publish.sh` share |
-| `review/lib/selftest.sh` | submodule | `review.sh`, `land.sh`, `publish.sh`, `pr-post.sh` and `update.sh` on throwaway repositories with fixed answers; run after changing any of them, the schemas or the decision rules |
+| `review/lib/selftest.sh` | submodule | `review.sh`, `land.sh`, `publish.sh`, `pr-post.sh` and the root's `update.sh` on throwaway repositories with fixed answers; run after changing any of them, the schemas or the decision rules |
 | `review/lib/setup-check.sh` | submodule | Whether the loop is set up, over the whole set it needs to run, naming each part that is missing; `/maintain` runs it before task work |
 | `review/lib/update.sh` | submodule | Hands over to `update.sh` at the root of the standards, for the revisions that kept the update here |
 | `review/lib/device.sh` | submodule | The hold on a platform for a check that drives a device by hand: take, switch a device off, release, and who holds each platform |
