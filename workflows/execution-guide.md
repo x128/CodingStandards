@@ -28,8 +28,8 @@ run as a completed one.
 
 ## One Task at a Time
 
-In a session tasks are executed **one at a time**, never batched into one work unit; tasks that wait
-on no other run at once in sessions of their own ("Work given to other agents").
+An agent does **one task at a time**, never several batched into one work unit; tasks that wait on
+no other run at once ("Work given to other agents").
 
 The shape of every task:
 
@@ -107,9 +107,7 @@ work, not the text; rules for the text were measured to make messages worse next
 ([measured.md](../.agents/skills/write/measured.md)).
 
 - **During long work, say what runs and what comes next** when a step starts or ends, in the user's
-  terms: what it does to their product, not a step name. Never leave the user without word. While a
-  question to them is open, write nothing that leaves them nothing new to decide: a new message
-  hides the question.
+  terms: what it does to their product, not a step name. Never leave the user without word.
 - **Keep working while the next step serves the request.** Ask only what the user must decide: what
   should be, where nothing written says it — a requirement, an exit criterion, a case of
   `qa/test-cases.md` — and a price or a scope beyond what was agreed. A question with one reasonable
@@ -138,13 +136,8 @@ Their assignment names the task and the standards they follow — these document
 that the standards lack goes to the user first. The one exception is a measurement of these
 standards, whose skill lists the rules its assignments add.
 
-Tasks that wait on no other run at once, each in a session and a work copy of its own where the tool
-has sessions; tasks that wait on one another go in one session, in order. Each goes through
-`/maintain`. The session that started them is the orchestrator: it starts them, passes their
-questions to the user and the user's answers back in the user's words, and sees that a result is so
-before it tells the user. It does not build, review or mend their work, nor clean up after them. The
-user is asked in one place, the orchestrator's; it writes when they have something to decide and
-when work is in main, without pull-request links or states.
+Tasks that wait on no other run at once: the session starts an agent for each, in a work copy of its
+own, and each goes through the loop.
 
 In a project with the task loop, each agent runs on the model and effort of its role in
 `.claude/agents.conf` (task-loop.md, "Models"), passed when it starts. Before agents start, the user

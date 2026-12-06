@@ -33,9 +33,10 @@ not offered again.
 
 Every piece of task work goes through this loop: a task of the tracker, or a wish of the user said
 in a sentence. Work already done at the user's request gets no task: it is committed as "Who writes
-to git" says. One task at a time: the work, the checks, the review, the fixes, the check as the
-user, the landing. The fixed steps are scripts. A script that stops says in its last line what is
-missing and whose turn it is: do what it says, and never do a script's work by hand.
+to git" says. One task at a time for an agent, and tasks that wait on no other at once, each by an
+agent in a work copy of its own: the work, the checks, the review, the fixes, the check as the user,
+the landing. The fixed steps are scripts. A script that stops says in its last line what is missing
+and whose turn it is: do what it says, and never do a script's work by hand.
 
 #### Who does what
 
@@ -173,10 +174,9 @@ does, never by its name: "the agent merges a finished task once its checks pass"
 A question says, in this order: what they decide, as two or more actions they can picture; why it is
 theirs — what is written nowhere and where you looked, what it costs, what repeats; what the loop
 already did; what stands still until they answer, and what goes on meanwhile. It is asked once.
-While it is open the loop does every step that does not depend on the answer, and writes nothing
-that leaves the user nothing new to decide. In a session another session started, a question goes to
-that session, and the answer it passes back in the user's words is the user's decision. A count, a
-second failure or a red check alone is never a question.
+While it is open the loop does every step that does not depend on the answer, and a later message
+names the open question in one line instead of asking it again. A count, a second failure or a red
+check alone is never a question.
 
 Never a question: how the code is written; tidying the working tree after a merge; what the
 description of a tool tells an agent to ask. A correction of the user that is to hold from now on
