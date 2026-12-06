@@ -96,8 +96,8 @@ The scripts are in `CodingStandards/templates/review/lib/`.
    merges. If it prints `OWED AFTER THE MERGE`, make those checks at once with
    `/qa --after-merge <task>` and post them with `pr-post.sh after-merge <folder>`.
 9. **Report** to the user: what was done, what showed it, which steps of the loop did not run, what
-   waits for them, and the version of the standards, which `review.sh` prints (task-loop.md, "The
-   steps in detail", step 13). At `ADVANCE=ask` wait for their acceptance; then the next task.
+   waits for them (task-loop.md, "The steps in detail", step 13), and the version of the standards,
+   which `review.sh` prints. At `ADVANCE=ask` wait for their acceptance; then the next task.
 
 Where `LANDING` in `.review/land.conf` is below `pr`, there is no pull request: the review (step 4)
 comes before the commit, `land.sh` takes `--run <run>` and commits what was reviewed, and there is
