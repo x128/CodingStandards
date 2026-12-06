@@ -85,19 +85,18 @@ standards_here() {
   case "$standards" in "$root"/*) printf '%s\n' "${standards#"$root"/}" ;; *) return 1 ;; esac
 }
 
-# The version of the standards the scripts run from, as `162 (d937c97)`: the number of
-# their commits, which grows with every change, and the revision. Nothing where the
-# scripts are not in a repository of the standards.
+# The version of the standards the scripts run from, as `1.4.2 (d937c97)`: the number in
+# the file VERSION at their root — major.minor.patch, raised with every merged change
+# (AGENTS.md) — and the revision. Nothing where the scripts are not in a repository of
+# the standards; the revision alone where it has no VERSION yet.
 standards_version() {
-  local standards count
+  local standards version
   [ "$(git -C "$LIB_DIR" rev-parse --show-prefix 2>/dev/null)" = templates/review/lib/ ] \
     || return 0
   standards="$(git -C "$LIB_DIR" rev-parse --show-toplevel 2>/dev/null)" || return 0
-  count="$(git -C "$standards" rev-list --count HEAD 2>/dev/null)" || return 0
-  # A shallow copy holds a part of the history: its count is no version.
-  [ "$(git -C "$standards" rev-parse --is-shallow-repository 2>/dev/null)" != true ] \
-    || count="not known in a shallow copy"
-  printf '%s (%s)' "$count" "$(git -C "$standards" rev-parse --short=7 HEAD 2>/dev/null)"
+  version="$(head -n 1 "$standards/VERSION" 2>/dev/null | tr -d '[:space:]')"
+  printf '%s(%s)' "${version:+$version }" \
+    "$(git -C "$standards" rev-parse --short=7 HEAD 2>/dev/null)"
 }
 
 # The files a project copies out of the standards and keeps as its own, by the templates

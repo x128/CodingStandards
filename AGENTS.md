@@ -11,6 +11,7 @@ CodingStandards/
 ├── README.md                  # the first page: how a project uses the standards
 ├── AGENTS.md                  # this file: what each document holds, how the repository is changed
 ├── update.sh                  # updates the standards in a project, run from the project's root
+├── VERSION                    # major.minor.patch
 ├── .githooks/                 # run update.sh when the commit of a project's copy is moved by hand
 ├── standards/                 # what the work must be like
 │   ├── clean-code.md          #   principles of clean code in any language
@@ -39,9 +40,8 @@ CodingStandards/
 └── tools/mdwrap.py            # line breaks of the Markdown at 100 columns: check, fill
 ```
 
-Language-specific standards (kotlin.md, kmp.md, swift.md, cpp.md) are per-stack. Everything else —
-including the review pipeline — is language-agnostic by design: only `gates.sh` and `e2e.sh` of
-`templates/review/project/` know what language a project is written in.
+Only the language standards and `gates.sh` and `e2e.sh` of `templates/review/project/` know a
+project's language.
 
 This repo is consumed as a submodule at `CodingStandards/`. Templates are split by ownership:
 `templates/review/lib/` runs from the submodule and is never copied or edited by host projects;
@@ -63,16 +63,16 @@ execution-guide.md, "A review's findings".
 - A rule stands in its guide in words; its BAD/GOOD example stands in
   `standards/examples/<guide>.md`, and the rule points at it by number
 - The rule in one sentence stands in `standards/checklists/<guide>.md`
-- Keep examples concise but realistic
-- Follow the existing section structure (Table of Contents, clear headers)
+- Every change raises `VERSION` in its own commit and is tagged `v<version>` at the merge: major
+  where a project must act by hand when it updates, minor where a rule or a script's behaviour
+  changes, patch for the rest
 
 ## Adding New Standards
 
 When adding a new language standard (e.g., `typescript.md`):
 1. Follow the structure of existing standards (kotlin.md, swift.md)
 2. Cover: Naming, Functions, Types, Error Handling, Async, Testing
-3. Include language-specific idioms and best practices
-4. Put its examples into `standards/examples/` and its rules in short into `standards/checklists/`
-5. Add it to README.md: a row of the table "Standards", as the standard of its stack, and a line of
+3. Put its examples into `standards/examples/` and its rules in short into `standards/checklists/`
+4. Add it to README.md: a row of the table "Standards", as the standard of its stack, and a line of
    the tree "Structure"
-6. Add it to the tree "Structure" of this file
+5. Add it to the tree "Structure" of this file

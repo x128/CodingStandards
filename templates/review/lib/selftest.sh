@@ -8187,7 +8187,7 @@ git init -q --bare -b main "$update_origin" && git clone -q "$update_origin" \
   cd "$WORK/update-author" && git config user.email selftest@example.com \
     && git config user.name selftest && mkdir -p templates/review/project templates/agents \
     && cp -R "$LIB_DIR" templates/review/lib && cp "$LIB_DIR/../../../update.sh" . \
-    && cp -R "$LIB_DIR/../../../.githooks" . \
+    && cp -R "$LIB_DIR/../../../.githooks" . && cp "$LIB_DIR/../../../VERSION" . \
     && printf 'one\n' >templates/agents/role.md \
     && printf '# stub\nexit 1\n' >templates/review/project/gates.sh \
     && printf '{"permissions": {"allow": ["Bash(a)"]}}\n' \
@@ -8249,11 +8249,14 @@ holds "and they are" [ "$(git -C CodingStandards config --local core.hooksPath)"
     && printf '%s\n' '# The threshold' THRESHOLD=major '# The paths' 'E2E_PATHS="app/*"' \
       '# The level' LANDING=off 'E2E_TRIES=3' '#' '#' '#' '# The runs' ASK_AFTER_RUNS=7 \
       NEW_NAME=1 MIN_FREE_GB=20 >templates/review/project/land.conf \
+    && printf '9.9.9\n' >VERSION \
     && git add -A && git commit -q -m newer && git push -q origin HEAD:main 2>/dev/null
 ) || fail_setup "newer update standards"
 update "an update moves the standards to the head of their origin" 0 "── the standards in CodingStandards/ moved from"
 holds "the submodule is there" [ "$(git -C CodingStandards rev-parse HEAD)" = \
   "$(git -C "$WORK/update-author" rev-parse HEAD)" ]
+says "the update says from which version to which it moved" \
+  ", version $(head -n 1 "$LIB_DIR/../../../VERSION") → 9.9.9" "$WORK/update.log"
 holds "its own move of the standards runs no hook: the templates are carried once" \
   [ "$(grep -c 'the standards in CodingStandards/ moved from' "$WORK/update.log")" = 1 ]
 says "a changed role is carried" "     .claude/agents/role.md" "$WORK/update.log"
@@ -8320,10 +8323,11 @@ update_land() {
 }
 git switch -q -c work || fail_setup "update-project branch"
 update_review "the update is reviewed as a task"
+standards_now="$(cat CodingStandards/VERSION) ($(git -C CodingStandards rev-parse --short=7 HEAD))"
 says "the review says which version of the standards it runs from" \
-  "── standards: version 2 ($(git -C CodingStandards rev-parse --short=7 HEAD))" "$WORK/run.log"
+  "── standards: version $standards_now" "$WORK/run.log"
 holds "and its run records it" jq_true --arg version \
-  "2 ($(git -C CodingStandards rev-parse --short=7 HEAD))" '.standards == $version' \
+  "$standards_now" '.standards == $version' \
   "$last_run/meta.json"
 cp .review/land.conf "$WORK/land.conf.carried"
 printf 'THRESHOLD=nit\n' >>.review/land.conf
@@ -8352,7 +8356,7 @@ holds "prints no git add of it" \
 update_land "the update lands, with a removal that is staged already" 0 "landed T-001"
 landed_files="$(git show --no-renames --name-only --format= HEAD)"
 holds "its commit names the version of the standards" \
-  grep -q '^Standards: 2 (' <<<"$(git log -1 --format=%B)"
+  grep -q "^Standards: $(cat CodingStandards/VERSION) (" <<<"$(git log -1 --format=%B)"
 for file in CodingStandards .claude/agents/role.md .review/land.conf .review/new.example.json \
   .review/agents.conf .claude/agents.conf; do
   holds "its commit holds $file" grep -qxF "$file" <<<"$landed_files"
