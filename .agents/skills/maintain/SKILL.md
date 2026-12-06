@@ -95,9 +95,9 @@ The scripts are in `CodingStandards/templates/review/lib/`.
    holds and otherwise names what is missing. With `LANDING=pr` it is `--check`, and the user
    merges. If it prints `OWED AFTER THE MERGE`, make those checks at once with
    `/qa --after-merge <task>` and post them with `pr-post.sh after-merge <folder>`.
-9. **Report** to the user: what was done, what showed it, what waits for them, and the version of
-   the standards, which `review.sh` prints (task-loop.md, "The steps in detail", step 13). At
-   `ADVANCE=ask` wait for their acceptance; then the next task.
+9. **Report** to the user: what was done, what showed it, which steps of the loop did not run, what
+   waits for them, and the version of the standards, which `review.sh` prints (task-loop.md, "The
+   steps in detail", step 13). At `ADVANCE=ask` wait for their acceptance; then the next task.
 
 Where `LANDING` in `.review/land.conf` is below `pr`, there is no pull request: the review (step 4)
 comes before the commit, `land.sh` takes `--run <run>` and commits what was reviewed, and there is
@@ -137,11 +137,11 @@ script names it or a step is not clear, not before every task.
 
 ### What goes to the user
 
-The loop goes on by itself wherever it can name no decision of the user's. A script that stops for
-the user says so in a line `For the user, <why it is theirs>: <what they decide or do>`; every other
-stop is the loop's, with its next step in the line `The loop goes on: …` where the script names one,
-and is done without a question. Where no script speaks, the same list holds. The user is asked, or
-told, only this:
+The loop goes on by itself wherever it can name no decision of the user's, and says nothing of how a
+task goes: the user hears of it when it is done. A script that stops for the user says so in a line
+`For the user, <why it is theirs>: <what they decide or do>`; every other stop is the loop's, with
+its next step in the line `The loop goes on: …` where the script names one, and is done without a
+question. Where no script speaks, the same list holds. The user is asked, or told, only this:
 
 - **What should be**, where it is written nowhere — no requirement, exit criterion or case of
   `qa/test-cases.md` says it — or two of them disagree, and the reasonable answers differ noticeably
@@ -166,7 +166,7 @@ told, only this:
 - **The finished task**, at `ADVANCE=ask`.
 
 When the first line of `review.sh` says the standards are behind their origin, the review goes on
-and the user is told once: whether to update is theirs. When they say so,
+and the user is told once, in the task's report: whether to update is theirs. When they say so,
 `CodingStandards/update.sh` makes the update and says what follows. A setting is told by what it
 does, never by its name: "the agent merges a finished task once its checks pass", not
 `LANDING=merge`.
@@ -184,7 +184,6 @@ goes at once where maintainer-training.md says, never into the assistant's memor
 
 ### Rules
 
-- A partial run is never shown as a loop run; say which steps were skipped.
 - `--dry-run` runs every step with `land.sh --dry-run`, to show the files and the message that
   would land; at the pull request levels the review then reviews the uncommitted work as at `push`,
   and nothing is posted.
@@ -192,8 +191,6 @@ goes at once where maintainer-training.md says, never into the assistant's memor
   far as the answer to "Who writes to git" allows. Outside a task, at the full cycle, the agent's
   own git is free, and the base branch takes changes only through a pull request
   (execution-guide.md, "Who writes to git").
-- Only accepted findings reach whoever does the work.
-- Reviewer and maintainer each work in a fresh session (task-loop.md, "Role separation").
 - An objection of the user at a task boundary goes to `/policy`.
 - When in doubt about advancing, ask.
 - Where the loop is not set up it is not imitated by hand: it is set up, or said not to be.

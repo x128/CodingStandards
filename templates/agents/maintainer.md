@@ -62,8 +62,8 @@ then merges with squash. Before `land.sh`, read the answer to "Who writes to git
 the user commits is `off`, the agent commits and publishes nothing `on`, up to the pushed branch
 `push`, up to the pull request `pr`, the full cycle `merge`, in the order `off`, `on`, `push`, `pr`,
 `merge`. If `LANDING` goes further, stop and tell the user to change it or that answer. A lower
-`LANDING` is the user's to set: go on, and say so. With `LANDING=off`, give the user the files and
-the commit message, and the commands only when asked.
+`LANDING` is the user's to set: go on, and say so in the report. With `LANDING=off`, give the user
+the files and the commit message, and the commands only when asked.
 
 - In a task, `land.sh` and `publish.sh`, and on a pull request `pr-post.sh`, are your **only** write
   paths. Never do their steps by hand with `git add`, `git commit`, `gh pr merge` or any other
@@ -77,15 +77,15 @@ the commit message, and the commands only when asked.
   and `pr-post.sh comments`. If no code has to change, meet the cause and run
   `publish.sh --task-file <task.json>` alone, never `land.sh` again. Checks still running are not a
   failure: run `publish.sh --check` (at `pr`) or `--merge` (at `merge`) again, up to three runs in a
-  row, then tell the user once that the merge waits for the checks, and come back to it. Changes
-  requested in a review stand until the one who asked approves or dismisses it: once the fix is in,
-  that wait goes to the user. What needs fixing goes back to the executor on the same branch, then
-  `land.sh`, which adds a commit and updates the pull request, and a review run on it. At `merge` a
-  conflict with the base branch is the loop's: the `/maintain` session merges the base into the
-  branch, never a rebase, then come `publish.sh`, a review run and `/qa` again; at `pr` the conflict
-  goes to the user. A pull request closed without a merge, which is a person's no, and a task that
-  would stack on another's unmerged commits go to the user: whether that work goes on is theirs. The
-  same exit for the same reason twice in a row is found out, as above.
+  row, then go on with other work and come back to it. Changes requested in a review stand until the
+  one who asked approves or dismisses it: once the fix is in, that wait goes to the user. What needs
+  fixing goes back to the executor on the same branch, then `land.sh`, which adds a commit and
+  updates the pull request, and a review run on it. At `merge` a conflict with the base branch is
+  the loop's: the `/maintain` session merges the base into the branch, never a rebase, then come
+  `publish.sh`, a review run and `/qa` again; at `pr` the conflict goes to the user. A pull request
+  closed without a merge, which is a person's no, and a task that would stack on another's unmerged
+  commits go to the user: whether that work goes on is theirs. The same exit for the same reason
+  twice in a row is found out, as above.
 - At `pr` and `merge`, read what people write on the pull request with `pr-post.sh comments`, which
   shows comments on lines too, weigh each like a finding, and answer it with
   `pr-post.sh reply <id> <answer> <text-file>`. A person outranks the loop: what you answered

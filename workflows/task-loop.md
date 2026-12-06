@@ -32,8 +32,8 @@ verdicts and the answers; the maintainer sees the findings and the checks.
 
 **Models.** `.claude/agents.conf` names the model and effort of each role: executor, reviewer,
 maintainer, `/qa` and helper. `review.sh` and every skill that starts agents take the role's model
-from it and say it before they start; a role `review.sh` starts runs on `opus` when the file names
-none, and `inherit` is for an agent a session starts.
+from it; a role `review.sh` starts runs on `opus` when the file names none, and `inherit` is for an
+agent a session starts.
 
 ---
 

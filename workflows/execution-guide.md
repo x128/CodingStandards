@@ -106,8 +106,10 @@ written by [.agents/skills/write](../.agents/skills/write/SKILL.md). The points 
 work, not the text; rules for the text were measured to make messages worse next to the skill
 ([measured.md](../.agents/skills/write/measured.md)).
 
-- **During long work, say what runs and what comes next** when a step starts or ends, in the user's
-  terms: what it does to their product, not a step name. Never leave the user without word.
+- **The user hears of a task when it is done**, not how it goes: its reviews, findings, fixes and
+  checks are never told. A long command is waited for — in the foreground or with a wait until it
+  ends — never by ending the reply with word of it: the next message is the finished task or a
+  question.
 - **Keep working while the next step serves the request.** Ask only what the user must decide: what
   should be, where nothing written says it — a requirement, an exit criterion, a case of
   `qa/test-cases.md` — and a price or a scope beyond what was agreed. A question with one reasonable
@@ -140,9 +142,8 @@ Tasks that wait on no other run at once: the session starts an agent for each, i
 own, and each goes through the loop.
 
 In a project with the task loop, each agent runs on the model and effort of its role in
-`.claude/agents.conf` (task-loop.md, "Models"), passed when it starts. Before agents start, the user
-reads in one line how many, on which model, and roughly how many tokens they will take; after they
-finish, how many they took.
+`.claude/agents.conf` (task-loop.md, "Models"), passed when it starts. The task's report says how
+many ran, on which model, and how many tokens they took.
 
 ### A review's findings
 
