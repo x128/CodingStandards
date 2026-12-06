@@ -359,14 +359,15 @@ through_claude() {
 through_claude "with no agents.conf every role runs on opus" 0 \
   "models: reviewer opus, maintainer opus"
 check "a role with no line starts claude with --model opus" 0 \
-  "-p --model opus --allowedTools Read --output" 0 "$WORK/claude-args"
+  "-p --model opus --tools Read --allowedTools Read --output" 0 "$WORK/claude-args"
 mkdir -p .claude && printf 'MAINTAINER=inherit\n' >.claude/agents.conf
 through_claude "inherit is refused for a role review.sh starts" 1 "with no session to inherit from"
 printf 'REVIEWER=opus \t high   # reviews the change\nMAINTAINER=sonnet\n' >.claude/agents.conf
 through_claude "the model of each role is printed before the run" 0 \
   "models: reviewer opus high, maintainer sonnet"
 check "the reviewer starts with the model and effort of its role" 0 \
-  "-p --model opus --effort high --allowedTools Read,Grep,Glob,Bash" 0 "$WORK/claude-args"
+  "-p --model opus --effort high --tools Read,Grep,Glob,Bash --allowedTools Read,Grep,Glob,Bash" \
+  0 "$WORK/claude-args"
 check "the run records the command of each role" 0 \
   '"reviewer": "claude -p --model opus --effort high' \
   0 "$(ls -d .review/runs/* | tail -1)/meta.json"
@@ -2213,9 +2214,10 @@ rm -rf .review/runs/0-qa-T-020-items
 # What /qa left, and whose it is. After every /qa, at every level, pr-post.sh qa <qa-dir>
 # checks the record and prints what each thing /qa left needs next, with a last line that
 # says whose turn it is. A failing case says what is to be seen, so it is the loop's to
-# fix, however often /qa was red; the same case failing on three works, each after a fix,
-# is the user's, and so is what nothing written describes: there, right after /qa, the
-# question is said and asked, and a landing names it and does not ask it again. Below the
+# fix, however often /qa was red; where the same case failed on three works, each after a
+# fix, it sends the loop to what /qa saw each time, and review.sh says whose the stop is.
+# What nothing written describes is the user's: there, right after /qa, the question is
+# said and asked, and a landing names it and does not ask it again. Below the
 # pull request levels it posts nothing and says where the report stays.
 qa_says() {
   local name="$1" expected_exit="$2" expected_line="$3" qa_dir="$4"
@@ -2261,16 +2263,15 @@ never_says "a third failing /qa of other cases names no user" "For the user"
 for work in w1 w2 w3; do
   qa_record T-024 "$work" "{\"failures\": [{\"case\": \"TC-002\"}], \"work\": \"$work\"}"
 done
-qa_says "the same case failing in three /qa, each on other work, is the user's" 0 \
-  "   For the user, the work does not converge: TC-002 failed again after each of 2 fixes" \
+qa_says "the same case failing in three /qa, each on other work, is read before another fix" 0 \
+  "; it failed again after each of 2 fixes: before another fix, read what /qa saw each time" \
   .review/runs/0-qa-T-024-w3
-says "it says what the user decides" \
-  "whether to go on trying, to stop the task here, or to change what the case expects"
+says "it still says how the case is fixed" "   The loop goes on: fix TC-002 — it is no question"
 says "it lists the three /qa" \
   "it failed in 3 /qa of this task, each on other work: 0-qa-T-024-w1, 0-qa-T-024-w2, 0-qa-T-024-w3"
-says "and how the review runs once they decided to go on" \
-  "; when they decide to go on, review.sh runs once more with --past-limit --user-decided"
-never_says "nothing sends the loop on with that case" "The loop goes on"
+says "and says that review.sh stops the task there" \
+  "review.sh stops the task there and says whose the stop is"
+never_says "nothing of it is the user's yet" "For the user"
 for name in first second third; do
   qa_record T-025 "$name" '{"failures": [{"case": "TC-002"}], "work": "w1"}'
 done
@@ -2296,8 +2297,8 @@ qa_says "beside them two works that are known count as two" 0 \
   .review/runs/0-qa-T-040-fifth
 never_says "and two are no circle" "For the user"
 qa_record T-040 sixth '{"failures": [{"case": "TC-002"}], "work": "w3"}'
-qa_says "a third work that is known is the circle" 0 \
-  "   For the user, the work does not converge: TC-002 failed again after each of 2 fixes" \
+qa_says "a third work that is known is the third failure" 0 \
+  "; it failed again after each of 2 fixes: before another fix, read what /qa saw each time" \
   .review/runs/0-qa-T-040-sixth
 double_tap='"behaviour_without_requirement": [{"what": "a double tap on a shelf opens it twice",
   "where": "Shelves"}]'
@@ -3358,9 +3359,10 @@ round "and so is --user-decided" 1 "--user-decided goes with --past-limit" \
 
 # A case of /qa in a circle. review.sh reads the /qa records of the task too, and counts as
 # pr-post.sh qa does: a case the newest /qa failed that has failed on three works, each
-# after a fix, stops the task, and that is the user's. Once they decided to go on the
-# reviews run until the next /qa: one that fails the case again brings the stop back, one
-# that does not ends it.
+# after a fix, stops the task. The first time the stop is the loop's: one case names
+# several things the user sees, and three failures may be three defects, each fixed. The
+# loop passes it with its reason, and the count starts again: three more works on which
+# the case fails after that are the user's.
 failing() { printf '{"failures": [{"case": "%s"}], "work": "%s"}' "$1" "$2"; }
 qa_record T-074 w1 "$(failing TC-001 w1)"
 qa_record T-074 w2 "$(failing TC-001 w2)"
@@ -3368,7 +3370,8 @@ round "a case that failed in two /qa after a fix does not stop the task" 0 "CLEA
 qa_record T-074 w3 "$(failing TC-001 w3)"
 runs_before="$(ls .review/runs | wc -l)"
 round "a case that failed in three /qa, each on other work, stops it" 6 \
-  "NOT CONVERGING — the fixes of T-074 do not close a case of /qa; nothing ran." T-074 new -
+  "STOPPED — a case of /qa failed on three works of T-074, each after a fix; nothing ran." \
+  T-074 new -
 says "the stop says in which /qa the case failed" \
   "   TC-001 failed in 3 /qa of this task, each on other work: 0-qa-T-074-w1, "\
 "0-qa-T-074-w2, 0-qa-T-074-w3" \
@@ -3376,34 +3379,81 @@ says "the stop says in which /qa the case failed" \
 says "and where what the case expects is written" \
   "   what it expects: qa/test-cases.md:5; what /qa saw each time: the report.md of each" \
   "$WORK/run.log"
-says "a case in a circle is the user's" \
-  "   For the user, the work does not converge: TC-001 failed again after each of 2 fixes" \
+says "the first time the stop is the loop's" \
+  "   The loop goes on: read in those reports what /qa saw each time, and what each fix changed" \
   "$WORK/run.log"
-says "it says what they decide" \
-  "whether to go on trying, to stop the task here, or to change what the case expects" \
+says "it says how the loop passes it" \
+  "run again with --past-limit --because \"<each cause, and its fix>\"" "$WORK/run.log"
+says "and what is the user's" "Where a cause came back after its fix, the work does not converge" \
   "$WORK/run.log"
-says "and the way on once they decided" "--past-limit --user-decided then runs once more" \
-  "$WORK/run.log"
+never_says "nothing of it is the user's yet" "For the user" "$WORK/run.log"
 if [ "$(ls .review/runs | wc -l)" -eq "$runs_before" ]; then
   echo "ok    the stop of a case leaves no run behind"
 else
   echo "FAIL  the stop of a case left a run directory behind"
   FAILURES=$((FAILURES + 1))
 fi
-round "--past-limit alone does not pass the stop of a case" 1 "this stop takes --user-decided" \
+round "--past-limit alone does not pass the stop of a case" 1 "needs --because" \
   T-074 same - --past-limit
-round "nor does the loop's own reason" 1 "this stop takes --user-decided" \
+round "the loop's reason passes it" 0 "CLEAN" \
+  T-074 same - --past-limit --because "dark frames, then a slow change: each fixed"
+run_records "and the run records which stop it passed, for which case, and why" \
+  '.stop == "case" and .user_decided == null and .past_limit_kind == "loop"
+   and .cases == ["TC-001"] and .because == "dark frames, then a slow change: each fixed"'
+round "and the reviews run again" 0 "CLEAN" T-074 new -
+qa_record T-074 w3-again "$(failing TC-001 w3)"
+qa_record T-074 w4 "$(failing TC-001 w4)"
+qa_record T-074 w5 "$(failing TC-001 w5)"
+round "two more works on which it fails after that, and a work of before, do not stop the task" \
+  0 "CLEAN" T-074 new -
+qa_record T-074 w6 "$(failing TC-001 w6)"
+round "three more do, and now the stop is the user's" 6 \
+  "NOT CONVERGING — the fixes of T-074 do not close a case of /qa; nothing ran." T-074 new -
+says "it counts the works since the stop was passed" \
+  "   TC-001 failed in 3 /qa of this task, each on other work: 0-qa-T-074-w4, "\
+"0-qa-T-074-w5, 0-qa-T-074-w6" \
+  "$WORK/run.log"
+says "it names the loop's reason, which did not hold" \
+  "passed this stop, with the loop's reason: dark frames, then a slow change: each fixed" \
+  "$WORK/run.log"
+says "a case in a circle is the user's" \
+  "   For the user, the work does not converge: TC-001 failed again after each of 2 fixes" \
+  "$WORK/run.log"
+says "it says what they decide" \
+  "whether to go on trying, to stop the task here, or to change what the case expects" \
+  "$WORK/run.log"
+round "the loop's own reason does not pass it now" 1 "this stop takes --user-decided" \
   T-074 same - --past-limit --because "the next fix closes it"
 round "once the user decided to go on the review runs" 0 "CLEAN" \
   T-074 same - --past-limit --user-decided
 run_records "and the run records which stop they passed" \
   '.stop == "case" and .user_decided == true and .past_limit_kind == "user"'
-round "and the reviews run again until the next /qa" 0 "CLEAN" T-074 new -
-qa_record T-074 w4 "$(failing TC-001 w4)"
-round "a later /qa that fails the case again stops the task again" 6 \
-  "   TC-001 failed in 4 /qa of this task, each on other work: " T-074 new -
-qa_record T-074 w5 '{"failures": [], "work": "w5"}'
-round "a later /qa that passes it lifts the stop" 0 "CLEAN" T-074 new -
+qa_record T-074 w7 "$(failing TC-001 w7)"
+round "one more work on which it fails does not stop the task again" 0 "CLEAN" T-074 new -
+qa_record T-074 w8 '{"failures": [], "work": "w8"}'
+round "nor does a /qa that passes it" 0 "CLEAN" T-074 new -
+
+# A pass counts for the cases it was made for: another case that fails on three works
+# after it is at its first stop, the loop's. A record that does not say when it was made
+# counts while no run passed the stop. The loop may pass on the user's decision too.
+for work in w1 w2 w3; do qa_record T-095 "$work" "$(failing TC-001 "$work")"; done
+on_the_way 0 T-095 new - --past-limit --because "each failure had its own cause"
+for work in w4 w5 w6; do qa_record T-095 "$work" "$(failing TC-002 "$work")"; done
+round "another case that fails on three works after that pass is at its first stop" 6 \
+  "STOPPED — a case of /qa failed on three works of T-095, each after a fix; nothing ran." \
+  T-095 new -
+never_says "which is not the user's" "For the user" "$WORK/run.log"
+round "the loop passes its stop on the user's decision where a cause came back" 0 "CLEAN" \
+  T-095 same - --past-limit --user-decided
+run_records "and the run records that, and the case" \
+  '.stop == "case" and .user_decided == true and .cases == ["TC-002"]'
+for work in w1 w2 w3; do
+  mkdir -p ".review/runs/0-qa-T-096-$work" && printf \
+    '{"task": "T-096", "failures": [{"case": "TC-001"}], "work": "%s"}' "$work" \
+    >".review/runs/0-qa-T-096-$work/qa.json" || fail_setup "a /qa record with no time"
+done
+round "three /qa that do not say when they were made stop the task all the same" 6 \
+  "STOPPED — a case of /qa failed on three works of T-096" T-096 new -
 
 qa_record T-075 a "$(failing TC-001 w1)"
 qa_record T-075 b "$(failing TC-002 w2)"
@@ -3435,7 +3485,7 @@ round "a finding in a circle is read before a case in a circle" 6 \
   "NOT CONVERGING — the fixes of T-078 do not close a finding of the review" T-078 same -
 on_the_way 0 T-078 same - --past-limit --user-decided
 round "the decision to go on at another stop does not pass the stop of a case" 6 \
-  "NOT CONVERGING — the fixes of T-078 do not close a case of /qa" T-078 same -
+  "STOPPED — a case of /qa failed on three works of T-078" T-078 same -
 
 # A /qa record that does not hold, or cannot be read, is never read as no failure.
 qa_record T-079 w1 "$(failing TC-001 w1)"
@@ -8270,6 +8320,11 @@ update_land() {
 }
 git switch -q -c work || fail_setup "update-project branch"
 update_review "the update is reviewed as a task"
+says "the review says which version of the standards it runs from" \
+  "── standards: version 2 ($(git -C CodingStandards rev-parse --short=7 HEAD))" "$WORK/run.log"
+holds "and its run records it" jq_true --arg version \
+  "2 ($(git -C CodingStandards rev-parse --short=7 HEAD))" '.standards == $version' \
+  "$last_run/meta.json"
 cp .review/land.conf "$WORK/land.conf.carried"
 printf 'THRESHOLD=nit\n' >>.review/land.conf
 update_land "a setting with a line more than the update carried" 0 "  CodingStandards" --dry-run
@@ -8296,6 +8351,8 @@ holds "prints no git add of it" \
   not grep -q '^  git add --.* \.review/agents\.conf' "$WORK/land.log"
 update_land "the update lands, with a removal that is staged already" 0 "landed T-001"
 landed_files="$(git show --no-renames --name-only --format= HEAD)"
+holds "its commit names the version of the standards" \
+  grep -q '^Standards: 2 (' <<<"$(git log -1 --format=%B)"
 for file in CodingStandards .claude/agents/role.md .review/land.conf .review/new.example.json \
   .review/agents.conf .claude/agents.conf; do
   holds "its commit holds $file" grep -qxF "$file" <<<"$landed_files"

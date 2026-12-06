@@ -24,8 +24,9 @@ never offer to.
    in the task that waits on it. The rule itself goes into its file once the user agrees with its
    wording. In a project, a correction of how you worked by these standards is, unasked, in the
    reply that admits it, a new issue in `x128/CodingStandards-Experiments`, its link given: what you
-   did, what went wrong, which document led there; where you cannot write there, tell the user. A
-   project's copy of the standards is never edited.
+   did, what went wrong, which document led there, on which version of the standards (`review.sh`
+   prints it); where you cannot write there, tell the user. A project's copy of the standards is
+   never edited.
 
 2. **Work out *when* it happened — not what it was about.** While installing a compiler? While
    writing the report? While looking for bugs in the code? While running git?

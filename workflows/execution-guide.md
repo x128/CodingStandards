@@ -58,11 +58,6 @@ or asks for.
 
 ## Rules
 
-### One task, one cycle
-
-Do not start T-002 until T-001 is reviewed and committed. Even if tasks
-seem small or related, each one goes through the full cycle. No exceptions.
-
 ### Who writes to git
 
 The agent does, the full cycle: the loop takes a finished task through `land.sh` and `publish.sh`
@@ -188,11 +183,6 @@ where the next reviewer reads it. Never apply a suggestion you don't fully under
 
 Where the loop opens a pull request, each answer goes there too, as a reply to its finding, and what
 a person writes on the pull request is checked and answered the same way.
-
-### No moving on without confirmation
-
-After presenting a completed task, wait for the user to confirm the work
-is accepted before picking up the next one.
 
 ### Exit criteria are the definition of done
 

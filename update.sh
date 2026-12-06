@@ -250,7 +250,10 @@ DROPPED="$(git -C "$HERE" diff --no-renames --diff-filter=D --name-only "$OLD" "
   templates/review/project templates/agents 2>/dev/null \
   | grep -v -e '/REVIEW_POLICY\.md$' -e '^templates/review/project/agents\.conf$')"
 
-echo "── the standards in $HERE/ moved from ${OLD:0:7} to ${NEW:0:7}"
+VERSION="$(git -C "$HERE" rev-list --count "$NEW" 2>/dev/null)"
+[ "$(git -C "$HERE" rev-parse --is-shallow-repository 2>/dev/null)" != true ] || VERSION=""
+echo "── the standards in $HERE/ moved from ${OLD:0:7} to ${NEW:0:7}"\
+"${VERSION:+, version $VERSION}"
 if [ "${#CARRIED[@]}" -gt 0 ]; then
   echo "   carried into the project:"
   printf '     %s\n' "${CARRIED[@]}"

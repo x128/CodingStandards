@@ -689,6 +689,8 @@ else
 'Exit-Criteria: %s verified\nReview-Run: %s (local)\n' \
     "$TASK_ID" "$GATES_TRAILER" "$FINDING_COUNT" "$REJECTED_COUNT" "$THRESHOLD" \
     "$CRITERIA_COUNT" "$(basename "$RUN_DIR")")"
+  [ -z "$(standards_version)" ] || COMMIT_BODY="$COMMIT_BODY
+Standards: $(standards_version)"
 fi
 if [ -z "$MESSAGE" ]; then
   MESSAGE="$TASK_ID: $(jq -r '.title // .id' "$TASK_FILE")"
