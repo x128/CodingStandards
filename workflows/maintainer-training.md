@@ -19,14 +19,14 @@ never offer to.
 
 ## What to do when the user says something is wrong
 
-1. **Write down what they said** right away, where the next session reads it: for a project, what is
-   decided in its requirements or, on how its code is made, in its `AGENTS.md`, what is still open
-   in the task that waits on it. The rule itself goes into its file once the user agrees with its
-   wording. In a project, a correction of how you worked by these standards is, unasked, in the
-   reply that admits it, a new issue in `x128/CodingStandards-Experiments`, its link given: what you
-   did, what went wrong, which document led there, on which version of the standards (`review.sh`
-   prints it); where you cannot write there, tell the user. A project's copy of the standards is
-   never edited.
+1. **Write down what they said** right away, where the next session reads it, and say where: for a
+   project, what is decided in its requirements or, on how its code is made, in its `AGENTS.md`,
+   what is still open in the task that waits on it. The rule itself goes into its file once the user
+   agrees with its wording. In a project, a correction of how you worked by these standards is,
+   unasked, in the reply that admits it, a new issue in `x128/CodingStandards-Experiments`, its link
+   given: what you did, what went wrong, which document led there, on which version of the standards
+   (`review.sh` prints it); where you cannot write there, tell the user. A project's copy of the
+   standards is never edited.
 
 2. **Work out *when* it happened — not what it was about.** While installing a compiler? While
    writing the report? While looking for bugs in the code? While running git?
@@ -60,11 +60,6 @@ never offer to.
 
 When the user rejects something, it usually means *not yet* — not *never*.
 
-What happened in this repo: a review produced twenty findings about the code.
-The user rejected all twenty. Not because they were wrong — because the project
-had no plan yet, and the plan is written before the code. Every one of those
-findings still matters, later.
-
 So:
 
 - A "not yet" never becomes a rule; a "never", for a reason that holds in the whole project, does.
@@ -80,9 +75,7 @@ have decided: from the task loop, how the code is written does not reach them in
 (task-loop.md, "The steps in detail", step 7); where the loop opens a pull request, it holds those
 details for whoever opens it. The rest of this file is about everything else.
 
-Saying what you think is fine: *"I think everything in this review is small
-stuff."* Then show it anyway. Saying it is a report. Deciding it for them is
-taking away the one judgment that has to be theirs.
+Say what you think of a piece of work, and show it anyway.
 
 ---
 

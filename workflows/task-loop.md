@@ -240,10 +240,10 @@ and shows the files and the message.
 
 ## Advancing
 
-After a landing the maintainer shows the finished task and waits, `ADVANCE=ask`, where every project
-begins; or goes on with one line, `ADVANCE=auto`, for the categories the user named in
-`ADVANCE_CATEGORIES` and outside `RISK_PATHS`. Only the user unlocks a category, and one task they
-should have seen sends it back to `ask`: nothing measures its way in
+After a landing the maintainer shows the finished task and waits, `ADVANCE=ask`; or goes on with one
+line, `ADVANCE=auto`, for the categories the user named in `ADVANCE_CATEGORIES` — `all` for every
+one — and outside `RISK_PATHS`. Only the user unlocks a category, and one task they should have seen
+sends it back to `ask`: nothing measures its way in
 ([maintainer-training.md](./maintainer-training.md)). At `pr` the next task waits for the user's
 merge all the same.
 
@@ -312,12 +312,13 @@ task asked for goes through the loop afterwards.
 5. **Permissions and hooks** ("Permissions"); the `ask` entries after step 6 wrote `land.conf`;
    format and lint on `PostToolUse`.
 6. **`.review/land.conf`:** `LANDING` from the answer ("Landing"); at `merge` also
-   `WITH_RECORDS=yes`; `ADVANCE=ask`; `RISK_PATHS`; `E2E_PATHS`, every path the app is built from,
-   or empty where the build files do not say; where the level needs them, the remote, `gh` logged
-   in, and `CHECKS_WAIT` a little over what the project's checks take. The full cycle needs the
-   repository on GitHub, with its base branch there, and `gh` logged in. Where one is missing the
-   level stays `merge` and the setup ends here with the report of step 9, which says first what is
-   missing: the first commit and every task wait for it.
+   `WITH_RECORDS=yes`; `ADVANCE`, asked: stop after each task, or go on through the tasks without
+   stops (`auto`, `ADVANCE_CATEGORIES=all`); `RISK_PATHS`; `E2E_PATHS`, every path the app is built
+   from, or empty where the build files do not say; where the level needs them, the remote, `gh`
+   logged in, and `CHECKS_WAIT` a little over what the project's checks take. The full cycle needs
+   the repository on GitHub, with its base branch there, and `gh` logged in. Where one is missing
+   the level stays `merge` and the setup ends here with the report of step 9, which says first what
+   is missing: the first commit and every task wait for it.
 7. **The first commit, then the protection of the base branch.** At `merge` the agent makes the
    commit: the setup's files on a branch, a pull request, the filled checks and the host's checks
    green, a squash merge, the checkout moved to the updated base branch. Then it turns on the host's

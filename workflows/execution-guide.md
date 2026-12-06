@@ -3,11 +3,8 @@
 > The rules for getting a task from to-do to committed. See `planning-guide.md` for how to create
 > the requirements, the plan and the tracker.
 
-**These rules do not depend on who does the work.** They hold when the user writes the code by hand,
-when Claude writes it on request, and when the automated loop in `task-loop.md` runs it. That loop
-is a machine built *on* these rules — it mechanizes them and adds a way to delegate the commit and,
-as far as the project decided, what follows it. It is not an alternative set of rules, and this
-document does not describe it.
+**These rules hold whoever does the work**: the user by hand, Claude on request, or the loop of
+`task-loop.md`, which is built on them and is not described here.
 
 ---
 
@@ -27,15 +24,12 @@ myself" are complete instructions — follow them and do not re-propose the loop
 What is not optional is honesty about what actually ran; never present a partial
 run as a completed one.
 
-`/maintain`'s description is what makes "next task", "do T-014" and
-"continue" start the loop.
-
 ---
 
 ## One Task at a Time
 
-Tasks are executed **one at a time**. Never batch multiple tasks into a
-single work unit.
+In a session tasks are executed **one at a time**, never batched into one work unit; tasks that wait
+on no other run at once in sessions of their own ("Work given to other agents").
 
 The shape of every task:
 
@@ -46,13 +40,10 @@ The shape of every task:
 5. **The change is committed** — after that decision, never before it
 6. **Repeat** — the next task starts only once this one is settled
 
-Steps 4 and 5 are the only ones the loop changes: there, the user reviews the finished task rather
-than the raw diff, and, where the answer to "Who writes to git" lets the loop commit, the commit
-happens through the landing contract instead of by hand, and before the user looks — where the loop
-opens a pull request, before the review too, which runs on it; at the full cycle, so does the merge
-into main. That order comes with the answer. Who decides that the task is finished — step 4 — never
-moves: an objection to a task already in main is a new task on top of it, or a revert the user makes
-or asks for.
+The loop changes steps 4 and 5 alone: the user reviews the finished task, not the raw diff, and
+where the answer to "Who writes to git" lets the loop commit, the commit, and at the full cycle the
+merge, come before the user looks. Who decides that the task is finished never moves: an objection
+to a task in main is a new task on top of it, or a revert.
 
 ---
 
@@ -105,24 +96,20 @@ cycle, in a chat session and everywhere outside the loop, git is read-only for a
 
 ### The task boundary belongs to the user
 
-By hand or on request, the user reviews the diff and commits it, or at the full cycle asks the agent
-to. Through the loop, the user reviews **the finished task** — what changed and what the checks
-showed — and the maintainer commits it where the answer lets the loop commit; otherwise the user
-does.
-
-The unit of review differs; the authority does not. The user, never the agent, decides that a task
-is genuinely done and that work may continue. The maintainer may only stop asking for a category of
-task when the user has said so — nothing measures its way out of asking
-([maintainer-training.md](./maintainer-training.md)).
+The maintainer may only stop asking for a category of task when the user has said so — nothing
+measures its way out of asking ([maintainer-training.md](./maintainer-training.md)).
 
 ### Reporting to the user
 
-Every message to the user is written by [.agents/skills/write](../.agents/skills/write/SKILL.md).
-The points below are about the work, not the text; rules for the text were measured to make messages
-worse next to the skill ([measured.md](../.agents/skills/write/measured.md)).
+Every message to the user, the line under a question with buttons too, is in their language and
+written by [.agents/skills/write](../.agents/skills/write/SKILL.md). The points below are about the
+work, not the text; rules for the text were measured to make messages worse next to the skill
+([measured.md](../.agents/skills/write/measured.md)).
 
 - **During long work, say what runs and what comes next** when a step starts or ends, in the user's
-  terms: what it does to their product, not a step name. Never leave the user without word.
+  terms: what it does to their product, not a step name. Never leave the user without word. While a
+  question to them is open, write nothing that leaves them nothing new to decide: a new message
+  hides the question.
 - **Keep working while the next step serves the request.** Ask only what the user must decide: what
   should be, where nothing written says it — a requirement, an exit criterion, a case of
   `qa/test-cases.md` — and a price or a scope beyond what was agreed. A question with one reasonable
@@ -151,8 +138,13 @@ Their assignment names the task and the standards they follow — these document
 that the standards lack goes to the user first. The one exception is a measurement of these
 standards, whose skill lists the rules its assignments add.
 
-A task given to another session goes there through `/maintain`, which carries it to the merge or to
-the line that names what keeps it from being merged; nothing waits for the giving session.
+Tasks that wait on no other run at once, each in a session and a work copy of its own where the tool
+has sessions; tasks that wait on one another go in one session, in order. Each goes through
+`/maintain`. The session that started them is the orchestrator: it starts them, passes their
+questions to the user and the user's answers back in the user's words, and sees that a result is so
+before it tells the user. It does not build, review or mend their work, nor clean up after them. The
+user is asked in one place, the orchestrator's; it writes when they have something to decide and
+when work is in main, without pull-request links or states.
 
 In a project with the task loop, each agent runs on the model and effort of its role in
 `.claude/agents.conf` (task-loop.md, "Models"), passed when it starts. Before agents start, the user

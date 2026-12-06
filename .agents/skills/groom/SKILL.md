@@ -44,16 +44,18 @@ the plan and the tracker, and writes only to them, after the user has answered.
    sees come first. A task may still have no criteria.
 5. **Ask.** One short report to the user, in the user's language: the epic's line as it now stands,
    the proposed changes to its tasks, and the questions. Asked now is what the epic rests on: a
-   change to its line, a change to its tasks, and what its first task waits on. A question a later
+   change to its line, a change to a task the user asked for by name, and what its first task waits
+   on; a change to a task the agent laid out is named in one line, not asked. A question a later
    task of the epic waits on stays in that task, and is asked when the task before it is done. A
    choice that changes nothing the user sees or does is decided, and the report names it in one
    line; in doubt, it is asked. Each option is one the user could pick, and says what it costs; a
    recommendation says why. Questions with answers to choose from are asked as planning-guide.md,
    "How the questions are asked", says.
-6. **Write**, once the user has answered, only what the report showed and the answers settled: the
-   tasks and their criteria in the tracker, the plan's index of epics and tasks where tasks changed,
-   a decision in the requirement it is about or, on how the code is made, in `AGENTS.md`. IDs follow
-   planning-guide.md, "Ongoing Maintenance". Then run the cross-check of planning-guide.md, Step 3.
+6. **Write**, once the user has answered, or at once where the report asked nothing, only what the
+   report showed and the answers settled: the tasks and their criteria in the tracker, the plan's
+   index of epics and tasks where tasks changed, a decision in the requirement it is about or, on
+   how the code is made, in `AGENTS.md`. IDs follow planning-guide.md, "Ongoing Maintenance". Then
+   run the cross-check of planning-guide.md, Step 3.
 
 ### Rules
 

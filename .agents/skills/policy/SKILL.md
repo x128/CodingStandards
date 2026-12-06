@@ -60,9 +60,9 @@ track, fix both the outcome and what produced it.
 
 1. **The task record** in `.review/decisions/tasks.jsonl`.
 2. **Which way:**
-   - it went on past something the user needed to see: take the category out of
-     `ADVANCE_CATEGORIES` at once, and add the path to `RISK_PATHS` if it must never go on without
-     the user;
+   - it went on past something the user needed to see: take the category out of `ADVANCE_CATEGORIES`
+     at once, or under `all` set `ADVANCE=ask`, and add the path to `RISK_PATHS` if it must never go
+     on without the user;
    - it asked about something trivial: say you think the category is quiet, and nothing more —
      adding a category is the user's own edit, and no tally of quiet tasks is kept.
 3. **Update the record** with what really happened; never rewrite it to look better.
@@ -98,7 +98,7 @@ Write no rule about the symptom itself; fix it where it entered.
    `templates/review/project/decisions/tasks.example.jsonl`); never edit the original. Write its
    `cause` for someone who meets this in six months.
 7. **Re-check categories:** if the retracted task's category is in `ADVANCE_CATEGORIES`, take it
-   out.
+   out; under `all`, set `ADVANCE=ask`.
 
 Report the chain walked, where it entered, and what changed.
 
