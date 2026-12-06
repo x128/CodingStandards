@@ -85,6 +85,21 @@ standards_here() {
   case "$standards" in "$root"/*) printf '%s\n' "${standards#"$root"/}" ;; *) return 1 ;; esac
 }
 
+# The version of the standards the scripts run from, as `162 (d937c97)`: the number of
+# their commits, which grows with every change, and the revision. Nothing where the
+# scripts are not in a repository of the standards.
+standards_version() {
+  local standards count
+  [ "$(git -C "$LIB_DIR" rev-parse --show-prefix 2>/dev/null)" = templates/review/lib/ ] \
+    || return 0
+  standards="$(git -C "$LIB_DIR" rev-parse --show-toplevel 2>/dev/null)" || return 0
+  count="$(git -C "$standards" rev-list --count HEAD 2>/dev/null)" || return 0
+  # A shallow copy holds a part of the history: its count is no version.
+  [ "$(git -C "$standards" rev-parse --is-shallow-repository 2>/dev/null)" != true ] \
+    || count="not known in a shallow copy"
+  printf '%s (%s)' "$count" "$(git -C "$standards" rev-parse --short=7 HEAD 2>/dev/null)"
+}
+
 # The files a project copies out of the standards and keeps as its own, by the templates
 # of <commit>: copied_out <standards> <commit> prints "<template><TAB><the project's file>".
 copied_out() {
@@ -1532,7 +1547,7 @@ def parsed: if . == "" then null else (try fromjson catch null) end;
    else null end) as $failed
 | {run: $run, time: (.time // 0), epoch: (.epoch // 0), past_limit: (.past_limit == true),
    user_decided: (.user_decided == true), stop: (.stop // null),
-   because: (.because // null), work: .tree_fingerprint,
+   because: (.because // null), cases: (.cases // null), work: .tree_fingerprint,
    reviewed: $reviewed,
    accepted: [$approved | arrays | .[] | objects
               | .finding_id as $id
@@ -1644,14 +1659,26 @@ task_runs_json() {
 # [case]} (qa_cases_of). A /qa of work that did not change is the same /qa again, and no
 # fix lies between the two. A record that does not say its `work` is not known to be of
 # other work: beside records that say theirs it counts nothing, and with none of those the
-# newest such record counts once. The print after /qa (qa_times) and the stop of review.sh
-# (JQ_READING) count with it, so the two never differ.
+# newest such record counts once. A run that passed the stop of the case starts its count
+# again: works_failed_since(<records>; <case>; <passes>) keeps the works first failed
+# after the newest of <passes>, each {time, cases}, that names the case, or names none as
+# the passes of before did (case_passed). The print after /qa (qa_times) and the stop of
+# review.sh (JQ_READING) count with it, so the two never differ.
 JQ_WORKS_FAILED='def works_failed($records; $case):
   [$records[] | select(any(.failures[]; . == $case))] as $failed
   | reduce ($failed[] | select((.work // "") != "")) as $record ([];
       if any(.[]; .work == $record.work) then .
-      else . + [{work: $record.work, run: $record.run}] end)
-  | if length == 0 then [$failed | last | select(. != null) | {work: null, run}] else . end;
+      else . + [{work: $record.work, run: $record.run, time: ($record.time // 0)}] end)
+  | if length == 0
+    then [$failed | last | select(. != null) | {work: null, run, time: (.time // 0)}]
+    else . end;
+def case_passed($passes; $case):
+  [$passes[] | select(.cases == null or (.cases | index($case)) != null)]
+  | sort_by(.time // 0) | last;
+def works_failed_since($records; $case; $passes):
+  case_passed($passes; $case) as $pass
+  | works_failed($records; $case)
+  | map(select($pass == null or .time > ($pass.time // 0)));
 '
 
 # What repeats in the runs of a task, the stop in force and whose it is. Input: {runs, qa,
@@ -1663,17 +1690,22 @@ JQ_WORKS_FAILED='def works_failed($records; $case):
 # until a run newer than that review passed this stop on the user's decision: the decision
 # holds until the next review, so a run past the stop that ended before its review does
 # not use it up;
-# `case` — a case the newest /qa failed has failed on three works (works_failed), until a
-# run newer than that /qa passed this stop on the user's decision: the decision holds
-# until the next /qa, and one taken at another stop is none on the case;
+# `case` — a case the newest /qa failed has failed on three works since a run last passed
+# this stop for it (works_failed_since): a pass starts the count of its cases again, and
+# one taken at another stop is none on the case;
 # `same-end-after-changes` — three runs in a row ended the same way (`same`) with the same
 # gates or end-to-end tests red, each of other work than the one before; `same-end` — three
 # runs in a row ended the same way otherwise: on the same work, or with no check of the
 # code red; `reviews` — `limit` reviews since the count started;
 # `runs` — `limit` runs in a row with no review. `whose`: `user` for a circle of the work —
-# the finding, the case, or the same end after changes once the loop's reason did not hold;
+# the finding, or the case and the same end after changes once the loop's reason did not hold;
 # `loop` where the script cannot read that the work converges; `converging` at the limit of
 # reviews when no finding came back and the reviews accept fewer.
+#
+# A case is the loop's the first time: one case names several things the user sees, and the
+# script cannot tell three defects, each fixed, from one that came back; the loop can, from
+# what /qa saw each time. Three more works on which it fails after a run passed the stop
+# for it are the user's, and `case_passed` names that run and its reason.
 #
 # The same end after changes is the loop's the first time: the script cannot tell fixes
 # that do not close a failure from a machine that failed each time, and the loop can. The
@@ -1735,18 +1767,23 @@ def same_place($a; $b):
 | (($reviews[-1].time // 0) as $newest
    | any($runs[]; .user_decided == true and .stop == "finding" and (.time // 0) > $newest))
     as $finding_answered
-| (($qa[-1].time // 0) as $newest
-   | any($runs[]; .user_decided == true and .stop == "case" and (.time // 0) > $newest))
-    as $qa_answered
+| [$runs[] | select(.past_limit == true and .stop == "case")
+   | {time, cases, run, because, user_decided}] as $case_passes
 | ([$qa[-1].failures[]?] | unique | map(. as $case
-     | works_failed($qa; $case) | {case: $case, times: length, runs: map(.run)})
+     | works_failed_since($qa; $case; $case_passes)
+     | {case: $case, times: length, runs: map(.run),
+        passed: (case_passed($case_passes; $case)
+                 | if . == null then null else {run, because, user_decided} end)})
    | map(select(.times >= 2))) as $qa_back
 | ([$reviews[] | select((.epoch // 0) == $epoch and .past_limit != true)] | length) as $counted
 | [$reviews[] | .accepted | length] as $series
 | (($series | length) >= 2 and $series[-1] > 0 and $series[-1] >= $series[-2]) as $not_fewer
 | (if ($finding_answered | not) and any($came_back[]; .row >= 3)
      then {stop: "finding", whose: "user"}
-   elif ($qa_answered | not) and any($qa_back[]; .times >= 3) then {stop: "case", whose: "user"}
+   elif any($qa_back[]; .times >= 3)
+     then {stop: "case",
+           whose: (if any($qa_back[]; .times >= 3 and .passed != null) then "user"
+                   else "loop" end)}
    elif $same_end_row >= 3 and $same_end_after_changes
      then {stop: "same-end-after-changes",
            whose: (if $passed_at != null then "user" else "loop" end)}
@@ -1763,7 +1800,8 @@ def same_place($a; $b):
    same_end_runs: [$newest_first[0:$same_end_row] | reverse | .[].run],
    passed: (if $passed_at == null then null
             else $newest_first[$passed_at] | {run, because} end),
-   newest: ($newest_first[0] // {} | {run, failed}), qa_back: $qa_back}
+   newest: ($newest_first[0] // {} | {run, failed}), qa_back: $qa_back,
+   case_passed: ([$qa_back[] | select(.times >= 3 and .passed != null) | .passed] | first)}
   + $stop'
 
 # The reading of a task's runs: task_reading <runs> <qa-records> <limit>, each as JSON. They
@@ -1937,8 +1975,10 @@ qa_cases_of() {
 # (works_failed). The records counted are those made after a landing of the task
 # committed, as review.sh reads them.
 qa_times() {
-  local records cases landed_at
+  local records cases landed_at passes
   landed_at="$(task_landed_at "$1")" || return 1
+  passes="$(task_runs_json "$1" "$landed_at" | jq -c '
+    [.[] | select(.past_limit == true and .stop == "case") | {time, cases}]')" || return 1
   records="$(qa_records_of "$1")" || return 1
   if [ $# -ge 2 ]; then
     cases="$(jq -c '[.failures[].case]' "$2")" || return 1
@@ -1946,10 +1986,11 @@ qa_times() {
     cases="$(printf '%s' "$records" | jq -c '[(last // {}).failures[]?.case]')" || return 1
   fi
   records="$(printf '%s' "$records" | qa_cases_of "$landed_at")" || return 1
-  printf '%s' "$records" | jq -c --argjson cases "$cases" "$JQ_WORKS_FAILED"'
+  printf '%s' "$records" | jq -c --argjson cases "$cases" --argjson passes "$passes" \
+    "$JQ_WORKS_FAILED"'
     . as $records
     | reduce $cases[] as $case ([]; if index($case) != null then . else . + [$case] end)
-    | map(. as $case | works_failed($records; $case)
+    | map(. as $case | works_failed_since($records; $case; $passes)
           | {case: $case, times: length, runs: map(.run | split("/") | last)})'
 }
 
@@ -2001,9 +2042,9 @@ qa_left_items() {
 # What a /qa left and whose turn each thing is: `pr-post.sh qa <qa-dir>` prints it after
 # every /qa, at every level. Each thing is on stdout and ends with its line of `turn`, on
 # stderr. A failing case says what is to be seen, so it is the loop's to fix, however
-# often /qa was red; the same case failing on three works — after each of two fixes — does
-# not converge, and that is the user's: review.sh stops the task there, and runs once more
-# when they decided to go on. An unproven item and one not checked are the loop's. An item
+# often /qa was red; where the same case failed on three works — after each of two fixes —
+# review.sh stops the task and says whose the stop is. An unproven item and one not checked
+# are the loop's. An item
 # put off until after the merge holds nothing: it says its check, which the loop makes
 # right after the merge at the pull request levels — <level> is the LANDING of the
 # project — and below them, where nothing merges, it stands in the report. A count of such
@@ -2054,10 +2095,9 @@ qa_left() {
 "now, name in the case the task of the tracker that takes it (— task: T-nnn), and write the "\
 "defect into that task"
     if [ "$count" -ge 3 ]; then
-      turn user:not-converging "$case_id failed again after each of $((count - 1)) fixes — "\
-"whether to go on trying, to stop the task here, or to change what the case expects; say "\
-"what /qa saw each time and what each fix changed; when they decide to go on, review.sh runs "\
-"once more with --past-limit --user-decided"
+      turn loop "$next; it failed again after each of $((count - 1)) fixes: before another "\
+"fix, read what /qa saw each time and what each fix changed — review.sh stops the task there "\
+"and says whose the stop is"
     elif [ "$count" -eq 2 ]; then
       turn loop "$next; it failed after a fix before: find why that fix did not hold first"
     else
@@ -2763,6 +2803,7 @@ squash_trailers() {
   else
     printf 'Review-Runs: 0\n'
   fi
+  [ -z "$(standards_version)" ] || printf 'Standards: %s\n' "$(standards_version)"
   later="$(qa_after_merge_items "$task_id" 2>/dev/null | jq 'length' 2>/dev/null)"
   qa="$(qa_records_of "$task_id" 2>/dev/null | jq -r --argjson later "${later:-0}" '
     last // empty

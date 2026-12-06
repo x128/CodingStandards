@@ -204,9 +204,8 @@ fi
 #                          the one before; once the user decided to go on, the stop
 #                          is lifted until the next review
 #   a case in a circle     a case the newest /qa failed has failed on three works of
-#                          the task, counted as pr-post.sh qa counts them; once the
-#                          user decided to go on, the stop is lifted until the next
-#                          /qa
+#                          the task since a run last passed this stop for it,
+#                          counted as pr-post.sh qa counts them
 #   the same end           three runs in a row ended the same way: the same gates
 #                          red with the same output, the same end-to-end tests red,
 #                          the same missing harness, an unusable review; after a run
@@ -217,9 +216,11 @@ fi
 #   the limit of runs      ASK_AFTER_RUNS runs in a row with no review, whatever
 #                          ended them
 # Each stop prints what was read and ends with one line that says whose turn it is
-# (turn). A circle of the work — the finding or the case — is the user's: --past-limit
-# --user-decided runs once more when they decided to go on, and takes no reason
-# beside it. Gates or end-to-end tests that stayed red the same way while the work
+# (turn). A finding in a circle is the user's: --past-limit --user-decided runs once
+# more when they decided to go on, and takes no reason beside it. A case in a circle is
+# the loop's the first time — one case names several things the user sees, and three
+# failures may be three defects, each fixed — and the user's after three more works on
+# which it fails. Gates or end-to-end tests that stayed red the same way while the work
 # changed each time are the loop's the first time: the script cannot tell fixes that
 # do not close a failure from a device that went away each time, a stale build or a
 # service that was down, and the loop has the logs. It passes that stop with the
@@ -306,8 +307,8 @@ what_failed() {
 
 # The stop in force, as $READING has it: what was read, on stdout, then whose turn it is.
 say_stop() {
-  local newest failed row came_back accepted what case_id times qa_runs line
-  local cases="" fixes=0 more=""
+  local newest failed row came_back accepted what case_id times qa_runs line passed
+  local cases="" fixes=0 more="" first=""
   IFS=$'\t' read -r newest failed row came_back accepted < <(printf '%s' "$READING" | jq -r '
     [.newest.run // "-", .newest.failed // "-",
      (if .stop == "finding" then ([.came_back[].row] | max) else .same_end_changed end),
@@ -357,8 +358,13 @@ say_stop() {
 "--past-limit --user-decided then runs once more"
       ;;
     case)
-      echo "NOT CONVERGING — the fixes of $TASK_ID do not close a case of /qa; nothing ran."
-      while IFS=$'\t' read -r case_id times qa_runs; do
+      if [ "$STOP_WHOSE" = user ]; then
+        echo "NOT CONVERGING — the fixes of $TASK_ID do not close a case of /qa; nothing ran."
+      else
+        echo "STOPPED — a case of /qa failed on three works of $TASK_ID, each after a fix; "\
+"nothing ran."
+      fi
+      while IFS=$'\t' read -r case_id times qa_runs passed; do
         [ -n "$case_id" ] || continue
         echo "   $case_id failed in $times /qa of this task, each on other work: $qa_runs"
         line="$(case_line "$case_id")"
@@ -369,6 +375,11 @@ say_stop() {
           echo "   qa/test-cases.md has no $case_id; what /qa saw each time: the report.md "\
 "of each"
         fi
+        # At the user's stop a case no run passed the stop for is at its first stop.
+        if [ "$STOP_WHOSE" = user ] && [ "$passed" = - ]; then
+          first="${first:+$first, }$case_id"
+          continue
+        fi
         if [ -z "$cases" ]; then
           fixes=$((times - 1))
         else
@@ -377,10 +388,25 @@ say_stop() {
         fi
         cases="${cases:+$cases, }$case_id"
       done < <(printf '%s' "$READING" | jq -r '.qa_back[] | select(.times >= 3)
-        | [.case, .times, (.runs | map(split("/") | last) | join(", "))] | @tsv')
-      turn user:not-converging "$cases failed again after each of $fixes fixes$more — "\
-"whether to go on trying, to stop the task here, or to change what the case expects; "\
-"--past-limit --user-decided then runs once more"
+        | [.case, .times, (.runs | map(split("/") | last) | join(", ")),
+           (.passed.run // "-")] | @tsv')
+      if [ "$STOP_WHOSE" = user ]; then
+        printf '%s' "$READING" | jq -r '"   since \(.case_passed.run | split("/") | last) passed "
+          + "this stop" + (if .case_passed.user_decided == true then " with --user-decided"
+              else ", with the loop'"'"'s reason: "
+                + (.case_passed.because // "none is recorded" | gsub("\\s+"; " ")) end)'
+        turn user:not-converging "$cases failed again after each of $fixes fixes$more "\
+"since that run${first:+, and $first on three works for the first time} — whether to go on "\
+"trying, to stop the task here, or to change what the case expects; --past-limit "\
+"--user-decided then runs once more"
+      else
+        turn loop "read in those reports what /qa saw each time, and what each fix changed. "\
+"Where each failure had another cause and no cause came back after its fix, run again with "\
+"--past-limit --because \"<each cause, and its fix>\". Where a cause came back after its "\
+"fix, the work does not converge: that is a question, asked with the lines above, and "\
+"--past-limit --user-decided runs once more when they decided to go on. Three more works on "\
+"which the case fails after this stop take --user-decided"
+      fi
       ;;
     same-end-after-changes)
       what="$(what_failed "$newest" "$failed")"
@@ -505,8 +531,13 @@ act_on_stop() {
           }
         fi
         [ -n "$BECAUSE" ] || [ "$USER_DECIDED" = true ] || {
-          echo "--past-limit at this stop needs --because \"<what moves toward the goal>\" "\
+          if [ "$STOP" = case ]; then
+            echo "--past-limit at this stop needs --because \"<each cause, and its fix>\" "\
 "— run without --past-limit to read the stop" >&2
+          else
+            echo "--past-limit at this stop needs --because \"<what moves toward the "\
+"goal>\" — run without --past-limit to read the stop" >&2
+          fi
           exit 1
         } ;;
     esac
@@ -592,15 +623,19 @@ REVIEWER_SHOWN="${REVIEWER_CMD:+REVIEWER_CMD}"
 MAINTAINER_SHOWN="${MAINTAINER_CMD:+MAINTAINER_CMD}"
 # The reviewer holds Bash to verify claims, but not gh: the pull request holds the
 # verdicts and the answers, which are not the reviewer's to see (task-loop.md, "Role
-# separation").
+# separation"). --tools leaves a role only the tools it may use: without it the
+# descriptions of every other tool go to the model with each request, some thirty
+# thousand tokens that the role cannot use.
 REVIEWER_CMD="${REVIEWER_CMD:-claude -p $(role_flags \
-"$REVIEWER_SETTING")--allowedTools Read,Grep,Glob,Bash --disallowedTools \"Bash(gh:*)\" \
---output-format json}"
+"$REVIEWER_SETTING")--tools Read,Grep,Glob,Bash --allowedTools Read,Grep,Glob,Bash \
+--disallowedTools \"Bash(gh:*)\" --output-format json}"
 MAINTAINER_CMD="${MAINTAINER_CMD:-claude -p $(role_flags \
-"$MAINTAINER_SETTING")--allowedTools Read --output-format json}"
+"$MAINTAINER_SETTING")--tools Read --allowedTools Read --output-format json}"
 MODELS="reviewer ${REVIEWER_SHOWN:-$REVIEWER_SETTING}, "\
 "maintainer ${MAINTAINER_SHOWN:-$MAINTAINER_SETTING}"
 echo "── models: $MODELS ($AGENTS_CONF)"
+STANDARDS_VERSION="$(standards_version)"
+[ -z "$STANDARDS_VERSION" ] || echo "── standards: version $STANDARDS_VERSION"
 
 # What the merges of earlier tasks still owe — checks that /qa put off until after them —
 # is said in every run and stops none (common.sh).
@@ -1355,6 +1390,10 @@ jq -n --arg base "${BASE:-HEAD}" --arg threshold "$THRESHOLD" \
       --argjson epoch "$EPOCH" --arg kind "$PAST_LIMIT_KIND" --arg stop "$STOP" \
       --arg because "$BECAUSE" --argjson user_decided "$USER_DECIDED" \
       --arg reviewer "$REVIEWER_CMD" --arg maintainer "$MAINTAINER_CMD" --arg models "$MODELS" \
+      --arg standards "$STANDARDS_VERSION" \
+      --argjson cases "$(if [ "$PAST_LIMIT" = true ] && [ "$STOP" = case ]; then
+          printf '%s' "$READING" | jq -c '[.qa_back[] | select(.times >= 3) | .case]'
+        else echo null; fi)" \
       --arg head "$(git rev-parse HEAD)" --arg pr_url "$PR_URL" --arg merge_base "$MERGE_BASE" \
       --argjson offline "$([ -n "$OFFLINE" ] && echo true || echo false)" \
       --arg work_tree "$WORK_TREE" --arg diff_from "$DIFF_FROM_COMMIT" \
@@ -1371,10 +1410,11 @@ jq -n --arg base "${BASE:-HEAD}" --arg threshold "$THRESHOLD" \
         pr_url: (if $pr_url == "" then null else $pr_url end),
         merge_base: (if $merge_base == "" then null else $merge_base end),
         offline: $offline, models: $models, reviewer: $reviewer, maintainer: $maintainer,
+        standards: (if $standards == "" then null else $standards end),
         end: null, exit: null, stage: null,
         past_limit_kind: (if $kind == "" then null else $kind end),
         stop: (if $past_limit then $stop else null end),
-        because: (if $because == "" then null else $because end),
+        because: (if $because == "" then null else $because end), cases: $cases,
         user_decided: (if $user_decided then true else null end)}' \
   >"$RUN_DIR/meta.json"
 
