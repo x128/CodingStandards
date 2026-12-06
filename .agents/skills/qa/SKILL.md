@@ -118,9 +118,10 @@ that changed a device setting — network, permissions, appearance, text size, r
 before it ends. Before a check boots, drives, erases or switches off a simulator, emulator or
 device, it takes the platform with `CodingStandards/templates/review/lib/device.sh take <platform>`,
 which waits while a run of the end-to-end tests, or a check of another copy of the project, is on
-it; it takes it again to keep it, and the last check gives it back with
-`device.sh release <platform>`. A device is switched off only with `device.sh off`, never another
-way. A device of the user's own: execution-guide.md, "The user's own device".
+it; it takes it again to keep it, and the last check switches off what the checks booted and gives
+the platform back with `device.sh release <platform>`. A device is switched off only with
+`device.sh off`, never another way. A device of the user's own: execution-guide.md, "The user's own
+device".
 
 **Measuring.** Smoothness and the frame rate are checked only on a real device of the class the
 requirements name, never on a simulator. A measurement repeats what the user or the requirement

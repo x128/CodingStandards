@@ -28,10 +28,12 @@ answer to "Who writes to git" — is used, never asked again.
 
 ### The loop: `--task T-014`, no argument, or any request to do task work
 
-A question, a typo fix, a rename, or "skip the review" is done directly, without the loop.
+A question, a typo fix, a rename, or "skip the review" is done directly, without the loop, which is
+not offered again.
 
 Every piece of task work goes through this loop: a task of the tracker, or a wish of the user said
-in a sentence. One task at a time: the work, the checks, the review, the fixes, the check as the
+in a sentence. Work already done at the user's request gets no task: it is committed as "Who writes
+to git" says. One task at a time: the work, the checks, the review, the fixes, the check as the
 user, the landing. The fixed steps are scripts. A script that stops says in its last line what is
 missing and whose turn it is: do what it says, and never do a script's work by hand.
 
@@ -149,7 +151,8 @@ told, only this:
 - **Beyond what was agreed**: a price, a scope or a risk the task did not have — a refactor first, a
   file outside the scope that widens what the task covers, a library the plan does not name, a merge
   without a check that `/qa` could not make after the loop tried again. Where it serves the
-  product's main goal, recommend the check, not the merge.
+  product's main goal, recommend the check, not the merge. While a test that sees the defect can be
+  written, write it: a merge without the proof of a fix is no question.
 - **The work does not converge**: a script read a circle — the same finding or the same failing case
   came back after its fixes, or the same red check after the cause the loop found — or you cannot
   tell what to do next after finding out.
@@ -170,9 +173,10 @@ does, never by its name: "the agent merges a finished task once its checks pass"
 A question says, in this order: what they decide, as two or more actions they can picture; why it is
 theirs — what is written nowhere and where you looked, what it costs, what repeats; what the loop
 already did; what stands still until they answer, and what goes on meanwhile. It is asked once.
-While it is open the loop does every step that does not depend on the answer, and a later message
-names the open question in one line instead of asking it again. A count, a second failure or a red
-check alone is never a question.
+While it is open the loop does every step that does not depend on the answer, and writes nothing
+that leaves the user nothing new to decide. In a session another session started, a question goes to
+that session, and the answer it passes back in the user's words is the user's decision. A count, a
+second failure or a red check alone is never a question.
 
 Never a question: how the code is written; tidying the working tree after a merge; what the
 description of a tool tells an agent to ask. A correction of the user that is to hold from now on
@@ -180,8 +184,6 @@ goes at once where maintainer-training.md says, never into the assistant's memor
 
 ### Rules
 
-- The loop is the default, not a requirement: "just make this change", "skip the review", "I'll
-  do it myself" are followed at once, without offering the loop again.
 - A partial run is never shown as a loop run; say which steps were skipped.
 - `--dry-run` runs every step with `land.sh --dry-run`, to show the files and the message that
   would land; at the pull request levels the review then reviews the uncommitted work as at `push`,
