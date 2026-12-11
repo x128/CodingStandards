@@ -181,7 +181,9 @@ fi
 TASK_COMMIT="$(git rev-list -1 --no-merges --first-parent HEAD)"
 [ "$(task_id_of "$TASK_COMMIT")" = "$TASK_ID" ] || \
   refuse "HEAD does not carry the trailer Task-Id: $TASK_ID — "\
-"only a commit land.sh made for this task is published"
+"only a commit land.sh made for this task is published" \
+    loop "land the task: at pr and merge land.sh commits on top of a commit made by hand and "\
+"takes it in; nothing is moved or forced"
 
 HEAD_COMMIT="$(git rev-parse HEAD)"
 
@@ -192,10 +194,14 @@ if [ "$LANDING" = "merge" ] || [ "$MODE" != publish ]; then
 fi
 
 UNLANDED="$(commits_no_landing_made "$LANDING" "$REMOTE" "$BASE")"
-[ -z "$UNLANDED" ] || \
-  refuse "LANDING=$LANDING would publish commits no landing made: "\
-"$(printf '%s' "$UNLANDED" | tr '\n' ';')" \
+if [ -n "$UNLANDED" ]; then
+  UNLANDED="LANDING=$LANDING would publish commits no landing made: "\
+"$(printf '%s' "$UNLANDED" | tr '\n' ';')"
+  ! landing_opens_pull_request "$LANDING" || \
+    refuse "$UNLANDED" loop "land the task: land.sh commits on top of them and takes them in"
+  refuse "$UNLANDED" \
     user:only-theirs "push or move them: the loop publishes only what its landings made"
+fi
 
 # ---------------------------------------------------------------------------
 # What is already there. Asked before the push: pushing a merged branch would bring

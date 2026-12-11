@@ -886,17 +886,20 @@ JQ_LANDED_SINCE='def landed_since($after):
   $after == 0 or (((.time | numbers) // 0) | floor) > $after;
 '
 
-# Commits of this branch that no landing made, one per line. At push and pr these
-# are the ones the push would add to the remote: a person merges afterwards and sees
-# what the branch holds. What the remote has is what it says now, as far as those
-# commits are known here, and what this repository last heard from it. At merge
-# nobody looks, so it is everything not yet on the base branch. A merge commit
+# Commits of this branch that no landing made, one per line. At push these are the
+# ones the push would add to the remote: what the remote has is what it says now, as far
+# as those commits are known here, and what this repository last heard from it. At pr and
+# merge it is everything not yet on the base branch, pushed or not — and what the push
+# would add where the base branch was never fetched. A merge commit
 # counts as neither: it is how the base is brought into a branch that conflicts with
 # it, by a person, or by the agent at the full cycle (below it agents cannot make one),
-# and the commits it brings in from anywhere else are listed themselves.
+# and the commits it brings in from anywhere else are listed themselves. At pr and merge a
+# commit that a landing stands on is none either: the review and the conditions of the
+# merge are of the whole pull request, from its merge base, so that landing took it in.
 commits_no_landing_made() {
-  local level="$1" remote="$2" base="$3" published commit
-  if [ "$level" = "merge" ] && git show-ref --verify --quiet "refs/remotes/$remote/$base"; then
+  local level="$1" remote="$2" base="$3" published commit commits landings="" landing
+  if landing_opens_pull_request "$level" \
+     && git show-ref --verify --quiet "refs/remotes/$remote/$base"; then
     published="^refs/remotes/$remote/$base"
   else
     published="$(git ls-remote --heads "$remote" 2>/dev/null | cut -f1 \
@@ -904,9 +907,18 @@ commits_no_landing_made() {
                  | awk '$2 == "commit" { print "^" $1 }'
                  git for-each-ref --format='^%(objectname)' "refs/remotes/$remote/")"
   fi
-  printf 'HEAD\n%s\n' "$published" | git rev-list --no-merges --stdin \
-    | while IFS= read -r commit; do
-    [ -n "$(task_id_of "$commit")" ] || git log -1 --format='%h %s' "$commit"
+  commits="$(printf 'HEAD\n%s\n' "$published" | git rev-list --no-merges --stdin)"
+  [ -n "$commits" ] || return 0
+  ! landing_opens_pull_request "$level" || \
+    landings="$(printf '%s\n' "$commits" | while IFS= read -r commit; do
+        [ -z "$(task_id_of "$commit")" ] || printf '%s\n' "$commit"
+      done)"
+  printf '%s\n' "$commits" | while IFS= read -r commit; do
+    [ -z "$(task_id_of "$commit")" ] || continue
+    for landing in $landings; do
+      ! git merge-base --is-ancestor "$commit" "$landing" || continue 2
+    done
+    git log -1 --format='%h %s' "$commit"
   done
 }
 

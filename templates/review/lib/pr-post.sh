@@ -256,7 +256,8 @@ if [ "$COMMAND" != after-merge ]; then
   # The task is the one land.sh committed HEAD for, as publish.sh reads it.
   TASK_ID="$(task_id_of "$(git rev-list -1 --no-merges --first-parent HEAD)")"
   [ -n "$TASK_ID" ] || \
-    refuse "HEAD carries no Task-Id trailer — land.sh has committed no task on $BRANCH"
+    refuse "HEAD carries no Task-Id trailer — land.sh has committed no task on $BRANCH" \
+      loop "land the task: land.sh commits it, on top of a commit made by hand too"
 
   if [ "$COMMAND" != reply ] && [ "$COMMAND" != comments ] && [ "$COMMAND" != work ]; then
     if [ -z "$TASK_FILE" ]; then

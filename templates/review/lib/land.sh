@@ -9,7 +9,9 @@
 # clean. It stages the task's declared files, the loop's own, the end-to-end harness
 # the task changed and, with WITH_RECORDS=yes, the loop's records, and commits: on
 # the current branch, or at LANDING=push, pr and merge on task/<id>, the one branch
-# it may create and the only one it may move to. That is all it can do.
+# it may create and the only one it may move to. At pr and merge, with nothing of its
+# own to commit, it commits HEAD's own tree on top of commits made by hand, and so takes
+# them in. That is all it can do.
 # Whatever happens to the commit next is in publish.sh, which it calls and which
 # cannot commit.
 #
@@ -241,9 +243,6 @@ if [ -z "$CHANGED_FILES" ] && [ -z "$HARNESS_CHANGED" ]; then
   landing_opens_pull_request "$LANDING" || \
     refuse 6 "nothing to commit outside .review/, the end-to-end harness apart, "\
 "and the loop's own files"
-  [ "${#TO_COMMIT[@]}" -gt 0 ] || \
-    refuse 6 "nothing to commit: no work of the task, no file of the loop's own and no record "\
-"it lands (WITH_RECORDS=$WITH_RECORDS) changed"
   RECORDS_ONLY=1
 fi
 
@@ -294,6 +293,8 @@ REMOTE=""
 BASE_BRANCH=""
 CHANGE_BASE=HEAD
 TASK_COMMITS=""
+UNLANDED=""
+RECORDS_OUT=""
 OFFLINE=""
 REMOTE_SILENT=0
 [ -n "$BRANCH" ] || \
@@ -356,11 +357,13 @@ if landing_publishes "$LANDING"; then
       user:only-theirs "bring the two together"
   fi
 
-  UNLANDED="$(commits_no_landing_made "$LANDING" "$REMOTE" "$BASE_BRANCH")"
-  [ -z "$UNLANDED" ] || \
-    refuse 8 "LANDING=$LANDING would publish commits no landing made: "\
+  if ! landing_opens_pull_request "$LANDING"; then
+    UNLANDED="$(commits_no_landing_made "$LANDING" "$REMOTE" "$BASE_BRANCH")"
+    [ -z "$UNLANDED" ] || \
+      refuse 8 "LANDING=$LANDING would publish commits no landing made: "\
 "$(printf '%s' "$UNLANDED" | tr '\n' ';')" \
-      user:only-theirs "push or move them: the loop publishes only what its landings made"
+        user:only-theirs "push or move them: the loop publishes only what its landings made"
+  fi
 fi
 
 #    At pr and merge a task never stacks: the pull request is merged with a squash,
@@ -386,6 +389,37 @@ if landing_opens_pull_request "$LANDING"; then
 "starts from $BASE_BRANCH, updated"
   CHANGE_BASE="$(git merge-base "$BASE_REF" HEAD)" || \
     refuse 8 "HEAD has no commit in common with $BASE_BRANCH of $REMOTE"
+  # The commits made by hand that no landing stands on yet. This landing takes them in:
+  # the review and the conditions of the merge are of the whole pull request
+  # (commits_no_landing_made). With nothing of its own to commit it is a commit that
+  # changes no file; it is a landing of work when they hold any.
+  UNLANDED="$(commits_no_landing_made "$LANDING" "$REMOTE" "$BASE_BRANCH")"
+  [ "${#TO_COMMIT[@]}" -gt 0 ] || [ -n "$UNLANDED" ] || \
+    refuse 6 "nothing to commit: no work of the task, no file of the loop's own and no record "\
+"it lands (WITH_RECORDS=$WITH_RECORDS) changed"
+  # A record lands only with WITH_RECORDS=yes, and no review looks at one. At merge,
+  # where nobody looks either, the landing leaves a record those commits changed out of
+  # the branch — as the base branch has it — and in the tree, where it waits like any
+  # other. At pr a person merges, and sees it.
+  if [ -n "$UNLANDED" ]; then
+    TAKEN="$(printf '%s\n' "$UNLANDED" | while read -r commit _; do
+        git -c core.quotePath=false diff-tree --root --no-commit-id --name-only -r "$commit"
+      done | sort -u)"
+    if [ "$RECORDS_ONLY" -eq 1 ]; then
+      TAKEN_WORK="$(printf '%s\n' "$TAKEN" | while IFS= read -r file; do
+          ! is_harness "$file" || printf '%s\n' "$file"
+          printf '%s\n' "$file" | only_task_work
+        done)"
+      [ -z "$TAKEN_WORK" ] || RECORDS_ONLY=0
+    fi
+    if [ "$LANDING" = merge ] && [ "$WITH_RECORDS" != yes ]; then
+      RECORDS_OUT="$(printf '%s\n' "$TAKEN" | while IFS= read -r file; do
+          is_record "$file" || continue
+          git --literal-pathspecs diff --quiet "$CHANGE_BASE" HEAD -- "$file" \
+            || printf '%s\n' "$file"
+        done)"
+    fi
+  fi
   TASK_COMMITS="$(git rev-list --no-merges "$BASE_REF..HEAD" | while IFS= read -r commit; do
     [ "$(task_id_of "$commit")" != "$TASK_ID" ] || printf '%s\n' "$commit"
   done)"
@@ -721,7 +755,11 @@ if [ "$DRY_RUN" -eq 1 ]; then
   fi
   echo
   echo "Files:"
-  printf '  %s\n' "${TO_COMMIT[@]}"
+  if [ "${#TO_COMMIT[@]}" -eq 0 ]; then
+    echo "  none: a commit of HEAD's own tree, on top of the commits made by hand"
+  else
+    printf '  %s\n' "${TO_COMMIT[@]}"
+  fi
   echo
   echo "Message:"
   printf '%s\n\n%s\n' "$MESSAGE" "$COMMIT_BODY" | sed 's/^/  /'
@@ -730,15 +768,19 @@ if [ "$DRY_RUN" -eq 1 ]; then
   if [ "$LANDING_BRANCH" != "$BRANCH" ]; then
     printf '  git switch -c %q\n' "$LANDING_BRANCH"
   fi
-  to_add
-  if [ "${#TO_ADD[@]}" -gt 0 ]; then
-    printf '  git add --'
-    printf ' %q' "${TO_ADD[@]}"
+  if [ "${#TO_COMMIT[@]}" -eq 0 ]; then
+    printf '  git commit --allow-empty -m %q -m %q\n' "$MESSAGE" "$COMMIT_BODY"
+  else
+    to_add
+    if [ "${#TO_ADD[@]}" -gt 0 ]; then
+      printf '  git add --'
+      printf ' %q' "${TO_ADD[@]}"
+      printf '\n'
+    fi
+    printf '  git commit --only -m %q -m %q --' "$MESSAGE" "$COMMIT_BODY"
+    printf ' %q' "${TO_COMMIT[@]}"
     printf '\n'
   fi
-  printf '  git commit --only -m %q -m %q --' "$MESSAGE" "$COMMIT_BODY"
-  printf ' %q' "${TO_COMMIT[@]}"
-  printf '\n'
   landing_ends printed
   qa_asks "$TASK_ID"
   exit 0
@@ -774,24 +816,68 @@ if [ -n "$CARRIED_SETTINGS" ] && [ "$(carried_settings)" != "$CARRIED_SETTINGS" 
   refuse 2 "a setting the update of the standards carried changed while the gates ran — "\
 "land again"
 fi
-to_add
-[ "${#TO_ADD[@]}" -eq 0 ] || git add -- "${TO_ADD[@]}" || { echo "staging failed" >&2; exit 1; }
-git commit --only -m "$MESSAGE" -m "$COMMIT_BODY" -- "${TO_COMMIT[@]}" || {
-  # The add already happened, so the task's files are staged and the commit is
-  # not there — a pre-commit hook rejecting the change is the usual cause. This
-  # script has no unstage path on purpose (it may commit and nothing else), so
-  # say plainly what state the tree is in rather than leaving it to be found.
-  echo "commit failed — the task's files are left STAGED, nothing was committed" >&2
-  echo "  a pre-commit hook is the usual cause; its output is above" >&2
-  echo "  to undo the staging yourself:" >&2
-  printf '    git restore --staged --'  >&2
-  printf ' %q' "${TO_COMMIT[@]}" >&2
-  printf '\n' >&2
-  exit 1
+# The landing of commits made by hand, before the files of its own: a commit of HEAD's
+# own tree, which takes nothing from the index — with the records left out as the base
+# branch has them. It comes first, so that a failure leaves them not taken in, and the
+# next landing tries again.
+taking_tree() {
+  local index file at_base tree="" failed=1
+  [ -n "$RECORDS_OUT" ] || { echo "HEAD^{tree}"; return 0; }
+  index="$(mktemp)" || return 1
+  if GIT_INDEX_FILE="$index" git read-tree HEAD; then
+    failed=0
+    while IFS= read -r file; do
+      at_base="$(git --literal-pathspecs ls-tree "$CHANGE_BASE" -- "$file" | cut -f1)"
+      if [ -n "$at_base" ]; then
+        GIT_INDEX_FILE="$index" git update-index --add \
+          --cacheinfo "${at_base%% *},${at_base##* },$file" || failed=1
+      else
+        GIT_INDEX_FILE="$index" git update-index --force-remove -- "$file" || failed=1
+      fi
+    done <<<"$RECORDS_OUT"
+    [ "$failed" -ne 0 ] || tree="$(GIT_INDEX_FILE="$index" git write-tree)" || failed=1
+  fi
+  rm -f "$index"
+  [ "$failed" -eq 0 ] && [ -n "$tree" ] && printf '%s\n' "$tree"
 }
+LANDED="the commits made by hand under it"
+if [ "${#TO_COMMIT[@]}" -eq 0 ] || [ -n "$RECORDS_OUT" ]; then
+  TAKING_MESSAGE="$MESSAGE"
+  [ "${#TO_COMMIT[@]}" -eq 0 ] || TAKING_MESSAGE="$TASK_ID: records left in the tree"
+  TAKING="$(taking_tree)" \
+    && TAKING="$(git commit-tree "$TAKING" -p HEAD -m "$TAKING_MESSAGE" -m "$COMMIT_BODY")" \
+    && git update-ref -m "land.sh: $TAKING_MESSAGE" HEAD "$TAKING" "$(git rev-parse HEAD)" || {
+      echo "commit failed — nothing was committed" >&2
+      exit 1
+    }
+  [ -z "$RECORDS_OUT" ] || \
+    echo "records a commit made by hand changed stay out of the branch, in the tree — "\
+"they land only with WITH_RECORDS=yes: $(printf '%s' "$RECORDS_OUT" | tr '\n' ' ')"
+  [ "${#TO_COMMIT[@]}" -eq 0 ] || LANDED="records"
+fi
+if [ "${#TO_COMMIT[@]}" -gt 0 ]; then
+  to_add
+  [ "${#TO_ADD[@]}" -eq 0 ] || git add -- "${TO_ADD[@]}" || { echo "staging failed" >&2; exit 1; }
+  git commit --only -m "$MESSAGE" -m "$COMMIT_BODY" -- "${TO_COMMIT[@]}" || {
+    # The add already happened, so the task's files are staged and the commit is
+    # not there — a pre-commit hook rejecting the change is the usual cause. This
+    # script has no unstage path on purpose (it may commit and nothing else), so
+    # say plainly what state the tree is in rather than leaving it to be found.
+    echo "commit failed — the task's files are left STAGED, and are not committed" >&2
+    [ "$LANDED" != "records" ] || \
+      echo "  the commits made by hand are taken in, by $(git rev-parse --short HEAD)" >&2
+    echo "  a pre-commit hook is the usual cause; its output is above" >&2
+    echo "  to undo the staging yourself:" >&2
+    printf '    git restore --staged --'  >&2
+    printf ' %q' "${TO_COMMIT[@]}" >&2
+    printf '\n' >&2
+    exit 1
+  }
+  LANDED="${#TO_COMMIT[@]} file(s)"
+fi
 
 landing_ends committed
-echo "landed $TASK_ID on $LANDING_BRANCH: ${#TO_COMMIT[@]} file(s)"
+echo "landed $TASK_ID on $LANDING_BRANCH: $LANDED"
 qa_asks "$TASK_ID"
 
 landing_publishes "$LANDING" || exit 0
