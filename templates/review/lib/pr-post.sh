@@ -430,7 +430,7 @@ why_not() {
 # checked the work as it is now, so a commit of the loop's files alone keeps them, and
 # new work shows pending. A run of --dry-run, or of another level, is no review here.
 post_statuses() {
-  local fingerprint merge_base run reason state text platform result later
+  local fingerprint merge_base run reason state text platform result later waiting
   git fetch -q "$REMOTE" "+refs/heads/$BASE:refs/remotes/$REMOTE/$BASE" || \
     fail "could not read $BASE from $REMOTE; git says why above"
   merge_base="$(git merge-base "refs/remotes/$REMOTE/$BASE" HEAD)" || \
@@ -549,11 +549,14 @@ post_statuses() {
     else
       state=success
       later="$(qa_after_merge_items "$TASK_ID" | jq 'length')"
-      text="$(qa_records_of "$TASK_ID" | jq -r --argjson later "${later:-0}" "$JQ_NOT_CHECKED"'
+      waiting="$(qa_regression_items "$TASK_ID" | jq 'length')"
+      text="$(qa_records_of "$TASK_ID" | jq -r --argjson later "${later:-0}" \
+        --argjson waiting "${waiting:-0}" "$JQ_NOT_CHECKED"'
         last
         | "\(.extent): \(.counts.pass) passed, \(.failures | length) failure(s) proven or "
           + "answered, \(.counts.unproven) unproven, \(not_checked) not checked"
-          + (if $later > 0 then ", \($later) after the merge" else "" end)')"
+          + (if $later > 0 then ", \($later) after the merge" else "" end)
+          + (if $waiting > 0 then ", \($waiting) left to regression testing" else "" end)')"
     fi
   fi
   post_status "$HEAD_COMMIT" loop/qa "$state" "$text" || return 1
@@ -565,7 +568,7 @@ post_statuses() {
 # ---------------------------------------------------------------------------
 
 write_body() {
-  local runs qa_records qa_asks later
+  local runs qa_records qa_asks later waiting
   runs="$( { if [ -n "$PR_URL" ]; then review_runs_on "$TASK_ID" "$PR_URL"
              else review_runs_of "$TASK_ID"; fi; } | while IFS= read -r run; do
       jq -c --arg run "$(basename "$run")" --arg result "$(run_result "$run")" \
@@ -583,10 +586,11 @@ write_body() {
 "items do not hold; the line before this one says what"
   qa_asks="$(qa_questions "$TASK_ID")" || return 1
   later="$(qa_after_merge_items "$TASK_ID")" || return 1
+  waiting="$(qa_regression_items "$TASK_ID")" || return 1
   squash_trailers "$TASK_FILE" "$PR_URL" >"$SCRATCH/trailers" || return 1
   jq -nr --slurpfile task "$TASK_FILE" --argjson runs "$runs" --argjson qa "$qa_records" \
          --argjson asks "$qa_asks" --arg asked "$(turn_words user:what-should-be)" \
-         --argjson later "$later" \
+         --argjson later "$later" --argjson waiting "$waiting" \
          --rawfile trailers "$SCRATCH/trailers" '
     def short: if . == "" then "—" else "`\(.[0:7])`" end;
     $task[0] as $task
@@ -614,8 +618,9 @@ write_body() {
             "|---|---|---|---|",
             ($qa[] | "| \(.run | split("/") | last) | \((.head // "") | short) "
                      + "| \(.extent // "—") | \(.failures | length) |") end),
-      (if $later == [] and $asks == [] then empty
+      (if $later == [] and $asks == [] and $waiting == [] then empty
        else "", ($later[] | "- After the merge: \(.id) — \(.check)" | gsub("\\s+"; " ")),
+            ($waiting[] | "- Regression testing: \(.id) — \(.check)" | gsub("\\s+"; " ")),
             ($asks[] | "- \($asked): \(.what) (\(.where))" | gsub("\\s+"; " ")) end),
       "",
       ($trailers | rtrimstr("\n"))'

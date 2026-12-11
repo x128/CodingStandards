@@ -404,11 +404,12 @@ decision is posted as the answer `user`; an `unsettled` remark is the loop's to 
    describes is decided by the loop where one answer is reasonable — written into the case or the
    requirement, and into `<qa-dir>/decided.json` before `pr-post.sh qa` — and is otherwise a
    question for the user, asked once; the task does not wait for it. A check that can be made only
-   after the merge is recorded as `after_merge` and made right after it. A check a device or a tool
-   kept from being made is the loop's to restore and repeat; what a second `/qa` still leaves open
-   is the user's to accept, in `open-answered.json`.
+   after the merge is `after_merge`, made right after it; one that needs the user is `regression`,
+   and holds nothing. A check a device or a tool kept from being made is the loop's to restore and
+   repeat; what a second `/qa` still leaves open is the user's to accept, in `open-answered.json`.
 9. **Evidence:** each exit criterion gets a `verified_by` — the test, the `/qa` artefact, or
-   `manual: <what was checked>`. Never claim a check that was not made.
+   `manual: <what was checked>`; a check that waits, `after the merge: <item>` or
+   `regression: <item>`. Never claim a check that was not made.
 10. **The tasks ahead.** Mark the task done in the tracker and the plan; what it showed about a
     later task goes into that task's exit criteria; a change the plan rests on: `/groom --change`.
     All of it before the landing, since the tracker lands with the task.
@@ -429,8 +430,8 @@ decision is posted as the answer `user`; an `unsettled` remark is the loop's to 
 13. **Advance or stop**, by `ADVANCE` of `.review/land.conf`. At `ask`: show the finished task — the
     pull request first, then what the user has to do at their level (accept or object; commit,
     merge, update the base branch where those are theirs), what changed, what the checks and `/qa`
-    showed, and the questions that wait for the user — and wait. At `merge` the task is already in
-    main: an objection is a new task, or a revert the user makes or asks the agent for. At `auto` go
-    on with one line naming the task that landed and the one that starts, where the landing ended
-    with `0`, the category is in `ADVANCE_CATEGORIES`, nothing touched is in `RISK_PATHS` and no
-    question waits; otherwise as `ask`.
+    showed and left to their regression testing, and the questions that wait for the user — and
+    wait. At `merge` the task is already in main: an objection is a new task, or a revert the user
+    makes or asks the agent for. At `auto` go on with one line naming the task that landed and the
+    one that starts, where the landing ended with `0`, the category is in `ADVANCE_CATEGORIES`,
+    nothing touched is in `RISK_PATHS` and no question waits; otherwise as `ask`.
