@@ -165,7 +165,7 @@ two.
 7. every exit criterion has a `verified_by`, and `/qa` recorded the task, each of its failures
    proven by its test seen failing, then passing, or by a later `/qa` that passes the case;
 8. `LANDING` and the branch allow it: a known level, a branch that is not protected, a remote and
-   `gh` where the level needs them, no commit on the branch that no landing made.
+   `gh` where the level needs them, at `push` no commit that no landing made.
 
 Condition 7 checks that a claim was made, not that it is true: what can be checked belongs in a
 check, not in a criterion.
@@ -204,16 +204,17 @@ ends on the updated base branch, so the next one starts there. The remote is `RE
 has no commit in it; `pr-post.sh` writes on the pull request alone. `land.sh` calls `publish.sh`
 after its commit; run alone, `publish.sh` finishes what did not get sent. Nothing is ever forced,
 and history a remote has is never rewritten. A pull request closed without a merge is a person's no:
-only they reopen it. Commits that came to the task's branch from elsewhere are work the loop did not
-make: whether they stay is the user's, at every answer.
+only they reopen it. At `pr` and `merge` the next landing takes in a commit no landing made — the
+whole pull request is reviewed — and at `merge` leaves a record it changed in the tree; at `push`
+whether it stays is the user's.
 
 A conflict with the base branch: at the full cycle the `/maintain` session merges the base into the
 branch, a merge and never a rebase; at `pr` the user does. The loop then publishes, reviews and
 checks the work again.
 
-When GitHub gives no answer the loop does everything that needs none — the commit, the review, the
-end-to-end tests, `/qa` — and each script says what it owes; `publish.sh` alone sends it in order
-when the host answers. The merge is always checked against GitHub as it is then.
+When GitHub gives no answer the loop does everything that needs none, and each script says what it
+owes; `publish.sh` alone sends it in order when the host answers. The merge is always checked
+against GitHub as it is then.
 
 ### Permissions
 

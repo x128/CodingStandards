@@ -4579,13 +4579,12 @@ holds "that refusal pushes nothing" not remote_has feature
 published_project origin
 git commit -q --allow-empty -m "hand-made, never reviewed"
 start="$(git rev-parse HEAD)"
-land_change "a commit no landing made under the task refuses" 3 "commits no landing made" merge
+land_change "a commit no landing made under the task refuses" 3 "commits no landing made" push
 holds "that refusal names it" printed "hand-made, never reviewed"
 says "pushing or moving such a commit is the user's" \
   "   For the user, only they can: push or move them" "$WORK/land.log"
 holds "that refusal comes before the gates" not landing_ran
 holds "that refusal stays on main" on_branch main
-land_change "that goes for push too" 3 "commits no landing made" push
 git push -q origin main
 land_change "once a person has pushed it, it is not the landing's" 0 \
   "landed T-001 on task/T-001" push
@@ -4605,9 +4604,150 @@ git switch -q -c feature
 printf 'work in progress\n' >src/wip.kt
 git add src/wip.kt && git commit -q -m "WIP do not ship"
 git push -q origin feature
-land_change "at merge a hand commit already pushed refuses as well" 3 "WIP do not ship" merge
-holds "that refusal merges nothing" not gh_called "pr merge"
 land_change "at pr a person merges, and sees it" 0 "pull request: https://example.test/pull/1" pr
+
+# At pr and merge the review and the conditions of the merge are of the whole pull
+# request, so a landing takes in the commits made by hand under it: nothing is moved or
+# forced, and nobody is asked.
+published_project origin
+git switch -q -c feature
+printf 'work in progress\n' >src/wip.kt
+git add src/wip.kt && git commit -q -m "WIP do not ship"
+git push -q origin feature
+land_change "at merge a landing takes in a hand commit under it" 0 \
+  "pull request: https://example.test/pull/1" merge
+never_says "nobody is asked to push or move it" "For the user" "$WORK/land.log"
+
+published_project origin
+land_change "a landing of the task at merge" 0 "pull request: https://example.test/pull/1" merge
+git commit -q --allow-empty -m "an answer, committed by hand"
+git push -q origin task/T-001
+publish "a commit made by hand on top of the task is not published" 3 \
+  "HEAD does not carry the trailer Task-Id: T-001"
+says "the loop lands the task again, which takes it in" \
+  "   The loop goes on: land the task: at pr and merge land.sh commits on top of a commit made by hand and takes it in; nothing is moved or forced" \
+  "$WORK/publish.log"
+before="$(git rev-parse HEAD)"
+pr_land "a landing with nothing of its own takes in the commit made by hand" 0 \
+  "landed T-001 on task/T-001: the commits made by hand under it"
+holds "its commit carries the task and changes no file" eval \
+  '[ "$(git log -1 --format=%B | grep -c "^Task-Id: T-001$")" -eq 1 ] \
+   && [ "$(git rev-parse "HEAD^{tree}")" = "$(git rev-parse "$before^{tree}")" ] \
+   && [ "$(git rev-parse HEAD~1)" = "$before" ]'
+holds "the commit made by hand stays on the remote branch, under it" \
+  remote_log_has task/T-001 "an answer, committed by hand"
+holds "and the landing is pushed on top" eval \
+  '[ "$(git -C "$GH_REMOTE" rev-parse refs/heads/task/T-001)" = "$(git rev-parse HEAD)" ]'
+pr_land "with no commit made by hand, nothing to commit is refused as before" 3 \
+  "nothing to commit: no work of the task"
+printf 'fun answer() = 77\n' >src/answer.kt
+git add src/answer.kt && git commit -q -m "work committed by hand"
+pr_land "a dry run of such a landing prints the commit it would make" 0 \
+  "  none: a commit of HEAD's own tree, on top of the commits made by hand" --dry-run
+pr_land "work committed by hand is taken in as work of the task" 0 \
+  "landed T-001 on task/T-001: the commits made by hand under it"
+holds "under a commit that says which changes of the task these are" eval \
+  'git log -1 --format=%s | grep -q "^T-001: changes "'
+git switch -q -c side
+git commit -q --allow-empty -m "made by hand on a side branch"
+git switch -q task/T-001
+git merge -q --no-ff --no-edit side
+publish "a commit made by hand that a merge brings in is not published" 3 \
+  "commits no landing made: "
+says "and the loop lands the task, which takes it in" \
+  "   The loop goes on: land the task: land.sh commits on top of them and takes them in" \
+  "$WORK/publish.log"
+never_says "nobody is asked to move it" "For the user" "$WORK/publish.log"
+pr_land "that landing takes it in" 0 \
+  "landed T-001 on task/T-001: the commits made by hand under it"
+
+published_project origin
+land_change "a landing of the task at pr" 0 "pull request: https://example.test/pull/1" pr
+git commit -q --allow-empty -m "an answer, committed by hand"
+git push -q origin task/T-001
+pr_land "at pr a commit made by hand and pushed is taken in the same way" 0 \
+  "landed T-001 on task/T-001: the commits made by hand under it"
+
+# Work committed by hand, and the tracker alone in the tree: a landing of work, not of the
+# loop's files alone.
+published_project origin
+set_level merge
+git switch -q -c feature
+printf 'fun wip() = 1\n' >src/wip.kt
+git add src/wip.kt && git commit -q -m "work by hand"
+printf '# tracker\n- [x] T-001\n' >TASK_TRACKER.md
+pr_land "work committed by hand lands with the loop's files that changed after it" 0 \
+  "pull request: https://example.test/pull/1"
+
+# A line of the loop's files committed by hand, pushed, and reverted by hand: the task
+# merges with the review and the /qa it had.
+published_project origin
+reviewed_pull_request merge
+printf 'line\n' >>TASK_TRACKER.md
+git add TASK_TRACKER.md && git commit -q -m "a line committed by hand"
+git push -q origin task/T-001
+git revert --no-edit HEAD >/dev/null
+pr_land "a commit made by hand and its revert are taken in" 0 \
+  "landed T-001 on task/T-001: the commits made by hand under it"
+publish "and the task merges with the review and the /qa it had" 0 "merged T-001" --merge
+
+# A record lands only with WITH_RECORDS=yes, and no review looks at one: at merge, where
+# nobody looks either, the landing leaves a record that a commit made by hand changed out
+# of the branch and in the tree.
+published_project origin
+reviewed_pull_request merge
+printf '# Plan\nchanged by hand\n' >PLAN.md
+git add -f PLAN.md && git commit -q -m "a record committed by hand"
+git push -q origin task/T-001
+pr_land "a landing takes in a record committed by hand" 0 \
+  "landed T-001 on task/T-001: the commits made by hand under it"
+says "and says that it stays out of the branch" \
+  "records a commit made by hand changed stay out of the branch, in the tree — they land only with WITH_RECORDS=yes: PLAN.md" \
+  "$WORK/land.log"
+holds "the tree keeps the record as it was written" grep -q "changed by hand" PLAN.md
+holds "the branch has it as the base branch does" eval \
+  '[ -z "$(git diff --name-only "$(git merge-base origin/main HEAD)" HEAD -- PLAN.md)" ]'
+publish "and the task merges without it" 0 "merged T-001" --merge
+holds "the base branch has no such record" not remote_file_has main PLAN.md "changed by hand"
+
+# A record the base branch has, changed by hand, and work of the landing's own beside it:
+# the commits made by hand are taken in first, the record as the base branch has it.
+published_project origin
+mkdir -p .review/decisions
+printf '# Plan\nbase\n' >PLAN.md
+printf '{"a":1}\n' >".review/decisions/a b,c.jsonl"
+git add -f PLAN.md ".review/decisions/a b,c.jsonl" && git commit -q -m "records on the base" \
+  && git push -q origin main
+reviewed_pull_request merge
+printf '# Plan\nchanged by hand\n' >PLAN.md
+printf '{"a":2}\n' >".review/decisions/a b,c.jsonl"
+git add -f PLAN.md ".review/decisions/a b,c.jsonl" && git commit -q -m "records by hand"
+git push -q origin task/T-001
+pr_work
+pr_land "a landing with work of its own leaves such records out too" 0 \
+  "landed T-001 on task/T-001: "
+holds "by a commit of its own under the commit of the work" eval \
+  '[ "$(git log -1 --format=%s HEAD~1)" = "T-001: records left in the tree" ]'
+holds "the branch has both records as the base branch does" eval \
+  'git show HEAD:PLAN.md | grep -q "^base$" \
+   && git show "HEAD:.review/decisions/a b,c.jsonl" | grep -qF "{\"a\":1}"'
+holds "and the tree keeps them as they were written" eval \
+  'grep -q "changed by hand" PLAN.md && grep -qF "{\"a\":2}" ".review/decisions/a b,c.jsonl"'
+pr_land "a second landing finds nothing to take in" 3 "nothing to commit: no work of the task"
+pr_review_quietly && qa_checked
+publish "and the task merges without them" 0 "merged T-001" --merge
+holds "the base branch keeps its records" eval \
+  '! remote_file_has main PLAN.md "changed by hand" \
+   && ! remote_file_has main ".review/decisions/a b,c.jsonl" "\"a\":2"'
+
+published_project origin
+reviewed_pull_request merge WITH_RECORDS=yes
+printf '# Plan\nchanged by hand\n' >PLAN.md
+git add -f PLAN.md && git commit -q -m "a record committed by hand"
+pr_land "with WITH_RECORDS=yes a record committed by hand stays in the branch" 0 \
+  "landed T-001 on task/T-001: the commits made by hand under it"
+never_says "nothing is left out" "stay out of the branch" "$WORK/land.log"
+holds "the branch holds the record" eval 'git show HEAD:PLAN.md | grep -q "changed by hand"'
 
 published_project origin
 git switch -q -c feature
