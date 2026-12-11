@@ -6785,6 +6785,146 @@ publish "reviewed again, a merge of the base by a person does not stop the merge
 holds "the task reaches the base branch" remote_log_has main "Task-Id: T-001"
 holds "and what the base had" remote_file_has main src/other.kt "from main"
 
+# A merge of the base branch into the branch of the task moves the merge base. The /qa of
+# the whole pull request made before it stays one: its since is the merge base of its own
+# head. What the merge brought is checked by a /qa after it, as after a fix. whole_records
+# prints the records of T-001 that are of the whole pull request; came_since, what the
+# refusal says came since the newest of them.
+whole_records() {
+  (. "$LIB_DIR/common.sh" && qa_records_marked T-001 refs/remotes/origin/main \
+    | jq -r '[.[] | select(.whole) | .run | split("/") | last] | join(" ")')
+}
+came_since() {
+  (. "$LIB_DIR/common.sh" \
+    && qa_came_since "$(qa_records_marked T-001 refs/remotes/origin/main)" \
+         "$(git merge-base origin/main HEAD)" refs/remotes/origin/main)
+}
+published_project origin
+reviewed_pull_request merge
+whole_qa="qa-$qa_runs"
+qa_head="$(git rev-parse HEAD)"
+old_base="$(git merge-base origin/main HEAD)"
+git switch -q main
+printf 'from main\n' >src/other.kt
+git add src/other.kt && git commit -q -m "moved on" && git push -q origin main
+git switch -q task/T-001
+git merge -q --no-edit main
+holds "the merge base moved" [ "$(git merge-base origin/main HEAD)" != "$old_base" ]
+step "publish.sh alone pushes the merge" "$WORK/publish.log" \
+  "$LIB_DIR/publish.sh" --task-file .review/task.json
+pr_review_quietly
+publish "after a merge of the base /qa has not checked the work, and the refusal says what came" 3 \
+  "M5: /qa has not checked this work of T-001: since $whole_qa the work changed only in files the pull request never changed: they are as main has them" \
+  --merge
+says "the loop is told which /qa checks it" \
+  "   The loop goes on: run /qa on what came since, as after a fix: its since is $qa_head" \
+  "$WORK/publish.log"
+holds "the status of /qa says the same" status_says loop/qa "the work changed only in files"
+printf 'fun answer() = -1\n' >src/answer.kt
+holds "work not committed yet is among what came" \
+  [ "$(came_since | cut -f2)" = "since $whole_qa these files of the pull request's change have changed: src/answer.kt" ]
+git checkout -q src/answer.kt
+qa_recorded '[]' "$old_base"
+holds "a /qa since a commit before the merge base checked the whole pull request too" \
+  [ "$(whole_records)" = "$whole_qa qa-$qa_runs" ]
+rm -r "$qa_folder"
+qa_checked '[]' "$qa_head"
+publish "a /qa of what the merge brought is enough: the one before it is of the whole pull request" \
+  0 "merged T-001" --merge
+holds "the task reaches the base branch" remote_log_has main "Task-Id: T-001"
+
+published_project origin
+reviewed_pull_request merge
+qa_head="$(git rev-parse HEAD)"
+git switch -q main
+printf 'fun answer() = 0 // main\n' >src/answer.kt
+git add src/answer.kt && git commit -q -m "moved on" && git push -q origin main
+git switch -q task/T-001
+git merge -q --no-edit main >/dev/null 2>&1
+printf 'fun answer() = %s // both\n' "$edits" >src/answer.kt
+git add src/answer.kt && git commit -q --no-edit
+step "publish.sh alone pushes the merge" "$WORK/publish.log" \
+  "$LIB_DIR/publish.sh" --task-file .review/task.json
+pr_review_quietly
+publish "where the merge met the task's own change the refusal names the files" 3 \
+  "M5: /qa has not checked this work of T-001: since qa-$qa_runs these files of the pull request's change have changed: src/answer.kt" \
+  --merge
+qa_checked '[]' "$qa_head"
+publish "and a /qa of that is enough too" 0 "merged T-001" --merge
+
+# A change of the pull request that was taken back is of its change too: the file is as
+# the base branch has it now, and was not at the /qa before.
+published_project origin
+set_level merge
+pr_work
+printf 'fun second() = 2\n' >src/second.kt
+step "the landing of the work" "$WORK/land.log" "$LIB_DIR/land.sh" --task-file .review/task.json
+pr_review_quietly && qa_checked
+git show origin/main:src/answer.kt >src/answer.kt
+step "the landing of the change taken back" "$WORK/land.log" \
+  "$LIB_DIR/land.sh" --task-file .review/task.json
+pr_review_quietly
+publish "a change of the pull request that was taken back is named as its own" 3 \
+  "M5: /qa has not checked this work of T-001: since qa-$qa_runs these files of the pull request's change have changed: src/answer.kt" \
+  --merge
+
+# A branch rewritten by hand, its tree as it was: the /qa of the whole pull request made on
+# the commits that are gone stays one while its since is the merge base as it is now.
+published_project origin
+reviewed_pull_request merge
+whole_qa="qa-$qa_runs"
+old_base="$(git merge-base origin/main HEAD)"
+holds "a /qa since the merge base of its head is of the whole pull request" \
+  [ "$(whole_records)" = "$whole_qa" ]
+qa_recorded '[]' "$old_base" 0 '{"head": "'"$(git rev-parse --short HEAD)"'"}'
+holds "a head written short is read as the commit it names" \
+  [ "$(whole_records)" = "$whole_qa qa-$qa_runs" ]
+rm -r "$qa_folder"
+qa_recorded '[]' "$old_base" 0 '{"head": "'"$(git rev-parse --short "$old_base")"'"}'
+holds "a /qa whose head is on the base branch checked no pull request" \
+  [ "$(whole_records)" = "$whole_qa" ]
+rm -r "$qa_folder"
+git reset -q --soft "$old_base"
+git commit -q -m "T-001: one commit, by hand" -m "Task-Id: T-001"
+holds "on a branch rewritten by hand the /qa of the whole pull request stays one" \
+  [ "$(whole_records)" = "$whole_qa" ]
+holds "and nothing is said to have come since it" [ -z "$(came_since)" ]
+
+# A record is of the whole pull request by its own head only when its since is the merge
+# base of that head, or a commit before it — not a commit after it.
+published_project origin
+set_level merge
+pr_work
+step "the landing of the work" "$WORK/land.log" "$LIB_DIR/land.sh" --task-file .review/task.json
+pr_review_quietly
+first_head="$(git rev-parse HEAD)"
+qa_checked '[]' "$first_head"
+publish "a /qa since its own head checked nothing, so not the whole pull request" 3 \
+  "M5: no /qa of T-001 checked the whole pull request: of no qa.json is since the merge base of its head and main" \
+  --merge
+git switch -q main
+printf 'from main\n' >src/other.kt
+git add src/other.kt && git commit -q -m "moved on" && git push -q origin main
+moved_base="$(git rev-parse HEAD)"
+git switch -q task/T-001
+git merge -q --no-edit main
+step "publish.sh alone pushes the merge" "$WORK/publish.log" \
+  "$LIB_DIR/publish.sh" --task-file .review/task.json
+pr_review_quietly
+publish "with no /qa of the whole pull request the refusal sends to no /qa after a fix" 3 \
+  "M5: /qa has not checked this work of T-001: its newest qa.json is of other work, or there is none" \
+  --merge
+says "the loop is sent to a /qa of the whole pull request" \
+  "   The loop goes on: run /qa of the whole pull request: none checked it" "$WORK/publish.log"
+qa_checked '[]' "$first_head"
+publish "nor is a /qa after the merge that starts at the head before it" 3 \
+  "M5: no /qa of T-001 checked the whole pull request" --merge
+qa_checked '[]' "$moved_base" 0 '{"head": "'"$first_head"'"}'
+publish "nor one whose since is the new merge base and whose head is before the merge" 3 \
+  "M5: no /qa of T-001 checked the whole pull request" --merge
+qa_checked
+publish "one made now, since the merge base as it is, is" 0 "merged T-001" --merge
+
 # The checks of a pull request: none, failing, or not read. gh ends with 1 when there are
 # none as when its request failed, and the description of a check may hold any words. So
 # a list of checks is read by its buckets, and anything else by a second request, which

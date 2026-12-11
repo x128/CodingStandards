@@ -513,9 +513,9 @@ run_has_no_findings "$RUN"
 run_escalations_answered "$RUN"
 criteria_verified "$TASK_FILE"
 qa_failures_proven "$RUN" "$TASK_ID"
-qa_checked_this_work "$TASK_ID" "$FINGERPRINT" "$MERGE_BASE"
-qa_left_nothing_open "$TASK_ID" "$MERGE_BASE"
-qa_reports_posted "$TASK_ID" "$MERGE_BASE" "$PR_URL"
+qa_checked_this_work "$TASK_ID" "$FINGERPRINT" "$MERGE_BASE" "refs/remotes/$REMOTE/$BASE"
+qa_left_nothing_open "$TASK_ID" "refs/remotes/$REMOTE/$BASE"
+qa_reports_posted "$TASK_ID" "refs/remotes/$REMOTE/$BASE" "$PR_URL"
 
 # M6: what the pull request changes stayed inside the task's scope, the loop's own files,
 # the harness and the records apart.

@@ -57,9 +57,9 @@ and the report says so.
 
 1. **The change**: the uncommitted work, or `--base <ref>`; the task and its exit criteria from the
    tracker. At `LANDING=pr` and `merge` (`.review/land.conf`) it is the pull request's: the first
-   `/qa` of a pull request checks its whole change, from the merge base the newest review run
-   records (`merge_base` in its `meta.json`); one after a fix, the change since the work the last
-   `/qa` checked (the `head` of the task's newest `qa.json`), with only the cases the fix can reach.
+   `/qa` checks its whole change, from the merge base; one after a fix or a merge of the base
+   branch, the change since the work the last `/qa` checked, with only the cases it can reach —
+   after a merge, only those the pull request's change reaches as well.
 2. **What the change can break.** Hold the whole app in view: the requirements, `qa/test-cases.md`,
    the code around the change. Read what the change's author wrote it may affect, and the diff.
    Judge from the whole app which features the change can reach — through shared code, state, data,
@@ -197,10 +197,10 @@ made then; `failures`, `[{"case": "TC-nnn"}]`; and `behaviour_without_requiremen
 `[{"what", "where"}]`, what the app does that nothing written describes. At every level
 `CodingStandards/templates/review/lib/pr-post.sh work` prints `work` and `head` as they are, and at
 the pull request levels `merge_base` too: there a `/qa` of the whole pull request records
-`merge_base` as `since`, and one after a fix the `head` of the `qa.json` before it. Then, at every
-level, `CodingStandards/templates/review/lib/pr-post.sh qa <qa-dir>`: it checks the record, prints
-what each thing `/qa` left needs next and whose it is, and at the pull request levels posts the
-report, in several comments when it is long.
+`merge_base` as `since`, any other the `head` of the `qa.json` before it. Then, at every level,
+`CodingStandards/templates/review/lib/pr-post.sh qa <qa-dir>`: it checks the record, prints what
+each thing `/qa` left needs next and whose it is, and at the pull request levels posts the report,
+in several comments when it is long.
 
 **After the merge.** `publish.sh` lists what `/qa` put off once the pull request is merged — by
 `--merge`, or at `pr` when it finds it merged — in `owed.json` in the folder it names:

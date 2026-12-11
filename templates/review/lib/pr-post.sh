@@ -432,9 +432,10 @@ why_not() {
 # new work shows pending. A run of --dry-run, or of another level, is no review here.
 post_statuses() {
   local fingerprint merge_base run reason state text platform result later waiting
-  git fetch -q "$REMOTE" "+refs/heads/$BASE:refs/remotes/$REMOTE/$BASE" || \
+  local base_ref="refs/remotes/$REMOTE/$BASE"
+  git fetch -q "$REMOTE" "+refs/heads/$BASE:$base_ref" || \
     fail "could not read $BASE from $REMOTE; git says why above"
-  merge_base="$(git merge-base "refs/remotes/$REMOTE/$BASE" HEAD)" || \
+  merge_base="$(git merge-base "$base_ref" HEAD)" || \
     fail "HEAD has no commit in common with $BASE of $REMOTE"
   fingerprint="$(tree_fingerprint)"
   run="$(review_runs_on "$TASK_ID" "$PR_URL" | tail -1)"
@@ -537,9 +538,9 @@ post_statuses() {
   # while a failure it found is not proven as condition 7 asks (qa_failures_proven), or a
   # test is still skipped for the task. What the task puts off until after the merge holds
   # nothing, and the green text counts it.
-  reason="$(why_not qa_checked_this_work "$TASK_ID" "$fingerprint" "$merge_base")"
-  [ -n "$reason" ] || reason="$(why_not qa_left_nothing_open "$TASK_ID" "$merge_base")"
-  [ -n "$reason" ] || reason="$(why_not qa_reports_posted "$TASK_ID" "$merge_base" "$PR_URL")"
+  reason="$(why_not qa_checked_this_work "$TASK_ID" "$fingerprint" "$merge_base" "$base_ref")"
+  [ -n "$reason" ] || reason="$(why_not qa_left_nothing_open "$TASK_ID" "$base_ref")"
+  [ -n "$reason" ] || reason="$(why_not qa_reports_posted "$TASK_ID" "$base_ref" "$PR_URL")"
   if [ -n "$reason" ]; then
     state=pending; text="$reason"
   else
