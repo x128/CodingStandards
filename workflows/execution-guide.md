@@ -127,9 +127,10 @@ work, not the text; rules for the text were measured to make messages worse next
 
 A device of the user's own, not one the project keeps for checks, is theirs: installing, recording
 and driving each need their yes, given for a term — this once, this session, today — that every
-agent using it is told and that is not asked again. A step only they can do at a certain moment is a
-question that waits: a recording started before the answer, or one where nothing happened, is a
-check not made, never their fault.
+agent using it is told and that is not asked again. A check that needs them is never asked for: it
+is `regression` in `/qa`. A step only they can do at a certain moment is a question that waits: a
+recording started before the answer, or one where nothing happened, is a check not made, never their
+fault.
 
 ### Work given to other agents
 

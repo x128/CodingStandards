@@ -37,10 +37,9 @@ with the check that will be made then.
 `/qa` keeps the project's test cases in `qa/test-cases.md` (format:
 `templates/qa/test-cases.example.md`): each says what the user does and sees, and how it is
 covered — by `/qa` by hand, or by a named end-to-end test. A case that no end-to-end test can see
-says why, `manual: <why>`: `/qa` writes that reason, never the one who fixes, and a failure of such
-a case that is fixed is proven by the next `/qa` that passes it. A unit or integration test does not
-take a case off `/qa`; an end-to-end test does. A project without the file starts it with the list
-of this run.
+says why, `manual: <why>`: `/qa` writes that reason, never the one who fixes. A unit or integration
+test does not take a case off `/qa`; an end-to-end test does. A project without the file starts it
+with the list of this run.
 
 **The extent.** `/qa` decides between the cases the change can reach and the full regression, every
 case of `qa/test-cases.md`, and writes the choice and its reason at the top of the list. Full when
@@ -88,17 +87,20 @@ and the report says so.
 
 Each check is run by its own agent, on the model of the role `QA` in `.claude/agents.conf`. It gets
 the list and the standards, never the reasoning of whoever made the change, and returns a verdict
-per item — pass, fail, unproven, not checked or after the merge — with its evidence: a test report,
-a log, a frame, a measurement, each by path. A pass with no evidence is not a pass. What the app
-does that no requirement, exit criterion or case describes is none of these: nothing says what
-should be, and `/qa` does not decide it. The check reports it apart, with what the user does and
-sees and where — unless it is a crash, a hang or lost data, which fail whatever is written — and
-`/qa` writes no case for it until what should be is decided (`/maintain`, "What goes to the user").
+per item — pass, fail, unproven, not checked, after the merge or regression — with its evidence: a
+test report, a log, a frame, a measurement, each by path. A pass with no evidence is not a pass.
+What the app does that no requirement, exit criterion or case describes is none of these: nothing
+says what should be, and `/qa` does not decide it. The check reports it apart, with what the user
+does and sees and where — unless it is a crash, a hang or lost data, which fail whatever is
+written — and `/qa` writes no case for it until what should be is decided (`/maintain`, "What goes
+to the user").
 
 An item is after the merge only when nothing can check it while the pull request is open. Its reason
-says why, and its `check` says what will be looked at then. An item that a tool or a device kept
-from being checked is not checked, never after the merge, and a case of `qa/test-cases.md` is never
-put off: it is what the user sees in the app.
+says why, and its `check` says what will be looked at then. An item that needs the user — their
+account, their hand, a device of theirs with no yes in force — is `regression`, with why and what
+they check: it holds no merge and proves no failure fixed. An item that a tool or a device kept from
+being checked is not checked, never after the merge, and a case of `qa/test-cases.md` is never put
+off: it is what the user sees in the app.
 
 | Check | Fails when |
 |---|---|
@@ -128,8 +130,8 @@ requirements name, never on a simulator. A measurement repeats what the user or 
 described, under the heaviest load — an empty cache, data not seen before, the fastest gestures —
 with its scenario written beside the result.
 
-**Recording a transition.** A screenshot after a transition shows where it ended, not what the
-user saw on the way.
+**Recording a transition.** A screenshot after a transition shows where it ended, not what the user
+saw on the way.
 
 - iOS: `xcrun simctl io <device> recordVideo --codec=h264 <file> &`, wait for `Recording started`,
   touch, wait until nothing moves, then `kill -INT` the recorder and `wait` for it. Touch with the
@@ -168,17 +170,17 @@ other evidence; recordings and frames stay until the task is in the base branch.
 ### 3. Challenge every pass
 
 A separate agent gets every pass with its evidence and tries to show it wrong: reads the frames
-again, repeats the check, tries the neighbouring input or state. A pass it breaks becomes a fail,
-or unproven when the evidence settles nothing. It gets every item put off until after the merge too,
-and tries to check it now: one it can check is checked.
+again, repeats the check, tries the neighbouring input or state. A pass it breaks becomes a fail, or
+unproven when the evidence settles nothing. It gets every item put off until after the merge or left
+to regression testing too, and tries to check it now: one it can check is checked.
 
 ### 4. Report
 
 As execution-guide.md, "Reporting to the user", says. The failures come first, each with what the
 user sees, how to reproduce it and the evidence by path, and with each the case of
 `qa/test-cases.md` that reproduces it; then what is unproven and why — it does not count as passed;
-then what passed, with its evidence; then what was not checked and why; then what can be checked
-only after the merge, with the check that will be made then; then what the app does that nothing
+then what passed, with its evidence; then what was not checked and why; then what waits for the
+merge or for the user's regression testing, each with its check; then what the app does that nothing
 written describes — a question, not a failure. Never "everything works": the report says what was
 checked.
 
@@ -186,33 +188,28 @@ Each run, one where nothing failed too, is kept in a folder of its own, `.review
 the report as `report.md`, and its record as `qa.json` — `task`; `time`, in seconds since 1970;
 `head`; `work`, the fingerprint of the work checked; `since`, the commit the change was checked
 from; `extent`, `reachable` or `full`, with its `reason`; `counts` of `pass`, `fail`, `unproven`,
-`not_checked` and `after_merge`, the items of the list; `items`, one
+`not_checked`, `after_merge` and `regression`, the items of the list; `items`, one
 `{"id", "verdict", "reason", "check"}` for each — the id of its case or the name of the item, an
 item of a case on one platform starting with the case id and then a blank, a colon or another
 character that is no letter, digit or dash (`TC-012 on iOS`); the verdict as `counts` names it, the
-reason for every verdict but `pass`, and for `after_merge` the check that will be made then;
-`failures`, `[{"case": "TC-nnn"}]`; and `behaviour_without_requirement`, `[{"what", "where"}]`, what
-the app does that nothing written describes. At every level
+reason for every verdict but `pass`, and for `after_merge` and `regression` the check that will be
+made then; `failures`, `[{"case": "TC-nnn"}]`; and `behaviour_without_requirement`,
+`[{"what", "where"}]`, what the app does that nothing written describes. At every level
 `CodingStandards/templates/review/lib/pr-post.sh work` prints `work` and `head` as they are, and at
 the pull request levels `merge_base` too: there a `/qa` of the whole pull request records
 `merge_base` as `since`, and one after a fix the `head` of the `qa.json` before it. Then, at every
 level, `CodingStandards/templates/review/lib/pr-post.sh qa <qa-dir>`: it checks the record, prints
 what each thing `/qa` left needs next and whose it is, and at the pull request levels posts the
-report, in several comments when it is long. The merge waits while a `/qa` since the newest one of
-the whole pull request left anything unproven or not checked: an unproven item goes back to whoever
-does the work, an item not checked because a tool or device failed is restored by the loop
-(task-loop.md, "The steps in detail", step 8), and what a second `/qa` of the whole pull request
-still leaves open is the user's to accept or not; the status lists the counts. What was put off
-until after the merge does not hold it.
+report, in several comments when it is long.
 
 **After the merge.** `publish.sh` lists what `/qa` put off once the pull request is merged — by
 `--merge`, or at `pr` when it finds it merged — in `owed.json` in the folder it names:
 `.review/runs/after-merge-<task>/`, or one of its own for a task id that was used before.
 `/qa --after-merge <task>` makes each check then: `results.json` beside the list gets one
 `{"id", "verdict", "evidence", "reason", "task"}` for each — `pass` with what was seen, `fail` with
-its reason and the task of the tracker that takes the defect, or `not_checked` with its reason — and
-`report.md` says what was looked at. `pr-post.sh after-merge <folder>` posts the report on the
-merged pull request.
+its reason and the task of the tracker that takes the defect, `not_checked` with its reason, or
+`regression` with why it needs the user — and `report.md` says what was looked at.
+`pr-post.sh after-merge <folder>` posts the report on the merged pull request.
 
 ### 5. When a defect got past
 

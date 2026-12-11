@@ -2180,6 +2180,14 @@ record_refuses "an item put off until after the merge that names a case refuses"
   '{"counts": {"after_merge": 1}, "failures": [], "items": [{"id": "TC-001 on the base branch",
     "verdict": "after_merge", "reason": "the workflow runs only on a push to the base branch",
     "check": "the run of the build workflow on main, at the merge commit"}]}'
+record_refuses "an item left to regression testing with no check to make refuses" \
+  "item the frame rate on a phone is left to regression testing and does not say what is "\
+"checked then (check)" \
+  '{"counts": {"regression": 1}, "failures": [], "items": [{"id": "the frame rate on a phone",
+    "verdict": "regression", "reason": "the phone is not one the loop has"}]}'
+record_refuses "a count of items left to regression testing that no item backs refuses" \
+  "counts.regression is set and no item says what is checked then: items lists each, with its "\
+"reason and its check" '{"counts": {"pass": 1, "regression": 4}, "failures": []}'
 record_refuses "items with no counts beside them refuse" \
   "2 item(s) say pass and counts.pass is 0" "{\"failures\": [], \"items\": [$two_passes]}"
 record_refuses "a failing item under no case refuses" \
@@ -2414,6 +2422,17 @@ never_says "an item put off is not a thing that passed" "nothing: every item pas
 says "below the pull request levels nothing waits on an item put off" \
   "   The loop goes on: nothing merges at LANDING=off: what is put off stands in the report of the task (task-loop.md, the steps in detail, step 13)"
 never_says "and the user is not asked where the loop makes no merge" "For the user"
+on_a_phone='{"id": "the frame rate on a phone", "verdict": "regression",
+  "reason": "the phone is not one the loop has", "check": "scroll the list: 120 frames a second"}'
+qa_record T-029 phone "{\"counts\": {\"pass\": 1, \"regression\": 1}, \"failures\": [],
+  \"items\": [{\"id\": \"TC-001\", \"verdict\": \"pass\"}, $on_a_phone]}"
+qa_says "pr-post.sh qa lists what is left to regression testing" 0 \
+  "   1 left to regression testing — they hold nothing:" .review/runs/0-qa-T-029-phone
+says "with its reason and what is checked then" \
+  "      the frame rate on a phone — the phone is not one the loop has. Then: scroll the list: 120 frames a second"
+says "and the loop names it in the report of the task" \
+  "   The loop goes on: name them in the report of the task, as the checks that wait"
+never_says "nobody is asked about it" "For the user"
 # A count of items put off that no item backs says neither what is checked then nor why:
 # it is no item put off, and the merge reads it as not checked.
 qa_record T-029 counted '{"counts": {"pass": 1, "after_merge": 2}, "failures": []}'
@@ -2652,6 +2671,15 @@ e2e_land "a later /qa that could not check all of it proves nothing" 3 "$manual_
   .review/T-035.json "$last_run"
 says "the refusal names the item that is not passed" \
   "work: TC-003 (item TC-003 on the tablet says not_checked in 0-qa-T-035-open)" "$WORK/land.log"
+rm -rf .review/runs/0-qa-T-035-open
+qa_record T-035 open '{"counts": {"pass": 1, "regression": 1}, "failures": [], "work": "w3",
+  "items": [{"id": "TC-003 on the phone", "verdict": "pass"},
+            {"id": "TC-003 on the tablet", "verdict": "regression",
+             "reason": "the tablet is not one the loop has", "check": "the launch"}]}'
+e2e_land "nor does one that leaves it to regression testing" 3 "$manual_unproven" \
+  .review/T-035.json "$last_run"
+says "the refusal names the item" \
+  "work: TC-003 (item TC-003 on the tablet says regression in 0-qa-T-035-open)" "$WORK/land.log"
 rm -rf .review/runs/0-qa-T-035-open
 qa_record T-035 again '{"failures": [{"case": "TC-003"}], "work": "w3"}'
 e2e_land "a still later /qa that fails it again proves nothing" 3 "$manual_unproven" \
@@ -5151,7 +5179,8 @@ publish "and the task merges" 0 "merged T-001" --merge
 # <items> makes the <more> of qa_recorded from a list of items, the counts taken from them.
 with_items() {
   jq -nc --argjson items "[$1]" '
-    {counts: (reduce ("pass", "fail", "unproven", "not_checked", "after_merge") as $verdict
+    {counts: (reduce ("pass", "fail", "unproven", "not_checked", "after_merge", "regression")
+                as $verdict
                 ({}; .[$verdict] = ([$items[] | select(.verdict == $verdict)] | length))),
      items: $items}'
 }
@@ -5293,6 +5322,34 @@ pr_post "posted again, it is there once" 0 \
 holds "its marker is on the pull request once" \
   posted_count_is "<!-- loop:after-merge T-001 -->" 1
 
+# An item only the product's user can check is left to regression testing: it holds no
+# merge, and nothing is owed for it after one.
+published_project origin
+reviewed_pull_request merge
+qa_checked '[]' "" 0 "$(with_items "$passed_case, "'{"id": "the frame rate on a phone",
+  "verdict": "regression", "reason": "the phone is not one the loop has",
+  "check": "scroll the list: 120 frames a second"}')"
+holds "the status of /qa counts it" \
+  qa_status_ends success ", 0 not checked, 1 left to regression testing"
+jq '.exit_criteria = [{text: "the list scrolls smoothly", verified_by: "regression: later"}]' \
+  .review/task.json >"$WORK/task.json" && cp "$WORK/task.json" .review/task.json
+publish "a claim left to regression testing that names no item is refused" 3 \
+  "M5: the criterion 'the list scrolls smoothly' is left to regression testing and names no item /qa left to it (regression: <the item's id>)" \
+  --merge
+jq '.exit_criteria[0].verified_by = "regression: the frame rate on a phone"' \
+  .review/task.json >"$WORK/task.json" && cp "$WORK/task.json" .review/task.json
+publish "an item left to regression testing does not hold the merge" 0 "merged T-001" --merge
+never_says "and nothing is owed for it after the merge" "OWED" "$WORK/publish.log"
+holds "the description of the pull request lists it with its check" \
+  jq_true --arg line "- Regression testing: the frame rate on a phone — scroll the list: 120 frames a second" \
+  '.[0].body | contains($line)' "$GH_STATE/prs.json"
+holds "the squash counts it, and the criterion it stands for" \
+  remote_log_has main "QA: qa-$qa_runs (full; 1 left to regression testing)"
+holds "and names it, with its check" remote_log_has main \
+  "Regression-Testing: the frame rate on a phone — scroll the list: 120 frames a second"
+holds "as a criterion that is not verified yet" \
+  remote_log_has main "Exit-Criteria: 0 verified, 1 left to regression testing"
+
 published_project origin
 reviewed_pull_request merge
 qa_checked '[]' "$(git rev-parse HEAD)" 0 "$put_off"
@@ -5312,6 +5369,24 @@ holds "the report of a check that passed is on the merged pull request" \
 holds "its post is recorded beside the list" \
   jq_true '.pr_url == "https://example.test/pull/1" and (.id | tostring | length) > 0' \
   "$owed/pr-comment.json"
+
+published_project origin
+reviewed_pull_request merge
+qa_checked '[]' "" 0 "$put_off"
+publish "a merge whose check after it needs the user" 0 "merged T-001" --merge
+result_is '{"id": "the build of main", "verdict": "regression"}'
+printf '# After the merge of T-001\n\nThe build is seen only in their account.\n' \
+  >"$owed/report.md"
+later_task T-002
+says "a result left to regression testing with no reason is said so in the later runs" \
+  "OWED — T-001: the build of main, put off until after its merge: left to regression testing without the reason (reason) ($owed)" \
+  "$WORK/run.log"
+publish "and settles nothing" 3 \
+  "M10: T-001 was merged with checks put off until after its merge, and these have no result that says what was seen: the build of main" \
+  --merge
+result_is '{"id": "the build of main", "verdict": "regression",
+  "reason": "the build is seen only in an account of their own"}'
+publish "with its reason it holds no later merge" 0 "merged T-002" --merge
 
 published_project origin
 reviewed_pull_request merge

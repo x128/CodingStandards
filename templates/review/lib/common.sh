@@ -1872,11 +1872,12 @@ people_comments_open() {
 # The first fault of a /qa record, or nothing when it holds. Beside what a record always
 # had — its task and failures: [{case: TC-nnn}] — it may list its items, one {id, verdict,
 # reason, check} for each: the verdict as counts names it, a reason for every verdict but
-# pass, for after_merge the check that will be made then, and for fail an id that is of a
-# case of failures (of_case): no failure is recorded under no case. And, apart
-# from the items, behaviour_without_requirement: [{what, where}], what the app does that
-# no requirement, exit criterion or case describes — a question, so it may name no case:
-# what fails in a case is a failure. A record with neither field reads as it always did.
+# pass, for after_merge and regression the check that will be made then, and for fail an
+# id that is of a case of failures (of_case): no failure is recorded under no case. A count
+# of regression with no items names no check, and is a fault. And, apart from the items,
+# behaviour_without_requirement: [{what, where}], what the app does that no requirement,
+# exit criterion or case describes — a question, so it may name no case: what fails in a
+# case is a failure. A record with neither field reads as it always did.
 #
 # An item is of a case when its id is the case id, or starts with the case id and a
 # character that is no letter, digit or dash: `TC-002 on iOS`, `TC-002: the start`,
@@ -1891,7 +1892,7 @@ qa_record_fault() {
     def text: type == "string" and . != "";
     def fault:
       . as $record
-      | ["pass", "fail", "unproven", "not_checked", "after_merge"] as $verdicts
+      | ["pass", "fail", "unproven", "not_checked", "after_merge", "regression"] as $verdicts
       | first(
           (select(type != "object" or (.task | text | not) or (.failures | type) != "array"
                   or (all(.failures[]; (.case? // "") | text and test("^TC-[0-9]+$")) | not))
@@ -1908,6 +1909,13 @@ qa_record_fault() {
           (.items[]? | select(.verdict == "after_merge" and (.check | text | not))
            | "item \(.id) is put off until after the merge and does not say how it is "
              + "checked then (check)"),
+          (.items[]? | select(.verdict == "regression" and (.check | text | not))
+           | "item \(.id) is left to regression testing and does not say what is checked "
+             + "then (check)"),
+          (select((((.counts | objects | .regression) // 0) | . != 0)
+                  and ((.items | type) != "array"))
+           | "counts.regression is set and no item says what is checked then: items lists "
+             + "each, with its reason and its check"),
           (.items[]? | select(.verdict == "after_merge" and (.id | test("TC-[0-9]+")))
            | "item \(.id) is put off until after the merge and names a case: a case is what "
              + "is seen in the app, and is checked on the pull request"),
@@ -1997,7 +2005,10 @@ qa_times() {
 # What a /qa record did not check, wherever a count decides or is shown — the merge (M5,
 # qa_left_nothing_open) and the status of /qa. An item /qa put off until after the merge
 # (after_merge, with its reason and its check) is none of them: the merge does not wait on
-# it, and the script that merges owes its check (owe_after_merge). A count of items put
+# it, and the script that merges owes its check (owe_after_merge). Nor is an item left to
+# regression testing (regression, with its reason and its check): only the product's user
+# can check it — on a device, with an account or with eyes of their own —, and it holds
+# nothing, before a merge or after one. A count of items put
 # off that no item of the record backs names no check to owe (put_off_unlisted), so it
 # stays among those not checked; one that is no number counts as one: it never reads as
 # none.
@@ -2013,15 +2024,19 @@ def not_checked: (.counts.not_checked // 0) + put_off_unlisted;
 # the record. Of an id that several records list, the newest decides: its reason and its
 # check hold, and an item that it lists with another verdict was checked and is put off no
 # more. The records are those made after a landing of the task committed (landed_since).
-qa_after_merge_items() {
+qa_after_merge_items() { qa_items_with after_merge "$1"; }
+# The same of the items left to regression testing: the checks that wait for the user.
+qa_regression_items() { qa_items_with regression "$1"; }
+qa_items_with() {
   local records landed_at
-  landed_at="$(task_landed_at "$1")" || return 1
-  records="$(qa_records_of "$1")" || return 1
-  printf '%s' "$records" | jq -c --argjson after "$landed_at" "$JQ_LANDED_SINCE"'
+  landed_at="$(task_landed_at "$2")" || return 1
+  records="$(qa_records_of "$2")" || return 1
+  printf '%s' "$records" | jq -c --argjson after "$landed_at" --arg verdict "$1" \
+    "$JQ_LANDED_SINCE"'
     reduce (.[] | select(landed_since($after)) | .run as $from | .items[]?
             | {id, verdict, reason, check, from: $from}) as $item
       ([]; map(select(.id != $item.id)) + [$item])
-    | map(select(.verdict == "after_merge") | del(.verdict))'
+    | map(select(.verdict == $verdict) | del(.verdict))'
 }
 
 # One line of what /qa left: the items of a record with one verdict, as `   <n> <words>:
@@ -2149,6 +2164,17 @@ qa_left() {
       turn loop "nothing merges at LANDING=$level: what is put off stands in the report of "\
 "the task (task-loop.md, the steps in detail, step 13)"
     fi
+  fi
+  line="$(jq -r '
+    [.items[]? | select(.verdict == "regression")]
+    | select(length > 0)
+    | "   \(length) left to regression testing — they hold nothing:",
+      (.[] | "      \(.id) — \(.reason | sub("[.]$"; "")). Then: \(.check)")' "$record")" \
+    || return 1
+  if [ -n "$line" ]; then
+    said=true
+    printf '%s\n' "$line"
+    turn loop "name them in the report of the task, as the checks that wait"
   fi
   line="$(jq -r "$JQ_NOT_CHECKED"'
     put_off_unlisted | select(. > 0)
@@ -2363,26 +2389,35 @@ run_escalations_answered() {
 #    never written at its start (planning-guide.md, "Task Rules"). A claim that starts with
 #    `after the merge:` is not made yet: what follows the colon is the id of an item /qa
 #    put off until then (qa_after_merge_items), whose result after the merge is the evidence.
+#    One that starts with `regression:` names an item /qa left to regression testing
+#    (qa_regression_items) the same way.
 criteria_verified() {
-  local unverified later put_off unnamed
+  local unverified later put_off waiting unnamed
   unverified="$(jq -r '[.exit_criteria[] | select((.verified_by // "") == "")] | length' "$1")"
   [ "$unverified" -eq 0 ] || \
     refuse 7 "$unverified exit criterion/criteria have no verified_by claim"
   later="$(jq -c '[.exit_criteria[] | select(.verified_by | strings
-                                             | startswith("after the merge:"))]' "$1")"
+                    | startswith("after the merge:") or startswith("regression:"))]' "$1")"
   [ "$later" != "[]" ] || return 0
-  put_off="$(qa_after_merge_items "$(jq -r '.id' "$1")")" || \
+  put_off="$(qa_after_merge_items "$(jq -r '.id' "$1")")" \
+    && waiting="$(qa_regression_items "$(jq -r '.id' "$1")")" || \
     refuse 7 "a qa.json is unreadable or not {task, failures: [{case: TC-nnn}]}, or its items "\
-"do not hold — refusing to read what /qa put off until after the merge; the line before this "\
-"one says what"
-  unnamed="$(jq -rn --argjson later "$later" --argjson put_off "$put_off" '
+"do not hold — refusing to read what /qa put off; the line before this one says what"
+  unnamed="$(jq -rn --argjson later "$later" --argjson put_off "$put_off" \
+    --argjson waiting "$waiting" '
     [$later[]
-     | (.verified_by | sub("^after the merge:\\s*"; "") | sub("\\s+$"; "")) as $id
-     | select(any($put_off[]; .id == $id) | not) | .text // "with no text"]
+     | (.verified_by | startswith("regression:")) as $waits
+     | (.verified_by | sub("^(after the merge|regression):\\s*"; "") | sub("\\s+$"; "")) as $id
+     | select(any((if $waits then $waiting else $put_off end)[]; .id == $id) | not)
+     | "\(.text // "with no text")\t\($waits)"]
     | first // empty')"
-  [ -z "$unnamed" ] || \
-    refuse 7 "the criterion '$unnamed' is put off until after the merge and names no item /qa "\
-"put off until then (after the merge: <the item's id>)" loop \
+  [ -n "$unnamed" ] || return 0
+  [ "${unnamed##*$'\t'}" = false ] || \
+    refuse 7 "the criterion '${unnamed%$'\t'*}' is left to regression testing and names no item "\
+"/qa left to it (regression: <the item's id>)" loop \
+"have /qa record the item with its check, or claim what was checked"
+  refuse 7 "the criterion '${unnamed%$'\t'*}' is put off until after the merge and names no "\
+"item /qa put off until then (after the merge: <the item's id>)" loop \
 "have /qa record the item with its check, or claim what was checked"
 }
 
@@ -2726,7 +2761,7 @@ qa_reports_posted() {
 # its pull request ends with too. Self-contained: the run folders are local and gitignored,
 # so the commit carries the audit facts themselves rather than a path to them.
 squash_trailers() {
-  local task_file="$1" pr_url="${2:-}" task_id runs newest run qa later
+  local task_file="$1" pr_url="${2:-}" task_id runs newest run qa later waiting
   task_id="$(jq -r '.id' "$task_file")"
   if [ -n "$pr_url" ]; then
     runs="$(review_runs_on "$task_id" "$pr_url")"
@@ -2750,8 +2785,11 @@ squash_trailers() {
   printf 'Exit-Criteria: %s\n' "$(jq -r '
     [.exit_criteria[]? | .verified_by // "" | select(. != "")]
     | ([.[] | strings | select(startswith("after the merge:"))] | length) as $later
-    | "\(length - $later) verified"
-      + (if $later > 0 then ", \($later) to check after the merge" else "" end)' "$task_file")"
+    | ([.[] | strings | select(startswith("regression:"))] | length) as $waiting
+    | "\(length - $later - $waiting) verified"
+      + (if $later > 0 then ", \($later) to check after the merge" else "" end)
+      + (if $waiting > 0 then ", \($waiting) left to regression testing" else "" end)' \
+    "$task_file")"
   if [ -n "$newest" ]; then
     printf 'Review-Runs: %s, last %s\n' "$(printf '%s\n' "$runs" | grep -c .)" \
       "$(basename "$newest")"
@@ -2760,12 +2798,19 @@ squash_trailers() {
   fi
   [ -z "$(standards_version)" ] || printf 'Standards: %s\n' "$(standards_version)"
   later="$(qa_after_merge_items "$task_id" 2>/dev/null | jq 'length' 2>/dev/null)"
-  qa="$(qa_records_of "$task_id" 2>/dev/null | jq -r --argjson later "${later:-0}" '
+  waiting="$(qa_regression_items "$task_id" 2>/dev/null)"
+  qa="$(qa_records_of "$task_id" 2>/dev/null | jq -r --argjson later "${later:-0}" \
+    --argjson waiting "${waiting:-[]}" '
     last // empty
     | "QA: \(.run | split("/") | last) (\(.extent // "extent not recorded")"
-      + (if $later > 0 then "; \($later) to check after the merge" else "" end) + ")"' \
+      + (if $later > 0 then "; \($later) to check after the merge" else "" end)
+      + (if $waiting == [] then ""
+         else "; \($waiting | length) left to regression testing" end) + ")"' \
     2>/dev/null)"
   [ -z "$qa" ] || printf '%s\n' "$qa"
+  # One trailer for each check that waits for the user: the history lists them across tasks.
+  printf '%s' "${waiting:-[]}" | jq -r '
+    .[] | "Regression-Testing: \(.id) — \(.check)" | gsub("\\s+"; " ")' 2>/dev/null
 }
 
 # What a merged task owes: the checks /qa put off until after its merge, written down by
@@ -2803,6 +2848,8 @@ owe_after_merge() {
 #  - pass, with what was seen (evidence);
 #  - fail, with its reason and the task that takes the defect: a heading `### <task>: ` of
 #    TASK_TRACKER.md, and not the merged task;
+#  - regression, with its reason: only the product's user can check it, and it holds
+#    nothing;
 #  - or not_checked, with its reason, and open-answered.json beside it records the
 #    acceptance: {"by": "human", "answer": "accepted-as-is"}.
 # `kind` says what is missing: result — the check, or what it saw; task — the task of a
@@ -2835,6 +2882,9 @@ after_merge_unsettled() {
             elif ($result.task | text) and $result.task != $owed.task
                  and any($tasks[]; . == $result.task) then null
             else ["task", "failed and names no task of the tracker"] end)
+         elif $result.verdict == "regression" then
+           (if $result.reason | text then null
+            else ["result", "left to regression testing without the reason (reason)"] end)
          elif $result.verdict == "not_checked" then
            (if $result.reason | text | not
               then ["result", "not checked without the reason (reason)"]
