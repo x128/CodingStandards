@@ -14,7 +14,7 @@
 #                                         a change that reaches none of E2E_PATHS of
 #                                         land.conf; review.sh decides that
 #                                         (change_reaches_app, common.sh)
-#   e2e-gate.sh before <run-dir> <task-id> [TC-nnn...] <test-file>...
+#   e2e-gate.sh before <run-dir> <task-id> <test-file>...
 #                                         runs the tests of now on the version /qa
 #                                         failed and writes <run-dir>/e2e-before.json
 #   e2e-gate.sh check                     reads the newest e2e.json, runs nothing:
@@ -107,23 +107,16 @@ as_json_array() { jq -R . | jq -sc 'map(select(length > 0)) | unique'; }
 # the version and the cases that record failed, becomes <run-dir>/e2e-before.json,
 # which land.sh and publish.sh read as the red side of those cases
 # (qa_failures_proven). Nothing of the project's tree, index or history changes, and
-# nothing is published. Where the work differs from that version only in the files named
-# — the tests, and what of the app changed only for them to be built —, the failure was
-# the tests' own: nothing runs, and the record names the files — and the cases, which
-# are named before the files where /qa failed several there.
-# Exit: 0 a marked test of each case failed there, or the failure was the tests' own; 2 one
-# did not, and its test does not catch the defect; 75 the environment; 1 anything else.
+# nothing is published.
+# Exit: 0 a marked test of each case failed there; 2 one did not: its test does not catch
+# the defect, and a later /qa that passes the case proves the fix (qa_failures_proven);
+# 75 the environment; 1 anything else.
 # ---------------------------------------------------------------------------
 
 if [ "$MODE" = before ]; then
   shift 3 2>/dev/null || set --
-  OWN=()
-  while [ $# -gt 0 ] && [[ "$1" =~ ^TC-[0-9]+$ ]]; do
-    OWN+=("$1")
-    shift
-  done
   [ -n "$TASK_ID" ] && [ $# -gt 0 ] || {
-    echo "usage: e2e-gate.sh before <run-dir> <task-id> [TC-nnn...] <test-file>..." >&2
+    echo "usage: e2e-gate.sh before <run-dir> <task-id> <test-file>..." >&2
     exit 1
   }
   for file in "$@"; do
@@ -156,36 +149,6 @@ if [ "$MODE" = before ]; then
       || { echo "no such test file, now or in $REF: $file" >&2; exit 1; }
   done
   rm -rf "$RUN_DIR/before" "$RUN_DIR/e2e-before.json" || exit 1
-  # The whole change since that version is in the files named — the tests and what they
-  # need of the app to be built: the app is the one /qa failed, the tests of now cannot be
-  # red on it, and the failure was the tests' own. No test runs, and the record says so
-  # (qa_failures_proven). The names are taken on trust: the review reads the change, and
-  # the record names the files.
-  NOW="$(work_tree_id)" || { echo "the work as it is now cannot be read" >&2; exit 1; }
-  CHANGED="$(task_files_between "$REF" "$NOW" | tr '\0' '\n')" || exit 1
-  APP="$(changed_beside "$REF" "$NOW" "$@")" || exit 1
-  if [ -n "$CHANGED" ] && [ -z "$APP" ]; then
-    CASES="$(printf '%s' "$FAILED" | jq -c '.cases as $failed
-      | if $ARGS.positional == [] then $failed else $ARGS.positional end
-      | if (. - $failed) == [] then . else empty end' --args ${OWN[@]+"${OWN[@]}"})"
-    [ -n "$CASES" ] || {
-      echo "/qa failed none of these on $REF: ${OWN[*]}" >&2
-      exit 1
-    }
-    [ "${#OWN[@]}" -gt 0 ] || [ "$(printf '%s' "$CASES" | jq 'length')" -le 1 ] || {
-      echo "/qa failed several cases on $REF — $(printf '%s' "$CASES" | jq -r 'join(", ")'):" \
-        "name before the files those whose failure was the tests' own" >&2
-      exit 1
-    }
-    mkdir -p "$RUN_DIR" && jq -n --arg task "$TASK_ID" --arg ref "$REF" \
-      --argjson cases "$CASES" \
-      '{time: now, task: $task, status: "same-app", results: [], qa_failures: [],
-        before: {ref: $ref, cases: $cases, tests: $ARGS.positional, same_app: true}}' \
-      --args "$@" >"$RUN_DIR/e2e-before.json" || exit 1
-    echo "── e2e before the fix: the work differs from $REF only in $* — the app is the one" \
-      "/qa failed, and the failure was the tests' own"
-    exit 0
-  fi
   COPY="$(mktemp -d)" || exit 1
   trap 'rm -rf "$COPY"' EXIT
   "$LIB_DIR/export-version.sh" "$REF" "$COPY/tree" >/dev/null || exit 1
@@ -221,7 +184,7 @@ if [ "$MODE" = before ]; then
     | join(", ")')" || exit 1
   if [ -n "$UNCAUGHT" ]; then
     echo "BEFORE THE FIX NOT RED — no marked test of $UNCAUGHT failed on $REF: the test does" \
-      "not catch the defect /qa found"
+      "not catch the defect /qa found; a later /qa that passes the case proves the fix"
     exit 2
   fi
   echo "── e2e before the fix: red on $REF — the tests catch what /qa found"
