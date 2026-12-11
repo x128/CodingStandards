@@ -2639,31 +2639,99 @@ qa_failures_proven() {
 "it); a mark stays on a failing case, and so do its words"
 }
 
+# The /qa records of a task (qa_records_of), each with `whole`: whether it checked the whole
+# pull request. A record whose `head` HEAD stands on did when its `since` is the merge base
+# of that head and the base branch, or a commit before it, and the head is not on the base
+# branch: a merge of the base branch into the task's branch moves the merge base of HEAD,
+# and the record stays of the whole pull request as it was then. A record whose head HEAD
+# does not stand on — the branch was rewritten by hand — did when its `since` is the merge
+# base as it is now. qa_records_marked <task-id> <base-ref>.
+qa_records_marked() {
+  local records whole="" run since head base now
+  records="$(qa_records_of "$1")" || return 1
+  now="$(git merge-base "$2" HEAD 2>/dev/null)" || now=""
+  while IFS=$'\t' read -r run since head; do
+    [ -n "$run" ] || continue
+    case "$since" in *[!0-9a-f]*) continue ;; esac
+    case "$head" in *[!0-9a-f]*) head="" ;; esac
+    head="$(git rev-parse -q --verify "$head^{commit}" 2>/dev/null)" || head=""
+    if [ -n "$head" ] && git merge-base --is-ancestor "$head" HEAD 2>/dev/null; then
+      base="$(git merge-base "$2" "$head" 2>/dev/null)" || continue
+      [ "$base" != "$head" ] || continue
+      git merge-base --is-ancestor "$since" "$base" 2>/dev/null || continue
+    else
+      [ "$since" = "$now" ] || continue
+    fi
+    whole="$whole$run"$'\n'
+  done < <(printf '%s' "$records" | jq -r '
+    .[] | [.run, (.since, .head | if type == "string" and . != "" then . else "-" end)] | @tsv')
+  printf '%s' "$records" | jq -c --arg whole "$whole" '
+    ($whole | split("\n")) as $whole | map(.run as $run | . + {whole: any($whole[]; . == $run)})'
+}
+
+# What changed in the work, as it is in the tree, since the newest /qa of the records
+# given: the `since` of the /qa that checks it, a tab, and words that go on the refusal.
+# Nothing when that record names no commit HEAD stands on, or no file differs from it. A
+# file is of the pull request's change when the pull request changes it now or changed it
+# at that /qa; any other that differs is as the base branch has it, then and now.
+# qa_came_since <records> <merge-base> <base-ref>.
+qa_came_since() {
+  local run head base tree changed own
+  IFS=$'\t' read -r run head < <(printf '%s' "$1" | jq -r '
+    last // empty | [.run, (.head | if type == "string" and . != "" then . else "-" end)] | @tsv')
+  case "$head" in "" | *[!0-9a-f]*) return 0 ;; esac
+  git merge-base --is-ancestor "$head" HEAD 2>/dev/null || return 0
+  base="$(git merge-base "$3" "$head" 2>/dev/null)" || return 0
+  tree="$(work_tree_id)" || return 0
+  changed="$(task_files_between "$head" "$tree" | tr '\0' '\n' | sort -u)"
+  [ -n "$changed" ] || return 0
+  own="$(printf '%s\n' "$changed" \
+    | comm -12 - <({ task_files_between "$2" "$tree"; task_files_between "$base" "$head"; } \
+                    | tr '\0' '\n' | sort -u) | tr '\n' ' ')"
+  if [ -n "$own" ]; then
+    printf '%s\tsince %s these files of the pull request'"'"'s change have changed: %s\n' \
+      "$head" "$(basename "$run")" "${own% }"
+  else
+    printf '%s\tsince %s the work changed only in files the pull request never changed: '\
+'they are as %s has them\n' "$head" "$(basename "$run")" "${3#refs/remotes/*/}"
+  fi
+}
+
 # 7, /qa at the pull request levels. The newest qa.json of the task, by the time inside it,
 #    checked the work as it is now, and one of them checked the whole pull request: its
-#    change since the merge base. A /qa after a fix checks only what the fix can reach.
+#    change since the merge base (qa_records_marked). A /qa after a fix, or after a merge of
+#    the base branch, checks only what that can reach.
 qa_checked_this_work() {
-  local task_id="$1" fingerprint="$2" merge_base="$3" records
-  records="$(qa_records_of "$task_id")" || \
+  local task_id="$1" fingerprint="$2" merge_base="$3" base_ref="$4" records came="" since=""
+  records="$(qa_records_marked "$task_id" "$base_ref")" || \
     refuse 7 "a qa.json is unreadable or not {task, failures: [{case: TC-nnn}]}, or its items "\
 "do not hold — refusing to read it as no failures; the line before this one says what"
-  printf '%s' "$records" | jq -e --arg work "$fingerprint" 'last.work == $work' >/dev/null || \
-    refuse 7 "/qa has not checked this work of $task_id: its newest qa.json is of other work, "\
-"or there is none"
-  printf '%s' "$records" | jq -e --arg since "$merge_base" 'any(.[]; .since == $since)' \
-    >/dev/null || \
-    refuse 7 "no /qa of $task_id checked the whole pull request: no qa.json has since = "\
-"$merge_base, the merge base"
+  if ! printf '%s' "$records" | jq -e --arg work "$fingerprint" 'last.work == $work' >/dev/null
+  then
+    # The /qa that checks it is one after a fix only where one checked the whole pull request.
+    printf '%s' "$records" | jq -e 'any(.[]; .whole)' >/dev/null || \
+      refuse 7 "/qa has not checked this work of $task_id: its newest qa.json is of other "\
+"work, or there is none" loop "run /qa of the whole pull request: none checked it"
+    IFS=$'\t' read -r since came <<<"$(qa_came_since "$records" "$merge_base" "$base_ref")"
+    [ -n "$since" ] || \
+      refuse 7 "/qa has not checked this work of $task_id: its newest qa.json is of other "\
+"work, or there is none"
+    refuse 7 "/qa has not checked this work of $task_id: $came" \
+      loop "run /qa on what came since, as after a fix: its since is $since"
+  fi
+  printf '%s' "$records" | jq -e 'any(.[]; .whole)' >/dev/null || \
+    refuse 7 "no /qa of $task_id checked the whole pull request: of no qa.json is since the "\
+"merge base of its head and ${base_ref#refs/remotes/*/}"
   # How far /qa went, and why, and what came of each item, are part of the record: a /qa
   # that never chose between the cases the change can reach and a full regression has not
   # done its first step.
-  printf '%s' "$records" | jq -e --arg since "$merge_base" '
+  printf '%s' "$records" | jq -e '
     def told: (.extent == "reachable" or .extent == "full") and ((.reason // "") != "")
       and all(["pass", "fail", "unproven", "not_checked"][] as $key
               | .counts[$key]; type == "number");
-    (last | told) and any(.[] | select(.since == $since); told)' >/dev/null || \
-    refuse 7 "$(printf '%s' "$records" | jq -r --arg since "$merge_base" '
-      [last, (map(select(.since == $since)) | last)] | map(.run | split("/") | last)
+    (last | told) and any(.[] | select(.whole); told)' >/dev/null || \
+    refuse 7 "$(printf '%s' "$records" | jq -r '
+      [last, (map(select(.whole)) | last)] | map(.run | split("/") | last)
       | unique | join(" or ")') does not say how far /qa went and what came of it: "\
 "extent (reachable or full), reason, and counts of pass, fail, unproven and not_checked"
 }
@@ -2695,16 +2763,16 @@ qa_open_accepted() {
   json_holds '.by == "human" and .answer == "accepted-as-is"' "$1/open-answered.json"
 }
 qa_left_nothing_open() {
-  local task_id="$1" merge_base="$2" records landed_at accepted open run counts tried detail
+  local task_id="$1" records landed_at accepted open run counts tried detail
   local unproven unchecked unlisted next
-  records="$(qa_records_of "$task_id")" || \
+  records="$(qa_records_marked "$task_id" "$2")" || \
     refuse 7 "a qa.json is unreadable or not {task, failures: [{case: TC-nnn}]}, or its items "\
 "do not hold; the line before this one says what"
   landed_at="$(task_landed_at "$task_id")"
   accepted="$(printf '%s' "$records" | jq -r '.[].run' | while IFS= read -r run; do
       ! qa_open_accepted "$run" || printf '%s\n' "$run"
     done | jq -R . | jq -sc .)"
-  open="$(printf '%s' "$records" | jq -r --arg since "$merge_base" \
+  open="$(printf '%s' "$records" | jq -r \
     --argjson after "${landed_at:-0}" --argjson accepted "${accepted:-[]}" \
     "$JQ_NOT_CHECKED$JQ_LANDED_SINCE"'
     def left: (.counts.unproven // 0) + not_checked;
@@ -2713,7 +2781,7 @@ qa_left_nothing_open() {
     def left_before($id):
       by_counts or ((.run as $run | all($accepted[]; . != $run))
                     and any(open_items[]; .id == $id));
-    ([to_entries[] | select(.value.since == $since and (.value.counts | type) == "object")
+    ([to_entries[] | select(.value.whole and (.value.counts | type) == "object")
       | .key] | last // 0) as $from
     | [.[:$from][] | select(landed_since($after) and left > 0)] as $older
     | .[$from:] | to_entries[] | .key as $at | .value | select(left > 0)
@@ -2758,12 +2826,12 @@ qa_left_nothing_open() {
 # 7, /qa at the pull request levels, continued. The reports of the newest /qa and of the newest
 # one of the whole pull request are on it: what /qa found stays where people look.
 qa_reports_posted() {
-  local task_id="$1" merge_base="$2" pr_url="$3" records run
-  records="$(qa_records_of "$task_id")" || \
+  local task_id="$1" pr_url="$3" records run
+  records="$(qa_records_marked "$task_id" "$2")" || \
     refuse 7 "a qa.json is unreadable or not {task, failures: [{case: TC-nnn}]}, or its items "\
 "do not hold; the line before this one says what"
-  for run in $(printf '%s' "$records" | jq -r --arg since "$merge_base" \
-                 '[last, (map(select(.since == $since)) | last)] | map(.run) | unique | .[]'); do
+  for run in $(printf '%s' "$records" | jq -r \
+                 '[last, (map(select(.whole)) | last)] | map(.run) | unique | .[]'); do
     jq -e --arg url "$pr_url" '.pr_url == $url' "$run/pr-comment.json" >/dev/null 2>&1 || \
       refuse 7 "the report of $(basename "$run") is not on $pr_url — pr-post.sh qa $run posts it"
   done
