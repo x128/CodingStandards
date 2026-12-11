@@ -991,68 +991,66 @@ before_run "work /qa checked beside uncommitted changes cannot be run again" 1 \
   "/qa checked work that was not committed beside" T-111 src/answer_e2e.kt
 before_run "a test file is named from the project root" 1 "named from the project root" \
   T-108 "$PWD/src/answer_e2e.kt"
-# A failure that was the tests' own: the whole change since the version /qa failed is in the
-# files named, so the tests of now cannot be red on that version. Nothing runs, the record
-# names the files, and the case is proven by its test green in the run and a later /qa that
-# does not fail it, on work that differs from the failed version only in those files — with
-# no answer of the user.
-git show HEAD:src/answer.kt >src/answer.kt || fail_setup "the app as /qa checked it"
-before_run "a change in the named test files alone is a failure of the tests' own" 0 \
-  "the failure was the tests' own" T-112 src/answer_e2e.kt
-if [ ! -e .review/runs/before-T-112/before ] \
-   && jq -e '.before.same_app == true and .results == [] and .before.cases == ["TC-001"]' \
-        .review/runs/before-T-112/e2e-before.json >/dev/null 2>&1; then
-  echo "ok    and no test ran: its record says that the app is the one /qa failed"
-else
-  echo "FAIL  a failure of the tests' own ran the tests, or its record does not say so"
-  FAILURES=$((FAILURES + 1))
-fi
+# A failure with no red side: the test of the case passes on the version /qa failed too —
+# the test itself was wrong, runs on no platform of the review, or sees nothing of the
+# defect. A later /qa that passes the case on other work proves the fix, and the user is
+# not asked; a /qa of the same work, one that lists items and none of the case, and one
+# that did not pass an item of it prove nothing.
 E2E_TEST_FILE=src/answer_e2e.kt \
-  e2e_review "the mended test is reviewed" 0 "CLEAN — gates green" .review/T-112.json
-own_unproven="a /qa failure said to be the tests' own (e2e-gate.sh before), with no later /qa "\
-"that does not fail it on work that differs from the version it failed only in the files named "\
-"there: TC-001"
-e2e_land "with no later /qa of the mended tests it is not proven" 3 "$own_unproven" \
-  .review/T-112.json "$last_run"
-mkdir -p .review/runs/1-qa-T-112 && jq -n \
-  --arg work "$(jq -r '.tree_fingerprint' "$last_run/meta.json")" \
-  '{task: "T-112", time: now, work: $work, counts: {pass: 1}, failures: []}' \
-  >.review/runs/1-qa-T-112/qa.json \
-  || fail_setup "a later /qa of T-112"
-e2e_land "not failed by a later /qa on the mended tests it lands, and the user is not asked" 0 \
-  "For the user to commit" .review/T-112.json "$last_run"
-mkdir -p .review/runs/2-qa-T-112 && jq -n \
-  --arg work "$(jq -r '.work' .review/runs/1-qa-T-112/qa.json)" \
-  '{task: "T-112", time: (now + 1), work: $work, failures: [{case: "TC-001"}]}' \
-  >.review/runs/2-qa-T-112/qa.json || fail_setup "a /qa of T-112 that fails the case again"
-e2e_land "failed again by a newer /qa it is not proven" 3 "$own_unproven" \
-  .review/T-112.json "$last_run"
-jq '.failures = [] | .counts = {unproven: 1}
-    | .items = [{id: "TC-001 on android", verdict: "unproven", reason: "no device"}]' \
-  .review/runs/2-qa-T-112/qa.json >"$WORK/qa.json" && cp "$WORK/qa.json" \
-  .review/runs/2-qa-T-112/qa.json || fail_setup "a /qa of T-112 with an item of the case not passed"
-e2e_land "nor with an item of it that a newer /qa did not pass" 3 "$own_unproven" \
-  .review/T-112.json "$last_run"
-mkdir -p .review/runs/3-qa-T-112 && jq '.time = (now + 3) | .counts = {pass: 1}
-    | .items = [{id: "TC-001 on android", verdict: "pass"}]' \
-  .review/runs/2-qa-T-112/qa.json >.review/runs/3-qa-T-112/qa.json \
-  || fail_setup "a /qa of T-112 that passes the item"
-e2e_land "passed by a /qa after that one, it is proven again" 0 "For the user to commit" \
-  .review/T-112.json "$last_run"
-rm -rf .review/runs/2-qa-T-112 .review/runs/3-qa-T-112
-printf '// the fix\n' >>src/answer.kt
-E2E_TEST_FILE=src/answer_e2e.kt \
-  e2e_review "a change of the app after that /qa is reviewed" 0 "CLEAN — gates green" \
+  e2e_review "a fix whose test was never red is reviewed" 0 "CLEAN — gates green" \
   .review/T-112.json
-mkdir -p .review/runs/2-qa-T-112 && jq -n \
-  --arg work "$(jq -r '.tree_fingerprint' "$last_run/meta.json")" \
-  '{task: "T-112", time: (now + 2), work: $work, counts: {pass: 1}, failures: []}' \
-  >.review/runs/2-qa-T-112/qa.json || fail_setup "a /qa of T-112 with the app changed"
-e2e_land "a /qa of work with the app changed proves nothing by the files named" 3 \
-  "$own_unproven" .review/T-112.json "$last_run"
+never_red="a /qa failure without an end-to-end test seen red, then green: TC-001"
+e2e_land "with no later /qa it is not proven" 3 "$never_red" .review/T-112.json "$last_run"
+later_qa() {
+  mkdir -p .review/runs/1-qa-T-112 && jq -n --arg work "$1" --argjson more "$2" \
+    '{task: "T-112", time: now, work: $work, failures: []} + $more' \
+    >.review/runs/1-qa-T-112/qa.json || fail_setup "a later /qa of T-112"
+}
+work_now="$(jq -r '.tree_fingerprint' "$last_run/meta.json")"
+passes_it='{"counts": {"pass": 1}, "items": [{"id": "TC-001", "verdict": "pass"}]}'
+later_qa "$head_work" "$passes_it"
+e2e_land "a later /qa of the same work proves nothing" 3 "$never_red" \
+  .review/T-112.json "$last_run"
+later_qa "$work_now" '{"counts": {"pass": 1}, "items": [{"id": "Build", "verdict": "pass"}]}'
+e2e_land "nor one that lists its items, and none of the case" 3 "$never_red" \
+  .review/T-112.json "$last_run"
+later_qa "$work_now" '{"counts": {"unproven": 1},
+  "items": [{"id": "TC-001 on ios", "verdict": "unproven", "reason": "no device"}]}'
+e2e_land "nor one that did not pass an item of it" 3 "$never_red" .review/T-112.json "$last_run"
+later_qa "$work_now" "$passes_it"
+e2e_land "a later /qa on other work that passes the case proves the fix" 0 \
+  "For the user to commit" .review/T-112.json "$last_run"
+never_says "and the user is not asked" "For the user, " "$WORK/land.log"
+says_later="$(jq -c '. + {time: (now + 2), failures: [{case: "TC-001"}]}' \
+  .review/runs/0-qa-T-112/qa.json)" && mkdir -p .review/runs/2-qa-T-112 \
+  && printf '%s' "$says_later" >.review/runs/2-qa-T-112/qa.json \
+  || fail_setup "a newer /qa of T-112 that fails the case again"
+e2e_land "failed again by a newer /qa, it is not proven" 3 "$never_red" \
+  .review/T-112.json "$last_run"
 rm -rf .review/runs/2-qa-T-112
-before_run "with a change of the app beside the test the tests run as before" 2 \
-  "BEFORE THE FIX NOT RED" T-112 src/answer_e2e.kt
+later_qa "$work_now" '{}'
+e2e_land "a record of before /qa listed items counts beside a failing one of that kind" 0 \
+  "For the user to commit" .review/T-112.json "$last_run"
+jq '. + {counts: {fail: 1}, items: [{id: "TC-001", verdict: "fail", reason: "41"}]}' \
+  .review/runs/0-qa-T-112/qa.json >"$WORK/qa.json" && cp "$WORK/qa.json" \
+  .review/runs/0-qa-T-112/qa.json || fail_setup "a failing /qa of T-112 with its items"
+e2e_land "but not beside a failing record that lists its items" 3 "$never_red" \
+  .review/T-112.json "$last_run"
+jq '.items = [{id: "TC-001 on ios", verdict: "fail", reason: "41"}]' \
+  .review/runs/0-qa-T-112/qa.json >"$WORK/qa.json" && cp "$WORK/qa.json" \
+  .review/runs/0-qa-T-112/qa.json || fail_setup "a failing /qa of T-112 on one platform"
+later_qa "$work_now" \
+  '{"counts": {"pass": 1}, "items": [{"id": "TC-001 on android", "verdict": "pass"}]}'
+e2e_land "a pass on another platform is refused, and the item that is missing is named" 3 \
+  "item TC-001 on ios failed in 0-qa-T-112 and is not among the items of 1-qa-T-112" \
+  .review/T-112.json "$last_run"
+later_qa "$work_now" \
+  '{"counts": {"pass": 1}, "items": [{"id": "TC-001 on ios", "verdict": "pass"}]}'
+printf '{"TC-001": "0000"}' >.review/runs/0-qa-T-112/cases.json
+e2e_land "a case reworded since /qa failed it is not proven by a later /qa" 3 \
+  "whose words changed since /qa failed it: TC-001 (as recorded in 0-qa-T-112)" \
+  .review/T-112.json "$last_run"
+rm -rf .review/runs/1-qa-T-112 .review/runs/0-qa-T-112/cases.json
 rm -rf .review/runs/before-T-1[01][0-9] src/answer_e2e.kt
 cp "$WORK/answer.kt" src/answer.kt
 rm -f "$WORK/reviewer-ran"
@@ -2456,7 +2454,7 @@ never_says "and asks nothing" "For the user, what" "$WORK/land.log"
 # between the two neither its words nor its mark may give way: a run records a digest of
 # the words of each case, and the marks it was checked against. A case that no end-to-end
 # test can see, which /qa marks `manual: <why>`, is proven by a later /qa that passes it
-# on other work; a pass of /qa never stands in for a case that has a test.
+# on other work, and so is a case whose test was never seen red.
 new_task T-031 '[{"case": "TC-001"}]'
 E2E_XML="$(xml shows42=failed starts)" \
   e2e_review "the test of a case that is then reworded fails first" 2 \
@@ -2669,9 +2667,8 @@ e2e_review "a run of a task that failed a case with a test goes on" 0 "CLEAN —
   .review/T-036.json
 qa_record T-036 passed '{"counts": {"pass": 1}, "failures": [], "work": "w2",
   "items": [{"id": "TC-001", "verdict": "pass"}]}'
-e2e_land "a /qa pass does not stand in for a test" 3 \
-  "a /qa failure without an end-to-end test seen red, then green: TC-001" \
-  .review/T-036.json "$last_run"
+e2e_land "a later /qa on other work that passes a case with a test proves its fix" 0 \
+  "For the user to commit" .review/T-036.json "$last_run"
 
 new_task T-037
 qa_record T-037 failed '{"failures": [{"case": "TC-004"}], "work": "w1"}'
@@ -3454,6 +3451,20 @@ for work in w1 w2 w3; do
 done
 round "three /qa that do not say when they were made stop the task all the same" 6 \
   "STOPPED — a case of /qa failed on three works of T-096" T-096 new -
+
+# A case whose defect another task takes — its case names that task — is that task's: it
+# fails here as often as /qa runs, and counts in no circle.
+cp qa/test-cases.md "$WORK/test-cases.kept" && cp TASK_TRACKER.md "$WORK/tracker.kept" 2>/dev/null
+printf '# Task tracker\n\n### T-190: Later\n' >TASK_TRACKER.md
+sed 's/it shows 42\./it shows 42. — task: T-190/' "$WORK/test-cases.kept" >qa/test-cases.md
+grep -q -- '— task: T-190' qa/test-cases.md || fail_setup "a case named for another task"
+for work in w1 w2 w3; do qa_record T-097 "$work" "$(failing TC-001 "$work")"; done
+round "a case another task takes, failing on three works, stops nothing" 0 "CLEAN" T-097 new -
+cp "$WORK/test-cases.kept" qa/test-cases.md
+if [ -f "$WORK/tracker.kept" ]; then cp "$WORK/tracker.kept" TASK_TRACKER.md
+else rm -f TASK_TRACKER.md; fi
+round "with the case its own again the three works stop the task" 6 \
+  "STOPPED — a case of /qa failed on three works of T-097" T-097 same -
 
 qa_record T-075 a "$(failing TC-001 w1)"
 qa_record T-075 b "$(failing TC-002 w2)"

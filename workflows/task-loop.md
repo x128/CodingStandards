@@ -163,7 +163,7 @@ two.
 5. no escalation without an answer;
 6. the changed files are in the task's scope, the loop's own files and the harness apart;
 7. every exit criterion has a `verified_by`, and `/qa` recorded the task, each of its failures
-   proven by a test seen failing, then passing;
+   proven by its test seen failing, then passing, or by a later `/qa` that passes the case;
 8. `LANDING` and the branch allow it: a known level, a branch that is not protected, a remote and
    `gh` where the level needs them, no commit on the branch that no landing made.
 
@@ -396,18 +396,17 @@ decision is posted as the answer `user`; an `unsettled` remark is the loop's to 
 8. **Check as the user:** `/qa`, then `pr-post.sh qa <qa-dir>` after every `/qa`. A failing case is
    a defect, never a question: it goes back to the work with the text of step 6, its end-to-end test
    is written and seen failing before the fix — in a run of the task, or, where the fix and the test
-   come together, by `e2e-gate.sh before` on the version `/qa` failed; where the tests alone were
-   wrong, that command, given every file of the mending, says so, and a `/qa` of the mended tests
-   that does not fail the case proves it — and the case is marked `e2e: <test>`, or
-   `— manual: <why>` where no test can see it; a defect the task did not bring and does not fix now
-   goes to the task of the tracker that takes it, named in the case, `— task: T-nnn`, and the defect
-   is written into that task. What `/qa` saw that nothing written describes is decided by the loop
-   where one answer is reasonable — written into the case or the requirement, and into
-   `<qa-dir>/decided.json` before `pr-post.sh qa` — and is otherwise a question for the user, asked
-   once; the task does not wait for it. A check that can be made only after the merge is recorded as
-   `after_merge` and made right after it. A check a device or a tool kept from being made is the
-   loop's to restore and repeat; what a second `/qa` still leaves open is the user's to accept, in
-   `open-answered.json`.
+   come together, by `e2e-gate.sh before` on the version `/qa` failed; where no test can be seen
+   red, the next `/qa` that passes the case on the fixed work proves the fix — and the case is
+   marked `e2e: <test>`, or `— manual: <why>` where no test can see it; a defect the task did not
+   bring and does not fix now goes to the task of the tracker that takes it, named in the case,
+   `— task: T-nnn`, and the defect is written into that task. What `/qa` saw that nothing written
+   describes is decided by the loop where one answer is reasonable — written into the case or the
+   requirement, and into `<qa-dir>/decided.json` before `pr-post.sh qa` — and is otherwise a
+   question for the user, asked once; the task does not wait for it. A check that can be made only
+   after the merge is recorded as `after_merge` and made right after it. A check a device or a tool
+   kept from being made is the loop's to restore and repeat; what a second `/qa` still leaves open
+   is the user's to accept, in `open-answered.json`.
 9. **Evidence:** each exit criterion gets a `verified_by` — the test, the `/qa` artefact, or
    `manual: <what was checked>`. Never claim a check that was not made.
 10. **The tasks ahead.** Mark the task done in the tracker and the plan; what it showed about a

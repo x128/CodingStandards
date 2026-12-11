@@ -481,7 +481,8 @@ if [ -n "$TASK_ID" ]; then
 "what; nothing ran" >&2
     exit 1
   }
-  READING="$(task_reading "$RUNS" "$QA" "$ASK_AFTER_RUNS")" && [ -n "$READING" ] || {
+  READING="$(task_reading "$RUNS" "$QA" "$ASK_AFTER_RUNS" "$(cases_moved "$TASK_ID")")" \
+    && [ -n "$READING" ] || {
     echo "the runs of $TASK_ID could not be read; nothing ran" >&2
     exit 1
   }
@@ -1458,7 +1459,8 @@ say_what_repeats() {
   [ -n "$TASK_ID" ] || return 0
   this="$(task_run_json "$RUN_DIR" 2>/dev/null)" || return 0
   runs="$(printf '[%s, [%s]]' "$RUNS" "$this" | jq -c 'add' 2>/dev/null)" || return 0
-  reading="$(task_reading "$runs" "$QA" "$ASK_AFTER_RUNS" 2>/dev/null)" || return 0
+  reading="$(task_reading "$runs" "$QA" "$ASK_AFTER_RUNS" "$(cases_moved "$TASK_ID")" \
+    2>/dev/null)" || return 0
   case "$END" in
     findings | escalations)
       printf '%s' "$reading" | jq -r '
