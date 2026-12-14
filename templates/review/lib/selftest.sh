@@ -13,16 +13,81 @@
 # in a temporary folder and are deleted at the end; the project's own repository
 # is only read.
 #
+# One run goes on at a time, on a copy of the standards made at its start: a second run stops
+# the first, and an edit made meanwhile is not tested.
+#
 # Usage: CodingStandards/templates/review/lib/selftest.sh
 # Exit:  0 — every case behaved; 1 — at least one did not (each is printed)
 
 set -uo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
+
+# One run at a time, of the scripts as they were when it started. A run started while another
+# of the same standards goes on stops that one: the scripts have changed since, and what it
+# would say is of scripts that are no more. And the run tests a copy of the standards made at
+# its start — itself included, which bash reads as it goes — so that an edit made while it
+# goes on changes nothing of what it says.
+#
+# The lock is one file a user and a copy of the standards, in /tmp whatever TMPDIR is: the
+# number of the run that goes on and the time that process started, as ps tells it, so that a
+# number another process got since is never taken for the run. The run made from the copy is
+# known by its own number in SELFTEST_RUN, which exec keeps; a SELFTEST_COPY that comes from
+# anywhere else is not believed, and nothing of it is removed.
+STANDARDS="$(cd "$LIB_DIR/../../.." && pwd -P)" || exit 1
+started_at() { ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//'; }
+if [ "${SELFTEST_RUN:-}" != "$$" ] || [ "${SELFTEST_COPY:-}" != "$STANDARDS" ] \
+   || [ -z "${SELFTEST_LOCK:-}" ]; then
+  SELFTEST_LOCK="/tmp/standards-selftest.$(id -u).$(printf '%s' "$STANDARDS" | cksum \
+    | cut -d ' ' -f 1).pid"
+  going="$(head -n 1 "$SELFTEST_LOCK" 2>/dev/null)"
+  going_since="$(sed -n 2p "$SELFTEST_LOCK" 2>/dev/null)"
+  case "$going" in
+    '' | *[!0-9]*) ;;
+    *)
+      if [ -n "$going_since" ] && [ "$(started_at "$going")" = "$going_since" ]; then
+        echo "── another run of this self-test goes on ($going): it is stopped, and this one "\
+"tests the scripts as they are now"
+        pkill -TERM -P "$going" 2>/dev/null
+        kill -TERM "$going" 2>/dev/null
+        for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+          [ "$(started_at "$going")" = "$going_since" ] || break
+          sleep 0.5
+        done
+        if [ "$(started_at "$going")" = "$going_since" ]; then
+          echo "setup failed: the run $going did not stop — stop it, then run again"
+          exit 1
+        fi
+      fi ;;
+  esac
+  printf '%s\n%s\n' "$$" "$(started_at "$$")" >"$SELFTEST_LOCK" || {
+    echo "setup failed: $SELFTEST_LOCK cannot be written"
+    exit 1
+  }
+  SELFTEST_COPY="$(cd "$(mktemp -d)" && pwd -P)" \
+    || { echo "setup failed: no temporary folder"; exit 1; }
+  ( cd "$STANDARDS" || exit 1
+    if git rev-parse --show-toplevel >/dev/null 2>&1; then
+      git ls-files -co --exclude-standard -z
+    else
+      find . -type f -not -path './.git/*' -print0
+    fi | tar cf - --null -T - 2>/dev/null ) | tar xf - -C "$SELFTEST_COPY" 2>/dev/null
+  [ -f "$SELFTEST_COPY/templates/review/lib/selftest.sh" ] || {
+    rm -rf "$SELFTEST_COPY"
+    echo "setup failed: no copy of $STANDARDS to test"
+    exit 1
+  }
+  SELFTEST_RUN="$$"
+  export SELFTEST_COPY SELFTEST_LOCK SELFTEST_RUN
+  exec bash "$SELFTEST_COPY/templates/review/lib/selftest.sh" "$@"
+fi
+unlock_selftest() {
+  [ "$(head -n 1 "$SELFTEST_LOCK" 2>/dev/null)" != "$$" ] || rm -f "$SELFTEST_LOCK"
+}
 # The real path, with no link in it: the scripts print real paths, and the cases compare them as
 # strings. On macOS mktemp gives /var/folders/…, a link to /private/var/folders/….
 WORK="$(cd "$(mktemp -d)" && pwd -P)" || { echo "setup failed: no temporary folder"; exit 1; }
-trap 'rm -rf "$WORK"' EXIT
+trap 'rm -rf "$WORK" "$SELFTEST_COPY"; unlock_selftest' EXIT
 FAILURES=0
 
 # review.sh runs nothing on a disk with less than MIN_FREE_GB free, and measures it
