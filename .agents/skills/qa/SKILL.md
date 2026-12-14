@@ -1,8 +1,7 @@
 ---
 name: qa
 description: >-
-  Check a finished change the way its user will meet it before it is shown as done: every build,
-  every test on every platform, each exit criterion with evidence, the app run on each platform with
+  Check a finished change the way its user will meet it before it is shown as done: each exit criterion with evidence, the app run on each platform with
   every touched transition recorded and read frame by frame, edge states, budgets and regressions —
   each check by its own agent, each pass challenged by another. Use before a task is shown as done,
   when asked to test, check or verify a change, and when a defect got past an earlier check.
@@ -16,10 +15,11 @@ hooks:
 
 # QA Skill
 
-Checks a finished change from the outside, as its user will meet it, and reports what fails with
-the evidence. It never fixes anything: the report goes to whoever does the work. A defect that
-gets past it is a defect of this skill too, and the skill is corrected and replayed on that defect
-("When a defect got past").
+Checks a finished change from the outside, as its user will meet it, and reports what fails with the
+evidence. It starts on green gates and repeats none: it runs no test and counts nothing by a build
+or a test (`policy.qa-from-outside`, `CodingStandards/requirements/0-policies.md`). It never fixes
+anything: the report goes to whoever does the work. A defect that gets past it is a defect of this
+skill too, and the skill is corrected and replayed on that defect ("When a defect got past").
 
 It reads the project's requirements and tracker where there are; without a tracker the task's exit
 criteria are those the user gave, in the pull request's description at the pull request levels. It
@@ -79,7 +79,7 @@ and the report says so.
    is written.
 6. **The version to compare with**: `--base` or `HEAD`, at the pull request levels the commit the
    change is checked from, taken out into its own folder ("Another version of the code", below) and
-   built there. Warnings, neighbours and numbers are compared with it.
+   built there. Neighbours and numbers are compared with it.
 7. **The time of each check**, set by what is at stake in its items, so that the whole run fits
    the time the work has.
 
@@ -88,12 +88,11 @@ and the report says so.
 Each check is run by its own agent, on the model of the role `QA` in `.claude/agents.conf`. It gets
 the list and the standards, never the reasoning of whoever made the change, and returns a verdict
 per item — pass, fail, unproven, not checked, after the merge or regression — with its evidence: a
-test report, a log, a frame, a measurement, each by path. A pass with no evidence is not a pass.
-What the app does that no requirement, exit criterion or case describes is none of these: nothing
-says what should be, and `/qa` does not decide it. The check reports it apart, with what the user
-does and sees and where — unless it is a crash, a hang or lost data, which fail whatever is
-written — and `/qa` writes no case for it until what should be is decided (`/maintain`, "What goes
-to the user").
+log, a frame, a measurement, each by path. A pass with no evidence is not a pass. What the app does
+that no requirement, exit criterion or case describes is none of these: nothing says what should be,
+and `/qa` does not decide it. The check reports it apart, with what the user does and sees and
+where — unless it is a crash, a hang or lost data, which fail whatever is written — and `/qa` writes
+no case for it until what should be is decided (`/maintain`, "What goes to the user").
 
 An item is after the merge only when nothing can check it while the pull request is open. Its reason
 says why, and its `check` says what will be looked at then. An item that needs the user — their
@@ -104,9 +103,7 @@ off: it is what the user sees in the app.
 
 | Check | Fails when |
 |---|---|
-| **Build** — every target and configuration the project ships, debug and release | it does not build, or it has a warning the version to compare with does not have |
-| **Tests** — every test command of the project on every platform; each test the change adds is seen failing once with its code broken (testing.md, "Coverage Requirements"), in a copy of the tree | a test fails; a behaviour of the change has no test (testing.md); a test passes with its code broken |
-| **Criteria** — each exit criterion, shown by a named test or by a check repeated with its artefact | a criterion is not met, or is claimed without evidence; one that cannot be checked is reported as not checked, never as met; one that can be checked only once the change is merged, as after the merge |
+| **Criteria** — each exit criterion the running product can show, by a check there repeated with its artefact, whatever tests cover it | a criterion is not met, or is claimed without evidence; one that cannot be checked is reported as not checked, never as met; one that can be checked only once the change is merged, as after the merge |
 | **Motion** — the app run on each platform; every transition on the list recorded and read frame by frame (below) | any frame the user would see as a flash, a jump or a wrong state |
 | **States** — each state on the list driven on the device and captured | the app does what the requirements, an exit criterion or a case say it must not for that state, hangs, or loses data; what none of them describes is reported apart, as a question |
 | **Numbers** — each number of the list measured with the platform's tools, the same way on both versions | the measurement misses the number |
@@ -160,8 +157,8 @@ requirements describe. Report with frame numbers and times:
 Also take from the frames the time from the touch to the first frame with the final content; it
 is the number the user feels.
 
-**Another version of the code.** A replay, the version to compare with and the broken copy of the
-Tests check are built in a folder of their own, never by changing the working tree:
+**Another version of the code.** A replay and the version to compare with are built in a folder of
+their own, never by changing the working tree:
 `CodingStandards/templates/review/lib/export-version.sh <ref> <folder>` (or `WORKTREE` for a
 copy of the uncommitted work). Once no check or challenge of the run needs a copy any more, the
 copy and its builds are deleted, and the reports and logs cited as evidence are kept with the run's
@@ -236,11 +233,11 @@ task — is a defect of this skill as well as of the code.
 
 ## Allowed Prompts
 - Read code, tests, the requirements, the tracker and `.review/**`
-- Take and release a platform with `device.sh`; build, run tests, install and run the app on the
-  simulators, emulators and devices it holds, record the screen, cut frames
+- Take and release a platform with `device.sh`; build, install and run the app on the simulators,
+  emulators and devices it holds, record the screen, cut frames
 - Start an agent for each check and for the challenge
-- Take another version of the code out into a folder of its own, break code only there, and delete
-  it and its builds once the run no longer needs them
+- Take another version of the code out into a folder of its own, and delete it and its builds once
+  the run no longer needs them
 - Write recordings, frames and reports under `.review/runs/` when the project has `.review/`, and
   otherwise under a temporary directory; write `qa/test-cases.md`; outside a project, correct this
   file, or `/maintain`, after a defect got past

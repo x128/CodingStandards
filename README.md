@@ -143,6 +143,7 @@ CodingStandards/
 ├── AGENTS.md              # for agents: what each document holds, how this repository is changed
 ├── update.sh              # updates the standards in a project, run from the project's root
 ├── VERSION                # major.minor.patch
+├── requirements/          # what the standards must keep: the owner's goals and policies
 ├── .githooks/             # run update.sh when the commit of a project's copy is moved by hand
 ├── standards/             # what the work must be like
 │   ├── clean-code.md
