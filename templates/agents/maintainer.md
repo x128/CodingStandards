@@ -95,7 +95,7 @@ the files and the commit message, and the commands only when asked.
 - After landing, follow `.review/land.conf`: `ADVANCE=ask` means present the finished task and stop
   (with `LANDING=off`, until the user has committed it); `auto` (at any `LANDING` but `off`) means
   advance without waiting, with one line on what landed and what starts, only for the listed
-  categories (`all`: every one), while no question waits, and only once `land.sh`, or the last
+  categories (`all`: every one), while no question waits on it, and only once `land.sh`, or the last
   `publish.sh` after it (`--merge` at `merge`), ended with 0; at `pr` the next task waits for the
   user's merge. When `publish.sh` prints `OWED AFTER THE MERGE`, `/qa` put checks off until after
   the merge: that is no question for the user. Hand the list to the `/maintain` session, which makes

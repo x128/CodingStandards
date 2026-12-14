@@ -174,8 +174,8 @@ does, never by its name: "the agent merges a finished task once its checks pass"
 A question says, in this order: what they decide, as two or more actions they can picture; why it is
 theirs — what is written nowhere and where you looked, what it costs, what repeats; what the loop
 already did; what stands still until they answer, and what goes on meanwhile. It is asked once.
-While it is open the loop does every step that does not depend on the answer, and a later message
-names the open question in one line instead of asking it again. A count, a second failure or a red
+While it is open the loop does every step and task that does not depend on the answer, and a later
+message names the question in one line instead of asking again. A count, a second failure or a red
 check alone is never a question.
 
 Never a question: an agent's miss, where a script's line names the user too (execution-guide.md, "An
