@@ -62,7 +62,11 @@ execution-guide.md, "A review's findings".
 
 Read `requirements/` before any change, of a document, a skill or a script: the owner's goals and
 policies for these standards, in the form of `standards/requirements.md`. A change that contradicts
-one is not made; the owner alone changes a requirement.
+one is not made; the owner alone changes a requirement. That does not make a doubt a question for
+the owner. "Is this text, or this requirement, needed?", "keep both?", "which wording?" are
+hypotheses about what agents do with a text, and the owner cannot test one: the agent tests it by
+the comparison below — with the text and without it — and only then writes to the owner, with what
+the agents did and one proposal. What the owner wants is still theirs to say.
 
 A text an agent reads — a standard, a skill, a workflow, an agent's template — changes by
 `/self-improve` only, through its edit gates. A change meant to make an agent act otherwise is also
@@ -70,7 +74,7 @@ compared before the merge (`policy.change-is-measured`): the case that caused it
 agents with the texts before it and to three with the texts after. The pull request names each gate
 passed and what the comparison showed. The change is merged where the agents with the new text all
 act as intended and one with the old did not; where both act the same, only if it makes the text
-shorter; where the new act worse, or nothing was compared, it is not merged.
+shorter; where the new act worse, or nothing was compared, it is not merged. 
 
 ### Standards Documents
 - A rule stands in its guide in words; its BAD/GOOD example stands in
