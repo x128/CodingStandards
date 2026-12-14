@@ -38,7 +38,7 @@ The shape of every task:
 3. **Stop and present** — show what changed, mark the task `✅ done`
 4. **The user reviews** — and decides whether the task is actually finished
 5. **The change is committed** — after that decision, never before it
-6. **Repeat** — the next task starts only once this one is settled
+6. **Repeat** — once this one is settled, or waits on a question, not its acceptance or merge
 
 The loop changes steps 4 and 5 alone: the user reviews the finished task, not the raw diff, and
 where the answer to "Who writes to git" lets the loop commit, the commit, and at the full cycle the
@@ -177,8 +177,8 @@ What the loop made in this task — a list or a record of `/qa`, a test, a comma
 commit — against a requirement, a fact of the project, a standard or a script's output written
 before it, never an opinion, a page or another's output, is an agent's miss. The loop corrects it
 unasked, by `requirement.agents-miss` (`CodingStandards/requirements/2-system-requirements.md`): a
-second agent confirms it first, independently, and a new run makes a new thing. Nothing is edited,
-deleted or weakened for it, and nothing that cannot be undone is ever a miss.
+second agent confirms it independently first; a new run makes a new thing. Nothing is edited,
+deleted or weakened for it, and what cannot be undone is never a miss.
 
 ### Exit criteria are the definition of done
 
