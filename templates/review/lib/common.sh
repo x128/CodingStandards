@@ -1977,7 +1977,56 @@ qa_records_of() {
     fault="$(qa_record_fault "$record/qa.json")"
     [ -z "$fault" ] || { echo "   $record/qa.json: $fault" >&2; return 1; }
   done < <(printf '%s' "$records" | jq -r '.[].run')
-  printf '%s\n' "$records"
+  qa_records_renumbered "$records"
+}
+
+# The records of qa_records_of with each failed case under the number it has now. A case
+# whose words, as kept when /qa failed it (cases.json beside the record), are not the words
+# under its number now and are the words of exactly one other case was given another number
+# since — two branches took the same one, and a merge of the base branch gave it to another
+# case: the failure, and the items that record failed of the case, are that case's, and the
+# record says so in `renumbered`, {"<then>": "<now>"}. Never onto a number a record of the
+# task fails with other words kept, or with none: two failures do not become one, and a case
+# failed again under its new number is one case. A case reworded
+# and renumbered at once is not found, and stays under its number; so does every case of a
+# cases.json that cannot be read, which qa_failures_proven refuses.
+qa_records_renumbered() {
+  local records="$1" digests="" failing record folder
+  failing="$(printf '%s' "$records" | jq -c '.[]' | while IFS= read -r record; do
+      folder="$(printf '%s' "$record" | jq -r '.run')"
+      { [ -f "$folder/cases.json" ] && jq -c 'objects' "$folder/cases.json" 2>/dev/null \
+          || echo '{}'; } | jq -sc --argjson record "$record" '(.[0] // {}) as $said
+          | [$record.failures[].case as $case
+             | {case: $case, words: ($said[$case] | if type == "string" then . else null end)}]' \
+        || exit 1
+    done | jq -sc 'add // []')" || return 1
+  printf '%s' "$records" | jq -c '.[]' | while IFS= read -r record; do
+      folder="$(printf '%s' "$record" | jq -r '.run')"
+      [ -f "$folder/cases.json" ] || { printf '%s\n' "$record"; continue; }
+      [ -n "$digests" ] || digests="$(case_digests)" || exit 1
+      printf '%s' "$record" | jq -c --slurpfile kept "$folder/cases.json" \
+        --argjson digests "$digests" --argjson failing "$failing" "$JQ_OF_CASE"'
+        (($kept[0] | objects) // {}) as $said
+        | ([.failures[].case as $was | ($said[$was] | strings) as $words
+            | select($digests[$was] != $words)
+            | [$digests | to_entries[] | select(.value == $words) | .key]
+            | select(length == 1) | .[0]
+            | select(. as $now | all($failing[] | select(.case == $now); .words == $words)
+                     and (($said | has($now) | not) or $said[$now] == $words))
+            | {($was): .}] | add // {}) as $now
+        | if $now == {} then . else
+            .renumbered = $now
+            | .failures |= (map(.case as $was
+                | if $now[$was] != null then .case = $now[$was] else . end) | unique_by(.case))
+            | if has("items") then
+                .items |= map(.id as $id
+                  | ([$now | to_entries[] | select(. as $entry | $id | of_case($entry.key))]
+                     | first) as $hit
+                  | if $hit != null and .verdict == "fail"
+                    then .id = $hit.value + $id[($hit.key | length):] else . end)
+              else . end
+          end' 2>/dev/null || printf '%s\n' "$record"
+    done | jq -sc .
 }
 
 # The /qa records of a task as the reading of its runs takes them (JQ_READING): the output
@@ -2469,7 +2518,7 @@ criteria_verified() {
 #    never reads as "no failures".
 qa_failures_proven() {
   local run="$1" task_id="$2" records record tags task still runs failures now answered
-  local case_id tests manual moved digests kept verdict reason
+  local case_id tests manual moved digests kept verdict reason folder
   local unproven="" unpassed="" lost="" reworded=""
   records="$(qa_records_of "$task_id")" || \
     refuse 7 "a qa.json is unreadable or not {task, failures: [{case: TC-nnn}]}, or its items "\
@@ -2506,6 +2555,14 @@ qa_failures_proven() {
       | {run, landed, time: (.time // 0), qa: (.qa_failures // []),
          failed: [.results[]?.failed[]?], marks: (.marks // []), cases: (.cases // {})}]')" || \
     refuse 7 "an e2e.json is unreadable — refusing to read it as no failures"
+  # What a run recorded as failed by /qa under a number the case no longer has is that
+  # case's, unless a record fails the case that has the number now.
+  runs="$(jq -nc --argjson records "$records" --argjson runs "$runs" \
+    '([$records[].renumbered // {}] | add // {}) as $now
+     | [$records[].failures[].case] as $failing
+     | [$runs[] | .qa |= (map(. as $was
+          | if $now[$was] != null and ($failing | index($was)) == null then $now[$was]
+            else . end) | unique)]')" || refuse 7 "could not gather the /qa failures of $task_id"
   failures="$(jq -nc --argjson records "$records" --argjson runs "$runs" \
     '[$records[].failures[].case] + [$runs[].qa[]] | unique')" || \
     refuse 7 "could not gather the /qa failures of $task_id"
@@ -2532,11 +2589,14 @@ qa_failures_proven() {
     refuse 7 "could not read the cases of qa/test-cases.md or the tasks of TASK_TRACKER.md"
   digests="$(case_digests)" || refuse 7 "could not read the cases of qa/test-cases.md"
   # The words each failing case had when /qa failed it, the newest such /qa last.
-  kept="$(printf '%s' "$records" | jq -r '.[].run' | while IFS= read -r record; do
-      [ -f "$record/cases.json" ] || continue
-      jq -c --slurpfile kept "$record/cases.json" --arg run "$(basename "$record")" \
-        '[.failures[].case as $case | $kept[0][$case] | strings
-          | {($case): {digest: ., run: $run}}] | add // {}' "$record/qa.json" || exit 1
+  kept="$(printf '%s' "$records" | jq -c '.[]' | while IFS= read -r record; do
+      folder="$(printf '%s' "$record" | jq -r '.run')"
+      [ -f "$folder/cases.json" ] || continue
+      printf '%s' "$record" | jq -c --slurpfile kept "$folder/cases.json" \
+        '(.run | split("/") | last) as $run
+         | ((.renumbered // {}) | to_entries | map({(.value): .key}) | add // {}) as $was
+         | [.failures[].case as $case | $kept[0][$was[$case] // $case] | strings
+            | {($case): {digest: ., run: $run}}] | add // {}' || exit 1
     done | jq -sc 'add // {}')" || \
     refuse 7 "a cases.json beside a qa.json of $task_id is unreadable — pr-post.sh qa writes it"
 

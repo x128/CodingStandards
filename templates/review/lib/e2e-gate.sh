@@ -125,12 +125,20 @@ if [ "$MODE" = before ]; then
                                 exit 1 ;;
     esac
   done
+  # Each failed case under the number it has now (qa_records_renumbered).
   FAILED="$(for record in "$REVIEW_DIR"/runs/*/qa.json; do
       [ -f "$record" ] || continue
-      jq -c --arg id "$TASK_ID" 'select(.task == $id and (.failures // []) != [])
-        | {time: (.time // 0), head: (.head // ""), work: (.work // ""),
-           cases: [.failures[].case]}' "$record" 2>/dev/null
-    done | jq -sc 'sort_by(.time) | last // empty')"
+      jq -c --arg id "$TASK_ID" --arg run "${record%/qa.json}" \
+        'select(.task == $id and (.failures // []) != [])
+        | {time: (.time // 0), head: (.head // ""), work: (.work // ""), run: $run,
+           failures: [.failures[] | {case}]}' "$record" 2>/dev/null
+    done | jq -sc .)"
+  FAILED="$(qa_records_renumbered "$FAILED")" || {
+    echo "could not read the cases of qa/test-cases.md, to find each failed case" >&2
+    exit 1
+  }
+  FAILED="$(printf '%s' "$FAILED" | jq -c 'map(del(.run, .renumbered)
+      | .cases = [.failures[].case] | del(.failures)) | sort_by(.time) | last // empty')"
   REF="$(printf '%s' "$FAILED" | jq -r '.head // empty' 2>/dev/null)"
   [ -n "$REF" ] && REF="$(git rev-parse --verify --quiet "$REF^{commit}")" || {
     echo "no qa.json of $TASK_ID with a failure names a commit as the version /qa checked" \
