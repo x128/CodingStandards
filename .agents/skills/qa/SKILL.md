@@ -111,7 +111,7 @@ off: it is what the user sees in the app.
 | **States** — each state on the list driven on the device and captured | the app does what the requirements, an exit criterion or a case say it must not for that state, or is broken, as above; what none of them describes is reported apart, as a question |
 | **Numbers** — each number of the list measured with the platform's tools, the same way on both versions | the measurement misses the number |
 | **Neighbours** — the neighbours, with the same checks, on both versions | anything that worked in the version to compare with does not |
-| **Parity** — the same behaviour on each platform | the platforms differ where the requirements do not say they differ |
+| **Parity**, only where the project ships more than one platform — the same behaviour on each | the platforms differ where the requirements do not say they differ |
 
 Checks that build in the same tree, or drive the same simulator, emulator or device, run one after
 another, never at once. The list gives each check a time; a check that has spent it reports what it
