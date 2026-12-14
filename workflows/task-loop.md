@@ -436,4 +436,5 @@ decision is posted as the answer `user`; an `unsettled` remark is the loop's to 
     wait. At `merge` the task is already in main: an objection is a new task, or a revert the user
     makes or asks the agent for. At `auto` go on with one line naming the task that landed and the
     one that starts, where the landing ended with `0`, the category is in `ADVANCE_CATEGORIES`,
-    nothing touched is in `RISK_PATHS` and no question waits on it; otherwise as `ask`.
+    nothing touched is in `RISK_PATHS` and no question waits on it; otherwise as `ask` — where only
+    a question waits, the next task starts all the same.
