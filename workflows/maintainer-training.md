@@ -35,10 +35,10 @@ never offer to.
 3. **Put the rule in the file that gets read at that point**; in a project, name the file of these
    standards in the issue.
 
-4. **Have it committed**: a rule of these standards in their own repository, in a project through
-   the issue; a rule of `.review/` by the user, or in the task's commit where the project's
-   `.review/land.conf` says `WITH_RECORDS=yes` (task-loop.md, "Landing"). A rule that is not
-   committed lasted one session.
+4. **Have it committed**: a rule of these standards in their own repository by its `AGENTS.md`, in a
+   project through the issue; a rule of `.review/` by the user, or in the task's commit where the
+   project's `.review/land.conf` says `WITH_RECORDS=yes` (task-loop.md, "Landing"). A rule that is
+   not committed lasted one session.
 
 | It happened while | The rule goes in |
 |---|---|
