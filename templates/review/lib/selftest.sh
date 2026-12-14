@@ -1050,6 +1050,53 @@ printf '{"TC-001": "0000"}' >.review/runs/0-qa-T-112/cases.json
 e2e_land "a case reworded since /qa failed it is not proven by a later /qa" 3 \
   "whose words changed since /qa failed it: TC-001 (as recorded in 0-qa-T-112)" \
   .review/T-112.json "$last_run"
+then_900="$(jq -c '.failures = [{case: "TC-900"}]
+  | .items = [{id: "TC-900 on ios", verdict: "fail", reason: "41"}]' \
+  .review/runs/0-qa-T-112/qa.json)" && printf '%s' "$then_900" >.review/runs/0-qa-T-112/qa.json \
+  && ( . "$LIB_DIR/common.sh"; case_digests ) | jq -c '{"TC-900": ."TC-001"}' \
+    >.review/runs/0-qa-T-112/cases.json || fail_setup "a /qa failure of a case renumbered since"
+later_qa "$work_now" \
+  '{"counts": {"pass": 1}, "items": [{"id": "TC-001 on android", "verdict": "pass"}]}'
+e2e_land "a case given another number since /qa failed it keeps the items it failed" 3 \
+  "item TC-001 on ios failed in 0-qa-T-112 and is not among the items of 1-qa-T-112" \
+  .review/T-112.json "$last_run"
+later_qa "$work_now" \
+  '{"counts": {"pass": 1}, "items": [{"id": "TC-001 on ios", "verdict": "pass"}]}'
+e2e_land "a case given another number since /qa failed it is proven under the new one" 0 \
+  "For the user to commit" .review/T-112.json "$last_run"
+printf '{"TC-900": "0000"}' >.review/runs/0-qa-T-112/cases.json
+e2e_land "with the words of no case of now it stays under its number, not proven" 3 \
+  "TC-900" .review/T-112.json "$last_run"
+# The numbers alone, on a project of two cases: where the failure of a case goes.
+renumbered() {
+  local name="$1" failures="$2" kept="$3" expected="$4"
+  rm -rf "$WORK/renumber" && mkdir -p "$WORK/renumber/qa" "$WORK/renumber/.review/runs/0-qa" \
+    || fail_setup "a project of two cases"
+  ( cd "$WORK/renumber" || exit 1
+    printf -- '- **TC-001 One.** The first thing shows.\n- **TC-002 Two.** The second shows.\n' \
+      >qa/test-cases.md
+    . "$LIB_DIR/common.sh"
+    jq -n --argjson failures "$failures" '{task: "T-1", time: 1, failures: $failures}' \
+      >.review/runs/0-qa/qa.json
+    case_digests | jq -c "$kept" >.review/runs/0-qa/cases.json
+    qa_records_of T-1 | jq -c '.[0] | [[.failures[].case], .renumbered]' ) \
+    >"$WORK/renumber.log" 2>&1
+  check "$name" 0 "$expected" $? "$WORK/renumber.log"
+}
+renumbered "a failure goes to the one case that has its words now" \
+  '[{"case": "TC-009"}]' '{"TC-009": ."TC-002"}' '[["TC-002"],{"TC-009":"TC-002"}]'
+renumbered "from a number another case has now too" \
+  '[{"case": "TC-001"}]' '{"TC-001": ."TC-002"}' '[["TC-002"],{"TC-001":"TC-002"}]'
+renumbered "never onto a case the record fails as well: two failures stay two" \
+  '[{"case": "TC-009"}, {"case": "TC-001"}]' '{"TC-009": ."TC-001", "TC-001": "0000"}' \
+  '[["TC-009","TC-001"],null]'
+renumbered "onto a case failed with the same words it does go: the two are one case" \
+  '[{"case": "TC-009"}, {"case": "TC-002"}]' '{"TC-009": ."TC-002", "TC-002": ."TC-002"}' \
+  '[["TC-002"],{"TC-009":"TC-002"}]'
+renumbered "a case with its words under its number stays" \
+  '[{"case": "TC-001"}]' '{"TC-001": ."TC-001"}' '[["TC-001"],null]'
+renumbered "and so does every case of a cases.json that is no object" \
+  '[{"case": "TC-009"}]' '[."TC-002"]' '[["TC-009"],null]'
 rm -rf .review/runs/1-qa-T-112 .review/runs/0-qa-T-112/cases.json
 rm -rf .review/runs/before-T-1[01][0-9] src/answer_e2e.kt
 cp "$WORK/answer.kt" src/answer.kt
