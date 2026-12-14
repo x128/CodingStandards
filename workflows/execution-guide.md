@@ -171,6 +171,15 @@ where the next reviewer reads it. Never apply a suggestion you don't fully under
 Where the loop opens a pull request, each answer goes there too, as a reply to its finding, and what
 a person writes on the pull request is checked and answered the same way.
 
+### An agent's miss
+
+What the loop made in this task — a list or a record of `/qa`, a test, a command, the task's
+commit — against a requirement, a fact of the project, a standard or a script's output written
+before it, never an opinion, a page or another's output, is an agent's miss. The loop corrects it
+unasked, by `requirement.agents-miss` (`CodingStandards/requirements/2-system-requirements.md`): a
+second agent confirms it first, independently, and a new run makes a new thing. Nothing is edited,
+deleted or weakened for it, and nothing that cannot be undone is ever a miss.
+
 ### Exit criteria are the definition of done
 
 A task is done when all its exit criteria are met and its behavior is covered by

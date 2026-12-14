@@ -178,7 +178,8 @@ While it is open the loop does every step that does not depend on the answer, an
 names the open question in one line instead of asking it again. A count, a second failure or a red
 check alone is never a question.
 
-Never a question: how the code is written; tidying the working tree after a merge; what the
+Never a question: an agent's miss, where a script's line names the user too (execution-guide.md, "An
+agent's miss"); how the code is written; tidying the working tree after a merge; what the
 description of a tool tells an agent to ask. A correction of the user that is to hold from now on
 goes at once where maintainer-training.md says, never into the assistant's memory.
 
