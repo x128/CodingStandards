@@ -64,6 +64,14 @@ Read `requirements/` before any change, of a document, a skill or a script: the 
 policies for these standards, in the form of `standards/requirements.md`. A change that contradicts
 one is not made; the owner alone changes a requirement.
 
+A text an agent reads — a standard, a skill, a workflow, an agent's template — changes by
+`/self-improve` only, through its edit gates. A change meant to make an agent act otherwise is also
+compared before the merge (`policy.change-is-measured`): the case that caused it goes to three
+agents with the texts before it and to three with the texts after. The pull request names each gate
+passed and what the comparison showed. The change is merged where the agents with the new text all
+act as intended and one with the old did not; where both act the same, only if it makes the text
+shorter; where the new act worse, or nothing was compared, it is not merged.
+
 ### Standards Documents
 - A rule stands in its guide in words; its BAD/GOOD example stands in
   `standards/examples/<guide>.md`, and the rule points at it by number

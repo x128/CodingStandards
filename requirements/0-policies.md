@@ -4,6 +4,20 @@ The principles of the owner that the standards keep, whatever their documents, s
 hold. A change of the standards that contradicts one is not made: the owner alone changes a policy.
 **Kept by** names what implements a policy, **Behind it** what does not keep it yet.
 
+### A change of the standards is measured before it is merged
+`policy.change-is-measured`
+- **Status**: agreed
+- **Serves**: `goal.working-code-without-owner`
+- **Kept by**: `AGENTS.md`, "Contributing Guidelines"; `/self-improve`, its edit gates and its
+  measurement on projects
+- **Behind it**: nothing checks that a pull request was measured; one run of one agent on one case
+  is a weak measure
+
+No text agents read is changed on a guess. Before the merge it is shown, on the case that caused the
+change, what an agent does with the text before and with the text after. A change that makes it
+worse is not merged, nor one that shows no difference and adds words. A reading by another agent and
+the scripts' self-test do not stand for it.
+
 ### A gate is a check between those who do the work
 `policy.gate-between-executors`
 - **Status**: agreed

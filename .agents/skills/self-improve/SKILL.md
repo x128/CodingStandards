@@ -48,7 +48,7 @@ means the change failed.
 - **Fix obvious defects without asking**: an example that does not compile, two files that say
   different things, a broken link. Of two files that disagree, the one that agrees with the human's
   decisions is right; if neither does, it is a question of direction. Such a fix passes edit gates 1
-  to 3; gate 4 only when the meaning of a rule changes.
+  to 3; gate 4 and the comparison of `AGENTS.md` only when the meaning of a rule changes.
 
 ### 3. The cost
 
@@ -183,8 +183,7 @@ Restate the correction in one sentence with one case before and after; if it rea
 ask. Write the human's words and what is open into the state at once. Carry it out without losing
 information. Find the line that led to the mistake, and fix it in the file that is read when the
 same situation comes up again (maintainer-training.md says which), through the edit gates of
-section 4, once the human agrees with its wording. Then run the same situation again to see that
-it worked.
+section 4 and the comparison of `AGENTS.md`, once the human agrees with its wording.
 
 ## Sources
 
