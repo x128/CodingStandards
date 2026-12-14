@@ -1436,6 +1436,53 @@ run_e2e_record() {
   printf '%s' "${newest:-$1/e2e.json}"
 }
 
+# A flaky end-to-end test, by the records alone: on the same work — the tries of one run,
+# above — it failed in one try and passed in a later one, on the same platform.
+# run_flaky_tests <run> prints them, one {platform, test} a line. flaky_noted <run> <task-id>
+# <list> writes those the list has not for this run into the project's list of such tests,
+# one line a test — {time, task, run, platform, test} — and prints each line it wrote with
+# `times`, how often the list now holds the test on the platform. The list is a record of
+# the loop (RECORDS): nothing reads it to pass or to fail a test. A line of it that is no
+# record is passed over. What it writes first goes beside the list under this script's own
+# number, so that two runs at once write each its own.
+run_flaky_tests() {
+  local record
+  run_e2e_tries "$1" | while IFS= read -r record; do
+      jq -c '(.results // {}) | objects' "$record" 2>/dev/null || echo '{}'
+    done | jq -sc '
+    . as $tries
+    | [range(0; length) as $later | range(0; $later) as $earlier
+       | $tries[$later] | to_entries[] | .key as $platform
+       | (.value | objects | (.passed // []) | arrays)[] as $test
+       | select(any(($tries[$earlier][$platform] | objects | (.failed // []) | arrays)[];
+                    . == $test))
+       | {platform: $platform, test: $test}]
+    | unique[]'
+}
+flaky_noted() {
+  local run="$1" task="$2" list="$3" found named
+  found="$(run_flaky_tests "$run" | jq -sc .)" || return 1
+  [ "$found" != '[]' ] || return 0
+  mkdir -p "$(dirname "$list")" || return 1
+  [ -f "$list" ] || : >"$list" || return 1
+  [ -z "$(tail -c 1 "$list")" ] || echo >>"$list" || return 1
+  jq -cn --argjson found "$found" --arg task "$task" --arg run "$(basename "$run")" \
+    --slurpfile noted <(jq -Rc 'fromjson? | objects' "$list" 2>/dev/null) '
+    $found[] | . as $flaky
+    | select(all($noted[];
+                 .run != $run or .platform != $flaky.platform or .test != $flaky.test))
+    | {time: (now | todate), task: (if $task == "" then null else $task end), run: $run}
+      + $flaky' >"$list.$$" || { rm -f "$list.$$"; return 1; }
+  cat "$list.$$" >>"$list" || { rm -f "$list.$$"; return 1; }
+  jq -c --slurpfile noted <(jq -Rc 'fromjson? | objects' "$list" 2>/dev/null) '
+    . as $flaky
+    | . + {times: ([$noted[] | select(.platform == $flaky.platform and .test == $flaky.test)]
+                   | length)}' "$list.$$"
+  named=$?
+  rm -f "$list.$$"
+  return "$named"
+}
+
 # What a review run came to, in a few words: the review's words, and after them, when the
 # run made a review and its end-to-end tests are not green, what they came to. A run that
 # made no review says what ended it: a run of the master's scripts ended at red end-to-end
