@@ -13,10 +13,9 @@ hold. A change of the standards that contradicts one is not made: the owner alon
 - **Behind it**: nothing checks that a pull request was measured; one run of one agent on one case
   is a weak measure
 
-No text agents read is changed on a guess. Before the merge it is shown, on the case that caused the
-change, what an agent does with the text before and with the text after. A change that makes it
-worse is not merged, nor one that shows no difference and adds words. A reading by another agent and
-the scripts' self-test do not stand for it.
+No text agents read is changed on a guess: before the merge it is shown what agents do with the text
+before the change and with the text after. A reading by another agent and the scripts' self-test do
+not stand for it.
 
 ### A gate is a check between those who do the work
 `policy.gate-between-executors`
