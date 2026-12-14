@@ -91,8 +91,11 @@ per item — pass, fail, unproven, not checked, after the merge or regression �
 log, a frame, a measurement, each by path. A pass with no evidence is not a pass. What the app does
 that no requirement, exit criterion or case describes is none of these: nothing says what should be,
 and `/qa` does not decide it. The check reports it apart, with what the user does and sees and
-where — unless it is a crash, a hang or lost data, which fail whatever is written — and `/qa` writes
-no case for it until what should be is decided (`/maintain`, "What goes to the user").
+where, and `/qa` writes no case for it until what should be is decided (`/maintain`, "What goes to
+the user"). What any user would call broken is no such thing: a crash, a hang, lost data, a control
+that looks usable and does nothing, a screen that jumps, changes its look by itself or whose parts
+disagree with each other fail whatever is written, on the list or not, wherever a check saw them;
+`/qa` writes the case of each and lists it in `failures`.
 
 An item is after the merge only when nothing can check it while the pull request is open. Its reason
 says why, and its `check` says what will be looked at then. An item that needs the user — their
@@ -105,7 +108,7 @@ off: it is what the user sees in the app.
 |---|---|
 | **Criteria** — each exit criterion the running product can show, by a check there repeated with its artefact, whatever tests cover it | a criterion is not met, or is claimed without evidence; one that cannot be checked is reported as not checked, never as met; one that can be checked only once the change is merged, as after the merge |
 | **Motion** — the app run on each platform; every transition on the list recorded and read frame by frame (below) | any frame the user would see as a flash, a jump or a wrong state |
-| **States** — each state on the list driven on the device and captured | the app does what the requirements, an exit criterion or a case say it must not for that state, hangs, or loses data; what none of them describes is reported apart, as a question |
+| **States** — each state on the list driven on the device and captured | the app does what the requirements, an exit criterion or a case say it must not for that state, or is broken, as above; what none of them describes is reported apart, as a question |
 | **Numbers** — each number of the list measured with the platform's tools, the same way on both versions | the measurement misses the number |
 | **Neighbours** — the neighbours, with the same checks, on both versions | anything that worked in the version to compare with does not |
 | **Parity** — the same behaviour on each platform | the platforms differ where the requirements do not say they differ |
