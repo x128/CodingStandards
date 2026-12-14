@@ -22,6 +22,8 @@
 # A review is made once for the work: where the newest run of the task reviewed the work as
 # it is now and its end-to-end tests have not passed, the run repeats only those tests, in
 # that run — no review, no run folder, no count. --again reviews the work all the same.
+# A test that failed and then passed in tries on the same work is flaky: the repeat names it
+# and writes it into .review/decisions/flaky.jsonl, the project's list of such tests.
 # A review after fixes reads what changed since the review before it, with the whole
 # change beside it, up to FULL_REVIEW_AFTER of land.conf.
 # With --base <ref>, reviews the whole branch since that ref (a final pass).
@@ -976,6 +978,17 @@ if [ -n "$REPEAT" ]; then
       *) echo "   the statuses are not posted on $PR_URL — run $LIB_DIR/pr-post.sh statuses alone" >&2
          [ "$CODE" -ne 0 ] || CODE=1 ;;
     esac
+  fi
+  # A test that failed and then passed on the same work is flaky: it is named here and kept
+  # in the project's list (flaky_noted, common.sh). A list that could not be written changes
+  # nothing of what the tests came to. The line REPEATED stays the last of the run.
+  FLAKY="$(flaky_noted "$REPEAT" "$TASK_ID" "$REVIEW_DIR/decisions/flaky.jsonl")" || \
+    echo "   the flaky tests of $REPEAT could not be written into or read from "\
+"$REVIEW_DIR/decisions/flaky.jsonl" >&2
+  if [ -n "$FLAKY" ]; then
+    echo "── flaky: failed, then passed on the same work — written into "\
+"$REVIEW_DIR/decisions/flaky.jsonl:"
+    printf '%s\n' "$FLAKY" | jq -r '"   \(.platform): \(.test) — \(.times) in all"'
   fi
   echo
   echo "REPEATED — only the end-to-end tests of $(basename "$REPEAT") ran again; its review "\

@@ -722,6 +722,13 @@ fi
 record_holds "the repeat leaves the run's own record of its tests as it was" \
   "$repeated/e2e.json" '.status == "environment"'
 record_holds "and records its own beside it" "$repeated/e2e-again/1/e2e.json" '.status == "pass"'
+if [ ! -e .review/decisions/flaky.jsonl ]; then
+  echo "ok    tests that could not run and then passed are no flaky tests"
+else
+  echo "FAIL  tests that could not run and then passed are no flaky tests: the list follows"
+  sed 's/^/      /' .review/decisions/flaky.jsonl
+  FAILURES=$((FAILURES + 1))
+fi
 e2e_check "after the repeat /qa reads what the tests came to last" 0 "check exited 0"
 e2e_land "and the run then lands" 0 "For the user to commit" .review/T-100.json "$repeated"
 E2E_XML="$(xml shows42=failed starts)" \
@@ -879,6 +886,70 @@ E2E_XML="$(xml shows42=failed starts)" \
   e2e_repeat "the test of a /qa failure is red in its repeat" 2 \
   "this work is reviewed already" .review/T-104.json
 e2e_repeat "and green in the next repeat on the same work" 0 "REPEATED" .review/T-104.json
+says "the repeat names the test that failed and then passed on the same work" \
+  "   app: AnswerE2E.shows42 — 1 in all" "$WORK/run.log"
+says "and says where it is kept" "── flaky: failed, then passed on the same work — written into "\
+".review/decisions/flaky.jsonl:" "$WORK/run.log"
+case "$(tail -1 "$WORK/run.log")" in
+  "REPEATED — only the end-to-end tests of "*) echo "ok    the last line of the repeat stays" ;;
+  *) echo "FAIL  the last line of the repeat stays: it is «$(tail -1 "$WORK/run.log")»"
+     FAILURES=$((FAILURES + 1)) ;;
+esac
+flaky_list() {
+  local list=.review/decisions/flaky.jsonl
+  if [ "$(jq -R 'fromjson?' "$list" 2>/dev/null | jq -sc "$2")" = true ]; then
+    echo "ok    $1"
+  else
+    echo "FAIL  $1: «$2» does not hold in the list — it follows"
+    sed 's/^/      /' .review/decisions/flaky.jsonl 2>/dev/null
+    FAILURES=$((FAILURES + 1))
+  fi
+}
+flaky_list "the list of flaky tests has it once, with its task and its run" \
+  "length == 1 and .[0].task == \"T-104\" and .[0].run == \"$(basename "$same_run")\"
+   and .[0].platform == \"app\" and .[0].test == \"AnswerE2E.shows42\"
+   and (.[0].time | type) == \"string\""
+( . "$LIB_DIR/common.sh"
+  flaky_noted "$same_run" T-104 .review/decisions/flaky.jsonl ) >"$WORK/flaky.out" 2>&1
+flaky_list "the same run writes a test once" 'length == 1'
+if [ ! -s "$WORK/flaky.out" ]; then
+  echo "ok    and names nothing it wrote before"
+else
+  echo "FAIL  and names nothing it wrote before: it said"
+  sed 's/^/      /' "$WORK/flaky.out"
+  FAILURES=$((FAILURES + 1))
+fi
+printf 'not json' >>.review/decisions/flaky.jsonl
+mkdir -p "$WORK/other-run/e2e-again/1"
+printf '{"results": {"app": {"failed": ["AnswerE2E.shows42", "AnswerE2E.starts"], '\
+'"passed": []}}}' >"$WORK/other-run/e2e.json"
+printf '{"results": {"app": {"passed": ["AnswerE2E.shows42"], "failed": ["AnswerE2E.starts"]}, '\
+'"ios": "none"}}' >"$WORK/other-run/e2e-again/1/e2e.json"
+mkdir -p "$WORK/other-run/e2e-again/2" "$WORK/third-run/e2e-again/1"
+printf '{"results": {"app": {"failed": ["AnswerE2E.shows42"], "passed": [], '\
+'"skipped": ["AnswerE2E.starts"]}}}' >"$WORK/other-run/e2e-again/2/e2e.json"
+printf '{"results": {"app": {"passed": ["AnswerE2E.shows42"], "failed": []}}}' \
+  >"$WORK/third-run/e2e.json"
+printf '{"results": {"app": {"failed": ["AnswerE2E.shows42"], "passed": []}}}' \
+  >"$WORK/third-run/e2e-again/1/e2e.json"
+( . "$LIB_DIR/common.sh"
+  flaky_noted "$WORK/other-run" "" .review/decisions/flaky.jsonl ) >"$WORK/flaky.out" 2>&1
+says "a test red, green and red again in another run is counted once more" \
+  '"times":2' "$WORK/flaky.out"
+flaky_list "a test that stayed red is no flaky test, and a run without a task has none" \
+  '[.[] | objects] | length == 2 and .[1].task == null and .[1].test == "AnswerE2E.shows42"'
+( . "$LIB_DIR/common.sh"
+  flaky_noted "$WORK/third-run" T-104 .review/decisions/flaky.jsonl ) >"$WORK/flaky.out" 2>&1
+flaky_list "a test that passed and then failed is none" '[.[] | objects] | length == 2'
+if [ ! -s "$WORK/flaky.out" ] && [ -z "$(ls .review/decisions | grep -v '^flaky.jsonl$')" ]; then
+  echo "ok    and nothing is said of it, nor left beside the list"
+else
+  echo "FAIL  and nothing is said of it, nor left beside the list: said, then the folder"
+  sed 's/^/      /' "$WORK/flaky.out"; ls .review/decisions | sed 's/^/      /'
+  FAILURES=$((FAILURES + 1))
+fi
+head -1 .review/decisions/flaky.jsonl >"$WORK/flaky.jsonl" \
+  && cat "$WORK/flaky.jsonl" >.review/decisions/flaky.jsonl
 e2e_land "red, then green in tries of the run that is landed is not proven" 3 \
   "a /qa failure without an end-to-end test seen red, then green: TC-001" \
   .review/T-104.json "$same_run"
