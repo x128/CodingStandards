@@ -47,6 +47,7 @@ The review reads the code. It runs no gate.
 - **Status**: agreed
 - **Serves**: `goal.working-code-without-owner`
 - **Kept by**: `workflows/task-loop.md`, `templates/review/lib/`
+- **Behind it**: the scripts' line names the user for what a second `/qa` left open, a miss among it
 
 A miss of an agent is corrected by the loop. Only decisions about the product go to the owner. What
-counts as a miss is a system requirement, not written yet.
+counts as a miss: `requirement.agents-miss`.

@@ -407,7 +407,8 @@ decision is posted as the answer `user`; an `unsettled` remark is the loop's to 
    question for the user, asked once; the task does not wait for it. A check that can be made only
    after the merge is `after_merge`, made right after it; one that needs the user is `regression`,
    and holds nothing. A check a device or a tool kept from being made is the loop's to restore and
-   repeat; what a second `/qa` still leaves open is the user's to accept, in `open-answered.json`.
+   repeat; what a second `/qa` still leaves open is the user's to accept, in `open-answered.json`,
+   unless it is an agent's miss (execution-guide.md).
 9. **Evidence:** each exit criterion gets a `verified_by` — the test, the `/qa` artefact, or
    `manual: <what was checked>`; a check that waits, `after the merge: <item>` or
    `regression: <item>`. Never claim a check that was not made.
