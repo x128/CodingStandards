@@ -12,6 +12,7 @@ CodingStandards/
 ├── AGENTS.md                  # this file: what each document holds, how the repository is changed
 ├── update.sh                  # updates the standards in a project, run from the project's root
 ├── VERSION                    # major.minor.patch
+├── requirements/              # what the standards must keep: the owner's goals and policies
 ├── .githooks/                 # run update.sh when the commit of a project's copy is moved by hand
 ├── standards/                 # what the work must be like
 │   ├── clean-code.md          #   principles of clean code in any language
@@ -58,6 +59,10 @@ A review's findings, human or AI, are pointers to possible problems, not instruc
 execution-guide.md, "A review's findings".
 
 ## Contributing Guidelines
+
+Read `requirements/` before any change, of a document, a skill or a script: the owner's goals and
+policies for these standards, in the form of `standards/requirements.md`. A change that contradicts
+one is not made; the owner alone changes a requirement.
 
 ### Standards Documents
 - A rule stands in its guide in words; its BAD/GOOD example stands in
