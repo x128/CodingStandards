@@ -1,10 +1,10 @@
 ---
 name: qa
 description: >-
-  Check a finished change the way its user will meet it before it is shown as done: each exit criterion with evidence, the app run on each platform with
-  every touched transition recorded and read frame by frame, edge states, budgets and regressions —
-  each check by its own agent, each pass challenged by another. Use before a task is shown as done,
-  when asked to test, check or verify a change, and when a defect got past an earlier check.
+  Check a finished change the way its user will meet it before it is shown as done: testers use the
+  running product and decide themselves what to look at, each pass is challenged by another agent.
+  Use before a task is shown as done, when asked to test, check or verify a change, and when a
+  defect got past an earlier check.
 hooks:
   PreToolUse:
     - matcher: "Workflow|Agent|Task|mcp__Claude_Code_iOS_Simulator__.*"
@@ -32,7 +32,7 @@ with the check that will be made then.
 
 ## Instructions
 
-### 1. The list of what to check
+### 1. What this run answers for
 
 `/qa` keeps the project's test cases in `qa/test-cases.md` (format:
 `templates/qa/test-cases.example.md`): each says what the user does and sees, and how it is
@@ -52,14 +52,15 @@ stays with that feature's cases, the cases of the screen it is reached from, and
 next launch; a change to how existing screens are reached is navigation. The user or the
 requirements can still ask for a full run (`--full`).
 
-Write the list of this run down before any check runs: what is not on the list is not checked,
-and the report says so.
+Write the list of this run down before the testers start. It is what the report answers for, and the
+testers do not get it.
 
 1. **The change**: the uncommitted work, or `--base <ref>`; the task and its exit criteria from the
-   tracker. At `LANDING=pr` and `merge` (`.review/land.conf`) it is the pull request's: the first
-   `/qa` checks its whole change, from the merge base; one after a fix or a merge of the base
-   branch, the change since the work the last `/qa` checked, with only the cases it can reach —
-   after a merge, only those the pull request's change reaches as well.
+   tracker, each seen in the product, whatever tests cover it. At `LANDING=pr` and `merge`
+   (`.review/land.conf`) it is the pull request's: the first `/qa` checks its whole change, from the
+   merge base; one after a fix or a merge of the base branch, the change since the work the last
+   `/qa` checked, with only the cases it can reach — after a merge, only those the pull request's
+   change reaches as well.
 2. **What the change can break.** Hold the whole app in view: the requirements, `qa/test-cases.md`,
    the code around the change. Read what the change's author wrote it may affect, and the diff.
    Judge from the whole app which features the change can reach — through shared code, state, data,
@@ -69,34 +70,33 @@ and the report says so.
    by an end-to-end test is not walked by hand, except a few chosen anew each run to check the
    tests themselves; a case that fails by hand while its test passes is reported as a fault of
    that test or its environment.
-3. **The neighbours**: behaviours that share the changed code but are not the point of the change —
-   they are where regressions hide.
-4. **The states of each behaviour**: first launch and later launches; empty, one, many, the largest
-   the requirements name; slow, failing and missing data; no network; no permission; the app sent to
-   the background and back, and its process killed and started again; rotation or a window size
-   change; light and dark appearance; the largest text size; the same action twice quickly; leaving
-   in the middle. Keep the ones the change can reach.
-5. **The numbers the requirements set** for these behaviours — time, memory, size — and where each
-   is written.
-6. **The version to compare with**: `--base` or `HEAD`, at the pull request levels the commit the
-   change is checked from, taken out into its own folder ("Another version of the code", below) and
-   built there. Neighbours and numbers are compared with it.
-7. **The time of each check**, set by what is at stake in its items, so that the whole run fits
-   the time the work has.
+3. **The numbers the requirements set** for these behaviours — time, memory, size — and where each
+   is written: `/qa` has each measured.
+4. **The time the run has**, set by what is at stake, and the share of each tester.
 
-### 2. The checks
+### 2. The testers
 
-Each check is run by its own agent, on the model of the role `QA` in `.claude/agents.conf`. It gets
-the list and the standards, never the reasoning of whoever made the change, and returns a verdict
-per item — pass, fail, unproven, not checked, after the merge or regression — with its evidence: a
-log, a frame, a measurement, each by path. A pass with no evidence is not a pass. What the app does
-that no requirement, exit criterion or case describes is none of these: nothing says what should be,
-and `/qa` does not decide it. The check reports it apart, with what the user does and sees and
-where, and `/qa` writes no case for it until what should be is decided (`/maintain`, "What goes to
-the user"). What any user would call broken is no such thing: a crash, a hang, lost data, a control
-that looks usable and does nothing, a screen that jumps, changes its look by itself or whose parts
-disagree with each other fail whatever is written, on the list or not, wherever a check saw them;
-`/qa` writes the case of each and lists it in `failures`.
+**Broken** is what any user would call so, whatever is written: a crash, a hang, lost data, a
+control that looks usable and does nothing, a screen that jumps, changes its look by itself or whose
+parts disagree with each other, what worked in the version before and no longer does, a platform
+unlike another where nothing says it should be.
+
+At least two testers check the product, each an agent of its own on the model of the role `QA` in
+`.claude/agents.conf`, told nothing of what another saw. One is told what the task gives the user
+and starts from it; another is not told that anything changed and has the whole product to use. Each
+is given where the requirements are, the paragraph "Broken" word for word, its time and the running
+product, on each platform the project ships — never the list, nor what to try, nor the reasoning of
+whoever made the change. It uses the product as the one it is made for would, and what it looks at,
+how and how much is its own decision. It returns what it did and saw, and everything that is broken
+or unlike the requirements, wherever it met it.
+
+Then `/qa` gives each item of the list its verdict by what the testers saw — pass, fail, unproven,
+not checked, after the merge or regression — and gives one more tester the items none of them met.
+What is broken fails, on the list or not: `/qa` writes its case and lists it in `failures`. What the
+app does that is not broken and that no requirement, exit criterion or case describes is none of
+these: nothing says what should be, and `/qa` does not decide it. It is reported apart, with what
+the user does and sees and where, and `/qa` writes no case for it until what should be is decided
+(`/maintain`, "What goes to the user").
 
 An item is after the merge only when nothing can check it while the pull request is open. Its reason
 says why, and its `check` says what will be looked at then. An item that needs the user — their
@@ -105,34 +105,24 @@ they check: it holds no merge and proves no failure fixed. An item that a tool o
 being checked is not checked, never after the merge, and `/qa` never puts a case of
 `qa/test-cases.md` off: it is what the user sees in the app.
 
-| Check | Fails when |
-|---|---|
-| **Criteria** — each exit criterion the running product can show, by a check there repeated with its artefact, whatever tests cover it | a criterion is not met, or is claimed without evidence; one that cannot be checked is reported as not checked, never as met; one that can be checked only once the change is merged, as after the merge |
-| **Motion** — the app run on each platform; every transition on the list recorded and read frame by frame (below) | any frame the user would see as a flash, a jump or a wrong state |
-| **States** — each state on the list driven on the device and captured | the app does what the requirements, an exit criterion or a case say it must not for that state, or is broken, as above; what none of them describes is reported apart, as a question |
-| **Numbers** — each number of the list measured with the platform's tools, the same way on both versions | the measurement misses the number |
-| **Neighbours** — the neighbours, with the same checks, on both versions | anything that worked in the version to compare with does not |
-| **Parity**, only where the project ships more than one platform — the same behaviour on each | the platforms differ where the requirements do not say they differ |
-
-Checks that build in the same tree, or drive the same simulator, emulator or device, run one after
-another, never at once. The list gives each check a time; a check that has spent it reports what it
-has, and the rest as not checked, rather than holding a device the next check waits for. A check
-that changed a device setting — network, permissions, appearance, text size, rotation — sets it back
-before it ends. Before a check boots, drives, erases or switches off a simulator, emulator or
-device, it takes the platform with `CodingStandards/templates/review/lib/device.sh take <platform>`,
-which waits while a run of the end-to-end tests, or a check of another copy of the project, is on
-it; it takes it again to keep it, and the last check switches off what the checks booted and gives
-the platform back with `device.sh release <platform>`. A device is switched off only with
+Testers that build in the same tree, or drive the same simulator, emulator or device, work one after
+another, never at once; one whose time is spent says what it did not get to. A tester that changed a
+device setting — network, permissions, appearance, text size, rotation — sets it back before it
+ends. Before a tester boots, drives, erases or switches off a simulator, emulator or device, it
+takes the platform with `CodingStandards/templates/review/lib/device.sh take <platform>`, which
+waits while a run of the end-to-end tests, or a check of another copy of the project, is on it; it
+takes it again to keep it, and the last tester switches off what the run booted and gives the
+platform back with `device.sh release <platform>`. A device is switched off only with
 `device.sh off`, never another way. A device of the user's own: execution-guide.md, "The user's own
 device".
 
-**Measuring.** Smoothness and the frame rate are checked only on a real device of the class the
-requirements name, never on a simulator. A measurement repeats what the user or the requirement
-described, under the heaviest load — an empty cache, data not seen before, the fastest gestures —
-with its scenario written beside the result.
+**Measuring.** Smoothness and the frame rate show only on a real device of the class the
+requirements name, never on a simulator. A number is measured in the scenario the requirement
+describes, under the heaviest load — an empty cache, data not seen before, the fastest gestures —
+with that scenario written beside the result.
 
-**Recording a transition.** A screenshot after a transition shows where it ended, not what the user
-saw on the way.
+**Recording.** A screenshot after a transition shows where it ended, not what the user saw on the
+way; a recording shows that.
 
 - iOS: `xcrun simctl io <device> recordVideo --codec=h264 <file> &`, wait for `Recording started`,
   touch, wait until nothing moves, then `kill -INT` the recorder and `wait` for it. Touch with the
@@ -143,44 +133,32 @@ saw on the way.
 - Android: `adb shell settings put system show_touches 1`, so the touch is visible in the frames;
   `adb shell screenrecord /sdcard/<file>.mp4 &`, `adb shell input tap <x> <y>`, then
   `adb shell pkill -INT screenrecord` and `adb pull`.
+- The frames: `ffmpeg -i <video> -fps_mode passthrough -frame_pts 1 <dir>/%d.png` cuts every frame
+  the recorder wrote; the time of a frame is the number in its name times the stream's `time_base`
+  (`ffprobe -show_entries stream=time_base <video>`). A resampling filter such as `-vf fps=60` drops
+  frames, and a flash is often exactly one frame.
 
-**Reading the frames.** Cut every frame the recorder wrote, each named by its own timestamp:
-`ffmpeg -i <video> -fps_mode passthrough -frame_pts 1 <dir>/%d.png`. A resampling filter such
-as `-vf fps=60` drops frames, and a flash is often exactly one frame. The time of a frame is its
-number times the stream's `time_base` (`ffprobe -show_entries stream=time_base <video>`). Look
-at every frame from the touch until nothing moves any more. Every frame in that range must show
-either the screen being left, the screen arriving, the animation between them, or a state the
-requirements describe. Report with frame numbers and times:
-- a frame that is blank, white or black where the previous screen or content should be;
-- content shown and then replaced by other content: a placeholder of one size swapped for content
-  of another, a spinner or progress text that appears and is gone, two versions of the same thing
-  at once;
-- an element that moves without the user moving it: a layout jump, a scroll position lost;
-- text, images or colours that change and change back.
-
-Also take from the frames the time from the touch to the first frame with the final content; it
-is the number the user feels.
-
-**Another version of the code.** A replay and the version to compare with are built in a folder of
-their own, never by changing the working tree:
-`CodingStandards/templates/review/lib/export-version.sh <ref> <folder>` (or `WORKTREE` for a
-copy of the uncommitted work). Once no check or challenge of the run needs a copy any more, the
-copy and its builds are deleted, and the reports and logs cited as evidence are kept with the run's
-other evidence; recordings and frames stay until the task is in the base branch.
+**Another version of the code.** A replay, and the version before the change where somebody compares
+with it — `--base` or `HEAD`, at the pull request levels the commit the change is checked from — is
+built in a folder of its own, never by changing the working tree:
+`CodingStandards/templates/review/lib/export-version.sh <ref> <folder>` (or `WORKTREE` for a copy of
+the uncommitted work). Once nobody in the run needs a copy any more, the copy and its builds are
+deleted, and the reports and logs cited as evidence are kept with the run's other evidence;
+recordings and frames stay until the task is in the base branch.
 
 ### 3. Challenge every pass
 
-A separate agent gets every pass with its evidence and tries to show it wrong: reads the frames
-again, repeats the check, tries the neighbouring input or state. A pass it breaks becomes a fail, or
-unproven when the evidence settles nothing. It gets every item put off until after the merge or left
-to regression testing too, and tries to check it now: one it can check is checked.
+A separate agent, given the requirements and the paragraph "Broken", gets every pass with what was
+seen and tries to show it wrong, its own way. A pass it breaks becomes a fail, or unproven when what
+was seen settles nothing. It gets every item put off until after the merge or left to regression
+testing too, and tries to check it now: one it can check is checked.
 
 ### 4. Report
 
 As execution-guide.md, "Reporting to the user", says. The failures come first, each with what the
 user sees, how to reproduce it and the evidence by path, and with each the case of
 `qa/test-cases.md` that reproduces it; then what is unproven and why — it does not count as passed;
-then what passed, with its evidence; then what was not checked and why; then what waits for the
+then what passed, with what was seen; then what was not checked and why; then what waits for the
 merge or for the user's regression testing, each with its check; then what the app does that nothing
 written describes — a question, not a failure. Never "everything works": the report says what was
 checked.
@@ -231,18 +209,18 @@ A defect found after this skill passed the change — by the user, by a later ch
 task — is a defect of this skill as well as of the code.
 
 1. **The case**: add to `qa/test-cases.md` the case that should have caught it, or sharpen the
-   one that was there, with the commit that still has the defect, the commit that fixed it, and
-   the check that should have caught it.
+   one that was there, with the commit that still has the defect, the commit that fixed it, and what
+   a tester had to see to notice it.
 2. **Find why it passed**: the case was never written; the change's author left the place out of
-   what it may affect, and `/qa` did not reach it either; the behaviour or the state was not on the
-   list; no check looked at it; a check looked at the wrong thing (the screen after the transition
-   instead of the frames during it); the challenge accepted weak evidence.
-3. **Correct where it went wrong**: this file when a check missed it, a case was never written or
+   what it may affect, and `/qa` did not reach it either; no tester looked there; a tester looked
+   and did not see it (the screen after the transition, not the transition); the challenge accepted
+   it.
+3. **Correct where it went wrong**: this file when a tester missed it, a case was never written or
    `/qa` did not see how far the change reaches; `/maintain`, where it asks the author what the
    change may affect, when that account left the place out; the general instruction that would have
-   caught it, never the single case. In a project the correction is an issue, never an edit of the
-   project's copy of the standards (maintainer-training.md), and the replay is made where the issue
-   is taken up.
+   caught it, never the single case, and never by a list of what to look at. In a project the
+   correction is an issue, never an edit of the project's copy of the standards
+   (maintainer-training.md), and the replay is made where the issue is taken up.
 4. **Replay**: run the skill on the commit that still has the defect and see the defect reported.
    A correction that was not replayed is a guess.
 5. **Replay the other cases** of `qa/test-cases.md` that got past `/qa` too, so that the correction
@@ -252,7 +230,7 @@ task — is a defect of this skill as well as of the code.
 - Read code, tests, the requirements, the tracker and `.review/**`
 - Take and release a platform with `device.sh`; build, install and run the app on the simulators,
   emulators and devices it holds, record the screen, cut frames
-- Start an agent for each check and for the challenge
+- Start the testers and the agent of the challenge
 - Take another version of the code out into a folder of its own, and delete it and its builds once
   the run no longer needs them
 - Write recordings, frames and reports under `.review/runs/` when the project has `.review/`, and
