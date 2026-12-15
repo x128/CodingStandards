@@ -675,15 +675,14 @@ owed_reports() {
 }
 owed_after_merge_reports() {
   local list folder url
-  for list in .review/runs/after-merge-*/owed.json; do
-    [ -f "$list" ] || continue
+  while IFS= read -r list; do
     folder="${list%/owed.json}"
     [ -s "$folder/report.md" ] || continue
     url="$(jq -r '.pr_url // empty | strings' "$list" 2>/dev/null)"
     [ -n "$url" ] || continue
     json_holds --arg url "$url" '.pr_url == $url' "$folder/pr-comment.json" || \
       printf '%s\n' "$folder"
-  done
+  done < <(after_merge_lists)
 }
 
 # owed_to_github <task-id> <remote> <base> <branch> <pr-url> <level>: one line for each
@@ -936,6 +935,7 @@ stage_times() {
       [ -f "$qa" ] || continue
       made="$(folder_made_at "${qa%/qa.json}")"
       jq -c --argjson made "${made:-null}" 'objects | select((.time | type) == "number")
+        | select(.put_off != true)
         | {task, stage: "qa",
            since: (if (.started | type) == "number" and .started <= .time then .started | floor
                    elif $made != null and $made + 60 <= .time then $made else null end),
@@ -1349,7 +1349,7 @@ tracker_tasks() {
               line = substr($0, 5); at = index(line, ": ")
               if (at > 1) id = substr(line, 1, at - 1); next }
     id != "" && /\*\*Status\*\*/ && /(✅|❌|[Dd]one|[Cc]ancel)/ { closed = 1 }
-    END { keep() }' TASK_TRACKER.md 2>/dev/null \
+    END { keep() }' "${2:-TASK_TRACKER.md}" 2>/dev/null \
     | jq -R . | jq -sc .
 }
 
@@ -1561,6 +1561,19 @@ outside_scope() {
       if [[ "$file" == $pattern ]]; then matched=1; break; fi
     done
     [ "$matched" -eq 1 ] || printf '%s\n' "$file"
+  done
+}
+
+# The paths on stdin that one of <globs>, apart by blanks, matches.
+inside_globs() {
+  local file pattern
+  local -a patterns=()
+  read -r -a patterns <<<"$1"
+  while IFS= read -r file; do
+    for pattern in ${patterns[@]+"${patterns[@]}"}; do
+      # shellcheck disable=SC2053
+      if [[ "$file" == $pattern ]]; then printf '%s\n' "$file"; break; fi
+    done
   done
 }
 
@@ -2196,6 +2209,8 @@ qa_record_fault() {
 # fault (qa_record_fault), fails the whole call, with the record and its fault on stderr: it
 # must never read as "no failures". A record that is no JSON object names no task, so it
 # fails the call for every task: the line names the file, which may be another task's.
+# A record by which publish.sh put the whole /qa of the task off (put_off) is left out once a
+# later /qa checked the task: that one decides.
 qa_records_of() {
   local record records fault
   records="$(for record in .review/runs/*/qa.json; do
@@ -2205,7 +2220,11 @@ qa_records_of() {
 "files: repair it or remove that folder" >&2
         exit 1
       }
-    done | jq -sc --arg id "$1" 'map(select(.task == $id)) | sort_by(.time // 0)')" || return 1
+    done | jq -sc --arg id "$1" '
+      map(select(.task == $id)) | sort_by(.time // 0)
+      | (map(.put_off != true) | rindex(true)) as $checked
+      | to_entries | map(select(.value.put_off != true or .key > ($checked // -1)) | .value)')" \
+    || return 1
   while IFS= read -r record; do
     [ -n "$record" ] || continue
     fault="$(qa_record_fault "$record/qa.json")"
@@ -2329,7 +2348,8 @@ qa_items_with() {
   printf '%s' "$records" | jq -c --argjson after "$landed_at" --arg verdict "$1" \
     "$JQ_LANDED_SINCE"'
     reduce (.[] | select(landed_since($after)) | .run as $from | .items[]?
-            | {id, verdict, reason, check, from: $from}) as $item
+            | {id, verdict, reason, check, from: $from}
+              + (if .criteria then {criteria} else {} end)) as $item
       ([]; map(select(.id != $item.id)) + [$item])
     | map(select(.verdict == $verdict) | del(.verdict))'
 }
@@ -2366,6 +2386,10 @@ qa_left() {
   local words tests why next decided moved said=false
   times="$(qa_times "$task_id" "$record")" || return 1
   moved="$(cases_moved "$task_id" 2>/dev/null)" || moved="[]"
+  if json_holds '.put_off == true' "$record"; then
+    echo "── /qa of $task_id waits until after its merge (QA_AFTER_MERGE)"
+    return 0
+  fi
   echo "── what /qa left in $(basename "$qa_dir"), and whose it is:"
   while IFS=$'\t' read -r case_id count runs; do
     [ -n "$case_id" ] || continue
@@ -3197,6 +3221,74 @@ squash_trailers() {
     .[] | "Regression-Testing: \(.id) — \(.check)" | gsub("\\s+"; " ")' 2>/dev/null
 }
 
+# QA_AFTER_MERGE of <land.conf>: how many tasks may merge with no /qa before one /qa checks
+# them together, 0 for a /qa before each merge. It prints the number, or what is wrong with
+# the value, and fails. It holds at LANDING=merge alone, and not where this copy of the
+# project may be removed and the main one has no .review to keep what waits (main_copy_runs).
+# A task merged so has a record of /qa that publish.sh wrote (put_off), whose one item `qa`
+# is the whole check, after the merge.
+qa_after_merge_limit() {
+  local value
+  value="$(read_conf "$1" QA_AFTER_MERGE 0)"
+  case "$value" in
+    "" | *[!0-9]*)
+      printf "QA_AFTER_MERGE in %s must be a whole number of tasks, not '%s'" "$1" "$value"
+      return 1 ;;
+  esac
+  [ "$(landing_level "$1")" = merge ] && main_copy_runs >/dev/null || value=0
+  printf '%s' "$((10#$value))"
+}
+
+# The folder .review/runs of the main copy of the repository — the one its worktrees were
+# made from —, or of this copy where it is the main one. Where the main one has no .review —
+# a bare repository, say — it prints the folder of this copy too, and fails.
+main_copy_runs() {
+  local main
+  main="$(git worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')"
+  if [ -z "$main" ] || [ "$main" -ef . ]; then
+    printf '.review/runs'
+  elif [ -d "$main/.review" ]; then
+    printf '%s' "$main/.review/runs"
+  else
+    printf '.review/runs'
+    return 1
+  fi
+}
+
+# The tasks of the tracker that a failure after a merge may name, as tracker_tasks prints
+# them: of this copy, of every other copy of the repository, and of <base> as each remote has
+# it. One /qa checks the tasks of several copies, and the task it writes for a defect is in
+# the copy it ran in until that merges: every_tracker_task <base>.
+every_tracker_task() {
+  local base="$1" scratch copy ref status
+  scratch="$(mktemp)" || return 1
+  { cat TASK_TRACKER.md; echo
+    git worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r copy; do
+      cat "$copy/TASK_TRACKER.md"; echo
+    done
+    [ -z "$base" ] || git for-each-ref --format='%(refname)' "refs/remotes/*/$base" \
+      | while IFS= read -r ref; do git show "$ref:TASK_TRACKER.md"; echo; done
+  } >"$scratch" 2>/dev/null
+  tracker_tasks "" "$scratch"
+  status=$?
+  rm -f "$scratch"
+  return "$status"
+}
+
+# Every list of what a merged task owes, one path for a line: those of this copy, and those
+# of the main copy that hold the whole /qa of a task (owe_after_merge).
+after_merge_lists() {
+  local list runs
+  for list in .review/runs/after-merge-*/owed.json; do
+    [ ! -f "$list" ] || printf '%s\n' "$list"
+  done
+  runs="$(main_copy_runs)"
+  [ "$runs" != .review/runs ] || return 0
+  for list in "$runs"/after-merge-*/owed.json; do
+    ! json_holds 'any(.items[]?; .id == "qa")' "$list" || printf '%s\n' "$list"
+  done
+}
+
 # What a merged task owes: the checks /qa put off until after its merge, written down by
 # the script that merged, once for a pull request, as
 # .review/runs/after-merge-<task>/owed.json — {task, pr_url, pr_number, base, time, items:
@@ -3205,17 +3297,20 @@ squash_trailers() {
 # qa_after_merge_items gave before the merge: a merge may leave this checkout on the base
 # branch, where the records of the task read as those of a task that landed. A folder that
 # holds the list of another pull request of the task keeps it, and this one's goes beside
-# it, with the number of its pull request in its name.
+# it, with the number of its pull request in its name. The list of a task whose whole /qa was
+# put off (QA_AFTER_MERGE) goes into the main copy of the repository: one /qa checks the
+# merged tasks of every copy, and a copy made for one task is removed after it.
 owe_after_merge() {
   local task_id="$1" pr_url="$2" pr_number="$3" base="$4" items="${5:-}" folder list count
-  for list in .review/runs/after-merge-*/owed.json; do
-    [ -f "$list" ] || continue
+  while IFS= read -r list; do
     ! json_holds --arg url "$pr_url" '.pr_url == $url' "$list" || return 0
-  done
+  done < <(after_merge_lists)
   [ -n "$items" ] || items="$(qa_after_merge_items "$task_id")" || return 1
   count="$(printf '%s' "$items" | jq 'length')" || return 1
   [ "$count" -gt 0 ] || return 0
   folder=".review/runs/after-merge-$task_id"
+  [ "$(printf '%s' "$items" | jq 'any(.[]; .id == "qa")')" != true ] || \
+    folder="$(main_copy_runs)/after-merge-$task_id"
   [ ! -e "$folder/owed.json" ] || folder="$folder-pr$pr_number"
   mkdir -p "$folder" || return 1
   jq -n --arg task "$task_id" --arg url "$pr_url" --arg number "$pr_number" --arg base "$base" \
@@ -3231,22 +3326,28 @@ owe_after_merge() {
 # id — the last one — that says
 #  - pass, with what was seen (evidence);
 #  - fail, with its reason and the task that takes the defect: a heading `### <task>: ` of
-#    TASK_TRACKER.md, and not the merged task;
+#    TASK_TRACKER.md (every_tracker_task), and not the merged task;
 #  - regression, with its reason: only the product's user can check it, and it holds
 #    nothing;
 #  - or not_checked, with its reason, and open-answered.json beside it records the
 #    acceptance: {"by": "human", "answer": "accepted-as-is"}.
-# `kind` says what is missing: result — the check, or what it saw; task — the task of a
-# failure; accepted — the acceptance of a check that could not be made; list — an owed.json
-# that cannot be read, which names no task. A file that cannot be read settles nothing.
+# The item `qa` is the whole /qa of the task, put off by QA_AFTER_MERGE: results.json then
+# holds one entry for each thing checked for this task, no fewer than its exit criteria, and
+# each is settled the same way; a failure also says which of the tasks checked together
+# brought it (brought_by). One entry `qa` does for a task with no criterion and no case.
+# `kind` says what is missing: waiting — the whole /qa of the task; result — the check, or
+# what it saw; task — the task of a failure; accepted — the acceptance of a check that could
+# not be made; list — an owed.json that cannot be read, which names no task. A file that
+# cannot be read settles nothing.
 after_merge_unsettled() {
-  local list folder tasks="" results accepted
-  for list in .review/runs/after-merge-*/owed.json; do
-    [ -f "$list" ] || continue
+  local list folder tasks results accepted base read_base=-
+  while IFS= read -r list; do
     folder="${list%/owed.json}"
-    [ -n "$tasks" ] || tasks="$(tracker_tasks)"
+    base="$(jq -r '.base | strings' "$list" 2>/dev/null)"
+    [ "$base" = "$read_base" ] || { tasks="$(every_tracker_task "$base")"; read_base="$base"; }
     results="$(jq -sc 'if length == 1 and (.[0] | type) == "array" then .[0] else empty end' \
       "$folder/results.json" 2>/dev/null)"
+    [ -n "$results" ] || [ ! -e "$folder/results.json" ] || results='"not readable"'
     accepted=false
     ! json_holds '.by == "human" and .answer == "accepted-as-is"' \
         "$folder/open-answered.json" || accepted=true
@@ -3254,15 +3355,36 @@ after_merge_unsettled() {
       --argjson tasks "${tasks:-[]}" --argjson accepted "$accepted" '
       def text: type == "string" and . != "";
       . as $owed
-      | .items[] | .id as $id
-      | ([$results[] | objects | select(.id == $id)] | last) as $result
-      | (if $result == null then ["result", "no result"]
+      | ($results == "not readable") as $unread
+      | [$results | arrays | .[] | objects] as $results
+      | def result_of($id): [$results[] | select(.id == $id)] | last;
+      (.items | map(.id)) as $ids
+      | ([.items[] | select(.id == "qa") | .criteria | numbers] | add // 0) as $criteria
+      | ([$results[] | .id | strings | select(. != "qa")] | unique | length) as $checked
+      | if any($ids[]; . == "qa") and $results != []
+        then (.items[] | select(.id != "qa")),
+             ([$results[] | .id | if text then . else "an entry with no id" end]
+              + (if $checked < $criteria then ["qa"] else [] end)
+              | unique[] | . as $id | select($id == "qa" or (any($ids[]; . == $id) | not))
+              | {id: $id})
+        else .items[] end
+      | .id as $id
+      | result_of($id) as $result
+      | (if $id == "qa" and $unread then ["result", "results.json cannot be read"]
+         elif $id == "qa" and $results == [] then ["waiting", "no /qa of the merged task yet"]
+         elif $id == "qa" and $checked < $criteria then
+           ["result", "\($checked) result(s), and the task has \($criteria) exit criteria"]
+         elif $id == "qa" and $checked > 0 then
+           ["result", "a result for the whole /qa beside those of what it checked"]
+         elif $result == null then ["result", "no result"]
          elif $result.verdict == "pass" then
            (if $result.evidence | text then null
             else ["result", "passed without what was seen (evidence)"] end)
          elif $result.verdict == "fail" then
            (if $result.reason | text | not
               then ["result", "failed without what was seen (reason)"]
+            elif any($ids[]; . == "qa") and ($result.brought_by | text | not)
+              then ["result", "failed without the task whose change brought it (brought_by)"]
             elif ($result.task | text) and $result.task != $owed.task
                  and any($tasks[]; . == $result.task) then null
             else ["task", "failed and names no task of the tracker"] end)
@@ -3282,7 +3404,17 @@ after_merge_unsettled() {
       || jq -nc --arg folder "$folder" '
            {task: "", id: "owed.json", why: "the list is not readable", kind: "list",
             folder: $folder, check: "", reason: "", pr_url: ""}'
-  done
+  done < <(after_merge_lists)
+}
+
+# The merged tasks that wait for one /qa together, as a JSON array of {task, folder}, those
+# merged first first.
+waiting_for_qa() {
+  after_merge_unsettled | jq -sc 'map(select(.kind == "waiting") | {task, folder})' \
+    | jq -c '.[]' | while IFS= read -r waiting; do
+        jq -c --argjson waiting "$waiting" '$waiting + {time: (.time // 0)}' \
+          "$(printf '%s' "$waiting" | jq -r '.folder')/owed.json" || exit 1
+      done | jq -sc 'sort_by(.time) | map(del(.time))'
 }
 
 # The lists that no run of publish.sh wrote. At pr the user merges, and publish.sh learns
@@ -3306,12 +3438,11 @@ owe_merged_unlisted() {
         | {task, time: ((.time | numbers) // 0), run: $run, url: $url,
            items: [.items | arrays | .[] | objects]}' "$record" 2>/dev/null
     done | jq -sc 'sort_by(.time)')" || return 0
-  for list in .review/runs/after-merge-*/owed.json; do
-    [ -f "$list" ] || continue
+  while IFS= read -r list; do
     url="$(jq -r '.pr_url | strings' "$list" 2>/dev/null)"
     [ -n "$url" ] || return 0
     listed="$listed$url"$'\n'
-  done
+  done < <(after_merge_lists)
   listed="$(printf '%s' "$listed" | jq -R . | jq -sc .)" || return 0
   while IFS= read -r merged; do
     [ -n "$merged" ] || continue

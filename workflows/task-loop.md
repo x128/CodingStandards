@@ -181,12 +181,15 @@ never stacks on another task's unmerged commits. The rest is checked at the merg
 - M1–M4: the newest review run of the task was made on this pull request, is posted there, is of the
   work as it is now, and satisfies conditions 1 to 5;
 - M5: condition 7, and a `/qa` of the whole pull request and of the work as it is now, with nothing
-  left unproven or not checked that the user did not accept;
+  left unproven or not checked that the user did not accept; with `LANDING=merge` and
+  `QA_AFTER_MERGE` above 0, a record that `/qa` waits until after the merge, made by the script,
+  unless a `/qa` checked the task or it changes one of `RISK_PATHS`;
 - M6: condition 6 for the whole change;
 - M7: every review run is posted, and every accepted or escalated finding has its answer there;
 - M8: everything a person wrote on the pull request is settled, by a fix or by the user's decision;
 - M9: every status of the loop and every other check at the head is green, no changes requested;
-- M10: no task merged earlier still owes a check that `/qa` put off until after its merge.
+- M10: no task merged earlier still owes a check that `/qa` put off until after its merge, except
+  that fewer tasks than `QA_AFTER_MERGE` may wait for their whole `/qa`.
 
 An item that does not hold refuses; M8 and M9 wait. The merge is a squash of that head, with the
 task, the checks, the findings, the exit criteria and `/qa` in its trailers.
@@ -396,21 +399,23 @@ decision is posted as the answer `user`; an `unsettled` remark is the loop's to 
    each answer in `<run-dir>/escalations-answered.json` and one line in
    `.review/decisions/escalations.jsonl` (formats: `templates/review/project/`). An escalation
    answered the same way again is a rule for `/policy`.
-8. **Check as the user:** `/qa`, then `pr-post.sh qa <qa-dir>` after every `/qa`. A failing case is
-   a defect, never a question: it goes back to the work with the text of step 6, its end-to-end test
-   is written and seen failing before the fix — in a run of the task, or, where the fix and the test
-   come together, by `e2e-gate.sh before` on the version `/qa` failed; where no test can be seen
-   red, the next `/qa` that passes the case on the fixed work proves the fix — and the case is
-   marked `e2e: <test>`, or `— manual: <why>` where no test can see it; a defect the task did not
-   bring and does not fix now goes to the task of the tracker that takes it, named in the case,
-   `— task: T-nnn`, and the defect is written into that task. What `/qa` saw that nothing written
-   describes is decided by the loop where one answer is reasonable — written into the case or the
-   requirement, and into `<qa-dir>/decided.json` before `pr-post.sh qa` — and is otherwise a
-   question for the user, asked once; the task does not wait for it. A check that can be made only
-   after the merge is `after_merge`, made right after it; one that needs the user is `regression`,
-   and holds nothing. A check a device or a tool kept from being made is the loop's to restore and
-   repeat; what a second `/qa` still leaves open is the user's to accept, in `open-answered.json`,
-   unless it is an agent's miss (execution-guide.md).
+8. **Check as the user:** `/qa`, then `pr-post.sh qa <qa-dir>` after every `/qa`; with
+   `LANDING=merge` and `QA_AFTER_MERGE` above 0 it is made after the merge, for several tasks at
+   once (step 11), unless `publish.sh` asks for it. A failing case is a defect, never a question: it
+   goes back to the work with the text of step 6, its end-to-end test is written and seen failing
+   before the fix — in a run of the task, or, where the fix and the test come together, by
+   `e2e-gate.sh before` on the version `/qa` failed; where no test can be seen red, the next `/qa`
+   that passes the case on the fixed work proves the fix — and the case is marked `e2e: <test>`, or
+   `— manual: <why>` where no test can see it; a defect the task did not bring and does not fix now
+   goes to the task of the tracker that takes it, named in the case, `— task: T-nnn`, and the defect
+   is written into that task. What `/qa` saw that nothing written describes is decided by the loop
+   where one answer is reasonable — written into the case or the requirement, and into
+   `<qa-dir>/decided.json` before `pr-post.sh qa` — and is otherwise a question for the user, asked
+   once; the task does not wait for it. A check that can be made only after the merge is
+   `after_merge`, made right after it; one that needs the user is `regression`, and holds nothing. A
+   check a device or a tool kept from being made is the loop's to restore and repeat; what a second
+   `/qa` still leaves open is the user's to accept, in `open-answered.json`, unless it is an agent's
+   miss (execution-guide.md).
 9. **Evidence:** each exit criterion gets a `verified_by` — the test, the `/qa` artefact, or
    `manual: <what was checked>`; a check that waits, `after the merge: <item>` or
    `regression: <item>`. Never claim a check that was not made.
@@ -422,10 +427,11 @@ decision is posted as the answer `user`; an `unsettled` remark is the loop's to 
     to set. At `off` it prints the files and the message for the user. Where publishing did not
     finish (exit `4`), go on with the loop and run `publish.sh` alone later. The merge:
     `publish.sh --task-file .review/current-task.json --merge`, or `--check` at `pr`; give it
-    `CHECKS_WAIT` seconds. When it prints `OWED AFTER THE MERGE`, make those checks at once with
-    `/qa --after-merge <task>` and post them with `pr-post.sh after-merge <folder>`; one that fails
-    is a defect written into the tracker as a task, which starts `TASK_TRACKER.md` where there is
-    none. A refusal is met, never worked around; a merge `publish.sh` refused is never done by hand.
+    `CHECKS_WAIT` seconds. When it prints `OWED AFTER THE MERGE`, its last line says when to run
+    `/qa --after-merge` and for which tasks; post the report of each with
+    `pr-post.sh after-merge <folder>`; one that fails is a defect written into the tracker as a
+    task, which starts `TASK_TRACKER.md` where there is none. A refusal is met, never worked around;
+    a merge `publish.sh` refused is never done by hand.
 12. **The task boundary:** one line in `.review/decisions/tasks.jsonl` (format:
     `templates/review/project/decisions/tasks.example.jsonl`), once the user answered or the loop
     went on. Once the task is in the base branch, delete what its checks left under `.review/runs`:

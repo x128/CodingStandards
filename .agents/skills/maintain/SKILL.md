@@ -82,19 +82,22 @@ The scripts are in `CodingStandards/templates/review/lib/`.
    (step 4).
 6. **Check as the user**: `/qa`, once the review is clean or its escalations are answered or wait
    for the user; then `pr-post.sh qa <qa-dir>`, which says what each thing `/qa` left needs and
-   whose it is. A case that fails is a defect to fix, never a question: back to the developer, then
-   steps 3 to 6 again. A defect this task did not bring and that is not quick to fix goes to the
-   task of the tracker it belongs to, or a new one: the defect is written into it, and its case
-   names it, `— task: T-nnn`, until that task writes its test. What `/qa` saw that nothing describes
-   and that has one reasonable answer, the loop decides before `pr-post.sh qa`: into the case or the
+   whose it is. With `LANDING=merge` and `QA_AFTER_MERGE` above 0 in `.review/land.conf` there is no
+   `/qa` here, unless `publish.sh` asks for it: one checks several tasks after their merges (step
+   8). A case that fails is a defect to fix, never a question: back to the developer, then steps 3
+   to 6 again. A defect this task did not bring and that is not quick to fix goes to the task of the
+   tracker it belongs to, or a new one: the defect is written into it, and its case names it,
+   `— task: T-nnn`, until that task writes its test. What `/qa` saw that nothing describes and that
+   has one reasonable answer, the loop decides before `pr-post.sh qa`: into the case or the
    requirement, and into `<qa-dir>/decided.json`.
-7. **Evidence and records**: each exit criterion gets what proves it: a test, what `/qa` saw, or
-   what was checked by hand. Mark the task done in the tracker; what it showed about a later task
-   goes into that task; a change the plan rests on: `/groom --change`. Land the records (step 3).
+7. **Evidence and records**: each exit criterion gets what proves it: a test, what `/qa` saw, what
+   was checked by hand, or `after the merge: qa` where `/qa` waits. Mark the task done in the
+   tracker; what it showed about a later task goes into that task; a change the plan rests on:
+   `/groom --change`. Land the records (step 3).
 8. **Merge**: `publish.sh --task-file .review/current-task.json --merge`. It merges once everything
    holds and otherwise names what is missing. With `LANDING=pr` it is `--check`, and the user
-   merges. If it prints `OWED AFTER THE MERGE`, make those checks at once with
-   `/qa --after-merge <task>` and post them with `pr-post.sh after-merge <folder>`.
+   merges. If it prints `OWED AFTER THE MERGE`, its last line says when to run `/qa --after-merge`
+   and for which tasks; then `pr-post.sh after-merge <folder>` for each.
 9. **Report** to the user: what was done, what showed it, which steps of the loop did not run, what
    waits for them (task-loop.md, "The steps in detail", step 13), and the version of the standards,
    which `review.sh` prints. At `ADVANCE=ask` wait for their acceptance; then the next task.

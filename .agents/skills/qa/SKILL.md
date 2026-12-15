@@ -101,8 +101,8 @@ An item is after the merge only when nothing can check it while the pull request
 says why, and its `check` says what will be looked at then. An item that needs the user — their
 account, their hand, a device of theirs with no yes in force — is `regression`, with why and what
 they check: it holds no merge and proves no failure fixed. An item that a tool or a device kept from
-being checked is not checked, never after the merge, and a case of `qa/test-cases.md` is never put
-off: it is what the user sees in the app.
+being checked is not checked, never after the merge, and `/qa` never puts a case of
+`qa/test-cases.md` off: it is what the user sees in the app.
 
 | Check | Fails when |
 |---|---|
@@ -214,6 +214,15 @@ its reason and the task of the tracker that takes the defect, `not_checked` with
 `regression` with why it needs the user — and `report.md` says what was looked at.
 `pr-post.sh after-merge <folder>` posts the report on the merged pull request.
 
+An item `qa` in the list means that no `/qa` checked the task yet (`QA_AFTER_MERGE` of
+`.review/land.conf`). `/qa --after-merge <task>...` then names every task that waits, and one run on
+the updated base branch checks them all, by sections 1 to 3: the list is of their changes together,
+each thing on it checked once. `results.json` of a task gets an entry for each of its exit criteria
+and each case its change reaches, and one for `qa` only where it has neither; a `fail` also says in
+`brought_by` the task whose change brought it, or `earlier` where none of them did, found by the
+version before that task's merge where the diff does not show it. `report.md` of each says what was
+seen for that task.
+
 ### 5. When a defect got past
 
 A defect found after this skill passed the change — by the user, by a later check, by a later
@@ -260,4 +269,5 @@ task — is a defect of this skill as well as of the code.
 /qa --full             # every case of qa/test-cases.md: a full regression
 /qa --replay           # every case of qa/test-cases.md that got past /qa
 /qa --after-merge T-016   # the checks a merged task put off until then
+/qa --after-merge T-016 T-017   # merged tasks that no /qa checked yet, in one run
 ```
