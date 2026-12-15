@@ -1268,6 +1268,13 @@ JQ_HIT='def base: sub("(\\([^()]*\\))?(\\[[^\\[\\]]*\\])*$"; "");
 def hit($id): . == $id or endswith("." + $id) or (base | . == $id or endswith("." + $id));
 '
 
+# The id of a test without what a report adds to the name of a parameterized one: plain, of
+# shows42(int)[1], is shows42. Brackets after a space are of the name itself.
+# shellcheck disable=SC2016
+JQ_PLAIN='def plain:
+  sub("(?<last>[^ ])(\\([^()]*\\))?(\\[[^\\[\\]]*\\])*$"; .last);
+'
+
 # The end-to-end tests named in qa/test-cases.md, one per line; with a case id,
 # only that case's.
 case_tests() {
@@ -1369,6 +1376,71 @@ change_reaches_app() {
     done
   done <<<"$files"
   return 1
+}
+
+# All that the end-to-end tests may depend on, as a digest: tested_fingerprint <land.conf>.
+# It is the content of every file outside .review/ but the documents: a file *.md that no
+# glob of E2E_PATHS matches. So a test, a build file or a script that E2E_PATHS forgets
+# counts, and while the digest stays, a run of the tests would run what ran. Without
+# E2E_PATHS, or while one of its globs matches no file, no *.md is known to be a document, and
+# all of them count. A file git ignores counts where it stands alone, as a local setting
+# does, and so does a file git was told not to look at (--assume-unchanged, --skip-worktree);
+# a folder of ignored files is build output and does not. Ends with 1, and prints nothing,
+# where that cannot be said: a submodule with work not committed, or files git cannot read.
+tested_fingerprint() {
+  local paths scratch file pattern documents=true
+  local -a patterns=()
+  paths="$(read_conf "$1" E2E_PATHS "")"
+  read -r -a patterns <<<"$paths"
+  scratch="$(mktemp -d)" || return 1
+  cp -p "$(git rev-parse --git-path index)" "$scratch/index" 2>/dev/null
+  GIT_INDEX_FILE="$scratch/index" git add -A -- . ':(exclude).review' 2>/dev/null \
+    && GIT_INDEX_FILE="$scratch/index" git ls-files -z -- . ':(exclude).review' \
+      >"$scratch/files" \
+    && GIT_INDEX_FILE="$scratch/index" git ls-files -s -z -- . ':(exclude).review' \
+      >"$scratch/entries" || { rm -rf "$scratch"; return 1; }
+  while IFS= read -r -d '' file; do
+    case "$file" in
+      160000\ *)
+        file="${file#*$'\t'}"
+        [ ! -e "$file/.git" ] || [ -z "$(git -C "$file" status --porcelain 2>&1)" ] \
+          || { rm -rf "$scratch"; return 1; } ;;
+    esac
+  done <"$scratch/entries"
+  [ "${#patterns[@]}" -gt 0 ] || documents=false
+  for pattern in ${patterns[@]+"${patterns[@]}"}; do
+    while IFS= read -r -d '' file; do
+      # shellcheck disable=SC2053
+      [[ "$file" != $pattern ]] && [[ "$file/" != $pattern ]] || continue 2
+    done <"$scratch/files"
+    documents=false
+  done
+  if [ "$documents" = true ]; then
+    while IFS= read -r -d '' file; do
+      case "$file" in *.md) ;; *) continue ;; esac
+      for pattern in "${patterns[@]}"; do
+        # shellcheck disable=SC2053
+        [[ "$file" != $pattern ]] || continue 2
+      done
+      printf '%s\0' "$file"
+    done <"$scratch/files" >"$scratch/documents"
+    GIT_INDEX_FILE="$scratch/index" git update-index -z --force-remove --stdin \
+      <"$scratch/documents" 2>/dev/null || { rm -rf "$scratch"; return 1; }
+  fi
+  {
+    printf '%s\n' "$paths"
+    GIT_INDEX_FILE="$scratch/index" git ls-files -s -z -- . ':(exclude).review'
+    {
+      git ls-files -v -z -- . ':(exclude).review' | while IFS= read -r -d '' file; do
+        case "$file" in [[:lower:]S]\ *) printf '%s\0' "${file#??}" ;; esac
+      done
+      git ls-files -o -i --exclude-standard --directory -z -- . ':(exclude).review'
+    } | while IFS= read -r -d '' file; do
+          case "$file" in */ | .DS_Store | */.DS_Store) continue ;; esac
+          printf '%s %s\0' "$(git hash-object --no-filters -- "$file" 2>/dev/null)" "$file"
+        done
+  } | sha256_stdin
+  rm -rf "$scratch"
 }
 
 # The paths on stdin that no glob of the task's scope matches. In bash pattern matching `*`
@@ -1519,6 +1591,7 @@ run_result() {
       environment) printf '; the end-to-end tests could not run' ;;
       no-harness) printf '; no end-to-end harness' ;;
       unreached) printf '; no end-to-end test: the change does not reach the app' ;;
+      waiting) printf '; the end-to-end tests wait for a review that accepts nothing' ;;
       *) printf '; the end-to-end tests have not run' ;;
     esac
     echo
@@ -1593,7 +1666,7 @@ def parsed: if . == "" then null else (try fromjson catch null) end;
 | {run: $run, time: (.time // 0), epoch: (.epoch // 0), past_limit: (.past_limit == true),
    user_decided: (.user_decided == true), stop: (.stop // null),
    because: (.because // null), cases: (.cases // null), work: .tree_fingerprint,
-   reviewed: $reviewed,
+   reviewed: $reviewed, e2e_waits: ($e2e.status == "waiting"),
    accepted: [$approved | arrays | .[] | objects
               | .finding_id as $id
               | {id: $id}
@@ -1613,13 +1686,14 @@ def parsed: if . == "" then null else (try fromjson catch null) end;
 # The runs of a task as one JSON array, oldest first by the time each records: for each
 # folder under .review/runs whose meta.json names the task — a folder of a landing (land-*)
 # or of /qa (qa-*) is no review run —
-#   {run, time, epoch, past_limit, user_decided, stop, because, work, reviewed, accepted,
-#    end, failed, same}
+#   {run, time, epoch, past_limit, user_decided, stop, because, work, reviewed, e2e_waits,
+#    accepted, end, failed, same}
 # `stop` names the stop a run with --past-limit passed, `user_decided` says that the user
 # decided to go on there, and `because` is the loop's reason. `work` is the fingerprint of
 # the tree the run looked at.
 # `reviewed`: the run made a review — its approved.json is there and is a list, which
-# review.sh writes only when the triage ended. `accepted`: what the review accepted, each
+# review.sh writes only when the triage ended. `e2e_waits`: it accepted findings, and its
+# end-to-end tests have not run. `accepted`: what the review accepted, each
 # {id, file, line, category, quote, quote_lines}, the quote being the first line of the
 # finding's quote that is not blank, trimmed, and quote_lines on how many lines the file
 # held it when the review was made (quote-lines.json; null for a run that does not say).
@@ -1767,6 +1841,11 @@ def works_failed_since($records; $case; $passes):
 # `same-end`, starts nothing again: those stops stay in force while the runs end the same
 # way.
 #
+# A run whose end-to-end tests wait (`e2e_waits`) says nothing of tests that did not pass
+# before it, and is passed over in their row. One that passed a stop of that row counts in
+# it as a run that ended the same way does, but holds nothing while it is the newest: the
+# tests of the fix have not run. Its gates were green, so a row of red gates ends at it.
+#
 # The same place of two findings: the same file and category, and the same quote or lines
 # no more than five apart. A quote names a place only where the file held it on one line
 # when each review was made: `return null` on three lines of a file is three places. A
@@ -1798,18 +1877,24 @@ def same_place($a; $b):
     | $finding + {row: .row, runs: (.runs | reverse)} ] as $came_back
 | ([$runs | reverse | .[] | .reviewed] | (index(true) // length)) as $no_review_row
 | ($runs | reverse) as $newest_first
-| (if ($newest_first | length) == 0 or $newest_first[0].same == null then 0
-   else ([$newest_first[] | .same == $newest_first[0].same] | (index(false) // length)) end)
+| (reduce $runs[] as $entry ([];
+     if $entry.e2e_waits != true or (.[-1].failed != "e2e" and .[-1].failed != "harness")
+       then . + [$entry]
+     elif $entry.past_limit == true and (($entry.stop // "") | startswith("same-end"))
+       then . + [$entry + {same: .[-1].same, failed: .[-1].failed}]
+     else . end) | reverse) as $told
+| (if ($told | length) == 0 or $told[0].same == null or $told[0].e2e_waits == true then 0
+   else ([$told[] | .same == $told[0].same] | (index(false) // length)) end)
     as $whole_row
-| ([$newest_first[0:$whole_row][]
+| ([$told[0:$whole_row][]
     | .past_limit == true and .stop == "same-end-after-changes" and .user_decided != true]
    | index(true) | if . != null and . < $whole_row - 1 then . else null end) as $passed_at
 | ($passed_at // $whole_row) as $same_end_row
 | (if $passed_at == null then 0 else 1 end) as $with_pass
-| ($newest_first[0:$same_end_row + $with_pass]
+| ($told[0:$same_end_row + $with_pass]
    | [range(0; length - 1) as $i | .[$i].work != .[$i + 1].work]
    | (index(false) // length) + 1 - $with_pass) as $changed_row
-| (($newest_first[0].failed // "") as $failed
+| (($told[0].failed // "") as $failed
    | $changed_row >= 3 and ($failed == "gates" or $failed == "e2e")) as $same_end_after_changes
 | (($reviews[-1].time // 0) as $newest
    | any($runs[]; .user_decided == true and .stop == "finding" and (.time // 0) > $newest))
@@ -1845,10 +1930,10 @@ def same_place($a; $b):
    not_fewer: $not_fewer, came_back: $came_back, no_review_row: $no_review_row,
    ends: [$newest_first[0:$no_review_row] | reverse | .[].end],
    same_end_row: $same_end_row, same_end_changed: $changed_row,
-   same_end_runs: [$newest_first[0:$same_end_row] | reverse | .[].run],
+   same_end_runs: [$told[0:$same_end_row] | reverse | .[].run],
    passed: (if $passed_at == null then null
-            else $newest_first[$passed_at] | {run, because} end),
-   newest: ($newest_first[0] // {} | {run, failed}), qa_back: $qa_back,
+            else $told[$passed_at] | {run, because} end),
+   newest: ($told[0] // {} | {run, failed}), qa_back: $qa_back,
    case_passed: ([$qa_back[] | select(.times >= 3 and .passed != null) | .passed] | first)}
   + $stop'
 
@@ -2402,7 +2487,8 @@ run_reviewed_this_tree() {
 #    the harness is in the reviewed diff and lands with the task. What is read is the newest
 #    try of the run's tests, a repeat of them on the same work included (run_e2e_record).
 #    A change that reached none of E2E_PATHS ran no test (e2e-gate.sh unreached): its record
-#    holds while the tree and E2E_PATHS are as the review found them.
+#    holds while the tree and E2E_PATHS are as the review found them. So does the record of a
+#    pass that was kept, since only documents had changed after it (`kept`, e2e-gate.sh).
 run_e2e_passed() {
   local run="$1" fingerprint="$2" platforms_now record
   record="$(run_e2e_record "$run")"
@@ -2414,6 +2500,15 @@ run_e2e_passed() {
 "and E2E_PATHS of .review/land.conf has changed since — review again"
     marks_checked_by_run "$run"
     return 0
+  fi
+  if jq -e '.status == "waiting"' "$record" >/dev/null 2>&1; then
+    refuse 3 "the review of this run accepted findings, and its end-to-end tests wait for a "\
+"review that accepts none — fix them and review again"
+  fi
+  if jq -e --arg paths "$(read_conf .review/land.conf E2E_PATHS "")" \
+      '.kept != null and (.paths // "") != $paths' "$record" >/dev/null 2>&1; then
+    refuse 3 "this run kept the end-to-end tests of an earlier one, since only documents had "\
+"changed, and E2E_PATHS of .review/land.conf has changed since — review again"
   fi
   platforms_now="$(platforms | jq -R . | jq -sc .)"
   jq -e --arg fingerprint "$fingerprint" --argjson need "$platforms_now" \

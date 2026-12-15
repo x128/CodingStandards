@@ -470,16 +470,21 @@ post_statuses() {
   if [ -n "$run" ] && [ -f "$(run_e2e_record "$run")" ]; then
     reason="$(why_not run_e2e_checked_now "$run")"
     if [ -z "$reason" ] && jq -e --arg paths "$(read_conf "$CONFIG" E2E_PATHS "")" \
-        '.status == "unreached" and (.paths // "") != $paths' "$(run_e2e_record "$run")" \
+        '(.status == "unreached" or .kept != null) and (.paths // "") != $paths' \
+        "$(run_e2e_record "$run")" \
         >/dev/null 2>&1; then
       reason="the paths the tests depend on have changed since — review again"
     fi
     for platform in $(platforms); do
       result="$(jq -r --arg platform "$platform" --arg stale "$reason" '
-        .results[$platform] as $tests
+        .results[$platform] as $tests | (.kept != null) as $kept
         | if .status == "unreached" then
             (if $stale == "" then "success\tnot run: the change does not reach the app"
              else "failure\tnot run — " + $stale end)
+          elif .status == "waiting" then
+            "pending\tnot run yet: the review accepted findings, the tests run once they are fixed"
+          elif .chosen == true and ($tests == null or $tests.outcome != "red") then
+            "pending\tnot run yet: a test the work changed, or that failed last, is red elsewhere"
           elif $tests == null then "failure\tdid not run"
           else ($tests.outcome // (if .status == "pass" then "pass" else "red" end)) as $outcome
           | if $outcome == "environment" then
@@ -497,6 +502,7 @@ post_statuses() {
                                                   or (test("^[a-z]+: ") | not))][0]
                             // .status)
                  elif $stale != "" then " — " + $stale
+                 elif $kept then " — only documents have changed since"
                  else "" end) end end' "$(run_e2e_record "$run")")" || return 1
       post_status "$HEAD_COMMIT" "loop/e2e-$platform" "${result%%$'\t'*}" "${result#*$'\t'}" \
         || return 1
@@ -726,10 +732,17 @@ review_summary() {
      elif $e2e.status == "unreached"
        then "The end-to-end tests did not run: the change reaches none of the paths they depend "
             + "on, so not the app."
+     elif $e2e.status == "waiting"
+       then "The end-to-end tests have not run yet: the review accepted findings, and the tests "
+            + "run once a review accepts none."
      else "| End-to-end | Passed | Of |", "|---|---|---|",
           ($e2e.results | to_entries[] | "| \(.key) | \(.value.passed | length) "
              + "| \(.value.passed + .value.failed + .value.skipped | length) |"),
-          (if $e2e.status != "pass" then "", ($e2e.reasons[]? | "- \(.)") else empty end) end),
+          (if $e2e.status != "pass" then "", ($e2e.reasons[]? | "- \(.)")
+           elif $e2e.kept != null
+             then "", "Kept from an earlier run of this task: only documents have changed since "
+                  + "the tests passed."
+           else empty end) end),
     "",
     "Findings: \($raw.findings | length) reported, "
       + "\(($raw.findings | length) - ($findings.findings | length)) dropped, "
