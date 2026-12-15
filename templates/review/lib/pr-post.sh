@@ -544,7 +544,13 @@ post_statuses() {
   # while a failure it found is not proven as condition 7 asks (qa_failures_proven), or a
   # test is still skipped for the task. What the task puts off until after the merge holds
   # nothing, and the green text counts it.
-  reason="$(why_not qa_checked_this_work "$TASK_ID" "$fingerprint" "$merge_base" "$base_ref")"
+  reason=""
+  if [ "$(qa_after_merge_limit "$CONFIG")" = 0 ] \
+     && [ "$(qa_records_of "$TASK_ID" | jq 'last | .put_off == true')" = true ]; then
+    reason="it was to wait until after the merge (QA_AFTER_MERGE), and may not any more"
+  fi
+  [ -n "$reason" ] || \
+    reason="$(why_not qa_checked_this_work "$TASK_ID" "$fingerprint" "$merge_base" "$base_ref")"
   [ -n "$reason" ] || reason="$(why_not qa_left_nothing_open "$TASK_ID" "$base_ref")"
   [ -n "$reason" ] || reason="$(why_not qa_reports_posted "$TASK_ID" "$base_ref" "$PR_URL")"
   if [ -n "$reason" ]; then
@@ -561,10 +567,12 @@ post_statuses() {
       text="$(qa_records_of "$TASK_ID" | jq -r --argjson later "${later:-0}" \
         --argjson waiting "${waiting:-0}" "$JQ_NOT_CHECKED"'
         last
-        | "\(.extent): \(.counts.pass) passed, \(.failures | length) failure(s) proven or "
+        | if .put_off == true then "waits until after the merge, with other merged tasks" else
+          "\(.extent): \(.counts.pass) passed, \(.failures | length) failure(s) proven or "
           + "answered, \(.counts.unproven) unproven, \(not_checked) not checked"
           + (if $later > 0 then ", \($later) after the merge" else "" end)
-          + (if $waiting > 0 then ", \($waiting) left to regression testing" else "" end)')"
+          + (if $waiting > 0 then ", \($waiting) left to regression testing" else "" end)
+          end')"
     fi
   fi
   post_status "$HEAD_COMMIT" loop/qa "$state" "$text" || return 1
@@ -628,7 +636,8 @@ write_body() {
        else "| Run | Head | Extent | Failures |",
             "|---|---|---|---|",
             ($qa[] | "| \(.run | split("/") | last) | \((.head // "") | short) "
-                     + "| \(.extent // "—") | \(.failures | length) |") end),
+                     + (if .put_off == true then "| waits until after the merge | — |"
+                        else "| \(.extent // "—") | \(.failures | length) |" end)) end),
       (if $later == [] and $asks == [] and $waiting == [] then empty
        else "", ($later[] | "- After the merge: \(.id) — \(.check)" | gsub("\\s+"; " ")),
             ($waiting[] | "- Regression testing: \(.id) — \(.check)" | gsub("\\s+"; " ")),

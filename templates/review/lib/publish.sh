@@ -30,7 +30,8 @@
 # Whenever it finds the pull request of the task merged — by its own --merge, or by a
 # person at pr — it writes down the checks /qa put off until after the merge
 # (.review/runs/after-merge-<task>/owed.json) and lists those that have no result yet.
-# No later task merges while one is missing (M10).
+# No later task merges while one is missing (M10). With QA_AFTER_MERGE above 0 that is the
+# whole /qa of a task no /qa checked yet: so many merged tasks wait for one /qa of them all.
 #
 # Usage, from the project root:
 #   publish.sh --task-file <task.json> [--check | --merge]
@@ -210,6 +211,63 @@ fi
 # yet": that would open a second one.
 # ---------------------------------------------------------------------------
 
+QA_LIMIT="$(qa_after_merge_limit "$CONFIG")" || refuse "$QA_LIMIT"
+[ "$LANDING" != merge ] || main_copy_runs >/dev/null || \
+  [ "$(read_conf "$CONFIG" QA_AFTER_MERGE 0)" = 0 ] || \
+  echo "── QA_AFTER_MERGE does not hold here: the main copy of the repository has no .review to "\
+"keep what waits, so /qa comes before each merge" >&2
+
+# QA_AFTER_MERGE: a task that no /qa checked yet merges without one, and is checked after its
+# merge, together with others. The record says so: a qa.json whose one item, `qa`, is the
+# whole check, put off until after the merge, so that the merge, the statuses and what is
+# owed read it as any other. Once a /qa checked the task — the loop chose it, for this one —
+# nothing is put off, and the contract holds as without the setting.
+#
+# The /qa records of the task since it last landed, as qa_records_of gives them.
+qa_now() {
+  local records
+  records="$(qa_records_of "$TASK_ID")" || return 1
+  printf '%s' "$records" | jq -c --argjson after "$(task_landed_at "$TASK_ID")" \
+    "$JQ_LANDED_SINCE"'map(select(landed_since($after)))'
+}
+# The folder of the newest record, where the /qa of the task is put off.
+qa_put_off() { qa_now | jq -r 'last // empty | select(.put_off == true) | .run'; }
+# put_qa_off [any] writes the record for the work as it is, unless one is there or a /qa
+# checked the task, and prints its folder. A change of RISK_PATHS is checked before the
+# merge: with `any`, what is merged already is put off whatever it changes.
+put_qa_off() {
+  local records merge_base work risky folder
+  records="$(qa_now)" || return 1
+  [ "$(printf '%s' "$records" | jq 'any(.[]; .put_off != true)')" = false ] || return 0
+  merge_base="$(git merge-base "refs/remotes/$REMOTE/$BASE" HEAD)" || return 1
+  work="$(tree_fingerprint)"
+  risky="$(git -c core.quotePath=false diff --name-only --no-renames "$merge_base" HEAD \
+    | inside_globs "$(read_conf "$CONFIG" RISK_PATHS "")" | head -1)"
+  if [ -n "$risky" ] && [ "${1:-}" != any ]; then
+    echo "── /qa of $TASK_ID is made before its merge all the same: it changes $risky, one of "\
+"RISK_PATHS" >&2
+    return 0
+  fi
+  printf '%s' "$records" | jq -r --arg work "$work" --arg since "$merge_base" \
+    'last // empty | select(.work == $work and .since == $since) | .run' | grep . && return 0
+  folder=".review/runs/qa-$(date +%Y%m%dT%H%M%S)-put-off"
+  mkdir -p "$folder" || return 1
+  printf '# /qa\n\nThis change is checked as a user after its merge, together with other '\
+'merged tasks (QA_AFTER_MERGE=%s). What that check sees comes here as a comment.\n' \
+    "$QA_LIMIT" >"$folder/report.md" || return 1
+  jq -n --arg task "$TASK_ID" --arg head "$HEAD_COMMIT" --arg work "$work" \
+    --arg since "$merge_base" --arg limit "$QA_LIMIT" \
+    --argjson criteria "$(jq '.exit_criteria | length' "$TASK_FILE")" '
+    {task: $task, put_off: true, time: (now | floor), head: $head, work: $work, since: $since,
+     extent: "reachable", reason: "QA_AFTER_MERGE=\($limit): checked after the merge",
+     counts: {pass: 0, fail: 0, unproven: 0, not_checked: 0, after_merge: 1, regression: 0},
+     items: [{id: "qa", verdict: "after_merge", criteria: $criteria,
+              reason: "merged tasks are checked together, up to \($limit) at once",
+              check: "the whole /qa of the change of \($task)"}],
+     failures: []}' >"$folder/qa.json" || return 1
+  printf '%s\n' "$folder"
+}
+
 # Every gh call names the repository of REMOTE, and after this one the pull request
 # by its URL: a branch named 1234 would otherwise select pull request #1234.
 REPOSITORY=""
@@ -228,17 +286,36 @@ owe_checks() {
       loop "run publish.sh again on this branch: it writes the list and merges nothing twice"
 }
 
+# qa_goes_into <waiting_for_qa>: where the one /qa of merged tasks puts what it saw of each.
+qa_goes_into() {
+  printf '%s' "$1" | jq -r '.[] | "  - \(.task): its results go into \(.folder)"'
+}
+
 # What the merge of this pull request owes and has no result for yet, after every end that
 # finds it merged. The exit code stays what it was: the merge is done.
 say_owed() {
-  local list folder="" owed
-  for list in .review/runs/after-merge-*/owed.json; do
-    [ -f "$list" ] || continue
+  local list folder="" owed waiting names count
+  while IFS= read -r list; do
     ! json_holds --arg url "$PR_URL" '.pr_url == $url' "$list" || folder="${list%/owed.json}"
-  done
+  done < <(after_merge_lists)
   [ -n "$folder" ] || return 0
   owed="$(after_merge_unsettled | jq -sc --arg folder "$folder" \
     'map(select(.folder == $folder and .kind != "list"))')" || return 0
+  if [ "$(printf '%s' "$owed" | jq 'any(.[]; .kind == "waiting")')" = true ]; then
+    waiting="$(waiting_for_qa)" || return 0
+    count="$(printf '%s' "$waiting" | jq 'length')"
+    names="$(printf '%s' "$waiting" | jq -r 'map(.task) | join(" ")')"
+    echo "OWED AFTER THE MERGE — $count merged task(s) wait for one /qa of them all, "\
+"of $QA_LIMIT that may (QA_AFTER_MERGE): $names"
+    qa_goes_into "$waiting"
+    if [ "$count" -ge "$QA_LIMIT" ]; then
+      turn loop "make it now, before another task merges: /qa --after-merge $names"
+    else
+      turn loop "go on with the next task; where none can start now, make it: "\
+"/qa --after-merge $names"
+    fi
+    return 0
+  fi
   [ "$(printf '%s' "$owed" | jq 'length')" -gt 0 ] || return 0
   printf '%s' "$owed" | jq -r --arg task "$TASK_ID" '
     "OWED AFTER THE MERGE — /qa put off \(length) check(s) of \($task) until now:",
@@ -307,6 +384,11 @@ if landing_opens_pull_request "$LANDING"; then
 "request was opened" user:only-theirs "reopen it, or say that the task ends here" ;;
     MERGED)
       heard pull "$BRANCH" ""
+      # A person merged it with no /qa, and --merge never came as far as putting it off.
+      [ "$QA_LIMIT" -eq 0 ] || [ "$PR_HEAD" != "$HEAD_COMMIT" ] || [ -n "$(qa_put_off)" ] || \
+        put_qa_off any >/dev/null || \
+        fail "$TASK_ID was merged with no /qa, and that it waits for one could not be written "\
+"down; run publish.sh again on this branch"
       if [ "$PR_HEAD" = "$HEAD_COMMIT" ]; then
         owe_checks
         if [ "$LANDING" = "merge" ] && [ "$MODE" != check ]; then
@@ -451,7 +533,8 @@ OWED_FIRST="$(owed_first list '.[0].folder')"
 "readable" \
     loop "repair it — {task, pr_url, pr_number, base, time, items: [{id, reason, check, from}]}, "\
 "as publish.sh wrote it after the merge"
-OWED_FIRST="$(owed_first result '[.[0].task, .[0].folder, (map(.id) | join("; "))] | @tsv')"
+OWED_FIRST="$(owed_first result '[.[0].task, .[0].folder,
+  (map(.id + (if .why == "no result" then "" else " (\(.why))" end)) | join("; "))] | @tsv')"
 if [ -n "$OWED_FIRST" ]; then
   IFS=$'\t' read -r OWING OWED_FOLDER OWED_IDS <<<"$OWED_FIRST"
   refuse M10 "$OWING was merged with checks put off until after its merge, and these have no "\
@@ -473,9 +556,20 @@ if [ -n "$OWED_FIRST" ]; then
     user:beyond-agreed "leave it unchecked, or say how to check it; their acceptance goes into "\
 "$OWED_FOLDER/open-answered.json, {\"by\": \"human\", \"answer\": \"accepted-as-is\"}"
 fi
-for OWED_LIST in .review/runs/after-merge-*/owed.json; do
-  [ -f "$OWED_LIST" ] || continue
+# The tasks whose whole /qa waits (QA_AFTER_MERGE) hold a merge once as many wait as may.
+WAITING="$(waiting_for_qa)" || fail "the merged tasks that wait for /qa could not be read"
+WAITING_COUNT="$(printf '%s' "$WAITING" | jq 'length')"
+if [ "$WAITING_COUNT" -gt 0 ] && [ "$WAITING_COUNT" -ge "$QA_LIMIT" ]; then
+  OWING="$(printf '%s' "$WAITING" | jq -r 'map(.task) | join(" ")')"
+  qa_goes_into "$WAITING" >&2
+  refuse M10 "$WAITING_COUNT merged task(s) wait for /qa, and QA_AFTER_MERGE lets $QA_LIMIT "\
+"wait: $OWING" \
+    loop "make one /qa of them all: /qa --after-merge $OWING"
+fi
+while IFS= read -r OWED_LIST; do
   OWED_FOLDER="${OWED_LIST%/owed.json}"
+  [ "$(printf '%s' "$WAITING" | jq --arg folder "$OWED_FOLDER" \
+       'any(.[]; .folder == $folder)')" = false ] || continue
   OWING="$(jq -r '.task' "$OWED_LIST")"
   OWED_URL="$(jq -r '.pr_url // ""' "$OWED_LIST")"
   [ "$OWED_URL" != "$PR_URL" ] || continue
@@ -483,14 +577,14 @@ for OWED_LIST in .review/runs/after-merge-*/owed.json; do
   [ -s "$OWED_FOLDER/report.md" ] || \
     refuse M10 "the report of the checks after the merge of $OWING is not written" \
       loop "write $OWED_FOLDER/report.md"
-  "$LIB_DIR/pr-post.sh" after-merge "$OWED_FOLDER"
+  "$LIB_DIR/pr-post.sh" after-merge "$OWED_FOLDER" </dev/null
   case $? in
     0) ;;
     75) waits_for_github "GitHub gives no answer" ;;
     *) fail "the report of the checks after the merge of $OWING is not on $OWED_URL; "\
 "pr-post.sh says why above" ;;
   esac
-done
+done < <(after_merge_lists)
 
 # M1 to M5: the newest review run of the task made on this pull request, by the time it
 # records, posted there, of the change since the merge base as it is now, with the
@@ -511,6 +605,25 @@ jq -e --arg url "$PR_URL" '.pr_url == $url' "$RUN/pr-review.json" >/dev/null 2>&
 run_e2e_passed "$RUN" "$FINGERPRINT"
 run_has_no_findings "$RUN"
 run_escalations_answered "$RUN"
+# The whole /qa put off until after the merge, where QA_AFTER_MERGE lets it: its record is
+# posted as any other, and M5 reads it. One written before the setting, or the change, came
+# to ask for /qa before the merge puts nothing off.
+PUT_OFF=""
+if [ "$QA_LIMIT" -gt 0 ]; then
+  PUT_OFF="$(put_qa_off)" || \
+    fail "what /qa checked of $TASK_ID could not be read, or that it waits not written down"
+  if [ -n "$PUT_OFF" ] && ! [ -f "$PUT_OFF/pr-comment.json" ]; then
+    "$LIB_DIR/pr-post.sh" qa "$PUT_OFF" --task-file "$TASK_FILE"
+    case $? in
+      0) ;;
+      75) waits_for_github "GitHub gives no answer" ;;
+      *) fail "the record of /qa in $PUT_OFF is not on $PR_URL; pr-post.sh says why above" ;;
+    esac
+  fi
+fi
+[ -n "$PUT_OFF" ] || [ -z "$(qa_put_off)" ] || \
+  refuse M5 "$TASK_ID was to wait for /qa until after its merge, and may not any more" \
+    loop "run /qa of the whole pull request"
 criteria_verified "$TASK_FILE"
 qa_failures_proven "$RUN" "$TASK_ID"
 qa_checked_this_work "$TASK_ID" "$FINGERPRINT" "$MERGE_BASE" "refs/remotes/$REMOTE/$BASE"

@@ -5723,6 +5723,182 @@ pr_post "posted again, it is there once" 0 \
 holds "its marker is on the pull request once" \
   posted_count_is "<!-- loop:after-merge T-001 -->" 1
 
+# QA_AFTER_MERGE=2: two tasks merge with no /qa, one /qa then checks them together, and the
+# third merges once each thing it saw is settled for the task it is of. unchecked_task <id>
+# [<setting>...] takes a task up to its merge with no /qa made.
+unchecked_task() {
+  local id="$1"; shift
+  task_with_id "$id"
+  jq '.exit_criteria = [{text: "the answer is shown", verified_by: "after the merge: qa"}]' \
+    .review/task.json >"$WORK/task.json" && cp "$WORK/task.json" .review/task.json
+  rm -r ".review/runs/0-qa-$id"
+  set_level merge QA_AFTER_MERGE=2 "$@"
+  pr_work
+  step "the landing of $id" "$WORK/land.log" \
+    "$LIB_DIR/land.sh" --task-file .review/task.json && pr_review_quietly
+}
+published_project origin
+unchecked_task T-001
+publish "--check of a task no /qa checked is ready where QA_AFTER_MERGE lets it wait" 0 \
+  "   after the merge /qa owes 1 check(s): qa" --check
+holds "the status of /qa says that it waits" status_says loop/qa \
+  "waits until after the merge, with other merged tasks"
+holds "and is green" status_is loop/qa success
+publish "such a task merges with no /qa" 0 "merged T-001" --merge
+says "the merge names the tasks that wait" \
+  "OWED AFTER THE MERGE — 1 merged task(s) wait for one /qa of them all, of 2 that may (QA_AFTER_MERGE): T-001" \
+  "$WORK/publish.log"
+says "while more may wait the loop goes on" \
+  "   The loop goes on: go on with the next task; where none can start now, make it: /qa --after-merge T-001" \
+  "$WORK/publish.log"
+holds "the pull request says once that the check comes after the merge" \
+  posted_count_is "checked as a user after its merge" 1
+holds "the squash says it" remote_log_has main "1 to check after the merge)"
+unchecked_task T-002
+says "the landing of the next task says what waits" \
+  "OWED — T-001: qa, put off until after its merge: no /qa of the merged task yet ($owed)" \
+  "$WORK/land.log"
+publish "the next task merges as well" 0 "merged T-002" --merge
+says "with as many waiting as may, the one /qa is made now" \
+  "   The loop goes on: make it now, before another task merges: /qa --after-merge T-001 T-002" \
+  "$WORK/publish.log"
+says "each task has a folder for its results" \
+  "  - T-002: its results go into .review/runs/after-merge-T-002" "$WORK/publish.log"
+unchecked_task T-003
+publish "one more does not merge before that /qa" 3 \
+  "M10: 2 merged task(s) wait for /qa, and QA_AFTER_MERGE lets 2 wait: T-001 T-002" --merge
+says "which the loop makes" \
+  "   The loop goes on: make one /qa of them all: /qa --after-merge T-001 T-002" \
+  "$WORK/publish.log"
+result_is '{"id": "qa", "verdict": "pass", "evidence": "all of it works"}'
+publish "one result for the whole check is none" 3 \
+  "have no result that says what was seen: qa (0 result(s), and the task has 1 exit criteria)" \
+  --merge
+printf '[{"id": ' >"$owed/results.json"
+publish "results that cannot be read are no results" 3 "qa (results.json cannot be read)" --merge
+result_is '{"id": "TC-001", "verdict": "pass", "evidence": "a frame"}'
+printf '# After the merge\n\nThe answer is shown.\n' >"$owed/report.md"
+printf '%s' '[{"id": "TC-001", "verdict": "pass", "evidence": "a frame"},
+  {"id": "TC-002", "verdict": "fail", "reason": "the start ends with an error"}]' \
+  >.review/runs/after-merge-T-002/results.json
+publish "a failure says which of the tasks brought it" 3 \
+  "M10: T-002 was merged with checks put off until after its merge, and these have no result that says what was seen: TC-002 (failed without the task whose change brought it (brought_by))" \
+  --merge
+jq '.[1].brought_by = "T-002"' .review/runs/after-merge-T-002/results.json \
+  >"$WORK/results.json" && cp "$WORK/results.json" .review/runs/after-merge-T-002/results.json
+publish "a failure of a merged task names the task that takes it" 3 \
+  "M10: T-002 was merged, and these checks failed after it and name no task of the tracker: TC-002" \
+  --merge
+tracker_lands "### T-088: The start ends with an error"
+jq '.[1].task = "T-088"' .review/runs/after-merge-T-002/results.json >"$WORK/results.json" \
+  && cp "$WORK/results.json" .review/runs/after-merge-T-002/results.json
+publish "each merged task has a report of its own" 3 \
+  "M10: the report of the checks after the merge of T-002 is not written" --merge
+holds "the report of the first is on its pull request" \
+  posted_count_is "<!-- loop:after-merge T-001 -->" 1
+printf '# After the merge\n\nThe start ends with an error: T-088.\n' \
+  >.review/runs/after-merge-T-002/report.md
+publish "once each is settled the third task merges" 0 "merged T-003" --merge
+says "and waits for the next /qa alone" \
+  "1 merged task(s) wait for one /qa of them all, of 2 that may (QA_AFTER_MERGE): T-003" \
+  "$WORK/publish.log"
+set_level merge
+later_task T-004
+publish "with the setting off again nothing may wait" 3 \
+  "M10: 1 merged task(s) wait for /qa, and QA_AFTER_MERGE lets 0 wait: T-003" --merge
+
+# What the setting does not put off: a change of RISK_PATHS, a task that a /qa checked, and
+# any task below LANDING=merge.
+published_project origin
+unchecked_task T-001 'RISK_PATHS="docs/* src/ans*"'
+publish "a change of RISK_PATHS does not merge without /qa" 3 \
+  "M5: the criterion 'the answer is shown' is put off until after the merge and names no item" --merge
+says "and the reason is said" \
+  "/qa of T-001 is made before its merge all the same: it changes src/answer.kt, one of RISK_PATHS" \
+  "$WORK/publish.log"
+published_project origin
+unchecked_task T-001
+publish "the check is put off" 0 "ready to merge" --check
+set_level merge
+publish "with the setting off since then it is put off no more" 3 \
+  "M5: T-001 was to wait for /qa until after its merge, and may not any more" --check
+pr_post "the statuses are posted again" 0 "statuses posted" statuses
+holds "and /qa is not green any more" status_is loop/qa pending
+set_level merge QA_AFTER_MERGE=2 RISK_PATHS=src/*
+publish "nor with its files among RISK_PATHS since then" 3 "run /qa of the whole pull request" --check
+set_level merge QA_AFTER_MERGE=2
+jq '.exit_criteria[0].verified_by = "TC-001"' .review/task.json >"$WORK/task.json" \
+  && cp "$WORK/task.json" .review/task.json
+qa_checked '[]' "" 0 "$(with_items "$passed_case")"
+publish "a /qa made before the merge after all takes the place of the one put off" 0 \
+  "merged T-001" --merge
+never_says "and nothing is owed" "OWED" "$WORK/publish.log"
+published_project origin
+unchecked_task T-001
+publish "the check of the first work is put off" 0 "ready to merge" --check
+qa_checked '[{"case": "TC-001"}]'
+publish "a failure /qa found before the merge holds it, setting or not" 3 "M5: " --merge
+published_project origin
+unchecked_task T-001
+set_level pr QA_AFTER_MERGE=2
+publish "where the user merges /qa comes before the merge" 3 \
+  "M5: the criterion 'the answer is shown' is put off until after the merge and names no item" --check
+set_level merge QA_AFTER_MERGE=two
+publish "a value that is no number is refused" 3 \
+  "QA_AFTER_MERGE in .review/land.conf must be a whole number of tasks, not 'two'" --check
+
+# A person merged the task with no /qa: the next run of publish.sh writes down what it owes.
+published_project origin
+unchecked_task T-001
+merged_by_a_person https://example.test/pull/1 >/dev/null 2>&1
+publish "a task a person merged with no /qa waits for it as well" 0 "merged T-001" --merge
+says "and is named" "(QA_AFTER_MERGE): T-001" "$WORK/publish.log"
+
+# The tasks of every copy of the repository wait together: the list is in the main copy, and
+# stays there when the copy of the task is removed.
+published_project origin
+main_copy="$(pwd -P)"
+git worktree add -q -b work "$WORK/copy-$published_projects" main \
+  && cp -R .review/. "$WORK/copy-$published_projects/.review/" \
+  && cd "$WORK/copy-$published_projects" || fail_setup "a copy of the project"
+unchecked_task T-001
+publish "a task of another copy merges" 0 "merged T-001" --merge
+says "and its results go into the main copy" \
+  "  - T-001: its results go into $main_copy/.review/runs/after-merge-T-001" "$WORK/publish.log"
+cd "$main_copy" || fail_setup "cd main copy"
+git pull -q --ff-only origin main || fail_setup "the main copy after the merge"
+unchecked_task T-002
+publish "the main copy counts it with its own" 0 "merged T-002" --merge
+says "both wait for one /qa" "make it now, before another task merges: /qa --after-merge T-001 T-002" \
+  "$WORK/publish.log"
+# The task of a failure is written in the copy that /qa ran in.
+printf '[{"id": "TC-001", "verdict": "pass", "evidence": "a frame"}]' \
+  | tee .review/runs/after-merge-T-002/results.json \
+  | jq '[{id: "TC-001", verdict: "fail", reason: "an error", brought_by: "T-001", task: "T-088"}]' \
+  >"$owed/results.json"
+printf '# After the merge\n' | tee "$owed/report.md" >.review/runs/after-merge-T-002/report.md
+git worktree add -q -b third "$WORK/third-$published_projects" origin/main \
+  && cp -R .review/. "$WORK/third-$published_projects/.review/" || fail_setup "a third copy"
+printf '### T-088: The start ends with an error' >TASK_TRACKER.md
+printf '### T-050: No line ends here' >"$WORK/third-$published_projects/TASK_TRACKER.md"
+cd "$WORK/third-$published_projects" || fail_setup "cd third copy"
+rm -r .review/runs/after-merge-*
+unchecked_task T-003
+publish "the task of a failure may stand in the tracker of another copy" 0 "merged T-003" --merge
+
+# With no main copy to keep what waits, each task is checked before its merge.
+published_project origin
+git clone -q --bare "$GH_REMOTE" "$repository-bare" \
+  && git -C "$repository-bare" worktree add -q -b work "$repository-tree" main \
+  && cp -R .review/. "$repository-tree/.review/" && cd "$repository-tree" \
+  && git remote set-url origin "$GH_REMOTE" \
+  && git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*' \
+  && git fetch -q origin || fail_setup "a copy of a bare repository"
+unchecked_task T-001
+publish "a copy of a bare repository puts no /qa off" 3 \
+  "M5: the criterion 'the answer is shown' is put off until after the merge and names no item" --check
+says "and says why" "QA_AFTER_MERGE does not hold here" "$WORK/publish.log"
+
 # An item only the product's user can check is left to regression testing: it holds no
 # merge, and nothing is owed for it after one.
 published_project origin
