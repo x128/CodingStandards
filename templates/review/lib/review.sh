@@ -24,8 +24,8 @@
 # that run — no review, no run folder, no count. --again reviews the work all the same.
 # New work that changed only documents since the task's tests passed is reviewed, and its
 # tests are not run again: their pass is kept (e2e-gate.sh). With --again they run.
-# A test that failed and then passed in tries on the same work is flaky: the repeat names it
-# and writes it into .review/decisions/flaky.jsonl, the project's list of such tests.
+# A test that failed and then passed in tries on the same work is flaky: the run names it at
+# its end and writes it into .review/decisions/flaky.jsonl, the project's list of such tests.
 # A review after fixes reads what changed since the review before it, with the whole
 # change beside it, up to FULL_REVIEW_AFTER of land.conf.
 # With --base <ref>, reviews the whole branch since that ref (a final pass).
@@ -38,8 +38,10 @@
 # that accepts no finding; the last lines of the run say both:
 #   0  clean — gates green, nothing accepted above the threshold, end-to-end tests passed
 #      or, for a change that reaches none of E2E_PATHS of land.conf, not run
-#   2  gates red — no LLM review; or end-to-end tests red — the review is made all the
-#      same. Send the executor back with the output
+#   2  gates red — no LLM review. Send the executor back with the output
+#   7  end-to-end tests red — the review is made all the same, unless those that run before it
+#      are. Send the executor back with the output, unless each is flaky by the list: then the
+#      last lines say to run again
 #   3  accepted findings remain — hand them to the executor
 #   4  escalations — answered before landing (task-loop.md, the steps in detail, step 7)
 #   5  review unusable — every finding failed quote verification; re-run
@@ -792,6 +794,31 @@ e2e_took() {
     stage_took "${1%/e2e-again/*}" "$TASK_ID" "$stage" "$3" none
   fi
 }
+# A test that failed and then passed on the same work is flaky: it is named here and kept in
+# the project's list (flaky_noted, common.sh). A list that could not be written changes
+# nothing of what the tests came to.
+say_flaky() {
+  local list="$REVIEW_DIR/decisions/flaky.jsonl" flaky
+  flaky="$(flaky_noted "$1" "$TASK_ID" "$list")" || \
+    echo "   the flaky tests of $1 could not be written into or read from $list" >&2
+  [ -n "$flaky" ] || return 0
+  echo "── flaky: failed, then passed on the same work — written into $list:"
+  printf '%s\n' "$flaky" | jq -r '"   \(.platform): \(.test) — \(.times) in all"'
+}
+# The last words of a run whose end is red end-to-end tests: what the list says of them, and,
+# where each fails at times by itself, that this work is run once more before anybody changes
+# it — unless the next run would stop: say_red_again <run>. After a review the next run
+# repeats the tests alone, so E2E_TRIES stops it; before one it is a run anew.
+NEXT_STOPS=false
+say_red_again() {
+  [ "$END" = e2e-red ] || return 0
+  red_beside_list "$1" "$REVIEW_DIR/decisions/flaky.jsonl" || return 0
+  [ -n "$TASK_ID" ] || return 0
+  if [ -n "${REVIEW_END:-}$REPEAT" ]; then [ "$E2E_TRIES" -gt 1 ]
+  else [ "$NEXT_STOPS" = false ]; fi || return 0
+  turn loop "run review.sh again on this work before anything is changed: every red test is "\
+"one that fails at times by itself. Red again, the work goes back"
+}
 e2e_gate() {
   E2E_STARTED=("$1" "${3:-run}" "$(date +%s)")
   E2E_AGAIN="${2:-$AGAIN}" "$LIB_DIR/e2e-gate.sh" "${3:-run}" "$1" "$TASK_ID" ${4:+"$4"} &
@@ -971,7 +998,7 @@ if [ -n "$REPEAT" ]; then
   }
   case "$E2E_EXIT" in
     0)  E2E_END="" ;;
-    2)  E2E_END=e2e-red ;;
+    2)  E2E_EXIT=7; E2E_END=e2e-red ;;
     75) E2E_END=environment ;;
     *)  E2E_EXIT=1
         E2E_END=no-harness
@@ -1002,21 +1029,12 @@ if [ -n "$REPEAT" ]; then
          [ "$CODE" -ne 0 ] || CODE=1 ;;
     esac
   fi
-  # A test that failed and then passed on the same work is flaky: it is named here and kept
-  # in the project's list (flaky_noted, common.sh). A list that could not be written changes
-  # nothing of what the tests came to. The line REPEATED stays the last of the run.
-  FLAKY="$(flaky_noted "$REPEAT" "$TASK_ID" "$REVIEW_DIR/decisions/flaky.jsonl")" || \
-    echo "   the flaky tests of $REPEAT could not be written into or read from "\
-"$REVIEW_DIR/decisions/flaky.jsonl" >&2
-  if [ -n "$FLAKY" ]; then
-    echo "── flaky: failed, then passed on the same work — written into "\
-"$REVIEW_DIR/decisions/flaky.jsonl:"
-    printf '%s\n' "$FLAKY" | jq -r '"   \(.platform): \(.test) — \(.times) in all"'
-  fi
+  say_flaky "$REPEAT"
   echo
   echo "REPEATED — only the end-to-end tests of $(basename "$REPEAT") ran again; its review "\
 "stands: $(run_result "$REPEAT"). No review was made, and none is counted."
   turn_unmade "$TRY_DIR/e2e.json"
+  say_red_again "$REPEAT"
   exit "$CODE"
 fi
 act_on_stop
@@ -1535,6 +1553,7 @@ say_what_repeats() {
     echo "── the same end as the run before ($before): $(what_failed "$RUN_DIR" "$failed"); "\
 "a third time in a row review.sh stops"
   else
+    NEXT_STOPS=true
     echo "── the same end as the $((row - 1)) runs before: "\
 "$(what_failed "$RUN_DIR" "$failed"); the next run of review.sh stops and says whose turn it is"
   fi
@@ -1549,6 +1568,7 @@ end_run() {
   local code=$? posted
   trap - EXIT
   record_end "$code"
+  say_flaky "$RUN_DIR"
   say_what_repeats
   if [ -n "$OFFLINE" ]; then
     echo "   owed to GitHub: the review of $RUN_DIR — publish.sh alone sends it" >&2
@@ -1564,6 +1584,7 @@ end_run() {
     fi
   fi
   turn_unmade "$RUN_DIR/e2e.json"
+  say_red_again "$RUN_DIR"
   exit "$code"
 }
 trap end_run EXIT
@@ -1639,7 +1660,7 @@ if [ "$E2E_REACHED" = true ] && [ -n "$TASK_ID" ]; then
   e2e_gate "$RUN_DIR" "$AGAIN" chosen "$DIFF_FROM"
   case $? in
     0) ;;
-    2) END=e2e-red; exit 2 ;;
+    2) END=e2e-red; exit 7 ;;
     *) exit 1 ;;
   esac
 fi
@@ -1671,7 +1692,7 @@ run_end_to_end() {
   [ -f "$RUN_DIR/e2e.json" ] || exit 1
   case "$E2E_EXIT" in
     0)  E2E_END="" ;;
-    2)  E2E_END=e2e-red ;;
+    2)  E2E_EXIT=7; E2E_END=e2e-red ;;
     75) E2E_END=environment ;;
     *)  E2E_EXIT=1
         if [ "$(jq -r '.status' "$RUN_DIR/e2e.json" 2>/dev/null)" = no-test ]; then

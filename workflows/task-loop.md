@@ -63,7 +63,7 @@ the examples in the file.
 - The reviewed change includes untracked files.
 
 **The end-to-end tests** run once a review accepts no finding at or above `THRESHOLD`, through
-`.review/e2e.sh`, on every platform the tree ships. Red, the run exits 2 and the review stands; exit
+`.review/e2e.sh`, on every platform the tree ships. Red, the run exits 7 and the review stands; exit
 75 says the device or a tool was not there, and the next run on the same work repeats only the
 tests. The task lands only once they pass. Where `.review/e2e.sh` reads `E2E_TESTS`, the tests the
 task changed and those that failed last run before the review too; red, there is no review. A change

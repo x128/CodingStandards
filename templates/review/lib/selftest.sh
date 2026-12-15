@@ -646,11 +646,11 @@ e2e_review "tests that no case names are no harness" 1 \
   "app: no case of qa/test-cases.md names an e2e test that ran" .review/T-006.json
 cp "$WORK/test-cases.md" qa/test-cases.md
 E2E_XML="$(xml shows42=skipped starts)" \
-  e2e_review "a named test that is skipped is red" 2 "named but did not pass: AnswerE2E.shows42" \
+  e2e_review "a named test that is skipped is red" 7 "named but did not pass: AnswerE2E.shows42" \
   .review/T-006.json
 rm -f "$WORK/reviewer-ran"
 E2E_XML="$(xml shows42=failed starts)" \
-  e2e_review "a failing end-to-end test is red" 2 "app: failed: AnswerE2E.shows42" \
+  e2e_review "a failing end-to-end test is red" 7 "app: failed: AnswerE2E.shows42" \
   .review/T-006.json
 reviewer_ran "red end-to-end tests do not hold the review back"
 run_records "a red run that made a review is counted as one" \
@@ -804,13 +804,14 @@ fi
 record_holds "the repeat leaves the run's own record of its tests as it was" \
   "$repeated/e2e.json" '.status == "environment"'
 record_holds "and records its own beside it" "$repeated/e2e-again/1/e2e.json" '.status == "pass"'
-if [ ! -e .review/decisions/flaky.jsonl ]; then
+if ! grep -F "\"$(basename "$repeated")\"" .review/decisions/flaky.jsonl >/dev/null 2>&1; then
   echo "ok    tests that could not run and then passed are no flaky tests"
 else
   echo "FAIL  tests that could not run and then passed are no flaky tests: the list follows"
   sed 's/^/      /' .review/decisions/flaky.jsonl
   FAILURES=$((FAILURES + 1))
 fi
+rm -f .review/decisions/flaky.jsonl
 e2e_check "after the repeat /qa reads what the tests came to last" 0 "check exited 0"
 e2e_land "and the run then lands" 0 "For the user to commit" .review/T-100.json "$repeated"
 e2e_repeat "work whose tests passed is reviewed again, and its pass is kept" 0 "── e2e: kept" \
@@ -819,15 +820,15 @@ reviewer_ran "so its reviewer ran"
 cp src/answer.kt "$WORK/answer.kt.passed"
 printf '// other work\n' >>src/answer.kt
 E2E_XML="$(xml shows42=failed starts)" \
-  e2e_repeat "other work is reviewed, and its tests run" 2 "E2E RED" .review/T-100.json
+  e2e_repeat "other work is reviewed, and its tests run" 7 "E2E RED" .review/T-100.json
 rm -f "$WORK/reviewer-ran"
 red_run="$(newest_run)"
 E2E_XML="$(xml shows42=failed starts)" \
-  e2e_repeat "red tests on the same work are repeated the same way" 2 \
+  e2e_repeat "red tests on the same work are repeated the same way" 7 \
   "this work is reviewed already" .review/T-100.json
 reviewer_ran "the repeat of red tests makes no review" not
 E2E_XML="$(xml shows42=failed starts)" \
-  e2e_repeat "a third red try on the same work runs" 2 "E2E RED" .review/T-100.json
+  e2e_repeat "a third red try on the same work runs" 7 "E2E RED" .review/T-100.json
 : >"$WORK/e2e-calls"
 E2E_TOUCH="$WORK/e2e-calls" E2E_XML="$(xml shows42=failed starts)" \
   e2e_repeat "a fourth red try on the same work is stopped" 6 "STOPPED — the end-to-end tests "\
@@ -848,7 +849,7 @@ e2e_repeat "--past-limit there needs the loop's reason" 1 "needs --because" .rev
 e2e_repeat "and takes no decision of the user" 1 "--user-decided is for a stop that is the user's" \
   .review/T-100.json --past-limit --user-decided
 E2E_XML="$(xml shows42=failed starts)" \
-  e2e_repeat "its reason lets it try once more" 2 "this work is reviewed already" \
+  e2e_repeat "its reason lets it try once more" 7 "this work is reviewed already" \
   .review/T-100.json --past-limit --because "the device was busy with another run"
 record_holds "the reason is kept with the repeat" "$red_run/e2e-again/3/past-limit.json" \
   '.because == "the device was busy with another run" and .user_decided == null'
@@ -856,7 +857,7 @@ record_holds "and not in the run's meta.json" "$red_run/meta.json" \
   '.past_limit == false and .stop == null and .because == null and .user_decided == null'
 for attempt in second third; do
   E2E_XML="$(xml shows42=failed starts)" \
-    e2e_repeat "a red try after the loop's reason runs ($attempt)" 2 "E2E RED" .review/T-100.json
+    e2e_repeat "a red try after the loop's reason runs ($attempt)" 7 "E2E RED" .review/T-100.json
 done
 E2E_XML="$(xml shows42=failed starts)" \
   e2e_repeat "red tries on the same work after the loop's reason are the user's" 6 \
@@ -871,7 +872,7 @@ says "and that the work does not converge" "   For the user, the work does not c
 e2e_repeat "there the loop's reason passes no more" 1 "this stop takes --user-decided" \
   .review/T-100.json --past-limit --because "the device is free now"
 E2E_XML="$(xml shows42=failed starts)" \
-  e2e_repeat "once the user decided to go on it tries once more" 2 \
+  e2e_repeat "once the user decided to go on it tries once more" 7 \
   "this work is reviewed already" .review/T-100.json --past-limit --user-decided
 record_holds "the repeat records that they decided, and no words" \
   "$red_run/e2e-again/6/past-limit.json" '.user_decided == true and .because == null'
@@ -945,7 +946,7 @@ printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
 # run's own and each repeat's, each with its own time and its own words of the cases. A try
 # of the run that is landed is never the red side: red and then green on the same work
 # proves no fix.
-for task_id in T-103 T-104 T-105 T-106 T-107; do
+for task_id in T-103 T-104 T-105 T-106 T-107 T-119; do
   printf '{"id": "%s", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
 '"exit_criteria": []}' "$task_id" >".review/$task_id.json"
   mkdir -p ".review/runs/0-qa-$task_id"
@@ -954,7 +955,7 @@ for task_id in T-103 T-104 T-105 T-106 T-107; do
 done
 cp src/answer.kt "$WORK/answer.kt"
 E2E_XML="$(xml shows42=failed starts)" \
-  e2e_repeat "the test of a /qa failure is red before its fix" 2 \
+  e2e_repeat "the test of a /qa failure is red before its fix" 7 \
   "app: failed: AnswerE2E.shows42" .review/T-103.json
 printf '// the fix\n' >>src/answer.kt
 E2E_ONLY=none E2E_EXIT=75 \
@@ -969,7 +970,7 @@ E2E_ONLY=none E2E_EXIT=75 \
   e2e_repeat "a run whose own try could not run" 75 "E2E COULD NOT RUN" .review/T-104.json
 same_run="$(newest_run)"
 E2E_XML="$(xml shows42=failed starts)" \
-  e2e_repeat "the test of a /qa failure is red in its repeat" 2 \
+  e2e_repeat "the test of a /qa failure is red in its repeat" 7 \
   "this work is reviewed already" .review/T-104.json
 e2e_repeat "and green in the next repeat on the same work" 0 "REPEATED" .review/T-104.json
 says "the repeat names the test that failed and then passed on the same work" \
@@ -1036,6 +1037,73 @@ else
 fi
 head -1 .review/decisions/flaky.jsonl >"$WORK/flaky.jsonl" \
   && cat "$WORK/flaky.jsonl" >.review/decisions/flaky.jsonl
+# What an earlier run of the same work adds to the list, and the list beside a red test.
+mkdir -p "$WORK/works/first" "$WORK/works/second/chosen"
+try_is() { # <file> <time> <status> <failed> <passed>: a record of T-1 on the work w
+  mkdir -p "$(dirname "$WORK/works/$1")"
+  jq -n --argjson time "$2" --arg status "$3" --argjson failed "$4" --argjson passed "$5" \
+    '{task: "T-1", fingerprint: "w", time: $time, status: $status,
+      reasons: [$failed[] | "app: failed: \(.)"],
+      results: {app: {failed: $failed, passed: $passed}}}' >"$WORK/works/$1"
+}
+try_is first/e2e.json 100 red '["AnswerE2E.opens"]' '[]'
+try_is second/chosen/e2e.json 200 pass '[]' '["AnswerE2E.opens"]'
+try_is second/e2e.json 201 waiting '[]' '[]'
+flaky_of() { ( . "$LIB_DIR/common.sh"; run_flaky_tests "$WORK/works/$1" ) >"$WORK/flaky.out" 2>&1; }
+flaky_of second
+says "a test red in one run and green in the next on the same work is flaky" \
+  '{"platform":"app","test":"AnswerE2E.opens"}' "$WORK/flaky.out"
+flaky_of first
+never_says "and the run it failed in finds nothing in the later one" "opens" "$WORK/flaky.out"
+try_is third/e2e.json 300 pass '[]' '["AnswerE2E.opens"]'
+flaky_of third
+never_says "nor does a later pass count the same failure again" "opens" "$WORK/flaky.out"
+try_is third/e2e-again/1/e2e.json 301 red '["AnswerE2E.opens"]' '[]'
+printf '{"platform": "app", "test": "AnswerE2E.opens", "time": "then"}\n' >"$WORK/works/list"
+again_on() { ( . "$LIB_DIR/common.sh"; red_beside_list "$WORK/works/$1" "$WORK/works/list" ) \
+  >"$WORK/flaky.out" 2>&1; }
+again_on first
+check "a listed test red for the first time on the work is run again" 0 \
+  "flaky: app: AnswerE2E.opens" $? "$WORK/flaky.out"
+again_on third
+check "red once more on the same work it is not" 1 "flaky: app: AnswerE2E.opens" $? \
+  "$WORK/flaky.out"
+try_is zeroth/chosen/e2e.json 50 red '["OtherE2E.starts"]' '[]'
+try_is zeroth/e2e.json 51 waiting '[]' '[]'
+again_on first
+check "tests before the review that let it go on were not red" 0 \
+  "flaky: app: AnswerE2E.opens" $? "$WORK/flaky.out"
+rm -r "$WORK/works/zeroth"
+jq '.reasons += ["app: named but did not run: AnswerE2E.closes"]' "$WORK/works/first/e2e.json" \
+  >"$WORK/e2e.other" && cp "$WORK/e2e.other" "$WORK/works/first/e2e.json"
+again_on first
+check "nor where something else is red beside it" 1 "flaky: app: AnswerE2E.opens" $? \
+  "$WORK/flaky.out"
+sed 's/"w"/"w2"/' "$WORK/works/second/e2e.json" >"$WORK/e2e.other" \
+  && cp "$WORK/e2e.other" "$WORK/works/second/e2e.json"
+flaky_of second
+never_says "nor is it flaky on other work" "opens" "$WORK/flaky.out"
+printf '// more\n' >>src/answer.kt
+E2E_XML="$(xml shows42=failed starts)" \
+  e2e_repeat "a flaky test is red again on other work" 7 "app: failed: AnswerE2E.shows42" \
+  .review/T-119.json
+says "its history stands beside it" \
+  "   flaky: app: AnswerE2E.shows42 failed and then passed on the same work 1 time(s), last " \
+  "$WORK/run.log"
+says "and the same work is run again first" \
+  "   The loop goes on: run review.sh again on this work before anything is changed" "$WORK/run.log"
+printf '// of no task\n' >>src/answer.kt
+E2E_XML="$(xml shows42=failed starts)" REVIEWER_CMD="cat $WORK/reviewer.json #" \
+  MAINTAINER_CMD="cat $WORK/maintainer.json #" "$LIB_DIR/review.sh" >"$WORK/run.log" 2>&1
+check "a flaky test is red in a run of no task" 7 "app: failed: AnswerE2E.shows42" $? \
+  "$WORK/run.log"
+never_says "whose reds nobody counts: it is not sent to run again" "before anything is changed" \
+  "$WORK/run.log"
+printf '// and more\n' >>src/answer.kt
+E2E_XML="$(xml shows42=failed starts=failed)" \
+  e2e_repeat "a red test beside it that is on no list" 7 "AnswerE2E.starts" .review/T-119.json
+never_says "sends the work back" "before anything is changed" "$WORK/run.log"
+cp "$WORK/answer.kt" src/answer.kt
 e2e_land "red, then green in tries of the run that is landed is not proven" 3 \
   "a /qa failure without an end-to-end test seen red, then green: TC-001" \
   .review/T-104.json "$same_run"
@@ -1050,7 +1118,7 @@ E2E_ONLY=none E2E_EXIT=75 \
   .review/T-105.json
 red_run="$(newest_run)"
 E2E_XML="$(xml shows42=failed starts)" \
-  e2e_repeat "its test is red in the repeat" 2 "this work is reviewed already" \
+  e2e_repeat "its test is red in the repeat" 7 "this work is reviewed already" \
   .review/T-105.json
 sed 's/it shows 42\./it shows a number./' "$WORK/test-cases.md" >qa/test-cases.md
 printf '// the fix\n' >>src/answer.kt
@@ -1065,7 +1133,7 @@ E2E_ONLY=none E2E_EXIT=75 \
   e2e_repeat "a run of another task with the same /qa failure could not run" 75 \
   "E2E COULD NOT RUN" .review/T-106.json
 E2E_XML="$(xml shows42=failed starts)" \
-  e2e_repeat "and its test is red in the repeat" 2 "this work is reviewed already" \
+  e2e_repeat "and its test is red in the repeat" 7 "this work is reviewed already" \
   .review/T-106.json
 printf '// the fix\n' >>src/answer.kt
 e2e_repeat "the fix in a task of its own passes" 0 "CLEAN — gates green" .review/T-107.json
@@ -1394,7 +1462,7 @@ arrives() {
   done
 }
 : >"$WORK/stamps"
-E2E_SLEEP=3 E2E_STAMPS="$WORK/stamps" held_start "$repository" "$WORK/first.log" --again
+E2E_SLEEP=8 E2E_STAMPS="$WORK/stamps" held_start "$repository" "$WORK/first.log" --again
 first_pid="$held_pid"
 stamped "android start" || fail_setup "the first run's tests did not start"
 E2E_SLEEP=3 E2E_STAMPS="$WORK/stamps" held_review "$copy" "$WORK/second.log" --again
@@ -1640,7 +1708,7 @@ check "a harness that ends within E2E_TIMEOUT passes" 0 "── e2e: pass on and
 never_says "and its platform is not one whose hold cannot be made" "the hold cannot be made" \
   "$WORK/run.log"
 E2E_XML="$(xml shows42=failed starts)" held_review "$repository" "$WORK/run.log" --again
-check "one whose test failed within E2E_TIMEOUT is red, the test named" 2 \
+check "one whose test failed within E2E_TIMEOUT is red, the test named" 7 \
   "android: failed: AnswerE2E.shows42" $? "$WORK/run.log"
 printf 'E2E_LOCK=off\n' >>.review/land.conf
 held_review "$repository" "$WORK/run.log" --again
@@ -1672,7 +1740,7 @@ record_holds "and never passes" "$(newest_run)/e2e.json" \
 never_says "and is no missing harness either" "NO E2E HARNESS" "$WORK/run.log"
 E2E_HANG=60 E2E_XML="$(xml shows42=failed starts)" held_review "$repository" "$WORK/run.log" \
   --again
-check "one stopped after a test failed is red, the test named" 2 \
+check "one stopped after a test failed is red, the test named" 7 \
   "android: failed: AnswerE2E.shows42" $? "$WORK/run.log"
 says "and the stop said" \
   "android: .review/e2e.sh did not end in 2 s (E2E_TIMEOUT) and was stopped" "$WORK/run.log"
@@ -2000,10 +2068,10 @@ E2E_XML="$(xml shows42 starts)" \
   e2e_review "the same report for two platforms is no harness" 1 \
   "ios: a report is the same file as one of android" .review/T-006.json
 E2E_XML_ios="$(xml shows42=skipped starts)" \
-  e2e_review "a named test skipped on one platform is red" 2 \
+  e2e_review "a named test skipped on one platform is red" 7 \
   "ios: named but did not pass: AnswerE2E.shows42" .review/T-006.json
 E2E_XML_ios="$(xml starts)" \
-  e2e_review "a named test missing on a platform that runs its class is red" 2 \
+  e2e_review "a named test missing on a platform that runs its class is red" 7 \
   "ios: named but did not run: AnswerE2E.shows42" .review/T-006.json
 cp qa/test-cases.md "$WORK/test-cases.md"
 printf -- '- **TC-003 Empty folder.** — e2e: `com.disk.FileListE2E.emptyFolder`, %s\n' \
@@ -2022,16 +2090,16 @@ rm -rf app
 # Reading the JUnit XML.
 E2E_XML="$(printf '<testsuite>\r\n<testcase\r\n classname="AnswerE2E" name="shows42">'\
 '<failure/></testcase>\r\n<testcase classname="AnswerE2E" name="starts"/>\r\n</testsuite>')" \
-  e2e_review "a failure in a report with CRLF line ends is red" 2 \
+  e2e_review "a failure in a report with CRLF line ends is red" 7 \
   "app: failed: AnswerE2E.shows42" .review/T-006.json
 E2E_XML='<testsuite><!-- <testcase classname="AnswerE2E" name="shows42"/> -->'\
 '<testcase classname="AnswerE2E" name="starts"/></testsuite>' \
-  e2e_review "a testcase in a comment never ran" 2 "named but did not pass: AnswerE2E.shows42" \
+  e2e_review "a testcase in a comment never ran" 7 "named but did not pass: AnswerE2E.shows42" \
   .review/T-006.json
 E2E_XML='<testsuite><testcase classname="AnswerE2E" name="shows42"><system-out>'\
 '<![CDATA[log: </testcase> <done>]]></system-out><failure/></testcase>'\
 '<testcase classname="AnswerE2E" name="starts"/></testsuite>' \
-  e2e_review "a failure after output that holds </testcase> is red" 2 \
+  e2e_review "a failure after output that holds </testcase> is red" 7 \
   "app: failed: AnswerE2E.shows42" .review/T-006.json
 cp qa/test-cases.md "$WORK/test-cases.md"
 cat >>qa/test-cases.md <<'EOF'
@@ -2068,7 +2136,7 @@ awk 'BEGIN {
   >"$WORK/big.xml"
 started=$SECONDS
 E2E_REPORT="$WORK/big.xml" \
-  e2e_review "a report with megabytes of output is read whole" 2 \
+  e2e_review "a report with megabytes of output is read whole" 7 \
   "app: failed: AnswerE2E.shows42" .review/T-006.json
 if [ $((SECONDS - started)) -le 20 ]; then
   echo "ok    a report of $(wc -c <"$WORK/big.xml" | tr -d ' ') bytes is read in "\
@@ -2083,17 +2151,17 @@ fi
 printf '# Test cases\n\n1. **TC-001 Answer.** It shows 42. — e2e: `AnswerE2E.shows42`\n'\
 '2. **TC-002 Start.** — e2e: `AnswerE2E.starts`\n' >qa/test-cases.md
 E2E_XML="$(xml shows42=skipped starts)" \
-  e2e_review "a case in a numbered list is a case" 2 "named but did not pass: AnswerE2E.shows42" \
+  e2e_review "a case in a numbered list is a case" 7 "named but did not pass: AnswerE2E.shows42" \
   .review/T-006.json
 printf '# Test cases\n\n- **TC-001 Answer.** It shows 42. — e2e: AnswerE2E.shows42\n'\
 '- **TC-002 Start.** — e2e: AnswerE2E.starts\n' >qa/test-cases.md
 E2E_XML="$(xml shows42=skipped starts)" \
-  e2e_review "a mark without backticks names its test" 2 \
+  e2e_review "a mark without backticks names its test" 7 \
   "named but did not pass: AnswerE2E.shows42" .review/T-006.json
 printf '# Test cases\n\n- **TC-001 Answer.** It shows 42. — e2e: `AnswerE2E.shows42` and %s\n' \
   '`AnswerE2E.starts`' >qa/test-cases.md
 E2E_XML="$(xml shows42 starts=skipped)" \
-  e2e_review "every test of a mark joined by and is named" 2 \
+  e2e_review "every test of a mark joined by and is named" 7 \
   "named but did not pass: AnswerE2E.starts" .review/T-006.json
 printf '# Test cases\n\n- **TC-001 Answer.** It shows 42. — e2e: `AnswerE2E.\n  shows42`\n' \
   >qa/test-cases.md
@@ -2108,12 +2176,12 @@ cp "$WORK/test-cases.md" qa/test-cases.md
 # in the run to be skipped.
 printf '// see "T-999: TC-001"\n' >src/notes.kt
 E2E_XML="$(xml starts)" \
-  e2e_review "a skip tag that sits on no test skips nothing" 2 \
+  e2e_review "a skip tag that sits on no test skips nothing" 7 \
   "named but did not pass: AnswerE2E.shows42" .review/T-006.json
 rm src/notes.kt
 printf 'class AnswerE2E { @Ignore("T-017: TC-001") fun shows42() {} }\n' >src/AnswerE2E.kt
 E2E_XML="$(xml starts)" \
-  e2e_review "a test skipped for a task is still in the run" 2 \
+  e2e_review "a test skipped for a task is still in the run" 7 \
   "named but did not pass: AnswerE2E.shows42" .review/T-006.json
 printf 'class AnswerE2E { @Ignore("T-017:TC-001 Android shows filesDir") fun shows42() {} }\n' \
   >src/AnswerE2E.kt
@@ -2238,7 +2306,7 @@ rm "$run_of_t007/escalations-answered.json"
 sed 's/`AnswerE2E.shows42`/`AnswerE2E.shows42`, `AnswerE2E.shows43`/' "$WORK/test-cases.md" \
   >qa/test-cases.md
 E2E_XML="$(xml shows42 starts shows43=failed)" \
-  e2e_review "the test of a /qa failure fails before the fix" 2 \
+  e2e_review "the test of a /qa failure fails before the fix" 7 \
   "app: failed: AnswerE2E.shows43" .review/T-007.json
 E2E_XML="$(xml shows42 starts shows43)" \
   e2e_review "the test of a /qa failure passes after the fix" 0 "CLEAN — gates green" \
@@ -2261,7 +2329,7 @@ E2E_XML="$(xml shows42=skipped starts)" \
 e2e_land "a deferred /qa failure never seen red refuses" 3 "seen red, then green: TC-001" \
   .review/T-004.json "$last_run"
 E2E_XML="$(xml shows42=failed starts)" \
-  e2e_review "the test of a deferred /qa failure fails" 2 "app: failed: AnswerE2E.shows42" \
+  e2e_review "the test of a deferred /qa failure fails" 7 "app: failed: AnswerE2E.shows42" \
   .review/T-004.json
 E2E_XML="$(xml shows42=skipped starts)" \
   e2e_review "the test of a deferred /qa failure is skipped" 0 "CLEAN — gates green" \
@@ -2322,7 +2390,7 @@ rm "$last_run/escalations-answered.json"
 
 new_task T-010
 E2E_XML="$(xml shows42=failed starts)" \
-  e2e_review "a test of a case fails before /qa has checked the task" 2 \
+  e2e_review "a test of a case fails before /qa has checked the task" 7 \
   "app: failed: AnswerE2E.shows42" .review/T-010.json
 e2e_review "and passes after its fix" 0 "CLEAN — gates green" .review/T-010.json
 printf '{"task": "T-010", "failures": [{"case": "TC-001"}]}' >.review/runs/0-qa-T-010/qa.json
@@ -2704,7 +2772,7 @@ never_says "and asks nothing" "For the user, what" "$WORK/land.log"
 # on other work, and so is a case whose test was never seen red.
 new_task T-031 '[{"case": "TC-001"}]'
 E2E_XML="$(xml shows42=failed starts)" \
-  e2e_review "the test of a case that is then reworded fails first" 2 \
+  e2e_review "the test of a case that is then reworded fails first" 7 \
   "app: failed: AnswerE2E.shows42" .review/T-031.json
 red_run="$last_run"
 words_digest() { ( . "$LIB_DIR/common.sh"; printf '%s' "$1" | sha256_stdin ); }
@@ -2740,12 +2808,12 @@ e2e_land "with the words as they were when its test failed, the task lands" 0 \
 # runs is compared with the first.
 new_task T-041 '[{"case": "TC-001"}]'
 E2E_XML="$(xml shows42=failed starts)" \
-  e2e_review "the test of a case that is reworded before a second red run fails first" 2 \
+  e2e_review "the test of a case that is reworded before a second red run fails first" 7 \
   "app: failed: AnswerE2E.shows42" .review/T-041.json
 first_red_run="$last_run"
 sed 's/it shows 42\./it shows a number./' "$WORK/test-cases.md" >qa/test-cases.md
 E2E_XML="$(xml shows42=failed starts)" \
-  e2e_review "reworded, its test fails once more" 2 "app: failed: AnswerE2E.shows42" \
+  e2e_review "reworded, its test fails once more" 7 "app: failed: AnswerE2E.shows42" \
   .review/T-041.json
 e2e_review "and then passes" 0 "CLEAN — gates green" .review/T-041.json
 e2e_land "a case reworded between two red runs proves nothing" 3 \
@@ -2775,7 +2843,7 @@ else
 fi
 sed 's/it shows 42\./it shows a number./' "$WORK/test-cases.md" >qa/test-cases.md
 E2E_XML="$(xml shows42=failed starts)" \
-  e2e_review "the test of a case reworded before its first red run fails" 2 \
+  e2e_review "the test of a case reworded before its first red run fails" 7 \
   "app: failed: AnswerE2E.shows42" .review/T-042.json
 e2e_review "and passes after the fix" 0 "CLEAN — gates green" .review/T-042.json
 words_changed="whose words changed since /qa failed it: TC-001 (as recorded in 0-qa-T-042-failed)"
@@ -2793,7 +2861,7 @@ qa_record T-042 again '{"failures": [{"case": "TC-001"}], "work": "w2"}'
 qa_says "a later /qa that sharpens the case and fails it again says whose it is" 0 \
   "   The loop goes on: fix TC-001" .review/runs/0-qa-T-042-again
 E2E_XML="$(xml shows42=failed starts)" \
-  e2e_review "the test of the sharpened case fails" 2 "app: failed: AnswerE2E.shows42" \
+  e2e_review "the test of the sharpened case fails" 7 "app: failed: AnswerE2E.shows42" \
   .review/T-042.json
 e2e_review "and the sharpened case passes after its fix" 0 "CLEAN — gates green" \
   .review/T-042.json
@@ -2816,7 +2884,7 @@ else
 fi
 new_task T-032 '[{"case": "TC-001"}]'
 E2E_XML="$(xml shows42=failed starts)" \
-  e2e_review "the test of a case whose mark then grows fails first" 2 \
+  e2e_review "the test of a case whose mark then grows fails first" 7 \
   "app: failed: AnswerE2E.shows42" .review/T-032.json
 sed 's/`AnswerE2E.shows42`/`AnswerE2E.shows42`, `AnswerE2E.shows43`/' "$WORK/test-cases.md" \
   >qa/test-cases.md
@@ -2829,7 +2897,7 @@ cp "$WORK/test-cases.md" qa/test-cases.md
 
 new_task T-033 '[{"case": "TC-001"}]'
 E2E_XML="$(xml shows42=failed starts)" \
-  e2e_review "the test of a case that then gets a note fails first" 2 \
+  e2e_review "the test of a case that then gets a note fails first" 7 \
   "app: failed: AnswerE2E.shows42" .review/T-033.json
 cat >qa/test-cases.md <<'CASES'
 # Test cases
@@ -3100,7 +3168,7 @@ says "the tests of the marks are read as before" \
   "the tests: AnswerE2E.shows42 AnswerE2E.starts AnswerE2E.shows43 " "$WORK/words.log"
 new_task T-045 '[{"case": "TC-001"}]'
 E2E_XML="$(xml shows42=failed starts shows43)" \
-  e2e_review "the test of a case with words after its mark fails first" 2 \
+  e2e_review "the test of a case with words after its mark fails first" 7 \
   "app: failed: AnswerE2E.shows42" .review/T-045.json
 sed -i.bak 's/ — it shows 42\./ — it shows a number./' qa/test-cases.md && rm qa/test-cases.md.bak
 E2E_XML="$(xml shows42 starts shows43)" \
@@ -3500,25 +3568,25 @@ never_says "the first time after another end is no question" "the user" "$WORK/r
 green_gates
 export E2E_XML
 E2E_XML="$(xml shows42=failed starts)"
-on_the_way 2 T-089 new -
+on_the_way 7 T-089 new -
 on_the_way 3 T-089 new 3
-on_the_way 2 T-089 new -
+on_the_way 7 T-089 new -
 on_the_way 3 T-089 new 40
-on_the_way 2 T-089 new -
+on_the_way 7 T-089 new -
 round "tests red three times, with runs between whose tests wait, stop the next run" 6 \
   "STOPPED — T-089 ended the same way in 3 runs in a row, each after a change of the work; "\
 "nothing ran." T-089 new -
 on_the_way 3 T-089 new 70 --past-limit --because "the screen is drawn before the answer comes"
-on_the_way 2 T-089 new -
+on_the_way 7 T-089 new -
 on_the_way 3 T-089 new 20
-on_the_way 2 T-089 new -
-on_the_way 2 T-089 new -
+on_the_way 7 T-089 new -
+on_the_way 7 T-089 new -
 round "three more after a pass whose tests waited are the user's" 6 \
   "NOT CONVERGING — T-089 ended the same way in 3 more runs in a row, each after a change of "\
 "the work" T-089 new -
 # The user's decision holds while the tests of the fix have not run, and no longer.
 on_the_way 3 T-089 new 60 --past-limit --user-decided
-on_the_way 2 T-089 new -
+on_the_way 7 T-089 new -
 round "the same tests red after the user's pass are the user's again" 6 "NOT CONVERGING" \
   T-089 new -
 unset E2E_XML
@@ -3563,7 +3631,7 @@ no_device='<testsuite hostname="app"><testcase classname="AnswerE2E" name="shows
 '<failure message="no device"/></testcase><testcase classname="AnswerE2E" name="starts"/>'\
 '</testsuite>'
 for attempt in first second third; do
-  E2E_XML="$no_device" E2E_EXIT=1 on_the_way 2 T-085 new -
+  E2E_XML="$no_device" E2E_EXIT=1 on_the_way 7 T-085 new -
 done
 round "end-to-end tests that failed the same way through changes of the work stop the fourth run" \
   6 "STOPPED — T-085 ended the same way in 3 runs in a row, each after a change" \
@@ -3574,10 +3642,10 @@ says "it names the tests that stayed red" \
 says "tests that ran and failed are the loop's to find the cause of, the first time" \
   "   The loop goes on: the changes between those runs did not move it" "$WORK/run.log"
 never_says "a device that went away under the tests is no question" "the user" "$WORK/run.log"
-E2E_XML="$no_device" E2E_EXIT=1 on_the_way 2 T-085 same - --past-limit \
+E2E_XML="$no_device" E2E_EXIT=1 on_the_way 7 T-085 same - --past-limit \
   --because "the emulator had gone away and is booted again"
 for attempt in first second third; do
-  E2E_XML="$no_device" E2E_EXIT=1 on_the_way 2 T-085 new -
+  E2E_XML="$no_device" E2E_EXIT=1 on_the_way 7 T-085 new -
 done
 round "the same tests red three more times after the loop's reason are the user's" 6 \
   "NOT CONVERGING — T-085 ended the same way in 3 more runs in a row, each after a change" \
@@ -5528,7 +5596,7 @@ rm -r qa
 pr_work
 pr_land "new work on the pull request whose tests will be red" 0 "landed T-001"
 E2E_XML="$(xml shows42=failed starts)" pr_review \
-  "red tests fail their own status, not the review's" 2 "E2E RED"
+  "red tests fail their own status, not the review's" 7 "E2E RED"
 holds "the review of red tests shows green" status_is loop/review success
 holds "and the red tests fail" status_is loop/e2e-app failure
 cp "$run/e2e.json" "$WORK/e2e.whole.json"
@@ -8504,7 +8572,7 @@ printf 'fun answer() = 43\n' >src/answer.kt
 chosen_review "a change of no test runs the whole set alone, after the review" 0 "CLEAN"
 asked_for "the harness is called once, for all" all
 printf 'broken\n' >>e2e/AnswerE2E.kt
-chosen_review "a test the work changed fails before the review" 2 \
+chosen_review "a test the work changed fails before the review" 7 \
   "E2E RED — no review. Failing among the chosen tests:"
 asked_for "only the tests of the changed file were asked for" \
   "app.AnswerE2E.opens app.AnswerE2E.works"
@@ -8516,7 +8584,7 @@ else
   FAILURES=$((FAILURES + 1))
 fi
 run_records "the run ends with red tests and counts no review" \
-  '.end == "e2e-red" and .exit == 2 and .count == null'
+  '.end == "e2e-red" and .exit == 7 and .count == null'
 timed_stages "its time names the red tests" "gates pass, chosen-tests red"
 "$LIB_DIR/land.sh" --task-file .review/T-300.json --run "$(newest_run)" >"$WORK/land.log" 2>&1
 check "such a run does not land" 3 "this is not a completed review run" $? "$WORK/land.log"
@@ -8538,10 +8606,10 @@ timed_stages "nor is it timed, and the triage is" \
 printf 'broken\n' >>e2e/OtherE2E.kt
 git add e2e/OtherE2E.kt && git commit -q -m "another task broke it" || fail_setup "chosen commit"
 printf 'fun answer() = 45\n' >src/answer.kt
-chosen_review "a failing test the work did not change is found by the whole set" 2 \
+chosen_review "a failing test the work did not change is found by the whole set" 7 \
   "app: failed: app.OtherE2E.works"
 printf 'fun answer() = 46\n' >src/answer.kt
-chosen_review "and is asked for before the next review" 2 "E2E RED — no review."
+chosen_review "and is asked for before the next review" 7 "E2E RED — no review."
 asked_for "with the tests of the work" \
   "app.AnswerE2E.opens app.AnswerE2E.works app.OtherE2E.works"
 git mv e2e/OtherE2E.kt e2e/ElseE2E.kt && printf 'a test\n' >e2e/ElseE2E.kt \
@@ -8555,7 +8623,7 @@ says "that is said" "the chosen tests did not run; the review goes on" "$chosen_
 git add e2e src && git commit -q -m "the work so far" || fail_setup "chosen commit"
 printf 'broken\n' >e2e/FreshE2E.kt
 printf -- '- **TC-002 Fresh.** It works. — e2e: `FreshE2E.works`\n' >>qa/test-cases.md
-chosen_review "a test that never ran is asked for once a case names it" 2 "E2E RED — no review."
+chosen_review "a test that never ran is asked for once a case names it" 7 "E2E RED — no review."
 asked_for "by the name of the case" "FreshE2E.works"
 says "and its failure is known by its whole name" "   app: failed: app.FreshE2E.works" \
   "$chosen_notes/run.log"
@@ -8751,13 +8819,13 @@ git checkout -q -- qa/test-cases.md
 kind_case "another task keeps no pass of this one" 0 "e2e: pass" T-206 bugfix -
 printf 'fun answer() = 44\n' >src/answer.kt
 E2E_XML="$(xml shows42=failed starts)" \
-  kind_case "a later change of the app runs them, and they are red" 2 "E2E RED" T-201 bugfix -
+  kind_case "a later change of the app runs them, and they are red" 7 "E2E RED" T-201 bugfix -
 printf 'fun answer() = 43\n' >src/answer.kt
 kind_case "the app as it was when they passed keeps that pass" 0 "e2e: kept" T-201 bugfix -
 E2E_XML="$(xml shows42=failed starts)" REVIEWER_CMD="cat $WORK/reviewer.json #" \
   MAINTAINER_CMD="cat $WORK/maintainer.json #" \
   "$LIB_DIR/review.sh" --task-file .review/T-201.json --again >"$WORK/run.log" 2>&1
-check "tests that passed on this app are red on it when run again" 2 "E2E RED" $? "$WORK/run.log"
+check "tests that passed on this app are red on it when run again" 7 "E2E RED" $? "$WORK/run.log"
 kind_case "then no pass is kept: the newest try says red" 0 "e2e: pass" T-201 bugfix -
 printf 'x\n' >src/new.kt
 kind_case "a new file of the app runs them" 0 "e2e: pass" T-201 bugfix -

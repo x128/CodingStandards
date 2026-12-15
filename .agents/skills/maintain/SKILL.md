@@ -114,7 +114,8 @@ no step 8. At `on` it commits on the branch the checkout is on, which may not be
 | Script | Exit code | Meaning | Next |
 |---|---|---|---|
 | `review.sh` | 0 | clean | step 6 |
-| | 2 | the checks or the end-to-end tests are red | fix; at the pull request levels land; review again |
+| | 2 | the checks are red | fix; at the pull request levels land; review again |
+| | 7 | the end-to-end tests are red | the same, unless its last line says to run it again |
 | | 3 | accepted findings | step 5 |
 | | 4 | questions the review could not settle | answer each, see below |
 | | 5 | the review is unusable | run it again |

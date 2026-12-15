@@ -1736,27 +1736,66 @@ run_e2e_record() {
   printf '%s' "${newest:-$1/e2e.json}"
 }
 
-# A flaky end-to-end test, by the records alone: on the same work — the tries of one run,
-# above — it failed in one try and passed in a later one, on the same platform.
+try_of_work() {
+  local record="$1" filter="$2" passed=false; shift 2
+  case "$record" in
+    */chosen/e2e.json) json_holds '.chosen == true' "${record%/chosen/*}/e2e.json" || passed=true ;;
+  esac
+  jq -c --argjson passed "$passed" "$@" \
+    "$filter"' | if $passed then .status = "chosen" else . end' "$record" 2>/dev/null
+}
+
+# Every try of a run's end-to-end tests, and before them those that earlier runs of the task
+# made on the same work, as a JSON array in the order they ran, each {own, time, status,
+# reasons, results}: `own` is a try of this run, its tests chosen before the review among them.
+# The records say the order, by their own time: a copied folder keeps it. Tests chosen before
+# the review that let it go on were not red, whatever else the report of their run held.
+tries_on_work() {
+  local own first task work record
+  own="$([ ! -f "$1/chosen/e2e.json" ] || echo "$1/chosen/e2e.json"; run_e2e_tries "$1")"
+  first="$(printf '%s\n' "$own" | tail -1)"
+  [ -n "$first" ] || { echo '[]'; return 0; }
+  task="$(jq -r '.task | strings' "$first" 2>/dev/null)"
+  work="$(jq -r '.fingerprint | strings' "$first" 2>/dev/null)"
+  { printf '%s\n' "$own" | while IFS= read -r record; do
+      try_of_work "$record" '. + {own: true}' || echo '{"own": true}'
+    done
+    [ -z "$task" ] || [ -z "$work" ] || grep -lF -- "$work" "${1%/*}"/*/e2e.json \
+        "${1%/*}"/*/chosen/e2e.json "${1%/*}"/*/e2e-again/*/e2e.json 2>/dev/null \
+      | while IFS= read -r record; do
+          case "$record" in "$1"/*) continue ;; esac
+          try_of_work "$record" 'select(.task == $task and .fingerprint == $work) | .own = false' \
+            --arg task "$task" --arg work "$work"
+        done
+    :
+  } | jq -sc '([.[] | select(.own) | .time | numbers] | min) as $began
+    | (map(select((.own | not) and $began != null and ((.time | numbers) // $began) < $began))
+       | sort_by(.time)) + map(select(.own))
+    | map({own, time, status, reasons, results: ((.results | objects) // {})})'
+}
+# A flaky end-to-end test, by these records alone: it passed in a try of this run, and in the
+# last try before that one that ran it, on the same platform and the same work, it failed.
 # run_flaky_tests <run> prints them, one {platform, test} a line. flaky_noted <run> <task-id>
 # <list> writes those the list has not for this run into the project's list of such tests,
 # one line a test — {time, task, run, platform, test} — and prints each line it wrote with
 # `times`, how often the list now holds the test on the platform. The list is a record of
-# the loop (RECORDS): nothing reads it to pass or to fail a test. A line of it that is no
-# record is passed over. What it writes first goes beside the list under this script's own
-# number, so that two runs at once write each its own.
+# the loop (RECORDS): no test passes or fails by it, only the words beside a red one are read
+# from it (red_beside_list). A line of it that is no record is passed over. What it writes
+# first goes beside the list under this script's own number, so that two runs at once write
+# each its own.
 run_flaky_tests() {
-  local record
-  run_e2e_tries "$1" | while IFS= read -r record; do
-      jq -c '(.results // {}) | objects' "$record" 2>/dev/null || echo '{}'
-    done | jq -sc '
+  local tries
+  tries="$(tries_on_work "$1")" || return 1
+  printf '%s' "$tries" | jq -c '
+    def ran($platform; $how): (.results[$platform] | objects | .[$how] | arrays) // [];
     . as $tries
-    | [range(0; length) as $later | range(0; $later) as $earlier
-       | $tries[$later] | to_entries[] | .key as $platform
-       | (.value | objects | (.passed // []) | arrays)[] as $test
-       | select(any(($tries[$earlier][$platform] | objects | (.failed // []) | arrays)[];
-                    . == $test))
-       | {platform: $platform, test: $test}]
+    | [range(0; length) as $later | select($tries[$later].own)
+       | $tries[$later].results | keys_unsorted[] as $platform
+       | ($tries[$later] | ran($platform; "passed"))[] as $test
+       | ([$tries[:$later][]
+           | if ran($platform; "failed") | any(. == $test) then "failed"
+             elif ran($platform; "passed") | any(. == $test) then "passed" else empty end] | last)
+       | select(. == "failed") | {platform: $platform, test: $test}]
     | unique[]'
 }
 flaky_noted() {
@@ -1781,6 +1820,39 @@ flaky_noted() {
   named=$?
   rm -f "$list.$$"
   return "$named"
+}
+
+# What the list says of the tests that are red in the newest try of <run>: red_beside_list
+# <run> <list> prints a line for each that is on it. It fails unless running the same work
+# again is the next step: nothing but failed tests is red, each is on the list, and the work
+# was red for the first time.
+red_beside_list() {
+  local known said tries
+  tries="$(tries_on_work "$1")" || return 1
+  known="$(jq -Rc 'fromjson? | objects | select((.test | type) == "string")' "$2" 2>/dev/null \
+    | jq -sc 'group_by([.platform, .test])
+        | map({platform: .[0].platform, test: .[0].test, times: length, last: last.time})')"
+  said="$(printf '%s' "$tries" | jq -c --argjson known "${known:-[]}" "$JQ_HIT"'
+    . as $tries | last // {} | select(.status == "red") | . as $newest
+    | [.results | to_entries[] | .key as $platform
+       | (.value | objects | (.failed // []) | arrays)[] | {platform: $platform, test: .}] as $red
+    | [$red[] | . as $one
+       | [$known[] | select(.platform == $one.platform and .test == $one.test)][0] | values]
+      as $listed
+    | ([$listed[] | "\(.platform): failed: \(.test)"]
+       + [$listed[] | "\(.platform): .review/e2e.sh exited "]) as $words
+    | {again: (($listed | length) > 0 and ($listed | length) == ($red | length)
+         and all(($newest.reasons // [])[]; . as $reason
+                 | any($words[]; . as $word | $reason | startswith($word))
+                   or ($reason | startswith("named but did not pass: ")
+                       and (ltrimstr("named but did not pass: ") as $mark
+                            | any($listed[].test; hit($mark)))))
+         and ([$tries[] | select(.status == "red") | .time] | unique | length) == 1),
+       lines: [$listed[] | "   flaky: \(.platform): \(.test) failed and then passed on the same "
+         + "work \(.times) time(s), last \(.last)"]}')" || return 1
+  [ -n "$said" ] || return 1
+  printf '%s' "$said" | jq -r '.lines[]'
+  [ "$(printf '%s' "$said" | jq '.again')" = true ]
 }
 
 # What a review run came to, in a few words: the review's words, and after them, when the
