@@ -20,8 +20,10 @@
 #
 # Without --base, reviews the uncommitted work — exactly what land.sh commits.
 # A review is made once for the work: where the newest run of the task reviewed the work as
-# it is now and its end-to-end tests have not passed, the run repeats only those tests, in
+# it is now and its end-to-end tests ran and have not passed, the run repeats only those, in
 # that run — no review, no run folder, no count. --again reviews the work all the same.
+# New work that changed only documents since the task's tests passed is reviewed, and its
+# tests are not run again: their pass is kept (e2e-gate.sh). With --again they run.
 # A test that failed and then passed in tries on the same work is flaky: the repeat names it
 # and writes it into .review/decisions/flaky.jsonl, the project's list of such tests.
 # A review after fixes reads what changed since the review before it, with the whole
@@ -32,8 +34,8 @@
 # then posted there (pr-post.sh run). --dry-run reviews the uncommitted work, as at
 # push, and posts nothing.
 #
-# Exit codes — the review's own first, then the end-to-end tests', which run after the
-# review and whatever they come to; the last lines of the run say both:
+# Exit codes — the review's own first, then the end-to-end tests', which run after a review
+# that accepts no finding; the last lines of the run say both:
 #   0  clean — gates green, nothing accepted above the threshold, end-to-end tests passed
 #      or, for a change that reaches none of E2E_PATHS of land.conf, not run
 #   2  gates red — no LLM review; or end-to-end tests red — the review is made all the
@@ -752,12 +754,13 @@ THRESHOLD="$(read_conf "$REVIEW_DIR/land.conf" THRESHOLD major)"
 
 # A review is made once for the work. Where the newest run of the task made its review of
 # the work as it is now — the same tree, task file, threshold, base, merge base and pull
-# request — and its end-to-end tests have not passed (a change that reached none of
-# E2E_PATHS ran none, and is passed), this run repeats only those tests, in
-# that run: no run folder, no gates, no review, no count, and none of the stops above. Each
-# repeat goes into a folder of its own beside the run's files, <run>/e2e-again/<n>, and the
-# run's own e2e.json stays as it was (run_e2e_record, common.sh). The run's meta.json takes
-# the new end and exit, nothing else of it changes. --again makes a review all the same.
+# request — and its end-to-end tests ran and have not passed, this run repeats only those
+# tests (there are none to repeat where the change reached none of E2E_PATHS, or where the
+# tests wait, since the review accepted findings), in that run: no run folder, no gates, no
+# review, no count, and none of the stops above. Each repeat goes into a folder of its own
+# beside the run's files, <run>/e2e-again/<n>, and the run's own e2e.json stays as it was
+# (run_e2e_record, common.sh). The run's meta.json takes the new end and exit, nothing else
+# of it changes. --again makes a review all the same.
 #
 # The repeats are bounded: E2E_TRIES tries in a row on the same work that end the same way
 # — red, or with tests that could not run (the environment, no test that ran, no working
@@ -771,9 +774,11 @@ THRESHOLD="$(read_conf "$REVIEW_DIR/land.conf" THRESHOLD major)"
 # The end-to-end tests run in the background of this script, so that a run that is stopped
 # stops them at once: a TERM or an INT here is passed on to e2e-gate.sh, which stops its
 # harness and gives back the platform it holds (common.sh, "The hold on a platform").
-# e2e_gate <dir> runs them into <dir> and ends with the gate's exit code.
+# e2e_gate <dir> [true] runs them into <dir> and ends with the gate's exit code; with true, as
+# with --again, they run even where an earlier pass could be kept: a repeat is asked to run.
+# e2e_gate <dir> <again> chosen <from> runs the chosen ones alone.
 e2e_gate() {
-  "$LIB_DIR/e2e-gate.sh" run "$1" "$TASK_ID" &
+  E2E_AGAIN="${2:-$AGAIN}" "$LIB_DIR/e2e-gate.sh" "${3:-run}" "$1" "$TASK_ID" ${4:+"$4"} &
   GATE_PID=$!
   trap 'stop_e2e_gate 143' TERM
   trap 'stop_e2e_gate 130' INT
@@ -811,7 +816,7 @@ if [ -n "$REPEAT" ]; then
 fi
 if [ -n "$REPEAT" ]; then
   case "$(jq -r '.status // ""' "$(run_e2e_record "$REPEAT")" 2>/dev/null)" in
-    pass | unreached) REPEAT="" ;;
+    pass | unreached | waiting) REPEAT="" ;;
   esac
 fi
 
@@ -940,7 +945,7 @@ if [ -n "$REPEAT" ]; then
         user_decided: (if $user_decided then true else null end)}' \
       >"$TRY_DIR/past-limit.json" || exit 1
   fi
-  e2e_gate "$TRY_DIR"
+  e2e_gate "$TRY_DIR" true
   E2E_EXIT=$?
   [ -f "$TRY_DIR/e2e.json" ] || {
     echo "   the end-to-end tests of $REPEAT left no record; nothing of them is known" >&2
@@ -1577,13 +1582,14 @@ if [ "$GATES_EXIT" -ne 0 ]; then
   exit 2
 fi
 
-# The end-to-end tests, through the project's .review/e2e.sh, are a check beside the
-# review, not a condition of it: they run after it (run_end_to_end), whatever they come
-# to, and the review is made and stays. Green gates say nothing about the app as its user
-# drives it, so every project's run has them, whatever its gates.sh holds, since this file
-# is the submodule's — but for a change that reaches none of E2E_PATHS. Only a harness file
-# that is not there, or cannot be executed, ends the run here, before the review: that is
-# told without a device.
+# The end-to-end tests, through the project's .review/e2e.sh, are no condition of the
+# review: they run after it (run_end_to_end), and whatever they come to, it stays. They run
+# on the work a review accepts no finding of, once and whole; work with accepted findings
+# changes before it lands, and its record says that the tests wait. Green gates say nothing
+# about the app as its user drives it, so every project's work has them, whatever its
+# gates.sh holds, since this file is the submodule's — but for a change that reaches none of
+# E2E_PATHS. Only a harness file that is not there, or cannot be executed, ends the run
+# here, before the review: that is told without a device.
 if [ "$E2E_REACHED" = true ] && [ ! -x "$REVIEW_DIR/e2e.sh" ]; then
   STAGE=e2e
   "$LIB_DIR/e2e-gate.sh" run "$RUN_DIR" "$TASK_ID"
@@ -1591,16 +1597,37 @@ if [ "$E2E_REACHED" = true ] && [ ! -x "$REVIEW_DIR/e2e.sh" ]; then
   exit 1
 fi
 
+# Before the review, the tests the work changed and those that failed last, where the
+# harness can run chosen ones (e2e-gate.sh chosen): red, the work goes back with no review
+# and none is counted, as with a red gate. What they come to otherwise is said and settles
+# nothing: the whole set runs once a review accepts nothing.
+if [ "$E2E_REACHED" = true ] && [ -n "$TASK_ID" ]; then
+  STAGE=e2e
+  e2e_gate "$RUN_DIR" "$AGAIN" chosen "$DIFF_FROM"
+  case $? in
+    0) ;;
+    2) END=e2e-red; exit 2 ;;
+    *) exit 1 ;;
+  esac
+fi
+
 # e2e-gate.sh exits 0 on a pass, 2 when red, 75 when the harness said twice that its device
 # or a tool was not there, and 1 when no test ran or the harness does not test this tree;
 # it has written e2e.json then. With none it ended in an error — the harness changed while
 # it ran, or the run changed the tree — and no result is bound to this tree: the run ends
-# there with 1. E2E_END is what the tests came to, empty on a pass, and on a change that
-# reaches none of E2E_PATHS, for which no test runs and the record says so.
+# there with 1. E2E_END is what the tests came to, empty on a pass, and where no test runs
+# and the record says why: a change that reaches none of E2E_PATHS, accepted findings.
 run_end_to_end() {
   STAGE=e2e
   if [ "$E2E_REACHED" = false ]; then
     "$LIB_DIR/e2e-gate.sh" unreached "$RUN_DIR" "$TASK_ID" && [ -f "$RUN_DIR/e2e.json" ] \
+      || exit 1
+    E2E_EXIT=0
+    E2E_END=""
+    return 0
+  fi
+  if [ "$APPROVED_COUNT" -gt 0 ]; then
+    "$LIB_DIR/e2e-gate.sh" waiting "$RUN_DIR" "$TASK_ID" && [ -f "$RUN_DIR/e2e.json" ] \
       || exit 1
     E2E_EXIT=0
     E2E_END=""
@@ -1780,6 +1807,7 @@ if [ "$FINDING_COUNT" -eq 0 ]; then
   echo '[]' >"$RUN_DIR/optional.json"
   echo '{"verdicts":[]}' >"$RUN_DIR/verdicts.json"
   REVIEW_END=clean
+  APPROVED_COUNT=0
   run_end_to_end
   echo
   echo "── review complete: $RUN_DIR"

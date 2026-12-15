@@ -566,11 +566,11 @@ check "a commit that failed twice sends the work back to review.sh" 3 \
   "failed at or after its gates twice" $? "$WORK/land.log"
 rm .git/hooks/pre-commit
 
-# The end-to-end tests. They run after the review, whatever they come to, and only a
-# harness file that is not there ends a run before it. Each review here has no findings,
-# so it ends CLEAN unless the end-to-end tests did not pass; the run it made is $last_run.
-# Each is a review, though the work is the same: --again (a run on reviewed work repeats
-# only its end-to-end tests, e2e_repeat below).
+# The end-to-end tests. They run after a review that accepts no finding, whatever they come
+# to, and only a harness file that is not there ends a run before it. Each review here has
+# no findings, so it ends CLEAN unless the end-to-end tests did not pass; the run it made is
+# $last_run. Each is a review, though the work is the same: --again (a run on reviewed work
+# repeats only its end-to-end tests, e2e_repeat below).
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
 printf '{"findings":[]}' >"$WORK/reviewer.json"
 printf '{"verdicts":[]}' >"$WORK/maintainer.json"
@@ -711,8 +711,25 @@ fi
 says "and the run is clean" "CLEAN — gates green, no verified findings." "$WORK/run.log"
 printf '%s' "$(finding '"bug"')" >"$WORK/reviewer.json"
 printf '%s' "$(verdict '"accept"' no-rule-fired)" >"$WORK/maintainer.json"
+: >"$WORK/e2e-calls"
+E2E_TOUCH="$WORK/e2e-calls" \
+  e2e_review "work with an accepted finding waits with its end-to-end tests" 3 \
+  "── e2e: not run yet — the review accepted findings; the tests run once a review accepts "\
+"none" \
+  .review/T-006.json
+if [ ! -s "$WORK/e2e-calls" ]; then
+  echo "ok    its harness did not run"
+else
+  echo "FAIL  its harness did not run: it ran $(grep -c . "$WORK/e2e-calls") time(s)"
+  FAILURES=$((FAILURES + 1))
+fi
+run_records "the run ends with its findings" '.end == "findings" and .exit == 3'
+e2e_check "after it /qa is held back and told why" 2 "E2E WAITS — the review of the newest run"
+e2e_land "and the work does not land" 3 "its end-to-end tests wait for a review that accepts none" \
+  .review/T-006.json "$last_run"
+printf '%s' "$(verdict '"escalate"' no-rule-fired)" >"$WORK/maintainer.json"
 E2E_XML="$(xml shows42=failed starts)" \
-  e2e_review "findings and red tests come back in one run" 3 "accepted (>= major): 1" \
+  e2e_review "a question and red tests come back in one run" 4 "escalated         : 1" \
   .review/T-006.json
 says "the red tests are in it" "E2E RED. Failing:" "$WORK/run.log"
 says "and its last line says both" "── also: the end-to-end tests of this run did not pass "\
@@ -796,10 +813,14 @@ else
 fi
 e2e_check "after the repeat /qa reads what the tests came to last" 0 "check exited 0"
 e2e_land "and the run then lands" 0 "For the user to commit" .review/T-100.json "$repeated"
-E2E_XML="$(xml shows42=failed starts)" \
-  e2e_repeat "work whose tests passed is reviewed again, as before" 2 "E2E RED" \
+e2e_repeat "work whose tests passed is reviewed again, and its pass is kept" 0 "── e2e: kept" \
   .review/T-100.json
 reviewer_ran "so its reviewer ran"
+cp src/answer.kt "$WORK/answer.kt.passed"
+printf '// other work\n' >>src/answer.kt
+E2E_XML="$(xml shows42=failed starts)" \
+  e2e_repeat "other work is reviewed, and its tests run" 2 "E2E RED" .review/T-100.json
+rm -f "$WORK/reviewer-ran"
 red_run="$(newest_run)"
 E2E_XML="$(xml shows42=failed starts)" \
   e2e_repeat "red tests on the same work are repeated the same way" 2 \
@@ -904,7 +925,7 @@ printf '// once more\n' >>src/answer.kt
 e2e_repeat "changed work is reviewed again" 0 "CLEAN — gates green" .review/T-100.json
 reviewer_ran "the reviewer ran on the changed work"
 runs_made "and the run of the changed work has a folder of its own" 1
-cp "$WORK/answer.kt" src/answer.kt
+cp "$WORK/answer.kt.passed" src/answer.kt
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=1\n' >.review/land.conf
 E2E_ONLY=none E2E_EXIT=75 \
   e2e_repeat "a task's one review whose tests could not run" 75 "E2E COULD NOT RUN" \
@@ -3450,6 +3471,45 @@ round "a different end between starts the row again" 6 \
 says "and the stop is the loop's again" \
   "   The loop goes on: the changes between those runs did not move it" "$WORK/run.log"
 never_says "the first time after another end is no question" "the user" "$WORK/run.log"
+# A run whose tests wait says nothing of tests red before it: it is passed over in the row,
+# and where it passed the stop, the row starts again at it.
+green_gates
+export E2E_XML
+E2E_XML="$(xml shows42=failed starts)"
+on_the_way 2 T-089 new -
+on_the_way 3 T-089 new 3
+on_the_way 2 T-089 new -
+on_the_way 3 T-089 new 40
+on_the_way 2 T-089 new -
+round "tests red three times, with runs between whose tests wait, stop the next run" 6 \
+  "STOPPED — T-089 ended the same way in 3 runs in a row, each after a change of the work; "\
+"nothing ran." T-089 new -
+on_the_way 3 T-089 new 70 --past-limit --because "the screen is drawn before the answer comes"
+on_the_way 2 T-089 new -
+on_the_way 3 T-089 new 20
+on_the_way 2 T-089 new -
+on_the_way 2 T-089 new -
+round "three more after a pass whose tests waited are the user's" 6 \
+  "NOT CONVERGING — T-089 ended the same way in 3 more runs in a row, each after a change of "\
+"the work" T-089 new -
+# The user's decision holds while the tests of the fix have not run, and no longer.
+on_the_way 3 T-089 new 60 --past-limit --user-decided
+on_the_way 2 T-089 new -
+round "the same tests red after the user's pass are the user's again" 6 "NOT CONVERGING" \
+  T-089 new -
+unset E2E_XML
+# The gates of such a run were green: gates red before it and after it are no row.
+red_gates "the pickup test fails"
+on_the_way 2 T-098 new -
+green_gates
+on_the_way 3 T-098 new 3
+red_gates "the pickup test fails"
+on_the_way 2 T-098 new -
+green_gates
+on_the_way 3 T-098 new 40
+red_gates "the pickup test fails"
+on_the_way 2 T-098 new -
+round "gates red with green ones between stop nothing" 2 "GATES RED" T-098 new -
 on_the_way 2 T-070 new -
 on_the_way 2 T-070 same -
 on_the_way 2 T-070 same -
@@ -5363,6 +5423,11 @@ E2E_XML="$(xml shows42=failed starts)" pr_review \
   "red tests fail their own status, not the review's" 2 "E2E RED"
 holds "the review of red tests shows green" status_is loop/review success
 holds "and the red tests fail" status_is loop/e2e-app failure
+cp "$run/e2e.json" "$WORK/e2e.whole.json"
+jq '.chosen = true | .results.app.outcome = "pass"' "$WORK/e2e.whole.json" >"$run/e2e.json"
+pr_post "the statuses of a run whose chosen tests alone ran" 0 "statuses posted" statuses
+holds "say that the whole set has not run" status_is loop/e2e-app pending
+cp "$WORK/e2e.whole.json" "$run/e2e.json"
 mv "$run/e2e.json" "$WORK/e2e.kept.json"
 pr_post "the statuses of a reviewed run whose tests left no record" 0 "statuses posted" statuses
 holds "show its review by the review alone" status_is loop/review success
@@ -5389,6 +5454,11 @@ holds "the finding off the diff is in the body" \
 holds "and on no line" \
   not jq_true 'any(.[]; .kind == "line" and (.body | contains("F-002")))' "$GH_STATE/comments.json"
 holds "the comment of each finding is recorded" jq_true '."F-001" > 0' "$run/pr-comments.json"
+holds "the status of the end-to-end tests is pending" status_is loop/e2e-app pending
+holds "and says what they wait for" status_says loop/e2e-app \
+  "not run yet: the review accepted findings, the tests run once they are fixed"
+holds "and so does the summary of the review" posted \
+  "The end-to-end tests have not run yet: the review accepted findings"
 a_person_answers_in_thread "$(jq '."F-001"' "$run/pr-comments.json")" "Not a bug: 1 is a draft."
 thread_answer="$(jq '[.[] | select(.kind == "line" and .in_reply_to_id != null)] | last | .id' \
   "$GH_STATE/comments.json")"
@@ -5407,7 +5477,7 @@ holds "a rerun posts the statuses again" \
   [ "$(grep -c 'statuses/' "$GH_STATE/calls")" -gt "$statuses_posted" ]
 qa_checked
 publish "--merge with an accepted finding refuses" 3 \
-  "M3: 1 accepted finding(s) at or above major are unresolved" --merge
+  "M2: the review of this run accepted findings" --merge
 pr_work
 pr_land "the fix lands as a commit after the review" 0 "landed T-001 on task/T-001"
 holds "its message says so" test "$(git log -1 --format=%s)" = "T-001: changes after review 1"
@@ -8063,6 +8133,150 @@ land_change "with no main and no answer from the remote the base branch is maste
   "landed T-001 on task/T-001" pr
 holds "the pull request goes to master" gh_called "--base master --head task/T-001"
 
+# Chosen tests before the review. A project of its own, whose harness runs the tests that
+# E2E_TESTS names, all of them when it names none, and notes in CHOSEN_CALLS what it was
+# asked for. A test fails while its file holds the word broken, and one that is not there
+# fails under another name, as test runners say it. chosen_review <name> <exit>
+# <line> [reviewer's answer] [verdicts] makes one review of T-300, with notes of its own.
+chosen_project="$WORK/chosen-project"
+mkdir -p "$chosen_project/.review" "$chosen_project/src" "$chosen_project/e2e" \
+  "$chosen_project/qa" "$WORK/chosen" && cd "$chosen_project" || fail_setup "chosen-project"
+git init -q -b main && git config user.email selftest@example.com \
+  && git config user.name selftest || fail_setup "git init chosen-project"
+cat >.review/e2e.sh <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "${E2E_TESTS:-all}" | tr '\n' ' ' >>"$CHOSEN_CALLS"; echo >>"$CHOSEN_CALLS"
+[ -z "${CHOSEN_AWAY:-}" ] || [ -z "${E2E_TESTS:-}" ] || exit 75
+{ echo '<testsuite>'
+  for file in e2e/*.kt; do
+    class="$(basename "$file" .kt)"
+    for name in works opens; do
+      [ -z "${E2E_TESTS:-}" ] || printf '%s\n' "$E2E_TESTS" | grep -qxE "(app[.])?$class[.]$name" \
+        || continue
+      if [ "$name" = works ] && grep -q broken "$file"; then
+        echo "<testcase classname=\"app.$class\" name=\"$name\"><failure/></testcase>"
+      else
+        echo "<testcase classname=\"app.$class\" name=\"$name\"/>"
+      fi
+    done
+  done
+  printf '%s\n' "${E2E_TESTS:-}" | while IFS= read -r id; do
+    class="${id%.*}"
+    [ -z "$id" ] || [ -f "e2e/${class##*.}.kt" ] \
+      || echo "<testcase classname=\"$class\" name=\"initializationError\"><failure/></testcase>"
+  done
+  echo '</testsuite>'; } >"$2/r.xml"
+EOF
+chmod +x .review/e2e.sh
+for class in AnswerE2E OtherE2E; do printf 'a test\n' >"e2e/$class.kt"; done
+printf -- '- **TC-001 Answer.** It shows 42. — e2e: `AnswerE2E.works`\n' >qa/test-cases.md
+printf 'fun answer() = 42\n' >src/answer.kt && printf 'plugins {}\n' >build.gradle
+cp "$WORK/gates.before-rounds" .review/gates.sh && printf '# Review Policy\n' \
+  >.review/review-policy.md && git add . && git commit -q -m start \
+  || fail_setup "chosen-project commit"
+printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
+printf '{"id": "T-300", "title": "Answer", "category": "bugfix", "scope": ["src/*", "e2e/*"], '\
+'"exit_criteria": []}' >.review/T-300.json
+chosen_reviews=0
+chosen_review() {
+  local name="$1" expected_exit="$2" expected_line="$3"
+  local answer='{"findings":[]}' verdicts='{"verdicts":[]}'
+  chosen_reviews=$((chosen_reviews + 1))
+  chosen_notes="$WORK/chosen/$chosen_reviews"
+  mkdir -p "$chosen_notes"
+  touch "$chosen_notes/calls"
+  printf '%s' "${4:-$answer}" >"$chosen_notes/reviewer.json"
+  printf '%s' "${5:-$verdicts}" >"$chosen_notes/maintainer.json"
+  CHOSEN_CALLS="$chosen_notes/calls" E2E_REPEAT_PAUSE=0 \
+    REVIEWER_CMD="touch $chosen_notes/reviewer-ran; cat $chosen_notes/reviewer.json #" \
+    MAINTAINER_CMD="cat $chosen_notes/maintainer.json #" \
+    "$LIB_DIR/review.sh" --task-file .review/T-300.json >"$chosen_notes/run.log" 2>&1
+  check "$name" "$expected_exit" "$expected_line" $? "$chosen_notes/run.log"
+}
+# asked_for <name> <line>...: what the harness was asked for, a line a call.
+asked_for() {
+  local name="$1"; shift
+  if [ "$(sed 's/ *$//' "$chosen_notes/calls")" = "$(printf '%s\n' "$@")" ]; then
+    echo "ok    $name"
+  else
+    echo "FAIL  $name: the harness was asked for, a line a call:"
+    sed 's/^/      /' "$chosen_notes/calls"
+    FAILURES=$((FAILURES + 1))
+  fi
+}
+printf 'fun answer() = 43\n' >src/answer.kt
+chosen_review "a change of no test runs the whole set alone, after the review" 0 "CLEAN"
+asked_for "the harness is called once, for all" all
+printf 'broken\n' >>e2e/AnswerE2E.kt
+chosen_review "a test the work changed fails before the review" 2 \
+  "E2E RED — no review. Failing among the chosen tests:"
+asked_for "only the tests of the changed file were asked for" \
+  "app.AnswerE2E.opens app.AnswerE2E.works"
+says "it names the failed test" "   app: failed: app.AnswerE2E.works" "$chosen_notes/run.log"
+if [ ! -e "$chosen_notes/reviewer-ran" ]; then
+  echo "ok    and no review was made"
+else
+  echo "FAIL  and no review was made: the reviewer ran"
+  FAILURES=$((FAILURES + 1))
+fi
+run_records "the run ends with red tests and counts no review" \
+  '.end == "e2e-red" and .exit == 2 and .count == null'
+"$LIB_DIR/land.sh" --task-file .review/T-300.json --run "$(newest_run)" >"$WORK/land.log" 2>&1
+check "such a run does not land" 3 "this is not a completed review run" $? "$WORK/land.log"
+printf 'a test\n' >e2e/AnswerE2E.kt
+printf 'fun answer() = 44\n' >src/answer.kt
+chosen_review "a test that failed last is asked for though its file is as it was" 0 "CLEAN"
+asked_for "it alone first, then all" "app.AnswerE2E.works" all
+says "what it came to is said" "── e2e before the review: pass" "$chosen_notes/run.log"
+printf 'a note\n' >>e2e/AnswerE2E.kt
+chosen_review "with an accepted finding only the chosen tests ran" 3 "accepted (>= major): 1" \
+  '{"findings":[{"id":"F-001","file":"src/answer.kt","line":1,"code_quote":"fun answer() = 44",
+    "category":"bug","severity":"major","confidence":"confirmed","evidence":"44 is not 42"}]}' \
+  "$(verdict '"accept"' no-rule-fired)"
+asked_for "the whole set was not asked for" "app.AnswerE2E.opens app.AnswerE2E.works"
+printf 'broken\n' >>e2e/OtherE2E.kt
+git add e2e/OtherE2E.kt && git commit -q -m "another task broke it" || fail_setup "chosen commit"
+printf 'fun answer() = 45\n' >src/answer.kt
+chosen_review "a failing test the work did not change is found by the whole set" 2 \
+  "app: failed: app.OtherE2E.works"
+printf 'fun answer() = 46\n' >src/answer.kt
+chosen_review "and is asked for before the next review" 2 "E2E RED — no review."
+asked_for "with the tests of the work" \
+  "app.AnswerE2E.opens app.AnswerE2E.works app.OtherE2E.works"
+git mv e2e/OtherE2E.kt e2e/ElseE2E.kt && printf 'a test\n' >e2e/ElseE2E.kt \
+  || fail_setup "chosen rename"
+chosen_review "a test that failed and is gone holds no review" 0 "CLEAN"
+asked_for "though it was asked for" \
+  "app.AnswerE2E.opens app.AnswerE2E.works app.OtherE2E.works" all
+printf 'fun answer() = 47\n' >src/answer.kt
+CHOSEN_AWAY=1 chosen_review "chosen tests whose device is not there hold no review" 0 "CLEAN"
+says "that is said" "the chosen tests did not run; the review goes on" "$chosen_notes/run.log"
+git add e2e src && git commit -q -m "the work so far" || fail_setup "chosen commit"
+printf 'broken\n' >e2e/FreshE2E.kt
+printf -- '- **TC-002 Fresh.** It works. — e2e: `FreshE2E.works`\n' >>qa/test-cases.md
+chosen_review "a test that never ran is asked for once a case names it" 2 "E2E RED — no review."
+asked_for "by the name of the case" "FreshE2E.works"
+says "and its failure is known by its whole name" "   app: failed: app.FreshE2E.works" \
+  "$chosen_notes/run.log"
+record_holds "the record says which platform is red" "$(newest_run)/e2e.json" \
+  '.chosen == true and .status == "red" and .results.app.outcome == "red"'
+printf 'a test\n' >e2e/FreshE2E.kt
+chosen_review "once it passes the review is made" 0 "CLEAN"
+if [ "$( . "$LIB_DIR/common.sh"; printf '%s\n' 'a.B.shows42(int)[1]' 'a.B.opens it (empty)' \
+     'a.B.opens it (empty)[2]' 'a.B.works' | jq -Rr "$JQ_PLAIN plain" | tr '\n' '|')" \
+     = 'a.B.shows42|a.B.opens it (empty)|a.B.opens it (empty)|a.B.works|' ]; then
+  echo "ok    a name loses what a report adds to it, and nothing of its own"
+else
+  echo "FAIL  a name loses what a report adds to it, and nothing of its own"
+  FAILURES=$((FAILURES + 1))
+fi
+sed 's/E2E_TESTS/E2E_NONE/g; s/^{ echo/# E2E_TESTS is named here alone\
+{ echo/' .review/e2e.sh >"$WORK/chosen/e2e.sh" && cat "$WORK/chosen/e2e.sh" >.review/e2e.sh \
+  || fail_setup "chosen harness"
+chosen_review "a harness that names E2E_TESTS in a comment alone runs none before the review" 0 \
+  "CLEAN"
+never_says "and nothing is said of chosen tests" "e2e before the review" "$chosen_notes/run.log"
+
 # The kind of work. A project of its own, whose app is src/ and whose E2E_PATHS say so: a
 # change of docs/ alone runs no end-to-end test, and the harness, which notes each run in
 # KIND_TOUCHED, is not called. A task of the category document is answer work: a finding
@@ -8157,12 +8371,85 @@ kind_conf
 printf 'fun answer() = 43\n' >src/answer.kt
 kind_case "a change of the app runs the end-to-end tests" 0 "e2e: pass" T-201 bugfix -
 harness_ran "and the harness is called" true
+passed_run="$(newest_run)"
+kind_case "a fix after the pass that changes a document alone keeps the pass" 0 \
+  "── e2e: kept — the tests passed (.review/runs/$(basename "$passed_run")/e2e.json), and "\
+"only documents have changed since" T-201 bugfix -
+harness_ran "and the harness is not called" false
+kept_run="$(newest_run)"
+record_holds "the kept pass holds the results, and says where it is from" "$kept_run/e2e.json" \
+  '.status == "pass" and (.results.app.passed | length) > 0
+   and (.kept.record | endswith("'"$(basename "$passed_run")"'/e2e.json"))'
+kind_case "a second fix keeps it as well" 0 "── e2e: kept" T-201 bugfix -
+record_holds "and names the run that ran them, not the one that kept them" \
+  "$(newest_run)/e2e.json" '.kept.record | endswith("'"$(basename "$passed_run")"'/e2e.json")'
+e2e_check "/qa may go on after a pass that was kept" 0 "check exited 0"
+kind_land "work whose pass was kept lands" T-201 0 "Exit-Criteria: 0 verified"
+printf 'THRESHOLD=major\nLANDING=off\nE2E_PATHS="src/*"\n' >.review/land.conf
+kind_land "and is refused once E2E_PATHS changed after it" T-201 3 \
+  "and E2E_PATHS of .review/land.conf has changed since"
+kind_case "nor is a pass kept that other paths were read for" 0 "e2e: pass" T-201 bugfix -
+kind_conf
+kind_case "a pass on this app with these paths is kept again" 0 "e2e: kept" T-201 bugfix -
+rm -f "$KIND_TOUCHED"
+E2E_TOUCH="$KIND_TOUCHED" REVIEWER_CMD="cat $WORK/reviewer.json #" \
+  MAINTAINER_CMD="cat $WORK/maintainer.json #" \
+  "$LIB_DIR/review.sh" --task-file .review/T-201.json --again >"$WORK/run.log" 2>&1
+check "--again runs the tests that would be kept" 0 "e2e: pass" $? "$WORK/run.log"
+harness_ran "with the harness" true
+printf -- '- **TC-002 Start.** Open the app: it starts. — e2e: `AnswerE2E.starts`\n' \
+  >>qa/test-cases.md
+kind_case "a test a case names since the pass is run" 0 "e2e: pass" T-201 bugfix -
+git checkout -q -- qa/test-cases.md
+kind_case "another task keeps no pass of this one" 0 "e2e: pass" T-206 bugfix -
+printf 'fun answer() = 44\n' >src/answer.kt
+E2E_XML="$(xml shows42=failed starts)" \
+  kind_case "a later change of the app runs them, and they are red" 2 "E2E RED" T-201 bugfix -
+printf 'fun answer() = 43\n' >src/answer.kt
+kind_case "the app as it was when they passed keeps that pass" 0 "e2e: kept" T-201 bugfix -
+E2E_XML="$(xml shows42=failed starts)" REVIEWER_CMD="cat $WORK/reviewer.json #" \
+  MAINTAINER_CMD="cat $WORK/maintainer.json #" \
+  "$LIB_DIR/review.sh" --task-file .review/T-201.json --again >"$WORK/run.log" 2>&1
+check "tests that passed on this app are red on it when run again" 2 "E2E RED" $? "$WORK/run.log"
+kind_case "then no pass is kept: the newest try says red" 0 "e2e: pass" T-201 bugfix -
+printf 'x\n' >src/new.kt
+kind_case "a new file of the app runs them" 0 "e2e: pass" T-201 bugfix -
+rm -f src/new.kt
+kind_case "once it is gone, the pass from before it is kept" 0 "e2e: kept" T-201 bugfix -
+mkdir -p flows && printf 'tap\n' >flows/start.yaml
+kind_case "a test that E2E_PATHS forgets runs them" 0 "e2e: pass" T-201 bugfix -
+kind_case "and is kept once it passed" 0 "e2e: kept" T-201 bugfix -
+printf '# another harness\n' >>.review/e2e.sh
+kind_case "a pass of another harness is not kept" 0 "e2e: pass" T-201 bugfix -
+git checkout -q -- .review/e2e.sh
+printf 'key=1\n' >local.properties && printf 'local.properties\nbuild/\n' >.gitignore
+kind_case "a file git ignores counts" 0 "e2e: pass" T-201 bugfix -
+mkdir -p build && printf 'out\n' >build/out
+kind_case "a folder it ignores does not" 0 "e2e: kept" T-201 bugfix -
+printf 'key=2\n' >local.properties
+kind_case "and a change of that file runs them" 0 "e2e: pass" T-201 bugfix -
+git update-index --assume-unchanged src/other.kt && printf 'fun other() = 1\n' >src/other.kt
+kind_case "a change git was told not to look at runs them" 0 "e2e: pass" T-201 bugfix -
+git update-index --no-assume-unchanged src/other.kt && git checkout -q -- src/other.kt
+printf 'a page of the app\n' >src/help.md
+kind_case "a document the app ships runs them" 0 "e2e: pass" T-201 bugfix -
+printf 'fun odd() = 0\n' >'src/odd"name.kt'
+kind_case "a file whose name git quotes runs them" 0 "e2e: pass" T-201 bugfix -
+printf 'fun odd() = 1\n' >'src/odd"name.kt'
+kind_case "and so does a change of it" 0 "e2e: pass" T-201 bugfix -
+kind_case "before a failure of /qa the pass is kept" 0 "e2e: kept" T-201 bugfix -
+mkdir -p .review/runs/1-qa-T-201
+printf '{"task": "T-201", "failures": [{"case": "TC-001"}]}' >.review/runs/1-qa-T-201/qa.json
+kind_case "after it the tests run" 0 "e2e: pass" T-201 bugfix -
+rm -rf .review/runs/1-qa-T-201 src flows build local.properties .gitignore
+git checkout -q -- src
 git checkout -q -- src/answer.kt
 printf '# a change of the harness\n' >>.review/e2e.sh
 kind_case "a change of the harness runs them too" 0 "e2e: pass" T-202 document -
 git checkout -q -- .review/e2e.sh
 printf 'E2E_PATHS=""\nTHRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
 kind_case "with no E2E_PATHS every change runs them" 0 "e2e: pass" T-203 document -
+kind_case "and so does a document after a pass" 0 "e2e: pass" T-203 document -
 kind_conf
 git mv src/answer.kt docs/answer.md || fail_setup "moved app file"
 kind_case "a file of the app that moved out of its paths runs them" 0 "e2e: pass" T-204 bugfix -
@@ -8226,11 +8513,35 @@ qa_checked
 holds "the runs of the description say it" jq_true '.[0].body
   | contains("no end-to-end test: the change does not reach the app")' "$GH_STATE/prs.json"
 publish "the merge is not held by tests that did not run" 0 "ready to merge" --check
+cp "$(newest_run)/approved.json" "$WORK/approved.kept.json"
+printf '[{"id": "F-001", "severity": "major"}]\n' >"$(newest_run)/approved.json"
+publish "an accepted finding holds the merge where no test waits for it" 3 \
+  "M3: 1 accepted finding(s) at or above major are unresolved" --check
+cp "$WORK/approved.kept.json" "$(newest_run)/approved.json"
 set_level pr 'E2E_PATHS="src/*"'
 publish "once E2E_PATHS changed the merge waits for a review" 3 \
   "E2E_PATHS of .review/land.conf has changed since" --check
 pr_post "and the statuses posted again" 0 "statuses posted" statuses
 holds "say the tests' status no longer holds" status_is loop/e2e-app failure
+
+# A fix of a document after the tests passed: their pass is kept, on the new commit too.
+published_project origin
+land_change "a pull request of the app" 0 "pull request: https://example.test/pull/1" pr \
+  'E2E_PATHS="src/*.kt"'
+pr_review "its review runs the end-to-end tests" 0 "e2e: pass"
+printf 'A note.\n' >src/notes.md
+pr_land "a fix of a document is added to it" 0 "https://example.test/pull/1"
+pr_review "the review of the fix keeps the pass" 0 "only documents have changed since"
+holds "the tests' status is green on the new commit" status_is loop/e2e-app success
+holds "and says that the pass was kept" status_says loop/e2e-app \
+  "passed — only documents have changed since"
+holds "and so does the summary of the review" posted \
+  "Kept from an earlier run of this task: only documents have changed since the tests passed."
+qa_checked
+publish "the merge is not held by a pass that was kept" 0 "ready to merge" --check
+set_level pr 'E2E_PATHS="src/*"'
+publish "once E2E_PATHS changed the merge waits for a review" 3 \
+  "and E2E_PATHS of .review/land.conf has changed since" --check
 cd "$WORK" || fail_setup "cd back"
 
 rules_in_prompt="$(grep -oE '\(`[a-z-]+`\)' "$LIB_DIR/prompts/maintainer.md" \

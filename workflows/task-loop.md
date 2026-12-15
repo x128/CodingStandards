@@ -62,13 +62,15 @@ the examples in the file.
   review. A runner that cannot run is an error of the loop, not a red check.
 - The reviewed change includes untracked files.
 
-**The end-to-end tests** run after the review, through `.review/e2e.sh`, on every platform the tree
-ships; whatever they come to, the review is made. Red, the run exits 2; exit 75 says the device or a
-tool was not there, and the next run on the same work repeats only the tests. The task lands only
-once they pass. A change that reaches none of `E2E_PATHS` of `.review/land.conf`, nor the harness,
-runs none; with no `E2E_PATHS`, or while one of its paths matches no file, every change runs them.
-One run uses a platform at a time: `e2e-gate.sh` takes it and gives it back, and a check that drives
-a device by hand does the same with `device.sh take` and `device.sh release`.
+**The end-to-end tests** run once a review accepts no finding at or above `THRESHOLD`, through
+`.review/e2e.sh`, on every platform the tree ships. Red, the run exits 2 and the review stands; exit
+75 says the device or a tool was not there, and the next run on the same work repeats only the
+tests. The task lands only once they pass. Where `.review/e2e.sh` reads `E2E_TESTS`, the tests the
+task changed and those that failed last run before the review too; red, there is no review. A change
+that reaches none of `E2E_PATHS` of `.review/land.conf`, nor the harness, runs none; with no
+`E2E_PATHS`, or while one of its paths matches no file, every change runs them. One run uses a
+platform at a time: `e2e-gate.sh` takes it and gives it back, and a check that drives a device by
+hand does the same with `device.sh take` and `device.sh release`.
 
 ---
 

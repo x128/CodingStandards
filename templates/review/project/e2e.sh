@@ -12,6 +12,12 @@
 #          platform: android, ios or app — what e2e-gate.sh finds in the tree
 # Writes:  JUnit XML of every end-to-end test of that platform into report-dir,
 #          which is empty when it starts — this run's results, nowhere else
+# Reads:   E2E_TESTS, when it is set: the tests to run, one id a line as the reports name
+#          them (class.name), and no other; a test that has never run is named as its case
+#          of qa/test-cases.md names it, perhaps without the package. review.sh then runs
+#          the tests the task changed and those that failed last before its review; a
+#          harness that does not read it runs the whole set alone, once a review accepts
+#          nothing
 # Exit:    the exit code of the test command; 75 when the device or a tool the tests
 #          need is not there — nothing is known of the code then, e2e-gate.sh tries the
 #          platform once more, and the next run of review.sh repeats only the tests
@@ -55,7 +61,10 @@ exit 1
 #       fi
 #       attached || exit 75
 #       rm -rf androidApp/build/outputs/androidTest-results
-#       ./gradlew --console=plain :androidApp:connectedAndroidTest
+#       # E2E_TESTS as com.app.SomeTest#opens,com.app.SomeTest#closes
+#       chosen="$(printf '%s' "${E2E_TESTS:-}" | sed 's/\.\([^.]*\)$/#\1/' | paste -sd, -)"
+#       ./gradlew --console=plain :androidApp:connectedAndroidTest \
+#         ${chosen:+"-Pandroid.testInstrumentationRunnerArguments.class=$chosen"}
 #       status=$?
 #       attached || exit 75   # it went away under the tests
 #       find androidApp/build/outputs/androidTest-results/connected -name '*.xml' \
@@ -64,8 +73,13 @@ exit 1
 #     ios)
 #       udid="$(xcrun simctl list devices booted -j | jq -r '[.devices[][] | .udid][0] // empty')"
 #       [ -n "$udid" ] || exit 75
+#       chosen=()   # E2E_TESTS as -only-testing:{App}UITests/SomeUITests/test_opens
+#       while IFS= read -r id; do
+#         [ -z "$id" ] || chosen+=("-only-testing:{App}UITests/${id%.*}/${id##*.}")
+#       done <<<"${E2E_TESTS:-}"
 #       xcodebuild test -project iosApp/{App}.xcodeproj -scheme {App} \
-#         -destination "id=$udid" -resultBundlePath "$REPORTS/r.xcresult"
+#         -destination "id=$udid" -resultBundlePath "$REPORTS/r.xcresult" \
+#         ${chosen[@]+"${chosen[@]}"}
 #       status=$?
 #       xcrun simctl list devices booted | grep -qF "$udid" || exit 75   # it went away
 #       xcrun xcresulttool get test-results tests --path "$REPORTS/r.xcresult" | jq -r '
