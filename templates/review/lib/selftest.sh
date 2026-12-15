@@ -1411,6 +1411,9 @@ check "a platform still busy after E2E_WAIT is the environment's, and the review
   "android: busy — held by .review/runs/elsewhere of /elsewhere/project since " $? \
   "$WORK/run.log"
 reviewer_ran "its review is made"
+record_holds "the time it waited is recorded, and that its tests gave no result" \
+  "$(newest_run)/stages.jsonl" \
+  'select(.stage == "e2e") | .waited >= 1 and .outcome == "none" and .until >= .since + 1'
 says "and running it again later is the loop's" \
   "   The loop goes on: run review.sh again later: it repeats only these tests" "$WORK/run.log"
 e2e_repeat "a wait for a busy platform is no try with a device that was not there" 75 \
@@ -1583,6 +1586,8 @@ stopped_in=$(( $(date +%s) - stopped_at ))
 if [ "$held_while_running" = yes ] && [ ! -e "$holds/android.lock" ] && [ "$stopped_in" -lt 10 ]
 then
   echo "ok    a run that is stopped releases at once"
+  record_holds "and the time of the tests it stopped is recorded" "$(newest_run)/stages.jsonl" \
+    'select(.stage == "e2e") | .outcome == "none"'
 else
   echo "FAIL  a run that is stopped releases at once: held while it ran: $held_while_running;"\
 " ended $stopped_in s after the stop; the hold is"\
@@ -5273,6 +5278,9 @@ holds "the report of /qa is a comment" posted "<!-- loop:qa qa-$qa_runs -->"
 holds "/qa turns green" status_is loop/qa success
 holds "the description lists the runs" \
   jq_true '.[0].body | contains("| Run | Head | Result") and contains("| qa-")' "$GH_STATE/prs.json"
+holds "and the time of each stage" jq_true '.[0].body | split("### Time")[1]
+  | contains("| Stage | Runs |") and contains("| Review | ") and contains("| End-to-end tests | ")
+    and contains("| Checks at a landing | ") and contains("| /qa | ")' "$GH_STATE/prs.json"
 publish "--check at pr says ready" 0 "ready to merge: https://example.test/pull/1" --check
 holds "--check merges nothing" not gh_called "pr merge"
 printf '# Tracker\n\n- T-001 done\n' >TASK_TRACKER.md
@@ -8204,6 +8212,18 @@ asked_for() {
     FAILURES=$((FAILURES + 1))
   fi
 }
+# timed_stages <name> <stages>: what the newest run recorded of its time.
+timed_stages() {
+  local timed
+  timed="$(jq -r '"\(.stage) \(.outcome)"' "$(newest_run)/stages.jsonl" | paste -sd, - \
+    | sed 's/,/, /g')"
+  if [ "$timed" = "$2" ]; then
+    echo "ok    $1"
+  else
+    echo "FAIL  $1: «$timed», not «$2»"
+    FAILURES=$((FAILURES + 1))
+  fi
+}
 printf 'fun answer() = 43\n' >src/answer.kt
 chosen_review "a change of no test runs the whole set alone, after the review" 0 "CLEAN"
 asked_for "the harness is called once, for all" all
@@ -8221,12 +8241,15 @@ else
 fi
 run_records "the run ends with red tests and counts no review" \
   '.end == "e2e-red" and .exit == 2 and .count == null'
+timed_stages "its time names the red tests" "gates pass, chosen-tests red"
 "$LIB_DIR/land.sh" --task-file .review/T-300.json --run "$(newest_run)" >"$WORK/land.log" 2>&1
 check "such a run does not land" 3 "this is not a completed review run" $? "$WORK/land.log"
 printf 'a test\n' >e2e/AnswerE2E.kt
 printf 'fun answer() = 44\n' >src/answer.kt
 chosen_review "a test that failed last is asked for though its file is as it was" 0 "CLEAN"
 asked_for "it alone first, then all" "app.AnswerE2E.works" all
+timed_stages "each stage of the run is timed, in its order" \
+  "gates pass, chosen-tests pass, review pass, e2e pass"
 says "what it came to is said" "── e2e before the review: pass" "$chosen_notes/run.log"
 printf 'a note\n' >>e2e/AnswerE2E.kt
 chosen_review "with an accepted finding only the chosen tests ran" 3 "accepted (>= major): 1" \
@@ -8234,6 +8257,8 @@ chosen_review "with an accepted finding only the chosen tests ran" 3 "accepted (
     "category":"bug","severity":"major","confidence":"confirmed","evidence":"44 is not 42"}]}' \
   "$(verdict '"accept"' no-rule-fired)"
 asked_for "the whole set was not asked for" "app.AnswerE2E.opens app.AnswerE2E.works"
+timed_stages "nor is it timed, and the triage is" \
+  "gates pass, chosen-tests pass, review pass, triage pass"
 printf 'broken\n' >>e2e/OtherE2E.kt
 git add e2e/OtherE2E.kt && git commit -q -m "another task broke it" || fail_setup "chosen commit"
 printf 'fun answer() = 45\n' >src/answer.kt
@@ -8276,6 +8301,52 @@ sed 's/E2E_TESTS/E2E_NONE/g; s/^{ echo/# E2E_TESTS is named here alone\
 chosen_review "a harness that names E2E_TESTS in a comment alone runs none before the review" 0 \
   "CLEAN"
 never_says "and nothing is said of chosen tests" "e2e before the review" "$chosen_notes/run.log"
+timed_stages "and none is timed" "gates pass, review pass, e2e pass"
+
+# The time of a task: times.sh over records made here. T-301 has two runs and a landing, a
+# line that is broken, a run of before the stages were timed and a /qa whose time is before
+# its folder was made; T-302 is another task.
+mkdir -p "$WORK/times/.review/runs" && cd "$WORK/times" || fail_setup "times"
+for run in 1 2 3 land-4 qa-5; do mkdir -p ".review/runs/$run" || fail_setup "times runs"; done
+stage_line() {
+  printf '{"task":"%s","stage":"%s","since":%s,"until":%s,"outcome":"%s","waited":%s}\n' "$@"
+}
+for run in 1 2; do printf '{"task": "T-301", "time": 2000}' >".review/runs/$run/meta.json"; done
+printf '{"task": "T-301", "time": 900}' >.review/runs/3/meta.json
+{ stage_line T-301 gates 1000 1015 pass 0; stage_line T-301 review 1015 1315 pass 0
+  stage_line T-301 e2e 1315 4315 red 720; echo '{"task": "T-301", "stage"'; } \
+  >.review/runs/1/stages.jsonl
+{ stage_line T-301 e2e 5000 7000 none 0; stage_line T-302 e2e 5000 9000 pass 0; } \
+  >.review/runs/2/stages.jsonl
+mkdir -p .review/runs/qa-6 || fail_setup "times qa"
+printf '{"task": "T-301", "started": 7000, "time": 7600, "failures": []}' \
+  >.review/runs/qa-6/qa.json
+printf 'broken' >.review/runs/2/meta.json
+stage_line T-301 landing-gates 8000 8200 pass 0 >.review/runs/land-4/stages.jsonl
+printf '{"task": "T-301", "time": 8200, "failures": [{"case": "TC-001"}]}' \
+  >.review/runs/qa-5/qa.json
+"$LIB_DIR/times.sh" T-301 >"$WORK/times.log" 2>&1
+check "the time of a task is summed up by its stages" 0 "All stages: 1 h 42 min." $? \
+  "$WORK/times.log"
+for line in "Checks before a review  1     -    -          under 1 min             -" \
+  "End-to-end tests        2     1    1          1 h 23 min              12 min" \
+  "Checks at a landing     1     -    -          3 min                   -" \
+  "/qa                     2     1    -          10 min and 1 not timed  -" \
+  "From the first to the end of the last: 2 h 0 min." \
+  "Review runs with no time recorded: 1."; do
+  says "it says: $(printf '%s' "$line" | tr -s ' ')" "$line" "$WORK/times.log"
+done
+"$LIB_DIR/times.sh" >"$WORK/times.log" 2>&1
+check "with no task it sums up them all" 0 "End-to-end tests        3 " $? "$WORK/times.log"
+"$LIB_DIR/times.sh" T-303 >"$WORK/times.log" 2>&1
+check "a task with no run has no time" 0 "None timed yet." $? "$WORK/times.log"
+if [ "$( . "$LIB_DIR/common.sh"; stage_times T-301 7500 \
+     | jq -c '[.stages[].stage, .untimed]')" = '["landing-gates","qa",0]' ]; then
+  echo "ok    what came before a landing of the task is left out where that is asked"
+else
+  echo "FAIL  what came before a landing of the task is left out where that is asked"
+  FAILURES=$((FAILURES + 1))
+fi
 
 # The kind of work. A project of its own, whose app is src/ and whose E2E_PATHS say so: a
 # change of docs/ alone runs no end-to-end test, and the harness, which notes each run in

@@ -576,7 +576,7 @@ post_statuses() {
 # ---------------------------------------------------------------------------
 
 write_body() {
-  local runs qa_records qa_asks later waiting
+  local runs qa_records qa_asks later waiting times
   runs="$( { if [ -n "$PR_URL" ]; then review_runs_on "$TASK_ID" "$PR_URL"
              else review_runs_of "$TASK_ID"; fi; } | while IFS= read -r run; do
       jq -c --arg run "$(basename "$run")" --arg result "$(run_result "$run")" \
@@ -595,9 +595,12 @@ write_body() {
   qa_asks="$(qa_questions "$TASK_ID")" || return 1
   later="$(qa_after_merge_items "$TASK_ID")" || return 1
   waiting="$(qa_regression_items "$TASK_ID")" || return 1
+  times="$(stage_times "$TASK_ID" "$(task_landed_at "$TASK_ID")")" || return 1
+  times="$(times_table "$times")" || return 1
   squash_trailers "$TASK_FILE" "$PR_URL" >"$SCRATCH/trailers" || return 1
   jq -nr --slurpfile task "$TASK_FILE" --argjson runs "$runs" --argjson qa "$qa_records" \
          --argjson asks "$qa_asks" --arg asked "$(turn_words user:what-should-be)" \
+         --arg times "$times" \
          --argjson later "$later" --argjson waiting "$waiting" \
          --rawfile trailers "$SCRATCH/trailers" '
     def short: if . == "" then "—" else "`\(.[0:7])`" end;
@@ -630,6 +633,9 @@ write_body() {
        else "", ($later[] | "- After the merge: \(.id) — \(.check)" | gsub("\\s+"; " ")),
             ($waiting[] | "- Regression testing: \(.id) — \(.check)" | gsub("\\s+"; " ")),
             ($asks[] | "- \($asked): \(.what) (\(.where))" | gsub("\\s+"; " ")) end),
+      "",
+      "### Time",
+      $times,
       "",
       ($trailers | rtrimstr("\n"))'
 }

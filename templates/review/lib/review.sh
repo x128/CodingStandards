@@ -776,8 +776,24 @@ THRESHOLD="$(read_conf "$REVIEW_DIR/land.conf" THRESHOLD major)"
 # harness and gives back the platform it holds (common.sh, "The hold on a platform").
 # e2e_gate <dir> [true] runs them into <dir> and ends with the gate's exit code; with true, as
 # with --again, they run even where an earlier pass could be kept: a repeat is asked to run.
-# e2e_gate <dir> <again> chosen <from> runs the chosen ones alone.
+# e2e_gate <dir> <again> chosen <from> runs the chosen ones alone. How long they took is
+# recorded in the run, also when they are stopped, unless an earlier pass was kept or no test
+# was chosen: e2e_took <dir> <mode> <since> <exit>.
+e2e_took() {
+  local record="$1/e2e.json" stage=e2e outcome=none
+  [ "$2" != chosen ] || { record="$1/chosen/e2e.json"; stage=chosen-tests; }
+  if [ -f "$record" ]; then
+    jq -e '.kept == null' "$record" >/dev/null 2>&1 || return 0
+    [ "$(jq -r '.status' "$record")" != pass ] || outcome=pass
+    [ "$4" -ne 2 ] || outcome=red
+    stage_took "${1%/e2e-again/*}" "$TASK_ID" "$stage" "$3" "$outcome" \
+      "$(jq -r '.waited // 0' "$record")"
+  elif [ "$2" != chosen ] || ls "$1"/chosen/tests.* >/dev/null 2>&1; then
+    stage_took "${1%/e2e-again/*}" "$TASK_ID" "$stage" "$3" none
+  fi
+}
 e2e_gate() {
+  E2E_STARTED=("$1" "${3:-run}" "$(date +%s)")
   E2E_AGAIN="${2:-$AGAIN}" "$LIB_DIR/e2e-gate.sh" "${3:-run}" "$1" "$TASK_ID" ${4:+"$4"} &
   GATE_PID=$!
   trap 'stop_e2e_gate 143' TERM
@@ -785,12 +801,14 @@ e2e_gate() {
   wait "$GATE_PID"
   set -- $?
   trap - TERM INT
+  e2e_took "${E2E_STARTED[@]}" "$1"
   return "$1"
 }
 stop_e2e_gate() {
   trap '' TERM INT
   kill -TERM "$GATE_PID" 2>/dev/null
   wait "$GATE_PID" 2>/dev/null
+  e2e_took "${E2E_STARTED[@]}" "$1"
   exit "$1"
 }
 
@@ -1118,7 +1136,19 @@ extract_json() {
   printf '%s' "$raw"
 }
 
+# run_agent <command> <prompt> <output> <label>, timed as the stage review or triage.
 run_agent() {
+  local since status stage=review outcome=pass
+  since="$(date +%s)"
+  ask_agent "$@"
+  status=$?
+  [ "$4" = reviewer ] || stage=triage
+  [ "$status" -eq 0 ] || outcome=none
+  stage_took "$RUN_DIR" "$TASK_ID" "$stage" "$since" "$outcome"
+  return "$status"
+}
+
+ask_agent() {
   local command="$1" prompt_file="$2" output_file="$3" label="$4"
   echo "── $label" >&2
   # eval, not word splitting: a command with a quoted argument
@@ -1545,8 +1575,11 @@ trap end_run EXIT
 # REVIEW_BASE: where the change under review starts, for a gate that looks at the
 # change alone — on a pull request whose work is all committed, HEAD would show none.
 STAGE=gates
+GATES_SINCE="$(date +%s)"
 REVIEW_BASE="$DIFF_FROM" "$REVIEW_DIR/gates.sh" "$RUN_DIR/gates.json" >/dev/null
 GATES_EXIT=$?
+stage_took "$RUN_DIR" "$TASK_ID" gates "$GATES_SINCE" \
+  "$(gates_outcome "$GATES_EXIT" "$RUN_DIR/gates.json")"
 
 # A gate runner that could not run is not a red gate. 126/127, or no usable
 # gates.json, means there is no gate output to send anywhere — and "GATES RED"

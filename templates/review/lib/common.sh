@@ -886,6 +886,108 @@ JQ_LANDED_SINCE='def landed_since($after):
   $after == 0 or (((.time | numbers) // 0) | floor) > $after;
 '
 
+# How long the stages of a task took. stage_took <run-dir> <task-id> <stage> <since>
+# <outcome> [<waited>] adds one line to stages.jsonl of the run, as the stage ends: `since`
+# and `until` in seconds since 1970, `outcome` pass, red or none — it gave no result —, and
+# `waited`, the seconds of it that a device was waited for. A time that could not be written
+# stops nothing. The stages: gates, landing-gates, chosen-tests, e2e, review, triage.
+stage_took() {
+  jq -nc --arg task "$2" --arg stage "$3" --argjson since "$4" --arg outcome "$5" \
+    --argjson waited "${6:-0}" '{task: $task, stage: $stage, since: $since,
+      until: (now | floor), outcome: $outcome, waited: $waited}' \
+    >>"$1/stages.jsonl" 2>/dev/null \
+    || echo "   how long the $3 took could not be written into $1" >&2
+}
+
+# The outcome of the checks by the exit code of gates.sh and what it wrote: none where it
+# could not run or left no usable file. gates_outcome <exit> <gates.json>.
+gates_outcome() {
+  if [ "$1" -ge 126 ] || ! jq -e 'type == "object"' "$2" >/dev/null 2>&1; then echo none
+  elif [ "$1" -eq 0 ]; then echo pass
+  else echo red; fi
+}
+
+# When a folder was made, in seconds since 1970; nothing where the file system does not say.
+folder_made_at() {
+  local made
+  made="$(stat -c %W "$1" 2>/dev/null)" || made="$(stat -f %B "$1" 2>/dev/null)" || made=""
+  case "$made" in ''|0|*[!0-9]*) ;; *) printf '%s\n' "$made" ;; esac
+}
+
+# stage_times <task-id> [<landed-at>]: {stages, from, until, untimed}, the stages in the order
+# of the loop, each {stage, runs, red, none, seconds, waited, unknown}; every task with no id.
+# With <landed-at>, only what came after that landing (task_landed_at). `unknown` counts the
+# /qa runs whose start is not known: a record with no `started` began when its folder was
+# made, unless that is less than a minute before its `time`, for a folder may be made only
+# once the check is over. `untimed` counts the review runs
+# with no time of their checks, which come first: those made before the stages were timed,
+# and those that ended before them. A line or a file that cannot be read is passed over.
+stage_times() {
+  local id="$1" after="${2:-0}" qa made meta timed
+  local -a untimed=()
+  timed="$(grep -l '"stage":"gates"' .review/runs/*/stages.jsonl 2>/dev/null)"
+  for meta in .review/runs/*/meta.json; do
+    case "$meta" in .review/runs/land-*|.review/runs/qa-*) continue ;; esac
+    case $'\n'"$timed"$'\n' in *$'\n'"${meta%/meta.json}/stages.jsonl"$'\n'*) continue ;; esac
+    [ ! -f "$meta" ] || untimed+=("$meta")
+  done
+  { awk 1 .review/runs/*/stages.jsonl 2>/dev/null | jq -cR 'fromjson? | objects'
+    for qa in .review/runs/qa-*/qa.json; do
+      [ -f "$qa" ] || continue
+      made="$(folder_made_at "${qa%/qa.json}")"
+      jq -c --argjson made "${made:-null}" 'objects | select((.time | type) == "number")
+        | {task, stage: "qa",
+           since: (if (.started | type) == "number" and .started <= .time then .started | floor
+                   elif $made != null and $made + 60 <= .time then $made else null end),
+           until: (.time | floor), waited: 0,
+           outcome: (if ((.failures // []) | length) > 0 then "red" else "pass" end)}' \
+        "$qa" 2>/dev/null
+    done
+    [ "${#untimed[@]}" -eq 0 ] || printf '%s\0' "${untimed[@]}" | xargs -0 -n 500 \
+      awk 'FNR == 1 && NR > 1 { print "" } { printf "%s ", $0 } END { print "" }' 2>/dev/null \
+      | jq -cR 'fromjson? | objects | {task, untimed: true, until: ((.time // 0) | floor)}'
+  } | jq -sc --arg id "$id" --argjson after "$after" '
+    [.[] | select(($id == "" or .task == $id) and ($after == 0 or .until > $after))] as $all
+    | [$all[] | select(.untimed != true)] as $ended
+    | {stages: [("gates", "chosen-tests", "review", "triage", "e2e", "landing-gates", "qa")
+         as $stage | [$ended[] | select(.stage == $stage)] | select(length > 0)
+         | {stage: $stage, runs: length,
+            red: (map(select(.outcome == "red")) | length),
+            none: (map(select(.outcome == "none")) | length),
+            seconds: (map(select(.since != null) | .until - .since) | add // 0),
+            waited: (map(.waited) | add),
+            unknown: (map(select(.since == null)) | length)}],
+       from: ([$ended[].since | numbers] | min), until: ([$ended[].until] | max),
+       untimed: ([$all[] | select(.untimed == true)] | length)}'
+}
+
+# times_table <stage_times>: the same as a table in Markdown, and under it the time from the
+# first stage to the end of the last, which holds the work between the stages too.
+times_table() {
+  jq -r '
+    def took: (. / 60 | round) as $minutes
+      | if . == 0 then "—" elif $minutes == 0 then "under 1 min"
+        elif $minutes < 60 then "\($minutes) min"
+        else "\($minutes / 60 | floor) h \($minutes % 60) min" end;
+    def number: if . == 0 then "—" else tostring end;
+    {"gates": "Checks before a review", "chosen-tests": "Chosen end-to-end tests",
+     "review": "Review", "triage": "Triage of the findings", "e2e": "End-to-end tests",
+     "landing-gates": "Checks at a landing", "qa": "/qa"} as $names
+    | if .stages == [] then "None timed yet."
+      else "| Stage | Runs | Red | No result | Took | Of it waiting for a device |",
+           "|---|---|---|---|---|---|",
+           (.stages[] | "| \($names[.stage]) | \(.runs) | \(.red | number) | \(.none | number) "
+             + "| \(.seconds | took)"
+             + (if .unknown > 0 then " and \(.unknown) not timed" else "" end)
+             + " | \(.waited | took) |"),
+           "",
+           "All stages: \([.stages[].seconds] | add | took). "
+             + "From the first to the end of the last: "
+             + (if .from == null then "—" else .until - .from | took end) + "." end,
+      (if .untimed > 0 then "Review runs with no time recorded: \(.untimed)." else empty end)' \
+    <<<"$1"
+}
+
 # Commits of this branch that no landing made, one per line. At push these are the
 # ones the push would add to the remote: what the remote has is what it says now, as far
 # as those commits are known here, and what this repository last heard from it. At pr and
@@ -3392,10 +3494,12 @@ hold_take_over() {
 # for. 0, held; 75, still held by another after the wait; 1, the hold cannot be made at all.
 # On 75 and 1, HOLD_SAID says why, as a reason of e2e.json: `<platform>: …`. A check's hold
 # of this copy is taken over by a run (<kind> run), and made longer by a check (agent).
+# HOLD_WAITED is how many seconds it waited.
 hold_take() {
   local platform="$1" who="$2" kind="$3" lease="$4" wait="$5"
   local lock="$HOLD_PLACE/$1.lock" waited=0 holder held_by now
   HOLD_SAID=""
+  HOLD_WAITED=0
   mkdir -p "$HOLD_PLACE" 2>/dev/null
   while :; do
     if mkdir "$lock" 2>/dev/null; then
@@ -3436,6 +3540,7 @@ hold_take() {
     fi
     sleep 1
     waited=$((waited + 1))
+    HOLD_WAITED="$waited"
   done
 }
 

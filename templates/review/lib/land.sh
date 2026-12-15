@@ -658,8 +658,11 @@ fi
 landing_ends unfinished
 
 # REVIEW_BASE: where the change the gates look at starts (gates.sh).
+GATES_SINCE="$(date +%s)"
 REVIEW_BASE="$CHANGE_BASE" "$REVIEW_DIR/gates.sh" "$GATES_FILE" >/dev/null 2>&1
 GATES_EXIT=$?
+stage_took "${GATES_FILE%/*}" "$TASK_ID" landing-gates "$GATES_SINCE" \
+  "$(gates_outcome "$GATES_EXIT" "$GATES_FILE")"
 
 # "Could not run the gates" and "the gates are red" are different refusals, and
 # only the second one means go fix the code.

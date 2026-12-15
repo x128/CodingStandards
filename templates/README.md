@@ -90,6 +90,7 @@ and needs no override.
 | `review/lib/setup-check.sh` | submodule | Whether the loop is set up, over the whole set it needs to run, naming each part that is missing; `/maintain` runs it before task work |
 | `review/lib/update.sh` | submodule | Hands over to `update.sh` at the root of the standards, for the revisions that kept the update here |
 | `review/lib/device.sh` | submodule | The hold on a platform for a check that drives a device by hand: take, switch a device off, release, and who holds each platform |
+| `review/lib/times.sh` | submodule | Where the time of a task went: each stage of the loop, how often it ran and was red, how long it took and waited for a device; the description of a pull request shows the same |
 | `review/lib/export-version.sh` | submodule | One version of the project into a folder of its own, by reading git only — for `/qa` replays and comparisons |
 | `review/lib/triage.py` | submodule | The user answers findings, in the terminal or in the browser |
 | `review/lib/prompts/reviewer.md` | submodule | Reviewer contract: quote, evidence, confidence, silence-is-valid |

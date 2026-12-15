@@ -631,6 +631,7 @@ ENVIRONMENT="{}"
 BUSY="[]"
 UNMADE="[]"
 TIMED_OUT="{}"
+WAITED=0
 add_platform() { jq -c --arg platform "$platform" '. + [$platform]' <<<"$1"; }
 if [ ! -x "$HARNESS" ]; then
   PRESET_REASONS="$(jq -nc --arg reason "$HARNESS is missing or not executable" '[$reason]')"
@@ -642,7 +643,9 @@ else
     absent=""
     if [ "$E2E_LOCK" = platform ] && [ "$platform" != app ]; then
       hold_take "$platform" "$HOLDER" run "$HOLD_LEASE" "$E2E_WAIT"
-      case $? in
+      held=$?
+      WAITED=$((WAITED + HOLD_WAITED))
+      case $held in
         0)  HELD="$platform"
             renew_hold "$platform" </dev/null >/dev/null 2>&1 &
             RENEWER=$! ;;
@@ -746,7 +749,7 @@ jq -n --arg task "$TASK_ID" --arg fingerprint "$FINGERPRINT" --arg harness "$HAR
       --argjson marks "$MARKED" --argjson words "$CASE_DIGESTS" \
       --argjson preset "$PRESET_REASONS" --argjson unrun "$ENVIRONMENT" --argjson busy "$BUSY" \
       --argjson unmade "$UNMADE" --argjson stopped "$TIMED_OUT" --arg tested "$TESTED" \
-      --argjson chosen "$E2E_CHOSEN" "$JQ_HIT"'
+      --argjson chosen "$E2E_CHOSEN" --argjson waited "$WAITED" "$JQ_HIT"'
   def class: base | if test("\\.") then sub("\\.[^.]*$"; "") else null end;
   def rows: .passed + .failed + .skipped;
   def ran: .passed + .failed;
@@ -820,7 +823,7 @@ jq -n --arg task "$TASK_ID" --arg fingerprint "$FINGERPRINT" --arg harness "$HAR
   | {time: now, task: (if $task == "" then null else $task end),
      fingerprint: $fingerprint, harness: $harness, platforms: $platforms, qa_failures: $qa,
      marks: $marks, cases: $words, tested: (if $tested == "" then null else $tested end),
-     chosen: $chosen, status: $status,
+     chosen: $chosen, waited: $waited, status: $status,
      reasons: (if $status == "no-harness" or $status == "no-test" then $no_harness
                elif $status == "red" then $red
                elif $status == "environment" then $environment else [] end),

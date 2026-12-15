@@ -185,24 +185,25 @@ written describes — a question, not a failure. Never "everything works": the r
 checked.
 
 Each run, one where nothing failed too, is kept in a folder of its own, `.review/runs/qa-<time>/`:
-the report as `report.md`, and its record as `qa.json` — `task`; `time`, in seconds since 1970;
-`head`; `work`, the fingerprint of the work checked; `since`, the commit the change was checked
-from; `extent`, `reachable` or `full`, with its `reason`; `counts` of `pass`, `fail`, `unproven`,
-`not_checked`, `after_merge` and `regression`, the items of the list; `items`, one
-`{"id", "verdict", "reason", "check"}` for each — the id of its case or the name of the item, an
-item of a case on one platform starting with the case id and then a blank, a colon or another
-character that is no letter, digit or dash (`TC-012 on iOS`); the verdict as `counts` names it, the
-reason for every verdict but `pass`, and for `after_merge` and `regression` the check that will be
-made then; `failures`, `[{"case": "TC-nnn"}]`; and `behaviour_without_requirement`,
-`[{"what", "where"}]`, what the app does that nothing written describes. Run in an agent, `/qa`
-writes no file `pr-post.sh` reads, now or after the merge: it returns their text, and the session
-that runs the loop, or without a loop the top one, writes them word for word and runs `pr-post.sh`.
-At every level `CodingStandards/templates/review/lib/pr-post.sh work` prints `work` and `head` as
-they are, and at the pull request levels `merge_base` too: there a `/qa` of the whole pull request
-records `merge_base` as `since`, any other the `head` of the `qa.json` before it. Then, at every
-level, `CodingStandards/templates/review/lib/pr-post.sh qa <qa-dir>`: it checks the record, prints
-what each thing `/qa` left needs next and whose it is, and at the pull request levels posts the
-report, in several comments when it is long.
+the report as `report.md`, and its record as `qa.json` — `task`; `started` and `time`, when the
+check began and when it ended, in seconds since 1970; `head`; `work`, the fingerprint of the work
+checked; `since`, the commit the change was checked from; `extent`, `reachable` or `full`, with its
+`reason`; `counts` of `pass`, `fail`, `unproven`, `not_checked`, `after_merge` and `regression`, the
+items of the list; `items`, one `{"id", "verdict", "reason", "check"}` for each — the id of its case
+or the name of the item, an item of a case on one platform starting with the case id and then a
+blank, a colon or another character that is no letter, digit or dash (`TC-012 on iOS`); the verdict
+as `counts` names it, the reason for every verdict but `pass`, and for `after_merge` and
+`regression` the check that will be made then; `failures`, `[{"case": "TC-nnn"}]`; and
+`behaviour_without_requirement`, `[{"what", "where"}]`, what the app does that nothing written
+describes. Run in an agent, `/qa` writes no file `pr-post.sh` reads, now or after the merge: it
+returns their text, and the session that runs the loop, or without a loop the top one, writes them
+word for word and runs `pr-post.sh`. At every level
+`CodingStandards/templates/review/lib/pr-post.sh work` prints `work` and `head` as they are, and at
+the pull request levels `merge_base` too: there a `/qa` of the whole pull request records
+`merge_base` as `since`, any other the `head` of the `qa.json` before it. Then, at every level,
+`CodingStandards/templates/review/lib/pr-post.sh qa <qa-dir>`: it checks the record, prints what
+each thing `/qa` left needs next and whose it is, and at the pull request levels posts the report,
+in several comments when it is long.
 
 **After the merge.** `publish.sh` lists what `/qa` put off once the pull request is merged — by
 `--merge`, or at `pr` when it finds it merged — in `owed.json` in the folder it names:
