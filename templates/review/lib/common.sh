@@ -1201,7 +1201,8 @@ case_marks() {
 # grows, when the case is wrapped another way, when a note is added under it and when
 # `manual` gets its reason; they change when what the user does and sees is written anew.
 case_words() {
-  [ -f qa/test-cases.md ] || return 0
+  local file="${1:-qa/test-cases.md}"
+  [ -f "$file" ] || return 0
   awk "$AWK_MARK"'
     function flush(   text, at, words, after) {
       if (current == "") return
@@ -1236,18 +1237,130 @@ case_words() {
     }
     current != "" && open && block != "" && /^[ \t]*([-*+]|[0-9]+[.)])[ \t]/ { open = 0 }
     current != "" && open { block = block " " $0 }
-    END { flush() }' qa/test-cases.md
+    END { flush() }' "$file"
 }
+
+# The numbers of the cases and of the tasks. A branch takes a number on its own, and another
+# branch may take the same one meanwhile: then two cases stand under it once both are merged,
+# and what /qa recorded of one is read as of the other. number.sh gives a number nobody has;
+# numbers_clash finds one that two have. <kind> is case, of qa/test-cases.md, or task, of
+# TASK_TRACKER.md.
+numbers_file() { case "$1" in case) echo qa/test-cases.md ;; task) echo TASK_TRACKER.md ;; esac; }
+# numbers_in <kind> <file>: a line for each case or task the file defines — its number, its
+# name and its words, apart by tabs. The name of a case is what stands in bold with its
+# number; a task has its title for both.
+numbers_in() {
+  [ -f "$2" ] || return 0
+  case "$1" in
+    case) case_words "$2" | awk -F'\t' '
+      { name = ""
+        if (match($2, /^\*\*[^*]+\*\*/)) name = substr($2, 3, RLENGTH - 4)
+        sub(/^TC-[0-9]+[ .:]*/, "", name); sub(/[ .:]+$/, "", name)
+        words = $2; sub(/TC-[0-9]+/, "", words)
+        print $1 "\t" name "\t" words }' ;;
+    task) awk '
+      match($0, /^### T-[0-9]+: /) {
+        name = substr($0, RLENGTH + 1)
+        print substr($0, 5, RLENGTH - 6) "\t" name "\t" name }' "$2" ;;
+  esac
+}
+# numbers_at <kind> <commit>: the same of the file as a commit has it.
+numbers_at() {
+  local scratch status
+  scratch="$(mktemp)" || return 1
+  git show "$2:$(numbers_file "$1")" >"$scratch" 2>/dev/null || : >"$scratch"
+  numbers_in "$1" "$scratch"
+  status=$?
+  rm -f "$scratch"
+  return "$status"
+}
+
+# numbers_clash <kind> <merge-base> <base-ref> <remote> <branch>: the numbers this work gives
+# that are another's, one line for each: the number, where it is taken — the base branch,
+# another branch of a task, or `here`, where the file has it twice —, and the name it has
+# there, apart by tabs; or the number, `moved` and the number this work gave a case or a task
+# that has the first one on the base branch. Two are one case when their words or their names
+# are the same. Against the base branch this work gives way, whenever it took the number.
+# Between two branches of tasks the one that was published first keeps it: only a number
+# that <branch> does not have on the remote yet is looked for on the others, which are
+# fetched then, once for a run. With an empty <remote>, or one that gives no answer, the
+# others are not looked at, or as they were last fetched.
+NUMBERS_FETCHED=""
+numbers_clash() {
+  local kind="$1" merge_base="$2" base_ref="$3" remote="$4" branch="$5"
+  local here theirs new taken unseen ref
+  here="$(numbers_in "$kind" "$(numbers_file "$kind")")" || return 1
+  [ -n "$here" ] || return 0
+  theirs="$(numbers_at "$kind" "$base_ref")"
+  { printf '%s\n' "$theirs" | sed 's/^/- /'; printf '%s\n' "$here" | sed 's/^/+ /'; } \
+    | awk '{ side = $1; sub(/^[-+] /, ""); split($0, part, "\t"); id = part[1]
+             if (id == "") next
+             if (side == "-") { base[id]++; name[id] = part[2]; words[id] = part[3] }
+             else { count[id]++; has[id, part[3]] = 1; given[part[3]] = id } }
+           END { for (id in count) if (count[id] > 1 && count[id] > base[id]) print id "\there\t"
+                 for (id in base) if (!((id, words[id]) in has) && words[id] in given)
+                   print id "\tmoved\t" given[words[id]] }'
+  new="$(numbers_unlike "$here" "$(numbers_at "$kind" "$merge_base" | cut -f1)")"
+  [ -n "$new" ] || return 0
+  taken="$(numbers_shared "$new" "$theirs" "${base_ref#refs/remotes/*/}")"
+  [ -z "$taken" ] || printf '%s\n' "$taken"
+  unseen="$(numbers_unlike "$(numbers_unlike "$new" "$(printf '%s' "$taken" | cut -f1)")" \
+    "$(numbers_at "$kind" "refs/remotes/$remote/$branch" | cut -f1)")"
+  [ -n "$unseen" ] && [ -n "$remote" ] || return 0
+  [ -n "$NUMBERS_FETCHED" ] || \
+    git fetch -q --prune "$remote" "+refs/heads/task/*:refs/remotes/$remote/task/*" 2>/dev/null
+  NUMBERS_FETCHED=yes
+  git for-each-ref --format='%(refname)' --no-merged "$base_ref" "refs/remotes/$remote/task" \
+    | while IFS= read -r ref; do
+        [ "$ref" != "refs/remotes/$remote/$branch" ] || continue
+        numbers_shared "$unseen" "$(numbers_at "$kind" "$ref")" "${ref#refs/remotes/"$remote"/}"
+      done
+}
+# numbers_unlike <numbers> <ids>: the lines of <numbers> whose number is none of <ids>.
+numbers_unlike() {
+  { printf '%s\n' "$2" | sed 's/^/- /'; printf '%s\n' "$1" | sed 's/^/+ /'; } \
+    | awk '{ side = $1; sub(/^[-+] /, ""); split($0, part, "\t")
+             if (side == "-") seen[part[1]] = 1
+             else if (part[1] != "" && !(part[1] in seen)) print }'
+}
+# numbers_shared <ours> <theirs> <where>: the numbers both give, to another case or task each.
+numbers_shared() {
+  { printf '%s\n' "$2" | sed 's/^/- /'; printf '%s\n' "$1" | sed 's/^/+ /'; } \
+    | awk -v where="$3" '
+        { side = $1; sub(/^[-+] /, ""); split($0, part, "\t"); id = part[1]
+          if (id == "") next
+          if (side == "-") { name[id] = part[2]; words[id] = part[3]; there[id] = 1 }
+          else if (id in there && words[id] != part[3] \
+                   && (name[id] == "" || name[id] != part[2]))
+            print id "\t" where "\t" name[id] }'
+}
+# What is said of the numbers that clash, of the cases and the tasks together, as one line;
+# nothing when none does: numbers_clash_words <merge-base> <base-ref> <remote> <branch>.
+numbers_clash_words() {
+  { numbers_clash case "$@"; numbers_clash task "$@"; } | awk -F'\t' '
+      { said = $2 == "here" ? $1 " stands twice in this work" \
+             : $2 == "moved" ? $1 " of the base branch is " $3 " in this work" \
+             : $1 " is taken on " $2 ($3 == "" ? "" : " («" $3 "»)")
+        line = line (line == "" ? "" : "; ") said }
+      END { if (line != "") print line }'
+}
+NUMBERS_NEXT="what the base branch has keeps its number, and what is new in this work gets "\
+"another one — CodingStandards/templates/review/lib/number.sh case, or task, prints one that is free; "\
+"a number that is not on the base branch yet may change — wherever the work names it. The "\
+"words of a case stay as they are: what /qa recorded of it finds it by them"
 
 # A digest of the words of each case, as one JSON object {"TC-nnn": <sha256>}. A run of the
 # end-to-end tests records it before it runs; land.sh compares the words of a case /qa
 # failed, as they are now, with the words its test was seen failing against. The words go
 # into one file for each case and are hashed in one pass: a project has hundreds of cases.
+# The number of a case stands among its words; with <number>, each digest is of the words as
+# they would read under that one: case_digests [<number>].
 case_digests() {
   local scratch status
   scratch="$(mktemp -d)" || return 1
-  case_words | awk -F'\t' -v dir="$scratch" \
-    '$1 != "" { file = dir "/" $1; printf "%s", $2 >file; close(file) }'
+  case_words | awk -F'\t' -v dir="$scratch" -v number="${1:-}" '
+    $1 != "" { if (number != "") sub(/TC-[0-9]+/, number, $2)
+               file = dir "/" $1; printf "%s", $2 >file; close(file) }'
   ( cd "$scratch" || exit 1
     set -- TC-*
     [ -f "$1" ] || exit 0
@@ -2235,7 +2348,7 @@ qa_records_of() {
 
 # The records of qa_records_of with each failed case under the number it has now. A case
 # whose words, as kept when /qa failed it (cases.json beside the record), are not the words
-# under its number now and are the words of exactly one other case was given another number
+# under its number now and are, but for the number, those of exactly one other was given another
 # since — two branches took the same one, and a merge of the base branch gave it to another
 # case: the failure, and the items that record failed of the case, are that case's, and the
 # record says so in `renumbered`, {"<then>": "<now>"}. Never onto a number a record of the
@@ -2244,7 +2357,7 @@ qa_records_of() {
 # and renumbered at once is not found, and stays under its number; so does every case of a
 # cases.json that cannot be read, which qa_failures_proven refuses.
 qa_records_renumbered() {
-  local records="$1" digests="" failing record folder
+  local records="$1" digests='{}' as_then='{}' failing record folder was
   failing="$(printf '%s' "$records" | jq -c '.[]' | while IFS= read -r record; do
       folder="$(printf '%s' "$record" | jq -r '.run')"
       { [ -f "$folder/cases.json" ] && jq -c 'objects' "$folder/cases.json" 2>/dev/null \
@@ -2253,19 +2366,29 @@ qa_records_renumbered() {
              | {case: $case, words: ($said[$case] | if type == "string" then . else null end)}]' \
         || exit 1
     done | jq -sc 'add // []')" || return 1
+  # For each failed case whose words changed, every case as it reads under that number.
+  if printf '%s' "$failing" | jq -e 'any(.[]; .words != null)' >/dev/null; then
+    digests="$(case_digests)" || return 1
+    as_then="$(printf '%s' "$failing" | jq -r --argjson digests "$digests" \
+        '[.[] | select(.words != null and .words != $digests[.case]) | .case] | unique[]' \
+      | while IFS= read -r was; do
+          case_digests "$was" | jq -c --arg was "$was" '{($was): .}' || exit 1
+        done | jq -sc 'add // {}')" || return 1
+  fi
   printf '%s' "$records" | jq -c '.[]' | while IFS= read -r record; do
       folder="$(printf '%s' "$record" | jq -r '.run')"
       [ -f "$folder/cases.json" ] || { printf '%s\n' "$record"; continue; }
-      [ -n "$digests" ] || digests="$(case_digests)" || exit 1
       printf '%s' "$record" | jq -c --slurpfile kept "$folder/cases.json" \
-        --argjson digests "$digests" --argjson failing "$failing" "$JQ_OF_CASE"'
+        --argjson digests "$digests" --argjson as_then "$as_then" \
+        --argjson failing "$failing" "$JQ_OF_CASE"'
         (($kept[0] | objects) // {}) as $said
         | ([.failures[].case as $was | ($said[$was] | strings) as $words
             | select($digests[$was] != $words)
-            | [$digests | to_entries[] | select(.value == $words) | .key]
+            | [$as_then[$was] // {} | to_entries[] | select(.value == $words) | .key]
             | select(length == 1) | .[0]
-            | select(. as $now | all($failing[] | select(.case == $now); .words == $words)
-                     and (($said | has($now) | not) or $said[$now] == $words))
+            | select(. as $now
+                     | all($failing[] | select(.case == $now); .words == $digests[$now])
+                     and (($said | has($now) | not) or $said[$now] == $digests[$now]))
             | {($was): .}] | add // {}) as $now
         | if $now == {} then . else
             .renumbered = $now
@@ -2856,15 +2979,17 @@ qa_failures_proven() {
   moved="$(cases_moved "$task_id")" || \
     refuse 7 "could not read the cases of qa/test-cases.md or the tasks of TASK_TRACKER.md"
   digests="$(case_digests)" || refuse 7 "could not read the cases of qa/test-cases.md"
-  # The words each failing case had when /qa failed it, the newest such /qa last.
+  # The words each failing case had when /qa failed it, the newest such /qa last. Those of a
+  # renumbered case are its words of now, but for the number: that is how it was found.
   kept="$(printf '%s' "$records" | jq -c '.[]' | while IFS= read -r record; do
       folder="$(printf '%s' "$record" | jq -r '.run')"
       [ -f "$folder/cases.json" ] || continue
       printf '%s' "$record" | jq -c --slurpfile kept "$folder/cases.json" \
-        '(.run | split("/") | last) as $run
+        --argjson digests "$digests" '(.run | split("/") | last) as $run
          | ((.renumbered // {}) | to_entries | map({(.value): .key}) | add // {}) as $was
          | [.failures[].case as $case | $kept[0][$was[$case] // $case] | strings
-            | {($case): {digest: ., run: $run}}] | add // {}' || exit 1
+            | {($case): {digest: (if $was[$case] then $digests[$case] else . end), run: $run}}]
+         | add // {}' || exit 1
     done | jq -sc 'add // {}')" || \
     refuse 7 "a cases.json beside a qa.json of $task_id is unreadable — pr-post.sh qa writes it"
 

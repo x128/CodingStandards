@@ -514,6 +514,9 @@ fi
 FINGERPRINT="$(tree_fingerprint)"
 MERGE_BASE="$(git merge-base "refs/remotes/$REMOTE/$BASE" HEAD)" || \
   fail "HEAD has no commit in common with $BASE of $REMOTE"
+# The base branch may have taken a number of this work since its last landing.
+CLASH="$(numbers_clash_words "$MERGE_BASE" "refs/remotes/$REMOTE/$BASE" "" "$BRANCH")"
+[ -z "$CLASH" ] || refuse "$CLASH" loop "$NUMBERS_NEXT; land.sh then lands it"
 
 # M10: no task merged before this one still owes a check that /qa put off until after its
 # merge (common.sh, after_merge_unsettled). What the loop can do itself is named first: a

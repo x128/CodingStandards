@@ -224,8 +224,9 @@ The tracker is the **single source of truth for all work**. Every task
 
 ## Rules
 
-Each epic is one thing the user can do after it. Task IDs are permanent — never renumber,
-never reuse. New tasks get the next unused integer. Status ❌ cancelled
+Each epic is one thing the user can do after it. Task IDs are permanent — never reuse one, never
+renumber one that is on the base branch. A new task gets the next unused integer, after the first
+plan the one that `CodingStandards/templates/review/lib/number.sh task` prints. Status ❌ cancelled
 requires a comment.
 
 Omit any relation line that has no entries. Every reference includes ID + title.
@@ -524,7 +525,7 @@ execution workflow.
 
 ## Ongoing Maintenance
 
-- **New tasks**: next unused ID. Add to both tracker and plan's epic listing.
+- **New tasks**: the ID that `number.sh task` prints. Add to both tracker and plan's epic listing.
 - **Cancelled tasks**: deleted while the plan is being drawn up; after Step 4, `❌ cancelled` with
   the reason. Never renumber.
 - **New decisions**: into the requirement they are about; one on how the code is made, into that

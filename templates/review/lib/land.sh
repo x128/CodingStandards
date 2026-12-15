@@ -389,6 +389,10 @@ if landing_opens_pull_request "$LANDING"; then
 "starts from $BASE_BRANCH, updated"
   CHANGE_BASE="$(git merge-base "$BASE_REF" HEAD)" || \
     refuse 8 "HEAD has no commit in common with $BASE_BRANCH of $REMOTE"
+  # A case or a task of this work under a number another has (numbers_clash, common.sh).
+  CLASH="$(numbers_clash_words "$CHANGE_BASE" "$BASE_REF" \
+    "$([ "$REMOTE_SILENT" -eq 1 ] || printf '%s' "$REMOTE")" "$LANDING_BRANCH")"
+  [ -z "$CLASH" ] || refuse 8 "$CLASH" loop "$NUMBERS_NEXT"
   # The commits made by hand that no landing stands on yet. This landing takes them in:
   # the review and the conditions of the merge are of the whole pull request
   # (commits_no_landing_made). With nothing of its own to commit it is a commit that

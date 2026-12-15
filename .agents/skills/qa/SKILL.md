@@ -64,7 +64,8 @@ and the report says so.
    the code around the change. Read what the change's author wrote it may affect, and the diff.
    Judge from the whole app which features the change can reach — through shared code, state, data,
    navigation and platforms — including what the author did not name, and take their cases. A
-   behaviour the change adds or changes gets its case added or changed in the file. A case covered
+   behaviour the change adds or changes gets its case added or changed in the file, a new one under
+   the number that `CodingStandards/templates/review/lib/number.sh case` prints. A case covered
    by an end-to-end test is not walked by hand, except a few chosen anew each run to check the
    tests themselves; a case that fails by hand while its test passes is reported as a fault of
    that test or its environment.
