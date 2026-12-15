@@ -475,15 +475,24 @@ post_statuses() {
         >/dev/null 2>&1; then
       reason="the paths the tests depend on have changed since — review again"
     fi
+    if [ -z "$reason" ] && json_holds '.status == "after_merge"' "$(run_e2e_record "$run")" \
+       && ! e2e_after_merge "$CONFIG"; then
+      reason="the whole set was to run after the merge, and may not any more — review again"
+    fi
     for platform in $(platforms); do
       result="$(jq -r --arg platform "$platform" --arg stale "$reason" '
         .results[$platform] as $tests | (.kept != null) as $kept
         | if .status == "unreached" then
             (if $stale == "" then "success\tnot run: the change does not reach the app"
              else "failure\tnot run — " + $stale end)
+          elif .status == "after_merge" then
+            (if $stale == "" then "success\t\($tests.passed // [] | length) test(s) of this work "
+               + "passed; the whole set runs after the merge"
+             else "failure\t" + $stale end)
           elif .status == "waiting" then
             "pending\tnot run yet: the review accepted findings, the tests run once they are fixed"
-          elif .chosen == true and ($tests == null or $tests.outcome != "red") then
+          elif .chosen == true and .status != "environment"
+               and ($tests == null or $tests.outcome != "red") then
             "pending\tnot run yet: a test the work changed, or that failed last, is red elsewhere"
           elif $tests == null then "failure\tdid not run"
           else ($tests.outcome // (if .status == "pass" then "pass" else "red" end)) as $outcome
@@ -747,6 +756,10 @@ review_summary() {
      elif $e2e.status == "unreached"
        then "The end-to-end tests did not run: the change reaches none of the paths they depend "
             + "on, so not the app."
+     elif $e2e.status == "after_merge"
+       then "End-to-end tests of this work that passed: "
+            + "\([$e2e.results[]?.passed[]?] | length). The whole set runs after the merge, once "
+            + "for several tasks."
      elif $e2e.status == "waiting"
        then "The end-to-end tests have not run yet: the review accepted findings, and the tests "
             + "run once a review accepts none."

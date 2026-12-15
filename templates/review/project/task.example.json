@@ -6,6 +6,7 @@
     "src/parser/*",
     "tests/parser/*"
   ],
+  "affects": ["TC-004", "TC-011"],
   "exit_criteria": [
     {
       "text": "parse() returns an error instead of panicking on headers shorter than 5 bytes",

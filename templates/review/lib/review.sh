@@ -786,7 +786,7 @@ e2e_took() {
   [ "$2" != chosen ] || { record="$1/chosen/e2e.json"; stage=chosen-tests; }
   if [ -f "$record" ]; then
     jq -e '.kept == null' "$record" >/dev/null 2>&1 || return 0
-    [ "$(jq -r '.status' "$record")" != pass ] || outcome=pass
+    case "$(jq -r '.status' "$record")" in pass | after_merge) outcome=pass ;; esac
     [ "$4" -ne 2 ] || outcome=red
     stage_took "${1%/e2e-again/*}" "$TASK_ID" "$stage" "$3" "$outcome" \
       "$(jq -r '.waited // 0' "$record")"
@@ -831,6 +831,17 @@ e2e_gate() {
   e2e_took "${E2E_STARTED[@]}" "$1"
   return "$1"
 }
+# e2e_of_work <dir> [true]: the tests the work lands with — the whole set, or those of its area
+# where the whole set may wait until after the merge.
+e2e_of_work() {
+  if [ -n "$TASK_ID" ] && e2e_may_wait "$REVIEW_DIR/land.conf" "$TASK_FILE" "$MERGE_BASE"; then
+    E2E_AFFECTS="$(jq -c '.affects' "$TASK_FILE")"
+    export E2E_AFFECTS
+    e2e_gate "$1" "${2:-}" area "$MERGE_BASE"
+  else
+    e2e_gate "$@"
+  fi
+}
 stop_e2e_gate() {
   trap '' TERM INT
   kill -TERM "$GATE_PID" 2>/dev/null
@@ -862,6 +873,9 @@ fi
 if [ -n "$REPEAT" ]; then
   case "$(jq -r '.status // ""' "$(run_e2e_record "$REPEAT")" 2>/dev/null)" in
     pass | unreached | waiting) REPEAT="" ;;
+    # The whole set may not wait for the merge any more, for this work or at all.
+    after_merge) ! e2e_may_wait "$REVIEW_DIR/land.conf" "$TASK_FILE" "$MERGE_BASE" \
+                   || REPEAT="" ;;
   esac
 fi
 
@@ -871,7 +885,7 @@ fi
 # user's decision starts nothing again. A try that ended only because another run held its
 # platform past E2E_WAIT (`busy` of its e2e.json), or because no hold on it could be made
 # (`unmade`), is passed over: it says nothing of the code, nor of a device, unless it passed
-# a stop.
+# a stop. So is a record that the whole set was to run after the merge.
 e2e_tries_read() {
   local record passed
   run_e2e_tries "$1" | while IFS= read -r record; do
@@ -886,7 +900,7 @@ e2e_tries_read() {
   done | jq -sc '
     def kind_of: if .status == "red" then "red" elif .status == "pass" then "pass"
                  else "absent" end;
-    map(select((.busy and .passed == null) | not))
+    map(select(((.busy and .passed == null) or .status == "after_merge") | not))
     | reverse as $back
     | ($back[0] // {} | kind_of) as $kind
     | (reduce $back[] as $attempt ({row: 0, open: true, passed: null};
@@ -990,7 +1004,7 @@ if [ -n "$REPEAT" ]; then
         user_decided: (if $user_decided then true else null end)}' \
       >"$TRY_DIR/past-limit.json" || exit 1
   fi
-  e2e_gate "$TRY_DIR" true
+  e2e_of_work "$TRY_DIR" true
   E2E_EXIT=$?
   [ -f "$TRY_DIR/e2e.json" ] || {
     echo "   the end-to-end tests of $REPEAT left no record; nothing of them is known" >&2
@@ -1670,7 +1684,8 @@ fi
 # it has written e2e.json then. With none it ended in an error — the harness changed while
 # it ran, or the run changed the tree — and no result is bound to this tree: the run ends
 # there with 1. E2E_END is what the tests came to, empty on a pass, and where no test runs
-# and the record says why: a change that reaches none of E2E_PATHS, accepted findings.
+# and the record says why: a change that reaches none of E2E_PATHS, accepted findings, a
+# whole set that waits for the merge (E2E_AFTER_MERGE).
 run_end_to_end() {
   STAGE=e2e
   if [ "$E2E_REACHED" = false ]; then
@@ -1687,7 +1702,7 @@ run_end_to_end() {
     E2E_END=""
     return 0
   fi
-  e2e_gate "$RUN_DIR"
+  e2e_of_work "$RUN_DIR"
   E2E_EXIT=$?
   [ -f "$RUN_DIR/e2e.json" ] || exit 1
   case "$E2E_EXIT" in

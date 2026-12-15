@@ -216,13 +216,14 @@ its reason and the task of the tracker that takes the defect, `not_checked` with
 `pr-post.sh after-merge <folder>` posts the report on the merged pull request.
 
 An item `qa` in the list means that no `/qa` checked the task yet (`QA_AFTER_MERGE` of
-`.review/land.conf`). `/qa --after-merge <task>...` then names every task that waits, and one run on
-the updated base branch checks them all, by sections 1 to 3: the list is of their changes together,
-each thing on it checked once. `results.json` of a task gets an entry for each of its exit criteria
-and each case its change reaches, and one for `qa` only where it has neither; a `fail` also says in
-`brought_by` the task whose change brought it, or `earlier` where none of them did, found by the
-version before that task's merge where the diff does not show it. `report.md` of each says what was
-seen for that task.
+`.review/land.conf`). An item `e2e` beside it is settled before that by `e2e-gate.sh merged` on the
+updated base branch, and by no result. `/qa --after-merge <task>...` then names every task that
+waits, and one run on the updated base branch checks them all, by sections 1 to 3: the list is of
+their changes together, each thing on it checked once. `results.json` of a task gets an entry for
+each of its exit criteria and each case its change reaches, and one for `qa` only where it has
+neither; a `fail` also says in `brought_by` the task whose change brought it, or `earlier` where
+none of them did, found by the version before that task's merge where the diff does not show it.
+`report.md` of each says what was seen for that task.
 
 ### 5. When a defect got past
 
