@@ -35,9 +35,7 @@ locally.
 `policy.qa-from-outside`
 - **Status**: agreed
 - **Serves**: `goal.working-code-without-owner`
-- **Kept by**: `.agents/skills/qa/SKILL.md`, in part
-- **Behind it**: the skill still says what the tester looks at and how — its table of checks, the
-  frames of every transition, the evidence of every pass
+- **Kept by**: `.agents/skills/qa/SKILL.md`
 
 QA looks at the running product from outside, as its user does. It starts when the gates are green.
 It checks no build, runs no test and counts nothing by them. What to look at, how and how much is
