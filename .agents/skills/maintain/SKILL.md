@@ -67,7 +67,8 @@ The scripts are in `CodingStandards/templates/review/lib/`.
 2. **The work**, inside the scope, after reading requirements.md and the rules in short of the stack
    (`standards/checklists/`), until the project's own checks are green: `.review/gates.sh`. A file
    outside the scope is a change of the task: ask the user. Before handing over, write for `/qa`
-   what the change may affect (task-loop.md, "The steps in detail", step 4).
+   what the change may affect (task-loop.md, "The steps in detail", step 4); the ids of the cases it
+   reaches go into `affects` of the task file as well.
 3. **Commit and publish**: `land.sh --task-file .review/current-task.json`. It checks the branch,
    the scope and the checks, commits on `task/<id>`, pushes and opens the pull request.
 4. **Review**: `review.sh --task-file .review/current-task.json`. It reviews the pull request's

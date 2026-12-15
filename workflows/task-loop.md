@@ -65,12 +65,14 @@ the examples in the file.
 **The end-to-end tests** run once a review accepts no finding at or above `THRESHOLD`, through
 `.review/e2e.sh`, on every platform the tree ships. Red, the run exits 7 and the review stands; exit
 75 says the device or a tool was not there, and the next run on the same work repeats only the
-tests. The task lands only once they pass. Where `.review/e2e.sh` reads `E2E_TESTS`, the tests the
-task changed and those that failed last run before the review too; red, there is no review. A change
-that reaches none of `E2E_PATHS` of `.review/land.conf`, nor the harness, runs none; with no
-`E2E_PATHS`, or while one of its paths matches no file, every change runs them. One run uses a
-platform at a time: `e2e-gate.sh` takes it and gives it back, and a check that drives a device by
-hand does the same with `device.sh take` and `device.sh release`.
+tests. The task lands only once they pass. With `QA_AFTER_MERGE` above 0 and `E2E_AFTER_MERGE=yes`
+only the tests of the task's area run there, and the whole set runs once on the base branch, before
+the one `/qa` of the merged tasks: `e2e-gate.sh merged`. Where `.review/e2e.sh` reads `E2E_TESTS`,
+the tests the task changed and those that failed last run before the review too; red, there is no
+review. A change that reaches none of `E2E_PATHS` of `.review/land.conf`, nor the harness, runs
+none; with no `E2E_PATHS`, or while one of its paths matches no file, every change runs them. One
+run uses a platform at a time: `e2e-gate.sh` takes it and gives it back, and a check that drives a
+device by hand does the same with `device.sh take` and `device.sh release`.
 
 ---
 
@@ -189,7 +191,9 @@ never stacks on another task's unmerged commits. The rest is checked at the merg
 - M8: everything a person wrote on the pull request is settled, by a fix or by the user's decision;
 - M9: every status of the loop and every other check at the head is green, no changes requested;
 - M10: no task merged earlier still owes a check that `/qa` put off until after its merge, except
-  that fewer tasks than `QA_AFTER_MERGE` may wait for their whole `/qa`.
+  that fewer tasks than `QA_AFTER_MERGE` may wait for their whole `/qa`; nor the whole set of
+  end-to-end tests that `E2E_AFTER_MERGE` put off with it, where a test that stays red is named by
+  an open task of the tracker.
 
 An item that does not hold refuses; M8 and M9 wait. The merge is a squash of that head, with the
 task, the checks, the findings, the exit criteria and `/qa` in its trailers.
@@ -373,7 +377,8 @@ decision is posted as the answer `user`; an `unsettled` remark is the loop's to 
    change for the user to approve. A copied shape names its source. `qa/test-cases.md` is kept by
    `/qa`: the work changes only its `e2e:` marks. Before handing over, the work writes for `/qa`
    what the change may affect anywhere in the app — every place that uses what it changed, the
-   shared state it touched, what a user could now see differently — and what it checked itself.
+   shared state it touched, what a user could now see differently — and what it checked itself. The
+   ids of the cases of `qa/test-cases.md` it reaches go into `affects` of the task file as well.
 5. **The review:** `review.sh --task-file .review/current-task.json`; its exit codes are in
    `/maintain`. Below `pr` it reviews the uncommitted work, at the pull request levels the pull
    request's change, and posts the run there. It stops the task at `ASK_AFTER_RUNS` reviews and when

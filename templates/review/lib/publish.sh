@@ -232,11 +232,15 @@ qa_now() {
 }
 # The folder of the newest record, where the /qa of the task is put off.
 qa_put_off() { qa_now | jq -r 'last // empty | select(.put_off == true) | .run'; }
+# Whether the newest run left the whole set of end-to-end tests for after the merge.
+whole_set_waits() {
+  json_holds '.status == "after_merge"' "$(run_e2e_record "$(review_runs_of "$TASK_ID" | tail -1)")"
+}
 # put_qa_off [any] writes the record for the work as it is, unless one is there or a /qa
 # checked the task, and prints its folder. A change of RISK_PATHS is checked before the
 # merge: with `any`, what is merged already is put off whatever it changes.
 put_qa_off() {
-  local records merge_base work risky folder
+  local records merge_base work risky folder whole
   records="$(qa_now)" || return 1
   [ "$(printf '%s' "$records" | jq 'any(.[]; .put_off != true)')" = false ] || return 0
   merge_base="$(git merge-base "refs/remotes/$REMOTE/$BASE" HEAD)" || return 1
@@ -248,8 +252,11 @@ put_qa_off() {
 "RISK_PATHS" >&2
     return 0
   fi
+  whole=false
+  ! whole_set_waits || whole=true
   printf '%s' "$records" | jq -r --arg work "$work" --arg since "$merge_base" \
-    'last // empty | select(.work == $work and .since == $since) | .run' | grep . && return 0
+    --argjson whole "$whole" 'last // empty | select(.work == $work and .since == $since
+      and any(.items[]?; .id == "e2e") == $whole) | .run' | grep . && return 0
   folder=".review/runs/qa-$(date +%Y%m%dT%H%M%S)-put-off"
   mkdir -p "$folder" || return 1
   printf '# /qa\n\nThis change is checked as a user after its merge, together with other '\
@@ -257,11 +264,15 @@ put_qa_off() {
     "$QA_LIMIT" >"$folder/report.md" || return 1
   jq -n --arg task "$TASK_ID" --arg head "$HEAD_COMMIT" --arg work "$work" \
     --arg since "$merge_base" --arg limit "$QA_LIMIT" \
-    --argjson criteria "$(jq '.exit_criteria | length' "$TASK_FILE")" '
+    --argjson criteria "$(jq '.exit_criteria | length' "$TASK_FILE")" --argjson whole "$whole" '
     {task: $task, put_off: true, time: (now | floor), head: $head, work: $work, since: $since,
      extent: "reachable", reason: "QA_AFTER_MERGE=\($limit): checked after the merge",
-     counts: {pass: 0, fail: 0, unproven: 0, not_checked: 0, after_merge: 1, regression: 0},
-     items: [{id: "qa", verdict: "after_merge", criteria: $criteria,
+     counts: {pass: 0, fail: 0, unproven: 0, not_checked: 0, regression: 0,
+              after_merge: (if $whole then 2 else 1 end)},
+     items: [(if $whole then {id: "e2e", verdict: "after_merge",
+                reason: "the whole set runs once for the merged tasks (E2E_AFTER_MERGE)",
+                check: "e2e-gate.sh merged, on the updated base branch"} else empty end),
+             {id: "qa", verdict: "after_merge", criteria: $criteria,
               reason: "merged tasks are checked together, up to \($limit) at once",
               check: "the whole /qa of the change of \($task)"}],
      failures: []}' >"$folder/qa.json" || return 1
@@ -291,10 +302,18 @@ qa_goes_into() {
   printf '%s' "$1" | jq -r '.[] | "  - \(.task): its results go into \(.folder)"'
 }
 
+# The words that put the whole set of end-to-end tests before the /qa of merged tasks, where
+# one of them waits for it (E2E_AFTER_MERGE); $1 is what after_merge_unsettled says.
+whole_set_first() {
+  [ "$(printf '%s' "$1" | jq 'any(.[]; .kind == "e2e")')" != true ] || \
+    printf 'on the updated %s run CodingStandards/templates/review/lib/e2e-gate.sh merged, then ' \
+      "$BASE"
+}
+
 # What the merge of this pull request owes and has no result for yet, after every end that
 # finds it merged. The exit code stays what it was: the merge is done.
 say_owed() {
-  local list folder="" owed waiting names count
+  local list folder="" owed waiting names count first
   while IFS= read -r list; do
     ! json_holds --arg url "$PR_URL" '.pr_url == $url' "$list" || folder="${list%/owed.json}"
   done < <(after_merge_lists)
@@ -308,11 +327,12 @@ say_owed() {
     echo "OWED AFTER THE MERGE — $count merged task(s) wait for one /qa of them all, "\
 "of $QA_LIMIT that may (QA_AFTER_MERGE): $names"
     qa_goes_into "$waiting"
+    first="$(whole_set_first "$(after_merge_unsettled | jq -sc .)")"
     if [ "$count" -ge "$QA_LIMIT" ]; then
-      turn loop "make it now, before another task merges: /qa --after-merge $names"
+      turn loop "make it now, before another task merges: $first/qa --after-merge $names"
     else
       turn loop "go on with the next task; where none can start now, make it: "\
-"/qa --after-merge $names"
+"$first/qa --after-merge $names"
     fi
     return 0
   fi
@@ -384,8 +404,10 @@ if landing_opens_pull_request "$LANDING"; then
 "request was opened" user:only-theirs "reopen it, or say that the task ends here" ;;
     MERGED)
       heard pull "$BRANCH" ""
-      # A person merged it with no /qa, and --merge never came as far as putting it off.
-      [ "$QA_LIMIT" -eq 0 ] || [ "$PR_HEAD" != "$HEAD_COMMIT" ] || [ -n "$(qa_put_off)" ] || \
+      # A person merged it with no /qa, and --merge never came as far as putting it off. What
+      # its newest run left for after the merge is owed whatever the setting says now.
+      { [ "$QA_LIMIT" -eq 0 ] && ! whole_set_waits; } \
+        || [ "$PR_HEAD" != "$HEAD_COMMIT" ] || [ -n "$(qa_put_off)" ] || \
         put_qa_off any >/dev/null || \
         fail "$TASK_ID was merged with no /qa, and that it waits for one could not be written "\
 "down; run publish.sh again on this branch"
@@ -552,6 +574,12 @@ if [ -n "$OWED_FIRST" ]; then
     loop "a check that fails after the merge is a defect: write it into the tracker as a task, "\
 "and name the task in its result"
 fi
+OWED_FIRST="$(owed_first red '.[0].why')"
+[ -z "$OWED_FIRST" ] || \
+  refuse M10 "the whole set of end-to-end tests after the merges is $OWED_FIRST" \
+    loop "run e2e-gate.sh merged once more on the updated $BASE; a test that stays red is a "\
+"defect: write it into the tracker as a task that names the test, or that run where none has "\
+"a name"
 OWED_FIRST="$(owed_first accepted '[.[0].task, .[0].folder, .[0].id, .[0].reason] | @tsv')"
 if [ -n "$OWED_FIRST" ]; then
   IFS=$'\t' read -r OWING OWED_FOLDER OWED_IDS OWED_REASON <<<"$OWED_FIRST"
@@ -567,8 +595,14 @@ if [ "$WAITING_COUNT" -gt 0 ] && [ "$WAITING_COUNT" -ge "$QA_LIMIT" ]; then
   qa_goes_into "$WAITING" >&2
   refuse M10 "$WAITING_COUNT merged task(s) wait for /qa, and QA_AFTER_MERGE lets $QA_LIMIT "\
 "wait: $OWING" \
-    loop "make one /qa of them all: /qa --after-merge $OWING"
+    loop "make one /qa of them all: $(whole_set_first "$OWED")/qa --after-merge $OWING"
 fi
+# A merged task whose /qa is made owes the whole set of end-to-end tests all the same.
+OWING="$(jq -rn --argjson owed "$OWED" --argjson waiting "$WAITING" '[$owed[]
+  | select(.kind == "e2e") | .task] | unique - [$waiting[].task] | join(" ")')"
+[ -z "$OWING" ] || \
+  refuse M10 "the whole set of end-to-end tests has not run since the merge of $OWING" \
+    loop "on the updated $BASE run CodingStandards/templates/review/lib/e2e-gate.sh merged"
 while IFS= read -r OWED_LIST; do
   OWED_FOLDER="${OWED_LIST%/owed.json}"
   [ "$(printf '%s' "$WAITING" | jq --arg folder "$OWED_FOLDER" \
@@ -627,6 +661,10 @@ fi
 [ -n "$PUT_OFF" ] || [ -z "$(qa_put_off)" ] || \
   refuse M5 "$TASK_ID was to wait for /qa until after its merge, and may not any more" \
     loop "run /qa of the whole pull request"
+[ -n "$PUT_OFF" ] || ! whole_set_waits || \
+  refuse M2 "the whole set of end-to-end tests waits for the merge only where /qa does, and "\
+"that of $TASK_ID does not" \
+    loop "run review.sh again: it runs the whole set on this work, and nothing else"
 criteria_verified "$TASK_FILE"
 qa_failures_proven "$RUN" "$TASK_ID"
 qa_checked_this_work "$TASK_ID" "$FINGERPRINT" "$MERGE_BASE" "refs/remotes/$REMOTE/$BASE"

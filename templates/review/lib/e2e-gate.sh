@@ -24,6 +24,14 @@
 #                                         runs nothing and writes <run-dir>/e2e.json for work
 #                                         whose review accepted findings: it is changed before
 #                                         it lands, and the tests run on what it becomes
+#   e2e-gate.sh area <run-dir> <task-id> <from>
+#                                         for work whose whole set runs after its merge
+#                                         (e2e_may_wait, common.sh): runs the tests of chosen
+#                                         and those of the cases E2E_AFFECTS names, a JSON
+#                                         array; passed, its record is <run-dir>/e2e.json
+#                                         with the status after_merge
+#   e2e-gate.sh merged                    runs that whole set, on the base branch as the
+#                                         remote has it, and says what is next
 #   e2e-gate.sh chosen <run-dir> <task-id> <from>
 #                                         before the review: runs the tests the work since
 #                                         <from> changed and those that failed last, where
@@ -61,6 +69,8 @@
 #   1  no working harness, no test that ran, or a pipeline error
 # Exit codes, chosen: 2 a chosen test failed; 0 none did, none is to run, or they could not
 # run; 1 a pipeline error.
+# Exit codes, area: those of run; the whole set runs where the chosen tests cannot apart.
+# Exit codes, merged: those of run; 1 also where the checkout is not the base branch.
 # Exit codes, unreached and waiting: 0 the record is written; 1 it is not, or, for
 # unreached, land.conf names no E2E_PATHS.
 # Exit codes, check:
@@ -91,14 +101,14 @@ hold_back() {
 }
 
 case "$MODE" in
-  run | unreached | waiting | chosen | before)
+  run | unreached | waiting | chosen | area | before)
          [ -n "$RUN_DIR" ] || { echo "usage: e2e-gate.sh $MODE <run-dir> [task-id]" >&2; exit 1; }
          mkdir -p "$RUN_DIR" || exit 1
          # Resolved before the cd below, as land.sh resolves its own arguments.
          RUN_DIR="$(abspath "$RUN_DIR")" || exit 1 ;;
-  check) ;;
-  *)     echo "usage: e2e-gate.sh run|unreached|waiting <run-dir> [task-id] | e2e-gate.sh chosen "\
-"<run-dir> <task-id> <from> | e2e-gate.sh check" \
+  check | merged) ;;
+  *)     echo "usage: e2e-gate.sh run|unreached|waiting <run-dir> [task-id] "\
+"| e2e-gate.sh chosen|area <run-dir> <task-id> <from> | e2e-gate.sh check | e2e-gate.sh merged" \
            "| e2e-gate.sh before <run-dir> <task-id> <test-file>..." >&2
          exit 1 ;;
 esac
@@ -229,26 +239,29 @@ fi
 # test that is not there any more — is none, and the review goes on.
 # ---------------------------------------------------------------------------
 
-if [ "$MODE" = chosen ]; then
+if [ "$MODE" = chosen ] || [ "$MODE" = area ]; then
   FROM="${4:-}"
   [ -n "$TASK_ID" ] && [ -n "$FROM" ] || {
-    echo "usage: e2e-gate.sh chosen <run-dir> <task-id> <from>" >&2
+    echo "usage: e2e-gate.sh $MODE <run-dir> <task-id> <from>" >&2
     exit 1
   }
-  { cat "$HARNESS" "$REVIEW_DIR"/e2e-* 2>/dev/null || true; } | grep -v '^[[:space:]]*#' \
-    | grep E2E_TESTS >/dev/null || exit 0
-  rm -rf "$RUN_DIR/chosen" && mkdir -p "$RUN_DIR/chosen" || exit 1
+  harness_takes_tests || exit 0
+  CHOSEN_DIR="$RUN_DIR/$MODE"
+  AFFECTS='[]'
+  [ "$MODE" = chosen ] || AFFECTS="${E2E_AFFECTS:-[]}"
+  rm -rf "$CHOSEN_DIR" && mkdir -p "$CHOSEN_DIR" || exit 1
   CHANGED="$({ git -c core.quotePath=false diff --name-only "$FROM" -- . ':(exclude).review'
       git -c core.quotePath=false ls-files --others --exclude-standard -- . ':(exclude).review'
     } | sed 's|.*/||; s|\..*||' | sort -u | as_json_array)" || exit 1
   MARKED="$(case_marks | marks_json)" || exit 1
   for record in "$REVIEW_DIR"/runs/*/e2e.json "$REVIEW_DIR"/runs/*/e2e-again/*/e2e.json \
-      "$REVIEW_DIR"/runs/*/chosen/e2e.json; do
+      "$REVIEW_DIR"/runs/*/chosen/e2e.json "$(main_copy_runs)"/e2e-merged-*/e2e.json; do
     [ -f "$record" ] || continue
     jq -c 'select((.results // {}) != {}) | {time, task, chosen, results: (.results
       | map_values({outcome, failed, all: (.passed + .failed + .skipped)}))}' \
       "$record" 2>/dev/null
   done | jq -sc --arg task "$TASK_ID" --argjson changed "$CHANGED" --argjson marks "$MARKED" \
+    --argjson affects "$AFFECTS" \
     --argjson platforms "$(platforms | as_json_array)" "$JQ_HIT$JQ_PLAIN"'
     sort_by(.time) as $records
     | $platforms[] as $platform
@@ -261,50 +274,121 @@ if [ "$MODE" = chosen ]; then
       as $new
     | ([($known + $new)[] | select((split(".") | .[-2:]) as $parts
                                    | any($changed[]; . as $name | $parts | index($name)))]
+       + [$marks[] | select(.case as $case | any($affects[]; . == $case)) | .test | plain
+          | . as $mark | ($known + $new)[] | select(hit($mark))]
        + ([$ran[] | select(.task == $task)] | last // {}
           | [.results[$platform].failed[]? | plain]
           | map(select(. as $id | any(($known + $new)[]; . as $there | $id | hit($there)))))
        | unique)
     | select(length > 0) | "\($platform)\t\(join("\t"))"' -r \
     | while IFS=$'\t' read -r platform tests; do
-        printf '%s\n' "$tests" | tr '\t' '\n' >"$RUN_DIR/chosen/tests.$platform" || exit 1
+        printf '%s\n' "$tests" | tr '\t' '\n' >"$CHOSEN_DIR/tests.$platform" || exit 1
       done || exit 1
-  ls "$RUN_DIR"/chosen/tests.* >/dev/null 2>&1 || exit 0
-  echo "── e2e before the review: $(cat "$RUN_DIR"/chosen/tests.* | sort -u | grep -c .) "\
+  if ! ls "$CHOSEN_DIR"/tests.* >/dev/null 2>&1; then
+    [ "$MODE" = area ] || exit 0
+    MODE=after_merge
+  elif [ "$MODE" = area ]; then
+    echo "── e2e of this work: $(cat "$CHOSEN_DIR"/tests.* | sort -u | grep -c .) test(s) it "\
+"changed, that failed last or of the cases it reaches; the whole set runs after the merge"
+  else
+    echo "── e2e before the review: $(cat "$CHOSEN_DIR"/tests.* | sort -u | grep -c .) "\
 "test(s) the work changed or that failed last"
-  E2E_CHOSEN=true E2E_AGAIN=true "$LIB_DIR/e2e-gate.sh" run "$RUN_DIR/chosen" "$TASK_ID" \
-    >"$RUN_DIR/chosen/gate.log" 2>&1 &
+  fi
+fi
+
+if [ "$MODE" = chosen ] || [ "$MODE" = area ]; then
+  E2E_CHOSEN=true E2E_AGAIN=true "$LIB_DIR/e2e-gate.sh" run "$CHOSEN_DIR" "$TASK_ID" \
+    >"$CHOSEN_DIR/gate.log" 2>&1 &
   CHOSEN_PID=$!
   trap 'kill -TERM "$CHOSEN_PID" 2>/dev/null; wait "$CHOSEN_PID"; exit 143' TERM
   trap 'kill -TERM "$CHOSEN_PID" 2>/dev/null; wait "$CHOSEN_PID"; exit 130' INT
   wait "$CHOSEN_PID"
   status=$?
   trap - TERM INT
-  [ -f "$RUN_DIR/chosen/e2e.json" ] || { cat "$RUN_DIR/chosen/gate.log" >&2; exit 1; }
+  [ -f "$CHOSEN_DIR/e2e.json" ] || { cat "$CHOSEN_DIR/gate.log" >&2; exit 1; }
   FAILED="$(for platform in $(platforms); do
-      [ -f "$RUN_DIR/chosen/tests.$platform" ] || continue
-      jq -Rc --arg platform "$platform" --slurpfile record "$RUN_DIR/chosen/e2e.json" -n \
+      [ -f "$CHOSEN_DIR/tests.$platform" ] || continue
+      jq -Rc --arg platform "$platform" --slurpfile record "$CHOSEN_DIR/e2e.json" -n \
         "$JQ_HIT$JQ_PLAIN"'[inputs] as $asked | $record[0].results[$platform].failed[]?
           | select(plain as $id | any($asked[]; . as $test | $id | hit($test)))
           | "\($platform): failed: \(.)"' \
-        "$RUN_DIR/chosen/tests.$platform" || exit 1
+        "$CHOSEN_DIR/tests.$platform" || exit 1
     done | jq -sc .)" || exit 1
   if [ "$FAILED" != '[]' ]; then
     jq --argjson failed "$FAILED" '.status = "red" | .reasons = $failed
       | .results |= with_entries(.key as $platform | .value.outcome =
           (if any($failed[]; startswith($platform + ": ")) then "red" else "chosen" end))' \
-      "$RUN_DIR/chosen/e2e.json" >"$RUN_DIR/e2e.json" || exit 1
-    echo "E2E RED — no review. Failing among the chosen tests:"
+      "$CHOSEN_DIR/e2e.json" >"$RUN_DIR/e2e.json" || exit 1
+    [ "$MODE" = area ] && echo "E2E RED. Failing among the tests of this work:" \
+      || echo "E2E RED — no review. Failing among the chosen tests:"
     jq -r '.reasons[] | "   \(.)"' "$RUN_DIR/e2e.json"
     exit 2
+  fi
+  if [ "$MODE" = area ]; then
+    case "$status" in
+      0) jq '.status = "after_merge"' "$CHOSEN_DIR/e2e.json" >"$RUN_DIR/e2e.json" || exit 1
+         echo "── e2e of this work: pass; the whole set runs after the merge (E2E_AFTER_MERGE)"
+         exit 0 ;;
+      75) cp "$CHOSEN_DIR/e2e.json" "$RUN_DIR/e2e.json" || exit 1
+          cat "$CHOSEN_DIR/gate.log"
+          exit 75 ;;
+    esac
+    # What the chosen tests came to says nothing of the work: the whole set does.
+    echo "── e2e of this work: its tests could not be run apart, so the whole set runs"
+    exec "$LIB_DIR/e2e-gate.sh" run "$RUN_DIR" "$TASK_ID"
   fi
   if [ "$status" -eq 0 ]; then
     echo "── e2e before the review: pass"
   else
     echo "── e2e before the review: the chosen tests did not run; the review goes on"
-    jq -r '.reasons[] | "   \(.)"' "$RUN_DIR/chosen/e2e.json"
+    jq -r '.reasons[] | "   \(.)"' "$CHOSEN_DIR/e2e.json"
   fi
   exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# merged — the whole set of end-to-end tests, once, for the merged tasks whose own waits
+# (E2E_AFTER_MERGE): on a checkout whose files are those of the base branch on the remote.
+# The record stays in the main copy of the repository, where what the tasks owe is read
+# (common.sh, merged_e2e); its `merged` says the commit, and when the run was asked for.
+# Exit: that of run.
+# ---------------------------------------------------------------------------
+
+if [ "$MODE" = merged ]; then
+  CONF="$REVIEW_DIR/land.conf"
+  REMOTE="$(read_conf "$CONF" REMOTE origin)"
+  BASE="$(resolve_base_branch "$CONF" "$REMOTE")"
+  case $? in 0 | 75) ;; *) echo "$BASE" >&2; exit 1 ;; esac
+  ASKED="$(date +%s)"
+  git fetch -q "$REMOTE" "+refs/heads/$BASE:refs/remotes/$REMOTE/$BASE" || {
+    echo "$BASE of $REMOTE could not be fetched; git says why above" >&2
+    exit 75
+  }
+  HEAD_MERGED="$(git rev-parse "refs/remotes/$REMOTE/$BASE")" || exit 1
+  if [ "$(git rev-parse HEAD)" != "$HEAD_MERGED" ] \
+     || [ "$(tree_fingerprint)" != "$(commit_fingerprint HEAD)" ] \
+     || [ -n "$(uncommitted qa/test-cases.md)" ]; then
+    echo "this checkout is not $BASE of $REMOTE as it is now: in a clean one, git switch "\
+"--detach $REMOTE/$BASE, then run this again" >&2
+    exit 1
+  fi
+  RUNS="$(main_copy_runs)" || exit 1
+  RUN_DIR="$RUNS/e2e-merged-$(date +%Y%m%dT%H%M%S)-$$"
+  mkdir -p "$RUN_DIR" && RUN_DIR="$(abspath "$RUN_DIR")" || exit 1
+  E2E_ASKED_BY="e2e-gate.sh merged" "$LIB_DIR/e2e-gate.sh" run "$RUN_DIR"
+  status=$?
+  [ -f "$RUN_DIR/e2e.json" ] || exit "$status"
+  jq --arg base "$BASE" --arg head "$HEAD_MERGED" --argjson time "$ASKED" \
+    '.merged = {base: $base, head: $head, time: $time}' \
+    "$RUN_DIR/e2e.json" >"$RUN_DIR/e2e.json.new" \
+    && mv "$RUN_DIR/e2e.json.new" "$RUN_DIR/e2e.json" || exit 1
+  case "$status" in
+    0) turn loop "now the one /qa of the merged tasks, where one waits" ;;
+    2) turn loop "run it once more, as a test that passes then failed by chance; what stays red "\
+"is a defect a merged task brought: write it into the tracker as a task that names the test, "\
+"or $(basename "$RUN_DIR") where none has a name; then the one /qa of the merged tasks" ;;
+  esac
+  exit "$status"
 fi
 
 # ---------------------------------------------------------------------------
@@ -317,7 +401,7 @@ if [ "$MODE" = check ]; then
   # named by the local clock and the process id, and neither sorts by time. A repeat of a
   # run's tests alone is in a folder of its own beside the run's files.
   NEWEST="$(for record in "$REVIEW_DIR"/runs/*/e2e.json \
-      "$REVIEW_DIR"/runs/*/e2e-again/*/e2e.json; do
+      "$REVIEW_DIR"/runs/*/e2e-again/*/e2e.json "$(main_copy_runs)"/e2e-merged-*/e2e.json; do
       [ -f "$record" ] || continue
       jq -c --arg file "$record" '{time, status, platforms, reasons, file: $file}' "$record" \
         2>/dev/null
@@ -327,8 +411,19 @@ if [ "$MODE" = check ]; then
     "   review.sh runs the end-to-end tests after the gates; the app is checked by hand" \
     "   only where they ran. The harness is a task of its own and comes first."
   RECORD="$(printf '%s' "$NEWEST" | jq -r '.file')"
+  # The newest run may be of a task that is not merged yet, while the one /qa of merged tasks
+  # is due: what waits for that /qa had its whole set, or runs it first.
+  case "$(printf '%s' "$NEWEST" | jq -r '.status')" in
+    waiting | after_merge)
+      ! after_merge_unsettled | jq -se 'any(.[]; .kind == "waiting")
+        and all(.[]; .kind != "e2e")' >/dev/null || exit 0 ;;
+  esac
   case "$(printf '%s' "$NEWEST" | jq -r '.status')" in
     unreached) exit 0 ;;
+    after_merge)
+      hold_back "E2E WAITS FOR THE MERGE — the whole set of end-to-end tests of $RECORD runs" \
+        "   after the merge, and so does /qa (E2E_AFTER_MERGE). Merged: on the updated base" \
+        "   branch, e2e-gate.sh merged runs it; then /qa --after-merge." ;;
     waiting)
       hold_back "E2E WAITS — the review of the newest run, $RECORD, accepted findings:" \
         "   the end-to-end tests run once they are fixed and a review accepts none." ;;
@@ -501,9 +596,9 @@ QA_KNOWN="$(for record in "$REVIEW_DIR"/runs/*/qa.json; do
 # A change that reaches none of E2E_PATHS, or work whose review accepted findings: no test
 # runs, and the record says so, bound to the tree, the harness and the marks as a run's is,
 # with the paths it was read against.
-if [ "$MODE" = unreached ] || [ "$MODE" = waiting ]; then
+if [ "$MODE" = unreached ] || [ "$MODE" = waiting ] || [ "$MODE" = after_merge ]; then
   PATHS="$(read_conf "$CONF" E2E_PATHS "")"
-  [ -n "$PATHS" ] || [ "$MODE" = waiting ] || {
+  [ -n "$PATHS" ] || [ "$MODE" != unreached ] || {
     echo "   $CONF names no E2E_PATHS: every change reaches the app" >&2
     exit 1
   }
@@ -518,6 +613,8 @@ if [ "$MODE" = unreached ] || [ "$MODE" = waiting ]; then
   if [ "$MODE" = waiting ]; then
     echo "── e2e: not run yet — the review accepted findings; the tests run once a review "\
 "accepts none"
+  elif [ "$MODE" = after_merge ]; then
+    echo "── e2e: no test is of this work; the whole set runs after the merge (E2E_AFTER_MERGE)"
   else
     echo "── e2e: not run — the change reaches none of E2E_PATHS ($PATHS)"
   fi
@@ -837,6 +934,7 @@ jq -n --arg task "$TASK_ID" --arg fingerprint "$FINGERPRINT" --arg harness "$HAR
                            else "pass" end)))}' >"$RUN_DIR/e2e.json" || exit 1
 
 STATUS="$(jq -r '.status' "$RUN_DIR/e2e.json")"
+ASKED_BY="${E2E_ASKED_BY:-review.sh}"
 
 show_failures() {
   local platform
@@ -864,7 +962,7 @@ case "$STATUS" in
     echo "NO END-TO-END TEST RAN — the harness is there and ran none:"
     show_failures
     turn loop "read the end of each log: a cause in the code is fixed; a device or a tool "\
-"that was not there is restored, and review.sh run again repeats only the tests. A harness that "\
+"that was not there is restored, and $ASKED_BY run again repeats only the tests. A harness that "\
 "knows its device is gone says so with exit 75 (templates/review/project/e2e.sh)"
     exit 1 ;;
   environment)
@@ -876,10 +974,10 @@ case "$STATUS" in
     elif json_holds --argjson busy "$BUSY" '[.results | to_entries[]
            | select(.value.outcome == "environment") | .key] - $busy == []' "$RUN_DIR/e2e.json"
     then
-      turn loop "run review.sh again later: it repeats only these tests"
+      turn loop "run $ASKED_BY again later: it repeats only these tests"
     else
-      turn loop "restore it, then run review.sh again: it repeats only these tests, in this "\
-"run, and counts no review"
+      turn loop "restore it, then run $ASKED_BY again: it repeats only these tests, and counts no "\
+"review"
     fi
     exit 75 ;;
   *)

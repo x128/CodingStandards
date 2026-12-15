@@ -6067,6 +6067,132 @@ publish "a copy of a bare repository puts no /qa off" 3 \
   "M5: the criterion 'the answer is shown' is put off until after the merge and names no item" --check
 says "and says why" "QA_AFTER_MERGE does not hold here" "$WORK/publish.log"
 
+# E2E_AFTER_MERGE=yes beside it: before the merge a task runs the tests of its area alone, and
+# the whole set runs once on the base branch, before the one /qa. The harness runs what
+# E2E_TESTS names of three tests, notes it in AREA_CALLS, and fails those AREA_RED names.
+area_project() {
+  published_project origin
+  cat >.review/e2e.sh <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "${E2E_TESTS:-all}" | tr '\n' ' ' >>"$AREA_CALLS"; echo >>"$AREA_CALLS"
+{ echo '<testsuite>'
+  for test in AnswerE2E.shows OtherE2E.opens OtherE2E.closes; do
+    [ -z "${E2E_TESTS:-}" ] || printf '%s\n' "$E2E_TESTS" | grep -qxF "$test" || continue
+    case " ${AREA_RED:-} " in *" $test "*) failed="<failure/>" ;; *) failed="" ;; esac
+    echo "<testcase classname=\"${test%.*}\" name=\"${test#*.}\">$failed</testcase>"
+  done
+  echo '</testsuite>'; } >"$2/r.xml"
+EOF
+  mkdir -p qa
+  printf -- '- **TC-001 Answer.** It shows. — e2e: `AnswerE2E.shows`\n' >qa/test-cases.md
+  printf -- '- **TC-002 Other.** It opens. — e2e: `OtherE2E.opens`\n' >>qa/test-cases.md
+  git add .review/e2e.sh qa && git commit -q -m harness && git push -q origin main \
+    || fail_setup "the harness of area_project"
+  export AREA_CALLS="$repository.calls" AREA_RED=""
+  : >"$AREA_CALLS"
+}
+# area_task <id> <affects>: up to its merge, with the cases its task file names.
+area_task() {
+  local id="$1" affects="$2"; shift 2
+  task_with_id "$id"
+  jq --argjson affects "$affects" '.affects = $affects | if $affects == null then del(.affects)
+    else . end | .exit_criteria = [{text: "shown", verified_by: "after the merge: qa"}]' \
+    .review/task.json >"$WORK/task.json" && cp "$WORK/task.json" .review/task.json
+  rm -r ".review/runs/0-qa-$id"
+  set_level merge QA_AFTER_MERGE=2 E2E_AFTER_MERGE=yes "$@"
+  pr_work
+  : >"$AREA_CALLS"
+  step "the landing of $id" "$WORK/land.log" \
+    "$LIB_DIR/land.sh" --task-file .review/task.json && pr_review_quietly
+}
+area_calls() {
+  if [ "$(sed 's/ *$//' "$AREA_CALLS" | paste -sd/ -)" = "$2" ]; then echo "ok    $1"
+  else echo "FAIL  $1: «$(cat "$AREA_CALLS")», not «$2»"; FAILURES=$((FAILURES + 1)); fi
+}
+run_merged() {
+  local name="$1" expected_exit="$2" line="$3"
+  E2E_REPEAT_PAUSE=0 "$LIB_DIR/e2e-gate.sh" merged >"$WORK/merged.log" 2>&1
+  check "$name" "$expected_exit" "$line" $? "$WORK/merged.log"
+}
+area_project
+area_task T-001 '["TC-001"]'
+area_calls "while no whole set ran here, the task runs it" all
+publish "and merges as before" 0 "merged T-001" --merge
+never_says "with no whole set owed" "e2e-gate.sh merged" "$WORK/publish.log"
+area_task T-002 '["TC-001"]'
+area_calls "then a task runs the tests of the cases it reaches alone" AnswerE2E.shows
+says "the run says so" "pass; the whole set runs after the merge (E2E_AFTER_MERGE)" "$WORK/run.log"
+holds "the status on the pull request says it" status_says loop/e2e-app \
+  "1 test(s) of this work passed; the whole set runs after the merge"
+publish "such a task merges" 0 "merged T-002" --merge
+"$LIB_DIR/e2e-gate.sh" check >"$WORK/hook.log" 2>&1
+check "the one /qa before the whole set is held back" 2 "E2E WAITS FOR THE MERGE" $? \
+  "$WORK/hook.log"
+says "and the whole set comes before the one /qa" \
+  "before another task merges: on the updated main run CodingStandards/templates/review/lib/e2e-gate.sh merged, then /qa --after-merge T-001 T-002" \
+  "$WORK/publish.log"
+area_task T-003 '[]'
+area_calls "a task that reaches no case runs no test" ""
+publish "with as many waiting as may it does not merge" 3 \
+  "M10: 2 merged task(s) wait for /qa" --merge
+says "and the loop is told both steps" \
+  "make one /qa of them all: on the updated main run" "$WORK/publish.log"
+run_merged "the whole set runs on the base branch alone" 1 "this checkout is not main of origin"
+settled='[{"id": "TC-001", "verdict": "pass", "evidence": "a frame"}]'
+for id in T-001 T-002; do
+  printf '%s' "$settled" >".review/runs/after-merge-$id/results.json"
+  printf '# After the merge\n' >".review/runs/after-merge-$id/report.md"
+done
+publish "a /qa without it is not enough" 3 \
+  "M10: the whole set of end-to-end tests has not run since the merge of T-002" --merge
+git switch -q --detach origin/main || fail_setup "a checkout of main"
+AREA_RED="OtherE2E.closes" run_merged "red, it says what is next" 2 "run it once more"
+git switch -q task/T-003 || fail_setup "back to T-003"
+publish "a test red there that no task names holds a merge" 3 "M10: the whole set of " --merge
+says "and is named" "and no task of the tracker names OtherE2E.closes" "$WORK/publish.log"
+tracker_lands "### T-087: OtherE2E.closes fails
+- **Status**: ✅ done
+### T-086: OtherE2E.closesTwice"
+publish "a done task, or one that names another test, does not name it" 3 \
+  "no task of the tracker names OtherE2E.closes" --merge
+holds "the one /qa is let through once the whole set ran" "$LIB_DIR/e2e-gate.sh" check
+tracker_lands "### T-088: OtherE2E.closes fails"
+publish "named by a task of the tracker, it holds none" 0 "merged T-003" --merge
+git switch -q --detach origin/main || fail_setup "a checkout of main"
+run_merged "green, the one /qa is next" 0 "now the one /qa of the merged tasks"
+git switch -q main
+
+# What the setting does not put off.
+area_project
+area_task T-001 '["TC-001"]'
+publish "a first task with the whole set" 0 "merged T-001" --merge
+area_task T-002 null
+area_calls "a task file that names no cases runs the whole set" all
+area_project
+area_task T-001 '["TC-001"]'
+publish "a first task with the whole set" 0 "merged T-001" --merge
+area_task T-002 '["TC-009"]'
+area_calls "so does one that names a case there is not" all
+area_project
+area_task T-001 '["TC-001"]'
+publish "a first task with the whole set" 0 "merged T-001" --merge
+area_task T-002 '["TC-001"]' 'RISK_PATHS="src/*"'
+area_calls "so does a change of RISK_PATHS" all
+area_project
+area_task T-001 '["TC-001"]'
+publish "a first task with the whole set" 0 "merged T-001" --merge
+area_task T-002 '["TC-001"]'
+set_level merge QA_AFTER_MERGE=2
+publish "with the setting off since then the task does not merge" 3 \
+  "M2: the whole set of end-to-end tests was to run after the merge, and may not any more" --merge
+pr_review_quietly
+says "the next run repeats the tests alone" "only its end-to-end tests run again" "$WORK/run.log"
+area_calls "and they are the whole set" "AnswerE2E.shows/all"
+record_kept="$(ls -d .review/runs/*/e2e-again/1 2>/dev/null | tail -1)"
+holds "as the first try of them" [ -f "$record_kept/e2e.json" ]
+publish "then it merges" 0 "merged T-002" --merge
+unset AREA_CALLS AREA_RED
+
 # An item only the product's user can check is left to regression testing: it holds no
 # merge, and nothing is owed for it after one.
 published_project origin
