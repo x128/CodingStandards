@@ -1210,7 +1210,7 @@ e2e_land "a case reworded since /qa failed it is not proven by a later /qa" 3 \
 then_900="$(jq -c '.failures = [{case: "TC-900"}]
   | .items = [{id: "TC-900 on ios", verdict: "fail", reason: "41"}]' \
   .review/runs/0-qa-T-112/qa.json)" && printf '%s' "$then_900" >.review/runs/0-qa-T-112/qa.json \
-  && ( . "$LIB_DIR/common.sh"; case_digests ) | jq -c '{"TC-900": ."TC-001"}' \
+  && ( . "$LIB_DIR/common.sh"; case_digests TC-900 ) | jq -c '{"TC-900": ."TC-001"}' \
     >.review/runs/0-qa-T-112/cases.json || fail_setup "a /qa failure of a case renumbered since"
 later_qa "$work_now" \
   '{"counts": {"pass": 1}, "items": [{"id": "TC-001 on android", "verdict": "pass"}]}'
@@ -1235,25 +1235,44 @@ renumbered() {
     . "$LIB_DIR/common.sh"
     jq -n --argjson failures "$failures" '{task: "T-1", time: 1, failures: $failures}' \
       >.review/runs/0-qa/qa.json
-    case_digests | jq -c "$kept" >.review/runs/0-qa/cases.json
+    { case_digests; case_digests TC-009; case_digests TC-001; } \
+      | jq -sc '{now: .[0], as_009: .[1], as_001: .[2]}' | jq -c "$kept" \
+      >.review/runs/0-qa/cases.json
     qa_records_of T-1 | jq -c '.[0] | [[.failures[].case], .renumbered]' ) \
     >"$WORK/renumber.log" 2>&1
   check "$name" 0 "$expected" $? "$WORK/renumber.log"
 }
 renumbered "a failure goes to the one case that has its words now" \
-  '[{"case": "TC-009"}]' '{"TC-009": ."TC-002"}' '[["TC-002"],{"TC-009":"TC-002"}]'
+  '[{"case": "TC-009"}]' '{"TC-009": .as_009."TC-002"}' '[["TC-002"],{"TC-009":"TC-002"}]'
 renumbered "from a number another case has now too" \
-  '[{"case": "TC-001"}]' '{"TC-001": ."TC-002"}' '[["TC-002"],{"TC-001":"TC-002"}]'
+  '[{"case": "TC-001"}]' '{"TC-001": .as_001."TC-002"}' '[["TC-002"],{"TC-001":"TC-002"}]'
 renumbered "never onto a case the record fails as well: two failures stay two" \
-  '[{"case": "TC-009"}, {"case": "TC-001"}]' '{"TC-009": ."TC-001", "TC-001": "0000"}' \
+  '[{"case": "TC-009"}, {"case": "TC-001"}]' '{"TC-009": .as_009."TC-001", "TC-001": "0000"}' \
   '[["TC-009","TC-001"],null]'
 renumbered "onto a case failed with the same words it does go: the two are one case" \
-  '[{"case": "TC-009"}, {"case": "TC-002"}]' '{"TC-009": ."TC-002", "TC-002": ."TC-002"}' \
+  '[{"case": "TC-009"}, {"case": "TC-002"}]' '{"TC-009": .as_009."TC-002", "TC-002": .now."TC-002"}' \
   '[["TC-002"],{"TC-009":"TC-002"}]'
 renumbered "a case with its words under its number stays" \
-  '[{"case": "TC-001"}]' '{"TC-001": ."TC-001"}' '[["TC-001"],null]'
+  '[{"case": "TC-001"}]' '{"TC-001": .now."TC-001"}' '[["TC-001"],null]'
 renumbered "and so does every case of a cases.json that is no object" \
-  '[{"case": "TC-009"}]' '[."TC-002"]' '[["TC-009"],null]'
+  '[{"case": "TC-009"}]' '[.now."TC-002"]' '[["TC-009"],null]'
+# The same by the file itself: /qa keeps the words of TC-001, a merge gives the number to
+# another case, and the case becomes TC-003 with its words as they were.
+( cd "$WORK/renumber" || exit 1
+  . "$LIB_DIR/common.sh"
+  printf -- '- **TC-001 One.** The first thing shows.\n' >qa/test-cases.md
+  rm .review/runs/0-qa/cases.json
+  printf '{"task": "T-1", "time": 1, "failures": [{"case": "TC-001"}]}' >.review/runs/0-qa/qa.json
+  qa_keeps_words .review/runs/0-qa
+  printf -- '- **TC-001 Two.** The second shows.\n- **TC-003 One.** The first thing shows.\n' \
+    >qa/test-cases.md
+  qa_records_of T-1 | jq -c '.[0] | [[.failures[].case], .renumbered]' ) >"$WORK/renumber.log" 2>&1
+check "a case renumbered in the file takes its failure along" 0 '[["TC-003"],{"TC-001":"TC-003"}]' \
+  $? "$WORK/renumber.log"
+( cd "$WORK/renumber" && . "$LIB_DIR/common.sh" && echo 'not json' >.review/runs/0-qa/cases.json \
+    && qa_records_of T-1 | jq -c '.[0].failures' ) >"$WORK/renumber.log" 2>&1
+check "kept words that cannot be read leave the record as it is" 0 '[{"case":"TC-001"}]' \
+  $? "$WORK/renumber.log"
 rm -rf .review/runs/1-qa-T-112 .review/runs/0-qa-T-112/cases.json
 rm -rf .review/runs/before-T-1[01][0-9] src/answer_e2e.kt
 cp "$WORK/answer.kt" src/answer.kt
@@ -5124,6 +5143,87 @@ land_change "a next task on the unmerged branch of the earlier one refuses: no s
 holds "that refusal comes before the gates" [ "$(ls -d .review/runs/land-* | wc -l)" = "$landings" ]
 holds "it commits nothing on the earlier branch" [ "$(git rev-parse HEAD)" = "$earlier" ]
 holds "it opens no pull request of its own" not gh_called "--head task/T-002"
+
+# The numbers of cases and tasks (number.sh; numbers_clash, common.sh): a case or a task that
+# two branches add under one number.
+case_is() { printf -- '- **%s %s** — manual\n' "$1" "$2" >>qa/test-cases.md; }
+number_is() {
+  local name="$1" expected="$2"; shift 2
+  "$LIB_DIR/number.sh" "$@" >"$WORK/number.log" 2>&1
+  check "$name" 0 "$expected" $? "$WORK/number.log"
+}
+# others_add <branch> <file> <line>: another copy puts a line at the end of a file there.
+others_add() {
+  local others="$repository-others"
+  [ -d "$others" ] || git clone -q "$GH_REMOTE" "$others" || fail_setup "others' clone"
+  (cd "$others" && git config user.email other@example.com && git config user.name other \
+    && git fetch -q origin && git checkout -q -B "$1" \
+         "$(git rev-parse -q --verify "refs/remotes/origin/$1" || echo refs/remotes/origin/main)" \
+    && printf '%s\n' "$3" >>"$2" && git add "$2" && git commit -q -m "$1 adds a line" \
+    && git push -q origin "$1") >"$WORK/others.log" 2>&1 || fail_setup "others' branch $1"
+}
+published_project origin
+mkdir -p qa
+case_is TC-001 "Opening an item. It opens."
+printf '### T-001: Answer 42\n\n### T-002: Ask again\n' >TASK_TRACKER.md
+git add qa TASK_TRACKER.md && git commit -q -m "cases and tasks" && git push -q origin main \
+  || fail_setup "cases and tasks"
+number_is "the next case has the number after the last" TC-002 case
+number_is "a number given once is not given again, used or not" TC-003 case
+number_is "a task has numbers of its own" T-003 task
+others_add task/T-009 qa/test-cases.md '- **TC-007 Sorting. By name.** — manual'
+number_is "a number on another's branch is taken" TC-008 case
+git worktree add -q "$repository-copy" -b second-copy
+(cd "$repository-copy" && case_is TC-011 "Not committed. Yet.")
+number_is "a number in another copy here is taken before it is committed" TC-012 case
+git worktree remove --force "$repository-copy"
+git remote set-url origin "$GH_REMOTE.gone"
+number_is "with no remote a number is given all the same" TC-013 case
+says "and what it did not ask is said" "its branches are counted as last fetched" "$WORK/number.log"
+git remote set-url origin "$GH_REMOTE"
+"$LIB_DIR/number.sh" story >"$WORK/number.log" 2>&1
+check "a number is of a case or of a task" 1 "usage: number.sh case | task" $? "$WORK/number.log"
+for asked in 1 2 3 4 5; do "$LIB_DIR/number.sh" task >"$WORK/number-$asked.log" 2>&1 & done
+wait
+holds "five asked at once get five numbers" \
+  [ "$(cat "$WORK"/number-[1-5].log | sort -u | grep -c '^T-00[4-8]$')" = 5 ]
+
+pr_work
+case_is TC-007 "Deleting. It is gone."
+land_change "a case under a number of another task's branch does not land" 3 \
+  "condition 8: TC-007 is taken on task/T-009 («Sorting. By name»)" pr
+says "and the way out is said" "number.sh case, or task, prints one that is free" "$WORK/land.log"
+sed -i.bak 's/TC-007/TC-013/' qa/test-cases.md && rm qa/test-cases.md.bak
+pr_land "under a number of its own it lands" 0 "pull request: https://example.test/pull/1"
+others_add task/T-010 qa/test-cases.md '- **TC-013 Later. Taken after.** — manual'
+pr_land "the branch that took a number second gives way, not the first" 3 "nothing to commit"
+others_add main TASK_TRACKER.md '### T-003: Sort by date'
+printf '### T-003: Sort by size\n' >>TASK_TRACKER.md
+pr_land "a task under a number main has does not land" 3 \
+  "condition 8: T-003 is taken on main («Sort by date»)"
+git checkout -q TASK_TRACKER.md
+printf '### T-003: Sort by date\n' >>TASK_TRACKER.md
+pr_land "the same task in both is one" 0 "pull request: https://example.test/pull/1"
+case_is TC-013 "Twice. In one file."
+pr_land "a number that stands twice in the work does not land" 3 \
+  "condition 8: TC-013 stands twice in this work"
+git checkout -q qa/test-cases.md
+others_add main qa/test-cases.md '- **TC-013 Main. Took it.** — manual'
+publish "a number main took after the landing stops the merge" 3 \
+  "TC-013 is taken on main («Main. Took it»)" --check
+says "and it is the loop's to mend" \
+  "   The loop goes on: what the base branch has keeps its number" "$WORK/publish.log"
+git fetch -q origin && git merge -q -s ours -m "main" origin/main >/dev/null 2>&1
+sed '/TC-013/d' qa/test-cases.md >"$WORK/cases.md" && cp "$WORK/cases.md" qa/test-cases.md
+case_is TC-013 "Deleting. It is gone."
+printf -- '- **TC-020 Main. Took it.** — manual\n' >>qa/test-cases.md
+pr_land "the case of main keeps its number, and not the other way round" 3 \
+  "condition 8: TC-013 of the base branch is TC-020 in this work"
+mkdir -p "$WORK/no-repository"
+(cd "$WORK/no-repository" && GIT_CEILING_DIRECTORIES="$WORK" "$LIB_DIR/number.sh" case) \
+  >"$WORK/number.log" 2>&1
+check "outside a repository no number is given" 1 "not a git repository" $? "$WORK/number.log"
+holds "and nothing is written" [ ! -e "$WORK/no-repository/loop-numbers" ]
 
 published_project origin
 touch "$GH_STATE/create-fails"
