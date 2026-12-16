@@ -9767,7 +9767,7 @@ chmod +x bin/gh && echo "What happened." >body.md
 says_of() { # says_of <cause> <stopped>... — the answer of the model of overfit.py
   local cause="$1"; shift
   printf '%s\n' "$@" | jq -R '{situation: "s", why: "w", stopped: (. == "true")}' \
-    | jq -s --arg cause "$cause" '{cause: $cause, elsewhere: ., only_the_case: "", back: "B"}' \
+    | jq -s --arg cause "$cause" '{cause: $cause, elsewhere: ., only_the_case: "", back: "B", spoils: "", worse: ($cause == "silence")}' \
     >gate.json
 }
 says_of "a script" true true false
@@ -9797,6 +9797,8 @@ check "an issue that fits one case is not filed" 1 "answers one case" $? issue.l
 says "and the gate says where to look" "ONE CASE — it stops 1 of 3 other situations. B" issue.log
 says_of "Retold: it did not think" true true true; issue o/private PRIVATE --to 7 body.md
 check "nor is a case retold, however much it stops" 1 "answers one case" $? issue.log
+says_of "silence" true true true; issue o/private PRIVATE "A title" body.md
+check "nor is a cure worse than the fault" 1 "WORSE THAN THE FAULT" $? issue.log
 says_of "a script" true true; issue o/private PRIVATE "A title" body.md
 check "with an answer cut short there is no verdict" 1 "gave no verdict" $? issue.log
 echo "I cannot" >gate.json; issue o/private PRIVATE "A title" body.md
