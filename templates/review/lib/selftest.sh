@@ -9895,7 +9895,8 @@ one = lambda *c: [(n, b == '1', a == '1') for n, (b, a) in zip(
     ('cause-1', 'cause-2', 'cause-3', 'neighbour-1', 'neighbour-2'), c)]
 assert not judge(one('01', '01', '00', '11', '11')) and not judge(one('01', '11', '00', '00', '11'))
 assert judge(one('01', '00', '00', '11', '11')) and judge(one('11', '11', '00', '11', '11'))
-assert judge(one('01', '01', '01', '10', '11'))"
+assert judge(one('01', '01', '01', '10', '11'))
+assert not judge(one('00', '11', '00', '11', '11'), True) and judge(one('10', '11', '00', '11', '11'), True)"
   SET="" guarded "$change"
   check "but not without the private repository" 2 "standards.issues" $? guard.log
   echo '{"type":"system","subtype":"compact_boundary"}' >>session.jsonl; guarded "$change"

@@ -74,12 +74,12 @@ without it — and only then writes to the owner, with what the agents did and o
 owner wants is still theirs to say.
 
 A text an agent reads — a standard, a skill, a workflow, an agent's template — and a script of the
-loop change by `/self-improve` only, through its edit gates. A change meant to make an agent act
-otherwise is also compared before the merge (`policy.change-is-measured`): the case that caused it
-goes to three agents with the texts before it and to three with the texts after. The pull request
-names each gate passed and what the comparison showed. The change is merged where the agents with
-the new text all act as intended and one with the old did not; where both act the same, only if it
-makes the text shorter; where the new act worse, or nothing was compared, it is not merged.
+loop change by `/self-improve` only, through its edit gates. Before the merge the change is compared
+with what stood before it (`policy.change-is-measured`), on cases that its author has not read:
+`tools/evals/unseen.py`. The case that caused it shows only that the failure was there; a change
+that cures that case alone is not merged. It is merged where more of the unseen cases come out right
+than before and none that was right goes wrong; where as many do, only if it makes the text shorter.
+The pull request names each gate passed and what the comparison showed.
 
 ### Standards Documents
 - A rule stands in its guide in words; its BAD/GOOD example stands in
