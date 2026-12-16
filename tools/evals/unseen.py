@@ -2,7 +2,7 @@
 """unseen.py: the gate before a change of these standards is merged: does it cure the cause, or
 only the case it was made for?
 
-Usage, on the committed change: tools/evals/unseen.py <issue.md> [--base <revision>] [--most <n>]
+Usage, on the committed change: tools/evals/unseen.py <issue.md> [--base <revision>]
   1. overfit.py reads the issue and the diff from the base (default: the upstream's master).
   2. Where an agent's texts change, a model that sees the issue and not the change writes five
      cases: three others of the same cause, two neighbours where the change must do nothing. They
@@ -87,10 +87,10 @@ def unseen_cases(issue):
     return cases
 
 
-def right_on(revision, cases, most):
+def right_on(revision, cases):
     """Which cases come out right on a revision, by their id."""
     run = subprocess.run([sys.executable, str(HERE / "evals.py"), str(cases), "--standards",
-                          revision, "--trials", "1", "--most", most], capture_output=True, text=True)
+                          revision, "--trials", "1"], capture_output=True, text=True)
     print(run.stdout.strip())
     rows = re.findall(r"^(\d)/1 +(\S+)$", run.stdout, re.M)
     if len(rows) != 5:
@@ -115,7 +115,6 @@ def main():
                                       formatter_class=argparse.RawDescriptionHelpFormatter)
     options.add_argument("issue")
     options.add_argument("--base", default="@{upstream}")
-    options.add_argument("--most", default="100000")
     asked = options.parse_args()
     if git("status", "--porcelain"):
         overfit.no_verdict("commit the change first: what is judged is what is merged")
@@ -136,9 +135,9 @@ def main():
         kept = folder / "evals" / "unseen" / f"{time.strftime('%Y%m%d-%H%M%S')}.json"
         kept.parent.mkdir(parents=True, exist_ok=True)
         kept.write_text(json.dumps(unseen_cases(issue), ensure_ascii=False, indent=1) + "\n")
-        new = right_on("HEAD", kept, asked.most)
+        new = right_on("HEAD", kept)
         cured = sum(right for name, right in new.items() if name.startswith("cause"))
-        old = right_on(base, kept, asked.most) if cured >= 2 else dict.fromkeys(new, False)
+        old = right_on(base, kept) if cured >= 2 else dict.fromkeys(new, False)
         why = judge([(name, old[name], new[name]) for name in new])
         if why:
             print(f"ONE CASE — {why}. Look for the cause again; the next run writes new cases")

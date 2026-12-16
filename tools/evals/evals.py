@@ -11,8 +11,8 @@ Usage: tools/evals/evals.py <cases.json, or a folder of such files> [options]
   --against <revision>     the same cases on these too: the change is this difference
   --trials <n>             3 by default
   --only <text>            the cases whose id holds it
-  --most <tokens>          200000 by default: no trial starts once they are spent, and those
-                           that run then go on to their end. More is the user's to allow: what is left of their limit is for their own work
+  --most <tokens>          no trial starts once they are spent, and those that run then go on to
+                           their end; without it there is no limit
   --model <name>           claude-opus-5-5 by default, the model the projects run on
   --record <folder>        one trial of each case, two more where it fails; right in most of
                            them is right. Writes <folder>/<id of the texts>.json
@@ -155,7 +155,7 @@ def main():
                           ("show", None)):
         options.add_argument("--" + name, default=default)
     options.add_argument("--trials", type=int, default=3)
-    options.add_argument("--most", type=int, default=200000)
+    options.add_argument("--most", type=int, default=sys.maxsize)
     asked = options.parse_args()
     given = pathlib.Path(asked.cases)
     files = sorted(given.glob("*.json")) if given.is_dir() else [given]
