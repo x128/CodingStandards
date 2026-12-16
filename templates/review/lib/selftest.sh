@@ -9781,7 +9781,7 @@ chmod +x bin/gh && echo "What happened." >body.md
 says_of() { # says_of <cause> <stopped>... — the answer of the model of overfit.py
   local cause="$1"; shift
   printf '%s\n' "$@" | jq -R '{situation: "s", why: "w", stopped: (. == "true")}' \
-    | jq -s --arg cause "$cause" '{cause: $cause, elsewhere: ., only_the_case: "", back: "B", spoils: "", worse: ($cause == "silence"),
+    | jq -s --arg cause "$cause" '{cause: $cause, elsewhere: ., only_the_case: "", back: "B", spoils: "", worse: ($cause == "silence"), nothing_left: ($cause == "its own words"),
       unsound: (if $cause == "best of four" then "thin" else "no" end), unsound_why: "one case"}' \
     >gate.json
 }
@@ -9814,6 +9814,8 @@ says_of "Retold: it did not think" true true true; issue o/private PRIVATE --to 
 check "nor is a case retold, however much it stops" 1 "answers one case" $? issue.log
 says_of "silence" true true true; issue o/private PRIVATE "A title" body.md
 check "nor is a cure worse than the fault" 1 "WORSE THAN THE FAULT" $? issue.log
+says_of "its own words" true true true; issue o/private PRIVATE "A title" body.md
+check "nor is one of which nothing is left without its case" 1 "ONE CASE" $? issue.log
 says_of "best of four" true true true; issue o/private PRIVATE "A title" body.md
 check "nor is one that stands on a thin measurement" 1 "UNSOUND — one case" $? issue.log
 says_of "a script" true true; issue o/private PRIVATE "A title" body.md
