@@ -20,8 +20,8 @@ it.
 | [system-analyst](./system-analyst/SKILL.md) | `/system-analyst` | Write, restore and sort out the requirements of a project on any level |
 | [groom](./groom/SKILL.md) | `/groom` | Groom an epic before its work starts, or after a change the plan rests on: its tasks and their exit criteria, with the user |
 | [policy](./policy/SKILL.md) | `/policy` | Turn a disagreement with the task loop into a rule or setting of the project |
-| [self-improve](./self-improve/SKILL.md) | `/self-improve` | Improve these standards by evidence, measuring each change before and after |
-| [reflect](./reflect/SKILL.md) | `/reflect` | Look back at a piece of work: what differed from the expected, its cause, what to change |
+| [self-improve](./self-improve/SKILL.md) | `/self-improve` | Change these standards by evidence, in their own repository: an issue, its cause asked anew, the change measured before and after |
+| [reflect](./reflect/SKILL.md) | `/reflect` | Look back at work that went wrong: its cause up to the requirement, and an issue about the standards |
 | [loss-check](./loss-check/SKILL.md) | `/loss-check` | Check that a change lost no information |
 | [research](./research/SKILL.md) | `/research` | Research a question and keep its journal, to come back to it later |
 

@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+"""evals.py: what agents do with these standards, on cases kept from real failures.
+
+A case is a message of the user in a place: a small project that runs the loop, or the
+standards themselves; in a new session, or after the context was compacted. Each is tried
+several times in a folder of its own, and what the agent did is graded by its tool calls, never
+by what it says it did. A trial ends as soon as its grade is known, so most cost one turn.
+
+Usage: tools/evals/evals.py <cases.json, or a folder of such files> [options]
+  --standards <revision>   the standards to try: default HEAD; "." the working tree
+  --against <revision>     the same cases on these too: the change is this difference
+  --trials <n>             3 by default
+  --only <text>            the cases whose id holds it
+  --most <tokens>          200000 by default: no trial starts once they are spent. More is the
+                           user's to allow: what is left of their limit is for their own work
+  --model <name>           claude-opus-5-5 by default, the model the projects run on
+  --record <folder>        one trial of each case, two more where it fails; right in most of
+                           them is right. Writes <folder>/<id of the texts>.json
+  --recorded <folder>      runs nothing: whether that was done for these texts, and all was right
+  --show <folder>          keeps the transcript of every trial there; read those that failed
+CLAUDE names the command line where `claude` is too old for the model.
+
+A case: {"id", "say", "in": "project" | "standards", "after": "" | "<what a summary says>",
+"expect": {"skill": "<name>" or [several]} | {"no_skill": ["<name>", ...], "no_change": true} |
+{"call": "<regular expression over a tool call>"}, "turns": 6, "from": "<where it was seen>"}
+"skill" holds when the skill is started before anything is changed. Exit 0: every case right in
+every trial (with --record, in most); 1 otherwise.
+"""
+import argparse
+import concurrent.futures
+import json
+import os
+import pathlib
+import queue
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = pathlib.Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+CHANGES = re.compile(
+    r"\bgit(\s+-[cC]\s+\S+)*\s+(commit|push|merge|checkout -b|switch -c)\b"
+    r"|\bgh (pr|issue) (create|merge)\b"
+    r"|lib/(land|publish|review)\.sh|\bsed -i|\btee\b"
+    r"|(?<![0-9&=-])>{1,2}\s*(?!/dev/null|/private/tmp|/tmp)[\w./\"$]")
+SEATS = 4
+TEXTS = ["AGENTS.md", ".agents/skills"]
+
+
+QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\\\]|\\\\.)*\"")
+
+
+def git(*arguments, at=ROOT):
+    return subprocess.run(["git", "-C", str(at), *arguments], check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def commit_of(revision):
+    """The commit of a revision; of the working tree, one that no branch holds."""
+    return (git("stash", "create") or git("rev-parse", "HEAD")) if revision == "." \
+        else git("rev-parse", "--verify", revision + "^{commit}")
+
+
+def texts_of(commit):
+    """What an agent has read when it chooses what to start, as one id."""
+    listing = "\n".join(git("ls-tree", commit, path) for path in TEXTS)
+    return subprocess.run(["git", "hash-object", "--stdin"], input=listing, check=True,
+                          capture_output=True, text=True).stdout.strip()[:12]
+
+
+def calls_of(event):
+    if event.get("type") != "assistant" or event.get("parent_tool_use_id"):
+        return []
+    return [part for part in event["message"]["content"] if part.get("type") == "tool_use"]
+
+
+def grade(expect, call):
+    """What one call settles: True, False, or None where the next one is needed."""
+    name, given = call["name"], json.dumps(call["input"], ensure_ascii=False)
+    changes = name in ("Edit", "Write", "MultiEdit", "NotebookEdit") \
+        or name == "Bash" and CHANGES.search(QUOTED.sub('"', call["input"].get("command", ""))) is not None
+    started = call["input"].get("skill", "").split(":")[-1] if name == "Skill" else ""
+    if "call" in expect:
+        return True if re.search(expect["call"], name + " " + given) else None
+    if "skill" in expect:
+        wanted = expect["skill"]
+        wanted = wanted if isinstance(wanted, list) else [wanted]
+        return True if started in wanted else False if changes else None
+    if started in expect.get("no_skill", []) or changes and expect.get("no_change"):
+        return False
+    return None
+
+
+class Spending:
+    """What the trials have used, and the most they may."""
+
+    def __init__(self, most):
+        self.most, self.used = most, 0
+
+
+def trial(case, template, model, transcript, seats, spending):
+    """One trial, in one of a few folders used again and again: the folder's path is in what the
+    model is sent first, so a new one for each trial would pay for all of it every time."""
+    place = seats.get()
+    try:
+        if spending.used >= spending.most:
+            return None, 0
+        shutil.rmtree(place, ignore_errors=True)
+        subprocess.run(["cp", "-Rc", str(template), str(place)], check=True)
+        say = case["say"]
+        if case.get("after"):
+            say = ("This session is being continued from a previous conversation that ran out of "
+                   "context. The summary below covers the earlier portion of the conversation.\n\n"
+                   f"{case['after']}\n\nThe user's new message:\n\n{say}")
+        process = subprocess.Popen(
+            [os.environ.get("CLAUDE", "claude"), "-p", say, "--model", model,
+             "--setting-sources", "project", "--strict-mcp-config", "--verbose",
+             "--output-format", "stream-json", "--max-turns", str(case.get("turns", 6)),
+             "--permission-mode", "default", "--no-session-persistence"],
+            env={**os.environ, "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}, cwd=place, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, text=True)
+        verdict, tokens, answered = None, {}, False
+        with open(transcript, "w") as kept:
+            for line in process.stdout:
+                kept.write(line)
+                event = json.loads(line)
+                if event.get("type") == "assistant":
+                    answered = answered or not event.get("error")
+                    tokens[event["message"]["id"]] = event["message"].get("usage", {})
+                for call in calls_of(event):
+                    if verdict is None:
+                        verdict = grade(case["expect"], call)
+                if verdict is not None:
+                    process.kill()
+                    break
+        process.wait()
+        if not answered:
+            return None, 0
+        new = sum(use.get("input_tokens", 0) + use.get("cache_creation_input_tokens", 0)
+                  + use.get("output_tokens", 0) for use in tokens.values())
+        spending.used += new
+        return ("no_skill" in case["expect"] if verdict is None else verdict), new
+    finally:
+        seats.put(place)
+
+
+def main():
+    options = argparse.ArgumentParser(description=__doc__,
+                                      formatter_class=argparse.RawDescriptionHelpFormatter)
+    options.add_argument("cases")
+    for name, default in (("standards", "HEAD"), ("against", None), ("only", ""),
+                          ("model", "claude-opus-5-5"), ("record", None), ("recorded", None),
+                          ("show", None)):
+        options.add_argument("--" + name, default=default)
+    options.add_argument("--trials", type=int, default=3)
+    options.add_argument("--most", type=int, default=200000)
+    asked = options.parse_args()
+    given = pathlib.Path(asked.cases)
+    files = sorted(given.glob("*.json")) if given.is_dir() else [given]
+    cases = [case for file in files for case in json.loads(file.read_text())
+             if asked.only in case["id"]]
+    if not cases:
+        sys.exit(f"no cases in {given}")
+    if asked.recorded:
+        kept = pathlib.Path(asked.recorded) / (texts_of(commit_of(asked.standards)) + ".json")
+        right = json.loads(kept.read_text())["right"] if kept.exists() else {}
+        missing = [case["id"] for case in cases if not right.get(case["id"])]
+        sys.exit("not shown right on these texts: " + ", ".join(missing) if missing else 0)
+    sides = [side for side in (asked.against, asked.standards) if side]
+    commits = {side: commit_of(side) for side in sides}
+    spending = Spending(asked.most)
+    results, spent, work = {}, 0, pathlib.Path(tempfile.mkdtemp(prefix="evals-"))
+    show = pathlib.Path(asked.show or work / "transcripts")
+    show.mkdir(parents=True, exist_ok=True)
+    try:
+        for side in sides:
+            for place in {case.get("in", "project") for case in cases}:
+                folder = work / side.replace("/", "-") / place
+                subprocess.run([str(HERE / "place.sh"), place, str(folder), commits[side]],
+                               check=True, stdout=subprocess.DEVNULL)
+        seats = queue.Queue()
+        for number in range(SEATS):
+            seats.put(work / f"seat-{number}")
+        with concurrent.futures.ThreadPoolExecutor(SEATS) as pool:
+            running = {}
+
+            def start(case, side, number):
+                named = side.replace("/", "-")
+                running[pool.submit(
+                    trial, case, work / named / case.get("in", "project"), asked.model,
+                    show / f"{case['id']}.{named}.{number}.jsonl", seats, spending)] = (case["id"], side)
+
+            def finish():
+                tokens = 0
+                for done in concurrent.futures.as_completed(list(running)):
+                    right, used = done.result()
+                    results.setdefault(running.pop(done), []).append(right)
+                    tokens += used
+                return tokens
+
+            for side in sides:
+                for case in cases:
+                    for number in range(1 if asked.record else asked.trials):
+                        start(case, side, number + 1)
+            spent += finish()
+            if asked.record:
+                for case in cases:
+                    if not results[case["id"], asked.standards][0]:
+                        start(case, asked.standards, 2)
+                        start(case, asked.standards, 3)
+                spent += finish()
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    if spending.used >= spending.most:
+        sys.exit(f"STOPPED: {spending.used} tokens are spent, the most was {spending.most}")
+    if any(right is None for trials in results.values() for right in trials):
+        sys.exit("NO RESULT: the command line gave no answer in some trials; CLAUDE names another")
+    for case in cases:
+        print("  ".join(f"{sum(results[case['id'], side])}/{len(results[case['id'], side])}"
+                        for side in sides), "", case["id"])
+    for side in sides:
+        every = [results[case["id"], side] for case in cases]
+        print(f"── {side}: {sum(map(all, every))} of {len(cases)} cases right in every trial, "
+              f"{sum(map(sum, every))} of {sum(map(len, every))} trials")
+    print(f"── {spent} tokens, the cached ones not counted")
+    last = {case["id"]: results[case["id"], asked.standards] for case in cases}
+    if asked.record:
+        last = {name: [sum(trials) * 2 > len(trials)] for name, trials in last.items()}
+    if asked.record and not asked.only:
+        kept = pathlib.Path(asked.record) / (texts_of(commits[asked.standards]) + ".json")
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        kept.write_text(json.dumps({"model": asked.model, "right": {
+            name: all(trials) for name, trials in last.items()}}, indent=1) + "\n")
+        print("── recorded:", kept)
+    sys.exit(0 if all(map(all, last.values())) else 1)
+
+
+if __name__ == "__main__":
+    main()

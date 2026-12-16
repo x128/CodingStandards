@@ -8,14 +8,29 @@ hold. A change of the standards that contradicts one is not made: the owner alon
 `policy.change-is-measured`
 - **Status**: agreed
 - **Serves**: `goal.working-code-without-owner`
-- **Kept by**: `AGENTS.md`, "Contributing Guidelines"; `/self-improve`, its edit gates and its
-  measurement on projects
-- **Behind it**: nothing checks that a pull request was measured; one run of one agent on one case
-  is a weak measure
+- **Kept by**: `AGENTS.md`, "Contributing Guidelines"; `/self-improve`, without which
+  `.claude/hooks/by-self-improve.sh` lets no change through; `tools/evals/`, whose cases
+  `tools/release.sh` asks for
+- **Behind it**: the kept cases show what agents start, not how well they do it
 
 No text agents read is changed on a guess: before the merge it is shown what agents do with the text
 before the change and with the text after. A reading by another agent and the scripts' self-test do
 not stand for it.
+
+### The standards learn from what went wrong
+`policy.standards-learn`
+- **Status**: agreed
+- **Serves**: `goal.working-code-without-owner`
+- **Kept by**: `/reflect`; `templates/review/lib/standstill.sh` and `review.sh`, which notice;
+  `standards-issue.sh`; `/self-improve`
+- **Behind it**: no script sees a question that has one reasonable answer before it is repeated, nor
+  work on the wrong thing
+
+When agents go in circles, stand still or repeat a mistake, the loop notices it before the owner
+does. The cause is looked for to its source, up the requirements, and becomes an issue, while the
+work goes on. The standards are changed later, in a clean session that asks the same questions anew.
+Both are done by their skill, never by memory. The issues are in the owner's private repository, a
+setting of the machine, and nothing is filed or changed without it: the standards are public.
 
 ### A gate is a check between those who do the work
 `policy.gate-between-executors`
@@ -49,7 +64,8 @@ automated is automated in the gates.
 - **Serves**: `goal.working-code-without-owner`
 - **Kept by**: `e2e_extent` of `templates/review/lib/common.sh`; `.agents/skills/qa/SKILL.md`, "The
   extent"; `times.sh`, which compares the settings
-- **Behind it**: a harness that cannot run chosen tests runs all of them
+- **Behind it**: until a project's harness can run chosen tests, which the update names as a task,
+  no change of its app is reviewed
 
 Every task runs end-to-end tests before its merge. A small one runs those of the area it affects,
 which its executor names. Only a very large change is tested in full on its branch; one of critical

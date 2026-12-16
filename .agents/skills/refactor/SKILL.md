@@ -174,8 +174,8 @@ and line of code:
 
 The answers go into the report, or "nothing". A correction of the human goes where
 [maintainer-training.md](../../../workflows/maintainer-training.md) says. The refactoring changes
-only the project. For the answers about the standards or a skill, propose
-[/self-improve](../self-improve/SKILL.md) for them, and say what it would cost.
+only the project. The answers about the standards or a skill become an issue, which
+[/reflect](../reflect/SKILL.md) files.
 
 ## Output Format
 

@@ -91,6 +91,8 @@ and needs no override.
 | `review/lib/update.sh` | submodule | Hands over to `update.sh` at the root of the standards, for the revisions that kept the update here |
 | `review/lib/device.sh` | submodule | The hold on a platform for a check that drives a device by hand: take, switch a device off, release, and who holds each platform |
 | `review/lib/number.sh` | submodule | The number of a new case or task, one that no branch and no copy of the project has: `case` or `task`; at `pr` and `merge` `land.sh` and `publish.sh` refuse a number that is taken |
+| `review/lib/standstill.sh` | submodule | A hook that `/maintain` and the skill that changes the standards carry: tells a session that it stood still for hours, or asked the same the third time |
+| `review/lib/standards-issue.sh` | submodule | Files an issue about the standards in the private repository that the git setting `standards.issues` names |
 | `review/lib/times.sh` | submodule | Where the time of a task went: each stage of the loop, how often it ran and was red, how long it took and waited for a device; the description of a pull request shows the same. With no task: what testing the area alone saved and missed, by settings |
 | `review/lib/export-version.sh` | submodule | One version of the project into a folder of its own, by reading git only — for `/qa` replays and comparisons |
 | `review/lib/triage.py` | submodule | The user answers findings, in the terminal or in the browser |
@@ -127,4 +129,5 @@ self-improve/
 
 It is never copied into a project that is being measured, because it holds the hidden scenarios.
 `tools/make-project.sh` leaves it and `.agents/skills/self-improve/` out of the copy of the
-standards that a project gets, together with this section and every other line that names them.
+standards that a project gets, with the root's `tools/` and `.claude/`, the self-test, this section
+and every other line that names them.

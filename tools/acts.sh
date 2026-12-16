@@ -21,7 +21,7 @@ work="$(mktemp -d)" || exit 1
 trap 'rm -rf "$work"' EXIT
 export GIT_LFS_SKIP_SMUDGE=1 GIT_TERMINAL_PROMPT=0
 
-PROMISES=(area)
+PROMISES=(area notices)
 promise_area="a small change is tested on its area alone, with nothing to set"
 # The tasks the update names for it, done in short where it did name them.
 do_area() {
@@ -40,6 +40,18 @@ try_area() (
   extent="$(e2e_extent .review/land.conf "$(work_tree_id)")"
   git checkout -q -- "$file"
   [ "$(jq -r .extent <<<"$extent")" = area ]
+)
+
+promise_notices="a loop that stands still or repeats a question notices it and files why"
+do_notices() { return 1; }
+try_notices() (
+  hook="$(sed -n '/^hooks:/,/^---/s/^ *command: //p' .claude/skills/maintain/SKILL.md | head -n 1)"
+  jq -cn --arg at "$(($(date +%s) - 20000))" '{type: "assistant", timestamp: ($at | tonumber
+    | todate), message: {content: "Run the sixth review?"}}' >"$work/session.jsonl"
+  [ -n "$hook" ] && jq -n --arg record "$work/session.jsonl" '{transcript_path: $record}' \
+    | CLAUDE_PROJECT_DIR="$PWD" bash -c "$hook" | grep -q "runs /reflect" \
+    && [ -f .claude/skills/reflect/SKILL.md ] \
+    && [ -x CodingStandards/templates/review/lib/standards-issue.sh ]
 )
 
 git clone -q --bare --shared "$main" "$work/standards.git" \

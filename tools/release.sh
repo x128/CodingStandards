@@ -4,7 +4,8 @@
 # release on GitHub with its notes. One release holds all that was done together, and comes no
 # sooner than a day after the one before it, unless it mends what that one broke. What is merged
 # is not yet what the owner gets: nothing is released, a hotfix neither, unless tools/acts.sh
-# shows on copies of the owner's projects that what the standards promise acts there.
+# shows on copies of the owner's projects that what the standards promise acts there, and that
+# agents do what they should on the cases kept in the private repository, tools/evals/evals.py.
 #
 # Usage, on the updated base branch: tools/release.sh <notes.md> [--hotfix]
 # The notes are for the one who updates a project: what is different for them, what to do.
@@ -44,6 +45,12 @@ before="$(git tag --sort=-v:refname --list 'v*' | head -n 1)"
   templates/review/lib ':(exclude)templates/review/lib/selftest.sh' \
   || ! git diff --quiet "$before" HEAD -- tools/acts.sh \
   || stop "the loop's scripts do something new since $before, and tools/acts.sh does not try it"
+private="$(git config --get standards.issues)" \
+  || stop "the private repository is not set: git config --global standards.issues <owner>/<name>"
+private="$(cd "$(git rev-parse --git-common-dir)/../../${private##*/}" 2>/dev/null && pwd)" \
+  || stop "no copy of the private repository stands beside this one"
+python3 tools/evals/evals.py "$private/evals" --recorded "$private/evals/results" \
+  || stop "run tools/evals/evals.py $private/evals --record $private/evals/results"
 acts="$(tools/acts.sh)" \
   || { printf '%s\n' "$acts" >&2; stop "what it promises does not act in the projects"; }
 printf '%s\n' "$acts"

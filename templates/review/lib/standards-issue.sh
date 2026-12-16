@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+#
+# standards-issue.sh — files an issue against these standards in the private repository where
+# their owner keeps them: the standards are public, and an issue tells of the owner's projects.
+# Which repository it is, is a setting of the machine, written in no file of a repository:
+#
+#   git config --global standards.issues <owner>/<repository>
+#
+# Usage, from a project or from the standards themselves:
+#   standards-issue.sh                           the repository, and its open issues by title
+#   standards-issue.sh <title> <body.md>         files a new issue
+#   standards-issue.sh --to <number> <body.md>   adds to one: the same cause seen again
+# The version of the standards is written under what is sent.
+# Exit: 0 — done, the link is the last line; 1 — nothing was sent, and why
+
+set -uo pipefail
+stop() { echo "NOT FILED — $1" >&2; exit 1; }
+standards="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+
+repository="$(git config --get standards.issues)" || {
+  echo "For the user, only they know it: which private repository the issues about the standards"\
+" go to: git config --global standards.issues <owner>/<repository>" >&2
+  stop "no repository is set for the issues about the standards"
+}
+seen="$(gh repo view "$repository" --json visibility -q .visibility 2>/dev/null)" \
+  || stop "GitHub does not show $repository: is the name right, is gh signed in?"
+[ "$seen" != PUBLIC ] || stop "$repository is public, and an issue tells of the owner's projects"
+
+case "$#" in
+  0) echo "$repository"
+    gh issue list -R "$repository" --limit 200 --json number,title \
+      -q '.[] | "#\(.number) \(.title)"'
+    exit ;;
+  2) set -- new "$@" ;;
+  3) [ "$1" = --to ] || stop "usage: standards-issue.sh [[--to <number> | <title>] <body.md>]" ;;
+  *) stop "usage: standards-issue.sh [[--to <number> | <title>] <body.md>]" ;;
+esac
+[ -s "$3" ] || stop "$3 is empty or not there"
+body="$(cat "$3"; printf '\nThe standards: %s (%s)' "$(cat "$standards/VERSION")" \
+  "$(git -C "$standards" rev-parse --short HEAD 2>/dev/null)")"
+if [ "$1" = --to ]; then
+  gh issue comment "$2" -R "$repository" --body "$body" || stop "GitHub did not take it"
+else
+  gh issue create -R "$repository" --title "$2" --body "$body" || stop "GitHub did not take it"
+fi

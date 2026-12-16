@@ -32,6 +32,7 @@ CodingStandards/
 │   └── maintainer-training.md #   how a correction becomes a rule, and which file it goes in
 ├── .agents/skills/            # the skills, open Agent Skills format; its README.md lists them
 ├── .claude/skills/            # links to .agents/skills/, for Claude Code
+├── .claude/hooks/             # let the standards change only by /self-improve
 ├── templates/                 # the files the loop and the skills run on; its README.md has each
 │   ├── review/lib/            #   the loop's scripts: run from the submodule, never copied
 │   ├── review/project/        #   copied once into .review/
@@ -41,6 +42,7 @@ CodingStandards/
 └── tools/
     ├── mdwrap.py              # line breaks of the Markdown at 100 columns: check, fill
     ├── acts.sh                # tries what the standards promise on copies of the projects
+    ├── evals/                 # what agents do with the standards, on cases kept privately
     └── release.sh             # tags and publishes a release with its notes
 ```
 
