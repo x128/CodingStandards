@@ -5,6 +5,11 @@
     "Strict output contract for the reviewer (Layer 2). Free-form prose is not accepted.",
   "type": "object",
   "properties": {
+    "affects": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Only where the prompt lists cases: the ids of those the change reaches"
+    },
     "findings": {
       "type": "array",
       "items": {

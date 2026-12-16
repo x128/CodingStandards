@@ -5603,6 +5603,14 @@ cp "$run/e2e.json" "$WORK/e2e.whole.json"
 jq '.chosen = true | .results.app.outcome = "pass"' "$WORK/e2e.whole.json" >"$run/e2e.json"
 pr_post "the statuses of a run whose chosen tests alone ran" 0 "statuses posted" statuses
 holds "say that the whole set has not run" status_is loop/e2e-app pending
+jq '.chosen = true | .status = "pass" | .results.app.outcome = "pass"' "$WORK/e2e.whole.json" \
+  >"$run/e2e.json"
+pr_post "the statuses of a run that passed the tests of its area" 0 "statuses posted" statuses
+holds "are green: such a task merges" status_is loop/e2e-app success
+holds "and say it is the area" status_says loop/e2e-app "the area of this work"
+jq '.chosen = true | .status = "pass" | .results = {}' "$WORK/e2e.whole.json" >"$run/e2e.json"
+pr_post "the statuses of a run whose area has no test" 0 "statuses posted" statuses
+holds "are green too" status_is loop/e2e-app success
 cp "$WORK/e2e.whole.json" "$run/e2e.json"
 mv "$run/e2e.json" "$WORK/e2e.kept.json"
 pr_post "the statuses of a reviewed run whose tests left no record" 0 "statuses posted" statuses
@@ -5890,308 +5898,6 @@ pr_post "posted again, it is there once" 0 \
   after-merge "$owed"
 holds "its marker is on the pull request once" \
   posted_count_is "<!-- loop:after-merge T-001 -->" 1
-
-# QA_AFTER_MERGE=2: two tasks merge with no /qa, one /qa then checks them together, and the
-# third merges once each thing it saw is settled for the task it is of. unchecked_task <id>
-# [<setting>...] takes a task up to its merge with no /qa made.
-unchecked_task() {
-  local id="$1"; shift
-  task_with_id "$id"
-  jq '.exit_criteria = [{text: "the answer is shown", verified_by: "after the merge: qa"}]' \
-    .review/task.json >"$WORK/task.json" && cp "$WORK/task.json" .review/task.json
-  rm -r ".review/runs/0-qa-$id"
-  set_level merge QA_AFTER_MERGE=2 "$@"
-  pr_work
-  step "the landing of $id" "$WORK/land.log" \
-    "$LIB_DIR/land.sh" --task-file .review/task.json && pr_review_quietly
-}
-published_project origin
-unchecked_task T-001
-publish "--check of a task no /qa checked is ready where QA_AFTER_MERGE lets it wait" 0 \
-  "   after the merge /qa owes 1 check(s): qa" --check
-holds "the status of /qa says that it waits" status_says loop/qa \
-  "waits until after the merge, with other merged tasks"
-holds "and is green" status_is loop/qa success
-publish "such a task merges with no /qa" 0 "merged T-001" --merge
-says "the merge names the tasks that wait" \
-  "OWED AFTER THE MERGE — 1 merged task(s) wait for one /qa of them all, of 2 that may (QA_AFTER_MERGE): T-001" \
-  "$WORK/publish.log"
-says "while more may wait the loop goes on" \
-  "   The loop goes on: go on with the next task; where none can start now, make it: /qa --after-merge T-001" \
-  "$WORK/publish.log"
-holds "the pull request says once that the check comes after the merge" \
-  posted_count_is "checked as a user after its merge" 1
-holds "the squash says it" remote_log_has main "1 to check after the merge)"
-unchecked_task T-002
-says "the landing of the next task says what waits" \
-  "OWED — T-001: qa, put off until after its merge: no /qa of the merged task yet ($owed)" \
-  "$WORK/land.log"
-publish "the next task merges as well" 0 "merged T-002" --merge
-says "with as many waiting as may, the one /qa is made now" \
-  "   The loop goes on: make it now, before another task merges: /qa --after-merge T-001 T-002" \
-  "$WORK/publish.log"
-says "each task has a folder for its results" \
-  "  - T-002: its results go into .review/runs/after-merge-T-002" "$WORK/publish.log"
-unchecked_task T-003
-publish "one more does not merge before that /qa" 3 \
-  "M10: 2 merged task(s) wait for /qa, and QA_AFTER_MERGE lets 2 wait: T-001 T-002" --merge
-says "which the loop makes" \
-  "   The loop goes on: make one /qa of them all: /qa --after-merge T-001 T-002" \
-  "$WORK/publish.log"
-result_is '{"id": "qa", "verdict": "pass", "evidence": "all of it works"}'
-publish "one result for the whole check is none" 3 \
-  "have no result that says what was seen: qa (0 result(s), and the task has 1 exit criteria)" \
-  --merge
-printf '[{"id": ' >"$owed/results.json"
-publish "results that cannot be read are no results" 3 "qa (results.json cannot be read)" --merge
-result_is '{"id": "TC-001", "verdict": "pass", "evidence": "a frame"}'
-printf '# After the merge\n\nThe answer is shown.\n' >"$owed/report.md"
-printf '%s' '[{"id": "TC-001", "verdict": "pass", "evidence": "a frame"},
-  {"id": "TC-002", "verdict": "fail", "reason": "the start ends with an error"}]' \
-  >.review/runs/after-merge-T-002/results.json
-publish "a failure says which of the tasks brought it" 3 \
-  "M10: T-002 was merged with checks put off until after its merge, and these have no result that says what was seen: TC-002 (failed without the task whose change brought it (brought_by))" \
-  --merge
-jq '.[1].brought_by = "T-002"' .review/runs/after-merge-T-002/results.json \
-  >"$WORK/results.json" && cp "$WORK/results.json" .review/runs/after-merge-T-002/results.json
-publish "a failure of a merged task names the task that takes it" 3 \
-  "M10: T-002 was merged, and these checks failed after it and name no task of the tracker: TC-002" \
-  --merge
-tracker_lands "### T-088: The start ends with an error"
-jq '.[1].task = "T-088"' .review/runs/after-merge-T-002/results.json >"$WORK/results.json" \
-  && cp "$WORK/results.json" .review/runs/after-merge-T-002/results.json
-publish "each merged task has a report of its own" 3 \
-  "M10: the report of the checks after the merge of T-002 is not written" --merge
-holds "the report of the first is on its pull request" \
-  posted_count_is "<!-- loop:after-merge T-001 -->" 1
-printf '# After the merge\n\nThe start ends with an error: T-088.\n' \
-  >.review/runs/after-merge-T-002/report.md
-publish "once each is settled the third task merges" 0 "merged T-003" --merge
-says "and waits for the next /qa alone" \
-  "1 merged task(s) wait for one /qa of them all, of 2 that may (QA_AFTER_MERGE): T-003" \
-  "$WORK/publish.log"
-set_level merge
-later_task T-004
-publish "with the setting off again nothing may wait" 3 \
-  "M10: 1 merged task(s) wait for /qa, and QA_AFTER_MERGE lets 0 wait: T-003" --merge
-
-# What the setting does not put off: a change of RISK_PATHS, a task that a /qa checked, and
-# any task below LANDING=merge.
-published_project origin
-unchecked_task T-001 'RISK_PATHS="docs/* src/ans*"'
-publish "a change of RISK_PATHS does not merge without /qa" 3 \
-  "M5: the criterion 'the answer is shown' is put off until after the merge and names no item" --merge
-says "and the reason is said" \
-  "/qa of T-001 is made before its merge all the same: it changes src/answer.kt, one of RISK_PATHS" \
-  "$WORK/publish.log"
-published_project origin
-unchecked_task T-001
-publish "the check is put off" 0 "ready to merge" --check
-set_level merge
-publish "with the setting off since then it is put off no more" 3 \
-  "M5: T-001 was to wait for /qa until after its merge, and may not any more" --check
-pr_post "the statuses are posted again" 0 "statuses posted" statuses
-holds "and /qa is not green any more" status_is loop/qa pending
-set_level merge QA_AFTER_MERGE=2 RISK_PATHS=src/*
-publish "nor with its files among RISK_PATHS since then" 3 "run /qa of the whole pull request" --check
-set_level merge QA_AFTER_MERGE=2
-jq '.exit_criteria[0].verified_by = "TC-001"' .review/task.json >"$WORK/task.json" \
-  && cp "$WORK/task.json" .review/task.json
-qa_checked '[]' "" 0 "$(with_items "$passed_case")"
-publish "a /qa made before the merge after all takes the place of the one put off" 0 \
-  "merged T-001" --merge
-never_says "and nothing is owed" "OWED" "$WORK/publish.log"
-published_project origin
-unchecked_task T-001
-publish "the check of the first work is put off" 0 "ready to merge" --check
-qa_checked '[{"case": "TC-001"}]'
-publish "a failure /qa found before the merge holds it, setting or not" 3 "M5: " --merge
-published_project origin
-unchecked_task T-001
-set_level pr QA_AFTER_MERGE=2
-publish "where the user merges /qa comes before the merge" 3 \
-  "M5: the criterion 'the answer is shown' is put off until after the merge and names no item" --check
-set_level merge QA_AFTER_MERGE=two
-publish "a value that is no number is refused" 3 \
-  "QA_AFTER_MERGE in .review/land.conf must be a whole number of tasks, not 'two'" --check
-
-# A person merged the task with no /qa: the next run of publish.sh writes down what it owes.
-published_project origin
-unchecked_task T-001
-merged_by_a_person https://example.test/pull/1 >/dev/null 2>&1
-publish "a task a person merged with no /qa waits for it as well" 0 "merged T-001" --merge
-says "and is named" "(QA_AFTER_MERGE): T-001" "$WORK/publish.log"
-
-# The tasks of every copy of the repository wait together: the list is in the main copy, and
-# stays there when the copy of the task is removed.
-published_project origin
-main_copy="$(pwd -P)"
-git worktree add -q -b work "$WORK/copy-$published_projects" main \
-  && cp -R .review/. "$WORK/copy-$published_projects/.review/" \
-  && cd "$WORK/copy-$published_projects" || fail_setup "a copy of the project"
-unchecked_task T-001
-publish "a task of another copy merges" 0 "merged T-001" --merge
-says "and its results go into the main copy" \
-  "  - T-001: its results go into $main_copy/.review/runs/after-merge-T-001" "$WORK/publish.log"
-cd "$main_copy" || fail_setup "cd main copy"
-git pull -q --ff-only origin main || fail_setup "the main copy after the merge"
-unchecked_task T-002
-publish "the main copy counts it with its own" 0 "merged T-002" --merge
-says "both wait for one /qa" "make it now, before another task merges: /qa --after-merge T-001 T-002" \
-  "$WORK/publish.log"
-# The task of a failure is written in the copy that /qa ran in.
-printf '[{"id": "TC-001", "verdict": "pass", "evidence": "a frame"}]' \
-  | tee .review/runs/after-merge-T-002/results.json \
-  | jq '[{id: "TC-001", verdict: "fail", reason: "an error", brought_by: "T-001", task: "T-088"}]' \
-  >"$owed/results.json"
-printf '# After the merge\n' | tee "$owed/report.md" >.review/runs/after-merge-T-002/report.md
-git worktree add -q -b third "$WORK/third-$published_projects" origin/main \
-  && cp -R .review/. "$WORK/third-$published_projects/.review/" || fail_setup "a third copy"
-printf '### T-088: The start ends with an error' >TASK_TRACKER.md
-printf '### T-050: No line ends here' >"$WORK/third-$published_projects/TASK_TRACKER.md"
-cd "$WORK/third-$published_projects" || fail_setup "cd third copy"
-rm -r .review/runs/after-merge-*
-unchecked_task T-003
-publish "the task of a failure may stand in the tracker of another copy" 0 "merged T-003" --merge
-
-# With no main copy to keep what waits, each task is checked before its merge.
-published_project origin
-git clone -q --bare "$GH_REMOTE" "$repository-bare" \
-  && git -C "$repository-bare" worktree add -q -b work "$repository-tree" main \
-  && cp -R .review/. "$repository-tree/.review/" && cd "$repository-tree" \
-  && git remote set-url origin "$GH_REMOTE" \
-  && git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*' \
-  && git fetch -q origin || fail_setup "a copy of a bare repository"
-unchecked_task T-001
-publish "a copy of a bare repository puts no /qa off" 3 \
-  "M5: the criterion 'the answer is shown' is put off until after the merge and names no item" --check
-says "and says why" "QA_AFTER_MERGE does not hold here" "$WORK/publish.log"
-
-# E2E_AFTER_MERGE=yes beside it: before the merge a task runs the tests of its area alone, and
-# the whole set runs once on the base branch, before the one /qa. The harness runs what
-# E2E_TESTS names of three tests, notes it in AREA_CALLS, and fails those AREA_RED names.
-area_project() {
-  published_project origin
-  cat >.review/e2e.sh <<'EOF'
-#!/usr/bin/env bash
-printf '%s\n' "${E2E_TESTS:-all}" | tr '\n' ' ' >>"$AREA_CALLS"; echo >>"$AREA_CALLS"
-{ echo '<testsuite>'
-  for test in AnswerE2E.shows OtherE2E.opens OtherE2E.closes; do
-    [ -z "${E2E_TESTS:-}" ] || printf '%s\n' "$E2E_TESTS" | grep -qxF "$test" || continue
-    case " ${AREA_RED:-} " in *" $test "*) failed="<failure/>" ;; *) failed="" ;; esac
-    echo "<testcase classname=\"${test%.*}\" name=\"${test#*.}\">$failed</testcase>"
-  done
-  echo '</testsuite>'; } >"$2/r.xml"
-EOF
-  mkdir -p qa
-  printf -- '- **TC-001 Answer.** It shows. — e2e: `AnswerE2E.shows`\n' >qa/test-cases.md
-  printf -- '- **TC-002 Other.** It opens. — e2e: `OtherE2E.opens`\n' >>qa/test-cases.md
-  git add .review/e2e.sh qa && git commit -q -m harness && git push -q origin main \
-    || fail_setup "the harness of area_project"
-  export AREA_CALLS="$repository.calls" AREA_RED=""
-  : >"$AREA_CALLS"
-}
-# area_task <id> <affects>: up to its merge, with the cases its task file names.
-area_task() {
-  local id="$1" affects="$2"; shift 2
-  task_with_id "$id"
-  jq --argjson affects "$affects" '.affects = $affects | if $affects == null then del(.affects)
-    else . end | .exit_criteria = [{text: "shown", verified_by: "after the merge: qa"}]' \
-    .review/task.json >"$WORK/task.json" && cp "$WORK/task.json" .review/task.json
-  rm -r ".review/runs/0-qa-$id"
-  set_level merge QA_AFTER_MERGE=2 E2E_AFTER_MERGE=yes "$@"
-  pr_work
-  : >"$AREA_CALLS"
-  step "the landing of $id" "$WORK/land.log" \
-    "$LIB_DIR/land.sh" --task-file .review/task.json && pr_review_quietly
-}
-area_calls() {
-  if [ "$(sed 's/ *$//' "$AREA_CALLS" | paste -sd/ -)" = "$2" ]; then echo "ok    $1"
-  else echo "FAIL  $1: «$(cat "$AREA_CALLS")», not «$2»"; FAILURES=$((FAILURES + 1)); fi
-}
-run_merged() {
-  local name="$1" expected_exit="$2" line="$3"
-  E2E_REPEAT_PAUSE=0 "$LIB_DIR/e2e-gate.sh" merged >"$WORK/merged.log" 2>&1
-  check "$name" "$expected_exit" "$line" $? "$WORK/merged.log"
-}
-area_project
-area_task T-001 '["TC-001"]'
-area_calls "while no whole set ran here, the task runs it" all
-publish "and merges as before" 0 "merged T-001" --merge
-never_says "with no whole set owed" "e2e-gate.sh merged" "$WORK/publish.log"
-area_task T-002 '["TC-001"]'
-area_calls "then a task runs the tests of the cases it reaches alone" AnswerE2E.shows
-says "the run says so" "pass; the whole set runs after the merge (E2E_AFTER_MERGE)" "$WORK/run.log"
-holds "the status on the pull request says it" status_says loop/e2e-app \
-  "1 test(s) of this work passed; the whole set runs after the merge"
-publish "such a task merges" 0 "merged T-002" --merge
-"$LIB_DIR/e2e-gate.sh" check >"$WORK/hook.log" 2>&1
-check "the one /qa before the whole set is held back" 2 "E2E WAITS FOR THE MERGE" $? \
-  "$WORK/hook.log"
-says "and the whole set comes before the one /qa" \
-  "before another task merges: on the updated main run CodingStandards/templates/review/lib/e2e-gate.sh merged, then /qa --after-merge T-001 T-002" \
-  "$WORK/publish.log"
-area_task T-003 '[]'
-area_calls "a task that reaches no case runs no test" ""
-publish "with as many waiting as may it does not merge" 3 \
-  "M10: 2 merged task(s) wait for /qa" --merge
-says "and the loop is told both steps" \
-  "make one /qa of them all: on the updated main run" "$WORK/publish.log"
-run_merged "the whole set runs on the base branch alone" 1 "this checkout is not main of origin"
-settled='[{"id": "TC-001", "verdict": "pass", "evidence": "a frame"}]'
-for id in T-001 T-002; do
-  printf '%s' "$settled" >".review/runs/after-merge-$id/results.json"
-  printf '# After the merge\n' >".review/runs/after-merge-$id/report.md"
-done
-publish "a /qa without it is not enough" 3 \
-  "M10: the whole set of end-to-end tests has not run since the merge of T-002" --merge
-git switch -q --detach origin/main || fail_setup "a checkout of main"
-AREA_RED="OtherE2E.closes" run_merged "red, it says what is next" 2 "run it once more"
-git switch -q task/T-003 || fail_setup "back to T-003"
-publish "a test red there that no task names holds a merge" 3 "M10: the whole set of " --merge
-says "and is named" "and no task of the tracker names OtherE2E.closes" "$WORK/publish.log"
-tracker_lands "### T-087: OtherE2E.closes fails
-- **Status**: ✅ done
-### T-086: OtherE2E.closesTwice"
-publish "a done task, or one that names another test, does not name it" 3 \
-  "no task of the tracker names OtherE2E.closes" --merge
-holds "the one /qa is let through once the whole set ran" "$LIB_DIR/e2e-gate.sh" check
-tracker_lands "### T-088: OtherE2E.closes fails"
-publish "named by a task of the tracker, it holds none" 0 "merged T-003" --merge
-git switch -q --detach origin/main || fail_setup "a checkout of main"
-run_merged "green, the one /qa is next" 0 "now the one /qa of the merged tasks"
-git switch -q main
-
-# What the setting does not put off.
-area_project
-area_task T-001 '["TC-001"]'
-publish "a first task with the whole set" 0 "merged T-001" --merge
-area_task T-002 null
-area_calls "a task file that names no cases runs the whole set" all
-area_project
-area_task T-001 '["TC-001"]'
-publish "a first task with the whole set" 0 "merged T-001" --merge
-area_task T-002 '["TC-009"]'
-area_calls "so does one that names a case there is not" all
-area_project
-area_task T-001 '["TC-001"]'
-publish "a first task with the whole set" 0 "merged T-001" --merge
-area_task T-002 '["TC-001"]' 'RISK_PATHS="src/*"'
-area_calls "so does a change of RISK_PATHS" all
-area_project
-area_task T-001 '["TC-001"]'
-publish "a first task with the whole set" 0 "merged T-001" --merge
-area_task T-002 '["TC-001"]'
-set_level merge QA_AFTER_MERGE=2
-publish "with the setting off since then the task does not merge" 3 \
-  "M2: the whole set of end-to-end tests was to run after the merge, and may not any more" --merge
-pr_review_quietly
-says "the next run repeats the tests alone" "only its end-to-end tests run again" "$WORK/run.log"
-area_calls "and they are the whole set" "AnswerE2E.shows/all"
-record_kept="$(ls -d .review/runs/*/e2e-again/1 2>/dev/null | tail -1)"
-holds "as the first try of them" [ -f "$record_kept/e2e.json" ]
-publish "then it merges" 0 "merged T-002" --merge
-unset AREA_CALLS AREA_RED
 
 # An item only the product's user can check is left to regression testing: it holds no
 # merge, and nothing is owed for it after one.
@@ -8652,9 +8358,9 @@ printf 'fun answer() = 42\n' >src/answer.kt && printf 'plugins {}\n' >build.grad
 cp "$WORK/gates.before-rounds" .review/gates.sh && printf '# Review Policy\n' \
   >.review/review-policy.md && git add . && git commit -q -m start \
   || fail_setup "chosen-project commit"
-printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
+printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nWHOLE_SET_AFTER=0\n' >.review/land.conf
 printf '{"id": "T-300", "title": "Answer", "category": "bugfix", "scope": ["src/*", "e2e/*"], '\
-'"exit_criteria": []}' >.review/T-300.json
+'"affects": [], "exit_criteria": []}' >.review/T-300.json
 chosen_reviews=0
 chosen_review() {
   local name="$1" expected_exit="$2" expected_line="$3"
@@ -8772,6 +8478,114 @@ chosen_review "a harness that names E2E_TESTS in a comment alone runs none befor
   "CLEAN"
 never_says "and nothing is said of chosen tests" "e2e before the review" "$chosen_notes/run.log"
 timed_stages "and none is timed" "gates pass, review pass, e2e pass"
+
+# The area of a task: with nothing set, the tests of the cases it names before its merge,
+# and the whole set once much has changed since it last passed (e2e_extent, common.sh).
+git checkout -q .review/e2e.sh && printf 'a test\n' >e2e/OtherE2E.kt \
+  && printf -- '- **TC-003 Other.** It opens. — e2e: `OtherE2E.works`\n' >>qa/test-cases.md \
+  && git add . && git commit -q -m "before the area" || fail_setup "area commit"
+affects() {
+  jq --argjson ids "$1" '.affects = $ids' .review/T-300.json >"$WORK/T-300.json" \
+    && cp "$WORK/T-300.json" .review/T-300.json
+}
+# app_lines <file> <count> <word>: a file of the app of so many lines.
+app_lines() { yes "val $3 = 1" | head -n "$2" >"$1"; }
+printf 'fun answer() = 50\n' >src/answer.kt
+chosen_review "the whole set passes, and is remembered" 0 \
+  "── e2e: the whole set — .review/e2e.sh changed since the last one"
+sed -i.bak '/WHOLE_SET_AFTER/d' .review/land.conf && rm -f .review/land.conf.bak
+affects null
+printf 'fun answer() = 51\n' >src/answer.kt
+chosen_review "a task that names no cases is sent to name them" 1 "NO AREA — "
+says "and is told which" "whose steps run through what changed" "$chosen_notes/run.log"
+asked_for "with no test run" ""
+affects '["TC-001", "TC-999"]'
+chosen_review "an id that is no case is named" 1 "names no case of qa/test-cases.md: TC-999"
+affects '["TC-001"]'
+printf 'broken\n' >e2e/OtherE2E.kt && git commit -q -m "broken elsewhere" e2e/OtherE2E.kt \
+  || fail_setup "area broken"
+chosen_review "a small change runs the area alone, with nothing set" 0 "── e2e of the area: pass"
+asked_for "which is the test of the case it names" "app.AnswerE2E.works"
+record_holds "its record is a pass of the area" "$(newest_run)/e2e.json" \
+  '.status == "pass" and .chosen == true and .platforms == ["app"] and .extent.extent == "area"'
+"$LIB_DIR/land.sh" --task-file .review/T-300.json --run "$(newest_run)" >"$WORK/land.log" 2>&1
+check "and it lands as far as /qa is concerned" 3 "condition 7: no /qa record" $? "$WORK/land.log"
+affects '[]'
+printf 'fun answer() = 52\n' >src/answer.kt
+chosen_review "a change that reaches no case passes" 0 "── e2e of the area: no test is of this work"
+asked_for "with no test run either" ""
+affects '["TC-001"]'
+app_lines src/many.kt 1990 many
+git add src/many.kt && git commit -q -m "a task merged before" || fail_setup "area many"
+printf 'fun answer() = 53\n' >src/answer.kt
+chosen_review "what merged before counts, and fewer lines than the limit are an area" 0 \
+  "1992 line(s) of the app changed"
+app_lines src/more.kt 10 more
+chosen_review "with the line that reaches it the whole set runs, and finds what was missed" 7 \
+  "── e2e: the whole set — 2002 lines of the app changed since the last one"
+if jq -se 'last | .missed == ["app.OtherE2E.works"] and .extent == "whole" and .cases == 1' \
+     "$(git rev-parse --git-common-dir)/coding-standards/area.jsonl" >/dev/null; then
+  echo "ok    the test the area had not named is noted"
+else
+  echo "FAIL  the test the area had not named is noted"
+  FAILURES=$((FAILURES + 1))
+fi
+"$LIB_DIR/times.sh" >"$WORK/times.log" 2>&1
+says "times.sh compares by the settings" \
+  "  WHOLE_SET_AFTER=2000 AREA_ESTIMATE=plain AREA_SECOND=no: 1 task(s)" "$WORK/times.log"
+says "and names what the area missed" \
+  "    found by a whole set outside the area: app.OtherE2E.works" "$WORK/times.log"
+printf 'a test\n' >e2e/OtherE2E.kt
+chosen_review "once it passes the count starts anew" 0 "CLEAN"
+git worktree add -q "$WORK/area-copy" && printf 'RISK_PATHS="src/store/*"\n' >>.review/land.conf \
+  || fail_setup "area worktree"
+extent_in() {
+  ( cd "$1" && . "$LIB_DIR/common.sh" && e2e_extent "$chosen_project/.review/land.conf" \
+      "$(work_tree_id)" ) >"$WORK/extent.log" 2>&1
+}
+git add . && git commit -q -m "the area so far" && git -C "$WORK/area-copy" merge -q main \
+  && mkdir -p "$WORK/area-copy/src/store" || fail_setup "area merge"
+app_lines "$WORK/area-copy/src/store/a.kt" 199 store
+extent_in "$WORK/area-copy"
+says "another copy knows of the pass, and a line of RISK_PATHS counts as ten" \
+  '"extent":"area","why":"","lines":1990' "$WORK/extent.log"
+app_lines "$WORK/area-copy/src/store/a.kt" 200 store
+printf 'many\nlines\nof a test\n' >"$WORK/area-copy/e2e/ManyE2E.kt"
+extent_in "$WORK/area-copy"
+says "so 200 of them are the whole set, and lines of a test are none" \
+  '"why":"2000 lines of the app changed since the last one","lines":2000' "$WORK/extent.log"
+git worktree remove --force "$WORK/area-copy"
+printf 'AREA_SECOND=yes\nAREA_ESTIMATE=careful\n' >>.review/land.conf
+printf 'fun answer() = 54\n' >src/answer.kt
+chosen_review "with AREA_SECOND the reviewer names cases too" 0 "── e2e of the area: 2 test(s)" \
+  '{"findings":[],"affects":["TC-003","TC-001"]}'
+asked_for "and both are run" "app.AnswerE2E.works app.OtherE2E.works"
+printf -- '- **TC-004 Gone.** It ends. — e2e: `GoneE2E.works`\n' >>qa/test-cases.md
+affects '["TC-001", "TC-004"]'
+chosen_review "a test of the area that did not run is no pass: the whole set runs" 7 \
+  "named but did not pass: GoneE2E.works"
+record_holds "and the record says so" "$(newest_run)/e2e.json" \
+  '.extent.extent == "whole" and .chosen == false'
+sed -i.bak '/TC-004/d' qa/test-cases.md && rm -f qa/test-cases.md.bak
+affects '["TC-001"]'
+printf 'fun answer() = 55\n' >src/answer.kt
+printf 'E2E_PATHS="src/* e2e/*"\n' >>.review/land.conf
+chosen_review "the area passes" 0 "── e2e of the area: pass"
+printf 'a note\n' >notes.md
+chosen_review "and is kept when documents alone change" 0 "── e2e: kept"
+affects '["TC-001", "TC-003"]'
+printf 'more\n' >>notes.md
+chosen_review "but not for a case named since" 0 "── e2e of the area: 2 test(s)"
+affects null
+chosen_review "AREA_ESTIMATE=careful asks for more" 1 "in doubt too"
+if [ "$( . "$LIB_DIR/common.sh"; printf '1\t2\t%s\n' src/contest/a.kt src/latest/b.kt \
+     app/src/androidTest/c.kt App/UITests/d.swift src/test/e.kt src/FooTest.kt docs/f \
+     | grep -vE "$NO_APP_CODE" | cut -f3 | paste -sd, - )" = src/contest/a.kt,src/latest/b.kt ]; then
+  echo "ok    a path that only holds the letters of test is the app's"
+else
+  echo "FAIL  a path that only holds the letters of test is the app's"
+  FAILURES=$((FAILURES + 1))
+fi
 
 # The time of a task: times.sh over records made here. T-301 has two runs and a landing, a
 # line that is broken, a run of before the stages were timed and a /qa whose time is before

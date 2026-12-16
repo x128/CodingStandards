@@ -675,14 +675,15 @@ owed_reports() {
 }
 owed_after_merge_reports() {
   local list folder url
-  while IFS= read -r list; do
+  for list in .review/runs/after-merge-*/owed.json; do
+    [ -f "$list" ] || continue
     folder="${list%/owed.json}"
     [ -s "$folder/report.md" ] || continue
     url="$(jq -r '.pr_url // empty | strings' "$list" 2>/dev/null)"
     [ -n "$url" ] || continue
     json_holds --arg url "$url" '.pr_url == $url' "$folder/pr-comment.json" || \
       printf '%s\n' "$folder"
-  done < <(after_merge_lists)
+  done
 }
 
 # owed_to_github <task-id> <remote> <base> <branch> <pr-url> <level>: one line for each
@@ -935,7 +936,6 @@ stage_times() {
       [ -f "$qa" ] || continue
       made="$(folder_made_at "${qa%/qa.json}")"
       jq -c --argjson made "${made:-null}" 'objects | select((.time | type) == "number")
-        | select(.put_off != true)
         | {task, stage: "qa",
            since: (if (.started | type) == "number" and .started <= .time then .started | floor
                    elif $made != null and $made + 60 <= .time then $made else null end),
@@ -1462,19 +1462,8 @@ tracker_tasks() {
               line = substr($0, 5); at = index(line, ": ")
               if (at > 1) id = substr(line, 1, at - 1); next }
     id != "" && /\*\*Status\*\*/ && /(✅|❌|[Dd]one|[Cc]ancel)/ { closed = 1 }
-    END { keep() }' "${2:-TASK_TRACKER.md}" 2>/dev/null \
+    END { keep() }' TASK_TRACKER.md 2>/dev/null \
     | jq -R . | jq -sc .
-}
-
-# The text of a tracker on stdin, of its open tasks alone, as tracker_tasks tells them.
-open_tasks_text() {
-  awk '
-    function keep() { if (block != "" && !closed) printf "%s", block; block = "" }
-    /^### / { keep(); closed = ($0 ~ /^### T-000: /); block = $0 "\n"; next }
-    /^##? / { keep(); next }
-    block != "" { block = block $0 "\n"
-                  if (/\*\*Status\*\*/ && /(✅|❌|[Dd]one|[Cc]ancel)/) closed = 1 }
-    END { keep() }'
 }
 
 # The line of qa/test-cases.md on which a case starts, or nothing when it has no such case.
@@ -1567,6 +1556,129 @@ harness_blobs() {
 harness_takes_tests() {
   { cat .review/e2e.sh .review/e2e-* 2>/dev/null || true; } | grep -v '^[[:space:]]*#' \
     | grep E2E_TESTS >/dev/null
+}
+
+# The paths on stdin that one of <globs>, apart by blanks, matches.
+inside_globs() {
+  local file pattern
+  local -a patterns=()
+  read -r -a patterns <<<"$1"
+  while IFS= read -r file; do
+    for pattern in ${patterns[@]+"${patterns[@]}"}; do
+      # shellcheck disable=SC2053
+      if [[ "$file" == $pattern ]]; then printf '%s\n' "$file"; break; fi
+    done
+  done
+}
+
+# The folder that every copy of the repository shares: one made for a task is removed after it.
+shared_records() { printf '%s/coding-standards' "$(git rev-parse --git-common-dir)"; }
+
+# A pass of the whole set of end-to-end tests is remembered in the repository, for every copy
+# of it: the tree it ran on as refs/e2e/whole/<time>, the newest 20, and its record as
+# whole-set.json of shared_records, which says what tests there are. whole_set_passed <run>.
+whole_set_passed() {
+  local tree runs
+  tree="$(work_tree_id)" && runs="$(shared_records)" && mkdir -p "$runs" \
+    && cp "$1/e2e.json" "$runs/whole-set.json" \
+    && git update-ref "refs/e2e/whole/$(date +%s)-$$" "$tree" || {
+      echo "   the pass of the whole set could not be remembered: the next task runs it again" >&2
+      return 0
+    }
+  git for-each-ref --sort=-refname --format='%(refname)' refs/e2e/whole | tail -n +21 \
+    | while IFS= read -r tree; do git update-ref -d "$tree"; done
+}
+
+# The end-to-end tests a task runs before its merge: those of its area, or the whole set
+# where much has changed since a whole set passed — in the tasks merged since and in this one
+# together, so that no small changes add up unseen. e2e_extent <land.conf> <tree of the work>
+# prints {extent: area | whole, why, lines, after, estimate, second}: `lines`, the changed lines
+# of the app since the nearest such tree, tests, texts and data left out, one of RISK_PATHS
+# counted as ten; the rest, the settings it was decided by, for times.sh to compare.
+e2e_extent() {
+  local config="$1" tree="$2" after paths ref changed lines best="" harness="" why="" scratch
+  after="$(read_conf "$config" WHOLE_SET_AFTER 2000)"
+  case "$after" in ""|*[!0-9]*)
+    echo "WHOLE_SET_AFTER in $config must be a whole number of lines, not '$after'" >&2
+    return 1 ;;
+  esac
+  paths="$(read_conf "$config" E2E_PATHS "")"
+  scratch="$(mktemp)" || return 1
+  for ref in $(git for-each-ref --format='%(refname)' refs/e2e/whole); do
+    changed="$(git -c core.quotePath=false diff --numstat --no-renames "$ref" "$tree" -- \
+      2>/dev/null | grep -vE "$NO_APP_CODE")"
+    cut -f3- <<<"$changed" | inside_globs "${paths:-*}" >"$scratch"
+    inside_globs "$(read_conf "$config" RISK_PATHS "")" <"$scratch" | sed 's/^/risk:/' \
+      >"$scratch.risk"
+    cat "$scratch.risk" >>"$scratch"
+    lines="$(awk -F'\t' 'NR == FNR { app[$0]; next }
+      $3 in app { n += ($1 + $2) * (("risk:" $3) in app ? 10 : 1) } END { print n + 0 }' \
+      "$scratch" - <<<"$changed")"
+    [ -z "$best" ] || [ "$lines" -le "$best" ] || continue
+    best="$lines"
+    harness=""
+    git diff --quiet "$ref" "$tree" -- "${HARNESS[@]}" 2>/dev/null || harness=changed
+  done
+  rm -f "$scratch" "$scratch.risk"
+  if ! harness_takes_tests; then why="the harness cannot run chosen tests"
+  elif [ -z "$(case_words)" ]; then why="qa/test-cases.md has no case to name an area by"
+  elif [ -z "$best" ]; then why="no whole set has passed yet"
+  elif [ -n "$harness" ]; then why=".review/e2e.sh changed since the last one"
+  elif [ "$best" -ge "$after" ]; then why="$best lines of the app changed since the last one"
+  fi
+  jq -nc --arg why "$why" --argjson lines "${best:-null}" --argjson after "$after" \
+    --arg estimate "$(read_conf "$config" AREA_ESTIMATE plain)" \
+    --arg second "$(read_conf "$config" AREA_SECOND no)" \
+    '{extent: (if $why == "" then "area" else "whole" end), why: $why, lines: $lines,
+      after: $after, estimate: $estimate, second: $second}'
+}
+# Binary files, and the paths whose lines are no code of the app.
+NO_APP_CODE=$'^-\t|\t(CodingStandards|\\.review/|\\.claude/|\\.agents/|qa/|docs/)'
+NO_APP_CODE="$NO_APP_CODE"$'|[\t/]([a-z]+Test|[A-Za-z]*Tests|test|tests|e2e)/'
+NO_APP_CODE="$NO_APP_CODE"$'|(Test|Tests|E2E|[._-]test|[._-]spec)\\.[a-z]+$|[\t/]test_[^/]*$|\\.(md|txt|json|jsonl|lock|pbxproj)$'
+
+# What the task file must name before the work is checked: `affects`, the cases of
+# qa/test-cases.md the change reaches. The tests of those cases are its area, and the whole
+# set shows afterwards what the estimate missed. affects_named <land.conf> <task-file> fails
+# and says what to do where it is not there or names no case of the file.
+affects_named() {
+  local cases unknown
+  cases="$(case_words | cut -f1 | jq -R . | jq -sc .)" || return 1
+  [ "$cases" != '[]' ] || return 0
+  unknown="$(jq -r --argjson cases "$cases" '
+    if (.affects | type) != "array" then "-" else .affects - $cases | join(" ") end' "$2")" \
+    || return 1
+  [ -n "$unknown" ] || return 0
+  if [ "$unknown" = - ]; then echo "NO AREA — $2 does not say which cases the change reaches."
+  else echo "NO AREA — affects of $2 names no case of qa/test-cases.md: $unknown"; fi
+  if [ "$(read_conf "$1" AREA_ESTIMATE plain)" = careful ]; then
+    turn loop "write into its \`affects\` the ids of the cases of qa/test-cases.md the change "\
+"may affect anywhere, in doubt too; then run this again"
+  else
+    turn loop "write into its \`affects\` the ids of the cases of qa/test-cases.md whose steps "\
+"run through what changed, not those that could break only in theory; then run this again"
+  fi
+  return 1
+}
+
+# One line for each run of the end-to-end tests of a task, in area.jsonl of shared_records, for
+# times.sh: the extent and its settings, how long the tests ran, and of a red whole set the
+# tests outside the area (`missed`). area_noted <run> <task> <seconds> <affects> <added>.
+area_noted() {
+  local record="$1/e2e.json" asked
+  asked=null
+  [ ! -d "$1/area" ] || asked="$(cat "$1"/area/tests.* 2>/dev/null | jq -R . | jq -sc unique)"
+  jq -c --arg task "$2" --argjson seconds "$3" --argjson affects "$4" --argjson added "$5" \
+    --argjson asked "$asked" "$JQ_HIT$JQ_PLAIN"'
+    select(.kept == null and .extent != null and (.status == "pass" or .status == "red"))
+    | .extent + {time: (.time | floor), task: $task, status, seconds: ($seconds - (.waited // 0)),
+        tests: ([.results[]? | .passed, .failed | length] | add // 0),
+        cases: ($affects | length), added: ($added | length),
+        missed: (if .extent.extent == "area" or $asked == null then [] else
+          [.results[]?.failed[]? | select(plain as $id
+             | any($asked[]; . as $test | $id | hit($test)) | not)] | unique end)}' "$record" \
+    2>/dev/null >>"$(mkdir -p "$(shared_records)" && shared_records)/area.jsonl" \
+    || echo "   the area of $2 could not be noted for times.sh" >&2
 }
 
 # Whether a change reaches the app: change_reaches_app <land.conf> <diff-from> is 0 when it
@@ -1691,19 +1803,6 @@ outside_scope() {
       if [[ "$file" == $pattern ]]; then matched=1; break; fi
     done
     [ "$matched" -eq 1 ] || printf '%s\n' "$file"
-  done
-}
-
-# The paths on stdin that one of <globs>, apart by blanks, matches.
-inside_globs() {
-  local file pattern
-  local -a patterns=()
-  read -r -a patterns <<<"$1"
-  while IFS= read -r file; do
-    for pattern in ${patterns[@]+"${patterns[@]}"}; do
-      # shellcheck disable=SC2053
-      if [[ "$file" == $pattern ]]; then printf '%s\n' "$file"; break; fi
-    done
   done
 }
 
@@ -1909,7 +2008,6 @@ run_result() {
       no-harness) printf '; no end-to-end harness' ;;
       unreached) printf '; no end-to-end test: the change does not reach the app' ;;
       waiting) printf '; the end-to-end tests wait for a review that accepts nothing' ;;
-      after_merge) printf '; the whole set of end-to-end tests runs after the merge' ;;
       *) printf '; the end-to-end tests have not run' ;;
     esac
     echo
@@ -2412,8 +2510,6 @@ qa_record_fault() {
 # fault (qa_record_fault), fails the whole call, with the record and its fault on stderr: it
 # must never read as "no failures". A record that is no JSON object names no task, so it
 # fails the call for every task: the line names the file, which may be another task's.
-# A record by which publish.sh put the whole /qa of the task off (put_off) is left out once a
-# later /qa checked the task: that one decides.
 qa_records_of() {
   local record records fault
   records="$(for record in .review/runs/*/qa.json; do
@@ -2423,11 +2519,7 @@ qa_records_of() {
 "files: repair it or remove that folder" >&2
         exit 1
       }
-    done | jq -sc --arg id "$1" '
-      map(select(.task == $id)) | sort_by(.time // 0)
-      | (map(.put_off != true) | rindex(true)) as $checked
-      | to_entries | map(select(.value.put_off != true or .key > ($checked // -1)) | .value)')" \
-    || return 1
+    done | jq -sc --arg id "$1" 'map(select(.task == $id)) | sort_by(.time // 0)')" || return 1
   while IFS= read -r record; do
     [ -n "$record" ] || continue
     fault="$(qa_record_fault "$record/qa.json")"
@@ -2561,8 +2653,7 @@ qa_items_with() {
   printf '%s' "$records" | jq -c --argjson after "$landed_at" --arg verdict "$1" \
     "$JQ_LANDED_SINCE"'
     reduce (.[] | select(landed_since($after)) | .run as $from | .items[]?
-            | {id, verdict, reason, check, from: $from}
-              + (if .criteria then {criteria} else {} end)) as $item
+            | {id, verdict, reason, check, from: $from}) as $item
       ([]; map(select(.id != $item.id)) + [$item])
     | map(select(.verdict == $verdict) | del(.verdict))'
 }
@@ -2599,10 +2690,6 @@ qa_left() {
   local words tests why next decided moved said=false
   times="$(qa_times "$task_id" "$record")" || return 1
   moved="$(cases_moved "$task_id" 2>/dev/null)" || moved="[]"
-  if json_holds '.put_off == true' "$record"; then
-    echo "── /qa of $task_id waits until after its merge (QA_AFTER_MERGE)"
-    return 0
-  fi
   echo "── what /qa left in $(basename "$qa_dir"), and whose it is:"
   while IFS=$'\t' read -r case_id count runs; do
     [ -n "$case_id" ] || continue
@@ -2828,8 +2915,6 @@ run_reviewed_this_tree() {
 #    A change that reached none of E2E_PATHS ran no test (e2e-gate.sh unreached): its record
 #    holds while the tree and E2E_PATHS are as the review found them. So does the record of a
 #    pass that was kept, since only documents had changed after it (`kept`, e2e-gate.sh).
-#    With E2E_AFTER_MERGE the record may say that the whole set waits (`after_merge`): the
-#    tests of its area passed on this tree, and the merge owes the rest.
 run_e2e_passed() {
   local run="$1" fingerprint="$2" platforms_now record
   record="$(run_e2e_record "$run")"
@@ -2840,15 +2925,6 @@ run_e2e_passed() {
       refuse 3 "this run ran no end-to-end test, since the change reached none of E2E_PATHS, "\
 "and E2E_PATHS of .review/land.conf has changed since — review again"
     marks_checked_by_run "$run"
-    return 0
-  fi
-  if jq -e '.status == "after_merge"' "$record" >/dev/null 2>&1; then
-    e2e_after_merge .review/land.conf || \
-      refuse 3 "the whole set of end-to-end tests was to run after the merge, and may not any "\
-"more — review.sh again runs it, and nothing else"
-    jq -e --arg fingerprint "$fingerprint" '.fingerprint == $fingerprint' "$record" \
-      >/dev/null 2>&1 || refuse 3 "the tree changed after these tests — review again"
-    run_e2e_checked_now "$run"
     return 0
   fi
   if jq -e '.status == "waiting"' "$record" >/dev/null 2>&1; then
@@ -3447,117 +3523,6 @@ squash_trailers() {
     .[] | "Regression-Testing: \(.id) — \(.check)" | gsub("\\s+"; " ")' 2>/dev/null
 }
 
-# QA_AFTER_MERGE of <land.conf>: how many tasks may merge with no /qa before one /qa checks
-# them together, 0 for a /qa before each merge. It prints the number, or what is wrong with
-# the value, and fails. It holds at LANDING=merge alone, and not where this copy of the
-# project may be removed and the main one has no .review to keep what waits (main_copy_runs).
-# A task merged so has a record of /qa that publish.sh wrote (put_off), whose one item `qa`
-# is the whole check, after the merge.
-qa_after_merge_limit() {
-  local value
-  value="$(read_conf "$1" QA_AFTER_MERGE 0)"
-  case "$value" in
-    "" | *[!0-9]*)
-      printf "QA_AFTER_MERGE in %s must be a whole number of tasks, not '%s'" "$1" "$value"
-      return 1 ;;
-  esac
-  [ "$(landing_level "$1")" = merge ] && main_copy_runs >/dev/null || value=0
-  printf '%s' "$((10#$value))"
-}
-
-# E2E_AFTER_MERGE of <land.conf>: whether the whole set of end-to-end tests of a task may
-# wait until after its merge and run once for all the tasks whose /qa waits there too, just
-# before that /qa. It holds only where QA_AFTER_MERGE does.
-e2e_after_merge() {
-  local limit
-  [ "$(read_conf "$1" E2E_AFTER_MERGE no)" = yes ] || return 1
-  limit="$(qa_after_merge_limit "$1")" && [ "$limit" -gt 0 ]
-}
-# Whether that of this work may: e2e_may_wait <land.conf> <task-file> <diff-from>. Before the
-# merge the tests of its area run instead (e2e-gate.sh area), so the harness can run chosen
-# tests, a run of the whole set said which there are, and the task file names the cases the
-# change reaches (affects), each one of qa/test-cases.md. The change touches neither the
-# harness nor RISK_PATHS, and no /qa checked the task: none of its failures is to be proven.
-e2e_may_wait() {
-  local config="$1" task_file="$2" from="$3" changed cases
-  e2e_after_merge "$config" && harness_takes_tests && [ -n "$(whole_e2e_runs)" ] || return 1
-  cases="$(case_words | cut -f1 | jq -R . | jq -sc .)" || return 1
-  json_holds --argjson cases "$cases" \
-    '(.affects | type) == "array" and (.affects - $cases) == []' "$task_file" || return 1
-  changed="$({ git -c core.quotePath=false diff --name-only --no-renames "$from"
-      git -c core.quotePath=false ls-files --others --exclude-standard; } 2>/dev/null)" || return 1
-  [ -z "$(printf '%s\n' "$changed" | inside_globs \
-    ".review/e2e.sh .review/e2e-* $(read_conf "$config" RISK_PATHS "")")" ] || return 1
-  [ "$(qa_records_of "$(jq -r '.id' "$task_file")" \
-    | jq --argjson after "$(task_landed_at "$(jq -r '.id' "$task_file")")" \
-      "$JQ_LANDED_SINCE"'any(.[]; landed_since($after) and .put_off != true)')" = false ]
-}
-# The records in which the whole set of end-to-end tests ran, one path for a line: of the
-# runs of this copy, and of those on the base branch, in the main copy (e2e-gate.sh merged).
-whole_e2e_runs() {
-  local record
-  for record in .review/runs/*/e2e.json .review/runs/*/e2e-again/*/e2e.json \
-      "$(main_copy_runs)"/e2e-merged-*/e2e.json; do
-    [ ! -f "$record" ] || ! json_holds '.chosen != true and any(.results[]?; .passed != [])' \
-      "$record" || printf '%s\n' "$record"
-  done
-}
-
-# The folder .review/runs of the main copy of the repository — the one its worktrees were
-# made from —, or of this copy where it is the main one. Where the main one has no .review —
-# a bare repository, say — it prints the folder of this copy too, and fails.
-main_copy_runs() {
-  local main
-  main="$(git worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')"
-  if [ -z "$main" ] || [ "$main" -ef . ]; then
-    printf '.review/runs'
-  elif [ -d "$main/.review" ]; then
-    printf '%s' "$main/.review/runs"
-  else
-    printf '.review/runs'
-    return 1
-  fi
-}
-
-# The tasks of the tracker that a failure after a merge may name, as tracker_tasks prints
-# them: of this copy, of every other copy of the repository, and of <base> as each remote has
-# it. One /qa checks the tasks of several copies, and the task it writes for a defect is in
-# the copy it ran in until that merges: every_tracker_task <base>.
-every_tracker_task() {
-  local scratch status
-  scratch="$(mktemp)" || return 1
-  every_tracker "$1" >"$scratch"
-  tracker_tasks "" "$scratch"
-  status=$?
-  rm -f "$scratch"
-  return "$status"
-}
-# The text of those trackers, one after another.
-every_tracker() {
-  local base="$1" copy ref
-  { cat TASK_TRACKER.md; echo
-    git worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r copy; do
-      cat "$copy/TASK_TRACKER.md"; echo
-    done
-    [ -z "$base" ] || git for-each-ref --format='%(refname)' "refs/remotes/*/$base" \
-      | while IFS= read -r ref; do git show "$ref:TASK_TRACKER.md"; echo; done
-  } 2>/dev/null
-}
-
-# Every list of what a merged task owes, one path for a line: those of this copy, and those
-# of the main copy that hold the whole /qa of a task (owe_after_merge).
-after_merge_lists() {
-  local list runs
-  for list in .review/runs/after-merge-*/owed.json; do
-    [ ! -f "$list" ] || printf '%s\n' "$list"
-  done
-  runs="$(main_copy_runs)"
-  [ "$runs" != .review/runs ] || return 0
-  for list in "$runs"/after-merge-*/owed.json; do
-    ! json_holds 'any(.items[]?; .id == "qa")' "$list" || printf '%s\n' "$list"
-  done
-}
-
 # What a merged task owes: the checks /qa put off until after its merge, written down by
 # the script that merged, once for a pull request, as
 # .review/runs/after-merge-<task>/owed.json — {task, pr_url, pr_number, base, time, items:
@@ -3566,20 +3531,17 @@ after_merge_lists() {
 # qa_after_merge_items gave before the merge: a merge may leave this checkout on the base
 # branch, where the records of the task read as those of a task that landed. A folder that
 # holds the list of another pull request of the task keeps it, and this one's goes beside
-# it, with the number of its pull request in its name. The list of a task whose whole /qa was
-# put off (QA_AFTER_MERGE) goes into the main copy of the repository: one /qa checks the
-# merged tasks of every copy, and a copy made for one task is removed after it.
+# it, with the number of its pull request in its name.
 owe_after_merge() {
   local task_id="$1" pr_url="$2" pr_number="$3" base="$4" items="${5:-}" folder list count
-  while IFS= read -r list; do
+  for list in .review/runs/after-merge-*/owed.json; do
+    [ -f "$list" ] || continue
     ! json_holds --arg url "$pr_url" '.pr_url == $url' "$list" || return 0
-  done < <(after_merge_lists)
+  done
   [ -n "$items" ] || items="$(qa_after_merge_items "$task_id")" || return 1
   count="$(printf '%s' "$items" | jq 'length')" || return 1
   [ "$count" -gt 0 ] || return 0
   folder=".review/runs/after-merge-$task_id"
-  [ "$(printf '%s' "$items" | jq 'any(.[]; .id == "qa")')" != true ] || \
-    folder="$(main_copy_runs)/after-merge-$task_id"
   [ ! -e "$folder/owed.json" ] || folder="$folder-pr$pr_number"
   mkdir -p "$folder" || return 1
   jq -n --arg task "$task_id" --arg url "$pr_url" --arg number "$pr_number" --arg base "$base" \
@@ -3589,122 +3551,44 @@ owe_after_merge() {
     && mv "$folder/owed.json.new" "$folder/owed.json"
 }
 
-# The newest run of the whole set of end-to-end tests on <base> (e2e-gate.sh merged), kept in
-# the main copy of the repository, as {run, time, status, named, unnamed}: `named`, whether a
-# tracker names its folder, or each of the tests that failed, of which there is one;
-# `unnamed`, the tests that failed and no tracker names, by class and name. The trackers are
-# those every_tracker_task reads. Nothing where none ran, or the tests could not run in it.
-merged_e2e() {
-  local base="$1" record newest scratch
-  newest="$(for record in "$(main_copy_runs)"/e2e-merged-*/e2e.json; do
-      [ -f "$record" ] || continue
-      jq -c --arg run "$(basename "$(dirname "$record")")" --arg base "$base" '
-        select(.merged.base == $base and (.status == "pass" or .status == "red"))
-        | {run: $run, time: .merged.time, status,
-           failed: ([.results[]?.failed[]? | split(".") | .[-2:] | join(".")] | unique)}' \
-        "$record" 2>/dev/null
-    done | jq -sc 'sort_by(.time) | last // empty')"
-  [ -n "$newest" ] || return 0
-  scratch="$(mktemp)" || return 1
-  every_tracker "$base" | open_tasks_text >"$scratch"
-  printf '%s' "$newest" | jq -c --rawfile said "$scratch" '
-    . as $run
-    # The name as a word of its own: no letter, digit or _ beside it.
-    | def named: . as $name | $said | split($name) as $parts
-        | any(range(1; $parts | length);
-              ($parts[. - 1] | test("[A-Za-z0-9_]$") | not)
-              and ($parts[.] | test("^[A-Za-z0-9_]") | not));
-      ($run.run | named) as $whole
-    | .unnamed = (if $whole then []
-                  else [.failed[] | select(named | not)] end)
-    | .named = ($whole or (.failed != [] and .unnamed == []))
-    | del(.failed)'
-  rm -f "$scratch"
-}
-
 # What is still owed after the merges of earlier tasks: one line of JSON for each item of
 # an owed.json that is not settled, {task, id, why, kind, folder, check, reason, pr_url}.
 # An item is settled when results.json beside the list, a JSON array, holds an entry of its
 # id — the last one — that says
 #  - pass, with what was seen (evidence);
 #  - fail, with its reason and the task that takes the defect: a heading `### <task>: ` of
-#    TASK_TRACKER.md (every_tracker_task), and not the merged task;
+#    TASK_TRACKER.md, and not the merged task;
 #  - regression, with its reason: only the product's user can check it, and it holds
 #    nothing;
 #  - or not_checked, with its reason, and open-answered.json beside it records the
 #    acceptance: {"by": "human", "answer": "accepted-as-is"}.
-# The item `qa` is the whole /qa of the task, put off by QA_AFTER_MERGE: results.json then
-# holds one entry for each thing checked for this task, no fewer than its exit criteria, and
-# each is settled the same way; a failure also says which of the tasks checked together
-# brought it (brought_by). One entry `qa` does for a task with no criterion and no case.
-# The item `e2e` is the whole set of end-to-end tests, put off by E2E_AFTER_MERGE. No result
-# settles it but a run of `e2e-gate.sh merged` made after the merge (merged_e2e): a pass, or
-# a red one whose failed tests open tasks of the tracker name — or one that names its folder.
-# `kind` says what is missing: e2e — that run; red — the task of a test that failed in it;
-# waiting — the whole /qa of the task; result — the check, or
-# what it saw; task — the task of a failure; accepted — the acceptance of a check that could
-# not be made; list — an owed.json that cannot be read, which names no task. A file that
-# cannot be read settles nothing.
+# `kind` says what is missing: result — the check, or what it saw; task — the task of a
+# failure; accepted — the acceptance of a check that could not be made; list — an owed.json
+# that cannot be read, which names no task. A file that cannot be read settles nothing.
 after_merge_unsettled() {
-  local list folder tasks results accepted base read_base=- whole="" read_whole=-
-  while IFS= read -r list; do
+  local list folder tasks="" results accepted
+  for list in .review/runs/after-merge-*/owed.json; do
+    [ -f "$list" ] || continue
     folder="${list%/owed.json}"
-    base="$(jq -r '.base | strings' "$list" 2>/dev/null)"
-    [ "$base" = "$read_base" ] || { tasks="$(every_tracker_task "$base")"; read_base="$base"; }
+    [ -n "$tasks" ] || tasks="$(tracker_tasks)"
     results="$(jq -sc 'if length == 1 and (.[0] | type) == "array" then .[0] else empty end' \
       "$folder/results.json" 2>/dev/null)"
-    [ -n "$results" ] || [ ! -e "$folder/results.json" ] || results='"not readable"'
-    if [ "$base" != "$read_whole" ] && json_holds 'any(.items[]?; .id == "e2e")' "$list"; then
-      whole="$(merged_e2e "$base")"; read_whole="$base"
-    fi
     accepted=false
     ! json_holds '.by == "human" and .answer == "accepted-as-is"' \
         "$folder/open-answered.json" || accepted=true
     jq -c --arg folder "$folder" --argjson results "${results:-[]}" \
-      --argjson tasks "${tasks:-[]}" --argjson accepted "$accepted" \
-      --argjson whole "${whole:-null}" '
+      --argjson tasks "${tasks:-[]}" --argjson accepted "$accepted" '
       def text: type == "string" and . != "";
       . as $owed
-      | ($results == "not readable") as $unread
-      | [$results | arrays | .[] | objects] as $results
-      | def result_of($id): [$results[] | select(.id == $id)] | last;
-      (.items | map(.id)) as $ids
-      | ([.items[] | select(.id == "qa") | .criteria | numbers] | add // 0) as $criteria
-      | ([$results[] | .id | strings | select(. != "qa" and . != "e2e")] | unique | length)
-        as $checked
-      | if any($ids[]; . == "qa") and $results != []
-        then (.items[] | select(.id != "qa")),
-             ([$results[] | .id | if text then . else "an entry with no id" end
-               | select(. != "e2e")]
-              + (if $checked < $criteria then ["qa"] else [] end)
-              | unique[] | . as $id | select($id == "qa" or (any($ids[]; . == $id) | not))
-              | {id: $id})
-        else .items[] end
-      | .id as $id
-      | result_of($id) as $result
-      | (if $id == "e2e" then
-           (if $whole == null or $whole.time < $owed.time
-              then ["e2e", "the whole set has not run since the merge"]
-            elif $whole.unnamed != [] or ($whole.status != "pass" and ($whole.named | not))
-              then ["red", "red in \($whole.run), and no task of the tracker names "
-                    + (if $whole.unnamed == [] then "that run"
-                       else $whole.unnamed | join(", ") end)]
-            else null end)
-         elif $id == "qa" and $unread then ["result", "results.json cannot be read"]
-         elif $id == "qa" and $results == [] then ["waiting", "no /qa of the merged task yet"]
-         elif $id == "qa" and $checked < $criteria then
-           ["result", "\($checked) result(s), and the task has \($criteria) exit criteria"]
-         elif $id == "qa" and $checked > 0 then
-           ["result", "a result for the whole /qa beside those of what it checked"]
-         elif $result == null then ["result", "no result"]
+      | .items[] | .id as $id
+      | ([$results[] | objects | select(.id == $id)] | last) as $result
+      | (if $result == null then ["result", "no result"]
          elif $result.verdict == "pass" then
            (if $result.evidence | text then null
             else ["result", "passed without what was seen (evidence)"] end)
          elif $result.verdict == "fail" then
            (if $result.reason | text | not
               then ["result", "failed without what was seen (reason)"]
-            elif any($ids[]; . == "qa") and ($result.brought_by | text | not)
-              then ["result", "failed without the task whose change brought it (brought_by)"]
             elif ($result.task | text) and $result.task != $owed.task
                  and any($tasks[]; . == $result.task) then null
             else ["task", "failed and names no task of the tracker"] end)
@@ -3724,17 +3608,7 @@ after_merge_unsettled() {
       || jq -nc --arg folder "$folder" '
            {task: "", id: "owed.json", why: "the list is not readable", kind: "list",
             folder: $folder, check: "", reason: "", pr_url: ""}'
-  done < <(after_merge_lists)
-}
-
-# The merged tasks that wait for one /qa together, as a JSON array of {task, folder}, those
-# merged first first.
-waiting_for_qa() {
-  after_merge_unsettled | jq -sc 'map(select(.kind == "waiting") | {task, folder})' \
-    | jq -c '.[]' | while IFS= read -r waiting; do
-        jq -c --argjson waiting "$waiting" '$waiting + {time: (.time // 0)}' \
-          "$(printf '%s' "$waiting" | jq -r '.folder')/owed.json" || exit 1
-      done | jq -sc 'sort_by(.time) | map(del(.time))'
+  done
 }
 
 # The lists that no run of publish.sh wrote. At pr the user merges, and publish.sh learns
@@ -3758,11 +3632,12 @@ owe_merged_unlisted() {
         | {task, time: ((.time | numbers) // 0), run: $run, url: $url,
            items: [.items | arrays | .[] | objects]}' "$record" 2>/dev/null
     done | jq -sc 'sort_by(.time)')" || return 0
-  while IFS= read -r list; do
+  for list in .review/runs/after-merge-*/owed.json; do
+    [ -f "$list" ] || continue
     url="$(jq -r '.pr_url | strings' "$list" 2>/dev/null)"
     [ -n "$url" ] || return 0
     listed="$listed$url"$'\n'
-  done < <(after_merge_lists)
+  done
   listed="$(printf '%s' "$listed" | jq -R . | jq -sc .)" || return 0
   while IFS= read -r merged; do
     [ -n "$merged" ] || continue

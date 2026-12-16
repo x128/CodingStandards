@@ -43,6 +43,21 @@ the tester's own decision, made from the whole product. Testers look differently
 strength of the check: so QA has no checklist and no required measure of proof. What can be
 automated is automated in the gates.
 
+### A change is tested as far as it reaches
+`policy.tested-by-reach`
+- **Status**: agreed
+- **Serves**: `goal.working-code-without-owner`
+- **Kept by**: `e2e_extent` of `templates/review/lib/common.sh`; `.agents/skills/qa/SKILL.md`, "The
+  extent"; `times.sh`, which compares the settings
+- **Behind it**: a harness that cannot run chosen tests runs all of them
+
+Every task runs end-to-end tests before its merge. A small one runs those of the area it affects,
+which its executor names. Only a very large change is tested in full on its branch; one of critical
+behaviour counts as larger. So it works in every project with nothing to set. How careful the
+executor is, whether another estimates the area too, and how large a change must be for the full
+regression are varied, and what they came to is compared afterwards: the time all of it took, and
+what was missed.
+
 ### The review reads the code
 `policy.review-reads-code`
 - **Status**: agreed

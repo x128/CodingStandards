@@ -41,16 +41,9 @@ says why, `manual: <why>`: `/qa` writes that reason, never the one who fixes. A 
 test does not take a case off `/qa`; an end-to-end test does. A project without the file starts it
 with the list of this run.
 
-**The extent.** `/qa` decides between the cases the change can reach and the full regression, every
-case of `qa/test-cases.md`, and writes the choice and its reason at the top of the list. Full when
-the change reaches what other features share — the app's start, the shared (core) part of how its
-objects are made, a binding other features resolve, navigation, the storage schema or its
-migrations, the build or its configuration, the shared theme or components, the platform versions —
-or when the cases it can reach are most of the file anyway. What a new feature only adds — its own
-bindings, its module added to the list the app starts with, its screen added to the navigation —
-stays with that feature's cases, the cases of the screen it is reached from, and the app's first and
-next launch; a change to how existing screens are reached is navigation. The user or the
-requirements can still ask for a full run (`--full`).
+**The extent** is that of the task's newest end-to-end run, `.extent.extent` of its `e2e.json`:
+`area`, or none, is `reachable`, the cases the change reaches; `whole` is `full`, every case of
+`qa/test-cases.md`, as with `--full`. Write it and its reason at the top of the list.
 
 Write the list of this run down before the testers start. It is what the report answers for, and the
 testers do not get it.
@@ -81,14 +74,14 @@ control that looks usable and does nothing, a screen that jumps, changes its loo
 parts disagree with each other, what worked in the version before and no longer does, a platform
 unlike another where nothing says it should be.
 
-At least two testers check the product, each an agent of its own on the model of the role `QA` in
-`.claude/agents.conf`, told nothing of what another saw. One is told what the task gives the user
-and starts from it; another is not told that anything changed and has the whole product to use. Each
-is given where the requirements are, the paragraph "Broken" word for word, its time and the running
-product, on each platform the project ships — never the list, nor what to try, nor the reasoning of
-whoever made the change. It uses the product as the one it is made for would, and what it looks at,
-how and how much is its own decision. It returns what it did and saw, and everything that is broken
-or unlike the requirements, wherever it met it.
+One tester checks an area, at least two the whole, each an agent of its own on the model of the role
+`QA` in `.claude/agents.conf`, told nothing of what another saw. One is told what the task gives the
+user and starts from it; another, for the whole, is not told that anything changed and has the whole
+product to use. Each is given where the requirements are, the paragraph "Broken" word for word, its
+time and the running product, on each platform the project ships — never the list, nor what to try,
+nor the reasoning of whoever made the change. It uses the product as the one it is made for would,
+and what it looks at, how and how much is its own decision. It returns what it did and saw, and
+everything that is broken or unlike the requirements, wherever it met it.
 
 Then `/qa` gives each item of the list its verdict by what the testers saw — pass, fail, unproven,
 not checked, after the merge or regression — and gives one more tester the items none of them met.
@@ -102,8 +95,8 @@ An item is after the merge only when nothing can check it while the pull request
 says why, and its `check` says what will be looked at then. An item that needs the user — their
 account, their hand, a device of theirs with no yes in force — is `regression`, with why and what
 they check: it holds no merge and proves no failure fixed. An item that a tool or a device kept from
-being checked is not checked, never after the merge, and `/qa` never puts a case of
-`qa/test-cases.md` off: it is what the user sees in the app.
+being checked is not checked, never after the merge, and a case of `qa/test-cases.md` is never put
+off: it is what the user sees in the app.
 
 Testers that build in the same tree, or drive the same simulator, emulator or device, work one after
 another, never at once; one whose time is spent says what it did not get to. A tester that changed a
@@ -193,16 +186,6 @@ its reason and the task of the tracker that takes the defect, `not_checked` with
 `regression` with why it needs the user — and `report.md` says what was looked at.
 `pr-post.sh after-merge <folder>` posts the report on the merged pull request.
 
-An item `qa` in the list means that no `/qa` checked the task yet (`QA_AFTER_MERGE` of
-`.review/land.conf`). An item `e2e` beside it is settled before that by `e2e-gate.sh merged` on the
-updated base branch, and by no result. `/qa --after-merge <task>...` then names every task that
-waits, and one run on the updated base branch checks them all, by sections 1 to 3: the list is of
-their changes together, each thing on it checked once. `results.json` of a task gets an entry for
-each of its exit criteria and each case its change reaches, and one for `qa` only where it has
-neither; a `fail` also says in `brought_by` the task whose change brought it, or `earlier` where
-none of them did, found by the version before that task's merge where the diff does not show it.
-`report.md` of each says what was seen for that task.
-
 ### 5. When a defect got past
 
 A defect found after this skill passed the change — by the user, by a later check, by a later
@@ -249,5 +232,4 @@ task — is a defect of this skill as well as of the code.
 /qa --full             # every case of qa/test-cases.md: a full regression
 /qa --replay           # every case of qa/test-cases.md that got past /qa
 /qa --after-merge T-016   # the checks a merged task put off until then
-/qa --after-merge T-016 T-017   # merged tasks that no /qa checked yet, in one run
 ```

@@ -191,7 +191,8 @@ CodingStandards/
 │   ├── self-improve/
 │   └── qa/
 └── tools/
-    └── mdwrap.py
+    ├── mdwrap.py
+    └── release.sh
 ```
 
 ## Standards

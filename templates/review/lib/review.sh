@@ -786,7 +786,7 @@ e2e_took() {
   [ "$2" != chosen ] || { record="$1/chosen/e2e.json"; stage=chosen-tests; }
   if [ -f "$record" ]; then
     jq -e '.kept == null' "$record" >/dev/null 2>&1 || return 0
-    case "$(jq -r '.status' "$record")" in pass | after_merge) outcome=pass ;; esac
+    [ "$(jq -r '.status' "$record")" != pass ] || outcome=pass
     [ "$4" -ne 2 ] || outcome=red
     stage_took "${1%/e2e-again/*}" "$TASK_ID" "$stage" "$3" "$outcome" \
       "$(jq -r '.waited // 0' "$record")"
@@ -831,16 +831,34 @@ e2e_gate() {
   e2e_took "${E2E_STARTED[@]}" "$1"
   return "$1"
 }
-# e2e_of_work <dir> [true]: the tests the work lands with — the whole set, or those of its area
-# where the whole set may wait until after the merge.
+# e2e_of_work <dir> [true]: the tests the work lands with, those of its area or the whole set
+# (e2e_extent, common.sh), and what they came to, noted for times.sh.
 e2e_of_work() {
-  if [ -n "$TASK_ID" ] && e2e_may_wait "$REVIEW_DIR/land.conf" "$TASK_FILE" "$MERGE_BASE"; then
-    E2E_AFFECTS="$(jq -c '.affects' "$TASK_FILE")"
-    export E2E_AFFECTS
-    e2e_gate "$1" "${2:-}" area "$MERGE_BASE"
-  else
-    e2e_gate "$@"
+  local conf="$REVIEW_DIR/land.conf" mode=run added='[]' started status
+  [ -n "$TASK_ID" ] || { e2e_gate "$@"; return; }
+  E2E_EXTENT="$(e2e_extent "$conf" "$(work_tree_id)")" || return 1
+  E2E_AFFECTS="$(jq -c '.affects // []' "$TASK_FILE")" || return 1
+  if [ "$(read_conf "$conf" AREA_SECOND no)" = yes ]; then
+    added="$(jq -c --argjson affects "$E2E_AFFECTS" '[.affects[]? | strings] - $affects' \
+      "${1%/e2e-again/*}/findings.raw.json")" || added='[]'
+    E2E_AFFECTS="$(jq -nc --argjson a "$E2E_AFFECTS" --argjson b "$added" '$a + $b')"
   fi
+  export E2E_EXTENT E2E_AFFECTS
+  if [ "$(jq -r '.extent' <<<"$E2E_EXTENT")" = area ]; then
+    mode=area
+    jq -r '"── e2e: the area alone — \(.lines) line(s) of the app changed since a whole set "
+      + "passed, fewer than \(.after)"' <<<"$E2E_EXTENT"
+  else
+    jq -r '"── e2e: the whole set — \(.why)"' <<<"$E2E_EXTENT"
+    harness_takes_tests || turn loop "make it a task to let .review/e2e.sh run the tests "\
+"E2E_TESTS names, as templates/review/project/e2e.sh does: until then every change runs all"
+  fi
+  started="$(date +%s)"
+  e2e_gate "$1" "${2:-}" "$mode" "${DIFF_FROM:-${MERGE_BASE:-${BASE:-HEAD}}}"
+  status=$?
+  [ ! -f "$1/e2e.json" ] \
+    || area_noted "$1" "$TASK_ID" "$(($(date +%s) - started))" "$E2E_AFFECTS" "$added"
+  return "$status"
 }
 stop_e2e_gate() {
   trap '' TERM INT
@@ -873,9 +891,6 @@ fi
 if [ -n "$REPEAT" ]; then
   case "$(jq -r '.status // ""' "$(run_e2e_record "$REPEAT")" 2>/dev/null)" in
     pass | unreached | waiting) REPEAT="" ;;
-    # The whole set may not wait for the merge any more, for this work or at all.
-    after_merge) ! e2e_may_wait "$REVIEW_DIR/land.conf" "$TASK_FILE" "$MERGE_BASE" \
-                   || REPEAT="" ;;
   esac
 fi
 
@@ -885,7 +900,7 @@ fi
 # user's decision starts nothing again. A try that ended only because another run held its
 # platform past E2E_WAIT (`busy` of its e2e.json), or because no hold on it could be made
 # (`unmade`), is passed over: it says nothing of the code, nor of a device, unless it passed
-# a stop. So is a record that the whole set was to run after the merge.
+# a stop.
 e2e_tries_read() {
   local record passed
   run_e2e_tries "$1" | while IFS= read -r record; do
@@ -900,7 +915,7 @@ e2e_tries_read() {
   done | jq -sc '
     def kind_of: if .status == "red" then "red" elif .status == "pass" then "pass"
                  else "absent" end;
-    map(select(((.busy and .passed == null) or .status == "after_merge") | not))
+    map(select((.busy and .passed == null) | not))
     | reverse as $back
     | ($back[0] // {} | kind_of) as $kind
     | (reduce $back[] as $attempt ({row: 0, open: true, passed: null};
@@ -1367,6 +1382,9 @@ fi
 # of E2E_PATHS of land.conf, nor the harness, runs no end-to-end test.
 E2E_REACHED=true
 change_reaches_app "$REVIEW_DIR/land.conf" "$DIFF_FROM" || E2E_REACHED=false
+if [ "$E2E_REACHED" = true ] && [ -n "$TASK_ID" ] && harness_takes_tests; then
+  affects_named "$REVIEW_DIR/land.conf" "$TASK_FILE" || exit 1
+fi
 # Work that reaches the app is no answer work, whatever the category of its task: its
 # findings are about what the user runs. With no E2E_PATHS the category alone says it.
 if [ "$ANSWER_WORK" = true ] && [ "$E2E_REACHED" = true ] \
@@ -1684,8 +1702,7 @@ fi
 # it has written e2e.json then. With none it ended in an error — the harness changed while
 # it ran, or the run changed the tree — and no result is bound to this tree: the run ends
 # there with 1. E2E_END is what the tests came to, empty on a pass, and where no test runs
-# and the record says why: a change that reaches none of E2E_PATHS, accepted findings, a
-# whole set that waits for the merge (E2E_AFTER_MERGE).
+# and the record says why: a change that reaches none of E2E_PATHS, accepted findings.
 run_end_to_end() {
   STAGE=e2e
   if [ "$E2E_REACHED" = false ]; then
@@ -1779,6 +1796,12 @@ say_records_landing() {
   cat "$RUN_DIR/diff.patch"
   echo '```'
   say_records_landing
+  if [ "$(read_conf "$REVIEW_DIR/land.conf" AREA_SECOND no)" = yes ]; then
+    echo
+    echo "## Cases"
+    echo "Name in \`affects\` the ids of those whose steps run through what changed."
+    case_words | cut -c1-160
+  fi
 } >"$RUN_DIR/reviewer-prompt.md"
 if [ "$REVIEW_KIND" = fix ]; then
   echo "── a review after fixes: $CHANGED_LINES line(s) changed since ${REVIEW_AFTER##*/}; "\
