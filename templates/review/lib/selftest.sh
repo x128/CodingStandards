@@ -5463,7 +5463,7 @@ holds "and the time of each stage" jq_true '.[0].body | split("### Time")[1]
     and contains("| Checks at a landing | ") and contains("| /qa | ")' "$GH_STATE/prs.json"
 asked_is otherwise
 publish "work that is not what was asked is not merged" 3 "M11: the work is not what T-001" --check
-says "and what it did otherwise is named" "otherwise the order" "$WORK/publish.log"
+says "and what it did otherwise is named" "otherwise  the order" "$WORK/publish.log"
 says "and that the rest is proposed before the merge" "proposed before the merge as a task of its own" \
   "$WORK/publish.log"
 asked_is unanswered
