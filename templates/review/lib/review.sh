@@ -135,7 +135,8 @@ MAINTAINER_SETTING="$(role_setting MAINTAINER)" || exit 1
 REVIEWER_SHOWN="${REVIEWER_CMD:+REVIEWER_CMD}"
 MAINTAINER_SHOWN="${MAINTAINER_CMD:+MAINTAINER_CMD}"
 # The reviewer holds Bash to verify claims, but not gh: the pull request holds the
-# verdicts and the answers, which are not the reviewer's to see. --tools leaves a role only the tools it may use: without it the
+# verdicts and the answers, which are not the reviewer's to see. --tools leaves a role only
+# the tools it may use: without it the
 # descriptions of every other tool go to the model with each request, some thirty
 # thousand tokens that the role cannot use.
 REVIEWER_CMD="${REVIEWER_CMD:-claude -p $(role_flags \

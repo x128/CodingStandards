@@ -13,9 +13,9 @@ Your inputs here: the reviewer's findings, the gate results (ground truth),
 
 ## Decision rules — apply in order, first match wins
 
-> These rules are **normative here**. `agents/maintainer.md` summarises them, but this is
-> the copy the model reads at triage time — so an edit that stops here has changed nothing, and an
-> edit that skips this file has changed nothing either.
+> These rules are **normative here**. `agents/maintainer.md` summarises them, but this is the copy
+> the model reads at triage time — so an edit that stops here has changed nothing, and an edit that
+> skips this file has changed nothing either.
 
 1. **Contradicts a green gate → `reject`** (`contradicts-green-gate`). The gate ran; the model
    guessed. A gate contradicts only what it checks: "does not build", "breaks lint rule X", "test T

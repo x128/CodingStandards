@@ -313,6 +313,16 @@ run_records() {
   fi
 }
 
+holds() {
+  local name="$1"; shift
+  if "$@"; then
+    echo "ok    $name"
+  else
+    echo "FAIL  $name"
+    FAILURES=$((FAILURES + 1))
+  fi
+}
+
 review() {
   local name="$1" expected_exit="$2" expected_line="$3" reviewer_answer="$4" maintainer_answer="$5"
   printf '%s' "$reviewer_answer" >"$WORK/reviewer.json"
@@ -356,6 +366,10 @@ run_records "a clean run records its end" '.end == "clean" and .exit == 0'
 e2e_check "after a passing end-to-end run /qa may go on" 0 "check exited 0"
 review "an accepted finding goes to the executor" 3 "accepted (>= major): 1" \
   "$(finding '"bug"')" "$(verdict '"accept"' no-rule-fired)"
+holds "and the words it is handed over with are printed, with where the findings and answers are" \
+  grep -qF "Much of it may be wrong" "$WORK/run.log"
+holds "the findings handed over are the accepted ones of that run" \
+  test -s "$(sed -n 's/.*word for word, with \(.*approved\.json\):$/\1/p' "$WORK/run.log")"
 review "an escalated finding waits for an answer" 4 "escalated         : 1" \
   "$(finding '"bug"')" "$(verdict '"escalate"' needs-judgment)"
 review "a category outside the schema fails closed" 1 "reviewer output does not match" \
@@ -4716,16 +4730,6 @@ pr_post() {
   local name="$1" expected_exit="$2" expected_line="$3"; shift 3
   "$LIB_DIR/pr-post.sh" "$@" >"$WORK/post.log" 2>&1
   check "$name" "$expected_exit" "$expected_line" $? "$WORK/post.log"
-}
-
-holds() {
-  local name="$1"; shift
-  if "$@"; then
-    echo "ok    $name"
-  else
-    echo "FAIL  $name"
-    FAILURES=$((FAILURES + 1))
-  fi
 }
 
 not() { ! "$@"; }

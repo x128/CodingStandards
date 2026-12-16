@@ -19,11 +19,11 @@ hooks:
 
 Runs the task loop on one task at a time — the work, the checks, the review, the fixes, the
 landing — and shows the finished task to the user; or sets the loop up in a project that has none.
-Without a tracker a task is what the user asked. The steps that need judgment live here; the fixed ones are
-scripts: `gates.sh` for the checks, `autotests.sh` for the checks with the end-to-end tests,
-`review.sh` for review and triage, `land.sh` for the commit, `publish.sh` for the push, the pull
-request and the merge, `pr-post.sh` for what the loop writes on the pull request. The loop calls
-them and never does their work by hand.
+Without a tracker a task is what the user asked. The steps that need judgment live here; the fixed
+ones are scripts: `gates.sh` for the checks, `autotests.sh` for the checks with the end-to-end
+tests, `review.sh` for review and triage, `land.sh` for the commit, `publish.sh` for the push, the
+pull request and the merge, `pr-post.sh` for what the loop writes on the pull request. The loop
+calls them and never does their work by hand.
 
 ## Instructions
 
