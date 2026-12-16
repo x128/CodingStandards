@@ -81,14 +81,15 @@ versions names `diff -ru`. Before any project sees the change:
    did with what its name and its text say.
 6. **The loop's scripts:** after a change to `review.sh`, `land.sh`, `publish.sh`, `pr-post.sh`,
    `common.sh`, `update.sh`, the schemas or the decision rules, `templates/review/lib/selftest.sh`
-   passes.
+   passes, and `tools/acts.sh` of this repository shows that what changed acts in the human's
+   projects.
 
 ### 5. Measure before and after
 
 All projects live in the work folder; the human's projects are never touched, and a copy of one
-is used only when the human asks. On such a copy, the tools of `templates/self-improve/` do not
-work (they build Kotlin on the JVM): use the project's own build and tests, `/loss-check` and
-blind judges.
+is used only by `tools/acts.sh` or when the human asks. On such a copy, the tools of
+`templates/self-improve/` do not work (they build Kotlin on the JVM): use the project's own build
+and tests, `/loss-check` and blind judges.
 
 **The project.** A new one each iteration, so the rules are not tuned to one codebase: another
 domain, about 2 500 lines of main code, business rules with numbers, failures of storage and of a
@@ -204,13 +205,11 @@ reading it.
   yes
 - Run compilers, builds, tests and measuring scripts in the work folder; compare folders with
   `diff -ru`
-- Never touch the human's projects; never download without naming the file, its source and its
-  size, and asking; ask also before the first run of a tool that downloads on its own, and when
-  the size cannot be known, say so
+- Never download without naming the file, its source and its size, and asking; ask also before the
+  first run of a tool that downloads on its own, and when the size cannot be known, say so
 
 ## Example Usage
 
 ```
 /self-improve
-/self-improve reasons and warnings become names in the main code
 ```

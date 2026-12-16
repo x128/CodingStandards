@@ -272,16 +272,20 @@ choose_tests() {
           | [.results[$platform].failed[]? | plain]
           | map(select(. as $id | any(($known + $new)[]; . as $there | $id | hit($there)))))
        | unique)
-    | select(length > 0) | "\($platform)\t\(join("\t"))"' -r \
-    | while IFS=$'\t' read -r platform tests; do
-        printf '%s\n' "$tests" | tr '\t' '\n' >"$CHOSEN_DIR/tests.$platform" || return 1
+    | select(length > 0)
+    | "tests.\($platform)\t\(join("\t"))",
+      (map(select(. as $test | any($known[]; . == $test))) | select(length > 0)
+       | "owed.\($platform)\t\(join("\t"))")' -r \
+    | while IFS=$'\t' read -r list tests; do
+        printf '%s\n' "$tests" | tr '\t' '\n' >"$CHOSEN_DIR/$list" || return 1
       done || return 1
 }
-# Whether each test asked for passed, on one platform at least: one that only one of them has is
-# asked of both, and one that did not run is no pass.
+# Whether each test asked for passed: on every platform that has run it before ($owed), and a new
+# one, which is asked of all since nobody knows yet whose it is, on one of them at least.
 JQ_AREA_PASSED='
-  def area_passed($area): [.results[]?.passed[]? | plain] as $passed
-    | all($area[]; . as $test | any($passed[]; hit($test)));
+  def area_passed($area; $owed): (.results // {} | map_values([.passed[]? | plain])) as $passed
+    | all($area[]; . as $test | any($passed[][]; hit($test)))
+      and all($owed[]; . as {$platform, $test} | any($passed[$platform][]?; hit($test)));
 '
 # run_chosen <mode>: runs the tests of <run-dir>/<mode>. `status` is the exit code of the run,
 # FAILED the tests asked for that failed; where there are some, the record of the run is red.
@@ -568,6 +572,10 @@ if [ "$E2E_CHOSEN" = false ] && [ -n "$TASK_ID" ] && [ -n "${4:-}" ] && harness_
       '$affects + $qa | unique')" || exit 1
 fi
 AREA="$(cat "$RUN_DIR"/area/tests.* 2>/dev/null | jq -R . | jq -sc unique)"
+OWED="$(for platform in $PLATFORMS; do
+    [ ! -f "$RUN_DIR/area/owed.$platform" ] \
+      || jq -Rc --arg platform "$platform" '{$platform, test: .}' "$RUN_DIR/area/owed.$platform"
+  done | jq -sc .)"
 
 # Only documents changed since the tests passed: the newest try of this task's tests on the
 # same files (tested_fingerprint, common.sh) and the same harness, the environment's tries
@@ -588,10 +596,10 @@ if [ "$E2E_CHOSEN" = false ] && [ -n "$TESTED" ] && [ -n "$TASK_ID" ] \
          | . + {file: $file}' "$record" 2>/dev/null
     done | jq -sc --argjson marks "$MARKED" --argjson qa "$QA_KNOWN" \
       --argjson platforms "$(printf '%s\n' "$PLATFORMS" | as_json_array)" \
-      --argjson area "$AREA" "$JQ_HIT$JQ_PLAIN$JQ_AREA_PASSED"'
+      --argjson area "$AREA" --argjson owed "$OWED" "$JQ_HIT$JQ_PLAIN$JQ_AREA_PASSED"'
       sort_by(.time) | last // empty
        | select(.status == "pass" and ($platforms - .platforms) == []
-                and (.chosen != true or area_passed($area))
+                and (.chosen != true or area_passed($area; $owed))
                 and ($marks - .marks) == [] and ($qa - .qa_failures) == [])')"
   if [ -n "$PASSED" ]; then
     printf '%s' "$PASSED" | jq --arg fingerprint "$FINGERPRINT" --argjson qa "$QA_KNOWN" \
@@ -615,8 +623,8 @@ if [ "$MODE" = area ]; then
       jq -r '.reasons[] | "   \(.)"' "$RUN_DIR/e2e.json"
       exit 2
     fi
-    [ "$status" -ne 0 ] || json_holds --argjson area "$AREA" \
-      "$JQ_HIT$JQ_PLAIN$JQ_AREA_PASSED"'area_passed($area)' "$RUN_DIR/area/e2e.json" || status=1
+    [ "$status" -ne 0 ] || json_holds --argjson area "$AREA" --argjson owed "$OWED" \
+      "$JQ_HIT$JQ_PLAIN$JQ_AREA_PASSED"'area_passed($area; $owed)' "$RUN_DIR/area/e2e.json" || status=1
     case "$status" in
       0) jq --argjson platforms "$(printf '%s\n' "$PLATFORMS" | as_json_array)" \
            --argjson extent "$EXTENT" '.platforms = $platforms | .extent = $extent' \
@@ -853,6 +861,11 @@ jq -n --arg task "$TASK_ID" --arg fingerprint "$FINGERPRINT" --arg harness "$HAR
   (($unrun | keys_unsorted)
    + [$stopped | keys_unsorted[] | select(($results[.].failed | length) == 0)]) as $absent
   | [$results | to_entries[] | select(.key as $platform | $absent | index($platform) | not)]
+    as $there
+  # A new test is asked of every platform, since nobody knows yet whose it is: one that has
+  # none of the chosen tests says nothing while another ran some (area_passed asks for each).
+  | (if $chosen and any($there[]; .value | ran != [])
+     then [$there[] | select((.value | rows) != [] or .value.exit != 0)] else $there end)
     as $all
   | ([$unrun[]] + [$stopped | to_entries[] | select(.key as $platform | $absent
                                                      | index($platform)) | .value])

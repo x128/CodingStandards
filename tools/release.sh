@@ -2,7 +2,9 @@
 #
 # release.sh — releases what is merged: tags the base branch with v<VERSION> and publishes the
 # release on GitHub with its notes. One release holds all that was done together, and comes no
-# sooner than a day after the one before it, unless it mends what that one broke.
+# sooner than a day after the one before it, unless it mends what that one broke. What is merged
+# is not yet what the owner gets: nothing is released, a hotfix neither, unless tools/acts.sh
+# shows on copies of the owner's projects that what the standards promise acts there.
 #
 # Usage, on the updated base branch: tools/release.sh <notes.md> [--hotfix]
 # The notes are for the one who updates a project: what is different for them, what to do.
@@ -37,4 +39,14 @@ last="$(git for-each-ref --sort=-creatordate --count=1 --format='%(creatordate:u
 [ "${2:-}" = --hotfix ] || [ $(($(date +%s) - ${last:-0})) -ge 86400 ] \
   || stop "the last release is less than a day old: what is merged goes out with the next one; "\
 "--hotfix only for what mends a defect the last one brought"
+before="$(git tag --sort=-v:refname --list 'v*' | head -n 1)"
+[ "${tag%.*}" = "${before%.*}" ] || git diff --quiet "$before" HEAD -- update.sh \
+  templates/review/lib ':(exclude)templates/review/lib/selftest.sh' \
+  || ! git diff --quiet "$before" HEAD -- tools/acts.sh \
+  || stop "the loop's scripts do something new since $before, and tools/acts.sh does not try it"
+acts="$(tools/acts.sh)" \
+  || { printf '%s\n' "$acts" >&2; stop "what it promises does not act in the projects"; }
+printf '%s\n' "$acts"
+shown="$(mktemp)" && { cat "$notes"; printf '\n%s\n' "$(tail -n 1 <<<"$acts")"; } >"$shown" \
+  && notes="$shown" || exit 1
 git tag -a "$tag" -m "$tag" && git push -q "$remote" "$tag" && publish
