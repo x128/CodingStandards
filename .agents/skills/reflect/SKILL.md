@@ -38,12 +38,14 @@ to go on with.
    are and what would prove it wrong, what measuring it would cost, and whether it needs the human
    (a new or removed rule, anything against one of their decisions, anything they would want to
    see first) or can be tried next and brought back with its result.
-4. **The issue.** `standards-issue.sh`, in `templates/review/lib/` of the standards, shows the open
-   issues; the same cause there gets this case as a comment (`--to`), a new one a new issue: what
-   was expected, what happened, the cause and what is not sure about it, the human's words, where
-   the facts are (the session, the run, the commit). Where it files nothing, its last line says why:
-   tell the user, with the text of the issue. A cause in the project itself goes where
-   maintainer-training.md says.
+4. **The issue**: the problem, the cause and what is not sure about it, what to do, done when, and
+   the cases, a line each with where the facts are. No quotes of the human: their meaning is the
+   problem. `standards-issue.sh`, in `templates/review/lib/` of the standards, shows the open
+   issues; the same cause there gets its text anew with this case in it (`--to`), a new one a new
+   issue. It sends nothing that answers one case alone: a fresh model names other situations of the
+   cause, and what it says goes back to step 2, not into other words for the same proposal. Where it
+   still files nothing, tell the user why, with the text of the issue. A cause in the project itself
+   goes where maintainer-training.md says.
 5. **The report**, short: expected and happened; causes; lost or contradicted; keep; the issue.
 
 ## Allowed Prompts

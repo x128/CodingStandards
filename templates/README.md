@@ -93,6 +93,8 @@ and needs no override.
 | `review/lib/number.sh` | submodule | The number of a new case or task, one that no branch and no copy of the project has: `case` or `task`; at `pr` and `merge` `land.sh` and `publish.sh` refuse a number that is taken |
 | `review/lib/standstill.sh` | submodule | A hook that `/maintain` and the skill that changes the standards carry: tells a session that it stood still for hours, or asked the same the third time |
 | `review/lib/standards-issue.sh` | submodule | Files an issue about the standards in the private repository that the git setting `standards.issues` names |
+| `review/lib/as-asked.py` | submodule | Before a merge: a model that saw neither the conversation nor the report looks for each thing the task asks for in the change and the code; `publish.sh` merges nothing without it |
+| `review/lib/overfit.py` | submodule | The gate against a change of the standards that fits one case: a model that saw no conversation names other situations of the cause; `standards-issue.sh` files nothing without it |
 | `review/lib/times.sh` | submodule | Where the time of a task went: each stage of the loop, how often it ran and was red, how long it took and waited for a device; the description of a pull request shows the same. With no task: what testing the area alone saved and missed, by settings |
 | `review/lib/export-version.sh` | submodule | One version of the project into a folder of its own, by reading git only — for `/qa` replays and comparisons |
 | `review/lib/triage.py` | submodule | The user answers findings, in the terminal or in the browser |

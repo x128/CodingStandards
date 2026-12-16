@@ -7,7 +7,8 @@
 #
 # It looks at the files an agent reads and the loop's scripts, whatever checkout of the standards
 # they are in, and at the commands that publish. That the skill runs is read from the session's
-# record, since its last compaction; an agent started by a session is held by what it was given.
+# record, since its last compaction; an agent started by a session changes files by what it was given, and
+# is held like the session where it merges, files an issue or reads the cases of a change.
 #
 # Reads the tool call as JSON on stdin. Exit 2 refuses the call, with the reason on stderr;
 # anything else lets it through.
@@ -15,7 +16,13 @@
 command -v jq >/dev/null 2>&1 || exit 0
 call="$(cat)"
 field() { jq -r "$1 // \"\"" <<<"$call" 2>/dev/null; }
-[ -z "$(field .agent_id)" ] || exit 0
+# The cases a change is judged on are written by another model and read by nobody who makes it.
+if jq -r '.tool_input | .file_path, .path, .pattern, .glob, .command | strings' <<<"$call" \
+  | grep -qE 'evals/unseen(/|\b[^.])|evals/unseen$'; then
+  echo "These are the cases the change is judged on: whoever read them would fit the text to"\
+" them. tools/evals/unseen.py alone opens them." >&2
+  exit 2
+fi
 
 of_standards() {
   local top
@@ -29,7 +36,14 @@ if [ -n "$path" ]; then
   of_standards "$folder" || exit 0
 else
   command="$(field .tool_input.command | tr '\n' ';')"
-  if grep -qE '\bgh pr (create|merge)\b' <<<"$command"; then
+  if grep -qE '\bgh issue (create|edit|comment)\b.*CodingStandards|\bgh api [^;]*CodingStandards[^;]*/issues[^;]* (-[fFX]|--(raw-)?field|--input|--method)' <<<"$command" \
+    && ! grep -qE -- '--(add|remove)-label' <<<"$command"; then
+    echo "An issue about these standards is written by templates/review/lib/standards-issue.sh"\
+" alone: it asks whether the issue names a cause or fits one case." >&2
+    exit 2
+  fi
+  merges='\bgh pr merge\b|\bgh api [^;]*pulls/[0-9]+/merge|\bgit( -C [^ ]+)? push [^;&|]*\b(master|main)\b'
+  if grep -qE "\\bgh pr create\\b|$merges" <<<"$command"; then
     if grep -qE 'gh pr .*(-R|--repo)[ =]' <<<"$command"; then
       grep -qE 'gh pr .*(-R|--repo)[ =]["'\'']?[^ ]*CodingStandards(["'\'' ;]|$)' <<<"$command"
     else
@@ -40,8 +54,11 @@ else
   fi
 fi
 
+agent="$(field .agent_id)"
+is_merge() { [ -n "${merges:-}" ] && grep -qE "$merges" <<<"${command:-}"; }
+[ -z "$agent" ] || is_merge || exit 0
 record="$(field .transcript_path)"
-[ -f "$record" ] || exit 0
+[ -n "$agent" ] || [ -f "$record" ] || exit 0
 runs="$(jq -rR 'fromjson? | select(.isSidechain != true)
   | if .subtype == "compact_boundary" then "compacted"
     elif .attachment.type == "invoked_skills" then
@@ -52,12 +69,21 @@ runs="$(jq -rR 'fromjson? | select(.isSidechain != true)
           and .input.skill == "self-improve") | "runs"
         else empty end)
     end' "$record" 2>/dev/null | tail -n 1)"
-if [ "$runs" != runs ]; then
+if [ -z "$agent" ] && [ "$runs" != runs ]; then
   echo "These standards are changed by /self-improve: it has not been started in this session."\
 " Start it with what the user asked, then go on as it says." >&2
   exit 2
 fi
-[ -n "$(git config --get standards.issues)" ] && exit 0
+if [ -n "$(git config --get standards.issues)" ]; then
+  # What is merged has passed the gate against a change that fits one case, as it is now.
+  is_merge || exit 0
+  at="$(field .cwd)"
+  of_standards "$at" && [ -f "$(cd "$at" && cd "$(git rev-parse --git-common-dir)" && pwd \
+    )/unseen/$(git -C "$at" rev-parse 'HEAD^{tree}')" ] && exit 0
+  echo "This change has not passed tools/evals/unseen.py <issue.md>: it may cure only the case it"\
+" was made for. Run it on the branch, committed, and merge from that checkout." >&2
+  exit 2
+fi
 echo "/self-improve works only with the private repository for the issues about the standards."\
 " Ask the user which it is, then: git config --global standards.issues <owner>/<repository>" >&2
 exit 2

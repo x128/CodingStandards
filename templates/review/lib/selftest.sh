@@ -107,6 +107,14 @@ printf "%%s\\t%%s\\n" "${DU_KB:-0}" .review/runs
   >"$WORK/df-bin/du" && chmod +x "$WORK/df-bin/du" || { echo "setup failed: du"; exit 1; }
 export PATH="$WORK/df-bin:$PATH"
 export E2E_REPEAT_PAUSE=0
+# What as-asked.py is told by its model before a merge: all that was asked is done. A case that
+# needs another answer writes it into ASKED_ANSWER.
+export ASKED_ANSWER="$WORK/asked.json" OVERFIT_CMD='cat "$ASKED_ANSWER"'
+asked_is() {
+  jq -n --arg state "$1" '{asked: [{thing: "the order", state: $state, where: "a.sh:1"}]}' \
+    >"$ASKED_ANSWER"
+}
+asked_is done
 # The runs of the end-to-end tests meet in DEVICE_LOCK_DIR to hold a platform (e2e-gate.sh):
 # here a folder of this test, so that nothing is written outside it.
 export DEVICE_LOCK_DIR="$WORK/devices"
@@ -5453,6 +5461,12 @@ holds "the description lists the runs" \
 holds "and the time of each stage" jq_true '.[0].body | split("### Time")[1]
   | contains("| Stage | Runs |") and contains("| Review | ") and contains("| End-to-end tests | ")
     and contains("| Checks at a landing | ") and contains("| /qa | ")' "$GH_STATE/prs.json"
+asked_is otherwise
+publish "work that is not what was asked is not merged" 3 "M11: the work is not what T-001" --check
+says "and what it did otherwise is named" "otherwise the order" "$WORK/publish.log"
+echo "no" >"$ASKED_ANSWER"
+publish "with no verdict nothing is merged either" 1 "is not known" --check
+asked_is "done"
 publish "--check at pr says ready" 0 "ready to merge: https://example.test/pull/1" --check
 holds "--check merges nothing" not gh_called "pr merge"
 printf '# Tracker\n\n- T-001 done\n' >TASK_TRACKER.md
@@ -9764,11 +9778,19 @@ case "$1 $2" in
 esac
 GH
 chmod +x bin/gh && echo "What happened." >body.md
+says_of() { # says_of <cause> <stopped>... — the answer of the model of overfit.py
+  local cause="$1"; shift
+  printf '%s\n' "$@" | jq -R '{situation: "s", why: "w", stopped: (. == "true")}' \
+    | jq -s --arg cause "$cause" '{cause: $cause, elsewhere: ., only_the_case: "", back: "B", spoils: "", worse: ($cause == "silence"), nothing_left: ($cause == "its own words"),
+      unsound: (if $cause == "best of four" then "thin" else "no" end), unsound_why: "one case"}' \
+    >gate.json
+}
+says_of "a script" true true false
 issue() { # issue <repository set or -> <visibility> <argument>...
   local set="$1" seen="$2"; shift 2
   [ "$set" = - ] && export GIT_CONFIG_COUNT=0 || export GIT_CONFIG_COUNT=1
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_KEY_0=standards.issues GIT_CONFIG_VALUE_0="$set" \
-    SEEN="$seen" PATH="$PWD/bin:$PATH" "$lib/standards-issue.sh" "$@" >issue.log 2>&1
+    OVERFIT_CMD="cat gate.json" SEEN="$seen" PATH="$PWD/bin:$PATH" "$lib/standards-issue.sh" "$@" >issue.log 2>&1
   local code=$?; unset GIT_CONFIG_COUNT; return "$code"
 }
 issue - PRIVATE "A title" body.md
@@ -9784,14 +9806,30 @@ check "an issue is filed" 0 "issues/8" $? issue.log
 says "with the version of the standards" "The standards: $(cat "$lib/../../../VERSION")" gh.log
 issue o/private PRIVATE --to 7 body.md
 check "the same cause again goes to its issue" 0 "issues/8" $? issue.log
-says "as a comment" "comment" gh.log
+says "as its text, not as a comment" "edit" gh.log
+rm gh.log; says_of "a script" true false false; issue o/private PRIVATE "A title" body.md
+check "an issue that fits one case is not filed" 1 "answers one case" $? issue.log
+says "and the gate says where to look" "ONE CASE — it stops 1 of 3 other situations. B" issue.log
+says_of "Retold: it did not think" true true true; issue o/private PRIVATE --to 7 body.md
+check "nor is a case retold, however much it stops" 1 "answers one case" $? issue.log
+says_of "silence" true true true; issue o/private PRIVATE "A title" body.md
+check "nor is a cure worse than the fault" 1 "WORSE THAN THE FAULT" $? issue.log
+says_of "its own words" true true true; issue o/private PRIVATE "A title" body.md
+check "nor is one of which nothing is left without its case" 1 "ONE CASE" $? issue.log
+says_of "best of four" true true true; issue o/private PRIVATE "A title" body.md
+check "nor is one that stands on a thin measurement" 1 "UNSOUND — one case" $? issue.log
+says_of "a script" true true; issue o/private PRIVATE "A title" body.md
+check "with an answer cut short there is no verdict" 1 "gave no verdict" $? issue.log
+echo "I cannot" >gate.json; issue o/private PRIVATE "A title" body.md
+check "nor with one that is no JSON" 1 "gave no verdict" $? issue.log
+holds "and none of them was sent" [ ! -e gh.log ]
 issue o/private PRIVATE "A title" none.md
 check "an empty body is not sent" 1 "empty or not there" $? issue.log
 
 guard="$lib/../../../.claude/hooks/by-self-improve.sh"
 if [ -x "$guard" ]; then
   guarded() { # guarded <the call's input> [<agent>]
-    jq -n --argjson input "$1" --arg agent "${2:-}" '{tool_input: $input, agent_id: $agent,
+    jq -n --argjson input "$1" --arg agent "${2:-}" --arg at "${AT:-}" '{tool_input: $input, agent_id: $agent, cwd: $at,
       transcript_path: "session.jsonl"}' | GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=standards.issues \
       GIT_CONFIG_VALUE_0="${SET-o/private}" GIT_CONFIG_GLOBAL=/dev/null "$guard" >guard.log 2>&1
   }
@@ -9808,6 +9846,22 @@ if [ -x "$guard" ]; then
   holds "to read is free" [ $? -eq 0 ]
   guarded "{\"file_path\": \"$PWD/own/standards/new/x.md\"}"
   check "a file in a new folder is held too" 2 "has not been started" $? guard.log
+  guarded '{"command": "gh issue create -R x/CodingStandards-Experiments --title a"}'
+  check "an issue goes by its script alone" 2 "standards-issue.sh" $? guard.log
+  guarded '{"command": "gh issue edit 5 -R x/CodingStandards-Experiments --add-label first"}'
+  holds "a label is set freely" [ $? -eq 0 ]
+  guarded '{"command": "gh api repos/x/CodingStandards-Experiments/issues -f title=a"}'
+  check "nor is one sent past gh issue" 2 "standards-issue.sh" $? guard.log
+  guarded '{"command": "gh api repos/x/CodingStandards-Experiments/issues"}'
+  holds "issues are read freely" [ $? -eq 0 ]
+  guarded '{"command": "cat ../Private/evals/unseen/107.json"}'
+  check "the cases that judge a change are not read" 2 "would fit the text" $? guard.log
+  guarded '{"file_path": "/p/evals/unseen/107.json"}'
+  check "nor by another tool" 2 "would fit the text" $? guard.log
+  guarded '{"file_path": "/p/evals/unseen/107.json"}' a1
+  check "nor by an agent of the session" 2 "would fit the text" $? guard.log
+  guarded '{"command": "tools/evals/unseen.py i.md"}'
+  holds "their script runs" [ $? -eq 0 ]
   guarded '{"command": "gh pr create -R x/Notes"}'
   holds "another repository is not its matter" [ $? -eq 0 ]
   guarded "{\"file_path\": \"$PWD/body.md\"}"
@@ -9816,6 +9870,35 @@ if [ -x "$guard" ]; then
   holds "an agent of the session is held by its assignment" [ $? -eq 0 ]
   echo "$started" >>session.jsonl; guarded "$change"
   holds "with the skill running they are" [ $? -eq 0 ]
+  git -C own -c user.name=t -c user.email=t@t commit -q --allow-empty -m one
+  merge="{\"command\": \"gh pr merge 5 --squash\"}"
+  AT="$PWD/own" guarded "$merge"
+  check "nothing is merged that the unseen cases did not pass" 2 "unseen.py" $? guard.log
+  AT="$PWD/own" guarded "$merge" agent-1
+  check "nor by an agent of the session" 2 "unseen.py" $? guard.log
+  guarded '{"command": "gh issue create -R x/CodingStandards-Experiments --title a"}' agent-1
+  check "who files no issue past its script either" 2 "standards-issue.sh" $? guard.log
+  AT="$PWD/own" guarded '{"command": "git push github HEAD:master"}'
+  check "nor pushed to the base branch past the pull request" 2 "unseen.py" $? guard.log
+  AT="$PWD/own" guarded '{"command": "git push -u github a-branch"}'
+  holds "a branch of its own is pushed freely" [ $? -eq 0 ]
+  mkdir own/.git/unseen && touch "own/.git/unseen/$(git -C own rev-parse 'HEAD^{tree}')"
+  AT="$PWD/own" guarded "$merge"
+  holds "once they did, it is" [ $? -eq 0 ]
+  AT="$PWD/own" guarded "$merge" agent-1
+  holds "and by an agent too" [ $? -eq 0 ]
+  echo 1 >own/new && git -C own add new \
+    && git -C own -c user.name=t -c user.email=t@t commit -qm two
+  AT="$PWD/own" guarded "$merge"
+  check "and a change made after it passes anew" 2 "unseen.py" $? guard.log
+  holds "cases that stay wrong, a gain of none and a broken neighbour fail" python3 -c "
+import sys; sys.path.insert(0, '$lib/../../../tools/evals'); from unseen import judge
+one = lambda *c: [(n, b == '1', a == '1') for n, (b, a) in zip(
+    ('cause-1', 'cause-2', 'cause-3', 'neighbour-1', 'neighbour-2'), c)]
+assert not judge(one('01', '01', '00', '11', '11')) and not judge(one('01', '11', '00', '00', '11'))
+assert judge(one('01', '00', '00', '11', '11')) and judge(one('11', '11', '00', '11', '11'))
+assert judge(one('01', '01', '01', '10', '11'))
+assert not judge(one('00', '11', '00', '11', '11'), True) and judge(one('10', '11', '00', '11', '11'), True)"
   SET="" guarded "$change"
   check "but not without the private repository" 2 "standards.issues" $? guard.log
   echo '{"type":"system","subtype":"compact_boundary"}' >>session.jsonl; guarded "$change"

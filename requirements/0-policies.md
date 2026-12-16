@@ -17,6 +17,29 @@ No text agents read is changed on a guess: before the merge it is shown what age
 before the change and with the text after. A reading by another agent and the scripts' self-test do
 not stand for it.
 
+### A change of the standards cures a cause, not a case
+`policy.cause-not-case`
+- **Status**: agreed
+- **Serves**: `goal.working-code-without-owner`
+- **Kept by**: `templates/review/lib/overfit.py`, without which `standards-issue.sh` files nothing;
+  `tools/evals/unseen.py`, without which `.claude/hooks/by-self-improve.sh` lets no merge through
+
+This is the main gate of the standards, at each step: when an issue is filed, when the change is
+made, when it is checked. An issue names a cause that brings about other failures than the one seen.
+A change is proven on cases its author has not seen. "The agent did not think" is no cause.
+
+### What is merged is what was asked
+`policy.merged-is-asked`
+- **Status**: agreed
+- **Serves**: `goal.working-code-without-owner`
+- **Kept by**: `templates/review/lib/as-asked.py`, without which neither `publish.sh` nor the hook
+  `.claude/hooks/by-self-improve.sh` merges
+
+Before a merge the work is compared with its task, each thing asked for on its own. What is missing
+is done, or proposed to the owner as a task of its own before the merge. Something else in the place
+of what was asked is never the agent's to accept, whatever its reason. A merged task is closed and
+is not opened again: what is left lives in a new one.
+
 ### The standards learn from what went wrong
 `policy.standards-learn`
 - **Status**: agreed

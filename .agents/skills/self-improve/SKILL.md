@@ -40,7 +40,9 @@ before and after. The human sets the direction, corrects, and confirms the cost.
   goal (`requirements/`). On each level: it is there and was broken, it is there and says too
   little, or it is not there. One that is missing is written as `/system-analyst` says; the human
   confirms what they have not said. A line "Behind it" that already names the failure is the cause.
-- Say where this differs from the cause the issue gives, and write it there.
+- Say where this differs from the cause the issue gives, and write it there. Then, before anything
+  is changed, `tools/evals/unseen.py --write <issue.md>`: section 5 judges the change by those
+  cases.
 
 Copies and runs are in a work folder outside every repository: the human names it, or it is
 `$SELF_IMPROVE_WORK`; results on another machine are copied over first. The human's decisions about
@@ -77,12 +79,13 @@ a usage limit. Never start agents instead of answering a question.
 
 ### 4. The change and its edit gates
 
-Put in every change that is waiting first, so a run is not paid twice, and pass gates 1 to 3 on
-it against a copy made before it. Then copy the standards into the work folder (arm A), and make
-the measured change. While a refactoring of a project reads these standards through its
-submodule, change a copy in the work folder, pass the gates there, and pass gate 3 again on the
-working tree when it is brought in. Shorten rather than add. Every assignment that compares two
-versions names `diff -ru`. Before any project sees the change:
+Put in every change that is waiting first, so a run is not paid twice, and pass gates 1 to 3 on it
+against a copy made before it. Then copy the standards into the work folder (arm A), and make the
+measured change. While a refactoring of a project reads these standards through its submodule,
+change a copy in the work folder, pass the gates there, and pass gate 3 again on the working tree
+when it is brought in. The line that led to the failure is changed or taken out first; a new line
+comes last, where no change of an old one will do. Shorten rather than add. Every assignment that
+compares two versions names `diff -ru`. Before any project sees the change:
 
 1. **Nothing is lost:** `/loss-check` on arm A against the changed text, by an agent that did not
    write the change.
@@ -106,10 +109,16 @@ versions names `diff -ru`. Before any project sees the change:
 
 **What agents do** on a message or at a step: `tools/evals/evals.py <cases>`, its header says how.
 The cases are in the private repository, `evals/*.json`: each is a failure that was seen, in the
-words that were said, or its neighbour where the same must not happen. The new case fails on the
+words that were said, or its neighbour where the same must not happen. They show that the failure
+was there, not that its cause is gone: the text was written to them. The new case fails on the
 standards before the change, or it shows nothing; then `--against <before>` shows both. Read the
 transcripts of what failed before believing a grade. The whole set runs once on the final text with
 `--record`, and what no longer fails stays in it.
+
+**The gate against a change that fits one case**: `tools/evals/unseen.py <issue.md>`, on the
+committed change, before its merge, which waits for it. Another model writes cases from the cause
+alone, and they run before and after the change. Do not read them; a change that fails goes back to
+its cause, and the next run writes new ones.
 
 **What they build or refactor**, where no such case can show it: [projects.md](./projects.md).
 

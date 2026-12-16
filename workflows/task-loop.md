@@ -188,7 +188,10 @@ never stacks on another task's unmerged commits. The rest is checked at the merg
 - M7: every review run is posted, and every accepted or escalated finding has its answer there;
 - M8: everything a person wrote on the pull request is settled, by a fix or by the user's decision;
 - M9: every status of the loop and every other check at the head is green, no changes requested;
-- M10: no task merged earlier still owes a check that `/qa` put off until after its merge.
+- M10: no task merged earlier still owes a check that `/qa` put off until after its merge;
+- M11: the work is what the task asked for, each thing of it, as `as-asked.py` finds it in the
+  change. Something else done in its place is not it, whatever the reason: the user alone changes
+  what was asked, before the merge.
 
 An item that does not hold refuses; M8 and M9 wait. The merge is a squash of that head, with the
 task, the checks, the findings, the exit criteria and `/qa` in its trailers.

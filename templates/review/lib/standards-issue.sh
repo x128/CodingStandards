@@ -9,7 +9,10 @@
 # Usage, from a project or from the standards themselves:
 #   standards-issue.sh                           the repository, and its open issues by title
 #   standards-issue.sh <title> <body.md>         files a new issue
-#   standards-issue.sh --to <number> <body.md>   adds to one: the same cause seen again
+#   standards-issue.sh <number>                  the text of one
+#   standards-issue.sh --to <number> <body.md>   the same cause again: its whole text anew, with
+#                                                this case in it; no comment is added
+# What is sent passes overfit.py first: an issue that fits only its own case is not filed.
 # The version of the standards is written under what is sent.
 # Exit: 0 — done, the link is the last line; 1 — nothing was sent, and why
 
@@ -31,15 +34,23 @@ case "$#" in
     gh issue list -R "$repository" --limit 200 --json number,title \
       -q '.[] | "#\(.number) \(.title)"'
     exit ;;
+  1) gh issue view "$1" -R "$repository" --json title,body -q '"# " + .title + "\n\n" + .body'
+    exit ;;
   2) set -- new "$@" ;;
-  3) [ "$1" = --to ] || stop "usage: standards-issue.sh [[--to <number> | <title>] <body.md>]" ;;
-  *) stop "usage: standards-issue.sh [[--to <number> | <title>] <body.md>]" ;;
+  3) [ "$1" = --to ] || stop "usage: standards-issue.sh [<number> | [--to <number> | <title>] <body.md>]" ;;
+  *) stop "usage: standards-issue.sh [<number> | [--to <number> | <title>] <body.md>]" ;;
 esac
 [ -s "$3" ] || stop "$3 is empty or not there"
+"$standards/templates/review/lib/overfit.py" "$3"
+case $? in
+  0) ;;
+  3) stop "it answers one case: look for the cause again, from what the gate says above" ;;
+  *) stop "the gate against a change that fits one case gave no verdict" ;;
+esac
 body="$(cat "$3"; printf '\nThe standards: %s (%s)' "$(cat "$standards/VERSION")" \
   "$(git -C "$standards" rev-parse --short HEAD 2>/dev/null)")"
 if [ "$1" = --to ]; then
-  gh issue comment "$2" -R "$repository" --body "$body" || stop "GitHub did not take it"
+  gh issue edit "$2" -R "$repository" --body "$body" || stop "GitHub did not take it"
 else
   gh issue create -R "$repository" --title "$2" --body "$body" || stop "GitHub did not take it"
 fi
