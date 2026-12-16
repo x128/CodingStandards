@@ -9872,6 +9872,10 @@ if [ -x "$guard" ]; then
   merge="{\"command\": \"gh pr merge 5 --squash\"}"
   AT="$PWD/own" guarded "$merge"
   check "nothing is merged that the unseen cases did not pass" 2 "unseen.py" $? guard.log
+  AT="$PWD/own" guarded "$merge" agent-1
+  check "nor by an agent of the session" 2 "unseen.py" $? guard.log
+  guarded '{"command": "gh issue create -R x/CodingStandards-Experiments --title a"}' agent-1
+  check "who files no issue past its script either" 2 "standards-issue.sh" $? guard.log
   AT="$PWD/own" guarded '{"command": "git push github HEAD:master"}'
   check "nor pushed to the base branch past the pull request" 2 "unseen.py" $? guard.log
   AT="$PWD/own" guarded '{"command": "git push -u github a-branch"}'
@@ -9879,6 +9883,8 @@ if [ -x "$guard" ]; then
   mkdir own/.git/unseen && touch "own/.git/unseen/$(git -C own rev-parse 'HEAD^{tree}')"
   AT="$PWD/own" guarded "$merge"
   holds "once they did, it is" [ $? -eq 0 ]
+  AT="$PWD/own" guarded "$merge" agent-1
+  holds "and by an agent too" [ $? -eq 0 ]
   echo 1 >own/new && git -C own add new \
     && git -C own -c user.name=t -c user.email=t@t commit -qm two
   AT="$PWD/own" guarded "$merge"

@@ -7,7 +7,8 @@
 #
 # It looks at the files an agent reads and the loop's scripts, whatever checkout of the standards
 # they are in, and at the commands that publish. That the skill runs is read from the session's
-# record, since its last compaction; an agent started by a session is held by what it was given.
+# record, since its last compaction; an agent started by a session changes files by what it was given, and
+# is held like the session where it merges, files an issue or reads the cases of a change.
 #
 # Reads the tool call as JSON on stdin. Exit 2 refuses the call, with the reason on stderr;
 # anything else lets it through.
@@ -22,8 +23,6 @@ if jq -r '.tool_input | .file_path, .path, .pattern, .glob, .command | strings' 
 " them. tools/evals/unseen.py alone opens them." >&2
   exit 2
 fi
-
-[ -z "$(field .agent_id)" ] || exit 0
 
 of_standards() {
   local top
@@ -55,8 +54,11 @@ else
   fi
 fi
 
+agent="$(field .agent_id)"
+is_merge() { [ -n "${merges:-}" ] && grep -qE "$merges" <<<"${command:-}"; }
+[ -z "$agent" ] || is_merge || exit 0
 record="$(field .transcript_path)"
-[ -f "$record" ] || exit 0
+[ -n "$agent" ] || [ -f "$record" ] || exit 0
 runs="$(jq -rR 'fromjson? | select(.isSidechain != true)
   | if .subtype == "compact_boundary" then "compacted"
     elif .attachment.type == "invoked_skills" then
@@ -67,14 +69,14 @@ runs="$(jq -rR 'fromjson? | select(.isSidechain != true)
           and .input.skill == "self-improve") | "runs"
         else empty end)
     end' "$record" 2>/dev/null | tail -n 1)"
-if [ "$runs" != runs ]; then
+if [ -z "$agent" ] && [ "$runs" != runs ]; then
   echo "These standards are changed by /self-improve: it has not been started in this session."\
 " Start it with what the user asked, then go on as it says." >&2
   exit 2
 fi
 if [ -n "$(git config --get standards.issues)" ]; then
   # What is merged has passed the gate against a change that fits one case, as it is now.
-  grep -qE "${merges:-^$}" <<<"${command:-none}" || exit 0
+  is_merge || exit 0
   at="$(field .cwd)"
   of_standards "$at" && [ -f "$(cd "$at" && cd "$(git rev-parse --git-common-dir)" && pwd \
     )/unseen/$(git -C "$at" rev-parse 'HEAD^{tree}')" ] && exit 0
