@@ -86,15 +86,15 @@ def no_verdict(why):
     raise NoVerdict(1)
 
 
-def model(question, schema, tools=""):
+def model(question, schema, tools="", folder=None):
     """What a model with no other context answers, in the form of the schema; it may read the
-    folder it runs in where `tools` says so."""
+    folder where `tools` says so."""
     command = os.environ.get("OVERFIT_CMD")
     command = ["sh", "-c", command] if command else [
         os.environ.get("CLAUDE", "claude"), "-p", "--model", "opus", "--tools", tools, "--safe-mode",
         "--no-session-persistence", "--system-prompt", "You answer with the JSON asked for.",
         "--json-schema", json.dumps(schema), "--output-format", "json"]
-    done = subprocess.run(command, input=question, capture_output=True, text=True)
+    done = subprocess.run(command, input=question, capture_output=True, text=True, cwd=folder)
     try:
         said = json.loads(done.stdout)
         answer = said.get("structured_output", said)

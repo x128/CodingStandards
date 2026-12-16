@@ -717,8 +717,7 @@ if [ ! -f "$ASKED_PASSED" ]; then
   case $? in
     0) mkdir -p "${ASKED_PASSED%/*}" && : >"$ASKED_PASSED" ;;
     3) refuse M11 "the work is not what $TASK_ID asks for: see above — do what is missing as it is "\
-"asked; a part that needs a task of its own is proposed to the user before the merge, and only "\
-"they change what was asked" ;;
+"asked; something else in its place does not pass, whatever the reason" ;;
     *) fail "whether the work is what $TASK_ID asks for is not known; as-asked.py says why above" ;;
   esac
 fi
