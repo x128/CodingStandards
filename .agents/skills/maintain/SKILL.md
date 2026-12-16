@@ -51,7 +51,8 @@ missing and whose turn it is: do what it says, and never do a script's work by h
 
 Each has the requirements of the task in front of it, the whole chain upward (requirements.md). The
 reviewer and `/qa` work in sessions of their own. The session that runs the loop does the
-developer's work itself or starts an agent on the role `EXECUTOR` for it.
+developer's work itself or starts an agent on the role `EXECUTOR` for it. An assignment names the
+role, the task and the files, and adds no rule of its own.
 
 | Who | Reads | Does |
 |---|---|---|
@@ -75,9 +76,11 @@ The scripts are in `CodingStandards/templates/review/lib/`.
 2. **The work**, inside the scope, after reading the requirements of the task and the rules in short
    of the stack, `CodingStandards/standards/checklists/`: clean-code.md, architecture.md, testing.md
    and the language's own; until the project's own checks are green: `.review/gates.sh`. A file
-   outside the scope is a change of the task: ask the user. Before handing over, write for `/qa`
-   what the change may affect anywhere in the app — every place that uses what it changed, the
-   shared state it touched, what a user could now see differently — and what was checked already.
+   outside the scope is a change of the task: ask the user. `requirements/` changes with the code:
+   each point its number and its test, and what you decided where the user said nothing is marked
+   there `Decided by: agent`. Before handing over, write for `/qa` what the change may affect
+   anywhere in the app — every place that uses what it changed, the shared state it touched, what a
+   user could now see differently — and what was checked already.
 3. **Commit and publish**: `land.sh --task-file .review/current-task.json`. It checks the branch,
    the scope and the checks, commits on `task/<id>`, pushes and opens the pull request.
 4. **Autotests**: `autotests.sh --task-file .review/current-task.json`: the project's checks, where
@@ -112,9 +115,10 @@ The scripts are in `CodingStandards/templates/review/lib/`.
     each by its own name (in Russian «автотесты», «ревью», «проверка») — which of them did not run,
     what waits for them, and the version of the standards, which `review.sh` prints. Write one line
     into `.review/decisions/tasks.jsonl` (its example is in `templates/review/project/decisions/`)
-    and delete the recordings, copies and builds the checks left under `.review/runs`. At
-    `ADVANCE=ask` wait for their acceptance; at `auto` go on, unless the task touched `RISK_PATHS`,
-    its category is not in `ADVANCE_CATEGORIES`, or a question waits on it.
+    and, once the task is in the base branch, delete the recordings, copies and builds the checks
+    left under `.review/runs`. At `ADVANCE=ask` wait for their acceptance; at `auto` go on, unless
+    the task touched `RISK_PATHS`, its category is not in `ADVANCE_CATEGORIES`, or a question waits
+    on it.
 
 Where `LANDING` in `.review/land.conf` is below `pr`, there is no pull request: steps 4 and 5 come
 before the commit, `land.sh` takes `--run <run>` and commits what was reviewed, and there is no step
@@ -211,11 +215,13 @@ issue with `/reflect`.
   far as the answer to "Who writes to git" allows. Outside a task, at the full cycle, the agent's
   own git is free, but for a commit or a push onto the base branch, which takes changes only through
   a pull request, a force push, and a change of history a remote has.
-- An objection of the user at a task boundary goes to `/policy`.
+- An objection of the user at a task boundary goes to `/policy`; what it changes in merged work is a
+  new task, or a revert, never the old task again.
 - When in doubt about advancing, ask.
 - Where the loop is not set up it is not imitated by hand: it is set up, or said not to be.
 - A task given to this session is carried to the end: the merge at the full cycle, or the line of
-  `publish.sh` that names what keeps it from being merged.
+  `publish.sh` that names what keeps it from being merged. A long command is waited for: no reply
+  ends with word that it runs, unless its end starts this session again.
 
 ## Allowed Prompts
 - Read the requirements, the plan, the tracker, the diff, source files, `.review/**` and the
