@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+#
+# release.sh — releases what is merged: tags the base branch with v<VERSION> and publishes the
+# release on GitHub with its notes. One release holds all that was done together, and comes no
+# sooner than a day after the one before it, unless it mends what that one broke.
+#
+# Usage, on the updated base branch: tools/release.sh <notes.md> [--hotfix]
+# The notes are for the one who updates a project: what is different for them, what to do.
+
+set -uo pipefail
+stop() { echo "NOT RELEASED — $1" >&2; exit 1; }
+
+[ -s "${1:-}" ] || stop "usage: tools/release.sh <notes.md> [--hotfix]"
+notes="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
+branch="$(git symbolic-ref --short HEAD)" || stop "no branch is checked out"
+remote="$(git config "branch.$branch.remote")" || stop "$branch follows no remote"
+tag="v$(cat VERSION)"
+git fetch -q --tags "$remote" || stop "$remote gives no answer"
+[ "$branch" = "$(git remote show "$remote" | sed -n 's/^ *HEAD branch: //p')" ] \
+  && [ -z "$(git status --porcelain)" ] \
+  && [ "$(git rev-parse HEAD)" = "$(git rev-parse "$remote/$branch")" ] \
+  || stop "this is not the clean, updated base branch of $remote"
+repository="$(git remote get-url "$remote" | sed -E 's|.*[:/]([^/]+/[^/]+)$|\1|; s|\.git$||')"
+publish() {
+  gh release create "$tag" -R "$repository" --verify-tag --title "$tag" --notes-file "$notes"
+}
+if [ -n "$(git tag --list "$tag")" ]; then
+  # A release whose tag alone was made is finished here.
+  [ "$(git rev-parse "$tag^{commit}")" = "$(git rev-parse HEAD)" ] \
+    && ! gh release view "$tag" -R "$repository" >/dev/null 2>&1 \
+    || stop "$tag is released; what came after it raises VERSION"
+  git push -q "$remote" "$tag" && publish
+  exit
+fi
+last="$(git for-each-ref --sort=-creatordate --count=1 --format='%(creatordate:unix)' 'refs/tags/v*')"
+[ "${2:-}" = --hotfix ] || [ $(($(date +%s) - ${last:-0})) -ge 86400 ] \
+  || stop "the last release is less than a day old: what is merged goes out with the next one; "\
+"--hotfix only for what mends a defect the last one brought"
+git tag -a "$tag" -m "$tag" && git push -q "$remote" "$tag" && publish

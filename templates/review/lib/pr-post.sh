@@ -475,24 +475,18 @@ post_statuses() {
         >/dev/null 2>&1; then
       reason="the paths the tests depend on have changed since — review again"
     fi
-    if [ -z "$reason" ] && json_holds '.status == "after_merge"' "$(run_e2e_record "$run")" \
-       && ! e2e_after_merge "$CONFIG"; then
-      reason="the whole set was to run after the merge, and may not any more — review again"
-    fi
     for platform in $(platforms); do
       result="$(jq -r --arg platform "$platform" --arg stale "$reason" '
         .results[$platform] as $tests | (.kept != null) as $kept
         | if .status == "unreached" then
             (if $stale == "" then "success\tnot run: the change does not reach the app"
              else "failure\tnot run — " + $stale end)
-          elif .status == "after_merge" then
-            (if $stale == "" then "success\t\($tests.passed // [] | length) test(s) of this work "
-               + "passed; the whole set runs after the merge"
-             else "failure\t" + $stale end)
           elif .status == "waiting" then
             "pending\tnot run yet: the review accepted findings, the tests run once they are fixed"
-          elif .chosen == true and .status != "environment"
-               and ($tests == null or $tests.outcome != "red") then
+          elif .chosen == true and .status == "pass" and $tests == null then
+            "success\tno test of it is in the area of this work"
+          elif .chosen == true and .status != "pass"
+               and ($tests.outcome != "red" and $tests.outcome != "environment") then
             "pending\tnot run yet: a test the work changed, or that failed last, is red elsewhere"
           elif $tests == null then "failure\tdid not run"
           else ($tests.outcome // (if .status == "pass" then "pass" else "red" end)) as $outcome
@@ -512,6 +506,7 @@ post_statuses() {
                             // .status)
                  elif $stale != "" then " — " + $stale
                  elif $kept then " — only documents have changed since"
+                 elif .chosen == true then ", the area of this work"
                  else "" end) end end' "$(run_e2e_record "$run")")" || return 1
       post_status "$HEAD_COMMIT" "loop/e2e-$platform" "${result%%$'\t'*}" "${result#*$'\t'}" \
         || return 1
@@ -553,13 +548,7 @@ post_statuses() {
   # while a failure it found is not proven as condition 7 asks (qa_failures_proven), or a
   # test is still skipped for the task. What the task puts off until after the merge holds
   # nothing, and the green text counts it.
-  reason=""
-  if [ "$(qa_after_merge_limit "$CONFIG")" = 0 ] \
-     && [ "$(qa_records_of "$TASK_ID" | jq 'last | .put_off == true')" = true ]; then
-    reason="it was to wait until after the merge (QA_AFTER_MERGE), and may not any more"
-  fi
-  [ -n "$reason" ] || \
-    reason="$(why_not qa_checked_this_work "$TASK_ID" "$fingerprint" "$merge_base" "$base_ref")"
+  reason="$(why_not qa_checked_this_work "$TASK_ID" "$fingerprint" "$merge_base" "$base_ref")"
   [ -n "$reason" ] || reason="$(why_not qa_left_nothing_open "$TASK_ID" "$base_ref")"
   [ -n "$reason" ] || reason="$(why_not qa_reports_posted "$TASK_ID" "$base_ref" "$PR_URL")"
   if [ -n "$reason" ]; then
@@ -576,12 +565,10 @@ post_statuses() {
       text="$(qa_records_of "$TASK_ID" | jq -r --argjson later "${later:-0}" \
         --argjson waiting "${waiting:-0}" "$JQ_NOT_CHECKED"'
         last
-        | if .put_off == true then "waits until after the merge, with other merged tasks" else
-          "\(.extent): \(.counts.pass) passed, \(.failures | length) failure(s) proven or "
+        | "\(.extent): \(.counts.pass) passed, \(.failures | length) failure(s) proven or "
           + "answered, \(.counts.unproven) unproven, \(not_checked) not checked"
           + (if $later > 0 then ", \($later) after the merge" else "" end)
-          + (if $waiting > 0 then ", \($waiting) left to regression testing" else "" end)
-          end')"
+          + (if $waiting > 0 then ", \($waiting) left to regression testing" else "" end)')"
     fi
   fi
   post_status "$HEAD_COMMIT" loop/qa "$state" "$text" || return 1
@@ -645,8 +632,7 @@ write_body() {
        else "| Run | Head | Extent | Failures |",
             "|---|---|---|---|",
             ($qa[] | "| \(.run | split("/") | last) | \((.head // "") | short) "
-                     + (if .put_off == true then "| waits until after the merge | — |"
-                        else "| \(.extent // "—") | \(.failures | length) |" end)) end),
+                     + "| \(.extent // "—") | \(.failures | length) |") end),
       (if $later == [] and $asks == [] and $waiting == [] then empty
        else "", ($later[] | "- After the merge: \(.id) — \(.check)" | gsub("\\s+"; " ")),
             ($waiting[] | "- Regression testing: \(.id) — \(.check)" | gsub("\\s+"; " ")),
@@ -756,10 +742,6 @@ review_summary() {
      elif $e2e.status == "unreached"
        then "The end-to-end tests did not run: the change reaches none of the paths they depend "
             + "on, so not the app."
-     elif $e2e.status == "after_merge"
-       then "End-to-end tests of this work that passed: "
-            + "\([$e2e.results[]?.passed[]?] | length). The whole set runs after the merge, once "
-            + "for several tasks."
      elif $e2e.status == "waiting"
        then "The end-to-end tests have not run yet: the review accepted findings, and the tests "
             + "run once a review accepts none."
@@ -770,6 +752,7 @@ review_summary() {
            elif $e2e.kept != null
              then "", "Kept from an earlier run of this task: only documents have changed since "
                   + "the tests passed."
+           elif $e2e.chosen == true then "", "The tests of the area of this work alone."
            else empty end) end),
     "",
     "Findings: \($raw.findings | length) reported, "

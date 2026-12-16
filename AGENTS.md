@@ -38,7 +38,9 @@ CodingStandards/
 │   ├── agents/                #   copied into .claude/agents/; agents.conf into .claude/
 │   ├── self-improve/          #   tools of /self-improve; never copied into a measured project
 │   └── qa/                    #   the form of the project's qa/test-cases.md
-└── tools/mdwrap.py            # line breaks of the Markdown at 100 columns: check, fill
+└── tools/
+    ├── mdwrap.py              # line breaks of the Markdown at 100 columns: check, fill
+    └── release.sh             # tags and publishes a release with its notes
 ```
 
 Only the language standards and `gates.sh` and `e2e.sh` of `templates/review/project/` know a
@@ -80,9 +82,10 @@ shorter; where the new act worse, or nothing was compared, it is not merged.
 - A rule stands in its guide in words; its BAD/GOOD example stands in
   `standards/examples/<guide>.md`, and the rule points at it by number
 - The rule in one sentence stands in `standards/checklists/<guide>.md`
-- Every change raises `VERSION` in its own commit and is tagged `v<version>` at the merge: major
-  where a project must act by hand when it updates, minor where a rule or a script's behaviour
-  changes, patch for the rest
+- Changes made in one piece of work are one release, however many tasks it closes: the last of them
+  raises `VERSION` once, and after the merge `tools/release.sh <notes.md>` tags and publishes it.
+  Major where a project must act by hand when it updates, minor where a rule or a script's
+  behaviour changes, patch for the rest
 
 ## Adding New Standards
 
