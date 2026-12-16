@@ -9837,6 +9837,10 @@ if [ -x "$guard" ]; then
   merge="{\"command\": \"gh pr merge 5 --squash\"}"
   AT="$PWD/own" guarded "$merge"
   check "nothing is merged that the unseen cases did not pass" 2 "unseen.py" $? guard.log
+  AT="$PWD/own" guarded '{"command": "git push github HEAD:master"}'
+  check "nor pushed to the base branch past the pull request" 2 "unseen.py" $? guard.log
+  AT="$PWD/own" guarded '{"command": "git push -u github a-branch"}'
+  holds "a branch of its own is pushed freely" [ $? -eq 0 ]
   mkdir own/.git/unseen && touch "own/.git/unseen/$(git -C own rev-parse 'HEAD^{tree}')"
   AT="$PWD/own" guarded "$merge"
   holds "once they did, it is" [ $? -eq 0 ]

@@ -29,7 +29,8 @@ if [ -n "$path" ]; then
   of_standards "$folder" || exit 0
 else
   command="$(field .tool_input.command | tr '\n' ';')"
-  if grep -qE '\bgh pr (create|merge)\b' <<<"$command"; then
+  merges='\bgh pr merge\b|\bgh api [^;]*pulls/[0-9]+/merge|\bgit( -C [^ ]+)? push [^;&|]*\b(master|main)\b'
+  if grep -qE "\\bgh pr create\\b|$merges" <<<"$command"; then
     if grep -qE 'gh pr .*(-R|--repo)[ =]' <<<"$command"; then
       grep -qE 'gh pr .*(-R|--repo)[ =]["'\'']?[^ ]*CodingStandards(["'\'' ;]|$)' <<<"$command"
     else
@@ -59,7 +60,7 @@ if [ "$runs" != runs ]; then
 fi
 if [ -n "$(git config --get standards.issues)" ]; then
   # What is merged has passed the gate against a change that fits one case, as it is now.
-  grep -qE '\bgh pr merge\b' <<<"${command:-}" || exit 0
+  grep -qE "${merges:-^$}" <<<"${command:-none}" || exit 0
   at="$(field .cwd)"
   of_standards "$at" && [ -f "$(cd "$at" && cd "$(git rev-parse --git-common-dir)" && pwd \
     )/unseen/$(git -C "$at" rev-parse 'HEAD^{tree}')" ] && exit 0

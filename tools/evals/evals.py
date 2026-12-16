@@ -11,8 +11,8 @@ Usage: tools/evals/evals.py <cases.json, or a folder of such files> [options]
   --against <revision>     the same cases on these too: the change is this difference
   --trials <n>             3 by default
   --only <text>            the cases whose id holds it
-  --most <tokens>          200000 by default: no trial starts once they are spent. More is the
-                           user's to allow: what is left of their limit is for their own work
+  --most <tokens>          200000 by default: no trial starts once they are spent, and those
+                           that run then go on to their end. More is the user's to allow: what is left of their limit is for their own work
   --model <name>           claude-opus-5-5 by default, the model the projects run on
   --record <folder>        one trial of each case, two more where it fails; right in most of
                            them is right. Writes <folder>/<id of the texts>.json
@@ -214,6 +214,9 @@ def main():
     finally:
         shutil.rmtree(work, ignore_errors=True)
     if spending.used >= spending.most:
+        for (name, side), trials in results.items():
+            known = [right for right in trials if right is not None]
+            print(f"{sum(known)}/{len(known)}  {name}  on {side}")
         sys.exit(f"STOPPED: {spending.used} tokens are spent, the most was {spending.most}")
     if any(right is None for trials in results.values() for right in trials):
         sys.exit("NO RESULT: the command line gave no answer in some trials; CLAUDE names another")
