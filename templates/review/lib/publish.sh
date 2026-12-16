@@ -703,6 +703,26 @@ NOT_GREEN="$(jq -nr --argjson wanted "$LOOP_WANTED" --argjson seen "$LOOP_CHECKS
   waiting "a status of the loop at $HEAD_COMMIT is not green on $PR_URL — $NOT_GREEN; "\
 "pr-post.sh statuses posts them again"
 
+# M11: what was done is what the task asked for (as-asked.py). It costs a call of a model, so it
+# comes last, and a pass is kept for the same work and the same task.
+WHAT_WAS_ASKED=("$TASK_FILE")
+while IFS= read -r REPORT; do
+  [ ! -s "$REPORT" ] || WHAT_WAS_ASKED+=("$REPORT")
+done < <(qa_records_of "$TASK_ID" | jq -r '.[-1].run // empty | . + "/report.md"')
+ASKED_KEY="$( { printf '%s\n' "$FINGERPRINT" "$MERGE_BASE"; cat "${WHAT_WAS_ASKED[@]}"; } \
+  | sha256_stdin)"
+ASKED_PASSED=".review/runs/as-asked/$ASKED_KEY"
+if [ ! -f "$ASKED_PASSED" ]; then
+  "$LIB_DIR/as-asked.py" "${WHAT_WAS_ASKED[@]}" --from "$MERGE_BASE"
+  case $? in
+    0) mkdir -p "${ASKED_PASSED%/*}" && : >"$ASKED_PASSED" ;;
+    3) refuse M11 "the work is not what $TASK_ID asks for: see above — do what is missing as it is "\
+"asked; a part that needs a task of its own is proposed to the user before the merge, and only "\
+"they change what was asked" ;;
+    *) fail "whether the work is what $TASK_ID asks for is not known; as-asked.py says why above" ;;
+  esac
+fi
+
 # What /qa put off until after the merge, read before it: the merge may leave this checkout
 # on the base branch.
 AFTER_MERGE="$(qa_after_merge_items "$TASK_ID")" || \

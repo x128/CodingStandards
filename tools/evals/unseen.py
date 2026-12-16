@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """unseen.py: the gate before a change of these standards is merged: does it cure the cause, or
-only the case it was made for?
+only the case it was made for, and is it what the issue asked for?
 
 Usage, on the committed change: tools/evals/unseen.py <issue.md> [--base <revision>]
+       [--evidence <file>]...
+  0. as-asked.py looks in the change for each thing the issue asks for.
   1. overfit.py reads the issue and the diff from the base (default: the upstream's master).
   2. Where an agent's texts change, a model that sees the issue and not the change writes five
      cases: three others of the same cause, two neighbours where the change must do nothing. They
@@ -114,16 +116,24 @@ def main():
     options = argparse.ArgumentParser(description=__doc__,
                                       formatter_class=argparse.RawDescriptionHelpFormatter)
     options.add_argument("issue")
+    options.add_argument("--evidence", action="append", default=[], type=os.path.abspath,
+                         help="a record of checks made outside the code")
     options.add_argument("--base", default="@{upstream}")
     asked = options.parse_args()
     if git("status", "--porcelain"):
         overfit.no_verdict("commit the change first: what is judged is what is merged")
     issue = pathlib.Path(asked.issue).read_text()
     base = git("merge-base", asked.base, "HEAD")
+    lib = ROOT / "templates/review/lib"
+    asked_for = subprocess.run([sys.executable, str(lib / "as-asked.py"),
+                                str(pathlib.Path(asked.issue).resolve()), *asked.evidence,
+                                "--from", base], cwd=ROOT)
+    if asked_for.returncode:
+        sys.exit(asked_for.returncode)
     with tempfile.NamedTemporaryFile("w", suffix=".diff") as diff:
         diff.write(git("diff", base, "HEAD"))
         diff.flush()
-        read = subprocess.run([sys.executable, str(ROOT / "templates/review/lib/overfit.py"),
+        read = subprocess.run([sys.executable, str(lib / "overfit.py"),
                                asked.issue, diff.name])
     if read.returncode:
         sys.exit(read.returncode)

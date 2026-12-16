@@ -107,6 +107,14 @@ printf "%%s\\t%%s\\n" "${DU_KB:-0}" .review/runs
   >"$WORK/df-bin/du" && chmod +x "$WORK/df-bin/du" || { echo "setup failed: du"; exit 1; }
 export PATH="$WORK/df-bin:$PATH"
 export E2E_REPEAT_PAUSE=0
+# What as-asked.py is told by its model before a merge: all that was asked is done. A case that
+# needs another answer writes it into ASKED_ANSWER.
+export ASKED_ANSWER="$WORK/asked.json" OVERFIT_CMD='cat "$ASKED_ANSWER"'
+asked_is() {
+  jq -n --arg state "$1" '{asked: [{thing: "the order", state: $state, where: "a.sh:1"}]}' \
+    >"$ASKED_ANSWER"
+}
+asked_is done
 # The runs of the end-to-end tests meet in DEVICE_LOCK_DIR to hold a platform (e2e-gate.sh):
 # here a folder of this test, so that nothing is written outside it.
 export DEVICE_LOCK_DIR="$WORK/devices"
@@ -5453,6 +5461,12 @@ holds "the description lists the runs" \
 holds "and the time of each stage" jq_true '.[0].body | split("### Time")[1]
   | contains("| Stage | Runs |") and contains("| Review | ") and contains("| End-to-end tests | ")
     and contains("| Checks at a landing | ") and contains("| /qa | ")' "$GH_STATE/prs.json"
+asked_is otherwise
+publish "work that is not what was asked is not merged" 3 "M11: the work is not what T-001" --check
+says "and what it did otherwise is named" "otherwise the order" "$WORK/out.log"
+echo "no" >"$ASKED_ANSWER"
+publish "with no verdict nothing is merged either" 1 "is not known" --check
+asked_is "done"
 publish "--check at pr says ready" 0 "ready to merge: https://example.test/pull/1" --check
 holds "--check merges nothing" not gh_called "pr merge"
 printf '# Tracker\n\n- T-001 done\n' >TASK_TRACKER.md

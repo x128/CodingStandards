@@ -35,6 +35,8 @@ record of its check among what you were given counts; a bare claim does not.
 - "otherwise": something else is done in its place: the opposite or another \
 order, a narrower case, a weaker condition. Name what whoever asked does not get; if you cannot, \
 it is done. A reason given in the code, a comment, a commit or a report does not turn it into done.
+A criterion whose `verified_by` begins with "after the merge:" or "regression:" is put off by the \
+project's rules: leave it out.
 Only words of the task itself, where the one who asked agreed to leave it out or change it, do.
 3. `where`: the file and the line, or the words of the task, that settle it. Look in the code \
 before you write "missing".
