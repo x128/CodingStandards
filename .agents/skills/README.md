@@ -16,7 +16,7 @@ it.
 | [document](./document/SKILL.md) | `/document` | Write a document of a module or of the system in `docs/` |
 | [self-document](./self-document/SKILL.md) | `/self-document` | Move explanations from comments into names, types, checks and tests |
 | [theory](./theory/SKILL.md) | `/theory` | Write THEORY.md: where the project's concepts come from |
-| [maintain](./maintain/SKILL.md) | `/maintain` | Run the task loop on one task at a time, or set it up |
+| [next](./next/SKILL.md) | `/next`, `/next T-014`, `/next <words>` | Take the next task, that one, or what the words say, through the task loop; or set the loop up |
 | [new-project](./new-project/SKILL.md) | `/new-project` | Plan a new project before any code: questions, requirements, plan, tracker, AGENTS.md |
 | [system-analyst](./system-analyst/SKILL.md) | `/system-analyst` | Write, restore and sort out the requirements of a project on any level |
 | [groom](./groom/SKILL.md) | `/groom` | Groom an epic before its work starts, or after a change the plan rests on: its tasks and their exit criteria, with the user |

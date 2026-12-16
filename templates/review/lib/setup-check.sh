@@ -17,7 +17,7 @@
 #   - `.review/land.conf` with a LANDING line of a known level — setup step 5 writes one,
 #     so a file without it was not filled; `.review/review-policy.md`, the decision logs
 #     and the golden set;
-#   - the two subagents and `.claude/agents.conf`; the skill /maintain linked;
+#   - the two subagents and `.claude/agents.conf`; the skill /next linked;
 #   - `.gitignore` keeping out the runs and the task file;
 #   - `.claude/settings.json`: below LANDING=merge the deny list on git, at merge no line
 #     that denies git or gh — the full cycle gives the agent both;
@@ -96,7 +96,7 @@ fi
 for file in .review/review-policy.md .review/decisions/findings.jsonl \
   .review/decisions/tasks.jsonl .review/decisions/escalations.jsonl .review/eval/golden.jsonl \
   .claude/agents/reviewer.md .claude/agents/maintainer.md .claude/agents.conf \
-  .claude/skills/maintain/SKILL.md; do
+  .claude/skills/next/SKILL.md; do
   need_file "$file"
 done
 
@@ -127,7 +127,7 @@ if landing_publishes "$LEVEL"; then
   for file in AGENTS.md .gitignore .review/gates.sh .review/e2e.sh .review/land.conf \
     .claude/settings.json \
     .claude/agents/reviewer.md .claude/agents/maintainer.md .claude/agents.conf \
-    .claude/skills/maintain; do
+    .claude/skills/next; do
     [ ! -e "$file" ] || git ls-files --error-unmatch -- "$file" >/dev/null 2>&1 \
       || missing "$file is not committed"
   done

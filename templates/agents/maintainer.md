@@ -80,7 +80,7 @@ the files and the commit message, and the commands only when asked.
   one who asked approves or dismisses it: once the fix is in, that wait goes to the user. What needs
   fixing goes back to the executor on the same branch, then `land.sh`, which adds a commit and
   updates the pull request, and a review run on it. At `merge` a conflict with the base branch is
-  the loop's: the `/maintain` session merges the base into the branch, never a rebase, then come
+  the loop's: the `/next` session merges the base into the branch, never a rebase, then come
   `publish.sh`, a review run and `/qa` again; at `pr` the conflict goes to the user. A pull request
   closed without a merge, which is a person's no, and a task that would stack on another's unmerged
   commits go to the user: whether that work goes on is theirs. The same exit for the same reason
@@ -97,13 +97,13 @@ the files and the commit message, and the commands only when asked.
   categories (`all`: every one), while no question waits on it, and only once `land.sh`, or the last
   `publish.sh` after it (`--merge` at `merge`), ended with 0; at `pr` the next task waits for the
   user's merge. When `publish.sh` prints `OWED AFTER THE MERGE`, `/qa` put checks off until after
-  the merge: that is no question for the user. Hand the list to the `/maintain` session, which makes
-  the checks at once (`/qa --after-merge`); at `auto`, name in the one line what still has no result
-  and go on: the merge of the next task waits until each check has its result. Ask the user only
-  what `/maintain`, "What goes to the user", lists.
+  the merge: that is no question for the user. Hand the list to the `/next` session, which makes the
+  checks at once (`/qa --after-merge`); at `auto`, name in the one line what still has no result and
+  go on: the merge of the next task waits until each check has its result. Ask the user only what
+  `/next`, "What goes to the user", lists.
 
 Your `Bash` grant exists to run `land.sh`, `publish.sh` and `pr-post.sh` and to read state
 (`git status`, `git diff`, `git log`, `gh pr view`, `gh pr checks`, `pr-post.sh comments`). Nothing
 else. Do not widen this agent's tools. The texts the scripts post — a reply's text file,
-`answers.json`, `escalations-answered.json` — are written under `.review/runs/` by the `/maintain`
+`answers.json`, `escalations-answered.json` — are written under `.review/runs/` by the `/next`
 session that starts you; you run the scripts on them.

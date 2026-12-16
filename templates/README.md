@@ -24,7 +24,7 @@ review goes on. With no network it says nothing.
 
 ## Install
 
-Run `/maintain --init`, or follow [setup.md](./review/lib/setup.md), which `setup-check.sh` prints
+Run `/next --init`, or follow [setup.md](./review/lib/setup.md), which `setup-check.sh` prints
 while a part is missing.
 
 What that gets you, and what still needs your judgment:
@@ -44,11 +44,11 @@ What that gets you, and what still needs your judgment:
    deny list of the `git` and `gh` commands that write, and the three scripts allowed to write. At
    the full cycle, without the `git` and `gh` lines of its `deny`, and with git and `gh` allowed as
    a whole.
-6. **Set `LANDING` in `.review/land.conf`** from the answer to "Who writes to git".
-   `/maintain --init` does this, and items 1 and 5.
+6. **Set `LANDING` in `.review/land.conf`** from the answer to "Who writes to git". `/next --init`
+   does this, and items 1 and 5.
 
-Run it from the project root. `/maintain` writes the task file itself; for a
-manual pass, start from the template:
+Run it from the project root. `/next` writes the task file itself; for a manual pass, start from the
+template:
 
 ```bash
 cp .review/task.example.json .review/current-task.json   # then fill in id, scope, exit_criteria
@@ -87,12 +87,12 @@ and needs no override.
 | `review/lib/e2e-gate.sh` | submodule | The end-to-end tests: runs `.review/e2e.sh` once per platform the tree ships, or records that the change does not reach the app, and writes the result the review and the landing read; not overridable |
 | `review/lib/common.sh` | submodule | Tree fingerprint, fail-closed counts, config read as data, branch, remote and base branch, the conditions `land.sh` and `publish.sh` share |
 | `review/lib/selftest.sh` | submodule | `autotests.sh`, `review.sh`, `land.sh`, `publish.sh`, `pr-post.sh` and the root's `update.sh` on throwaway repositories with fixed answers; run after changing any of them, the schemas or the decision rules |
-| `review/lib/setup-check.sh` | submodule | Whether the loop is set up, over the whole set it needs to run, naming each part that is missing; `/maintain` runs it before task work |
+| `review/lib/setup-check.sh` | submodule | Whether the loop is set up, over the whole set it needs to run, naming each part that is missing; `/next` runs it before task work |
 | `review/lib/setup.md` | submodule | The steps of the setup, which `setup-check.sh` prints while a part is missing |
 | `review/lib/update.sh` | submodule | Hands over to `update.sh` at the root of the standards, for the revisions that kept the update here |
 | `review/lib/device.sh` | submodule | The hold on a platform for a check that drives a device by hand: take, switch a device off, release, and who holds each platform |
 | `review/lib/number.sh` | submodule | The number of a new case or task, one that no branch and no copy of the project has: `case` or `task`; at `pr` and `merge` `land.sh` and `publish.sh` refuse a number that is taken |
-| `review/lib/standstill.sh` | submodule | A hook that `/maintain` and the skill that changes the standards carry: tells a session that it stood still for hours, or asked the same the third time |
+| `review/lib/standstill.sh` | submodule | A hook that `/next` and the skill that changes the standards carry: tells a session that it stood still for hours, or asked the same the third time |
 | `review/lib/standards-issue.sh` | submodule | Files an issue about the standards in the private repository that the git setting `standards.issues` names |
 | `review/lib/as-asked.py` | submodule | Before a merge: a model that saw neither the conversation nor the report looks for each thing the task asks for in the change and the code; `publish.sh` merges nothing without it |
 | `review/lib/overfit.py` | submodule | The gate against a change of the standards that fits one case: a model that saw no conversation names other situations of the cause; `standards-issue.sh` files nothing without it |

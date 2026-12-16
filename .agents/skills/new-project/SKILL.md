@@ -166,8 +166,8 @@ a later one.
 
    A diagram in ASCII, the components, the key interfaces.
    ```
-3. `/maintain --init` sets the task loop up and makes the first commit, with every file of this
-   skill in it. No product code is in it.
+3. `/next --init` sets the task loop up and makes the first commit, with every file of this skill in
+   it. No product code is in it.
 
 ## Allowed Prompts
 - Read the project and the standards; write `requirements/`, `PLAN.md`, `TASK_TRACKER.md`,

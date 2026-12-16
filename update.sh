@@ -41,6 +41,9 @@
 # A path into the standards that a file of the project names and that the new revision no longer
 # has is listed with its line: a pointer to nothing is no rule.
 #
+# The links of the skills, where the project has them, follow: one to a skill the standards no
+# longer have is removed, and a skill new in them is linked. One the project dropped stays dropped.
+#
 # The update is a task of its own for the loop: its scope is the standards' folder and the
 # files carried outside .review/. land.sh takes the loop's settings under .review/ into
 # that task's commit as this script left them, and in no other shape (carried_settings,
@@ -259,6 +262,20 @@ done < <(copied_out "$HERE" "$NEW")
 # A moved file is new to the tree also where the carry left its words as they were.
 for file in ${MOVED[@]+"${MOVED[@]}"}; do
   [[ " ${CARRIED[*]:-} " == *" $file "* ]] || CARRIED+=("$file")
+done
+# The skills: a folder of links to them in the project follows what the standards have.
+skills_at() { git -C "$HERE" ls-tree --name-only "$1:.agents/skills" 2>/dev/null | grep -v '\.md$'; }
+for folder in .agents/skills .claude/skills; do
+  links="$(find "$folder" -maxdepth 1 -type l -lname "../../$HERE/.agents/skills/*" 2>/dev/null)"
+  [ -n "$links" ] || continue
+  while IFS= read -r link; do
+    [ -e "$link" ] || { rm -f "$link" && CARRIED+=("$link — the standards no longer have it"); }
+  done <<<"$links"
+  while IFS= read -r skill; do
+    [ -z "$skill" ] || [ -e "$folder/$skill" ] || [ -L "$folder/$skill" ] \
+      || { ln -s "../../$HERE/.agents/skills/$skill" "$folder/$skill" \
+        && CARRIED+=("$folder/$skill"); }
+  done < <(comm -13 <(skills_at "$OLD" | sort) <(skills_at "$NEW" | sort))
 done
 DROPPED="$(git -C "$HERE" diff --no-renames --diff-filter=D --name-only "$OLD" "$NEW" -- \
   templates/review/project templates/agents 2>/dev/null \

@@ -68,7 +68,7 @@ fi
 cd "$PROJECT_ROOT" || exit 1
 
 # Whether the project's copy of the standards is behind their origin, so that the loop learns it
-# is time for the update (/maintain, "What goes to the user"; update.sh). Only where
+# is time for the update (/next, "What goes to the user"; update.sh). Only where
 # the standards are a repository inside the project. With no network, or nothing new, nothing is
 # said. No stop: the run goes on, so the line is no turn line (turn, common.sh) and comes
 # before the run's own. The fetch never asks for a password, and where `timeout` is there it is
@@ -99,7 +99,7 @@ REVIEW_DIR=".review"
 # Project-owned. No sensible default exists — these encode the stack and the taste.
 for required in "${NEEDED[@]}"; do
   if [ ! -f "$REVIEW_DIR/$required" ]; then
-    echo "missing $REVIEW_DIR/$required — run /maintain --init, or copy" >&2
+    echo "missing $REVIEW_DIR/$required — run /next --init, or copy" >&2
     echo "  $(cd "$LIB_DIR/../project" 2>/dev/null && pwd)/. into $REVIEW_DIR/" >&2
     exit 1
   fi

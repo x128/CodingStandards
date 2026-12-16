@@ -121,7 +121,7 @@ export DEVICE_LOCK_DIR="$WORK/devices"
 
 fail_setup() { echo "setup failed: $1"; exit 1; }
 
-# One pass of the loop over the work, as /maintain makes it: the autotests and, where they are
+# One pass of the loop over the work, as /next makes it: the autotests and, where they are
 # green, the review. It ends with the code of the step that ended it, and its log holds both.
 # --threshold is the review's alone; what passes a stop, and --again, is for the autotests, which
 # meet the stop first. LOOP_LIB is the folder of other scripts than these.
@@ -9158,7 +9158,7 @@ fi
 # Whether the loop is set up is told over the whole set it needs (setup-check.sh), never by
 # one file. set_up_project <folder> <LANDING> makes a project with all of it, committed, and
 # with no requirements, plan or tracker, which the loop does not need; a case then takes a
-# part away. The templates are the ones /maintain --init copies.
+# part away. The templates are the ones /next --init copies.
 TEMPLATES="$LIB_DIR/.."
 set_up_project() {
   local dir="$1" level="$2" file
@@ -9167,7 +9167,7 @@ set_up_project() {
     cd "$dir" || exit 1
     git init -q -b main && git config user.email selftest@example.com \
       && git config user.name selftest || exit 1
-    mkdir -p .review .claude/agents .claude/skills/maintain || exit 1
+    mkdir -p .review .claude/agents .claude/skills/next || exit 1
     cp -r "$TEMPLATES/project/." .review/ || exit 1
     for file in decisions/findings decisions/tasks decisions/escalations eval/golden; do
       : >".review/$file.jsonl"
@@ -9178,7 +9178,7 @@ set_up_project() {
     printf 'LANDING=%s\n' "$level" >.review/land.conf
     cp "$TEMPLATES/../agents/reviewer.md" "$TEMPLATES/../agents/maintainer.md" .claude/agents/ \
       && cp "$TEMPLATES/../agents/agents.conf" .claude/ || exit 1
-    printf -- '---\nname: maintain\n---\n' >.claude/skills/maintain/SKILL.md
+    printf -- '---\nname: next\n---\n' >.claude/skills/next/SKILL.md
     printf '%s\n' .review/runs/ .review/current-task.json >.gitignore
     printf '## How the code is made\n\n- Who writes to git: full cycle up to the main branch\n' \
       >AGENTS.md
@@ -9592,6 +9592,8 @@ git init -q --bare -b main "$update_origin" && git clone -q "$update_origin" \
     && cp -R "$LIB_DIR" templates/review/lib && cp "$LIB_DIR/../../../update.sh" . \
     && cp -R "$LIB_DIR/../../../.githooks" . && cp "$LIB_DIR/../../../VERSION" . \
     && printf 'one\n' >templates/agents/role.md \
+    && mkdir -p .agents/skills/before .agents/skills/stays .agents/skills/unwanted \
+    && touch .agents/skills/{before,stays,unwanted}/SKILL.md \
     && mkdir docs && printf 'a\n' >docs/gone.md && printf 'b\n' >docs/stays.md \
     && printf '# stub\nexit 1\n' >templates/review/project/gates.sh \
     && printf '{"permissions": {"allow": ["Bash(a)"]}}\n' \
@@ -9620,12 +9622,15 @@ cp "$fix_project/qa/test-cases.md" qa/ && cp "$WORK/e2e.green" .review/e2e.sh \
     -e 's/^OLD_NAME=1/OLD_NAME=2/' -e '/^MIN_FREE_GB=/d' \
     CodingStandards/templates/review/project/land.conf >.review/land.conf \
   && printf '.review/runs/\n.review/T-*.json\n' >.gitignore \
+  && mkdir -p .claude/skills/own && touch .claude/skills/own/SKILL.md \
+  && ln -s ../../CodingStandards/.agents/skills/before .claude/skills/before \
+  && ln -s ../../CodingStandards/.agents/skills/stays .claude/skills/stays \
   && printf '%s\n' 'Read CodingStandards/docs/stays.md' 'and [it](CodingStandards/docs/gone.md).' \
     'CodingStandards/docs/never.md was never there' >AGENTS.md \
   && git -c advice.addEmbeddedRepo=false add -A && git commit -q -m start \
   || fail_setup "update-project files"
 printf '{"id": "T-001", "title": "The standards", "category": "chore", '\
-'"scope": ["CodingStandards", ".claude/agents/*", ".claude/agents.conf"], "exit_criteria": [{"text": "the standards '\
+'"scope": ["CodingStandards", ".claude/agents/*", ".claude/agents.conf", ".claude/skills/*"], "exit_criteria": [{"text": "the standards '\
 'are the newest", "verified_by": "manual: read the submodule"}]}' >.review/T-001.json
 printf '{"task": "T-001", "failures": []}' >.review/runs/0-qa-T-001/qa.json
 update_lib=CodingStandards/templates/review/lib
@@ -9660,6 +9665,7 @@ cp "$WORK/update.e2e" .review/e2e.sh
     && printf '{}\n' >templates/review/project/new.example.json \
     && : >templates/review/project/empty.example.json \
     && git rm -q templates/review/project/old.example.json docs/gone.md \
+    && git mv .agents/skills/before .agents/skills/after \
     && printf '%s\n' '# The threshold' THRESHOLD=major '# The paths' 'E2E_PATHS="app/*"' \
       '# The level' LANDING=off 'E2E_TRIES=3' '#' '#' '#' '# The runs' ASK_AFTER_RUNS=7 \
       NEW_NAME=1 MIN_FREE_GB=20 >templates/review/project/land.conf \
@@ -9678,6 +9684,15 @@ says "a changed role is carried" "     .claude/agents/role.md" "$WORK/update.log
 says "a path the project names and the standards no longer have is named with its line" \
   "     AGENTS.md:2: CodingStandards/docs/gone.md" "$WORK/update.log"
 never_says "one that is still there is not" "docs/stays.md" "$WORK/update.log"
+holds "the link of a skill that has another name now is there under it" \
+  test -f .claude/skills/after/SKILL.md
+holds "and the link to nothing is gone" not test -L .claude/skills/before
+says "the update names the link it made" "     .claude/skills/after" "$WORK/update.log"
+says "and the one it removed" "     .claude/skills/before — " "$WORK/update.log"
+holds "the other skills stay as they were" test -f .claude/skills/stays/SKILL.md \
+  -a -f .claude/skills/own/SKILL.md
+holds "one the project does not have stays away" not test -e .claude/skills/unwanted
+holds "and a folder of links the project does not have is not made" not test -e .agents
 never_says "nor one that never was" "docs/never.md" "$WORK/update.log"
 says "a new template is copied" "     .review/new.example.json" "$WORK/update.log"
 says "the settings are carried" "     .review/land.conf" "$WORK/update.log"

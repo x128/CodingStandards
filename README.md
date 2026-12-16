@@ -75,11 +75,10 @@ Do the next task.
 ```
 
 Any request for task work starts a full run of the loop (autotests, review, triage, fix rounds,
-landing), not just an edit. The agent starts the skill `/maintain` for it by the skill's
-description, so you do not type `/maintain`: "next task", "do T-014" and "continue" start it as
-well.
+landing), not just an edit. The agent starts the skill `/next` for it by the skill's description, so
+you do not type `/next`: "next task", "do T-014" and "continue" start it as well.
 
-A run goes the full cycle, `merge`, unless you say that you want less; `/maintain --init` writes
+A run goes the full cycle, `merge`, unless you say that you want less; `/next --init` writes
 it to `.review/land.conf`:
 
 - `merge`: the loop commits on a branch, pushes it, opens a pull request before the autotests — the
@@ -140,7 +139,7 @@ CodingStandards/
 │       ├── document/
 │       ├── groom/
 │       ├── loss-check/
-│       ├── maintain/
+│       ├── next/
 │       ├── new-project/
 │       ├── policy/
 │       ├── qa/
