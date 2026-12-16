@@ -106,10 +106,16 @@ versions names `diff -ru`. Before any project sees the change:
 
 **What agents do** on a message or at a step: `tools/evals/evals.py <cases>`, its header says how.
 The cases are in the private repository, `evals/*.json`: each is a failure that was seen, in the
-words that were said, or its neighbour where the same must not happen. The new case fails on the
+words that were said, or its neighbour where the same must not happen. They show that the failure
+was there, not that its cause is gone: the text was written to them. The new case fails on the
 standards before the change, or it shows nothing; then `--against <before>` shows both. Read the
 transcripts of what failed before believing a grade. The whole set runs once on the final text with
 `--record`, and what no longer fails stays in it.
+
+**The gate against a change that fits one case**: `tools/evals/unseen.py <issue.md>`, on the
+committed change, before its merge, which waits for it. Another model writes cases from the cause
+alone, and they run before and after the change. Do not read them; a change that fails goes back to
+its cause, and the next run writes new ones.
 
 **What they build or refactor**, where no such case can show it: [projects.md](./projects.md).
 

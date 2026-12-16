@@ -9764,11 +9764,18 @@ case "$1 $2" in
 esac
 GH
 chmod +x bin/gh && echo "What happened." >body.md
+says_of() { # says_of <cause> <stopped>... — the answer of the model of overfit.py
+  local cause="$1"; shift
+  printf '%s\n' "$@" | jq -R '{situation: "s", why: "w", stopped: (. == "true")}' \
+    | jq -s --arg cause "$cause" '{cause: $cause, elsewhere: ., only_the_case: "", back: "B"}' \
+    >gate.json
+}
+says_of "a script" true true false
 issue() { # issue <repository set or -> <visibility> <argument>...
   local set="$1" seen="$2"; shift 2
   [ "$set" = - ] && export GIT_CONFIG_COUNT=0 || export GIT_CONFIG_COUNT=1
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_KEY_0=standards.issues GIT_CONFIG_VALUE_0="$set" \
-    SEEN="$seen" PATH="$PWD/bin:$PATH" "$lib/standards-issue.sh" "$@" >issue.log 2>&1
+    OVERFIT_CMD="cat gate.json" SEEN="$seen" PATH="$PWD/bin:$PATH" "$lib/standards-issue.sh" "$@" >issue.log 2>&1
   local code=$?; unset GIT_CONFIG_COUNT; return "$code"
 }
 issue - PRIVATE "A title" body.md
@@ -9784,14 +9791,24 @@ check "an issue is filed" 0 "issues/8" $? issue.log
 says "with the version of the standards" "The standards: $(cat "$lib/../../../VERSION")" gh.log
 issue o/private PRIVATE --to 7 body.md
 check "the same cause again goes to its issue" 0 "issues/8" $? issue.log
-says "as a comment" "comment" gh.log
+says "as its text, not as a comment" "edit" gh.log
+rm gh.log; says_of "a script" true false false; issue o/private PRIVATE "A title" body.md
+check "an issue that fits one case is not filed" 1 "answers one case" $? issue.log
+says "and the gate says where to look" "ONE CASE — it stops 1 of 3 other situations. B" issue.log
+says_of "Retold: it did not think" true true true; issue o/private PRIVATE --to 7 body.md
+check "nor is a case retold, however much it stops" 1 "answers one case" $? issue.log
+says_of "a script" true true; issue o/private PRIVATE "A title" body.md
+check "with an answer cut short there is no verdict" 1 "gave no verdict" $? issue.log
+echo "I cannot" >gate.json; issue o/private PRIVATE "A title" body.md
+check "nor with one that is no JSON" 1 "gave no verdict" $? issue.log
+holds "and none of them was sent" [ ! -e gh.log ]
 issue o/private PRIVATE "A title" none.md
 check "an empty body is not sent" 1 "empty or not there" $? issue.log
 
 guard="$lib/../../../.claude/hooks/by-self-improve.sh"
 if [ -x "$guard" ]; then
   guarded() { # guarded <the call's input> [<agent>]
-    jq -n --argjson input "$1" --arg agent "${2:-}" '{tool_input: $input, agent_id: $agent,
+    jq -n --argjson input "$1" --arg agent "${2:-}" --arg at "${AT:-}" '{tool_input: $input, agent_id: $agent, cwd: $at,
       transcript_path: "session.jsonl"}' | GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=standards.issues \
       GIT_CONFIG_VALUE_0="${SET-o/private}" GIT_CONFIG_GLOBAL=/dev/null "$guard" >guard.log 2>&1
   }
@@ -9816,6 +9833,24 @@ if [ -x "$guard" ]; then
   holds "an agent of the session is held by its assignment" [ $? -eq 0 ]
   echo "$started" >>session.jsonl; guarded "$change"
   holds "with the skill running they are" [ $? -eq 0 ]
+  git -C own -c user.name=t -c user.email=t@t commit -q --allow-empty -m one
+  merge="{\"command\": \"gh pr merge 5 --squash\"}"
+  AT="$PWD/own" guarded "$merge"
+  check "nothing is merged that the unseen cases did not pass" 2 "unseen.py" $? guard.log
+  mkdir own/.git/unseen && touch "own/.git/unseen/$(git -C own rev-parse 'HEAD^{tree}')"
+  AT="$PWD/own" guarded "$merge"
+  holds "once they did, it is" [ $? -eq 0 ]
+  echo 1 >own/new && git -C own add new \
+    && git -C own -c user.name=t -c user.email=t@t commit -qm two
+  AT="$PWD/own" guarded "$merge"
+  check "and a change made after it passes anew" 2 "unseen.py" $? guard.log
+  holds "cases that stay wrong, a gain of none and a broken neighbour fail" python3 -c "
+import sys; sys.path.insert(0, '$lib/../../../tools/evals'); from unseen import judge
+one = lambda *c: [(n, b == '1', a == '1') for n, (b, a) in zip(
+    ('cause-1', 'cause-2', 'cause-3', 'neighbour-1', 'neighbour-2'), c)]
+assert not judge(one('01', '01', '00', '11', '11')) and not judge(one('01', '11', '00', '00', '11'))
+assert judge(one('01', '00', '00', '11', '11')) and judge(one('11', '11', '00', '11', '11'))
+assert judge(one('01', '01', '01', '10', '11'))"
   SET="" guarded "$change"
   check "but not without the private repository" 2 "standards.issues" $? guard.log
   echo '{"type":"system","subtype":"compact_boundary"}' >>session.jsonl; guarded "$change"

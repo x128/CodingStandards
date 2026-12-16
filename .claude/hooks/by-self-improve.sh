@@ -57,7 +57,16 @@ if [ "$runs" != runs ]; then
 " Start it with what the user asked, then go on as it says." >&2
   exit 2
 fi
-[ -n "$(git config --get standards.issues)" ] && exit 0
+if [ -n "$(git config --get standards.issues)" ]; then
+  # What is merged has passed the gate against a change that fits one case, as it is now.
+  grep -qE '\bgh pr merge\b' <<<"${command:-}" || exit 0
+  at="$(field .cwd)"
+  of_standards "$at" && [ -f "$(cd "$at" && cd "$(git rev-parse --git-common-dir)" && pwd \
+    )/unseen/$(git -C "$at" rev-parse 'HEAD^{tree}')" ] && exit 0
+  echo "This change has not passed tools/evals/unseen.py <issue.md>: it may cure only the case it"\
+" was made for. Run it on the branch, committed, and merge from that checkout." >&2
+  exit 2
+fi
 echo "/self-improve works only with the private repository for the issues about the standards."\
 " Ask the user which it is, then: git config --global standards.issues <owner>/<repository>" >&2
 exit 2

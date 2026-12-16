@@ -17,6 +17,17 @@ No text agents read is changed on a guess: before the merge it is shown what age
 before the change and with the text after. A reading by another agent and the scripts' self-test do
 not stand for it.
 
+### A change of the standards cures a cause, not a case
+`policy.cause-not-case`
+- **Status**: agreed
+- **Serves**: `goal.working-code-without-owner`
+- **Kept by**: `templates/review/lib/overfit.py`, without which `standards-issue.sh` files nothing;
+  `tools/evals/unseen.py`, without which `.claude/hooks/by-self-improve.sh` lets no merge through
+
+This is the main gate of the standards, at each step: when an issue is filed, when the change is
+made, when it is checked. An issue names a cause that brings about other failures than the one seen.
+A change is proven on cases its author has not seen. "The agent did not think" is no cause.
+
 ### The standards learn from what went wrong
 `policy.standards-learn`
 - **Status**: agreed
