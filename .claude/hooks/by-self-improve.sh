@@ -29,6 +29,12 @@ if [ -n "$path" ]; then
   of_standards "$folder" || exit 0
 else
   command="$(field .tool_input.command | tr '\n' ';')"
+  if grep -qE '\bgh issue (create|edit|comment)\b.*CodingStandards' <<<"$command" \
+    && ! grep -qE -- '--(add|remove)-label' <<<"$command"; then
+    echo "An issue about these standards is written by templates/review/lib/standards-issue.sh"\
+" alone: it asks whether the issue names a cause or fits one case." >&2
+    exit 2
+  fi
   merges='\bgh pr merge\b|\bgh api [^;]*pulls/[0-9]+/merge|\bgit( -C [^ ]+)? push [^;&|]*\b(master|main)\b'
   if grep -qE "\\bgh pr create\\b|$merges" <<<"$command"; then
     if grep -qE 'gh pr .*(-R|--repo)[ =]' <<<"$command"; then

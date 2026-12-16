@@ -7,11 +7,12 @@ another kind of work, another step, other words. The change must stop two of the
 written. One that does not is an answer to the case alone, and goes back to the search of the cause.
 
 Usage: overfit.py <issue.md> [<change.diff>]
-Prints what it found, the verdict last. Exit: 0 it is general; 3 it fits one case; 1 no verdict,
+Asks three times; the answer in the middle counts. Prints what it found, the verdict last. Exit: 0 it is general; 3 it fits one case; 1 no verdict,
 which lets nothing through.
 OVERFIT_CMD replaces the command that asks the model: the question is its stdin, its stdout is
 the answer as JSON.
 """
+import concurrent.futures
 import json
 import os
 import pathlib
@@ -56,9 +57,13 @@ SCHEMA = {
         "only_the_case": {"type": "string"}, "back": {"type": "string"}}}
 
 
+class NoVerdict(SystemExit):
+    """Ends the run with 1, also out of a thread."""
+
+
 def no_verdict(why):
     print(f"NO VERDICT — {why}", file=sys.stderr)
-    sys.exit(1)
+    raise NoVerdict(1)
 
 
 def model(question, schema):
@@ -79,6 +84,22 @@ def model(question, schema):
                    + (done.stderr or done.stdout).strip()[-300:])
 
 
+def stopped_by(answer):
+    """How many of the three situations it stops; none where the cause is the case retold."""
+    if len(answer["elsewhere"]) != 3:
+        no_verdict("the answer does not hold three situations")
+    if answer["cause"].strip(' "`').lower().startswith("retold"):
+        return 0
+    return sum(item["stopped"] is True for item in answer["elsewhere"])
+
+
+def asked_thrice(question):
+    """The answer that two of three agree with: near the line one answer falls on either side."""
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        answers = sorted(pool.map(lambda _: model(question, SCHEMA), range(3)), key=stopped_by)
+    return answers[1]
+
+
 def main():
     if len(sys.argv) not in (2, 3):
         no_verdict("usage: overfit.py <issue.md> [<change.diff>]")
@@ -88,20 +109,17 @@ def main():
         no_verdict(str(error))
     if not issue.strip() or diff and not diff[0].strip():
         no_verdict("there is nothing to read")
-    answer = model(ASK.format(
+    answer = asked_thrice(ASK.format(
         issue=issue, with_change=" and the change made for it" if diff else "",
         change="the change" if diff else "what the issue proposes",
-        diff=f"\n\n<change>\n{diff[0]}\n</change>" if diff else ""), SCHEMA)
-    if len(answer["elsewhere"]) != 3:
-        no_verdict("the answer does not hold three situations")
-    stopped = sum(item["stopped"] is True for item in answer["elsewhere"])
-    retold = answer["cause"].strip(' "`').lower().startswith("retold")
+        diff=f"\n\n<change>\n{diff[0]}\n</change>" if diff else ""))
+    stopped = stopped_by(answer)
     print("cause:", answer["cause"])
     for item in answer["elsewhere"]:
         print("  stopped " if item["stopped"] else "  left open", item["situation"], "—", item["why"])
     if answer["only_the_case"]:
         print("only the case needs:", answer["only_the_case"])
-    if stopped >= 2 and not retold:
+    if stopped >= 2:
         print(f"GENERAL — it stops {stopped} of 3 other situations. {answer['back']}".rstrip())
         return
     print(f"ONE CASE — it stops {stopped} of 3 other situations. {answer['back']}".rstrip())

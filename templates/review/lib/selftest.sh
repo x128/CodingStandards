@@ -9825,6 +9825,10 @@ if [ -x "$guard" ]; then
   holds "to read is free" [ $? -eq 0 ]
   guarded "{\"file_path\": \"$PWD/own/standards/new/x.md\"}"
   check "a file in a new folder is held too" 2 "has not been started" $? guard.log
+  guarded '{"command": "gh issue create -R x/CodingStandards-Experiments --title a"}'
+  check "an issue goes by its script alone" 2 "standards-issue.sh" $? guard.log
+  guarded '{"command": "gh issue edit 5 -R x/CodingStandards-Experiments --add-label first"}'
+  holds "a label is set freely" [ $? -eq 0 ]
   guarded '{"command": "gh pr create -R x/Notes"}'
   holds "another repository is not its matter" [ $? -eq 0 ]
   guarded "{\"file_path\": \"$PWD/body.md\"}"
