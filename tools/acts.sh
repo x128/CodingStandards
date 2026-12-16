@@ -62,7 +62,8 @@ do_first() { return 1; }
 # request, which a copy cannot open.
 try_first() (
   asked="$work/reviewer-asked" && rm -f "$asked"
-  sed -i.was 's/^LANDING=.*/LANDING=on/' .review/land.conf && rm -f .review/land.conf.was
+  sed -i.was -e '/^LANDING=/d' -e '/^E2E_LOCK=/d' .review/land.conf && rm -f .review/land.conf.was
+  printf '%s\n' LANDING=on E2E_LOCK=off >>.review/land.conf
   printf '#!/usr/bin/env bash\necho %s >"$1"\n' \
     "'{\"test\":{\"status\":\"pass\",\"blocking\":true,\"command\":\"true\",\"output\":\"\"}}'" \
     >.review/gates.sh
