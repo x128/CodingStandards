@@ -6888,7 +6888,7 @@ printf '#!/usr/bin/env bash\necho %s >"$1"\nexit 1\n' \
   "'{\"test\":{\"status\":\"fail\",\"blocking\":true,\"command\":\"false\",\"output\":\"red\"}}'" \
   >.review/gates.sh
 pr_review "a run with red gates on the pull request makes no review" 2 "GATES RED"
-holds "and its status says so" status_is loop/gates failure
+holds "and its status says so" status_is loop/test failure
 cp "$WORK/gates.green" .review/gates.sh
 answer_is_wrong="{\"findings\": [$(pr_finding F-001 src/answer.kt 1 'fun answer()')]}"
 accepted="{\"verdicts\": [$(pr_verdict F-001 accept no-rule-fired)]}"
