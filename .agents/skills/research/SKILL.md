@@ -37,15 +37,16 @@ current answers, the report, and a note of each run. The files it uses sit next 
 Ask only what the user's words do not already say:
 - "Use our conversation?" — only when this conversation said something about the question: **Yes** /
   **No, start clean**.
-- "How deep?" — **Normal** (this session researches; minutes) / **Deep, about 1.5 million tokens
-  and an hour** (one agent per sub-question in parallel, a fresh one attacks the report; an
-  estimate).
 - "Commit each run?" — when the project has git and `research/land.conf` does not exist yet: **Yes,
   on the current branch** / **No, I commit myself**. When the project's AGENTS.md or requirements
   say something about agents committing, quote it in the question and put the matching answer
   first. Write the answer to `research/land.conf` as `LANDING=on` or `LANDING=off`; it is the
   only place the skill reads it from. Say where the file is: it belongs to the project. Without
   git, say once that the files stay uncommitted.
+
+The depth is yours to choose and to name in one line: **Deep** (one agent per sub-question in
+parallel, a fresh one attacks the report) where the user asks for a thorough one or a decision that
+is hard to undo rests on the answer; otherwise **Normal** (this session researches).
 
 Then choose a short folder name from the goal (not from the words) and create `research/<name>/`
 with `BRIEF.md` in the shape of method.md "Research Files": the user's words verbatim, the goal
@@ -115,10 +116,10 @@ reach each kind of source.
   scale: the sub-questions it can cover in one sitting, searching with WebSearch and WebFetch,
   capturing what it quotes with `python3 SKILL/capture.py <url> research/<name>/captures/<slug>.md`
   (pages, PDFs, YouTube captions), and a challenge by a subagent (Agent tool) when one is available.
-- **Deep**, chosen by the button, in `BRIEF.md` or in words: call the Workflow tool with
-  `scriptPath: "SKILL/deep.js"` and `args`: `skill` (SKILL, absolute), `root` (the research's
-  folder, absolute), `mode` (`topic`, or `fresh` for a re-check), `date` (today, `YYYY-MM-DD`),
-  `run` (NNN, e.g. `003`), `context` (what the user chose to bring from this conversation, or
+- **Deep**: call the Workflow tool with `scriptPath: "SKILL/deep.js"` and `args`: `skill` (SKILL,
+  absolute), `root` (the research's folder, absolute), `mode` (`topic`, or `fresh` for a re-check),
+  `date` (today, `YYYY-MM-DD`), `run` (NNN, e.g. `003`), `context` (what the user chose to bring
+  from this conversation, or
   ""), `steer` (their words for this run, or ""). It returns a summary, the report's "Коротко", the
   changes, the next steps, the questions for the user, the downloads it needs, what the editing pass
   left and what the cold reader could not explain.
