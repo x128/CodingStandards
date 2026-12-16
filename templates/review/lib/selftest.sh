@@ -5608,7 +5608,7 @@ echo "no" >"$ASKED_ANSWER"
 publish "with no verdict nothing is merged either" 1 "is not known" --check
 asked_is "done"
 publish "--check at pr says ready" 0 "ready to merge: https://example.test/pull/1" --check
-says "and lists what was asked as done" "done      the order" "$WORK/publish.log"
+says "and lists what was asked as done" "done       the order" "$WORK/publish.log"
 holds "--check merges nothing" not gh_called "pr merge"
 printf '# Tracker\n\n- T-001 done\n' >TASK_TRACKER.md
 pr_land "the loop's files alone land on the open pull request" 0 \
