@@ -4,7 +4,8 @@
 Usage: tools/evals/linked.py [--base <revision>]      on the committed change
 An agent has in front of it what it is handed: AGENTS.md, the body of a skill it calls, what a
 script prints, a prompt, a role's file, the checklists that its assignment names. A file those only
-link to it opens or not. The lines a change adds to such files go to a model, which names each new
+link to it opens or not. After a compaction Claude Code hands over the first 5,000 tokens of each
+skill it had called and nothing behind them, so a changed skill is no longer than that. The lines a change adds to such files go to a model, which names each new
 rule that an agent must keep at a certain moment and that nothing handed to it says.
 Exit: 0 there is none; 3 there is, each named; 1 no verdict.
 """
@@ -22,6 +23,8 @@ import overfit  # noqa: E402
 # beside a skill's body.
 LINKED = re.compile(r"^(standards/(?!checklists/).*\.md|\.agents/skills/[^/]+/(?!SKILL\.md).*\.md|"
                     r"workflows/.*|docs/.*\.md|templates/README\.md)$")
+# 5,000 tokens at 3.5 characters a token, the low end for these texts.
+KEPT = 17_500
 SCHEMA = {"type": "object", "additionalProperties": False, "required": ["rules"],
           "properties": {"rules": {"type": "array", "items": {
               "type": "object", "additionalProperties": False,
@@ -56,8 +59,16 @@ def main():
                                       formatter_class=argparse.RawDescriptionHelpFormatter)
     options.add_argument("--base", default="@{upstream}")
     base = git("merge-base", options.parse_args().base, "HEAD").strip()
-    names = [name for name in git("diff", "--name-only", "--diff-filter=d", base,
-                                  "HEAD").splitlines() if LINKED.match(name)]
+    changed = git("diff", "--name-only", "--diff-filter=d", base, "HEAD").splitlines()
+    longer = {name: len(git("show", f"HEAD:{name}")) for name in changed
+              if re.fullmatch(r"\.agents/skills/[^/]+/SKILL\.md", name)}
+    longer = {name: size for name, size in longer.items() if size > KEPT}
+    for name, size in longer.items():
+        print(f"  {name}: {size} characters, and a compaction keeps about {KEPT}")
+    if longer:
+        print("CUT OFF — the end of these is lost after a compaction: shorten them")
+        sys.exit(3)
+    names = [name for name in changed if LINKED.match(name)]
     diff = git("diff", base, "HEAD", "--", *names) if names else ""
     if not re.search(r"^\+(?!\+\+)", diff, re.M):
         print("HANDED — the change adds nothing to a file that is only linked to")

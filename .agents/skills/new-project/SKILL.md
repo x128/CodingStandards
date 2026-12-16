@@ -83,10 +83,7 @@ words, whatever layers it touches. "Save a recipe from a web page" is one; "Data
 "Screens" are not: after any of them the user can do nothing new. The first epic is the smallest
 thing the user can try, and T-001, the first task in it, sets the project up by the standard of its
 stack. What an epic works without belongs to a later one. A study an epic needs, such as the choice
-of the engine or the database, is its task, before the tasks that use it (`/research`): the
-candidates are tried on the target device against the numbers of the goal, and the user decides. A
-prototype names what becomes of its code — deleted, or taken over by a named task — and is written
-by the same standards.
+of the engine or the database, is its task, before the tasks that use it (`/research`).
 
 Show the user the list of epics, each with one line on how they will see that it works, before you
 write the tasks: the list is theirs to check, the tasks are yours.
