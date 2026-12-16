@@ -9856,6 +9856,8 @@ if [ -x "$guard" ]; then
   check "the cases that judge a change are not read" 2 "would fit the text" $? guard.log
   guarded '{"file_path": "/p/evals/unseen/107.json"}'
   check "nor by another tool" 2 "would fit the text" $? guard.log
+  guarded '{"file_path": "/p/evals/unseen/107.json"}' a1
+  check "nor by an agent of the session" 2 "would fit the text" $? guard.log
   guarded '{"command": "tools/evals/unseen.py i.md"}'
   holds "their script runs" [ $? -eq 0 ]
   guarded '{"command": "gh pr create -R x/Notes"}'

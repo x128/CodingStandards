@@ -256,13 +256,15 @@ def main():
         folder, of_scripts = unseen_folder(), not of_texts
         kept = set_of(folder, issue, of_scripts)
         begun = int(git("log", "--reverse", "--format=%at", f"{base}..HEAD").splitlines()[0])
-        if kept is None and not list(folder.glob(f"{issue.stem}.*.spent")):
-            overfit.no_verdict("no cases were written before the change: unseen.py --write "
-                               f"{asked.issue}, then run this again")
+        ran_before = list(folder.glob(f"{issue.stem}.*.spent"))
+        # A base without this script is the change that brings it: nothing could write them before.
+        could_be_written = git("ls-tree", base, "tools/evals/unseen.py")
+        late = kept is None or kept.stat().st_mtime > begun
+        if late and not ran_before and could_be_written:
+            overfit.no_verdict("no cases were written before the change was begun: unseen.py "
+                               f"--write {asked.issue}, then make the change anew from its base")
         if kept is None:
             kept = write_set(folder, issue, of_scripts)
-        elif kept.stat().st_mtime > begun:
-            print("the cases were written after the change was begun; their model did not see it")
         right = right_by_reading if of_scripts else right_on
         kept.with_suffix(".spent").touch()
         new = right("HEAD", kept)

@@ -15,13 +15,6 @@
 command -v jq >/dev/null 2>&1 || exit 0
 call="$(cat)"
 field() { jq -r "$1 // \"\"" <<<"$call" 2>/dev/null; }
-[ -z "$(field .agent_id)" ] || exit 0
-
-of_standards() {
-  local top
-  top="$(git -C "${1:-.}" rev-parse --show-toplevel 2>/dev/null)" \
-    && [ -f "$top/templates/review/lib/review.sh" ]
-}
 # The cases a change is judged on are written by another model and read by nobody who makes it.
 if jq -r '.tool_input | .file_path, .path, .pattern, .glob, .command | strings' <<<"$call" \
   | grep -qE 'evals/unseen(/|\b[^.])|evals/unseen$'; then
@@ -29,6 +22,14 @@ if jq -r '.tool_input | .file_path, .path, .pattern, .glob, .command | strings' 
 " them. tools/evals/unseen.py alone opens them." >&2
   exit 2
 fi
+
+[ -z "$(field .agent_id)" ] || exit 0
+
+of_standards() {
+  local top
+  top="$(git -C "${1:-.}" rev-parse --show-toplevel 2>/dev/null)" \
+    && [ -f "$top/templates/review/lib/review.sh" ]
+}
 path="$(field .tool_input.file_path)"
 if [ -n "$path" ]; then
   folder="$(dirname "$path")"
