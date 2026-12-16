@@ -155,8 +155,7 @@ a later one.
 
    - A request with nothing to check or decide: [the answer]
    - Comments in the code: [the answer]
-   - Who writes to git: the agent, the full cycle up to the main branch, which takes changes only
-     through a pull request
+   - Who writes to git: the agent, the full cycle up to the main branch
 
    ### Tech Stack
 
