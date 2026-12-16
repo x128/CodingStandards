@@ -40,6 +40,17 @@ is done, or proposed to the owner as a task of its own before the merge. Somethi
 of what was asked is never the agent's to accept, whatever its reason. A merged task is closed and
 is not opened again: what is left lives in a new one.
 
+### Work that was asked for runs to its end
+`policy.work-runs-to-its-end`
+- **Status**: agreed
+- **Serves**: `goal.working-code-without-owner`
+- **Kept by**: `/write`, where a question is written; `workflows/execution-guide.md`, "Reporting to
+  the user"
+
+An agent does not stop work it was given to ask whether it may go on, spend more tokens or take a
+cheaper way. The owner is asked what should come out, where that is written nowhere, and before what
+cannot be undone. Thrift is the agent's own care: the cheapest way that gives all of what was asked.
+
 ### The standards learn from what went wrong
 `policy.standards-learn`
 - **Status**: agreed

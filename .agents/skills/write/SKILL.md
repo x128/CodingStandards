@@ -41,9 +41,10 @@ reader decides. It leaves out how the work is organised. This skill is that meth
    come with how they relate, or only the one the reader needs stays.
 7. **Show the case**: every claim that something mattered gets the case that shows it — what was
    found, what the reader would have seen or lost.
-8. **End with the decision**, if there is one: one question per paragraph, a choice between
-   actions the reader can picture — "do A, or do B" — never between labels such as "a rule or a
-   one-off".
+8. **End with the decision**, if there is one: one question per paragraph, a choice between actions
+   the reader can picture — "do A, or do B" — never between labels such as "a rule or a one-off".
+   Whether to go on with work they asked for, what it takes in tokens or time, and a full way or a
+   cheaper one are not theirs to decide: send no such question, do the work first.
 9. **Cut, then count.** The first version is a draft. Strike every sentence the reader can
    understand and decide without: how the work is set up, why a rule exists, counts, durations,
    background. Count what is left: more than six sentences for one question means strike again.
