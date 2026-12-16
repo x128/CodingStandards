@@ -13,8 +13,8 @@ The exact behaviour the standards must have. **Kept by** names what implements a
 
 Input: what an agent did in a task differs from what was written before. Outcomes: it is a miss, and
 the loop corrects it with no question to the owner; or it is none, and goes the usual way — to the
-owner when it is about the product (what it should be, a price, a risk), otherwise to the one whose
-work it is.
+owner when it is about the product (what it should be, a risk), otherwise to the one whose work it
+is.
 
 It is a miss only when all four hold:
 

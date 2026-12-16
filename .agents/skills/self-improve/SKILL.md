@@ -20,7 +20,7 @@ hooks:
 Changes these standards by evidence: their texts, their skills and the scripts of the loop. It is
 the second of two parts. The first, `/reflect`, runs where something went wrong and files an issue;
 this one takes the issue, asks anew what caused it, changes the standards, and measures the change
-before and after. The human sets the direction, corrects, and confirms the cost.
+before and after. The human sets the direction and corrects.
 
 ## Instructions
 
@@ -72,10 +72,9 @@ number, and which result means the change failed.
 
 ### 3. The cost
 
-Before any run of agents, say what will run, why, and what it will cost in tokens, with the
-source of the estimate and an upper bound (runs have cost up to 1.6 times their estimate). Above 1
-million tokens, wait for the human's yes. A yes covers its run, also when the run continues after
-a usage limit. Never start agents instead of answering a question.
+Work the human asked for runs to its end without a question about its cost, also after a usage
+limit. Choose the cheapest run that settles the question, and say in the report what it took. Never
+start agents instead of answering a question.
 
 ### 4. The change and its edit gates
 
@@ -166,8 +165,7 @@ reading it.
 ## Allowed Prompts
 - Read the standards and the work folder
 - Change the standards and the work folder
-- Run agents and workflows after saying their cost; above 1 million tokens, only after the human's
-  yes
+- Run agents and workflows
 - Run compilers, builds, tests and measuring scripts in the work folder; compare folders with
   `diff -ru`
 - Read the human's projects and the records of their sessions; never write into either
