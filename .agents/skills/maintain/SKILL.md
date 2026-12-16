@@ -20,9 +20,10 @@ hooks:
 Runs the task loop of task-loop.md on one task at a time — the work, the checks, the review, the
 fixes, the landing — and shows the finished task to the user; or sets the loop up in a project that
 has none. Without a tracker a task is what the user asked. The steps that need judgment live here;
-the fixed ones are scripts: `gates.sh` for the checks, `review.sh` for review and triage, `land.sh`
-for the commit, `publish.sh` for the push, the pull request and the merge, `pr-post.sh` for what the
-loop writes on the pull request. The loop calls them and never does their work by hand.
+the fixed ones are scripts: `gates.sh` for the checks, `autotests.sh` for the checks with the
+end-to-end tests, `review.sh` for review and triage, `land.sh` for the commit, `publish.sh` for the
+push, the pull request and the merge, `pr-post.sh` for what the loop writes on the pull request. The
+loop calls them and never does their work by hand.
 
 ## Instructions
 
@@ -43,9 +44,9 @@ not offered again.
 Every piece of task work goes through this loop: a task of the tracker, or a wish of the user said
 in a sentence. Work already done at the user's request gets no task: it is committed as "Who writes
 to git" says. One task at a time for an agent, and tasks that wait on no other at once, each by an
-agent in a work copy of its own: the work, the checks, the review, the fixes, the check as the user,
-the landing. The fixed steps are scripts. A script that stops says in its last line what is missing
-and whose turn it is: do what it says, and never do a script's work by hand.
+agent in a work copy of its own: the work, the autotests, the review, the fixes, the check as the
+user, the landing. The fixed steps are scripts. A script that stops says in its last line what is
+missing and whose turn it is: do what it says, and never do a script's work by hand.
 
 #### Who does what
 
@@ -58,7 +59,7 @@ executor of task-loop.md.
 |---|---|---|
 | The session that runs the loop | this text | starts the others, runs the scripts, decides what the scripts leave to it |
 | The developer (role `EXECUTOR`) | the rules in short of the stack (`standards/checklists/`), the chain | changes the requirements, the code and the tests inside the task's scope |
-| The reviewer | the guides of the stack, the chain | finds what is broken; writes findings and touches nothing |
+| The reviewer | the guides of the stack, the chain | reads the code for what is broken; writes findings, touches and runs nothing |
 | `/qa` | the chain, the cases | checks the built product the way its user meets it |
 
 `review.sh` starts the reviewer and sorts its findings; only the accepted ones reach the developer.
@@ -79,38 +80,42 @@ The scripts are in `CodingStandards/templates/review/lib/`.
    what the change may affect (task-loop.md, "The steps in detail", step 4).
 3. **Commit and publish**: `land.sh --task-file .review/current-task.json`. It checks the branch,
    the scope and the checks, commits on `task/<id>`, pushes and opens the pull request.
-4. **Review**: `review.sh --task-file .review/current-task.json`. It reviews the pull request's
-   change, runs the end-to-end tests where no finding is accepted at `THRESHOLD` or above and the
-   change reaches the app (`E2E_PATHS`), and posts both on the pull request.
-5. **Fix round**, until the review is clean; a review that accepts as many findings as the one
+4. **Autotests**: `autotests.sh --task-file .review/current-task.json`: the project's checks, where
+   no record says they are green on this work, and the end-to-end tests where the change reaches the
+   app (`E2E_PATHS`). Red, the work goes back to the developer; with no device it waits.
+5. **Review**: `review.sh --task-file .review/current-task.json`. It reads the pull request's
+   change, runs no test, posts there, and refuses until the autotests are green on the same work.
+6. **Fix round**, until the review is clean; a review that accepts as many findings as the one
    before, or more, is the sign to find the cause first. A finding is a pointer to a possible
    problem, not an instruction: hand the findings over with the text of task-loop.md, "The steps in
    detail", step 6, word for word. Write for each what was done into `<run>/answers.json` — `fixed`,
    `not-a-problem`, `other-task` or `unsettled`; at the pull request levels land the change when
-   files changed (step 3) and post the answers with `pr-post.sh answers <run>`; then review again
-   (step 4).
-6. **Check as the user**: `/qa`, once the review is clean or its escalations are answered or wait
+   files changed (step 3) and post the answers with `pr-post.sh answers <run>`; then the autotests
+   and the review again (steps 4 and 5).
+7. **Check as the user**: `/qa`, once the review is clean or its escalations are answered or wait
    for the user; then `pr-post.sh qa <qa-dir>`, which says what each thing `/qa` left needs and
    whose it is. A case that fails is a defect to fix, never a question: back to the developer, then
-   steps 3 to 6 again. A defect this task did not bring and that is not quick to fix goes to the
+   steps 3 to 7 again. A defect this task did not bring and that is not quick to fix goes to the
    task of the tracker it belongs to, or a new one, numbered by `number.sh task`: the defect is
    written into it, and its case names it, `— task: T-nnn`, until that task writes its test. What
    `/qa` saw that nothing describes and that has one reasonable answer, the loop decides before
    `pr-post.sh qa`: into the case or the requirement, and into `<qa-dir>/decided.json`.
-7. **Evidence and records**: each exit criterion gets what proves it: a test, what `/qa` saw, or
+8. **Evidence and records**: each exit criterion gets what proves it: a test, what `/qa` saw, or
    what was checked by hand. Mark the task done in the tracker; what it showed about a later task
    goes into that task; a change the plan rests on: `/groom --change`. Land the records (step 3).
-8. **Merge**: `publish.sh --task-file .review/current-task.json --merge`. It merges once everything
+9. **Merge**: `publish.sh --task-file .review/current-task.json --merge`. It merges once everything
    holds and otherwise names what is missing. With `LANDING=pr` it is `--check`, and the user
    merges. If it prints `OWED AFTER THE MERGE`, make those checks at once with
    `/qa --after-merge <task>` and post them with `pr-post.sh after-merge <folder>`.
-9. **Report** to the user: what was done, what showed it, which steps of the loop did not run, what
-   waits for them (task-loop.md, "The steps in detail", step 13), and the version of the standards,
-   which `review.sh` prints. At `ADVANCE=ask` wait for their acceptance; then the next task.
+10. **Report** to the user: what was done, what showed it — the autotests, the review and the check
+    each by its own name (in Russian «автотесты», «ревью», «проверка») — which of them did not run,
+    what waits for them (task-loop.md, "The steps in detail", step 13), and the version of the
+    standards, which `review.sh` prints. At `ADVANCE=ask` wait for their acceptance; then the next
+    task.
 
-Where `LANDING` in `.review/land.conf` is below `pr`, there is no pull request: the review (step 4)
-comes before the commit, `land.sh` takes `--run <run>` and commits what was reviewed, and there is
-no step 8. At `on` it commits on the branch the checkout is on, which may not be a protected one; at
+Where `LANDING` in `.review/land.conf` is below `pr`, there is no pull request: steps 4 and 5 come
+before the commit, `land.sh` takes `--run <run>` and commits what was reviewed, and there is no
+step 9. At `on` it commits on the branch the checkout is on, which may not be a protected one; at
 `push` on `task/<id>` (task-loop.md, "Branches", says from which branch it is made). With
 `LANDING=off` the loop commits nothing: `land.sh` prints the files and the message for the user.
 `LANDING` never goes further than the answer to "Who writes to git" in `AGENTS.md`.
@@ -119,15 +124,16 @@ no step 8. At `on` it commits on the branch the checkout is on, which may not be
 
 | Script | Exit code | Meaning | Next |
 |---|---|---|---|
-| `review.sh` | 0 | clean | step 6 |
-| | 2 | the checks are red | fix; at the pull request levels land; review again |
+| `autotests.sh` | 0 | green | step 5 |
+| | 2 | the checks are red | fix; at the pull request levels land; run it again |
 | | 7 | the end-to-end tests are red | the same, unless its last line says to run it again |
-| | 3 | accepted findings | step 5 |
+| | 75 | a device or a tool was not there | bring it back and run again: only the tests repeat |
+| `review.sh` | 0 | clean | step 7 |
+| | 3 | accepted findings | step 6 |
 | | 4 | questions the review could not settle | answer each, see below |
 | | 5 | the review is unusable | run it again |
-| | 6 | the script stopped the task | its last line says why and whose turn it is |
-| | 75 | a device or a tool was not there | bring it back and run again: only the tests repeat |
-| | 1 | an error, or nothing it can review | read the output |
+| both | 6 | the script stopped the task | its last line says why and whose turn it is |
+| | 1 | an error, or it refuses: no green autotests of this work | read the output |
 | `land.sh` | 0 | landed | |
 | | 3 | refused, the condition named | meet it; never work around it |
 | | 4 | committed, publishing not finished | run `publish.sh` alone |
@@ -157,7 +163,7 @@ question. Where no script speaks, the same list holds. The user is asked, or tol
   `qa/test-cases.md` says it — or two of them disagree, and the reasonable answers differ noticeably
   in what the user gets. One reasonable answer is no question: take it, write it where it belongs,
   say it in the report. A behaviour that is written is no question: a defect against it is fixed, or
-  goes to a task (step 6). The look and place of an element a licence or a store demands is never
+  goes to a task (step 7). The look and place of an element a licence or a store demands is never
   one answer.
 - **Beyond what was agreed**: a scope the task did not have, or what cannot be undone — a file
   outside the scope that widens what the task covers, a library the plan does not name, a merge
@@ -175,7 +181,7 @@ question. Where no script speaks, the same list holds. The user is asked, or tol
   and changes a person requested.
 - **The finished task**, at `ADVANCE=ask`.
 
-When the first line of `review.sh` says the standards are behind their origin, the review goes on
+When the first line of `autotests.sh` says the standards are behind their origin, the run goes on
 and the user is told once, in the task's report: whether to update is theirs. When they say so,
 `CodingStandards/update.sh` makes the update and says what follows. A setting is told by what it
 does, never by its name: "the agent merges a finished task once its checks pass", not
@@ -196,8 +202,8 @@ goes at once where maintainer-training.md says, never into the assistant's memor
 ### Rules
 
 - `--dry-run` runs every step with `land.sh --dry-run`, to show the files and the message that
-  would land; at the pull request levels the review then reviews the uncommitted work as at `push`,
-  and nothing is posted.
+  would land; at the pull request levels the autotests and the review then take the uncommitted work
+  as at `push`, and nothing is posted.
 - In a task only `land.sh` and `publish.sh` write to git, and `pr-post.sh` to the pull request, as
   far as the answer to "Who writes to git" allows. Outside a task, at the full cycle, the agent's
   own git is free, and the base branch takes changes only through a pull request
@@ -211,8 +217,8 @@ goes at once where maintainer-training.md says, never into the assistant's memor
 ## Allowed Prompts
 - Read the requirements, the plan, the tracker, the diff, source files, `.review/**` and the
   standards
-- Run `setup-check.sh`, `gates.sh`, `review.sh`, `land.sh`, `publish.sh`, `pr-post.sh`, `device.sh`,
-  `update.sh`, tests and linters
+- Run `setup-check.sh`, `gates.sh`, `autotests.sh`, `review.sh`, `land.sh`, `publish.sh`,
+  `pr-post.sh`, `device.sh`, `update.sh`, tests and linters
 - Start the `reviewer` and `maintainer` subagents; run `/qa`, `/qa --after-merge` for what a merged
   task owes, `/groom`, and `/policy` for an escalation answered the same way again
 - Write `.review/runs/**`, `.review/current-task.json` and `.review/decisions/*.jsonl`; the task's

@@ -21,9 +21,9 @@
 #          a line of this file that starts with "# E2E_TESTS cannot: " says why
 # Exit:    the exit code of the test command; 75 when the device or a tool the tests
 #          need is not there — nothing is known of the code then, e2e-gate.sh tries the
-#          platform once more, and the next run of review.sh repeats only the tests
+#          platform once more, and the next run of autotests.sh repeats only the tests
 #
-# review.sh runs it through CodingStandards/templates/review/lib/e2e-gate.sh
+# autotests.sh runs it through CodingStandards/templates/review/lib/e2e-gate.sh
 # after the gates. That script counts the tests in the XML and never trusts the
 # exit code alone — a test command with nothing to run exits 0. A platform
 # passes only when a test ran on it, none failed, and every test a case of

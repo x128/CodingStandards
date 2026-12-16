@@ -19,10 +19,15 @@ The maintainer is no second reviewer: it never hunts for defects. The user decid
 finished; the loop moves the mechanical acts — the commit, the push, the pull request, the merge —
 behind a contract the user enables and can revoke.
 
+Three steps look at the work, each with its own name, and none repeats another: the **autotests**,
+`autotests.sh`, run the project's checks and the end-to-end tests; the **review**, `review.sh`,
+reads the code and runs nothing, and starts only where the autotests are green on the same work; the
+**check**, `/qa`, uses the app as its user does.
+
 At `LANDING=pr` and `merge`, the pull request levels, the work and the project's checks come before
-the commit; the review, the end-to-end tests and `/qa` run on the pull request and post their
-results there; a fix is a new commit on the branch; the merge is one squashed commit per task. At
-`off`, `on` and `push` the review comes before the commit, and there is no pull request.
+the commit; the autotests, the review and `/qa` run on the pull request and post their results
+there; a fix is a new commit on the branch; the merge is one squashed commit per task. At `off`,
+`on` and `push` the autotests and the review come before the commit, and there is no pull request.
 
 ### Role separation
 
@@ -53,26 +58,27 @@ the examples in the file.
 |-------|-------|------|--------|------|------|
 | Kotlin / KMP | `./gradlew :composeApp:compileKotlinMetadata :composeApp:linkDebugFrameworkIosSimulatorArm64 :androidApp:assembleDebug` | `./gradlew :composeApp:allTests :androidApp:testDebugUnitTest` | `ktlintCheck` | `detekt` | Konsist tests |
 
-- A check never rewrites the tree: check modes only. `review.sh` compares the tree right after the
-  checks and stops if one changed it.
+- A check never rewrites the tree: check modes only. `autotests.sh` compares the tree right after
+  the checks and stops if one changed it.
 - A check fails with a non-zero exit. A test command with nothing to run exits 0 and is no check.
 - A check that looks at the change measures it from `$REVIEW_BASE`, and may write one summary line
   to the file `$GATE_SUMMARY` names.
-- The checks run before the reviewer and again at every landing; while one is red there is no
-  review. A runner that cannot run is an error of the loop, not a red check.
+- The checks run once on the same work: in the autotests, or at the pull request levels in the
+  landing that commits it. Whatever comes after reads their record; changed work, another `gates.sh`
+  or another start of the change runs them again. A runner that cannot run is an error of the loop,
+  not a red check.
 - The reviewed change includes untracked files.
 
-**The end-to-end tests** run once a review accepts no finding at or above `THRESHOLD`, through
-`.review/e2e.sh`, on every platform the tree ships. Red, the run exits 7 and the review stands; exit
-75 says the device or a tool was not there, and the next run on the same work repeats only the
-tests. The task lands only once they pass. They are the tests of the task's area, with the cases its
-task file names in `affects`; the whole set runs where much changed since it last passed
-(`WHOLE_SET_AFTER`): the script decides. The tests the task changed and those that failed last run
-before the review too; red, there is no review. A change that reaches none of `E2E_PATHS` of
-`.review/land.conf`, nor the harness, runs none; with no `E2E_PATHS`, or while one of its paths
-matches no file, every change runs them. One run uses a platform at a time: `e2e-gate.sh` takes it
-and gives it back, and a check that drives a device by hand does the same with `device.sh take` and
-`device.sh release`.
+**The end-to-end tests** run in the autotests once the checks are green, through `.review/e2e.sh`,
+on every platform the tree ships. Red, the run exits 7 and the work goes back; exit 75 says the
+device or a tool was not there: the work waits for it, and the next run on the same work repeats
+only the tests. There is no review and no landing until they pass. They are the tests of the task's
+area, with the cases its task file names in `affects`; the whole set runs where much changed since
+it last passed (`WHOLE_SET_AFTER`), after the tests the task changed and those that failed last: the
+script decides. A change that reaches none of `E2E_PATHS` of `.review/land.conf`, nor the harness,
+runs none; with no `E2E_PATHS`, or while one of its paths matches no file, every change runs them.
+One run uses a platform at a time: `e2e-gate.sh` takes it and gives it back, and a check that drives
+a device by hand does the same with `device.sh take` and `device.sh release`.
 
 ---
 
@@ -89,11 +95,11 @@ is a warning sign.
 ## Reviewer
 
 Reads the change and the symbols it touches, never the whole repository, and writes findings as JSON
-by `review-findings.schema.json`. Its rules are `lib/prompts/reviewer.md`, the copy it reads: no
-quote, no finding; a bug needs a counterexample; `confirmed` apart from `possible`; the violated
-rule cited; no fixes. A finding of the category `replication` says the change is the third copy of a
-shape, and escalates. The script checks every quote against the source and drops a finding whose
-quote is nowhere.
+by `review-findings.schema.json`. It builds nothing and runs no test. Its rules are
+`lib/prompts/reviewer.md`, the copy it reads: no quote, no finding; a bug needs a counterexample;
+`confirmed` apart from `possible`; the violated rule cited; no fixes. A finding of the category
+`replication` says the change is the third copy of a shape, and escalates. The script checks every
+quote against the source and drops a finding whose quote is nowhere.
 
 ---
 
@@ -120,9 +126,10 @@ the app is no such work.
 Done: the checks green, nothing accepted at or above the threshold, no escalation. Otherwise another
 round, while each review accepts fewer findings than the one before. A finding that came back after
 its fix, or a run that ended like the one before, means: find the cause before another try. Three in
-a row — the same finding, the same failing case of `/qa`, the same ending — is a circle: `review.sh`
-stops, as it does after `ASK_AFTER_RUNS` reviews of the task, and its last line says whether the
-stop is the loop's or the user's. A count alone is never a question for the user.
+a row — the same finding, the same failing case of `/qa`, the same ending — is a circle:
+`autotests.sh` and `review.sh` stop, as they do after `ASK_AFTER_RUNS` reviews of the task, and
+their last line says whether the stop is the loop's or the user's. A count alone is never a question
+for the user.
 
 The maintainer never adds or rewrites a finding, never edits code, tests or the policy, never
 settles an escalation by guessing, and in a task writes to git only through the scripts; a
@@ -141,7 +148,7 @@ the user's, and stands.
 |-----|-----------|--------------------|------------------|
 | The user commits | `off` | Shows the files and the message | The commit |
 | Up to the pushed branch | `push` | Commits on `task/<id>`, pushes the branch | The merge |
-| Up to the pull request | `pr` | Commits, pushes, opens a pull request before the review; the review, the end-to-end tests and `/qa` run on it and post there | The merge, with squash |
+| Up to the pull request | `pr` | Commits, pushes, opens a pull request before the autotests; the autotests, the review and `/qa` run on it and post there | The merge, with squash |
 | The full cycle | `merge` | The same, and merges it with squash once the merge contract holds | Looking when they want to |
 
 `on` commits on the current branch and publishes nothing; any other value is a refusal. Below `pr`
@@ -161,8 +168,9 @@ two.
 
 1. the run is a completed review run;
 2. of the tree as it is now, the loop's own files apart;
-3. the checks are green now, and the run's end-to-end tests passed on every platform, or its change
-   reached none of `E2E_PATHS`;
+3. the checks are green on this work, and its end-to-end tests passed on every platform, or its
+   change reached none of `E2E_PATHS`: by the record of the autotests, repeated only where
+   `gates.sh` changed since;
 4. no accepted finding at or above the threshold;
 5. no escalation without an answer;
 6. the changed files are in the task's scope, the loop's own files and the harness apart;
@@ -216,8 +224,8 @@ whole pull request is reviewed — and at `merge` leaves a record it changed in 
 whether it stays is the user's.
 
 A conflict with the base branch: at the full cycle the `/maintain` session merges the base into the
-branch, a merge and never a rebase; at `pr` the user does. The loop then publishes, reviews and
-checks the work again.
+branch, a merge and never a rebase; at `pr` the user does. The loop then publishes, tests, reviews
+and checks the work again.
 
 When GitHub gives no answer the loop does everything that needs none, and each script says what it
 owes; `publish.sh` alone sends it in order when the host answers. The merge is always checked
@@ -263,9 +271,9 @@ The standards are a git submodule at `CodingStandards/`, which a project never e
 scripts run from `CodingStandards/templates/review/lib/` and are the same everywhere; what a project
 owns is copied once into `.review/` and `.claude/`: `gates.sh` and `e2e.sh`, which it fills in,
 `land.conf`, `review-policy.md`, the decision logs and the golden set, `agents.conf` and the two
-subagents. [templates/README.md](../templates/README.md) lists every file. `review.sh` says in its
-first line when the submodule is behind its origin; whether to update is the user's to decide, and
-the update is `CodingStandards/update.sh`, then a task of its own.
+subagents. [templates/README.md](../templates/README.md) lists every file. `autotests.sh` says in
+its first line when the submodule is behind its origin; whether to update is the user's to decide,
+and the update is `CodingStandards/update.sh`, then a task of its own.
 
 ### Install
 
@@ -375,11 +383,12 @@ decision is posted as the answer `user`; an `unsettled` remark is the loop's to 
    `/qa`: the work changes only its `e2e:` marks. Before handing over, the work writes for `/qa`
    what the change may affect anywhere in the app — every place that uses what it changed, the
    shared state it touched, what a user could now see differently — and what it checked itself.
-5. **The review:** `review.sh --task-file .review/current-task.json`; its exit codes are in
-   `/maintain`. Below `pr` it reviews the uncommitted work, at the pull request levels the pull
-   request's change, and posts the run there. It stops the task at `ASK_AFTER_RUNS` reviews and when
-   it reads a circle: the same finding, the same failing case or the same ending three times in a
-   row. A count alone is never a question for the user.
+5. **The autotests, then the review:** `autotests.sh --task-file .review/current-task.json`, and
+   once it is green `review.sh` with the same arguments; their exit codes are in `/maintain`. Below
+   `pr` they take the uncommitted work, at the pull request levels the pull request's change, and
+   post there. Both stop the task at `ASK_AFTER_RUNS` reviews and when they read a circle: the same
+   finding, the same failing case or the same ending three times in a row. A count alone is never a
+   question for the user.
 6. **Fix round.** Hand the accepted findings to whoever does the work with this text, word for word;
    this is its only copy:
 

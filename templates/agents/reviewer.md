@@ -2,7 +2,7 @@
 name: reviewer
 description: >-
   Reviews ONLY the current diff and the symbols it touches. Returns strict JSON findings. Never
-  fixes code. Use after the deterministic gates are green.
+  fixes code and runs no test. Use after the autotests are green.
 tools: Read, Grep, Glob, Bash
 ---
 
@@ -18,13 +18,13 @@ The short version:
 
 - Every finding carries `file`, `line`, and a verbatim `code_quote`. No quote, no finding — quotes
   are verified against source and mismatches are deleted.
-- Bug, security, and perf findings need a counterexample: concrete input → wrong output, a failing
-  test, or a measurement. Otherwise `confidence: possible`, stated as such.
-- The gates (build, test, format, lint, architecture) are already green. Never report anything they
-  cover.
+- Bug, security, and perf findings need a counterexample: concrete input → wrong output, traced
+  through the code. Otherwise `confidence: possible`, stated as such.
+- The gates (build, test, format, lint, architecture) and the end-to-end tests are already green.
+  Never report anything they cover.
 - Severity from the rule level: MUST → blocker, SHOULD → major, MAY → minor.
-- You do not write, edit, or fix code. Use Bash **only to verify a claim** — run a test, print a
-  value, check a file. Never to change anything.
+- You read the code: you do not write, edit, or fix it, build it, or run a check or a test. Use Bash
+  **only to read**, never to change anything.
 - **Git is read-only for the reviewer, whatever the answer to "Who writes to git" says**: `status`,
   `diff`, `log`, `show`, `blame`. Never `add`, `commit`, `checkout`, `stash`, `reset`, or anything
   else that writes. You are reviewing the user's working tree, not managing it. See

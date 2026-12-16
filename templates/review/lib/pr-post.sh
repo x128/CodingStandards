@@ -408,20 +408,6 @@ post_status() {
   api_post "statuses/$1" "$SCRATCH/status.json" >/dev/null
 }
 
-# Why a check of common.sh refuses, or nothing when it holds. The check runs in a
-# subshell whose refuse prints the reason and ends it; a check that dies any other way
-# has not held either.
-why_not() {
-  local reason status
-  reason="$( ( refuse() { printf '%s' "$2"; exit 3; }; "$@" ) 2>/dev/null )"
-  status=$?
-  case "$status" in
-    0) ;;
-    3) printf '%s' "$reason" ;;
-    *) printf 'could not be checked (exit %s)' "$status" ;;
-  esac
-}
-
 # ---------------------------------------------------------------------------
 # statuses
 # ---------------------------------------------------------------------------
@@ -429,9 +415,10 @@ why_not() {
 # At HEAD, for people to see; publish.sh merges by the same checks, made again. The
 # newest review run made on this pull request and the newest /qa count only if they
 # checked the work as it is now, so a commit of the loop's files alone keeps them, and
-# new work shows pending. A run of --dry-run, or of another level, is no review here.
+# new work shows pending. A run of --dry-run, or of another level, is no review here. The checks
+# and the end-to-end tests are those of the newest run on this work, of the autotests or a review.
 post_statuses() {
-  local fingerprint merge_base run reason state text platform result later waiting
+  local fingerprint merge_base run checked reason state text platform result later waiting
   local base_ref="refs/remotes/$REMOTE/$BASE"
   git fetch -q "$REMOTE" "+refs/heads/$BASE:$base_ref" || \
     fail "could not read $BASE from $REMOTE; git says why above"
@@ -444,11 +431,17 @@ post_statuses() {
        [ "$(jq -r '.merge_base // ""' "$run/meta.json")" != "$merge_base" ]; }; then
     run=""
   fi
+  checked="$(grep -lF -- "$fingerprint" .review/runs/*/meta.json 2>/dev/null \
+    | while IFS= read -r meta; do
+        jq -c --arg id "$TASK_ID" --arg work "$fingerprint" --arg base "$merge_base" \
+          --arg run "${meta%/meta.json}" 'select(.task == $id and .tree_fingerprint == $work
+            and .merge_base == $base) | {time: (.time // 0), run: $run}' "$meta" 2>/dev/null
+      done | jq -sr 'sort_by(.time) | last | .run // empty')"
 
   # A failed gate that does not block is no failure of the change.
-  if [ -n "$run" ] && [ -f "$run/gates.json" ]; then
+  if [ -n "$checked" ] && [ -f "$checked/gates.json" ]; then
     jq -r 'to_entries[] | [.key, .value.status, (.value.blocking != false | tostring),
-                           (.value.summary // "")] | @tsv' "$run/gates.json" \
+                           (.value.summary // "")] | @tsv' "$checked/gates.json" \
       | while IFS=$'\t' read -r gate result blocking text; do
           case "$result:$blocking" in
             pass:*)     post_status "$HEAD_COMMIT" "loop/$gate" success "pass${text:+ — $text}" ;;
@@ -467,13 +460,13 @@ post_statuses() {
   # qa/test-cases.md names a test the run was not checked against. A record with no outcome
   # of its platforms is read by the status of the whole run. A change that reached none of
   # E2E_PATHS ran no test, and holds nothing.
-  if [ -n "$run" ] && [ -f "$(run_e2e_record "$run")" ]; then
-    reason="$(why_not run_e2e_checked_now "$run")"
+  if [ -n "$checked" ] && [ -f "$(run_e2e_record "$checked")" ]; then
+    reason="$(why_not run_e2e_checked_now "$checked")"
     if [ -z "$reason" ] && jq -e --arg paths "$(read_conf "$CONFIG" E2E_PATHS "")" \
         '(.status == "unreached" or .kept != null) and (.paths // "") != $paths' \
-        "$(run_e2e_record "$run")" \
+        "$(run_e2e_record "$checked")" \
         >/dev/null 2>&1; then
-      reason="the paths the tests depend on have changed since — review again"
+      reason="the paths the tests depend on have changed since — run the autotests again"
     fi
     for platform in $(platforms); do
       result="$(jq -r --arg platform "$platform" --arg stale "$reason" '
@@ -481,8 +474,6 @@ post_statuses() {
         | if .status == "unreached" then
             (if $stale == "" then "success\tnot run: the change does not reach the app"
              else "failure\tnot run — " + $stale end)
-          elif .status == "waiting" then
-            "pending\tnot run yet: the review accepted findings, the tests run once they are fixed"
           elif .chosen == true and .status == "pass" and $tests == null then
             "success\tno test of it is in the area of this work"
           elif .chosen == true and .status != "pass"
@@ -507,7 +498,7 @@ post_statuses() {
                  elif $stale != "" then " — " + $stale
                  elif $kept then " — only documents have changed since"
                  elif .chosen == true then ", the area of this work"
-                 else "" end) end end' "$(run_e2e_record "$run")")" || return 1
+                 else "" end) end end' "$(run_e2e_record "$checked")")" || return 1
       post_status "$HEAD_COMMIT" "loop/e2e-$platform" "${result%%$'\t'*}" "${result#*$'\t'}" \
         || return 1
     done
@@ -516,7 +507,7 @@ post_statuses() {
   # loop/review: the review's part of M1 to M4 of the merge, its own whatever the end-to-end
   # tests came to; they have their statuses above, and the merge asks for them too (M1, M2).
   if [ -z "$run" ]; then
-    state=pending; text="not checked by the loop yet"
+    state=pending; text="not reviewed by the loop yet"
   elif [ "$(run_result "$run")" = "gates red" ]; then
     state=failure; text="checks were red: gates red"
   else
@@ -677,10 +668,23 @@ on_diff() {
     END { exit !found }'
 }
 
+# The runs of the autotests that passed a stop since the review before <run>, as a JSON array of
+# their meta.json: what passed it is shown with the review they led to.
+passes_before() {
+  local before
+  before="$(review_runs_of "$TASK_ID" | grep -Fx -B 1 -- "$1" | grep -vFx -- "$1")"
+  grep -l '"past_limit": *true' .review/runs/*/meta.json 2>/dev/null | while IFS= read -r meta; do
+      jq -c 'select(.kind == "autotests")' "$meta" 2>/dev/null
+    done | jq -sc --argjson run "$(json_or "$1/meta.json" '{}')" \
+      --argjson before "$(json_or "${before:-/dev}/meta.json" '{}')" '
+      map(select(.task == $run.task and .time < $run.time and .time > ($before.time // 0)))
+      | sort_by(.time)'
+}
+
 # The summary of a run, the body of its review; with the findings named in $2 (a JSON
 # array of ids), each in full: those off the diff, or all of them after a 422.
 review_summary() {
-  local run="$1" in_body="$2" usage
+  local run="$1" in_body="$2" usage passes
   usage="$(for role in reviewer maintainer; do
       jq -c --arg role "$role" 'select(type == "object" and (has("usage") or has("total_cost_usd")))
         | {role: $role, cost: .total_cost_usd,
@@ -688,7 +692,9 @@ review_summary() {
                                    .cache_read_input_tokens] | map(. // 0) | add)}' \
         "$run/$role.cli.json" 2>/dev/null
     done | jq -sc .)"
-  jq -nr --arg run "$(basename "$run")" --arg ask "$(read_conf "$CONFIG" ASK_AFTER_RUNS 5)" \
+  passes="$(passes_before "$run")"
+  jq -nr --arg run "$(basename "$run")" --argjson passes "${passes:-[]}" \
+    --arg ask "$(read_conf "$CONFIG" ASK_AFTER_RUNS 5)" \
     --arg result "$(run_result "$run")" --argjson in_body "$in_body" --argjson usage "$usage" \
     --argjson meta "$(json_or "$run/meta.json" '{}')" \
     --argjson gates "$(json_or "$run/gates.json" 'null')" \
@@ -702,7 +708,8 @@ review_summary() {
     "$JQ_FINDING"'
     def findings_of: if type == "object" and (.findings | type) == "array"
                      then [.findings[] | objects] else [] end;
-    # Which review of the count the run made, or what passed its stop. A run made before
+    # Which review of the count the run made, or what passed its stop, and above it what passed
+    # one at the autotests since the review before. A run made before
     # review.sh recorded how a run ends counted every run, and says so.
     def counted($ask):
       (if .stop == "reviews" or .stop == "runs" then "The limit" else "The stop" end) as $stop
@@ -723,7 +730,7 @@ review_summary() {
     | "<!-- loop:review \($run) -->",
     "**The loop'"'"'s review**, run `\($run)` of \($meta.task // "no task") at "
       + "`\(($meta.head // "")[0:7])`: \($result). "
-      + ($meta | counted($ask)),
+      + ([($passes[], $meta) | counted($ask)] | join(" ")),
     "",
     "Models: \($meta.models // "not recorded").",
     "",
@@ -742,9 +749,6 @@ review_summary() {
      elif $e2e.status == "unreached"
        then "The end-to-end tests did not run: the change reaches none of the paths they depend "
             + "on, so not the app."
-     elif $e2e.status == "waiting"
-       then "The end-to-end tests have not run yet: the review accepted findings, and the tests "
-            + "run once a review accepts none."
      else "| End-to-end | Passed | Of |", "|---|---|---|",
           ($e2e.results | to_entries[] | "| \(.key) | \(.value.passed | length) "
              + "| \(.value.passed + .value.failed + .value.skipped | length) |"),

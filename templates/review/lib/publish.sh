@@ -122,12 +122,12 @@ waits_for_github() {
     printf '%s\n' "$owed" | sed 's/^/     /' >&2
   fi
   if [ "$MODE" = publish ]; then
-    turn loop "${2:-go on here: the work, land.sh, review.sh and /qa need no GitHub; run "\
-"publish.sh alone when it answers}"
+    turn loop "${2:-go on here: the work, land.sh, autotests.sh, review.sh and /qa need no "\
+"GitHub; run publish.sh alone when it answers}"
   else
     echo "   The merge is never kept: publish.sh --$MODE then checks the whole contract anew." >&2
-    turn loop "${2:-go on here: the work, land.sh, review.sh and /qa need no GitHub; when it "\
-"answers, run publish.sh alone, then publish.sh --$MODE}"
+    turn loop "${2:-go on here: the work, land.sh, autotests.sh, review.sh and /qa need no "\
+"GitHub; when it answers, run publish.sh alone, then publish.sh --$MODE}"
   fi
   exit 75
 }
@@ -508,7 +508,7 @@ run_is_complete "$RUN"
 run_reviewed_this_tree "$RUN" "$TASK_FILE" "$FINGERPRINT"
 [ "$(jq -r '.merge_base // ""' "$RUN/meta.json")" = "$MERGE_BASE" ] || \
   refuse M1 "$(basename "$RUN") reviewed the change from another merge base than $MERGE_BASE "\
-"— review again"
+"— run the autotests and the review again"
 jq -e --arg url "$PR_URL" '.pr_url == $url' "$RUN/pr-review.json" >/dev/null 2>&1 || \
   refuse M1 "$(basename "$RUN") is not posted on $PR_URL — publish.sh alone sends it, with "\
 "everything owed, in order"
@@ -778,14 +778,14 @@ if ! MERGE_OUTPUT="$(gh pr merge "$PR_URL" "${MERGE_ARGUMENTS[@]}" 2>&1)"; then
     ! github_lost "$REPOSITORY" || \
     waits_for_github "the merge of $PR_URL was not sent, or its answer was lost — publish.sh "\
 "--merge again, when GitHub answers, looks first whether the pull request is merged" \
-      "go on here: the work, land.sh, review.sh and /qa need no GitHub; when it answers, run "\
-"publish.sh --merge again"
+      "go on here: the work, land.sh, autotests.sh, review.sh and /qa need no GitHub; "\
+"when it answers, run publish.sh --merge again"
   PR_STATE="$(printf '%s' "$PR_AFTER" | jq -r '.state' 2>/dev/null)"
   if [ "$PR_STATE" != "MERGED" ]; then
     [ "$(printf '%s' "$PR_AFTER" | jq -r '.mergeable' 2>/dev/null)" != "CONFLICTING" ] || \
       waiting "gh did not merge $PR_URL: $MERGE_OUTPUT" \
         loop "merge $BASE into $BRANCH, a merge and never a rebase: the pull request conflicts "\
-"with it; then publish.sh, a review and /qa again"
+"with it; then publish.sh, the autotests, a review and /qa again"
     waiting "gh did not merge $PR_URL: $MERGE_OUTPUT" \
       loop "gh's reason is above; run publish.sh --merge again once it no longer holds"
   fi

@@ -20,10 +20,11 @@
 # What a gate's command finds in its environment:
 #   REVIEW_BASE   the commit the change under review starts from: the merge base with
 #                 the base branch on a pull request (LANDING=pr and merge), the merge
-#                 base with <ref> for review.sh --base <ref>, HEAD otherwise. A gate that looks at the change alone — the formatting of
-#                 the changed files, the comments added — measures it from there: on a
-#                 pull request whose work is all committed, HEAD shows no change, and
-#                 the gate would check nothing and pass.
+#                 base with <ref> for autotests.sh --base <ref>, HEAD otherwise. A
+#                 gate that looks at the change alone — the formatting of the changed
+#                 files, the comments added — measures it from there: on a pull request
+#                 whose work is all committed, HEAD shows no change, and the gate would
+#                 check nothing and pass.
 #   GATE_SUMMARY  a file the command may write one line to — the tests run, the
 #                 warnings — shown with the gate's result on the pull request.
 #
