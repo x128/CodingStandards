@@ -26,7 +26,8 @@ where it came from. Judge only what is written; do not repair it in your head.
 
 1. `cause`: the cause as the issue states it, in one sentence. A retelling of what the agent did or \
 failed to do ("it did not think of X", "it did not explain X", "there is no rule on X") is not a \
-cause: then write "retold", and take the situations of the nearest real cause. A cause names what in the process, a text or a script let it happen.
+cause: then write "retold", and take the situations of the nearest real cause. A cause names what \
+in the process, a text or a script let it happen.
 2. `elsewhere`: three situations that this cause, no wider than the issue states it, brings about, \
 each unlike the case and unlike each other: another project, another kind of work, another step, \
 other words, other inputs where the fault is in a script. A fault with a wider cause that the issue \
@@ -34,12 +35,14 @@ does not name is no situation of it: put that into `back`. Where the stated caus
 case alone, so that no such situation exists, describe the nearest one it misses, not stopped. \
 For each, `stopped`: would {change}, as written, stop it? Not its spirit. A ban on one phrase does \
 not stop another phrase; a rule on one tool does not stop another tool. A change at the place that \
-the cause names stops all that passes through that place.
+the cause names stops all that passes through that place. Where the cause is a defect at one place of a \
+script, its situations are the other inputs that come to that place, not other scripts with a like \
+defect: those go into `back`. Take situations that are likely with what the issue tells, none that \
+needs a further mishap.
 3. `only_the_case`: the parts of the proposal that only the case needs, or "" if there are none.
 4. `spoils`: what {change} would make worse where nothing was wrong: work, people or projects that \
 never had the fault and would bear the cure every day. "" if nothing. `worse`: true only if that \
-harm is plainly greater than the fault it cures — silence so that one message is not wrong, a ban \
-on a whole way of working after one slip.
+harm is plainly greater than the fault it cures.
 5. `back`: one or two sentences for the author: what the search of the cause should look at next, \
 or "" if there is nothing.
 
