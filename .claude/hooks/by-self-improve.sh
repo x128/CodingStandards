@@ -22,6 +22,13 @@ of_standards() {
   top="$(git -C "${1:-.}" rev-parse --show-toplevel 2>/dev/null)" \
     && [ -f "$top/templates/review/lib/review.sh" ]
 }
+# The cases a change is judged on are written by another model and read by nobody who makes it.
+if jq -r '.tool_input | .file_path, .path, .pattern, .glob, .command | strings' <<<"$call" \
+  | grep -qE 'evals/unseen(/|\b[^.])|evals/unseen$'; then
+  echo "These are the cases the change is judged on: whoever read them would fit the text to"\
+" them. tools/evals/unseen.py alone opens them." >&2
+  exit 2
+fi
 path="$(field .tool_input.file_path)"
 if [ -n "$path" ]; then
   folder="$(dirname "$path")"
@@ -29,7 +36,7 @@ if [ -n "$path" ]; then
   of_standards "$folder" || exit 0
 else
   command="$(field .tool_input.command | tr '\n' ';')"
-  if grep -qE '\bgh issue (create|edit|comment)\b.*CodingStandards' <<<"$command" \
+  if grep -qE '\bgh issue (create|edit|comment)\b.*CodingStandards|\bgh api [^;]*CodingStandards[^;]*/issues[^;]* (-[fFX]|--(raw-)?field|--input|--method)' <<<"$command" \
     && ! grep -qE -- '--(add|remove)-label' <<<"$command"; then
     echo "An issue about these standards is written by templates/review/lib/standards-issue.sh"\
 " alone: it asks whether the issue names a cause or fits one case." >&2

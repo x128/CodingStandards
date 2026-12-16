@@ -4,13 +4,14 @@ only the case it was made for, and is it what the issue asked for?
 
 Usage, on the committed change: tools/evals/unseen.py <issue.md> [--base <revision>]
        [--evidence <file>]...
+       tools/evals/unseen.py --write <issue.md>   before the change is begun: writes its cases
   0. as-asked.py looks in the change for each thing the issue asks for.
   1. overfit.py reads the issue and the diff from the base (default: the upstream's master).
   2. Where an agent's texts change, a model that sees the issue and not the change writes five
      cases: three others of the same cause, two neighbours where the change must do nothing. They
-     run on the change, and on the base where the change is right in two of the three (evals.py). They are kept beside the private repository's
-     cases and never shown: the author who read them would fit the text to them. Each run writes new
-     ones.
+     run on the change, and on the base where the change is right in two of the three (evals.py). They are written before the change is begun
+     (--write), kept beside the private repository's cases and never shown: the author who read
+     them would fit the text to them. A set serves one run; after it the next one is written.
 Passes where two of the three are right after the change and more than before it, and no neighbour
 is wrong that was right. Exit 0: passed, and kept in the git folder for this tree, where the hook
 by-self-improve.sh looks before `gh pr merge`; 3: it fits one case; 1: no verdict.
@@ -89,6 +90,28 @@ def unseen_cases(issue):
     return cases
 
 
+def set_of(folder, issue):
+    """The set that waits for this issue: written before the change was begun, or after a run."""
+    sets = sorted(folder.glob(f"{issue.stem}.*.json"))
+    waiting = [cases for cases in sets if not cases.with_suffix(".spent").exists()]
+    return waiting[-1] if waiting else None
+
+
+def write_set(folder, issue):
+    kept = folder / f"{issue.stem}.{time.strftime('%Y%m%d-%H%M%S')}.json"
+    folder.mkdir(parents=True, exist_ok=True)
+    kept.write_text(json.dumps(unseen_cases(issue.read_text()), ensure_ascii=False, indent=1) + "\n")
+    return kept
+
+
+def unseen_folder():
+    private = git("config", "--get", "standards.issues").split("/")[-1]
+    folder = (ROOT / git("rev-parse", "--git-common-dir")).resolve().parent.parent / private
+    if not folder.is_dir():
+        overfit.no_verdict(f"no copy of {private} stands beside this repository")
+    return folder / "evals" / "unseen"
+
+
 def right_on(revision, cases):
     """Which cases come out right on a revision, by their id."""
     run = subprocess.run([sys.executable, str(HERE / "evals.py"), str(cases), "--standards",
@@ -116,17 +139,22 @@ def main():
     options = argparse.ArgumentParser(description=__doc__,
                                       formatter_class=argparse.RawDescriptionHelpFormatter)
     options.add_argument("issue")
+    options.add_argument("--write", action="store_true")
     options.add_argument("--evidence", action="append", default=[], type=os.path.abspath,
                          help="a record of checks made outside the code")
     options.add_argument("--base", default="@{upstream}")
     asked = options.parse_args()
+    issue = pathlib.Path(asked.issue).resolve()
+    if asked.write:
+        write_set(unseen_folder(), issue)
+        print("WRITTEN — they are not to be read")
+        return
     if git("status", "--porcelain"):
         overfit.no_verdict("commit the change first: what is judged is what is merged")
-    issue = pathlib.Path(asked.issue).read_text()
     base = git("merge-base", asked.base, "HEAD")
     lib = ROOT / "templates/review/lib"
     asked_for = subprocess.run([sys.executable, str(lib / "as-asked.py"),
-                                str(pathlib.Path(asked.issue).resolve()), *asked.evidence,
+                                str(issue), *asked.evidence,
                                 "--from", base], cwd=ROOT)
     if asked_for.returncode:
         sys.exit(asked_for.returncode)
@@ -134,17 +162,20 @@ def main():
         diff.write(git("diff", base, "HEAD"))
         diff.flush()
         read = subprocess.run([sys.executable, str(lib / "overfit.py"),
-                               asked.issue, diff.name])
+                               str(issue), diff.name])
     if read.returncode:
         sys.exit(read.returncode)
     if any(TEXTS.match(name) for name in git("diff", "--name-only", base, "HEAD").splitlines()):
-        private = git("config", "--get", "standards.issues").split("/")[-1]
-        folder = (ROOT / git("rev-parse", "--git-common-dir")).resolve().parent.parent / private
-        if not folder.is_dir():
-            overfit.no_verdict(f"no copy of {private} stands beside this repository")
-        kept = folder / "evals" / "unseen" / f"{time.strftime('%Y%m%d-%H%M%S')}.json"
-        kept.parent.mkdir(parents=True, exist_ok=True)
-        kept.write_text(json.dumps(unseen_cases(issue), ensure_ascii=False, indent=1) + "\n")
+        kept = set_of(unseen_folder(), issue)
+        begun = int(git("log", "--reverse", "--format=%at", f"{base}..HEAD").splitlines()[0])
+        if kept is None and not list(unseen_folder().glob(f"{issue.stem}.*.spent")):
+            overfit.no_verdict("no cases were written before the change: unseen.py --write "
+                               f"{asked.issue}, then run this again")
+        if kept is None:
+            kept = write_set(unseen_folder(), issue)
+        elif kept.stat().st_mtime > begun:
+            print("the cases were written after the change was begun, by a model that did not see it")
+        kept.with_suffix(".spent").touch()
         new = right_on("HEAD", kept)
         cured = sum(right for name, right in new.items() if name.startswith("cause"))
         old = right_on(base, kept) if cured >= 2 else dict.fromkeys(new, False)
@@ -154,7 +185,7 @@ def main():
             sys.exit(3)
     passed = pathlib.Path(ROOT / git("rev-parse", "--git-common-dir")) / "unseen"
     passed.mkdir(exist_ok=True)
-    (passed / git("rev-parse", "HEAD^{tree}")).write_text(asked.issue + "\n")
+    (passed / git("rev-parse", "HEAD^{tree}")).write_text(str(issue) + "\n")
     print("PASSED — kept for this tree")
 
 

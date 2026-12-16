@@ -9845,6 +9845,16 @@ if [ -x "$guard" ]; then
   check "an issue goes by its script alone" 2 "standards-issue.sh" $? guard.log
   guarded '{"command": "gh issue edit 5 -R x/CodingStandards-Experiments --add-label first"}'
   holds "a label is set freely" [ $? -eq 0 ]
+  guarded '{"command": "gh api repos/x/CodingStandards-Experiments/issues -f title=a"}'
+  check "nor is one sent past gh issue" 2 "standards-issue.sh" $? guard.log
+  guarded '{"command": "gh api repos/x/CodingStandards-Experiments/issues"}'
+  holds "issues are read freely" [ $? -eq 0 ]
+  guarded '{"command": "cat ../Private/evals/unseen/107.json"}'
+  check "the cases that judge a change are not read" 2 "would fit the text" $? guard.log
+  guarded '{"file_path": "/p/evals/unseen/107.json"}'
+  check "nor by another tool" 2 "would fit the text" $? guard.log
+  guarded '{"command": "tools/evals/unseen.py i.md"}'
+  holds "their script runs" [ $? -eq 0 ]
   guarded '{"command": "gh pr create -R x/Notes"}'
   holds "another repository is not its matter" [ $? -eq 0 ]
   guarded "{\"file_path\": \"$PWD/body.md\"}"
