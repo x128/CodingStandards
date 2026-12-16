@@ -138,7 +138,7 @@ finds is filed, not changed in the same run.
   until a second, different application confirms it, is taken out if it does not, and stays a trial
   while the second is mixed.
 - Git as the human decided for this repository; say which files to commit and give the message.
-- The issue gets the result and the version; the state in the private repository is as it is now,
+- `tools/merge.sh` merges and closes the issue. The state in the private repository is as it is now,
   not a diary.
 
 ## Corrections of the human

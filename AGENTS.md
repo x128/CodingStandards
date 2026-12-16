@@ -38,6 +38,7 @@ CodingStandards/
     ├── mdwrap.py              # line breaks of the Markdown at 100 columns: check, fill
     ├── acts.sh                # tries what the standards promise on copies of the projects
     ├── evals/                 # what agents do with the standards, on cases kept privately
+    ├── merge.sh               # merges what passed its gates, closes its issue
     └── release.sh             # tags and publishes a release with its notes
 ```
 
