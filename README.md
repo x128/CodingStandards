@@ -181,6 +181,7 @@ CodingStandards/
 │       ├── theory/
 │       └── write/
 ├── .claude/
+│   ├── hooks/             # what holds the sessions that change this repository
 │   └── skills/            # links to .agents/skills/, for Claude Code
 ├── templates/
 │   ├── README.md
@@ -192,6 +193,8 @@ CodingStandards/
 │   └── qa/
 └── tools/
     ├── mdwrap.py
+    ├── acts.sh            # whether what the standards promise acts in the projects
+    ├── evals/             # what agents do with the standards, on kept cases
     └── release.sh
 ```
 

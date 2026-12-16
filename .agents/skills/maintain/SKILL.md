@@ -4,6 +4,15 @@ description: >-
   Run the task loop on one task at a time — work, checks, review, fixes, landing — or set the loop
   up with --init. Use for task work: "next task", "do T-014", "continue"; and for a request to work
   by the loop or the full cycle, which starts with the setup where the loop is not set up.
+hooks:
+  UserPromptSubmit:
+    - hooks:
+        - type: command
+          command: f="$CLAUDE_PROJECT_DIR/CodingStandards/templates/review/lib/standstill.sh"; [ ! -x "$f" ] || "$f"
+  Stop:
+    - hooks:
+        - type: command
+          command: f="$CLAUDE_PROJECT_DIR/CodingStandards/templates/review/lib/standstill.sh"; [ ! -x "$f" ] || "$f"
 ---
 
 # Maintain Skill

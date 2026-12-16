@@ -23,11 +23,9 @@ never offer to.
    project, what is decided in its requirements or, on how its code is made, in its `AGENTS.md`,
    what is still open in the task that waits on it. The rule itself goes into its file once the user
    agrees with its wording. In a project, a correction of how you worked by these standards is,
-   unasked, in the reply that admits it, a new issue in `x128/CodingStandards-Experiments`, its link
-   given: what you did, what went wrong, which document led there, on which version of the standards
-   (`review.sh` prints it); where you cannot write there, tell the user. An issue that goes against
-   `CodingStandards/requirements/` says which requirement, and why it should change: their owner
-   alone changes one. A project's copy of the standards is never edited.
+   unasked, an issue that `/reflect` files, its link given in the reply that admits it. One that
+   goes against `CodingStandards/requirements/` says which requirement, and why it should change:
+   their owner alone changes one. A project's copy of the standards is never edited.
 
 2. **Work out *when* it happened — not what it was about.** While installing a compiler? While
    writing the report? While looking for bugs in the code? While running git?

@@ -3254,6 +3254,7 @@ says "there it says what each review accepted" \
 says "and that the loop goes on" "   The loop goes on: no finding came back after its fix" \
   "$WORK/run.log"
 never_says "a count alone is no question" "the user" "$WORK/run.log"
+never_says "nor a circle" "runs /reflect" "$WORK/run.log"
 round "--past-limit then runs the sixth with nobody's words" 0 "CLEAN" T-060 same - --past-limit
 run_records "a run past a limit that converges records that" \
   '.past_limit_kind == "converging" and .stop == "reviews" and .because == null
@@ -3316,6 +3317,7 @@ says "and that it is the user's" \
   "$WORK/run.log"
 says "with the way on once they decided" "--past-limit --user-decided then runs once more" \
   "$WORK/run.log"
+says "a circle is told to be looked into" "goes in circles, or stops again and again" "$WORK/run.log"
 if [ "$(ls .review/runs | wc -l)" -eq "$runs_before" ]; then
   echo "ok    a stop leaves no run behind"
 else
@@ -9706,6 +9708,122 @@ holds "and keeps what the hand changed" grep -qx THRESHOLD=nit .review/land.conf
       >>templates/review/project/land.conf && git commit -qam lax
 ) || fail_setup "a revision of its own"
 update "a revision the origin does not hold is not carried" 1 "the head of its origin does not hold"
+
+# --- what notices that the work goes wrong, and where it is filed ---------------------------
+lib="$LIB_DIR"
+mkdir -p "$WORK/still" && cd "$WORK/still" || fail_setup "the session's folder"
+line() { # line <seconds ago> user|assistant|told <text>
+  jq -cn --arg at "$(($(date +%s) - $1))" --arg who "$2" --arg text "$3" '
+    {type: (if $who == "assistant" then $who else "user" end), isMeta: ($who == "told"),
+     timestamp: ($at | tonumber | todate | sub("Z$"; ".123Z")),
+     message: {content: (if $who == "assistant" then [{type: "text", text: $text}]
+       else $text end)}}' >>session.jsonl
+}
+still() { # still <event> [<last message>]
+  jq -n --arg event "$1" --arg last "${2:-}" '{hook_event_name: $event,
+    transcript_path: "session.jsonl"} + (if $last == "" then {}
+    else {last_assistant_message: $last} end)' | "$lib/standstill.sh" >still.log 2>&1
+}
+notice='<task-notification>an agent has finished</task-notification>'
+ask="For the CI I wait for your word: run the sixth review?"
+line 18000 user "go on"; line 17900 assistant "The review runs."
+line 5 user "what are you doing?"
+still UserPromptSubmit
+says "hours with nothing running are told when the user writes" "Nothing ran for 4.9 hours" still.log
+mkdir -p .review/runs/1 && still UserPromptSubmit
+holds "a run of the review meanwhile is work" [ ! -s still.log ]
+rm -r .review && mkdir -p session/subagents/workflows/w \
+  && echo >session/subagents/workflows/w/a.jsonl
+still UserPromptSubmit
+holds "and so is an agent's" [ ! -s still.log ]
+rm -r session session.jsonl
+line 900 user "go on"; line 800 assistant "One. $ask"; line 700 user "$notice"
+line 600 assistant "T-005 is fixed, its review runs. $ask"; line 500 user "$notice"
+still Stop "The gates are green. $ask"
+says "a question asked the third time is sent back" '"decision":"block"' still.log
+says "with what to do" "runs /reflect" still.log
+still Stop "The gates are green. Which colour should the button have?"
+holds "another question is not" [ ! -s still.log ]
+still Stop "The gates are green."
+holds "nor is a report" [ ! -s still.log ]
+line 400 told "Stop hook feedback: $(echo "This question is asked for the third time, and more")"
+still Stop "The gates are green. $ask"
+holds "it is told once" [ ! -s still.log ]
+line 300 user "wait"; line 200 assistant "$ask"; line 100 user "$notice"
+still Stop "$ask"
+holds "a word of the user starts the count again" [ ! -s still.log ]
+echo "not json" >session.jsonl && still Stop "$ask"
+holds "a record it cannot read stops nobody" [ ! -s still.log ]
+
+mkdir -p bin && cat >bin/gh <<'GH'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "repo view") echo "${SEEN:-PRIVATE}" ;;
+  "issue list") echo "#7 An old one" ;;
+  *) printf '%s\n' "$@" >gh.log; echo "https://github.com/o/private/issues/8" ;;
+esac
+GH
+chmod +x bin/gh && echo "What happened." >body.md
+issue() { # issue <repository set or -> <visibility> <argument>...
+  local set="$1" seen="$2"; shift 2
+  [ "$set" = - ] && export GIT_CONFIG_COUNT=0 || export GIT_CONFIG_COUNT=1
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_KEY_0=standards.issues GIT_CONFIG_VALUE_0="$set" \
+    SEEN="$seen" PATH="$PWD/bin:$PATH" "$lib/standards-issue.sh" "$@" >issue.log 2>&1
+  local code=$?; unset GIT_CONFIG_COUNT; return "$code"
+}
+issue - PRIVATE "A title" body.md
+check "with no repository set nothing is filed" 1 "no repository is set" $? issue.log
+says "and the user is told what to set" "git config --global standards.issues" issue.log
+issue o/public PUBLIC "A title" body.md
+check "a public one is refused" 1 "is public" $? issue.log
+holds "and nothing was sent" [ ! -e gh.log ]
+issue o/private PRIVATE
+check "with no argument it shows the repository and its issues" 0 "#7 An old one" $? issue.log
+issue o/private PRIVATE "A title" body.md
+check "an issue is filed" 0 "issues/8" $? issue.log
+says "with the version of the standards" "The standards: $(cat "$lib/../../../VERSION")" gh.log
+issue o/private PRIVATE --to 7 body.md
+check "the same cause again goes to its issue" 0 "issues/8" $? issue.log
+says "as a comment" "comment" gh.log
+issue o/private PRIVATE "A title" none.md
+check "an empty body is not sent" 1 "empty or not there" $? issue.log
+
+guard="$lib/../../../.claude/hooks/by-self-improve.sh"
+if [ -x "$guard" ]; then
+  guarded() { # guarded <the call's input> [<agent>]
+    jq -n --argjson input "$1" --arg agent "${2:-}" '{tool_input: $input, agent_id: $agent,
+      transcript_path: "session.jsonl"}' | GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=standards.issues \
+      GIT_CONFIG_VALUE_0="${SET-o/private}" GIT_CONFIG_GLOBAL=/dev/null "$guard" >guard.log 2>&1
+  }
+  mkdir -p own/templates/review/lib && git init -q own && touch own/templates/review/lib/review.sh
+  change="{\"file_path\": \"$PWD/own/templates/review/lib/review.sh\"}"
+  started='{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Skill","input":'
+  started="$started{\"skill\":\"self-improve\"}}]}}"
+  : >session.jsonl; line 9 user "fix it"
+  guarded "$change"
+  check "the standards are not changed without /self-improve" 2 "has not been started" $? guard.log
+  guarded '{"command": "gh pr create -R x/CodingStandards --base master"}'
+  check "nor published" 2 "has not been started" $? guard.log
+  guarded '{"command": "cat tools/release.sh; git log -- tools/release.sh"}'
+  holds "to read is free" [ $? -eq 0 ]
+  guarded "{\"file_path\": \"$PWD/own/standards/new/x.md\"}"
+  check "a file in a new folder is held too" 2 "has not been started" $? guard.log
+  guarded '{"command": "gh pr create -R x/Notes"}'
+  holds "another repository is not its matter" [ $? -eq 0 ]
+  guarded "{\"file_path\": \"$PWD/body.md\"}"
+  holds "nor is another file" [ $? -eq 0 ]
+  guarded "$change" agent-1
+  holds "an agent of the session is held by its assignment" [ $? -eq 0 ]
+  echo "$started" >>session.jsonl; guarded "$change"
+  holds "with the skill running they are" [ $? -eq 0 ]
+  SET="" guarded "$change"
+  check "but not without the private repository" 2 "standards.issues" $? guard.log
+  echo '{"type":"system","subtype":"compact_boundary"}' >>session.jsonl; guarded "$change"
+  check "a compaction that dropped the skill asks for it again" 2 "has not been started" $? guard.log
+  echo '{"type":"attachment","attachment":{"type":"invoked_skills","skills":[{"name":'\
+'"self-improve"}]}}' >>session.jsonl; guarded "$change"
+  holds "and one that kept it does not" [ $? -eq 0 ]
+fi
 
 [ "$FAILURES" -eq 0 ] || { echo "$FAILURES case(s) failed"; exit 1; }
 echo "all cases behaved"

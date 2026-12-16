@@ -551,6 +551,13 @@ act_on_stop() {
     EPOCH=$((EPOCH + 1))
     PAST_LIMIT_KIND="$STOP_WHOSE"
   elif [ "$STOP" != - ]; then
+    # A circle, or the third stop of one task, is also a fault of the standards that led
+    # there: it is filed while the loop goes on. One or two limits are an ordinary task.
+    case "$STOP:$EPOCH" in
+      reviews:[01] | runs:[01]) ;;
+      *) echo "── this task goes in circles, or stops again and again: start an agent that runs"\
+" /reflect on why, beside what the last line says" >&2 ;;
+    esac
     say_stop
     exit 6
   fi
