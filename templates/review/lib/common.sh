@@ -1558,6 +1558,17 @@ harness_takes_tests() {
     | grep E2E_TESTS >/dev/null
 }
 
+# What the project lacks for a change to be tested on its area alone, one task a line; nothing
+# where it lacks nothing. A harness that can never run chosen tests says so and why in a line
+# `# E2E_TESTS cannot: <why>`: every change then runs the whole set.
+area_lacks() {
+  [ -f .review/e2e.sh ] && ! grep -q '^# E2E_TESTS cannot: ' .review/e2e.sh || return 0
+  harness_takes_tests || echo "let .review/e2e.sh run the tests that E2E_TESTS names, on every"\
+" platform of the project, as its template in templates/review/project/ says"
+  [ -n "$(case_words)" ] || echo "write into qa/test-cases.md, in the form of templates/qa/, the"\
+" cases that the end-to-end tests check"
+}
+
 # The paths on stdin that one of <globs>, apart by blanks, matches.
 inside_globs() {
   local file pattern

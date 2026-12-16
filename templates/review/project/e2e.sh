@@ -14,10 +14,11 @@
 #          which is empty when it starts — this run's results, nowhere else
 # Reads:   E2E_TESTS, when it is set: the tests to run, one id a line as the reports name
 #          them (class.name), and no other; a test that has never run is named as its case
-#          of qa/test-cases.md names it, perhaps without the package. review.sh then runs
-#          the tests the task changed and those that failed last before its review; a
-#          harness that does not read it runs the whole set alone, once a review accepts
-#          nothing
+#          of qa/test-cases.md names it, perhaps without the package. Every
+#          platform is asked for such a test: it adds the package, leaves out what is none of
+#          its own, and with nothing left writes no report and exits 0. A change is tested on
+#          its area by this; with no E2E_TESTS the whole set runs. Where no runner can do it,
+#          a line of this file that starts with "# E2E_TESTS cannot: " says why
 # Exit:    the exit code of the test command; 75 when the device or a tool the tests
 #          need is not there — nothing is known of the code then, e2e-gate.sh tries the
 #          platform once more, and the next run of review.sh repeats only the tests
@@ -62,7 +63,14 @@ exit 1
 #       attached || exit 75
 #       rm -rf androidApp/build/outputs/androidTest-results
 #       # E2E_TESTS as com.app.SomeTest#opens,com.app.SomeTest#closes
-#       chosen="$(printf '%s' "${E2E_TESTS:-}" | sed 's/\.\([^.]*\)$/#\1/' | paste -sd, -)"
+#       chosen="$(while IFS= read -r id; do
+#           class="${id%.*}"
+#           file="$(grep -rlE "class ${class##*.}([^A-Za-z0-9_]|$)" androidApp/src/androidTest \
+#             | head -n 1)"
+#           [ -z "$id" ] || [ -z "$file" ] \
+#             || echo "$(sed -n 's/^package //p' "$file").${class##*.}#${id##*.}"
+#         done <<<"${E2E_TESTS:-}" | paste -sd, -)"
+#       [ -n "$chosen" ] || [ -z "${E2E_TESTS:-}" ] || exit 0
 #       ./gradlew --console=plain :androidApp:connectedAndroidTest \
 #         ${chosen:+"-Pandroid.testInstrumentationRunnerArguments.class=$chosen"}
 #       status=$?
@@ -75,8 +83,10 @@ exit 1
 #       [ -n "$udid" ] || exit 75
 #       chosen=()   # E2E_TESTS as -only-testing:{App}UITests/SomeUITests/test_opens
 #       while IFS= read -r id; do
-#         [ -z "$id" ] || chosen+=("-only-testing:{App}UITests/${id%.*}/${id##*.}")
+#         [ -z "$id" ] || ! grep -rqF "func ${id##*.}(" iosApp/{App}UITests \
+#           || chosen+=("-only-testing:{App}UITests/${id%.*}/${id##*.}")
 #       done <<<"${E2E_TESTS:-}"
+#       [ "${#chosen[@]}" -gt 0 ] || [ -z "${E2E_TESTS:-}" ] || exit 0
 #       xcodebuild test -project iosApp/{App}.xcodeproj -scheme {App} \
 #         -destination "id=$udid" -resultBundlePath "$REPORTS/r.xcresult" \
 #         ${chosen[@]+"${chosen[@]}"}

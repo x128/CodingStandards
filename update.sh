@@ -35,6 +35,9 @@
 # that they still have, for the agent to tell the user by what it lets the loop do; the
 # loop works without it.
 #
+# What the standards do that the project's own files do not let them do yet (area_lacks,
+# common.sh) is part of the update's task, or a task before any other where nothing is updated.
+#
 # The update is a task of its own for the loop: its scope is the standards' folder and the
 # files carried outside .review/. land.sh takes the loop's settings under .review/ into
 # that task's commit as this script left them, and in no other shape (carried_settings,
@@ -73,6 +76,12 @@ if [ -x "$HERE/.githooks/post-checkout" ] \
 " ($HERE/.githooks)"
 fi
 
+# What the project lacks for what the standards do (area_lacks, common.sh), a line each. The
+# template of the harness as it was copied is the setup's to fill in, and says so itself.
+LACKS=""
+cmp -s .review/e2e.sh "$HERE/templates/review/project/e2e.sh" \
+  || LACKS="$(area_lacks | sed 's/^/     /')"
+
 if [ "$NEW" = "$OLD" ]; then
   [ -z "$(git -C "$HERE" status --porcelain 2>/dev/null)" ] \
     || die "$HERE/ has changes of its own; the standards are never edited in place"
@@ -84,6 +93,8 @@ if [ "$NEW" = "$OLD" ]; then
     || die "the origin of $HERE/ names no head"
   if [ "$NEW" = "$OLD" ]; then
     echo "── the standards in $HERE/ are at the head of their origin; nothing to update"
+    [ -z "$LACKS" ] || printf '%s\n' "── but one task comes before any other, since until it is"\
+" done every change waits for all the end-to-end tests:" "$LACKS"
     exit 0
   fi
   git -C "$HERE" merge-base --is-ancestor "$OLD" "$NEW" 2>/dev/null \
@@ -314,5 +325,12 @@ if [ "${#FAILED[@]}" -gt 0 ]; then
   printf '     %s\n' "${FAILED[@]}" >&2
   exit 1
 fi
-echo "── next: the update is a task of its own for the loop — scope: $HERE and the files"\
+if [ -n "$LACKS" ]; then
+  echo "── next: the update is a task of its own for the loop, before any other — scope:"\
+" $HERE, the files carried outside .review/ and those named here. It is done when this is too,"\
+" since until then every change waits for all the end-to-end tests:"
+  printf '%s\n' "$LACKS"
+else
+  echo "── next: the update is a task of its own for the loop — scope: $HERE and the files"\
 " carried outside .review/"
+fi

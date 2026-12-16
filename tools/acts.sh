@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+#
+# acts.sh — whether what the standards promise the owner acts in the owner's projects once they
+# update. Each project beside this repository that runs the loop is copied, the copy is updated
+# as its owner does it, and every promise below is tried there. It must act at once, or the
+# update must name the task that makes it act, and it must act after that task. A promise that
+# does neither is silent, and release.sh releases nothing then.
+#
+# A promise is the owner's sentence and a function that tries it with the settings the project
+# has. A release that changes what the loop's scripts do adds the one it brings.
+#
+# Usage: tools/acts.sh [<revision of the standards>]     default: HEAD
+# Reads the projects, writes only into its own temporary folder; runs no build and no test.
+# Exit:  0 — every promise acts or is named; 1 — one is silent, or there is nothing to show it on
+
+set -uo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
+main="$(cd "$(git rev-parse --git-common-dir)/.." && pwd)" || exit 1
+revision="$(git rev-parse --verify "${1:-HEAD}^{commit}")" || exit 1
+work="$(mktemp -d)" || exit 1
+trap 'rm -rf "$work"' EXIT
+export GIT_LFS_SKIP_SMUDGE=1 GIT_TERMINAL_PROMPT=0
+
+PROMISES=(area)
+promise_area="a small change is tested on its area alone, with nothing to set"
+# The tasks the update names for it, done in short where it did name them.
+do_area() {
+  ! grep -qF "run the tests that E2E_TESTS names" "$1" \
+    || printf '\n: "${E2E_TESTS:-}"\n' >>.review/e2e.sh
+  ! grep -qF "write into qa/test-cases.md" "$1" || { mkdir -p qa \
+    && echo '- **TC-001 It opens.** Open the app: it opens. — e2e: `A.opens`' >>qa/test-cases.md; }
+}
+try_area() (
+  . CodingStandards/templates/review/lib/common.sh
+  git update-ref refs/e2e/whole/1-1 "$(git rev-parse 'HEAD^{tree}')"
+  paths="$(read_conf .review/land.conf E2E_PATHS "")"
+  file="$(git ls-files | inside_globs "${paths:-*}" | sed 's/^/	/' \
+    | grep -vE "$NO_APP_CODE" | head -n 1 | cut -c2-)"
+  [ -n "$file" ] && echo "// one line more" >>"$file" || exit 1
+  extent="$(e2e_extent .review/land.conf "$(work_tree_id)")"
+  git checkout -q -- "$file"
+  [ "$(jq -r .extent <<<"$extent")" = area ]
+)
+
+git clone -q --bare --shared "$main" "$work/standards.git" \
+  && git -C "$work/standards.git" update-ref refs/heads/released "$revision" \
+  && git -C "$work/standards.git" symbolic-ref HEAD refs/heads/released || exit 1
+at_once=0 after_task=0 silent=0 projects=0
+for project in "$main"/../*/; do
+  base="$(git -C "$project" for-each-ref --sort=-committerdate --count=1 \
+    --format='%(objectname)' 'refs/heads/main' 'refs/heads/master' 'refs/remotes/*/main' \
+    'refs/remotes/*/master' 2>/dev/null)"
+  [ -n "$base" ] && git -C "$project" cat-file -e "$base:.review/e2e.sh" 2>/dev/null \
+    && before="$(git -C "$project" rev-parse -q --verify "$base:CodingStandards")" || continue
+  copy="$work/copy"
+  rm -rf "$copy" && git clone -q --shared --no-checkout "$project" "$copy" 2>/dev/null \
+    && cd "$copy" && git checkout -q --detach "$base" && rm -rf CodingStandards \
+    && git clone -q --shared "$work/standards.git" CodingStandards \
+    && git -C CodingStandards checkout -q --detach "$before" || exit 1
+  git config user.name acts && git config user.email acts@example.com
+  projects=$((projects + 1))
+  echo "── $(basename "$project")"
+  # A revision with no update.sh is moved by hand first, as README.md says.
+  [ -x CodingStandards/update.sh ] || git -C CodingStandards checkout -q --detach "$revision"
+  CodingStandards/update.sh >"$work/said" 2>&1 \
+    || { echo "   the update fails:"; tail -n 3 "$work/said"; silent=$((silent + 1)); continue; }
+  git add -A && git commit -q --allow-empty -m update
+  for name in "${PROMISES[@]}"; do
+    promise="promise_$name"
+    if [ "$name" = area ] && grep -q '^# E2E_TESTS cannot: ' .review/e2e.sh; then
+      echo "   the project says that it cannot: ${!promise}"
+    elif "try_$name" 2>/dev/null; then
+      at_once=$((at_once + 1)) && echo "   acts: ${!promise}"
+    elif "do_$name" "$work/said" && git add -A && git commit -q --allow-empty -m task \
+        && "try_$name" 2>/dev/null; then
+      after_task=$((after_task + 1)) && echo "   acts after the task the update names: ${!promise}"
+    else
+      silent=$((silent + 1)) && echo "   SILENT — does not act, and nothing says so: ${!promise}"
+    fi
+  done
+done
+echo "Tried on copies of $projects project(s): $at_once promise(s) act at once, $after_task after"\
+" the task the update names, $silent silent."
+[ "$projects" -gt 0 ] && [ "$silent" -eq 0 ]

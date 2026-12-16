@@ -146,6 +146,7 @@ cat >qa/test-cases.md <<'EOF'
 EOF
 cat >.review/e2e.sh <<'EOF'
 #!/usr/bin/env bash
+# E2E_TESTS cannot: the cases here are of the whole set
 report="$2/${E2E_NAME:-r.xml}"
 mkdir -p "$(dirname "$report")"
 [ -z "${E2E_TOUCH:-}" ] || printf 'touched\n' >>"$E2E_TOUCH"
@@ -2351,6 +2352,7 @@ new_task T-008
 cp .review/e2e.sh "$WORK/e2e.committed"
 cat >.review/e2e.sh <<EOF
 #!/usr/bin/env bash
+# E2E_TESTS cannot: a stub
 mkdir -p "\$2"
 printf '%s' '$(xml shows42 starts)' >"\$2/r.xml"
 cp "$WORK/e2e.committed" "\$0.new" && mv "\$0.new" "\$0"
@@ -8474,10 +8476,13 @@ fi
 sed 's/E2E_TESTS/E2E_NONE/g; s/^{ echo/# E2E_TESTS is named here alone\
 { echo/' .review/e2e.sh >"$WORK/chosen/e2e.sh" && cat "$WORK/chosen/e2e.sh" >.review/e2e.sh \
   || fail_setup "chosen harness"
-chosen_review "a harness that names E2E_TESTS in a comment alone runs none before the review" 0 \
-  "CLEAN"
+chosen_review "a harness that names E2E_TESTS in a comment alone is to be mended first" 1 \
+  "land a task of its own first"
+says "and the review says what it lacks" "let .review/e2e.sh run the tests" "$chosen_notes/run.log"
+sed -i.bak 's/^# E2E_TESTS is named.*/# E2E_TESTS cannot: no runner does/' .review/e2e.sh \
+  && rm -f .review/e2e.sh.bak
+chosen_review "one that says why it never can runs the whole set" 0 "CLEAN"
 never_says "and nothing is said of chosen tests" "e2e before the review" "$chosen_notes/run.log"
-timed_stages "and none is timed" "gates pass, review pass, e2e pass"
 
 # The area of a task: with nothing set, the tests of the cases it names before its merge,
 # and the whole set once much has changed since it last passed (e2e_extent, common.sh).
@@ -8586,6 +8591,35 @@ else
   echo "FAIL  a path that only holds the letters of test is the app's"
   FAILURES=$((FAILURES + 1))
 fi
+
+# A new test is asked of both platforms, and the one that has none of it says nothing.
+mkdir -p androidApp iosApp && printf '<category android:name="android.intent.category.LAUNCHER"/>\n' \
+  >androidApp/AndroidManifest.xml && printf 'SDKROOT = iphoneos; com.apple.product-type.application\n' \
+  >iosApp/project.pbxproj
+sed -i.bak -e 's/^{ echo .<testsuite>.*/[ "$1" != ios ] || [ "${E2E_TESTS:-}" != NewE2E.works ] || exit 0\
+{ echo "<testsuite name=\\"$1\\">"/' .review/e2e.sh && rm -f .review/e2e.sh.bak
+sed -i.bak '/AREA_ESTIMATE/d' .review/land.conf && rm -f .review/land.conf.bak
+affects '[]'
+chosen_review "the whole set passes on two platforms" 0 "e2e: pass on android ios"
+git add . && git commit -q -m "two platforms"
+printf 'a test\n' >e2e/NewE2E.kt
+printf -- '- **TC-009 New.** It opens. — e2e: `NewE2E.works`\n' >>qa/test-cases.md
+affects '["TC-009"]'
+printf 'fun answer() = 77\n' >src/answer.kt
+chosen_review "a new test of one platform leaves the other out" 0 "── e2e of the area: pass"
+affects '["TC-001", "TC-009"]'
+sed -i.bak '2i\
+[ "$1" != ios ] || [ -z "${E2E_TESTS:-}" ] || exit "${IOS_EXIT:-0}"
+' .review/e2e.sh && rm -f .review/e2e.sh.bak
+git commit -qam "a platform that runs nothing" || fail_setup "a platform that runs nothing"
+chosen_review "the harness changed, so the whole set runs" 0 "e2e: pass on android ios"
+for ios_exit in 0 65; do
+  printf 'fun answer() = 8%s\n' "$ios_exit" >src/answer.kt
+  export IOS_EXIT="$ios_exit"
+  chosen_review "a platform that ran none of its own tests is no pass (its exit $ios_exit)" 0 \
+    "not every test of it could be run apart"
+done
+unset IOS_EXIT
 
 # The time of a task: times.sh over records made here. T-301 has two runs and a landing, a
 # line that is broken, a run of before the stages were timed and a /qa whose time is before
@@ -9443,9 +9477,17 @@ update() {
   CodingStandards/update.sh >"$WORK/update.log" 2>&1
   check "$name" "$expected_exit" "$expected_line" $? "$WORK/update.log"
 }
+sed -i.bak '/^# E2E_TESTS cannot/d' .review/e2e.sh && rm -f .review/e2e.sh.bak \
+  && git commit -qam "a harness to teach" || fail_setup "update harness"
 update "standards at the head of their origin have nothing to update" 0 "nothing to update"
 says "the first run says that the hooks of the copy are on" "from now on" "$WORK/update.log"
+says "a harness that cannot run chosen tests is named as the next task" \
+  "before any other" "$WORK/update.log"
 holds "and they are" [ "$(git -C CodingStandards config --local core.hooksPath)" = .githooks ]
+cp .review/e2e.sh "$WORK/update.e2e" && printf '# E2E_TESTS\n: "${E2E_TESTS:-}"\n' >>.review/e2e.sh
+update "and one that can is not" 0 "nothing to update"
+holds "named" not grep -q "before any other" "$WORK/update.log"
+cp "$WORK/update.e2e" .review/e2e.sh
 (
   cd "$WORK/update-author" && printf 'two\n' >templates/agents/role.md \
     && printf '# stub, timed\nexit 1\n' >templates/review/project/gates.sh \
@@ -9470,6 +9512,7 @@ holds "and they are" [ "$(git -C CodingStandards config --local core.hooksPath)"
 update "an update moves the standards to the head of their origin" 0 "── the standards in CodingStandards/ moved from"
 holds "the submodule is there" [ "$(git -C CodingStandards rev-parse HEAD)" = \
   "$(git -C "$WORK/update-author" rev-parse HEAD)" ]
+says "and an update ends with the harness to teach" "let .review/e2e.sh run the tests" "$WORK/update.log"
 says "the update says from which version to which it moved" \
   ", version $(head -n 1 "$LIB_DIR/../../../VERSION") → 9.9.9" "$WORK/update.log"
 holds "its own move of the standards runs no hook: the templates are carried once" \

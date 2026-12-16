@@ -850,8 +850,6 @@ e2e_of_work() {
       + "passed, fewer than \(.after)"' <<<"$E2E_EXTENT"
   else
     jq -r '"── e2e: the whole set — \(.why)"' <<<"$E2E_EXTENT"
-    harness_takes_tests || turn loop "make it a task to let .review/e2e.sh run the tests "\
-"E2E_TESTS names, as templates/review/project/e2e.sh does: until then every change runs all"
   fi
   started="$(date +%s)"
   e2e_gate "$1" "${2:-}" "$mode" "${DIFF_FROM:-${MERGE_BASE:-${BASE:-HEAD}}}"
@@ -1382,6 +1380,14 @@ fi
 # of E2E_PATHS of land.conf, nor the harness, runs no end-to-end test.
 E2E_REACHED=true
 change_reaches_app "$REVIEW_DIR/land.conf" "$DIFF_FROM" || E2E_REACHED=false
+if [ "$E2E_REACHED" = true ] && [ -n "$TASK_ID" ]; then
+  LACKS="$(area_lacks)"
+  if [ -n "$LACKS" ]; then
+    echo "NO AREA — the project cannot test a change on its area alone yet."
+    turn loop "land a task of its own first, then run this again: ${LACKS//$'\n'/; }"
+    exit 1
+  fi
+fi
 if [ "$E2E_REACHED" = true ] && [ -n "$TASK_ID" ] && harness_takes_tests; then
   affects_named "$REVIEW_DIR/land.conf" "$TASK_FILE" || exit 1
 fi
