@@ -287,7 +287,8 @@ finish_on_base() {
   if [ "$BRANCH" = "task/$TASK_ID" ] && git show-ref --verify --quiet "refs/heads/$BRANCH"; then
     git branch -q -d "$BRANCH" || echo "$BRANCH stays here: git would not delete it"
   fi
-  echo "merged $TASK_ID: $PR_URL into $BASE"
+  echo "merged $TASK_ID: $PR_URL into $BASE, with the standards $(standards_version) in its "\
+"commit. The task is closed: what is left or comes back is a new one"
   qa_asks "$TASK_ID"
   say_owed
 }
@@ -704,23 +705,43 @@ NOT_GREEN="$(jq -nr --argjson wanted "$LOOP_WANTED" --argjson seen "$LOOP_CHECKS
 "pr-post.sh statuses posts them again"
 
 # M11: what was done is what the task asked for (as-asked.py). It costs a call of a model, so it
-# comes last, and a pass is kept for the same work and the same task.
+# comes last, and a pass is kept for the same work and the same task. What the task leaves to
+# another one is `left` of its file: each entry with the task that takes it, why this one does not
+# need it, and by whom it was agreed.
+[ "$(jq -r '[.left[]? | select((.what // "") == "" or (.task // "") == "" or (.why // "") == ""
+      or .by != "human")] | length' "$TASK_FILE")" = 0 ] || \
+  refuse M11 "an entry of left in $TASK_FILE lacks what, task, why, or by \"human\": a part of a "\
+"task is left to another one before the merge, by whoever asked for it; a why that may pass is "\
+"written into that task, which is taken up when it has"
 WHAT_WAS_ASKED=("$TASK_FILE")
 while IFS= read -r REPORT; do
   [ ! -s "$REPORT" ] || WHAT_WAS_ASKED+=("$REPORT")
 done < <(qa_records_of "$TASK_ID" | jq -r '.[-1].run // empty | . + "/report.md"')
+# What the checks of this work came to, told as a record: a criterion that only a run shows has
+# nothing else to stand on.
+CHECKS_RECORD="$(mktemp)" || fail "no temporary file"
+{ echo "The checks of this work, as the loop's scripts recorded them:"
+  jq -r 'to_entries[] | "- \(.key): \(.value.status)"' "$RUN/gates.json"
+  printf '%s' "$LOOP_CHECKS" | jq -r '.[] | "- \(.name): \(.bucket) \(.description // "")"'
+} >"$CHECKS_RECORD"
+WHAT_WAS_ASKED+=("$CHECKS_RECORD")
 ASKED_KEY="$( { printf '%s\n' "$FINGERPRINT" "$MERGE_BASE"; cat "${WHAT_WAS_ASKED[@]}"; } \
   | sha256_stdin)"
 ASKED_PASSED=".review/runs/as-asked/$ASKED_KEY"
 if [ ! -f "$ASKED_PASSED" ]; then
-  "$LIB_DIR/as-asked.py" "${WHAT_WAS_ASKED[@]}" --from "$MERGE_BASE"
-  case $? in
-    0) mkdir -p "${ASKED_PASSED%/*}" && : >"$ASKED_PASSED" ;;
-    3) refuse M11 "the work is not what $TASK_ID asks for: see above — do what is missing as it is "\
-"asked; something else in its place does not pass, whatever the reason" ;;
+  ASKED_SAID="$("$LIB_DIR/as-asked.py" "${WHAT_WAS_ASKED[@]}" --from "$MERGE_BASE")"
+  ASKED_EXIT=$?
+  rm -f "$CHECKS_RECORD"
+  case $ASKED_EXIT in
+    0) mkdir -p "${ASKED_PASSED%/*}" && printf '%s\n' "$ASKED_SAID" >"$ASKED_PASSED" ;;
+    3) printf '%s\n' "$ASKED_SAID" >&2
+       refuse M11 "the work is not what $TASK_ID asks for: see above" ;;
     *) fail "whether the work is what $TASK_ID asks for is not known; as-asked.py says why above" ;;
   esac
 fi
+rm -f "$CHECKS_RECORD"
+echo "What $TASK_ID asked for, and where it is done — the report says done of these alone:"
+cat "$ASKED_PASSED"
 
 # What /qa put off until after the merge, read before it: the merge may leave this checkout
 # on the base branch.
