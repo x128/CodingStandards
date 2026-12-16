@@ -112,11 +112,10 @@ work, not the text; rules for the text were measured to make messages worse next
   question.
 - **Keep working while the next step serves the request.** Ask only what the user must decide: what
   should be, where nothing written says it — a requirement, an exit criterion, a case of
-  `qa/test-cases.md`, a wider scope — and what cannot be undone. A question with one reasonable
-  answer is not asked: take that answer, and say so in the report. Never stop to ask whether to run
-  the next step of the work they asked for, nor over its tokens, however many: an hour the work
-  waits for the user costs them more. Spend no more than it needs, and say in the report what it
-  took.
+  `qa/test-cases.md` — and what cannot be undone. A question with one reasonable answer is not
+  asked: take that answer, and say so in the report. Never stop to ask whether to run the next step
+  of the work they asked for, nor over its tokens, however many: an hour the work waits for the user
+  costs them more. Spend no more than it needs, and say in the report what it took.
 - **Ask in the chat, one thing at a time**, except where a guide or skill gathers them: the planning
   questions come a block at a time (planning-guide.md, Step 0); review findings go where
   `/code-review` sends them; books are asked for in one list. A long file does not replace the

@@ -369,8 +369,7 @@ decision is posted as the answer `user`; an `unsettled` remark is the loop's to 
    land without being named. Where the tracker gives no `category` or `scope`, propose them and ask
    the user. The exit criteria are the tracker's, or without one the user's words; none is invented.
 3. **The third copy.** Work that would make the third copy of an existing shape stops first: extend
-   the shape, refactor first as a task of its own, or deviate and say why. Refactoring first changes
-   what the user pays for: ask them in what it costs and saves, never in the code.
+   the shape, refactor first as a task of its own, or deviate and say why.
 4. **The work**, inside the scope, by the role `EXECUTOR`. A file outside the scope is a scope
    change for the user to approve. A copied shape names its source. `qa/test-cases.md` is kept by
    `/qa`: the work changes only its `e2e:` marks. Before handing over, the work writes for `/qa`
