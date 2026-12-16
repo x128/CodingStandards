@@ -5463,11 +5463,22 @@ holds "and the time of each stage" jq_true '.[0].body | split("### Time")[1]
     and contains("| Checks at a landing | ") and contains("| /qa | ")' "$GH_STATE/prs.json"
 asked_is otherwise
 publish "work that is not what was asked is not merged" 3 "M11: the work is not what T-001" --check
-says "and what it did otherwise is named" "otherwise the order" "$WORK/publish.log"
+says "and what it did otherwise is named" "otherwise  the order" "$WORK/publish.log"
+says "and that the rest is proposed before the merge" "proposed before the merge as a task of its own" \
+  "$WORK/publish.log"
+asked_is unanswered
+publish "nor is one with a question nobody answered" 3 "unanswered the order" --check
+cp .review/task.json "$WORK/task-kept.json"
+jq '.left = [{what: "b", task: "T-9", why: "c", by: "agent"}]' "$WORK/task-kept.json" \
+  >.review/task.json
+asked_is "done"
+publish "a part the loop left by itself is not left" 3 "M11: an entry of left" --check
+cp "$WORK/task-kept.json" .review/task.json
 echo "no" >"$ASKED_ANSWER"
 publish "with no verdict nothing is merged either" 1 "is not known" --check
 asked_is "done"
 publish "--check at pr says ready" 0 "ready to merge: https://example.test/pull/1" --check
+says "and lists what was asked as done" "done       the order" "$WORK/publish.log"
 holds "--check merges nothing" not gh_called "pr merge"
 printf '# Tracker\n\n- T-001 done\n' >TASK_TRACKER.md
 pr_land "the loop's files alone land on the open pull request" 0 \
@@ -9807,6 +9818,10 @@ says "with the version of the standards" "The standards: $(cat "$lib/../../../VE
 issue o/private PRIVATE --to 7 body.md
 check "the same cause again goes to its issue" 0 "issues/8" $? issue.log
 says "as its text, not as a comment" "edit" gh.log
+issue o/private PRIVATE --close 7 body.md
+check "a merged one is closed by it" 0 "issues/8" $? issue.log
+says "with its result and the version" "The standards: $(cat "$lib/../../../VERSION")" gh.log
+says "as closed" "close" gh.log
 rm gh.log; says_of "a script" true false false; issue o/private PRIVATE "A title" body.md
 check "an issue that fits one case is not filed" 1 "answers one case" $? issue.log
 says "and the gate says where to look" "ONE CASE — it stops 1 of 3 other situations. B" issue.log
@@ -9850,6 +9865,10 @@ if [ -x "$guard" ]; then
   check "an issue goes by its script alone" 2 "standards-issue.sh" $? guard.log
   guarded '{"command": "gh issue edit 5 -R x/CodingStandards-Experiments --add-label first"}'
   holds "a label is set freely" [ $? -eq 0 ]
+  guarded '{"command": "gh issue close 5 -R x/CodingStandards-Experiments"}'
+  check "nor closed past its script" 2 "standards-issue.sh" $? guard.log
+  guarded '{"command": "gh issue reopen 5 -R x/CodingStandards-Experiments"}'
+  check "a closed issue is not opened again" 2 "is a new one" $? guard.log
   guarded '{"command": "gh api repos/x/CodingStandards-Experiments/issues -f title=a"}'
   check "nor is one sent past gh issue" 2 "standards-issue.sh" $? guard.log
   guarded '{"command": "gh api repos/x/CodingStandards-Experiments/issues"}'
@@ -9871,7 +9890,9 @@ if [ -x "$guard" ]; then
   echo "$started" >>session.jsonl; guarded "$change"
   holds "with the skill running they are" [ $? -eq 0 ]
   git -C own -c user.name=t -c user.email=t@t commit -q --allow-empty -m one
-  merge="{\"command\": \"gh pr merge 5 --squash\"}"
+  merge="{\"command\": \"tools/merge.sh 5 7 result.md\"}"
+  AT="$PWD/own" guarded '{"command": "gh pr merge 5 --squash"}'
+  check "the standards are merged by their script alone" 2 "tools/merge.sh" $? guard.log
   AT="$PWD/own" guarded "$merge"
   check "nothing is merged that the unseen cases did not pass" 2 "unseen.py" $? guard.log
   AT="$PWD/own" guarded "$merge" agent-1
@@ -9879,7 +9900,7 @@ if [ -x "$guard" ]; then
   guarded '{"command": "gh issue create -R x/CodingStandards-Experiments --title a"}' agent-1
   check "who files no issue past its script either" 2 "standards-issue.sh" $? guard.log
   AT="$PWD/own" guarded '{"command": "git push github HEAD:master"}'
-  check "nor pushed to the base branch past the pull request" 2 "unseen.py" $? guard.log
+  check "nor pushed to the base branch past the pull request" 2 "tools/merge.sh" $? guard.log
   AT="$PWD/own" guarded '{"command": "git push -u github a-branch"}'
   holds "a branch of its own is pushed freely" [ $? -eq 0 ]
   mkdir own/.git/unseen && touch "own/.git/unseen/$(git -C own rev-parse 'HEAD^{tree}')"

@@ -12,7 +12,11 @@
 #   standards-issue.sh <number>                  the text of one
 #   standards-issue.sh --to <number> <body.md>   the same cause again: its whole text anew, with
 #                                                this case in it; no comment is added
-# What is sent passes overfit.py first: an issue that fits only its own case is not filed.
+#   standards-issue.sh --close <number> <result.md>
+#                                                after the merge: closes it with the result and the
+#                                                version; it is not opened again, what is left is
+#                                                a new issue
+# What is filed passes overfit.py first: an issue that fits only its own case is not filed.
 # The version of the standards is written under what is sent.
 # Exit: 0 — done, the link is the last line; 1 — nothing was sent, and why
 
@@ -29,6 +33,7 @@ seen="$(gh repo view "$repository" --json visibility -q .visibility 2>/dev/null)
   || stop "GitHub does not show $repository: is the name right, is gh signed in?"
 [ "$seen" != PUBLIC ] || stop "$repository is public, and an issue tells of the owner's projects"
 
+usage="usage: standards-issue.sh [<number> | [--to <number> | --close <number> | <title>] <file.md>]"
 case "$#" in
   0) echo "$repository"
     gh issue list -R "$repository" --limit 200 --json number,title \
@@ -37,18 +42,22 @@ case "$#" in
   1) gh issue view "$1" -R "$repository" --json title,body -q '"# " + .title + "\n\n" + .body'
     exit ;;
   2) set -- new "$@" ;;
-  3) [ "$1" = --to ] || stop "usage: standards-issue.sh [<number> | [--to <number> | <title>] <body.md>]" ;;
-  *) stop "usage: standards-issue.sh [<number> | [--to <number> | <title>] <body.md>]" ;;
+  3) [ "$1" = --to ] || [ "$1" = --close ] || stop "$usage" ;;
+  *) stop "$usage" ;;
 esac
 [ -s "$3" ] || stop "$3 is empty or not there"
+body="$(cat "$3"; printf '\nThe standards: %s (%s)' "$(cat "$standards/VERSION")" \
+  "$(git -C "$standards" rev-parse --short HEAD 2>/dev/null)")"
+if [ "$1" = --close ]; then
+  gh issue close "$2" -R "$repository" --comment "$body" || stop "GitHub did not take it"
+  exit
+fi
 "$standards/templates/review/lib/overfit.py" "$3"
 case $? in
   0) ;;
   3) stop "it answers one case: look for the cause again, from what the gate says above" ;;
   *) stop "the gate against a change that fits one case gave no verdict" ;;
 esac
-body="$(cat "$3"; printf '\nThe standards: %s (%s)' "$(cat "$standards/VERSION")" \
-  "$(git -C "$standards" rev-parse --short HEAD 2>/dev/null)")"
 if [ "$1" = --to ]; then
   gh issue edit "$2" -R "$repository" --body "$body" || stop "GitHub did not take it"
 else

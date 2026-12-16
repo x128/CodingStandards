@@ -36,14 +36,21 @@ if [ -n "$path" ]; then
   of_standards "$folder" || exit 0
 else
   command="$(field .tool_input.command | tr '\n' ';')"
-  if grep -qE '\bgh issue (create|edit|comment)\b.*CodingStandards|\bgh api [^;]*CodingStandards[^;]*/issues[^;]* (-[fFX]|--(raw-)?field|--input|--method)' <<<"$command" \
+  if grep -qE '\bgh issue (create|edit|comment|close)\b.*CodingStandards|\bgh api [^;]*CodingStandards[^;]*/issues[^;]* (-[fFX]|--(raw-)?field|--input|--method)' <<<"$command" \
     && ! grep -qE -- '--(add|remove)-label' <<<"$command"; then
     echo "An issue about these standards is written by templates/review/lib/standards-issue.sh"\
-" alone: it asks whether the issue names a cause or fits one case." >&2
+" alone: it asks whether the issue names a cause or fits one case, and closes one with its"\
+" result and the version (--close)." >&2
     exit 2
   fi
+  if grep -qE '\bgh issue reopen\b.*CodingStandards' <<<"$command"; then
+    echo "A merged issue is not opened again: what is left or comes back is a new one, filed by"\
+" templates/review/lib/standards-issue.sh." >&2
+    exit 2
+  fi
+  by_script='(^|[;&|(]) *((ba|z)?sh )?[^ ;&|]*tools/merge\.sh'
   merges='\bgh pr merge\b|\bgh api [^;]*pulls/[0-9]+/merge|\bgit( -C [^ ]+)? push [^;&|]*\b(master|main)\b'
-  if grep -qE "\\bgh pr create\\b|$merges" <<<"$command"; then
+  if grep -qE "\\bgh pr create\\b|$by_script|$merges" <<<"$command"; then
     if grep -qE 'gh pr .*(-R|--repo)[ =]' <<<"$command"; then
       grep -qE 'gh pr .*(-R|--repo)[ =]["'\'']?[^ ]*CodingStandards(["'\'' ;]|$)' <<<"$command"
     else
@@ -55,7 +62,7 @@ else
 fi
 
 agent="$(field .agent_id)"
-is_merge() { [ -n "${merges:-}" ] && grep -qE "$merges" <<<"${command:-}"; }
+is_merge() { [ -n "${merges:-}" ] && grep -qE "$by_script|$merges" <<<"${command:-}"; }
 [ -z "$agent" ] || is_merge || exit 0
 record="$(field .transcript_path)"
 [ -n "$agent" ] || [ -f "$record" ] || exit 0
@@ -77,6 +84,11 @@ fi
 if [ -n "$(git config --get standards.issues)" ]; then
   # What is merged has passed the gate against a change that fits one case, as it is now.
   is_merge || exit 0
+  if grep -qE "$merges" <<<"$command"; then
+    echo "A change of these standards is merged by tools/merge.sh <pull request> <issue>"\
+" <result.md> alone: it closes the issue with the version." >&2
+    exit 2
+  fi
   at="$(field .cwd)"
   of_standards "$at" && [ -f "$(cd "$at" && cd "$(git rev-parse --git-common-dir)" && pwd \
     )/unseen/$(git -C "$at" rev-parse 'HEAD^{tree}')" ] && exit 0
