@@ -138,9 +138,7 @@ work on `EXECUTOR`.
 
 1. **Before starting**, ask one question at a time and wait for each answer: what must not change
    besides the behaviour ("only the behaviour", "the behaviour and the public types that the
-   platform code calls", "I will name it"), and whether the build may download, and what. Before
-   each round, say what it will cost and where the estimate comes from; above 1 million tokens,
-   wait for a yes.
+   platform code calls", "I will name it"), and whether the build may download, and what.
 2. **Save the project as it is**, outside the repository, to compare against in step 5.
 3. **The list.** A fresh agent that will not do the work reads `AGENTS.md`, the standards, the
    requirements, the plan and the code, runs the build and the tests, and lists where the code
@@ -151,10 +149,9 @@ work on `EXECUTOR`.
 4. **The work.** Fresh engineers do the items one at a time; the build and the tests pass after
    each. Where an item's suggestion would break the rule it cites, the rule wins. An item that needs
    a download not allowed, would change what must not change, or changes what the user sees, what
-   the refactoring covers or costs, or a decision of the plan waits for the human. How the code is
-   written — copies, names, tests, where code lives, what a decision of the plan already settles,
-   a stale name or reason in the plan that leaves its choice as it is — never waits: find out, and
-   decide.
+   the refactoring covers, or a decision of the plan waits for the human. How the code is written —
+   copies, names, tests, where code lives, what a decision of the plan already settles, a stale name
+   or reason in the plan that leaves its choice as it is — never waits: find out, and decide.
 5. **Check.** The build and the tests pass. A fresh agent reads the diff for code made harder to
    read and for tests that check less; another runs `/loss-check` against the saved project.
    What they find is repaired.
@@ -208,7 +205,7 @@ only the project. The answers about the standards or a skill become an issue, wh
 - Read and edit files
 - Run tests
 - Search codebase for patterns
-- Start fresh agents for the list, the work and the checks, after saying the cost
+- Start fresh agents for the list, the work and the checks
 
 ## Example Usage
 

@@ -159,8 +159,8 @@ question. Where no script speaks, the same list holds. The user is asked, or tol
   where it belongs, say it in the report. A behaviour that is written is no question: a defect
   against it is fixed, or goes to a task (step 6). The look and place of an element a licence or a
   store demands is never one answer.
-- **Beyond what was agreed**: a price, a scope or a risk the task did not have — a refactor first, a
-  file outside the scope that widens what the task covers, a library the plan does not name, a merge
+- **Beyond what was agreed**: a scope or a risk the task did not have — a refactor first, a file
+  outside the scope that widens what the task covers, a library the plan does not name, a merge
   without a check that `/qa` could not make after the loop tried again. Where it serves the
   product's main goal, recommend the check, not the merge. While a test that sees the defect can be
   written, write it: a merge without the proof of a fix is no question.

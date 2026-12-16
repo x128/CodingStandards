@@ -115,14 +115,13 @@ reach each kind of source.
   scale: the sub-questions it can cover in one sitting, searching with WebSearch and WebFetch,
   capturing what it quotes with `python3 SKILL/capture.py <url> research/<name>/captures/<slug>.md`
   (pages, PDFs, YouTube captions), and a challenge by a subagent (Agent tool) when one is available.
-- **Deep**: the **Deep** button, which shows the cost, is the user's yes for this run; when the
-  depth comes from `BRIEF.md` or from words, say the cost and wait for a yes. Then call the Workflow
-  tool with `scriptPath: "SKILL/deep.js"` and `args`: `skill` (SKILL, absolute), `root` (the
-  research's folder, absolute), `mode` (`topic`, or `fresh` for a re-check), `date` (today,
-  `YYYY-MM-DD`), `run` (NNN, e.g. `003`), `context` (what the user chose to bring from this
-  conversation, or ""), `steer` (their words for this run, or ""). It returns a summary, the
-  report's "Коротко", the changes, the next steps, the questions for the user, the downloads it
-  needs, what the editing pass left and what the cold reader could not explain.
+- **Deep**, chosen by the button, in `BRIEF.md` or in words: call the Workflow tool with
+  `scriptPath: "SKILL/deep.js"` and `args`: `skill` (SKILL, absolute), `root` (the research's
+  folder, absolute), `mode` (`topic`, or `fresh` for a re-check), `date` (today, `YYYY-MM-DD`),
+  `run` (NNN, e.g. `003`), `context` (what the user chose to bring from this conversation, or
+  ""), `steer` (their words for this run, or ""). It returns a summary, the report's "Коротко", the
+  changes, the next steps, the questions for the user, the downloads it needs, what the editing pass
+  left and what the cold reader could not explain.
 - **Audio and video without captions.** capture.py says the length and the audio's size. Ask in one
   question, one option per file plus **None**. For each yes,
   `bash SKILL/fetch-media.sh <url> <folder>` into a folder made with `mktemp -d` (outside the
@@ -158,7 +157,7 @@ questions the research has for the user, and the absolute path of `REPORT.md`.
 - Read the project; write inside `research/` of the project
 - Run `bash SKILL/land.sh --check` and `bash SKILL/land.sh <folder> "<subject>"`
 - WebSearch and WebFetch; run the scripts in this folder, `edit-check.py` among them
-- Run deep.js and subagents; a deep run after the user's yes to its cost
+- Run deep.js and subagents
 - Download media or install a tool only after the user's yes
 
 ## Example Usage
