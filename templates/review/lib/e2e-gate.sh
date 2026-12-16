@@ -18,18 +18,14 @@
 #   e2e-gate.sh unreached <run-dir> [task-id]
 #                                         runs nothing and writes <run-dir>/e2e.json for
 #                                         a change that reaches none of E2E_PATHS of
-#                                         land.conf; review.sh decides that
+#                                         land.conf; autotests.sh decides that
 #                                         (change_reaches_app, common.sh)
-#   e2e-gate.sh waiting <run-dir> [task-id]
-#                                         runs nothing and writes <run-dir>/e2e.json for work
-#                                         whose review accepted findings: it is changed before
-#                                         it lands, and the tests run on what it becomes
 #   e2e-gate.sh area <run-dir> <task-id> <from>
 #                                         runs the tests of the work's area alone: those of
 #                                         chosen and of the cases E2E_AFFECTS names; its
 #                                         record is <run-dir>/e2e.json
 #   e2e-gate.sh chosen <run-dir> <task-id> <from>
-#                                         before the review: runs the tests the work since
+#                                         before the whole set: runs the tests the work since
 #                                         <from> changed and those that failed last, where
 #                                         .review/e2e.sh can run chosen tests (E2E_TESTS);
 #                                         red, its record is <run-dir>/e2e.json
@@ -38,7 +34,7 @@
 #                                         failed and writes <run-dir>/e2e-before.json
 #   e2e-gate.sh check                     reads the newest e2e.json, runs nothing:
 #                                         of a run or of a repeat of its tests alone
-#                                         (<run>/e2e-again/<n>, review.sh)
+#                                         (<run>/e2e-again/<n>, autotests.sh)
 #
 # What counts is the JUnit XML .review/e2e.sh leaves, never its exit code: a test
 # command with nothing to run exits 0. A platform has a harness when a test ran
@@ -65,8 +61,7 @@
 #   1  no working harness, no test that ran, or a pipeline error
 # Exit codes, chosen: 2 a chosen test failed; 0 none did, none is to run, or they could not
 # run; 1 a pipeline error.
-# Exit codes, unreached and waiting: 0 the record is written; 1 it is not, or, for
-# unreached, land.conf names no E2E_PATHS.
+# Exit codes, unreached: 0 the record is written; 1 it is not, or land.conf names no E2E_PATHS.
 # Exit codes, check:
 #   0  the newest e2e.json had a harness on every platform the tree ships now,
 #      and its tests ran; or its change reached none of E2E_PATHS
@@ -90,18 +85,18 @@ TASK_ID="${3:-}"
 hold_back() {
   printf '%s\n' "$@" >&2
   echo "   This is the hook of the /qa skill (CodingStandards/.agents/skills/qa/SKILL.md):" >&2
-  echo "   /qa checks the app by hand only after review.sh has run its end-to-end tests." >&2
+  echo "   /qa checks the app by hand only after autotests.sh has run its end-to-end tests." >&2
   exit 2
 }
 
 case "$MODE" in
-  run | unreached | waiting | chosen | area | before)
+  run | unreached | chosen | area | before)
          [ -n "$RUN_DIR" ] || { echo "usage: e2e-gate.sh $MODE <run-dir> [task-id]" >&2; exit 1; }
          mkdir -p "$RUN_DIR" || exit 1
          # Resolved before the cd below, as land.sh resolves its own arguments.
          RUN_DIR="$(abspath "$RUN_DIR")" || exit 1 ;;
   check) ;;
-  *)     echo "usage: e2e-gate.sh run|unreached|waiting <run-dir> [task-id] | "\
+  *)     echo "usage: e2e-gate.sh run|unreached <run-dir> [task-id] | "\
 "e2e-gate.sh chosen|area <run-dir> <task-id> <from> | e2e-gate.sh check" \
            "| e2e-gate.sh before <run-dir> <task-id> <test-file>..." >&2
          exit 1 ;;
@@ -222,15 +217,15 @@ if [ "$MODE" = before ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# chosen — before the review. A test is of the work when the last two parts of its id, the
+# chosen — before the whole set. A test is of the work when the last two parts of its id, the
 # class and the name, hold the name of a file the work changed. The ids are those of the
 # newest run of the tests on the platform, whatever its task, and those the cases name.
 # E2E_TESTS gives them to .review/e2e.sh, one a line; a harness that names that word in
-# comments alone runs all its tests whatever it is given, and there nothing is run before
-# the review. The run goes into <run-dir>/chosen, which nothing reads as a pass: only a red
+# comments alone runs all its tests whatever it is given, and there nothing is run
+# first. The run goes into <run-dir>/chosen, which nothing reads as a pass: only a red
 # one is copied to the run's e2e.json, since it ends the run. Red is a test that was asked
 # for and failed, on any platform: a failure under another name — a test runner says so of a
-# test that is not there any more — is none, and the review goes on.
+# test that is not there any more — is none, and the whole set runs.
 # ---------------------------------------------------------------------------
 
 # choose_tests <dir> <from> <affects>: the tests of a work, one file tests.<platform> for each
@@ -326,18 +321,18 @@ if [ "$MODE" = chosen ]; then
   harness_takes_tests || exit 0
   choose_tests "$RUN_DIR/chosen" "$FROM" '[]' || exit 1
   ls "$RUN_DIR"/chosen/tests.* >/dev/null 2>&1 || exit 0
-  echo "── e2e before the review: $(cat "$RUN_DIR"/chosen/tests.* | sort -u | grep -c .) "\
+  echo "── e2e first: $(cat "$RUN_DIR"/chosen/tests.* | sort -u | grep -c .) "\
 "test(s) the work changed or that failed last"
   run_chosen chosen
   if [ "$FAILED" != '[]' ]; then
-    echo "E2E RED — no review. Failing among the chosen tests:"
+    echo "E2E RED — the work goes back. Failing among the chosen tests:"
     jq -r '.reasons[] | "   \(.)"' "$RUN_DIR/e2e.json"
     exit 2
   fi
   if [ "$status" -eq 0 ]; then
-    echo "── e2e before the review: pass"
+    echo "── e2e first: pass"
   else
-    echo "── e2e before the review: the chosen tests did not run; the review goes on"
+    echo "── e2e first: the chosen tests did not run; the whole set does"
     jq -r '.reasons[] | "   \(.)"' "$RUN_DIR/chosen/e2e.json"
   fi
   exit 0
@@ -360,14 +355,11 @@ if [ "$MODE" = check ]; then
     done | jq -sc 'sort_by(.time) | last // empty')"
   [ -n "$NEWEST" ] || hold_back \
     "NO E2E HARNESS — no end-to-end run is recorded in $REVIEW_DIR/runs/*/e2e.json." \
-    "   review.sh runs the end-to-end tests after the gates; the app is checked by hand" \
+    "   autotests.sh runs the end-to-end tests after the gates; the app is checked by hand" \
     "   only where they ran. The harness is a task of its own and comes first."
   RECORD="$(printf '%s' "$NEWEST" | jq -r '.file')"
   case "$(printf '%s' "$NEWEST" | jq -r '.status')" in
     unreached) exit 0 ;;
-    waiting)
-      hold_back "E2E WAITS — the review of the newest run, $RECORD, accepted findings:" \
-        "   the end-to-end tests run once they are fixed and a review accepts none." ;;
     no-harness)
       hold_back "NO E2E HARNESS — the newest end-to-end run, $RECORD, found no working harness:" \
         "$(printf '%s' "$NEWEST" | jq -r '.reasons[]? | "   \(.)"')" \
@@ -375,7 +367,7 @@ if [ "$MODE" = check ]; then
     environment | no-test)
       hold_back "E2E DID NOT RUN — the newest end-to-end run, $RECORD, could not run its tests:" \
         "$(printf '%s' "$NEWEST" | jq -r '.reasons[]? | "   \(.)"')" \
-        "   Mend what stopped them, then run review.sh again: it repeats only the tests." ;;
+        "   Mend what stopped them, then run autotests.sh again: it repeats only the tests." ;;
   esac
   MISSING="$(platforms | as_json_array | jq -r --argjson newest "$NEWEST" \
     '. - ($newest.platforms // []) | join(" ")')"
@@ -535,29 +527,24 @@ QA_KNOWN="$(for record in "$REVIEW_DIR"/runs/*/qa.json; do
   done | jq -sc 'add // [] | map(select(type == "string" and test("^TC-[0-9]+$"))) | unique')" \
   || exit 1
 
-# A change that reaches none of E2E_PATHS, or work whose review accepted findings: no test
-# runs, and the record says so, bound to the tree, the harness and the marks as a run's is,
+# A change that reaches none of E2E_PATHS: no test runs, and the record says so, bound to the tree,
+# the harness and the marks as a run's is,
 # with the paths it was read against.
-if [ "$MODE" = unreached ] || [ "$MODE" = waiting ]; then
+if [ "$MODE" = unreached ]; then
   PATHS="$(read_conf "$CONF" E2E_PATHS "")"
-  [ -n "$PATHS" ] || [ "$MODE" = waiting ] || {
+  [ -n "$PATHS" ] || {
     echo "   $CONF names no E2E_PATHS: every change reaches the app" >&2
     exit 1
   }
   MARKED="$(printf '%s\n' "$MARKS" | marks_json)" || exit 1
   jq -n --arg task "$TASK_ID" --arg fingerprint "$FINGERPRINT" --arg harness "$HARNESS_BEFORE" \
         --argjson qa "$QA_KNOWN" --argjson marks "$MARKED" --argjson words "$CASE_DIGESTS" \
-        --arg paths "$PATHS" --arg status "$MODE" \
+        --arg paths "$PATHS" \
     '{time: now, task: (if $task == "" then null else $task end),
       fingerprint: $fingerprint, harness: $harness, platforms: [], qa_failures: $qa,
-      marks: $marks, cases: $words, status: $status, paths: $paths, reasons: [],
+      marks: $marks, cases: $words, status: "unreached", paths: $paths, reasons: [],
       environment: [], busy: [], unmade: [], results: {}}' >"$RUN_DIR/e2e.json" || exit 1
-  if [ "$MODE" = waiting ]; then
-    echo "── e2e: not run yet — the review accepted findings; the tests run once a review "\
-"accepts none"
-  else
-    echo "── e2e: not run — the change reaches none of E2E_PATHS ($PATHS)"
-  fi
+  echo "── e2e: not run — the change reaches none of E2E_PATHS ($PATHS)"
   exit 0
 fi
 
@@ -969,8 +956,8 @@ case "$STATUS" in
     echo "NO END-TO-END TEST RAN — the harness is there and ran none:"
     show_failures
     turn loop "read the end of each log: a cause in the code is fixed; a device or a tool "\
-"that was not there is restored, and review.sh run again repeats only the tests. A harness that "\
-"knows its device is gone says so with exit 75 (templates/review/project/e2e.sh)"
+"that was not there is restored, and autotests.sh run again repeats only the tests. A harness "\
+"that knows its device is gone says so with exit 75 (templates/review/project/e2e.sh)"
     exit 1 ;;
   environment)
     echo
@@ -981,10 +968,10 @@ case "$STATUS" in
     elif json_holds --argjson busy "$BUSY" '[.results | to_entries[]
            | select(.value.outcome == "environment") | .key] - $busy == []' "$RUN_DIR/e2e.json"
     then
-      turn loop "run review.sh again later: it repeats only these tests"
+      turn loop "run autotests.sh again later: it repeats only these tests"
     else
-      turn loop "restore it, then run review.sh again: it repeats only these tests, in this "\
-"run, and counts no review"
+      turn loop "restore it, then run autotests.sh again: it repeats only these tests; the work "\
+"waits, and no review is made meanwhile"
     fi
     exit 75 ;;
   *)

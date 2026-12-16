@@ -124,7 +124,7 @@ else
   [ -d "$RUN_DIR" ] || { echo "no such run directory: $RUN_DIR" >&2; exit 1; }
   [ "$PAST_LIMIT" = false ] || {
     echo "--past-limit counts the landings of LANDING=pr and merge; at $LANDING a run counts "\
-"its own (review.sh --past-limit)" >&2
+"its own (autotests.sh and review.sh --past-limit)" >&2
     exit 1
   }
 fi
@@ -453,8 +453,11 @@ if ! landing_publishes "$LANDING" && branch_in_list "$BRANCH" "$PROTECTED_BRANCH
 fi
 
 # ---------------------------------------------------------------------------
-# 3. Gates re-run green NOW. Cheap insurance, and it catches an environment
-#    that drifted between review and landing. Checked after 4 to 8, which read
+# 3. Gates green on this very work. The report of the autotests, or of a landing of the same
+#    work, stands for it (gates_passed_on, common.sh), and nothing is run again. The gates run
+#    here only where no such report is: at pr and merge the commit of new work, which the
+#    autotests then take over; below, where gates.sh changed after the review, or the run
+#    was reviewed from another start than HEAD. Checked after 4 to 8, which read
 #    files and, at the levels that publish, ask the remote and gh: a landing
 #    refused for one of those, again and again, then never rebuilds and retests.
 # ---------------------------------------------------------------------------
@@ -465,11 +468,17 @@ fi
 [ -z "$OFFLINE" ] || echo "── $OFFLINE gives no answer: landing here on what this copy last heard "\
 "(base $BASE_BRANCH); the push and what follows it are owed"
 
+# GATES is what the record of the landing says of them: null until they end.
+CHANGE_FROM="$(git rev-parse --verify -q "$CHANGE_BASE^{commit}")" || CHANGE_FROM=""
+GATES_SCRIPT="$(git hash-object "$REVIEW_DIR/gates.sh")" || exit 1
+GREEN="$(gates_passed_on "$CURRENT_FINGERPRINT" "$CHANGE_FROM")"
+GATES=null
+
 # A landing whose gates end red or unfinished, or which fails after them, may be
 # retried once on the same run — the simulator is booted again, say — so the
 # answers to its escalations still apply. A second time sends the work back
-# through review.sh: review.sh counts the reviews of a task and stops at ASK_AFTER_RUNS,
-# and nothing else counts landings, so retrying landing alone could rebuild and
+# through autotests.sh and review.sh, which count the runs of a task and stop at ASK_AFTER_RUNS;
+# nothing else counts landings, so retrying landing alone could rebuild and
 # retest without end. The attempt is written before the gates start, so a gate
 # run that hangs or is killed counts too, and taken back only once the commit is
 # made or printed.
@@ -631,14 +640,17 @@ if landing_opens_pull_request "$LANDING"; then
   # otherwise. What a landing with --past-limit passed: `stop` names it — landings, the
   # limit alone, or same-end-after-changes — `past_limit_kind` says whose the stop was,
   # user or loop, `because` is the loop's reason, and `user_decided` is true when the
-  # user decided to go on. All four are null on a plain landing.
+  # user decided to go on. All four are null on a plain landing. `gates` is {script, passed} once
+  # the gates have ended, as in the record of the autotests, and `diff_from` where the change
+  # they looked at starts (gates_passed_on, common.sh).
   landing_ends() {
     jq -n --arg task "$TASK_ID" --argjson epoch "$EPOCH" --argjson past_limit "$PAST_LIMIT" \
       --arg result "$1" --arg work "$CURRENT_FINGERPRINT" --arg same "${2:-}" \
       --arg kind "$PAST_LIMIT_KIND" --arg stop "$STOP" --arg because "$BECAUSE" \
-      --argjson user_decided "$USER_DECIDED" \
+      --argjson user_decided "$USER_DECIDED" --arg from "$CHANGE_FROM" --argjson gates "$GATES" \
       '{task: $task, time: now, epoch: $epoch, past_limit: $past_limit, result: $result,
-        work: $work, same: (if $same == "" then null else $same end),
+        work: $work, diff_from: $from, gates: $gates,
+        same: (if $same == "" then null else $same end),
         stop: (if $past_limit and $stop != "" then $stop else null end),
         past_limit_kind: (if $kind == "" then null else $kind end),
         because: (if $because == "" then null else $because end),
@@ -650,7 +662,8 @@ else
   case "$LANDING_REDS" in ''|*[!0-9]*) LANDING_REDS=0 ;; esac
   [ "$LANDING_REDS" -lt 2 ] || \
     refuse 3 "the landing of this run failed at or after its gates twice" \
-      loop "run review.sh again: another landing of this run would repeat uncounted"
+      loop "run autotests.sh --again, then review.sh: another landing of this run would repeat "\
+"uncounted"
   landing_ends() {
     case "$1" in
       unfinished) printf '%s\n' "$((LANDING_REDS + 1))" >"$RUN_DIR/landing-reds" ;;
@@ -661,12 +674,20 @@ else
 fi
 landing_ends unfinished
 
-# REVIEW_BASE: where the change the gates look at starts (gates.sh).
-GATES_SINCE="$(date +%s)"
-REVIEW_BASE="$CHANGE_BASE" "$REVIEW_DIR/gates.sh" "$GATES_FILE" >/dev/null 2>&1
-GATES_EXIT=$?
-stage_took "${GATES_FILE%/*}" "$TASK_ID" landing-gates "$GATES_SINCE" \
-  "$(gates_outcome "$GATES_EXIT" "$GATES_FILE")"
+if [ -n "$GREEN" ]; then
+  echo "── gates: green already on this work ($GREEN)"
+  cp "$GREEN" "$GATES_FILE" || exit 1
+  GATES_EXIT=0
+else
+  # REVIEW_BASE: where the change the gates look at starts (gates.sh).
+  GATES_SINCE="$(date +%s)"
+  REVIEW_BASE="$CHANGE_BASE" "$REVIEW_DIR/gates.sh" "$GATES_FILE" >/dev/null 2>&1
+  GATES_EXIT=$?
+  stage_took "${GATES_FILE%/*}" "$TASK_ID" landing-gates "$GATES_SINCE" \
+    "$(gates_outcome "$GATES_EXIT" "$GATES_FILE")"
+fi
+GATES="$(jq -nc --arg script "$GATES_SCRIPT" --argjson exit "$GATES_EXIT" \
+  '{script: $script, passed: ($exit == 0)}')"
 
 # "Could not run the gates" and "the gates are red" are different refusals, and
 # only the second one means go fix the code.
@@ -796,7 +817,8 @@ fi
 # The gates ran since condition 2 was checked, and that takes minutes. Re-check
 # rather than trusting the rule that gates must not modify the tree.
 [ "$(tree_fingerprint)" = "$CURRENT_FINGERPRINT" ] || \
-  refuse 2 "the tree changed while the gates ran — review again before landing"
+  refuse 2 "the tree changed while the gates ran — run the autotests and the review again "\
+"before landing"
 [ -z "$RUN_DIR" ] || marks_checked_by_run "$RUN_DIR"
 
 # The one branch this script may create. `git switch -c` starts from HEAD and
@@ -897,8 +919,8 @@ if [ "$PUBLISH_EXIT" -eq 75 ]; then
 "${OFFLINE:-the remote $REMOTE, or GitHub,} gives no answer (publish.sh exit 75)" >&2
   echo "  nothing is lost: publish.sh alone sends it when it answers" >&2
   if landing_opens_pull_request "$LANDING"; then
-    turn loop "go on here: review.sh reviews this commit from what this copy last heard, "\
-"and /qa checks it"
+    turn loop "go on here: autotests.sh and review.sh take this commit from what this copy last "\
+"heard, and /qa checks it"
   else
     turn loop "go on here, and run publish.sh alone when it answers: it pushes this commit"
   fi
@@ -915,10 +937,10 @@ if [ "$PUBLISH_EXIT" -ne 0 ]; then
     printf '    %q --task-file %q\n' "$LIB_DIR/publish.sh" "$TASK_FILE" >&2
     if landing_opens_pull_request "$LANDING"; then
       echo "  if code has to change, that is a new pass of the loop on this branch: "\
-"the work, then land.sh, which adds a commit, then review.sh" >&2
+"the work, then land.sh, which adds a commit, then autotests.sh and review.sh" >&2
     else
       echo "  if code has to change, that is a new pass of the loop on this branch: "\
-"the work, review.sh, then land.sh, which adds a commit" >&2
+"the work, autotests.sh, review.sh, then land.sh, which adds a commit" >&2
     fi
   fi
   exit 4

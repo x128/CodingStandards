@@ -94,7 +94,7 @@ the code does not settle. No code changes yet.
 Do the next task.
 ```
 
-Any request for task work starts a full run of the loop (gates, review, triage, fix rounds,
+Any request for task work starts a full run of the loop (autotests, review, triage, fix rounds,
 landing), not just an edit. The agent starts the skill `/maintain` for it by the skill's
 description, so you do not type `/maintain`: "next task", "do T-014" and "continue" start it as
 well.
@@ -103,8 +103,8 @@ A run goes the full cycle, `merge`, unless you say that you want less
 (["Who writes to git"](./workflows/execution-guide.md#who-writes-to-git)); `/maintain --init` writes
 it to `.review/land.conf`:
 
-- `merge`: the loop commits on a branch, pushes it, opens a pull request before the review — the
-  review, the end-to-end tests and `/qa` leave their results on it — and merges it with squash, one
+- `merge`: the loop commits on a branch, pushes it, opens a pull request before the autotests — the
+  autotests, the review and `/qa` leave their results on it — and merges it with squash, one
   commit per task.
 - `pr`: it stops at the pull request, and you merge.
 - `push`: it stops at the pushed branch.

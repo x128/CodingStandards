@@ -9,9 +9,9 @@
 #   times.sh <task-id>    # one task
 #   times.sh              # every task together, runs with no task included
 #
-# review.sh and land.sh record each stage as it ends, in stages.jsonl of its run (common.sh,
-# stage_took). A /qa takes from `started` to `time` of its qa.json. A task id used again after
-# a landing is summed up as one task.
+# autotests.sh, review.sh and land.sh record each stage as it ends, in stages.jsonl of its run
+# (common.sh, stage_took). A /qa takes from `started` to `time` of its qa.json. A task id used again
+# after a landing is summed up as one task.
 
 set -uo pipefail
 

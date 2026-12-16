@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# common.sh — helpers shared by review.sh, land.sh, publish.sh, pr-post.sh and e2e-gate.sh.
+# common.sh — helpers shared by autotests.sh, review.sh, land.sh, publish.sh, pr-post.sh and
+# e2e-gate.sh.
 #
 # Runs from the submodule; not overridable. Sourced, never executed.
 
@@ -250,13 +251,13 @@ carried_settings() {
   rm -rf "$scratch"
 }
 
-# Fingerprint of everything the reviewer saw: the content of the task's work — the tree
-# outside `.review/`, the loop's own files and the owner's, and the end-to-end harness.
-# review.sh records it; land.sh and publish.sh recompute it and refuse when it differs — a
-# review of a tree that has since changed is not a review of what is about to be committed
-# or merged. It is the content alone, never a commit or a branch: committing reviewed work,
-# or the tracker, the plan or the records, leaves it as it was, and so does the task branch
-# land.sh creates from HEAD; changing a line of the work changes it.
+# Fingerprint of everything the reviewer saw: the content of the task's work — the tree outside
+# `.review/`, the loop's own files and the owner's, and the end-to-end harness. autotests.sh and
+# review.sh record it; review.sh, land.sh and publish.sh recompute it and refuse when it differs — a
+# review of a tree that has since changed is not a review of what is about to be committed or
+# merged. It is the content alone, never a commit or a branch: committing reviewed work, or the
+# tracker, the plan or the records, leaves it as it was, and so does the task branch land.sh creates
+# from HEAD; changing a line of the work changes it.
 #
 # The tree goes through a throwaway copy of the index, so every change reads the
 # same, tracked or new, staged or not: a landing whose commit failed leaves its new
@@ -343,7 +344,7 @@ uncommitted() {
     git -c core.quotePath=false ls-files --others --exclude-standard -- "$@"; } | sort -u
 }
 
-# The task's work that is not committed: at the pull request levels review.sh reviews, and
+# The task's work that is not committed: at the pull request levels the loop tests and reviews, and
 # publish.sh merges, only what is committed and pushed.
 uncommitted_task_work() {
   { uncommitted . "${NOT_TASK_WORK[@]}"; uncommitted "${HARNESS[@]}"; } | sort -u
@@ -919,9 +920,10 @@ folder_made_at() {
 # With <landed-at>, only what came after that landing (task_landed_at). `unknown` counts the
 # /qa runs whose start is not known: a record with no `started` began when its folder was
 # made, unless that is less than a minute before its `time`, for a folder may be made only
-# once the check is over. `untimed` counts the review runs
-# with no time of their checks, which come first: those made before the stages were timed,
-# and those that ended before them. A line or a file that cannot be read is passed over.
+# once the check is over. `untimed` counts the runs
+# with no time of their checks, which came first in the runs made before the autotests were apart
+# from the review (no `kind`): those made before the stages were timed, and those that ended
+# before them. A line or a file that cannot be read is passed over.
 stage_times() {
   local id="$1" after="${2:-0}" qa made meta timed
   local -a untimed=()
@@ -945,11 +947,12 @@ stage_times() {
     done
     [ "${#untimed[@]}" -eq 0 ] || printf '%s\0' "${untimed[@]}" | xargs -0 -n 500 \
       awk 'FNR == 1 && NR > 1 { print "" } { printf "%s ", $0 } END { print "" }' 2>/dev/null \
-      | jq -cR 'fromjson? | objects | {task, untimed: true, until: ((.time // 0) | floor)}'
+      | jq -cR 'fromjson? | objects | select(.kind == null)
+          | {task, untimed: true, until: ((.time // 0) | floor)}'
   } | jq -sc --arg id "$id" --argjson after "$after" '
     [.[] | select(($id == "" or .task == $id) and ($after == 0 or .until > $after))] as $all
     | [$all[] | select(.untimed != true)] as $ended
-    | {stages: [("gates", "chosen-tests", "review", "triage", "e2e", "landing-gates", "qa")
+    | {stages: [("gates", "chosen-tests", "e2e", "review", "triage", "landing-gates", "qa")
          as $stage | [$ended[] | select(.stage == $stage)] | select(length > 0)
          | {stage: $stage, runs: length,
             red: (map(select(.outcome == "red")) | length),
@@ -1699,7 +1702,7 @@ area_noted() {
 # harness. A file that moved counts under both of its names, and a submodule under the
 # glob of what is inside it. With no E2E_PATHS every change reaches it, and so it does
 # while one of the globs matches no file of the project: a path written wrong would
-# otherwise be a change the tests never see, with nothing said. review.sh runs no
+# otherwise be a change the tests never see, with nothing said. autotests.sh runs no
 # end-to-end test for a change that does not reach the app (e2e-gate.sh unreached).
 change_reaches_app() {
   local paths files tracked file pattern
@@ -1818,15 +1821,78 @@ outside_scope() {
 }
 
 # The review runs of a task, oldest first by the time each records, one folder per line. A
-# folder of a landing (land-*) or of /qa (qa-*) is no review run, whatever it holds.
+# folder of a landing (land-*), of /qa (qa-*) or of the autotests is no review run. One made before
+# the autotests were apart from the review (no `kind`) is, whatever ended it.
 review_runs_of() {
   local meta
   for meta in .review/runs/*/meta.json; do
     [ -f "$meta" ] || continue
     case "$meta" in .review/runs/land-*|.review/runs/qa-*) continue ;; esac
     jq -c --arg id "$1" --arg run "${meta%/meta.json}" \
-      'select(.task == $id) | {time: (.time // 0), run: $run}' "$meta" 2>/dev/null
+      'select(.task == $id and .kind != "autotests") | {time: (.time // 0), run: $run}' \
+      "$meta" 2>/dev/null
   done | jq -sr 'sort_by(.time) | .[].run'
+}
+
+# The newest run of the autotests of a task, or with an empty id of work with no task.
+autotests_run_of() {
+  grep -l '"kind": *"autotests"' .review/runs/*/meta.json 2>/dev/null \
+    | while IFS= read -r meta; do
+        jq -c --arg id "$1" --arg run "${meta%/meta.json}" \
+          'select(.kind == "autotests" and (.task // "") == $id)
+           | {time: (.time // 0), run: $run}' "$meta" 2>/dev/null
+      done | jq -sr 'sort_by(.time) | last | .run // empty'
+}
+
+# Why the autotests do not stand for the work as it is, in words; nothing where they do:
+# autotests_lack <run> <task-file> <from>, <from> the commit the change starts at. They stand for
+# the same work, task, start of the change, gates.sh and E2E_PATHS, where they ended green, on
+# every platform the tree ships, through the harness as it is, with every mark of
+# qa/test-cases.md there is (run_e2e_passed).
+autotests_lack() {
+  local run="$1" lack
+  [ -n "$run" ] || { echo "they have not run yet"; return 0; }
+  lack="$(jq -r --arg fingerprint "$(tree_fingerprint)" --arg task "$2" --arg from "$3" \
+    --arg script "$(git hash-object .review/gates.sh 2>/dev/null)" \
+    --arg paths "$(read_conf .review/land.conf E2E_PATHS "")" --arg ending "$(run_result "$run")" '
+    if .tree_fingerprint != $fingerprint then "the work has changed since they ran"
+    elif (.task_file // "") != $task then "they ran for another task file, \(.task_file)"
+    elif (.diff_from // "") != $from then "they ran on a change that starts at another commit"
+    elif .end != "passed" then $ending
+    elif .gates.script != $script then ".review/gates.sh has changed since they ran"
+    elif .paths != $paths then "E2E_PATHS of .review/land.conf has changed since they ran"
+    else "" end' "$run/meta.json" 2>/dev/null)" || lack="their record cannot be read"
+  [ -n "$lack" ] || lack="$(why_not run_e2e_passed "$run" "$(tree_fingerprint)")"
+  [ -z "$lack" ] || printf '%s (%s)\n' "$lack" "$(basename "$run")"
+}
+
+# What a check that refuses says, as words: why_not <check> <arguments>. Nothing where it holds.
+why_not() {
+  local reason status
+  reason="$( ( refuse() { printf '%s' "$2"; exit 3; }; "$@" ) 2>/dev/null )"
+  status=$?
+  case "$status" in
+    0) ;;
+    3) printf '%s' "$reason" ;;
+    *) printf 'could not be checked (exit %s)' "$status" ;;
+  esac
+}
+
+# The report of the project's checks where they are green on this very work, nothing otherwise:
+# gates_passed_on <fingerprint> <from>. It is the newest report, of a run of the autotests or of a
+# landing, made on the work of that fingerprint by the gates.sh that is there now, with the
+# change starting at the commit <from>: `gates` of meta.json or landing.json is {script, passed}.
+gates_passed_on() {
+  local record
+  grep -lF -- "$1" .review/runs/*/meta.json .review/runs/land-*/landing.json 2>/dev/null \
+    | while IFS= read -r record; do
+        [ -f "${record%/*}/gates.json" ] || continue
+        jq -c --arg work "$1" --arg from "$2" --arg report "${record%/*}/gates.json" \
+          --arg script "$(git hash-object .review/gates.sh 2>/dev/null)" \
+          'select((.tree_fingerprint // .work) == $work and .diff_from == $from
+                  and .gates != null and .gates.script == $script)
+           | {time: (.time // 0), passed: .gates.passed, report: $report}' "$record" 2>/dev/null
+      done | jq -sr 'sort_by(.time) | last | select(.passed == true) | .report'
 }
 
 # The review runs of a task made on a pull request, oldest first: those whose meta.json names
@@ -1842,8 +1908,8 @@ review_runs_on() {
 }
 
 # The tries of a run's end-to-end tests, oldest first, one e2e.json a line: the run's own,
-# then each repeat. A run on work whose review is made and whose tests have not passed
-# repeats only the tests (review.sh), each time into a folder of its own beside the run's
+# then each repeat. A run on work whose checks are green and whose tests have not passed
+# repeats only the tests (autotests.sh), each time into a folder of its own beside the run's
 # files, <run>/e2e-again/<n>, numbered from 1, and never rewrites the run's own e2e.json:
 # the landing's condition on a /qa failure reads each try as a record of its own
 # (qa_failures_proven).
@@ -1874,9 +1940,9 @@ try_of_work() {
 
 # Every try of a run's end-to-end tests, and before them those that earlier runs of the task
 # made on the same work, as a JSON array in the order they ran, each {own, time, status,
-# reasons, results}: `own` is a try of this run, its tests chosen before the review among them.
-# The records say the order, by their own time: a copied folder keeps it. Tests chosen before
-# the review that let it go on were not red, whatever else the report of their run held.
+# reasons, results}: `own` is a try of this run, its tests chosen to run first among them.
+# The records say the order, by their own time: a copied folder keeps it. Tests chosen to run first
+# that let the rest run were not red, whatever else the report of their run held.
 tries_on_work() {
   local own first task work record
   own="$([ ! -f "$1/chosen/e2e.json" ] || echo "$1/chosen/e2e.json"; run_e2e_tries "$1")"
@@ -1982,10 +2048,10 @@ red_beside_list() {
   [ "$(printf '%s' "$said" | jq '.again')" = true ]
 }
 
-# What a review run came to, in a few words: the review's words, and after them, when the
-# run made a review and its end-to-end tests are not green, what they came to. A run that
-# made no review says what ended it: a run of the master's scripts ended at red end-to-end
-# tests or at a missing harness before its review.
+# What a run came to, in a few words: the review's words, and after them, when the run made a
+# review and its end-to-end tests are not green, what they came to — only a run made before the
+# autotests were apart has such ones. A run that made no review, of the autotests too, says what
+# ended it.
 run_result() {
   local run="$1" status
   status="$(jq -r '.status // ""' "$(run_e2e_record "$run")" 2>/dev/null)"
@@ -2001,7 +2067,10 @@ run_result() {
       case "$status" in
         red) echo "end-to-end tests red" ;;
         no-harness) echo "no end-to-end harness" ;;
-        *) echo "did not finish" ;;
+        no-test) echo "no end-to-end test ran" ;;
+        environment) echo "the end-to-end tests could not run" ;;
+        *) if json_holds '.end == "passed"' "$run/meta.json"; then echo "autotests green"
+           else echo "did not finish"; fi ;;
       esac
     fi
   else
@@ -2018,7 +2087,6 @@ run_result() {
       environment) printf '; the end-to-end tests could not run' ;;
       no-harness) printf '; no end-to-end harness' ;;
       unreached) printf '; no end-to-end test: the change does not reach the app' ;;
-      waiting) printf '; the end-to-end tests wait for a review that accepts nothing' ;;
       *) printf '; the end-to-end tests have not run' ;;
     esac
     echo
@@ -2093,7 +2161,7 @@ def parsed: if . == "" then null else (try fromjson catch null) end;
 | {run: $run, time: (.time // 0), epoch: (.epoch // 0), past_limit: (.past_limit == true),
    user_decided: (.user_decided == true), stop: (.stop // null),
    because: (.because // null), cases: (.cases // null), work: .tree_fingerprint,
-   reviewed: $reviewed, e2e_waits: ($e2e.status == "waiting"),
+   reviewed: $reviewed, green: ($ending == "passed"),
    accepted: [$approved | arrays | .[] | objects
               | .finding_id as $id
               | {id: $id}
@@ -2113,20 +2181,20 @@ def parsed: if . == "" then null else (try fromjson catch null) end;
 # The runs of a task as one JSON array, oldest first by the time each records: for each
 # folder under .review/runs whose meta.json names the task — a folder of a landing (land-*)
 # or of /qa (qa-*) is no review run —
-#   {run, time, epoch, past_limit, user_decided, stop, because, work, reviewed, e2e_waits,
+#   {run, time, epoch, past_limit, user_decided, stop, because, work, reviewed, green,
 #    accepted, end, failed, same}
 # `stop` names the stop a run with --past-limit passed, `user_decided` says that the user
 # decided to go on there, and `because` is the loop's reason. `work` is the fingerprint of
 # the tree the run looked at.
 # `reviewed`: the run made a review — its approved.json is there and is a list, which
-# review.sh writes only when the triage ended. `e2e_waits`: it accepted findings, and its
-# end-to-end tests have not run. `accepted`: what the review accepted, each
+# review.sh writes only when the triage ended. `green`: a run of the autotests that passed.
+# `accepted`: what the review accepted, each
 # {id, file, line, category, quote, quote_lines}, the quote being the first line of the
 # finding's quote that is not blank, trimmed, and quote_lines on how many lines the file
 # held it when the review was made (quote-lines.json; null for a run that does not say).
 # `end`: how
-# the run ended, as review.sh records it (record_end); for a run that does not say — one
-# made before review.sh recorded it, or one that was killed — it is read from what the run
+# the run ended, as its script records it (record_end); for a run that does not say — one
+# made before that was recorded, or one that was killed — it is read from what the run
 # left: escalations or findings when it is reviewed and its review says so, else by the
 # status of its e2e.json — e2e-red, environment, no-test or no-harness, clean on a pass;
 # gates-red when a blocking gate failed, e2e-red or no-harness by the status of its
@@ -2174,7 +2242,7 @@ unreadable_meta() {
 }
 
 # The run folders are read 500 at a time, one jq for each 500: a project keeps hundreds of
-# them, and every run of review.sh reads them all.
+# them, and every run of autotests.sh and review.sh reads them all.
 task_runs_json() {
   local meta from=0 entries
   local -a metas=()
@@ -2245,10 +2313,10 @@ def works_failed_since($records; $case; $passes):
 # gates or end-to-end tests red, each of other work than the one before; `same-end` — three
 # runs in a row ended the same way otherwise: on the same work, or with no check of the
 # code red; `reviews` — `limit` reviews since the count started;
-# `runs` — `limit` runs in a row with no review. `whose`: `user` for a circle of the work —
-# the finding, or the case and the same end after changes once the loop's reason did not hold;
-# `loop` where the script cannot read that the work converges; `converging` at the limit of
-# reviews when no finding came back and the reviews accept fewer.
+# `runs` — `limit` runs in a row with neither a review nor green autotests. `whose`: `user` for a
+# circle of the work — the finding, or the case and the same end after changes once the loop's
+# reason did not hold; `loop` where the script cannot read that the work converges; `converging` at
+# the limit of reviews when no finding came back and the reviews accept fewer.
 #
 # A case is the loop's the first time: one case names several things the user sees, and the
 # script cannot tell three defects, each fixed, from one that came back; the loop can, from
@@ -2268,10 +2336,8 @@ def works_failed_since($records; $case; $passes):
 # `same-end`, starts nothing again: those stops stay in force while the runs end the same
 # way.
 #
-# A run whose end-to-end tests wait (`e2e_waits`) says nothing of tests that did not pass
-# before it, and is passed over in their row. One that passed a stop of that row counts in
-# it as a run that ended the same way does, but holds nothing while it is the newest: the
-# tests of the fix have not run. Its gates were green, so a row of red gates ends at it.
+# Green autotests between two unusable reviews say nothing of the review, and are passed over in
+# their row; any other row ends at them.
 #
 # The same place of two findings: the same file and category, and the same quote or lines
 # no more than five apart. A quote names a place only where the file held it on one line
@@ -2302,15 +2368,12 @@ def same_place($a; $b):
         end)
     | select(.row >= 2)
     | $finding + {row: .row, runs: (.runs | reverse)} ] as $came_back
-| ([$runs | reverse | .[] | .reviewed] | (index(true) // length)) as $no_review_row
+| ([$runs | reverse | .[] | .reviewed or .green] | (index(true) // length)) as $no_review_row
 | ($runs | reverse) as $newest_first
 | (reduce $runs[] as $entry ([];
-     if $entry.e2e_waits != true or (.[-1].failed != "e2e" and .[-1].failed != "harness")
-       then . + [$entry]
-     elif $entry.past_limit == true and (($entry.stop // "") | startswith("same-end"))
-       then . + [$entry + {same: .[-1].same, failed: .[-1].failed}]
-     else . end) | reverse) as $told
-| (if ($told | length) == 0 or $told[0].same == null or $told[0].e2e_waits == true then 0
+     if $entry.green and .[-1].failed == "unusable" then . else . + [$entry] end)
+   | reverse) as $told
+| (if ($told | length) == 0 or $told[0].same == null then 0
    else ([$told[] | .same == $told[0].same] | (index(false) // length)) end)
     as $whole_row
 | ([$told[0:$whole_row][]
@@ -2688,7 +2751,7 @@ qa_left_items() {
 # every /qa, at every level. Each thing is on stdout and ends with its line of `turn`, on
 # stderr. A failing case says what is to be seen, so it is the loop's to fix, however
 # often /qa was red; where the same case failed on three works — after each of two fixes —
-# review.sh stops the task and says whose the stop is. An unproven item and one not checked
+# autotests.sh stops the task and says whose the stop is. An unproven item and one not checked
 # are the loop's. An item
 # put off until after the merge holds nothing: it says its check, which the loop makes
 # right after the merge at the pull request levels — <level> is the LANDING of the
@@ -2723,7 +2786,7 @@ qa_left() {
       echo "      \"$words\""
       if [ -n "$tests" ]; then
         echo "      its end-to-end test: $tests"
-        next="fix $case_id — it is no question: see its test fail in a run of review.sh made "\
+        next="fix $case_id — it is no question: see its test fail in a run of autotests.sh made "\
 "now, then fix, then see it pass (condition 7); where it cannot be seen red, the next /qa that "\
 "passes it on the fixed work proves the fix"
       elif why="$(case_manual | awk -F'\t' -v wanted="$case_id" '$1 == wanted { print $2; exit }')"
@@ -2737,7 +2800,7 @@ qa_left() {
       else
         echo "      no end-to-end test is marked for it"
         next="fix $case_id — it is no question: write its end-to-end test and mark the case "\
-"(e2e: \`<test>\`), see it fail in a run of review.sh made now, then fix, then see it pass; "\
+"(e2e: \`<test>\`), see it fail in a run of autotests.sh made now, then fix, then see it pass; "\
 "where no end-to-end test can see it, /qa says so in the case (— manual: <why>), and the next "\
 "/qa after the fix proves it"
       fi
@@ -2749,8 +2812,8 @@ qa_left() {
 "defect into that task"
     if [ "$count" -ge 3 ]; then
       turn loop "$next; it failed again after each of $((count - 1)) fixes: before another "\
-"fix, read what /qa saw each time and what each fix changed — review.sh stops the task there "\
-"and says whose the stop is"
+"fix, read what /qa saw each time and what each fix changed — autotests.sh stops the task "\
+"there and says whose the stop is"
     elif [ "$count" -eq 2 ]; then
       turn loop "$next; it failed after a fix before: find why that fix did not hold first"
     else
@@ -2884,9 +2947,8 @@ qa_asks() {
 
 # 1. The run directory is a completed review run. Missing files must never read as "nothing
 #    was found" — that would let any empty directory authorise a commit.
-#    The end-to-end tests may have run in a repeat of them alone (run_e2e_record). The
-#    review's own files are run_review_is_complete: the review's status on the pull request
-#    asks for those alone, since the review is made whatever the tests come to.
+#    Its gates.json and e2e.json are those of the autotests it stands on. The review's own files
+#    are run_review_is_complete: the review's status on the pull request asks for those alone.
 run_review_is_complete() {
   local run="$1" artifact
   for artifact in meta.json verdicts.json approved.json escalated.json; do
@@ -2915,14 +2977,16 @@ run_reviewed_this_tree() {
   recorded="$(jq -r '.tree_fingerprint // ""' "$run/meta.json")"
   [ -n "$recorded" ] || refuse 2 "$run/meta.json has no tree fingerprint"
   [ "$recorded" = "$fingerprint" ] || \
-    refuse 2 "the tree changed after this review ran — review again before landing"
+    refuse 2 "the tree changed after this review ran — run the autotests and the review again "\
+"before landing"
 }
 
-# 3, end-to-end half. The run's end-to-end tests passed on this tree, on every platform the
-#    tree ships, through the harness as it is now. Only files are read: the devices ran in
-#    review.sh, and condition 2 binds that run to this tree, the harness included: a change to
-#    the harness is in the reviewed diff and lands with the task. What is read is the newest
-#    try of the run's tests, a repeat of them on the same work included (run_e2e_record).
+# 3, end-to-end half, of a review or of the autotests. The run's end-to-end tests passed on this
+#    tree, on every platform the tree ships, through the harness as it is now. Only files are read:
+#    the devices ran in autotests.sh, and condition 2 binds that run to this tree, the harness
+#    included: a change to the harness is in the reviewed diff and lands with the task. What is read
+#    is the newest try of the run's tests, a repeat of them on the same work included
+#    (run_e2e_record).
 #    A change that reached none of E2E_PATHS ran no test (e2e-gate.sh unreached): its record
 #    holds while the tree and E2E_PATHS are as the review found them. So does the record of a
 #    pass that was kept, since only documents had changed after it (`kept`, e2e-gate.sh).
@@ -2934,18 +2998,15 @@ run_e2e_passed() {
       --arg paths "$(read_conf .review/land.conf E2E_PATHS "")" \
       '.fingerprint == $fingerprint and .paths == $paths' "$record" >/dev/null 2>&1 || \
       refuse 3 "this run ran no end-to-end test, since the change reached none of E2E_PATHS, "\
-"and E2E_PATHS of .review/land.conf has changed since — review again"
+"and E2E_PATHS of .review/land.conf has changed since — run the autotests and the review again"
     marks_checked_by_run "$run"
     return 0
-  fi
-  if jq -e '.status == "waiting"' "$record" >/dev/null 2>&1; then
-    refuse 3 "the review of this run accepted findings, and its end-to-end tests wait for a "\
-"review that accepts none — fix them and review again"
   fi
   if jq -e --arg paths "$(read_conf .review/land.conf E2E_PATHS "")" \
       '.kept != null and (.paths // "") != $paths' "$record" >/dev/null 2>&1; then
     refuse 3 "this run kept the end-to-end tests of an earlier one, since only documents had "\
-"changed, and E2E_PATHS of .review/land.conf has changed since — review again"
+"changed, and E2E_PATHS of .review/land.conf has changed since — run the autotests and the "\
+"review again"
   fi
   platforms_now="$(platforms | jq -R . | jq -sc .)"
   jq -e --arg fingerprint "$fingerprint" --argjson need "$platforms_now" \
@@ -2966,7 +3027,8 @@ run_e2e_checked_now() {
   case "$harness_now" in *" .review/e2e.sh"*) ;; *) harness_now="" ;; esac
   [ -n "$harness_now" ] && \
     [ "$(jq -r '.harness // ""' "$(run_e2e_record "$run")")" = "$harness_now" ] || \
-    refuse 3 ".review/e2e.sh, or a .review/e2e-* beside it, is not as it ran — review again"
+    refuse 3 ".review/e2e.sh, or a .review/e2e-* beside it, is not as it ran — run the autotests "\
+"and the review again"
   marks_checked_by_run "$run"
 }
 
@@ -2983,7 +3045,7 @@ marks_checked_by_run() {
     refuse 3 "$record is unreadable"
   [ -z "$unchecked" ] || \
     refuse 3 "qa/test-cases.md names end-to-end tests this run was not checked against: "\
-"$unchecked — review again before landing"
+"$unchecked — run the autotests and the review again before landing"
 }
 
 # 4. No accepted finding at or above the threshold of the run that produced the verdicts, so
@@ -3079,9 +3141,10 @@ criteria_verified() {
 #      beside its record, kept by pr-post.sh qa), or, where none was kept, those the oldest
 #      such red try recorded (cases in its e2e.json; a run made before they were recorded is
 #      not compared): a case reworded since /qa failed it proves nothing. A test red and
-#      then green in tries of this run proves no fix. Where no try was red — the test was
-#      wrong itself, runs on no platform of the review, or sees nothing of the defect — the
-#      next item decides, once the words of the case are those it failed with.
+#      then green in tries of this run, or of the autotests it stands on, proves no fix. Where
+#      no try was red — the test was wrong itself, runs on no platform of the review, or sees
+#      nothing of the defect — the next item decides, once the words of the case are those it
+#      failed with.
 #    - it has no red side, or no test and says why none can see it (case_manual): a later
 #      /qa passed it. The newest /qa record of
 #      the task with items of the case passed them all — and among them each item of the
@@ -3118,16 +3181,18 @@ qa_failures_proven() {
   done
 
   # Every try of every run, each a record of its own: the run's e2e.json and each repeat's.
-  # A try of the run that is landed is never the red side (`landed`).
+  # A try of the run that is landed, or of the autotests it stands on, is never the red side
+  # (`landed`).
   runs="$(for folder in .review/runs/*/; do
       folder="${folder%/}"
       { run_e2e_tries "$folder"
         [ ! -f "$folder/e2e-before.json" ] || printf '%s\n' "$folder/e2e-before.json"
       } | while IFS= read -r record; do
         jq -c --arg run "${record#.review/runs/}" --arg folder "$(basename "$folder")" \
-          --arg landed "$(basename "$run")" \
+          --arg landed "$(basename "$run")" --arg under "$(jq -r '.autotests // ""' \
+            "$run/meta.json" 2>/dev/null)" \
           '. + {run: ($run | sub("/e2e.json$"; "")),
-                landed: ($folder == $landed and .before == null)}' \
+                landed: (($folder == $landed or $folder == $under) and .before == null)}' \
           "$record" || exit 1
       done || exit 1
     done | jq -sc --arg id "$task_id" '[.[] | select(.task == $id)
@@ -3882,7 +3947,7 @@ hold_take() {
 }
 
 # Whose turn it is where no hold could be made: the user's. e2e-gate.sh says it, and
-# review.sh says it again as the last line of its run (turn_unmade <e2e.json>, which says
+# autotests.sh says it again as the last line of its run (turn_unmade <e2e.json>, which says
 # nothing where every hold was made).
 turn_unmade() {
   [ $# -eq 0 ] || json_holds '(.unmade // []) | length > 0' "$1" || return 0

@@ -9,8 +9,9 @@
 #   UserPromptSubmit   it stood still: nothing ran for STILL_HOURS or more before this message,
 #                      no call, no agent, no review
 #
-# These were most of the cases where the owner had to step in; review.sh sees neither, since it
-# looks only when it is called. Whether the user had stopped the work is the agent's to judge.
+# These were most of the cases where the owner had to step in; the scripts of the loop see
+# neither, since they look only when they are called. Whether the user had stopped the work is the
+# agent's to judge.
 #
 # Reads the hook's input as JSON on stdin. Always exits 0: what it says goes to the agent, and a
 # fault of its own stops nobody.

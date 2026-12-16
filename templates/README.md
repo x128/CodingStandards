@@ -55,11 +55,12 @@ manual pass, start from the template:
 
 ```bash
 cp .review/task.example.json .review/current-task.json   # then fill in id, scope, exit_criteria
-CodingStandards/templates/review/lib/review.sh --task-file .review/current-task.json
+CodingStandards/templates/review/lib/autotests.sh --task-file .review/current-task.json
+CodingStandards/templates/review/lib/review.sh --task-file .review/current-task.json   # once green
 ```
 
 Requires `jq` >= 1.6 and `git` >= 2.23, and `gh` at `LANDING=pr` and `merge`. The task file must
-live under `.review/` — `review.sh` refuses otherwise, because that is the only directory outside
+live under `.review/` — the scripts refuse otherwise, because that is the only directory outside
 the tree fingerprint, the end-to-end harness apart.
 
 ## Overriding a shared file
@@ -80,13 +81,15 @@ and needs no override.
 
 | File | Owner | Purpose |
 |------|-------|---------|
-| `review/lib/review.sh` | submodule | One review pass: diff → gates → reviewer → quote verification → triage → filtered output |
+| `review/lib/autotests.sh` | submodule | The gate before the review: `.review/gates.sh`, then the end-to-end tests of the work; repeats nothing that is green on the same work |
+| `review/lib/review.sh` | submodule | One review pass, of the code alone: diff → reviewer → quote verification → triage → filtered output; refuses without green autotests of the same work |
+| `review/lib/task-run.sh` | submodule | What the two above share: arguments, the task and its stops, the disk, the change they look at, the record of a run |
 | `review/lib/land.sh` | submodule | The only thing that commits a task; refuses unless eight conditions hold — at `pr` and `merge` three, before the review — and calls `publish.sh` at `LANDING=push`, `pr` and `merge` |
 | `review/lib/publish.sh` | submodule | The only thing that pushes a task, opens or merges its pull request; publishes only what landings made, never a protected branch; merges with squash once the merge contract holds |
 | `review/lib/pr-post.sh` | submodule | The only thing that writes on a task's pull request apart from opening and merging it: statuses, the review with its findings and verdicts, answers, replies to people, the `/qa` report, the description; and reads what people wrote that is not settled (`comments`) and the work as it is (`work`) |
-| `review/lib/e2e-gate.sh` | submodule | The end-to-end tests: runs `.review/e2e.sh` once per platform the tree ships, or records why none ran — the change does not reach the app, the review accepted findings — and writes the result the review and the landing read; not overridable |
+| `review/lib/e2e-gate.sh` | submodule | The end-to-end tests: runs `.review/e2e.sh` once per platform the tree ships, or records that the change does not reach the app, and writes the result the review and the landing read; not overridable |
 | `review/lib/common.sh` | submodule | Tree fingerprint, fail-closed counts, config read as data, branch, remote and base branch, the conditions `land.sh` and `publish.sh` share |
-| `review/lib/selftest.sh` | submodule | `review.sh`, `land.sh`, `publish.sh`, `pr-post.sh` and the root's `update.sh` on throwaway repositories with fixed answers; run after changing any of them, the schemas or the decision rules |
+| `review/lib/selftest.sh` | submodule | `autotests.sh`, `review.sh`, `land.sh`, `publish.sh`, `pr-post.sh` and the root's `update.sh` on throwaway repositories with fixed answers; run after changing any of them, the schemas or the decision rules |
 | `review/lib/setup-check.sh` | submodule | Whether the loop is set up, over the whole set it needs to run, naming each part that is missing; `/maintain` runs it before task work |
 | `review/lib/update.sh` | submodule | Hands over to `update.sh` at the root of the standards, for the revisions that kept the update here |
 | `review/lib/device.sh` | submodule | The hold on a platform for a check that drives a device by hand: take, switch a device off, release, and who holds each platform |
@@ -102,7 +105,7 @@ and needs no override.
 | `review/lib/prompts/maintainer.md` | submodule | Triage decision rules and worked examples |
 | `review/lib/schemas/*.json` | submodule | Findings and verdicts schemas — the enforcement mechanism |
 | `review/project/gates.sh` | project | Layer 0 — the five deterministic gates, per stack |
-| `review/project/e2e.sh` | project | The end-to-end tests of one platform, leaving JUnit XML that `review.sh` counts; exits 75 when its device is not there; the stub never passes |
+| `review/project/e2e.sh` | project | The end-to-end tests of one platform, leaving JUnit XML that `autotests.sh` counts; exits 75 when its device is not there; the stub never passes |
 | `review/project/review-policy.md` | project | The maintainer's rubric; grows with every disagreement |
 | `review/project/land.conf` | project | Landing and advancing switches |
 | `review/project/task.example.json` | project | Task contract format: scope and exit criteria |

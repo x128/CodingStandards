@@ -113,8 +113,6 @@ what was missed.
 - **Status**: agreed
 - **Serves**: `goal.working-code-without-owner`
 - **Kept by**: `templates/agents/reviewer.md`
-- **Behind it**: `review.sh` runs the gates and the end-to-end tests; `reviewer.md` lets the
-  reviewer run a test
 
 The review reads the code. It runs no gate.
 
