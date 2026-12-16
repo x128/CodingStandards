@@ -1,9 +1,9 @@
 # Coding Standards
 
-Standards for how code is written, tested and planned; workflows that take a task from the first
-plan to its commit; agent skills that apply both; and templates of the files the task loop and the
-skills run on. A project adds this repository as a git submodule at `CodingStandards/`, and its
-agent reads everything from there.
+Standards for how code is written, tested and planned; agent skills that plan a project by them and
+take each task from its start to its merge; and templates of the files the skills run on. A project
+adds this repository as a git submodule at `CodingStandards/`, and its agent reads everything from
+there.
 
 ## Usage
 
@@ -18,33 +18,15 @@ git submodule add https://github.com/x128/CodingStandards.git CodingStandards
 Before the agent starts, run the "Setup" command of
 [.agents/skills/README.md](./.agents/skills/README.md) in the project root. It links the skills into
 the project and adds a line to `AGENTS.md` that tells the agent to write every reply with `/write`.
-Then paste this prompt; it wires in the standards and sets up the task loop in one pass:
+Then start the agent and type:
 
 ```text
-Read CodingStandards/AGENTS.md and CodingStandards/workflows/task-loop.md, then set this
-project up to use those standards.
-
-1. Follow CodingStandards/workflows/planning-guide.md, Steps 0-3, first: ask me the intake
-   questions, then write the requirements (requirements/), PLAN.md and TASK_TRACKER.md. If I say
-   they already exist, show me the files.
-2. Complete this project's AGENTS.md as Step 4 of the planning guide shows.
-3. Run /maintain --init to set up the review loop: detect the stack, fill in .review/gates.sh
-   and .review/e2e.sh, and wire permissions.
-4. The first commit: the requirements, the plan, the tracker, AGENTS.md, .claude/skills/,
-   .agents/skills/, and the files /maintain --init wrote. No feature code is in them. Make it
-   yourself through a pull request and merge it once its checks pass; if I said that I want less
-   than the full cycle, stop and list its files for me to commit.
-
-Report back, starting with what I have to do, if anything, and any check you could not fill and
-why. Then the requirements, plan and tracker paths, the five checks that run on
-every task and the end-to-end tests, with their commands, and the risk paths. Do not write any
-feature code yet.
+/new-project
 ```
 
-**The first item of the prompt produces files**: planning that stays in the conversation leaves
-nothing for the loop or a later reviewer to read; Step 4 of
-[workflows/planning-guide.md](./workflows/planning-guide.md) says why. **"Do not write any feature
-code yet"** keeps the setup from sliding into implementation before you have looked at the checks.
+It asks what decides the plan, writes the requirements, the plan, the tracker and `AGENTS.md`, sets
+the task loop up and commits all of it before any product code. At the end it says what is left for
+you to do, if anything.
 
 A project set up this way holds:
 
@@ -83,9 +65,7 @@ tracker, so nothing can tell a defect from work never started. Reconstruct the i
 reviewing or running the loop:
 
 ```text
-Follow CodingStandards/workflows/planning-guide.md, Steps 1-2, reconstructing the requirements,
-the plan and the tracker from the existing code and AGENTS.md or CLAUDE.md. Ask me about anything
-the code does not settle. No code changes yet.
+/new-project reconstruct the requirements, the plan and the tracker from the existing code
 ```
 
 ### Running the next task
@@ -99,8 +79,7 @@ landing), not just an edit. The agent starts the skill `/maintain` for it by the
 description, so you do not type `/maintain`: "next task", "do T-014" and "continue" start it as
 well.
 
-A run goes the full cycle, `merge`, unless you say that you want less
-(["Who writes to git"](./workflows/execution-guide.md#who-writes-to-git)); `/maintain --init` writes
+A run goes the full cycle, `merge`, unless you say that you want less; `/maintain --init` writes
 it to `.review/land.conf`:
 
 - `merge`: the loop commits on a branch, pushes it, opens a pull request before the autotests — the
@@ -114,9 +93,7 @@ Whatever the answer, the loop never commits to main directly: a change reaches m
 pull request.
 
 The loop is the **default**, never an obligation. "Just make this change", "skip the review", "I'll
-write this one myself" are complete instructions:
-[workflows/execution-guide.md](./workflows/execution-guide.md#who-runs-the-work), "Who runs the
-work".
+write this one myself" are complete instructions.
 
 ### Updating the standards
 
@@ -156,11 +133,6 @@ CodingStandards/
 │   ├── cpp.md
 │   ├── checklists/        # every rule of a standard in one sentence
 │   └── examples/          # the BAD/GOOD code of the rules
-├── workflows/             # how the work goes
-│   ├── planning-guide.md
-│   ├── execution-guide.md
-│   ├── task-loop.md
-│   └── maintainer-training.md
 ├── .agents/
 │   └── skills/            # a folder per skill, each with its SKILL.md
 │       ├── README.md
@@ -169,6 +141,7 @@ CodingStandards/
 │       ├── groom/
 │       ├── loss-check/
 │       ├── maintain/
+│       ├── new-project/
 │       ├── policy/
 │       ├── qa/
 │       ├── refactor/
@@ -222,20 +195,11 @@ reads it before a task and opens the standard where a line is not clear. The exa
 when the words of a rule are not enough. A reviewer reads the standards themselves, and everyone
 reads requirements.md.
 
-## Workflows
-
-| Workflow | For | What it holds |
-|----------|-----|---------------|
-| [workflows/planning-guide.md](./workflows/planning-guide.md) | Every project | Before any code: intake, requirements, plan, tracker |
-| [workflows/execution-guide.md](./workflows/execution-guide.md) | Every task | The rules that take a task from to-do to committed |
-| [workflows/task-loop.md](./workflows/task-loop.md) | Projects with the loop | The loop that applies those rules, from gates to landing |
-| [workflows/maintainer-training.md](./workflows/maintainer-training.md) | Projects with the loop | How a correction becomes a rule, and where it goes |
-
 ## Skills
 
-The skills apply the standards and the workflows, in the open Agent Skills format that Claude Code,
-Codex, Gemini CLI and other agents read. [.agents/skills/README.md](./.agents/skills/README.md) says
-what each one does and gives the command that links them into a project.
+The skills apply the standards, in the open Agent Skills format that Claude Code, Codex, Gemini CLI
+and other agents read. [.agents/skills/README.md](./.agents/skills/README.md) says what each one
+does and gives the command that links them into a project.
 
 ## Templates
 

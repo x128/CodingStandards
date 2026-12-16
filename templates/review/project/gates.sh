@@ -95,7 +95,7 @@ run_gate() {
 
 # ---------------------------------------------------------------------------
 # The five slots. Replace the commands; keep the slot names.
-# See task-loop.md § "Wiring a new language" for per-stack commands.
+# The commands of one stack are in CodingStandards/templates/review/lib/setup.md, step 3.
 # ---------------------------------------------------------------------------
 
 # 1. build — does it compile / typecheck?

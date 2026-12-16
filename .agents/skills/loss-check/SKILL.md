@@ -39,10 +39,9 @@ dropped.
 5. **A second look.** Another agent checks every "lost" and "partly" and every fifth of the rest:
    for a loss it searches hard for the meaning; for a find it opens the place and asks whether a
    reader learns the same thing there. A quote that is not in the file is not a find.
-6. **Report**, as execution-guide.md, "Reporting to the user", says: the count of entries by
-   verdict; what is lost or partly lost; what is not where the reader of the code looks; and for
-   each of these, what will carry it — a name, a type or a check with its test — or that the line
-   goes back.
+6. **Report**: the count of entries by verdict; what is lost or partly lost; what is not where the
+   reader of the code looks; and for each of these, what will carry it — a name, a type or a check
+   with its test — or that the line goes back.
 
 A change with a loss, or with a meaning of the code left only in a test or a document, is not
 finished: the meaning goes where it belongs before the change is shown or committed.

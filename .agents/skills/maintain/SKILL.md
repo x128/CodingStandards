@@ -17,13 +17,13 @@ hooks:
 
 # Maintain Skill
 
-Runs the task loop on one task at a time — the work, the checks, the review, the
-fixes, the landing — and shows the finished task to the user; or sets the loop up in a project that
-has none. Without a tracker a task is what the user asked. The steps that need judgment live here;
-the fixed ones are scripts: `gates.sh` for the checks, `autotests.sh` for the checks with the
-end-to-end tests, `review.sh` for review and triage, `land.sh` for the commit, `publish.sh` for the
-push, the pull request and the merge, `pr-post.sh` for what the loop writes on the pull request. The
-loop calls them and never does their work by hand.
+Runs the task loop on one task at a time — the work, the checks, the review, the fixes, the
+landing — and shows the finished task to the user; or sets the loop up in a project that has none.
+Without a tracker a task is what the user asked. The steps that need judgment live here; the fixed ones are
+scripts: `gates.sh` for the checks, `autotests.sh` for the checks with the end-to-end tests,
+`review.sh` for review and triage, `land.sh` for the commit, `publish.sh` for the push, the pull
+request and the merge, `pr-post.sh` for what the loop writes on the pull request. The loop calls
+them and never does their work by hand.
 
 ## Instructions
 
@@ -58,7 +58,7 @@ path the checklists of the stack and the files of the chain: what is not named i
 |---|---|---|
 | The session that runs the loop | this text | starts the others, runs the scripts, decides what the scripts leave to it |
 | The developer (role `EXECUTOR`) | the rules in short of the stack (`standards/checklists/`), the chain | changes the requirements, the code and the tests inside the task's scope |
-| The reviewer | the guides of the stack, the chain | reads the code for what is broken; writes findings, touches and runs nothing |
+| The reviewer | the standards of the stack, the chain | reads the code for what is broken; writes findings, touches and runs nothing |
 | `/qa` | the chain, the cases | checks the built product the way its user meets it |
 
 `review.sh` starts the reviewer and sorts its findings; only the accepted ones reach the developer.
@@ -118,11 +118,11 @@ The scripts are in `CodingStandards/templates/review/lib/`.
     its category is not in `ADVANCE_CATEGORIES`, or a question waits on it.
 
 Where `LANDING` in `.review/land.conf` is below `pr`, there is no pull request: steps 4 and 5 come
-before the commit, `land.sh` takes `--run <run>` and commits what was reviewed, and there is no
-step 9. At `on` it commits on the branch the checkout is on, which may not be a protected one; at
-`push` on `task/<id>`. With
-`LANDING=off` the loop commits nothing: `land.sh` prints the files and the message for the user.
-`LANDING` never goes further than the answer to "Who writes to git" in `AGENTS.md`.
+before the commit, `land.sh` takes `--run <run>` and commits what was reviewed, and there is no step
+9. At `on` it commits on the branch the checkout is on, which may not be a protected one; at `push`
+on `task/<id>`. With `LANDING=off` the loop commits nothing: `land.sh` prints the files and the
+message for the user. `LANDING` never goes further than the answer to "Who writes to git" in
+`AGENTS.md`.
 
 #### What the scripts answer
 
@@ -196,11 +196,12 @@ check alone is never a question.
 
 Never a question: an agent's miss, where a script's line names the user too — what the loop itself
 made wrong in this task, against a requirement, a fact or a script's output; a second agent confirms
-it independently, then a new run makes it anew, and nothing is edited or weakened for it; how the code is written; tidying the working tree after a merge; what the
-description of a tool tells an agent to ask. A correction of the user that is to hold from now on
-is written at once, and never into the assistant's memory, which the next session does not have: how
-the product should be, into the requirements; how its code is made, into `AGENTS.md`; how you worked
-by these standards, into an issue with `/reflect`.
+it independently, then a new run makes it anew, and nothing is edited or weakened for it; how the
+code is written; tidying the working tree after a merge; what the description of a tool tells an
+agent to ask. A correction of the user that is to hold from now on is written at once, and never
+into the assistant's memory, which the next session does not have: how the product should be, into
+the requirements; how its code is made, into `AGENTS.md`; how you worked by these standards, into an
+issue with `/reflect`.
 
 ### Rules
 

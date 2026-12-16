@@ -38,6 +38,9 @@
 # What the standards do that the project's own files do not let them do yet (area_lacks,
 # common.sh) is part of the update's task, or a task before any other where nothing is updated.
 #
+# A path into the standards that a file of the project names and that the new revision no longer
+# has is listed with its line: a pointer to nothing is no rule.
+#
 # The update is a task of its own for the loop: its scope is the standards' folder and the
 # files carried outside .review/. land.sh takes the loop's settings under .review/ into
 # that task's commit as this script left them, and in no other shape (carried_settings,
@@ -318,6 +321,18 @@ if ! git -C "$HERE" diff --quiet "$OLD" "$NEW" -- "$PERMISSIONS" 2>/dev/null \
     echo "   user's to change: tell them what each line lets the loop do; the loop works without."
     printf '%s\n' "$ASKED"
   fi
+fi
+# What the project's own texts name in the standards and is not there any more.
+DEAD="$(git grep --untracked -InoE "$HERE/[A-Za-z0-9_./-]+[A-Za-z0-9_]" -- . ":!$HERE" ":!.review/runs" \
+    2>/dev/null | while IFS=: read -r file line path; do
+      inside="${path#"$HERE"/}"
+      ! git -C "$HERE" cat-file -e "$OLD:$inside" 2>/dev/null \
+        || git -C "$HERE" cat-file -e "$NEW:$inside" 2>/dev/null || echo "$file:$line: $path"
+    done)"
+if [ -n "$DEAD" ]; then
+  echo "── these name what the standards no longer have: take each out or name what took its place;"
+  echo "   a skill is called by its name and needs no path. Files outside .review/ join the scope:"
+  printf '%s\n' "$DEAD" | sed 's/^/     /'
 fi
 git -C "$HERE" config --local update.carried "$OLD $NEW" 2>/dev/null
 if [ "${#FAILED[@]}" -gt 0 ]; then

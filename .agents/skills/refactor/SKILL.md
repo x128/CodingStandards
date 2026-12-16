@@ -120,8 +120,8 @@ doThing()
 4. **Execute refactoring**:
    - Make one change at a time
    - Run tests after each change
-   - Name the files and the message of each commit, or at the full cycle make it
-     (execution-guide.md, "Who writes to git")
+   - Name the files and the message of each commit, or at the full cycle make it (`AGENTS.md`, "Who
+     writes to git")
 
 5. **Verify**:
    - Ensure tests still pass
@@ -157,8 +157,8 @@ work on `EXECUTOR`.
    What they find is repaired.
 6. **Report.** First what is needed from the human: answers to what waits, whether to go on ("finish
    what waited", "one more pass over the whole project", "stop"), and the commit, where they said
-   that they commit themselves (execution-guide.md, "Who writes to git"). Then what was done, what
-   waits, and what could not be run. The repository gets only the project.
+   that they commit themselves. Then what was done, what waits, and what could not be run. The
+   repository gets only the project.
 
 ## How the Rules Worked
 
@@ -169,10 +169,9 @@ and line of code:
 - Which rule was read two ways, or which two files of the standards say different things?
 - Which problem of the code does no rule name?
 
-The answers go into the report, or "nothing". A correction of the human goes where
-[maintainer-training.md](../../../workflows/maintainer-training.md) says. The refactoring changes
-only the project. The answers about the standards or a skill become an issue, which
-[/reflect](../reflect/SKILL.md) files.
+The answers go into the report, or "nothing". A correction of the human on how the code is made goes
+into `AGENTS.md`. The refactoring changes only the project. The answers about the standards or a
+skill become an issue, which [/reflect](../reflect/SKILL.md) files.
 
 ## Output Format
 

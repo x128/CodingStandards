@@ -25,11 +25,6 @@ CodingStandards/
 │   ├── cpp.md                 #   the C++ core of native apps: the decisions its code owner makes
 │   ├── checklists/            #   every rule of a standard in one sentence: read before a task
 │   └── examples/              #   the BAD/GOOD code of the rules, by standard and number
-├── workflows/                 # how the work goes
-│   ├── planning-guide.md      #   first: intake, requirements, plan, task tracker, before any code
-│   ├── execution-guide.md     #   the rules that take a task from to-do to committed
-│   ├── task-loop.md           #   the loop that applies them: gates, executor, reviewer, maintainer
-│   └── maintainer-training.md #   how a correction becomes a rule, and which file it goes in
 ├── .agents/skills/            # the skills, open Agent Skills format; its README.md lists them
 ├── .claude/skills/            # links to .agents/skills/, for Claude Code
 ├── .claude/hooks/             # let the standards change only by /self-improve
@@ -60,8 +55,8 @@ a renamed one reaches the project as a blank copy beside the project's own file.
 
 ## Handling Review Feedback
 
-A review's findings, human or AI, are pointers to possible problems, not instructions:
-execution-guide.md, "A review's findings".
+A review's findings, human or AI, are pointers to possible problems, not instructions: check each
+against the text and the issue, and fix the cause, which may be elsewhere.
 
 ## Contributing Guidelines
 
@@ -82,13 +77,16 @@ than before and none that was right goes wrong; where as many do, only if it mak
 The pull request names each gate passed and what the comparison showed.
 
 ### Standards Documents
-- A rule stands in its guide in words; its BAD/GOOD example stands in
-  `standards/examples/<guide>.md`, and the rule points at it by number
-- The rule in one sentence stands in `standards/checklists/<guide>.md`
+- A rule stands where the agent has it in front of it when it is needed: this file, the body of the
+  skill called at that moment, a line a script prints, an assignment, a checklist it names. A file
+  that is only linked to holds explanations, never the only copy of a rule (`tools/evals/linked.py`)
+- A rule of the code stands in its standard in words, in one sentence in
+  `standards/checklists/<standard>.md`, and its BAD/GOOD example in
+  `standards/examples/<standard>.md`, where the rule points at it by number
 - Changes made in one piece of work are one release, however many tasks it closes: the last of them
   raises `VERSION` once, and after the merge `tools/release.sh <notes.md>` tags and publishes it.
-  Major where a project must act by hand when it updates, minor where a rule or a script's
-  behaviour changes, patch for the rest
+  Major where a project must act by hand when it updates, minor where a rule or a script's behaviour
+  changes, patch for the rest
 
 ## Adding New Standards
 

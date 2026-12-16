@@ -24,31 +24,28 @@ review goes on. With no network it says nothing.
 
 ## Install
 
-Run `/maintain --init`, or follow [task-loop.md § Install](../workflows/task-loop.md#install) — the
-commands live there and only there, so the two lists cannot drift apart or miss the same step twice.
+Run `/maintain --init`, or follow [setup.md](./review/lib/setup.md), which `setup-check.sh` prints
+while a part is missing.
 
 What that gets you, and what still needs your judgment:
 
 1. **Fill in `.review/gates.sh`** — the five slots (`build`, `test`, `format`, `lint`, `arch`) — and
    `.review/e2e.sh`, the end-to-end tests of each platform. They are the only files that know what
-   language the project is written in. Per-stack commands:
-   [task-loop.md](../workflows/task-loop.md#wiring-a-new-language); the examples of `e2e.sh` are in
-   the file.
+   language the project is written in. The commands of one stack are in setup.md; the examples of
+   `e2e.sh` are in the file.
 2. **Run `.review/gates.sh`** until every slot reports honestly. Do not leave `TODO` stubs — a gate
    that cannot run is worse than no gate — nor the stub of `.review/e2e.sh`, which never passes.
 3. **Replace the example rules in `.review/review-policy.md`** with your own. `R-001` (perf needs a
    measurement) is worth keeping; `R-002`–`R-004` are shape examples. Do not restate the built-in
    decision rules as policy — the file explains why.
 4. **Check the agent CLI flags** in `lib/review.sh` against your installed versions. The model and
-   effort of each role are in `.claude/agents.conf` ([task-loop.md](../workflows/task-loop.md),
-   "Models").
+   effort of each role are in `.claude/agents.conf`.
 5. **Add the permissions** of `review/project/settings.example.json` to `.claude/settings.json`: the
    deny list of the `git` and `gh` commands that write, and the three scripts allowed to write. At
    the full cycle, without the `git` and `gh` lines of its `deny`, and with git and `gh` allowed as
-   a whole ([task-loop.md](../workflows/task-loop.md#permissions)).
-6. **Set `LANDING` in `.review/land.conf`** from the answer to "Who writes to git"
-   ([task-loop.md](../workflows/task-loop.md#landing)). `/maintain --init` does this, and items 1
-   and 5.
+   a whole.
+6. **Set `LANDING` in `.review/land.conf`** from the answer to "Who writes to git".
+   `/maintain --init` does this, and items 1 and 5.
 
 Run it from the project root. `/maintain` writes the task file itself; for a
 manual pass, start from the template:
@@ -91,6 +88,7 @@ and needs no override.
 | `review/lib/common.sh` | submodule | Tree fingerprint, fail-closed counts, config read as data, branch, remote and base branch, the conditions `land.sh` and `publish.sh` share |
 | `review/lib/selftest.sh` | submodule | `autotests.sh`, `review.sh`, `land.sh`, `publish.sh`, `pr-post.sh` and the root's `update.sh` on throwaway repositories with fixed answers; run after changing any of them, the schemas or the decision rules |
 | `review/lib/setup-check.sh` | submodule | Whether the loop is set up, over the whole set it needs to run, naming each part that is missing; `/maintain` runs it before task work |
+| `review/lib/setup.md` | submodule | The steps of the setup, which `setup-check.sh` prints while a part is missing |
 | `review/lib/update.sh` | submodule | Hands over to `update.sh` at the root of the standards, for the revisions that kept the update here |
 | `review/lib/device.sh` | submodule | The hold on a platform for a check that drives a device by hand: take, switch a device off, release, and who holds each platform |
 | `review/lib/number.sh` | submodule | The number of a new case or task, one that no branch and no copy of the project has: `case` or `task`; at `pr` and `merge` `land.sh` and `publish.sh` refuse a number that is taken |

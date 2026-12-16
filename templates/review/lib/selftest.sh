@@ -435,7 +435,7 @@ DU_KB=524288 \
 ".review/runs takes only 512 MB" '{"findings":[]}' '{"verdicts":[]}'
 DU_KB=103782809600 \
   review "a low disk the loop's own files can free is the loop's" 1 \
-  "   The loop goes on: delete what the loop left behind (task-loop.md, the steps in detail, step 12)" \
+  "   The loop goes on: delete what the loop left behind" \
   '{"findings":[]}' '{"verdicts":[]}'
 # The script measures all that is under the runs, and the loop may delete only a part of
 # it: so the loop's line ends with whose the stop is when nothing of that part is left.
@@ -2851,7 +2851,7 @@ says "an item put off until after the merge is listed with its reason" \
   "      the build of main — the workflow runs only on a push to the base branch. Then: the run of the build workflow on main, at the merge commit"
 never_says "an item put off is not a thing that passed" "nothing: every item passed"
 says "below the pull request levels nothing waits on an item put off" \
-  "   The loop goes on: nothing merges at LANDING=off: what is put off stands in the report of the task (task-loop.md, the steps in detail, step 13)"
+  "   The loop goes on: nothing merges at LANDING=off: what is put off stands in the report of the task"
 never_says "and the user is not asked where the loop makes no merge" "For the user"
 on_a_phone='{"id": "the frame rate on a phone", "verdict": "regression",
   "reason": "the phone is not one the loop has", "check": "scroll the list: 120 frames a second"}'
@@ -4073,7 +4073,7 @@ round "a finding where the task that landed had one is the first of the new task
 never_says "it did not come back: what was fixed before the landing was another task" \
   "again after a change" "$WORK/run.log"
 round "the same finding after a fix of the new task came back once" 3 \
-  "   a third time in a row the next run stops (task-loop.md, the steps in detail, step 5)" \
+  "   a third time in a row the next run stops" \
   T-091 new 10
 for work in w1 w2 w3; do qa_record T-092 "$work" "$(failing TC-001 "$work")"; done
 on_the_way 6 T-092 new -
@@ -4579,7 +4579,7 @@ land_run() {
 }
 
 # At push and below the work is reviewed, then landed. At pr and merge the order is
-# the other way round (task-loop.md, "The contract at the pull request levels"): the
+# the other way round (land.sh, publish.sh): the
 # work, land.sh — which commits, pushes and opens the pull request — autotests.sh and
 # review.sh on the pull request, /qa, then publish.sh --check or --merge.
 land_change() {
@@ -9197,7 +9197,7 @@ bare="$WORK/setup/bare"
 mkdir -p "$bare" && git -C "$bare" init -q -b main || fail_setup "bare project"
 setup_check "a project with no .review/ has no loop" 3 "   - .review/gates.sh" "$bare"
 says "and the line after it is the loop's: set it up" \
-  "   The loop goes on: set the loop up with /maintain --init" "$WORK/setup-check.log"
+  "   The loop goes on: set the loop up by the steps above" "$WORK/setup-check.log"
 mkdir -p "$bare/.review" && printf '#!/usr/bin/env bash\ntrue\n' >"$bare/.review/gates.sh" \
   && chmod +x "$bare/.review/gates.sh" || fail_setup "gates.sh alone"
 setup_check "one .review/gates.sh is not a set-up loop" 3 "   - .review/land.conf" "$bare"

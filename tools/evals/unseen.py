@@ -9,6 +9,7 @@ Usage, on the committed change: tools/evals/unseen.py <issue.md> [--base <revisi
                                                   whether the agents, the case or its grade did
   0. as-asked.py looks in the change for each thing the issue asks for.
   1. overfit.py reads the issue and the diff from the base (default: the upstream's master).
+     linked.py looks for new rules that stand only in files an agent need not open.
   2. Where an agent's texts change, a model that sees the issue and not the change writes five
      cases: three others of the same cause, two neighbours where the change must do nothing. They
      run on the change, and on the base where the change is right in two of the three (evals.py).
@@ -46,7 +47,7 @@ import evals  # noqa: E402
 import overfit  # noqa: E402
 
 TEXTS = re.compile(r"^(AGENTS\.md|\.agents/|standards/|workflows/|templates/agents/"
-                   r"|templates/review/(lib/prompts|project)/)")
+                   r"templates/review/((lib/prompts|project)/|lib/setup\.md))")
 SCRIPTS = re.compile(r"(\.(sh|py|awk|jq)$|^\.claude/(hooks/|settings\.json)|^\.githooks/)")
 MET = {
     "type": "object", "additionalProperties": False, "required": ["cases"],
@@ -449,6 +450,9 @@ def main():
                                str(issue), diff.name])
     if read.returncode:
         sys.exit(read.returncode)
+    handed = subprocess.run([sys.executable, str(HERE / "linked.py"), "--base", base])
+    if handed.returncode:
+        sys.exit(handed.returncode)
     changed = git("diff", "--name-only", base, "HEAD").splitlines()
     of_texts = any(TEXTS.match(name) for name in changed)
     if of_texts or any(SCRIPTS.search(name) for name in changed):

@@ -5,7 +5,7 @@
 #
 # Runs from the submodule; not overridable. Sourced, never executed.
 
-# The files the loop itself keeps as it goes: the tracker at the root (planning-guide.md)
+# The files the loop itself keeps as it goes: the tracker at the root
 # and the test cases of /qa. They are in no task's scope and are written after the
 # review, so neither the reviewer, nor the scope check, nor the fingerprint looks at
 # them. They land with the task: otherwise a line in the tracker would refuse the next
@@ -2855,7 +2855,7 @@ qa_left() {
       turn loop "they are checked right after the merge (/qa --after-merge $task_id)"
     else
       turn loop "nothing merges at LANDING=$level: what is put off stands in the report of "\
-"the task (task-loop.md, the steps in detail, step 13)"
+"the task"
     fi
   fi
   line="$(jq -r '
@@ -2937,8 +2937,7 @@ qa_asks() {
 }
 
 # ---------------------------------------------------------------------------
-# The conditions of a review run. land.sh checks them before a commit (task-loop.md, "The
-# contract"); publish.sh before a merge at the pull request levels, as items of the merge
+# The conditions of a review run. land.sh checks them before a commit; publish.sh before a merge at the pull request levels, as items of the merge
 # contract; pr-post.sh shows them in the statuses it posts. Each reports through the caller's
 # `refuse <condition> <reason> [<whose> <what>]`, which does not return, and names the
 # condition by its number in land.sh; with the last two the caller ends with the line of
@@ -3088,7 +3087,7 @@ run_escalations_answered() {
 # 7. Every exit criterion carries an explicit verification claim. Machine-checkable criteria
 #    belong in gates; the rest must at least be stated, so the claim lands in the commit and
 #    can be audited later. A task may have none: criteria are gathered before a task starts,
-#    never written at its start (planning-guide.md, "Task Rules"). A claim that starts with
+#    never written at its start. A claim that starts with
 #    `after the merge:` is not made yet: what follows the colon is the id of an item /qa
 #    put off until then (qa_after_merge_items), whose result after the merge is the evidence.
 #    One that starts with `regression:` names an item /qa left to regression testing
@@ -3218,7 +3217,7 @@ qa_failures_proven() {
       "$(run_e2e_record "$run")")" || refuse 7 "$(run_e2e_record "$run") is unreadable"
   fi
   # Only the user's answer counts, and only one that lets the task land: `fixed` means review
-  # again (task-loop.md, the steps in detail, step 7).
+  # again.
   answered="[]"
   if [ -f "$run/escalations-answered.json" ]; then
     require_array_length "$run/escalations-answered.json" >/dev/null && \

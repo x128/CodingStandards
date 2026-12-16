@@ -18,12 +18,11 @@
 # It refuses (exit 3) unless all eight landing conditions hold. A ninth switch,
 # LANDING, then decides how far the task goes: off only prints the commit, which
 # is not a refusal and exits 0; on commits; push, pr and merge commit and call
-# publish.sh. See task-loop.md § Landing.
+# publish.sh.
 #
 # At pr and merge the work is committed before its review, which runs on the pull
 # request: the commit checks conditions 8, 6 and the gates of 3, and takes no --run;
-# the rest of the eight are checked by publish.sh --check and --merge. See
-# task-loop.md § The contract at the pull request levels.
+# the rest of the eight are checked by publish.sh --check and --merge.
 #
 # Usage, from the project root:
 #   land.sh --task-file <task.json> --run <run-dir> [--message "..."] [--dry-run]

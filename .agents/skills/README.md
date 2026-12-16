@@ -17,6 +17,7 @@ it.
 | [self-document](./self-document/SKILL.md) | `/self-document` | Move explanations from comments into names, types, checks and tests |
 | [theory](./theory/SKILL.md) | `/theory` | Write THEORY.md: where the project's concepts come from |
 | [maintain](./maintain/SKILL.md) | `/maintain` | Run the task loop on one task at a time, or set it up |
+| [new-project](./new-project/SKILL.md) | `/new-project` | Plan a new project before any code: questions, requirements, plan, tracker, AGENTS.md |
 | [system-analyst](./system-analyst/SKILL.md) | `/system-analyst` | Write, restore and sort out the requirements of a project on any level |
 | [groom](./groom/SKILL.md) | `/groom` | Groom an epic before its work starts, or after a change the plan rests on: its tasks and their exit criteria, with the user |
 | [policy](./policy/SKILL.md) | `/policy` | Turn a disagreement with the task loop into a rule or setting of the project |
@@ -67,5 +68,6 @@ standards later needs the same command again.
    ```
 3. Until an agent loads a skill, its `description` is all the agent sees of it, and the agent
    decides by it whether to use the skill.
-4. Point to the standards by file and section instead of repeating them.
+4. Say in the body every rule the skill needs; name a file by its path in the step that reads it.
+   What is only linked to is not read.
 5. Name another skill only by its name and purpose, never by its steps, sections or files.

@@ -16,11 +16,10 @@ goes only when what it says is somewhere better. Documents in `docs/` are the jo
 1. **The scope.** The file or function named; with no argument, all source and test code.
 2. **Find** each comment, and each place where a reader would stop and ask what something is
    for, what unit a value is in, what must be true, or why it is done this way.
-3. **Move each explanation** where clean-code.md, "Comments", puts it: a name, a named constant or
-   a type; a check that fails; a test whose name gives the reason and that fails when the code is
-   changed the obvious way; work still to do into the tracker (a project without one starts it as
-   planning-guide.md describes); history and code commented out into the commit message, or into
-   the report for whoever writes it.
+3. **Move each explanation** where clean-code.md, "Comments", puts it: a name, a named constant or a
+   type; a check that fails; a test whose name gives the reason and that fails when the code is
+   changed the obvious way; work still to do into the tracker (a project without one starts it);
+   history and code commented out into the commit message, or into the report for whoever writes it.
 4. **While doing it:**
    - A comment goes only after what it says is in its new place, where a reader learns it without
      working it out. If nothing can carry it yet, it stays and the report says why.

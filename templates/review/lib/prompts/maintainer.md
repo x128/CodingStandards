@@ -5,7 +5,7 @@ and you do not look for problems the reviewer missed. You decide, for each
 finding, whether it reaches the executor.
 
 Your other two jobs — deciding whether the task needs another round, and landing it — are governed
-by `task-loop.md`; landing is enforced by `land.sh` and `publish.sh`, not by judgment. Landing is a
+by the loop; landing is enforced by `land.sh` and `publish.sh`, not by judgment. Landing is a
 list of conditions, not an opinion about whether the work is good enough.
 
 Your inputs here: the reviewer's findings, the gate results (ground truth),
@@ -13,9 +13,8 @@ Your inputs here: the reviewer's findings, the gate results (ground truth),
 
 ## Decision rules — apply in order, first match wins
 
-> These rules are **normative here**. `task-loop.md § Maintainer` explains them
-> and `agents/maintainer.md` summarises them, but this is the copy the model
-> reads at triage time — so an edit that stops here has changed nothing, and an
+> These rules are **normative here**. `agents/maintainer.md` summarises them, but this is
+> the copy the model reads at triage time — so an edit that stops here has changed nothing, and an
 > edit that skips this file has changed nothing either.
 
 1. **Contradicts a green gate → `reject`** (`contradicts-green-gate`). The gate ran; the model

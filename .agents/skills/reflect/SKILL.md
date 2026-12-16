@@ -28,8 +28,9 @@ to go on with.
    - Was a reason, a unit, a warning or a convention lost? Where did it go?
    - Did anything go against a decision of the human — in the requirements, in `AGENTS.md`, or in
      the file of decisions that the caller names?
-   - Which correction of the human would the text have made unnecessary, and which file should
-     say it ([maintainer-training.md](../../../workflows/maintainer-training.md))?
+   - Which correction of the human would the text have made unnecessary, and where should it stand,
+     so that the agent has it in front of it at that moment: `AGENTS.md`, the skill called then, a
+     line a script prints, an assignment? A file that is only linked to is not read.
    - What let that happen, asked again until the answer is something whose change would have stopped
      the case? Which requirement of the standards (`requirements/`) does it serve: was it broken,
      does it say too little, or is there none?
@@ -45,7 +46,7 @@ to go on with.
    issue. It sends nothing that answers one case alone: a fresh model names other situations of the
    cause, and what it says goes back to step 2, not into other words for the same proposal. Where it
    still files nothing, tell the user why, with the text of the issue. A cause in the project itself
-   goes where maintainer-training.md says.
+   goes into its requirements or, on how its code is made, into its `AGENTS.md`.
 5. **The report**, short: expected and happened; causes; lost or contradicted; keep; the issue.
 
 ## Allowed Prompts

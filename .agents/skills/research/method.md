@@ -40,7 +40,7 @@ are the ground the answer stands on, and what the user already has is part of th
 ```
 BAD:  "How to make a skill that proposes cutting rules" → hypothesis: a skill is needed (45%).
 GOOD: Goal: the project's rule files stop growing and get shorter, without losing what the rules
-      protect. The user already has a process that adds rules (maintainer-training.md) and a bench
+      protect. The user already has a process that adds rules (/reflect) and a bench
       that measures rule changes (/self-improve); there is no process that retires rules.
 ```
 
