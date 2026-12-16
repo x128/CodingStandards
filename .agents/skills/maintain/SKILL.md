@@ -51,8 +51,7 @@ missing and whose turn it is: do what it says, and never do a script's work by h
 
 Each has the requirements of the task in front of it, the whole chain upward (requirements.md). The
 reviewer and `/qa` work in sessions of their own. The session that runs the loop does the
-developer's work itself or starts an agent on the role `EXECUTOR` for it, whose assignment names by
-path the checklists of the stack and the files of the chain: what is not named is not read.
+developer's work itself or starts an agent on the role `EXECUTOR` for it.
 
 | Who | Reads | Does |
 |---|---|---|

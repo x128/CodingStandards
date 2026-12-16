@@ -9198,6 +9198,8 @@ mkdir -p "$bare" && git -C "$bare" init -q -b main || fail_setup "bare project"
 setup_check "a project with no .review/ has no loop" 3 "   - .review/gates.sh" "$bare"
 says "and the line after it is the loop's: set it up" \
   "   The loop goes on: set the loop up by the steps above" "$WORK/setup-check.log"
+says "the steps of the setup are printed there" "**Who writes to git**" "$WORK/setup-check.log"
+holds "to the last" grep -q '^9\. \*\*Report\*\*' "$WORK/setup-check.log"
 mkdir -p "$bare/.review" && printf '#!/usr/bin/env bash\ntrue\n' >"$bare/.review/gates.sh" \
   && chmod +x "$bare/.review/gates.sh" || fail_setup "gates.sh alone"
 setup_check "one .review/gates.sh is not a set-up loop" 3 "   - .review/land.conf" "$bare"
@@ -9210,6 +9212,7 @@ set_up_project "$whole" merge
 setup_check "the whole set at merge, with no requirements, plan or tracker, is a set-up loop" 0 \
   "── the loop is set up: the agent merges each finished task into the main branch once its "\
 "checks pass" "$whole"
+never_says "and no step of the setup is printed" "**Who writes to git**" "$WORK/setup-check.log"
 never_says "it tells the level by what the agent does, never by its key" "LANDING" \
   "$WORK/setup-check.log"
 printf '{"permissions":{"deny":["Bash(git fetch:*)"]}}\n' >"$whole/.claude/settings.json"
@@ -9585,6 +9588,7 @@ git init -q --bare -b main "$update_origin" && git clone -q "$update_origin" \
     && cp -R "$LIB_DIR" templates/review/lib && cp "$LIB_DIR/../../../update.sh" . \
     && cp -R "$LIB_DIR/../../../.githooks" . && cp "$LIB_DIR/../../../VERSION" . \
     && printf 'one\n' >templates/agents/role.md \
+    && mkdir docs && printf 'a\n' >docs/gone.md && printf 'b\n' >docs/stays.md \
     && printf '# stub\nexit 1\n' >templates/review/project/gates.sh \
     && printf '{"permissions": {"allow": ["Bash(a)"]}}\n' \
       >templates/review/project/settings.example.json \
@@ -9612,6 +9616,8 @@ cp "$fix_project/qa/test-cases.md" qa/ && cp "$WORK/e2e.green" .review/e2e.sh \
     -e 's/^OLD_NAME=1/OLD_NAME=2/' -e '/^MIN_FREE_GB=/d' \
     CodingStandards/templates/review/project/land.conf >.review/land.conf \
   && printf '.review/runs/\n.review/T-*.json\n' >.gitignore \
+  && printf '%s\n' 'Read CodingStandards/docs/stays.md' 'and [it](CodingStandards/docs/gone.md).' \
+    'CodingStandards/docs/never.md was never there' >AGENTS.md \
   && git -c advice.addEmbeddedRepo=false add -A && git commit -q -m start \
   || fail_setup "update-project files"
 printf '{"id": "T-001", "title": "The standards", "category": "chore", '\
@@ -9649,7 +9655,7 @@ cp "$WORK/update.e2e" .review/e2e.sh
       >templates/agents/agents.conf \
     && printf '{}\n' >templates/review/project/new.example.json \
     && : >templates/review/project/empty.example.json \
-    && git rm -q templates/review/project/old.example.json \
+    && git rm -q templates/review/project/old.example.json docs/gone.md \
     && printf '%s\n' '# The threshold' THRESHOLD=major '# The paths' 'E2E_PATHS="app/*"' \
       '# The level' LANDING=off 'E2E_TRIES=3' '#' '#' '#' '# The runs' ASK_AFTER_RUNS=7 \
       NEW_NAME=1 MIN_FREE_GB=20 >templates/review/project/land.conf \
@@ -9665,6 +9671,10 @@ says "the update says from which version to which it moved" \
 holds "its own move of the standards runs no hook: the templates are carried once" \
   [ "$(grep -c 'the standards in CodingStandards/ moved from' "$WORK/update.log")" = 1 ]
 says "a changed role is carried" "     .claude/agents/role.md" "$WORK/update.log"
+says "a path the project names and the standards no longer have is named with its line" \
+  "     AGENTS.md:2: CodingStandards/docs/gone.md" "$WORK/update.log"
+never_says "one that is still there is not" "docs/stays.md" "$WORK/update.log"
+never_says "nor one that never was" "docs/never.md" "$WORK/update.log"
 says "a new template is copied" "     .review/new.example.json" "$WORK/update.log"
 says "the settings are carried" "     .review/land.conf" "$WORK/update.log"
 holds "a new setting comes in" grep -qx 'E2E_PATHS="app/\*"' .review/land.conf

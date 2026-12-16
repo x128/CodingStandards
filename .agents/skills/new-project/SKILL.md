@@ -146,13 +146,13 @@ a later one.
 
    One sentence on what the product is.
 
+   Code follows the standards in `CodingStandards/`; `CodingStandards/README.md` says which to read
+   and when. An empty folder means the submodule is not initialised.
+
    Requirements — `requirements/`, plan — `PLAN.md`, tasks — `TASK_TRACKER.md`.
 
    ## How the code is made
 
-   - Before writing code, read the rules in short of its stack in
-     `CodingStandards/standards/checklists/`: clean-code.md, architecture.md, testing.md and the
-     language's own. An empty `CodingStandards/` means the submodule is not initialised.
    - A request with nothing to check or decide: [the answer]
    - Comments in the code: [the answer]
    - Who writes to git: the agent, the full cycle up to the main branch
