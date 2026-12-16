@@ -9,9 +9,11 @@ Usage, on the committed change: tools/evals/unseen.py <issue.md> [--base <revisi
   1. overfit.py reads the issue and the diff from the base (default: the upstream's master).
   2. Where an agent's texts change, a model that sees the issue and not the change writes five
      cases: three others of the same cause, two neighbours where the change must do nothing. They
-     run on the change, and on the base where the change is right in two of the three (evals.py). They are written before the change is begun
-     (--write), kept beside the private repository's cases and never shown: the author who read
-     them would fit the text to them. A set serves one run; after it the next one is written.
+     run on the change, and on the base where the change is right in two of the three (evals.py).
+     They are written before the change is begun (--write), and only for an issue that passes
+     overfit.py, wherever it was filed. They are kept beside the private repository's cases and
+     never shown: the author who read them would fit the text to them. A set serves one run; after
+     it the next one is written.
 Passes where two of the three are right after the change and more than before it, and no neighbour
 is wrong that was right. Exit 0: passed, and kept in the git folder for this tree, where the hook
 by-self-improve.sh looks before `gh pr merge`; 3: it fits one case; 1: no verdict.
@@ -146,6 +148,12 @@ def main():
     asked = options.parse_args()
     issue = pathlib.Path(asked.issue).resolve()
     if asked.write:
+        # An issue can be filed past standards-issue.sh, from a project or by hand: none is begun
+        # before it has passed.
+        gate = subprocess.run([sys.executable, str(ROOT / "templates/review/lib/overfit.py"),
+                               str(issue)])
+        if gate.returncode:
+            sys.exit(gate.returncode)
         write_set(unseen_folder(), issue)
         print("WRITTEN — they are not to be read")
         return
