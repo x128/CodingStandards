@@ -17,7 +17,7 @@ hooks:
 
 # Maintain Skill
 
-Runs the task loop of task-loop.md on one task at a time — the work, the checks, the review, the
+Runs the task loop on one task at a time — the work, the checks, the review, the
 fixes, the landing — and shows the finished task to the user; or sets the loop up in a project that
 has none. Without a tracker a task is what the user asked. The steps that need judgment live here;
 the fixed ones are scripts: `gates.sh` for the checks, `autotests.sh` for the checks with the
@@ -29,12 +29,11 @@ loop calls them and never does their work by hand.
 
 ### Setup: `--init`
 
-Run `setup-check.sh` before task work: it says whether the loop is set up, never one file such as
-`.review/gates.sh`. Where it names what is missing, do the steps of task-loop.md, "Setting the Loop
-Up", until it says the loop is set up or names only what the setup reported as unfilled; then the
-task goes through the loop. Where the setup ends at its step 6, for want of the repository on
-GitHub, the task waits with it. What the user already said — "the full cycle up to the merge" is the
-answer to "Who writes to git" — is used, never asked again.
+Run `CodingStandards/templates/review/lib/setup-check.sh` before task work: it says whether the loop
+is set up, never one file such as `.review/gates.sh`. Where something is missing it prints the steps
+of the setup: do them, then take the task through the loop. Where the setup ends for want of the
+repository on GitHub, the task waits with it. What the user already said — "the full cycle up to the
+merge" is the answer to "Who writes to git" — is used, never asked again.
 
 ### The loop: `--task T-014`, no argument, or any request to do task work
 
@@ -52,8 +51,8 @@ missing and whose turn it is: do what it says, and never do a script's work by h
 
 Each has the requirements of the task in front of it, the whole chain upward (requirements.md). The
 reviewer and `/qa` work in sessions of their own. The session that runs the loop does the
-developer's work itself or starts an agent on the role `EXECUTOR` for it: the developer is the
-executor of task-loop.md.
+developer's work itself or starts an agent on the role `EXECUTOR` for it, whose assignment names by
+path the checklists of the stack and the files of the chain: what is not named is not read.
 
 | Who | Reads | Does |
 |---|---|---|
@@ -74,10 +73,12 @@ The scripts are in `CodingStandards/templates/review/lib/`.
    `.review/current-task.json`: `id`, `title`, `category`, `scope` (the paths the work may touch:
    the code, the tests and the files of `requirements/` it changes), `exit_criteria`. When no task
    of its epic has started yet, `/groom` the epic first.
-2. **The work**, inside the scope, after reading requirements.md and the rules in short of the stack
-   (`standards/checklists/`), until the project's own checks are green: `.review/gates.sh`. A file
+2. **The work**, inside the scope, after reading the requirements of the task and the rules in short
+   of the stack, `CodingStandards/standards/checklists/`: clean-code.md, architecture.md, testing.md
+   and the language's own; until the project's own checks are green: `.review/gates.sh`. A file
    outside the scope is a change of the task: ask the user. Before handing over, write for `/qa`
-   what the change may affect (task-loop.md, "The steps in detail", step 4).
+   what the change may affect anywhere in the app — every place that uses what it changed, the
+   shared state it touched, what a user could now see differently — and what was checked already.
 3. **Commit and publish**: `land.sh --task-file .review/current-task.json`. It checks the branch,
    the scope and the checks, commits on `task/<id>`, pushes and opens the pull request.
 4. **Autotests**: `autotests.sh --task-file .review/current-task.json`: the project's checks, where
@@ -86,12 +87,11 @@ The scripts are in `CodingStandards/templates/review/lib/`.
 5. **Review**: `review.sh --task-file .review/current-task.json`. It reads the pull request's
    change, runs no test, posts there, and refuses until the autotests are green on the same work.
 6. **Fix round**, until the review is clean; a review that accepts as many findings as the one
-   before, or more, is the sign to find the cause first. A finding is a pointer to a possible
-   problem, not an instruction: hand the findings over with the text of task-loop.md, "The steps in
-   detail", step 6, word for word. Write for each what was done into `<run>/answers.json` — `fixed`,
-   `not-a-problem`, `other-task` or `unsettled`; at the pull request levels land the change when
-   files changed (step 3) and post the answers with `pr-post.sh answers <run>`; then the autotests
-   and the review again (steps 4 and 5).
+   before, or more, is the sign to find the cause first. `review.sh` prints the text the findings
+   are handed over with: pass it word for word. Write for each what was done into
+   `<run>/answers.json` — `fixed`, `not-a-problem`, `other-task` or `unsettled`; at the pull request
+   levels land the change when files changed (step 3) and post the answers with
+   `pr-post.sh answers <run>`; then the autotests and the review again (steps 4 and 5).
 7. **Check as the user**: `/qa`, once the review is clean or its escalations are answered or wait
    for the user; then `pr-post.sh qa <qa-dir>`, which says what each thing `/qa` left needs and
    whose it is. A case that fails is a defect to fix, never a question: back to the developer, then
@@ -106,17 +106,21 @@ The scripts are in `CodingStandards/templates/review/lib/`.
 9. **Merge**: `publish.sh --task-file .review/current-task.json --merge`. It merges once everything
    holds and otherwise names what is missing. With `LANDING=pr` it is `--check`, and the user
    merges. If it prints `OWED AFTER THE MERGE`, make those checks at once with
-   `/qa --after-merge <task>` and post them with `pr-post.sh after-merge <folder>`.
+   `/qa --after-merge <task>` and post them with `pr-post.sh after-merge <folder>`. What people
+   wrote on the pull request is read with `pr-post.sh comments`, weighed like a finding and answered
+   with `pr-post.sh reply`.
 10. **Report** to the user: what was done, what showed it — the autotests, the review and the check
     each by its own name (in Russian «автотесты», «ревью», «проверка») — which of them did not run,
-    what waits for them (task-loop.md, "The steps in detail", step 13), and the version of the
-    standards, which `review.sh` prints. At `ADVANCE=ask` wait for their acceptance; then the next
-    task.
+    what waits for them, and the version of the standards, which `review.sh` prints. Write one line
+    into `.review/decisions/tasks.jsonl` (its example is in `templates/review/project/decisions/`)
+    and delete the recordings, copies and builds the checks left under `.review/runs`. At
+    `ADVANCE=ask` wait for their acceptance; at `auto` go on, unless the task touched `RISK_PATHS`,
+    its category is not in `ADVANCE_CATEGORIES`, or a question waits on it.
 
 Where `LANDING` in `.review/land.conf` is below `pr`, there is no pull request: steps 4 and 5 come
 before the commit, `land.sh` takes `--run <run>` and commits what was reviewed, and there is no
 step 9. At `on` it commits on the branch the checkout is on, which may not be a protected one; at
-`push` on `task/<id>` (task-loop.md, "Branches", says from which branch it is made). With
+`push` on `task/<id>`. With
 `LANDING=off` the loop commits nothing: `land.sh` prints the files and the message for the user.
 `LANDING` never goes further than the answer to "Who writes to git" in `AGENTS.md`.
 
@@ -146,10 +150,6 @@ step 9. At `on` it commits on the branch the checkout is on, which may not be a 
 that settles it — then decide yourself. Record each answer in `<run>/escalations-answered.json` and
 one line in `.review/decisions/escalations.jsonl`; at the pull request levels post them with
 `pr-post.sh answers <run>`.
-
-Every step in detail, the settings, the permissions and the contracts of a landing and of a merge
-are in task-loop.md: "The steps in detail" has a numbering of its own. Read a section of it when a
-script names it or a step is not clear, not before every task.
 
 ### What goes to the user
 
@@ -194,10 +194,13 @@ While it is open the loop does every step and task that does not depend on the a
 message names the question in one line instead of asking again. A count, a second failure or a red
 check alone is never a question.
 
-Never a question: an agent's miss, where a script's line names the user too (execution-guide.md, "An
-agent's miss"); how the code is written; tidying the working tree after a merge; what the
+Never a question: an agent's miss, where a script's line names the user too — what the loop itself
+made wrong in this task, against a requirement, a fact or a script's output; a second agent confirms
+it independently, then a new run makes it anew, and nothing is edited or weakened for it; how the code is written; tidying the working tree after a merge; what the
 description of a tool tells an agent to ask. A correction of the user that is to hold from now on
-goes at once where maintainer-training.md says, never into the assistant's memory.
+is written at once, and never into the assistant's memory, which the next session does not have: how
+the product should be, into the requirements; how its code is made, into `AGENTS.md`; how you worked
+by these standards, into an issue with `/reflect`.
 
 ### Rules
 
@@ -206,8 +209,8 @@ goes at once where maintainer-training.md says, never into the assistant's memor
   as at `push`, and nothing is posted.
 - In a task only `land.sh` and `publish.sh` write to git, and `pr-post.sh` to the pull request, as
   far as the answer to "Who writes to git" allows. Outside a task, at the full cycle, the agent's
-  own git is free, and the base branch takes changes only through a pull request
-  (execution-guide.md, "Who writes to git").
+  own git is free, but for a commit or a push onto the base branch, which takes changes only through
+  a pull request, a force push, and a change of history a remote has.
 - An objection of the user at a task boundary goes to `/policy`.
 - When in doubt about advancing, ask.
 - Where the loop is not set up it is not imitated by hand: it is set up, or said not to be.
