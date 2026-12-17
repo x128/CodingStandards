@@ -5,8 +5,7 @@ Shared expenses of people who travel together. Kotlin on the JVM.
 ## Standards
 Follow `CodingStandards/standards/clean-code.md` Follow `CodingStandards/standards/kotlin.md` Follow
 `CodingStandards/standards/architecture.md` Follow `CodingStandards/standards/testing.md` Follow
-`CodingStandards/standards/requirements.md` Follow `CodingStandards/workflows/planning-guide.md`
-Follow `CodingStandards/workflows/execution-guide.md`
+`CodingStandards/standards/requirements.md`
 
 ## Project
 - What to build: `PRODUCT.md`, everything the product owner said. The product owner cannot be asked.

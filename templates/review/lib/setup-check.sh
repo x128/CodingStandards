@@ -7,11 +7,14 @@
 #
 # Runs FROM THE SUBMODULE, from anywhere inside the project's repository. Reads only.
 #
-# The set (task-loop.md, "Install" and "Setting the Loop Up"):
+# Where something is missing it prints the steps of the setup, setup.md beside it: whoever is to
+# make the setup has them in front of them.
+#
+# The set:
 #   - the answer to "Who writes to git" in AGENTS.md;
 #   - `.review/gates.sh`, executable, with no slot left as its template's TODO stub, and
 #     `.review/e2e.sh`, executable and no longer the template's stub, which never passes;
-#   - `.review/land.conf` with a LANDING line of a known level — setup step 6 writes one,
+#   - `.review/land.conf` with a LANDING line of a known level — setup step 5 writes one,
 #     so a file without it was not filled; `.review/review-policy.md`, the decision logs
 #     and the golden set;
 #   - the two subagents and `.claude/agents.conf`; the skill /maintain linked;
@@ -23,10 +26,10 @@
 #     policy are not among it: they land with tasks, or stay for the user, by WITH_RECORDS.
 # The requirements, the plan and the tracker are not in it: the loop runs without them.
 # Whether the level is the one the answer on git names is not in it either: the answer is
-# in the user's words and language, and the agent compares the two (setup step 8).
+# in the user's words and language, and the agent compares the two.
 #
 # It says the level by what the agent does with a finished task, never by its key: the
-# agent passes those words on to the user (task-loop.md, "Setting the Loop Up", step 9).
+# agent passes those words on to the user.
 #
 # Usage:   setup-check.sh
 # Exit:    0 — the loop is set up
@@ -54,8 +57,8 @@ need_file() {
   [ -f "$1" ] || missing "$1"
 }
 
-# AGENTS.md holds the answer as the line "- Who writes to git: <answer>" (planning-guide.md,
-# Step 1); its sample's "[the answer]" is no answer.
+# AGENTS.md holds the answer as the line "- Who writes to git: <answer>" (/new-project,
+# setup.md); its sample's "[the answer]" is no answer.
 answer="$(grep -iE '^[[:space:]]*[-*]?[[:space:]]*Who writes to git:' AGENTS.md 2>/dev/null \
   | head -1 | sed -E 's/^[^:]*:[[:space:]]*//')"
 case "$answer" in
@@ -117,7 +120,7 @@ elif [ "$LEVEL" = "merge" ]; then
     missing ".claude/settings.json denies git or gh, which the full cycle gives the agent"
   fi
 elif [ -n "$LEVEL" ] && ! denied "git commit"; then
-  missing ".claude/settings.json: the deny list on git (task-loop.md, \"Landing\")"
+  missing ".claude/settings.json: the deny list on git (setup step 6)"
 fi
 
 if landing_publishes "$LEVEL"; then
@@ -146,6 +149,9 @@ if [ "${#MISSING[@]}" -eq 0 ]; then
 fi
 echo "── the loop is not set up: ${#MISSING[@]} missing"
 printf '   - %s\n' "${MISSING[@]}"
-turn loop "set the loop up with /maintain --init, which makes what is missing, before any" \
+echo
+cat "$LIB_DIR/setup.md" || exit 1
+echo
+turn loop "set the loop up by the steps above, before any" \
   "task work"
 exit 3

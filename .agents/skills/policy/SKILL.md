@@ -9,9 +9,9 @@ description: >-
 # Policy Skill
 
 Turns a disagreement of the user with the task loop, or an answer the loop gave twice, into a rule
-or a setting of the project, so the loop's maintainer learns the judgment once. It works only in
-the project's `.review/` and follows the two limits of maintainer-training.md: a "not yet" never
-becomes a rule, and nothing here counts or scores anything.
+or a setting of the project, so the loop's maintainer learns the judgment once. It works only in the
+project's `.review/` and keeps two limits: a "not yet" never becomes a rule, and nothing here counts
+or scores anything.
 
 ## Instructions
 
@@ -20,7 +20,7 @@ First work out which kind it is:
 | What happened | Track | Goes into |
 |---|---|---|
 | "that finding was real", or "this is right here on purpose" | A — findings | `.review/review-policy.md` |
-| the loop answered the same escalation the same way again (task-loop.md, "The steps in detail", step 7) | A — findings | `.review/review-policy.md` |
+| the loop answered the same escalation the same way again | A — findings | `.review/review-policy.md` |
 | "you should have shown me this task" | B — advancing | `.review/land.conf` |
 | a trigger of Track C fired | C — where it entered | wherever it entered |
 
@@ -93,7 +93,7 @@ Write no rule about the symptom itself; fix it where it entered.
    raised it and the maintainer rejected it.
 5. **Fix it where it belongs:** seen and rejected — a Track A rule; seen by nobody — a check in
    `gates.sh` if one can catch it, otherwise a rule that tells the reviewer to look; a task scoped
-   wrong or with weak criteria — a planning fix (planning-guide.md).
+   wrong or with weak criteria — a fix of the task in the tracker.
 6. **Append a retraction** for that task (the `type: "retraction"` line of
    `templates/review/project/decisions/tasks.example.jsonl`); never edit the original. Write its
    `cause` for someone who meets this in six months.
@@ -117,7 +117,7 @@ Report the chain walked, where it entered, and what changed.
 - Never write inside `CodingStandards/`.
 - A disagreement that produced no rule will come back: write it down, or record why it is a one-off.
 - Policy changes are the user's to commit: a commit of the loop holds them only where
-  `.review/land.conf` says `WITH_RECORDS=yes` (task-loop.md, "Landing").
+  `.review/land.conf` says `WITH_RECORDS=yes`.
 
 ## Allowed Prompts
 - Read `.review/**`, the diff and source files, and a task's pull request with `gh pr view`

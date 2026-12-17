@@ -313,6 +313,16 @@ run_records() {
   fi
 }
 
+holds() {
+  local name="$1"; shift
+  if "$@"; then
+    echo "ok    $name"
+  else
+    echo "FAIL  $name"
+    FAILURES=$((FAILURES + 1))
+  fi
+}
+
 review() {
   local name="$1" expected_exit="$2" expected_line="$3" reviewer_answer="$4" maintainer_answer="$5"
   printf '%s' "$reviewer_answer" >"$WORK/reviewer.json"
@@ -356,6 +366,10 @@ run_records "a clean run records its end" '.end == "clean" and .exit == 0'
 e2e_check "after a passing end-to-end run /qa may go on" 0 "check exited 0"
 review "an accepted finding goes to the executor" 3 "accepted (>= major): 1" \
   "$(finding '"bug"')" "$(verdict '"accept"' no-rule-fired)"
+holds "and the words it is handed over with are printed, with where the findings and answers are" \
+  grep -qF "Much of it may be wrong" "$WORK/run.log"
+holds "the findings handed over are the accepted ones of that run" \
+  test -s "$(sed -n 's/.*word for word, with \(.*approved\.json\):$/\1/p' "$WORK/run.log")"
 review "an escalated finding waits for an answer" 4 "escalated         : 1" \
   "$(finding '"bug"')" "$(verdict '"escalate"' needs-judgment)"
 review "a category outside the schema fails closed" 1 "reviewer output does not match" \
@@ -435,7 +449,7 @@ DU_KB=524288 \
 ".review/runs takes only 512 MB" '{"findings":[]}' '{"verdicts":[]}'
 DU_KB=103782809600 \
   review "a low disk the loop's own files can free is the loop's" 1 \
-  "   The loop goes on: delete what the loop left behind (task-loop.md, the steps in detail, step 12)" \
+  "   The loop goes on: delete what the loop left behind" \
   '{"findings":[]}' '{"verdicts":[]}'
 # The script measures all that is under the runs, and the loop may delete only a part of
 # it: so the loop's line ends with whose the stop is when nothing of that part is left.
@@ -2851,7 +2865,7 @@ says "an item put off until after the merge is listed with its reason" \
   "      the build of main — the workflow runs only on a push to the base branch. Then: the run of the build workflow on main, at the merge commit"
 never_says "an item put off is not a thing that passed" "nothing: every item passed"
 says "below the pull request levels nothing waits on an item put off" \
-  "   The loop goes on: nothing merges at LANDING=off: what is put off stands in the report of the task (task-loop.md, the steps in detail, step 13)"
+  "   The loop goes on: nothing merges at LANDING=off: what is put off stands in the report of the task"
 never_says "and the user is not asked where the loop makes no merge" "For the user"
 on_a_phone='{"id": "the frame rate on a phone", "verdict": "regression",
   "reason": "the phone is not one the loop has", "check": "scroll the list: 120 frames a second"}'
@@ -4073,7 +4087,7 @@ round "a finding where the task that landed had one is the first of the new task
 never_says "it did not come back: what was fixed before the landing was another task" \
   "again after a change" "$WORK/run.log"
 round "the same finding after a fix of the new task came back once" 3 \
-  "   a third time in a row the next run stops (task-loop.md, the steps in detail, step 5)" \
+  "   a third time in a row the next run stops" \
   T-091 new 10
 for work in w1 w2 w3; do qa_record T-092 "$work" "$(failing TC-001 "$work")"; done
 on_the_way 6 T-092 new -
@@ -4579,7 +4593,7 @@ land_run() {
 }
 
 # At push and below the work is reviewed, then landed. At pr and merge the order is
-# the other way round (task-loop.md, "The contract at the pull request levels"): the
+# the other way round (land.sh, publish.sh): the
 # work, land.sh — which commits, pushes and opens the pull request — autotests.sh and
 # review.sh on the pull request, /qa, then publish.sh --check or --merge.
 land_change() {
@@ -4716,16 +4730,6 @@ pr_post() {
   local name="$1" expected_exit="$2" expected_line="$3"; shift 3
   "$LIB_DIR/pr-post.sh" "$@" >"$WORK/post.log" 2>&1
   check "$name" "$expected_exit" "$expected_line" $? "$WORK/post.log"
-}
-
-holds() {
-  local name="$1"; shift
-  if "$@"; then
-    echo "ok    $name"
-  else
-    echo "FAIL  $name"
-    FAILURES=$((FAILURES + 1))
-  fi
 }
 
 not() { ! "$@"; }
@@ -9197,7 +9201,9 @@ bare="$WORK/setup/bare"
 mkdir -p "$bare" && git -C "$bare" init -q -b main || fail_setup "bare project"
 setup_check "a project with no .review/ has no loop" 3 "   - .review/gates.sh" "$bare"
 says "and the line after it is the loop's: set it up" \
-  "   The loop goes on: set the loop up with /maintain --init" "$WORK/setup-check.log"
+  "   The loop goes on: set the loop up by the steps above" "$WORK/setup-check.log"
+says "the steps of the setup are printed there" "**Who writes to git**" "$WORK/setup-check.log"
+holds "to the last" grep -q '^9\. \*\*Report\*\*' "$WORK/setup-check.log"
 mkdir -p "$bare/.review" && printf '#!/usr/bin/env bash\ntrue\n' >"$bare/.review/gates.sh" \
   && chmod +x "$bare/.review/gates.sh" || fail_setup "gates.sh alone"
 setup_check "one .review/gates.sh is not a set-up loop" 3 "   - .review/land.conf" "$bare"
@@ -9210,6 +9216,7 @@ set_up_project "$whole" merge
 setup_check "the whole set at merge, with no requirements, plan or tracker, is a set-up loop" 0 \
   "── the loop is set up: the agent merges each finished task into the main branch once its "\
 "checks pass" "$whole"
+never_says "and no step of the setup is printed" "**Who writes to git**" "$WORK/setup-check.log"
 never_says "it tells the level by what the agent does, never by its key" "LANDING" \
   "$WORK/setup-check.log"
 printf '{"permissions":{"deny":["Bash(git fetch:*)"]}}\n' >"$whole/.claude/settings.json"
@@ -9585,6 +9592,7 @@ git init -q --bare -b main "$update_origin" && git clone -q "$update_origin" \
     && cp -R "$LIB_DIR" templates/review/lib && cp "$LIB_DIR/../../../update.sh" . \
     && cp -R "$LIB_DIR/../../../.githooks" . && cp "$LIB_DIR/../../../VERSION" . \
     && printf 'one\n' >templates/agents/role.md \
+    && mkdir docs && printf 'a\n' >docs/gone.md && printf 'b\n' >docs/stays.md \
     && printf '# stub\nexit 1\n' >templates/review/project/gates.sh \
     && printf '{"permissions": {"allow": ["Bash(a)"]}}\n' \
       >templates/review/project/settings.example.json \
@@ -9612,6 +9620,8 @@ cp "$fix_project/qa/test-cases.md" qa/ && cp "$WORK/e2e.green" .review/e2e.sh \
     -e 's/^OLD_NAME=1/OLD_NAME=2/' -e '/^MIN_FREE_GB=/d' \
     CodingStandards/templates/review/project/land.conf >.review/land.conf \
   && printf '.review/runs/\n.review/T-*.json\n' >.gitignore \
+  && printf '%s\n' 'Read CodingStandards/docs/stays.md' 'and [it](CodingStandards/docs/gone.md).' \
+    'CodingStandards/docs/never.md was never there' >AGENTS.md \
   && git -c advice.addEmbeddedRepo=false add -A && git commit -q -m start \
   || fail_setup "update-project files"
 printf '{"id": "T-001", "title": "The standards", "category": "chore", '\
@@ -9649,7 +9659,7 @@ cp "$WORK/update.e2e" .review/e2e.sh
       >templates/agents/agents.conf \
     && printf '{}\n' >templates/review/project/new.example.json \
     && : >templates/review/project/empty.example.json \
-    && git rm -q templates/review/project/old.example.json \
+    && git rm -q templates/review/project/old.example.json docs/gone.md \
     && printf '%s\n' '# The threshold' THRESHOLD=major '# The paths' 'E2E_PATHS="app/*"' \
       '# The level' LANDING=off 'E2E_TRIES=3' '#' '#' '#' '# The runs' ASK_AFTER_RUNS=7 \
       NEW_NAME=1 MIN_FREE_GB=20 >templates/review/project/land.conf \
@@ -9665,6 +9675,10 @@ says "the update says from which version to which it moved" \
 holds "its own move of the standards runs no hook: the templates are carried once" \
   [ "$(grep -c 'the standards in CodingStandards/ moved from' "$WORK/update.log")" = 1 ]
 says "a changed role is carried" "     .claude/agents/role.md" "$WORK/update.log"
+says "a path the project names and the standards no longer have is named with its line" \
+  "     AGENTS.md:2: CodingStandards/docs/gone.md" "$WORK/update.log"
+never_says "one that is still there is not" "docs/stays.md" "$WORK/update.log"
+never_says "nor one that never was" "docs/never.md" "$WORK/update.log"
 says "a new template is copied" "     .review/new.example.json" "$WORK/update.log"
 says "the settings are carried" "     .review/land.conf" "$WORK/update.log"
 holds "a new setting comes in" grep -qx 'E2E_PATHS="app/\*"' .review/land.conf

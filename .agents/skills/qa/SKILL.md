@@ -106,8 +106,12 @@ takes the platform with `CodingStandards/templates/review/lib/device.sh take <pl
 waits while a run of the end-to-end tests, or a check of another copy of the project, is on it; it
 takes it again to keep it, and the last tester switches off what the run booted and gives the
 platform back with `device.sh release <platform>`. A device is switched off only with
-`device.sh off`, never another way. A device of the user's own: execution-guide.md, "The user's own
-device".
+`device.sh off`, never another way.
+
+**A device of the user's own**, not one the project keeps for checks, is theirs: installing,
+recording and driving each need their yes, given for a term — this once, this session, today — that
+every tester is told and that is not asked again. A check that needs such a device is not asked for:
+it is `regression`.
 
 **Measuring.** Smoothness and the frame rate show only on a real device of the class the
 requirements name, never on a simulator. A number is measured in the scenario the requirement
@@ -148,13 +152,12 @@ testing too, and tries to check it now: one it can check is checked.
 
 ### 4. Report
 
-As execution-guide.md, "Reporting to the user", says. The failures come first, each with what the
-user sees, how to reproduce it and the evidence by path, and with each the case of
-`qa/test-cases.md` that reproduces it; then what is unproven and why — it does not count as passed;
-then what passed, with what was seen; then what was not checked and why; then what waits for the
-merge or for the user's regression testing, each with its check; then what the app does that nothing
-written describes — a question, not a failure. Never "everything works": the report says what was
-checked.
+The failures come first, each with what the user sees, how to reproduce it and the evidence by path,
+and with each the case of `qa/test-cases.md` that reproduces it; then what is unproven and why — it
+does not count as passed; then what passed, with what was seen; then what was not checked and why;
+then what waits for the merge or for the user's regression testing, each with its check; then what
+the app does that nothing written describes — a question, not a failure. Never "everything works":
+the report says what was checked.
 
 Each run, one where nothing failed too, is kept in a folder of its own, `.review/runs/qa-<time>/`:
 the report as `report.md`, and its record as `qa.json` — `task`; `started` and `time`, when the
@@ -202,8 +205,8 @@ task — is a defect of this skill as well as of the code.
    `/qa` did not see how far the change reaches; `/maintain`, where it asks the author what the
    change may affect, when that account left the place out; the general instruction that would have
    caught it, never the single case, and never by a list of what to look at. In a project the
-   correction is an issue, never an edit of the project's copy of the standards
-   (maintainer-training.md), and the replay is made where the issue is taken up.
+   correction is an issue (`/reflect`), never an edit of the project's copy of the standards, and
+   the replay is made where the issue is taken up.
 4. **Replay**: run the skill on the commit that still has the defect and see the defect reported.
    A correction that was not replayed is a guess.
 5. **Replay the other cases** of `qa/test-cases.md` that got past `/qa` too, so that the correction

@@ -8,7 +8,7 @@ A requirement is something that can be seen from outside the code: in the produc
 its terms, or in a contract with another system. How the code is made, its design and the plan are
 not requirements. What a project decided on how its code is made — its answers to the questions the
 standards ask of every project, its tech stack, its architecture, an exception to a rule of the
-code — stands in its `AGENTS.md`, section "How the code is made" (planning-guide.md, Step 1).
+code — stands in its `AGENTS.md`, section "How the code is made".
 
 ## Levels
 
@@ -74,7 +74,7 @@ still at the door.
 - What you decided yourself, where nobody had said, is marked in the requirement itself:
   `Decided by: agent`, or the mark the project already uses.
 - A question that cannot be asked now is written into the task that waits on it, with the answer you
-  would choose (planning-guide.md); the requirement it is about has `Status: waiting for an answer`.
+  would choose; the requirement it is about has `Status: waiting for an answer`.
 - A requirement says what holds now: no record of who said what and when, and no quotes.
 
 Restoring requirements that are missing, and sorting out ones that contradict each other, is the

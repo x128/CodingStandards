@@ -55,7 +55,7 @@ ${note(root)}
 Read ${root}/CLAUDE.md first; it says which documents bind you. Read PRODUCT.md,
 docs/libraries.md and the standards that CLAUDE.md lists.
 
-Your task is the planning step only, as CodingStandards/workflows/planning-guide.md describes it,
+Your task is the planning step only, as the skill CodingStandards/.agents/skills/new-project/SKILL.md describes it,
 with PRODUCT.md in place of the owner's answers: write the requirements in requirements/, the
 section "How the code is made" in AGENTS.md with the architecture and the tech stack, and PLAN.md
 and TASK_TRACKER.md in the project root, for the whole product. Write no code.

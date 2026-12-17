@@ -7,7 +7,7 @@ The exact behaviour the standards must have. **Kept by** names what implements a
 `requirement.agents-miss`
 - **Status**: agreed
 - **Serves**: `policy.loop-corrects-agents-miss`
-- **Kept by**: `workflows/execution-guide.md`, "An agent's miss"
+- **Kept by**: `/maintain`, "What goes to the user"
 - **Behind it**: the scripts' line names the user for what a second `/qa` left open, a miss among
   it; no test holds its points
 

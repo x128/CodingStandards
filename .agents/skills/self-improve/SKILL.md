@@ -132,23 +132,23 @@ finds is filed, not changed in the same run.
 
 ### 7. Report and record
 
-- To the human, as execution-guide.md, "Reporting to the user", says: what changed, what the
-  numbers say and where each comes from, and what you propose next. The options of a question
-  include the move the human would make themselves.
-- Keep or revert by the result. A rule brought in by measurements on one application stays a
-  trial until a second, different application confirms it, is taken out if it does not, and
-  stays a trial while the second is mixed.
+- To the human: what changed, what the numbers say and where each comes from, and what you propose
+  next. The options of a question include the move the human would make themselves.
+- Keep or revert by the result. A rule brought in by measurements on one application stays a trial
+  until a second, different application confirms it, is taken out if it does not, and stays a trial
+  while the second is mixed.
 - Git as the human decided for this repository; say which files to commit and give the message.
-- The issue gets the result and the version; the state in the private repository is as it is now,
+- `tools/merge.sh` merges and closes the issue. The state in the private repository is as it is now,
   not a diary.
 
 ## Corrections of the human
 
-Restate the correction in one sentence with one case before and after; if it reads two ways,
-ask. Write the human's words and what is open into the state at once. Carry it out without losing
-information. Find the line that led to the mistake, and fix it in the file that is read when the
-same situation comes up again (maintainer-training.md says which), through the edit gates of
-section 4 and the comparison of `AGENTS.md`, once the human agrees with its wording.
+Restate the correction in one sentence with one case before and after; if it reads two ways, ask.
+Write the human's words and what is open into the state at once. Carry it out without losing
+information. Find the line that led to the mistake, and fix it where the agent has it in front of it
+when the same situation comes up again — `AGENTS.md`, the body of the skill called then, a line a
+script prints, an assignment; a file only linked to is not read — through the edit gates of section
+4 and the comparison of `AGENTS.md`, once the human agrees with its wording.
 
 ## Sources
 

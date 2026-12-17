@@ -33,15 +33,18 @@ the plan and the tracker, and writes only to them, after the user has answered.
    and the epics not yet done whose line, tasks or criteria rest on what changed.
 2. **What the user gets.** Read the epic's line in the list of epics, the user's own words it comes
    from, and what the done epics have built. Is it still one thing the user can do that they could
-   not before (planning-guide.md, "Epic Rules")? It may now look like two things, need a task of a
-   later epic, or hold a task its thing works without. Say so, with the change you propose.
+   not before, named in their words, whatever layers it touches? It may now look like two things,
+   need a task of a later epic, or hold a task its thing works without. Say so, with the change you
+   propose.
 3. **The tasks.** For each: is it needed for the epic's thing, is anything the thing needs missing,
-   does the order hold. Tasks to add, move, merge or cancel are proposed, not made.
+   does the order hold. Tasks to add, move, merge or cancel are proposed, not made. Where there is a
+   prototype, the plan says what becomes of its code: deleted, or taken over by a named task.
 4. **The criteria.** For each task, what is known now: what the user said, what done tasks hand it,
-   what the product has no choice about — written as criteria (planning-guide.md, "Task Rules"). A
-   choice about the product, or a conclusion of the agent, is a question, never a criterion. A fact
-   nobody measured, or one the sources disagree on, is said to be so. The gaps about what the user
-   sees come first. A task may still have no criteria.
+   what the product has no choice about — written as criteria: what the user sees or the product
+   must match, never how the code is built, nor that it builds or its tests pass. A choice about the
+   product, or a conclusion of the agent, is a question, never a criterion. A fact nobody measured,
+   or one the sources disagree on, is said to be so. The gaps about what the user sees come first. A
+   task may still have no criteria.
 5. **Ask.** One short report to the user, in the user's language: the epic's line as it now stands,
    the proposed changes to its tasks, and the questions. Asked now is what the epic rests on: a
    change to its line, a change to a task the user asked for by name, and what its first task waits
@@ -49,13 +52,14 @@ the plan and the tracker, and writes only to them, after the user has answered.
    task of the epic waits on stays in that task, and is asked when the task before it is done. A
    choice that changes nothing the user sees or does is decided, and the report names it in one
    line; in doubt, it is asked. Each option is one the user could pick, and says what it costs; a
-   recommendation says why. Questions with answers to choose from are asked as planning-guide.md,
-   "How the questions are asked", says.
+   recommendation says why. Only an answer settles a question: silence, "go on" or your own
+   recommendation do not.
 6. **Write**, once the user has answered, or at once where the report asked nothing, only what the
    report showed and the answers settled: the tasks and their criteria in the tracker, the plan's
    index of epics and tasks where tasks changed, a decision in the requirement it is about or, on
-   how the code is made, in `AGENTS.md`. IDs follow planning-guide.md, "Ongoing Maintenance". Then
-   run the cross-check of planning-guide.md, Step 3.
+   how the code is made, in `AGENTS.md`. A new task takes the ID that
+   `CodingStandards/templates/review/lib/number.sh task` prints, and none is renumbered. Every task
+   is then in both files, under the same epic, and no epic needs a task of a later one.
 
 ### Rules
 

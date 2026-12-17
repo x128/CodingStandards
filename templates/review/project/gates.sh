@@ -95,7 +95,7 @@ run_gate() {
 
 # ---------------------------------------------------------------------------
 # The five slots. Replace the commands; keep the slot names.
-# See task-loop.md § "Wiring a new language" for per-stack commands.
+# The commands of one stack are in CodingStandards/templates/review/lib/setup.md, step 3.
 # ---------------------------------------------------------------------------
 
 # 1. build — does it compile / typecheck?
@@ -104,8 +104,7 @@ run_gate build yes "echo 'TODO: build command' && false"
 # 2. test — do the tests pass?
 run_gate test yes "echo 'TODO: test command' && false"
 
-# 3. format — is it formatted canonically? (a PostToolUse hook should have
-#    already auto-fixed this; failing here means the hook is not wired up)
+# 3. format — is it formatted canonically?
 run_gate format yes "echo 'TODO: format check command' && false"
 
 # 4. lint — any known-bad patterns?
