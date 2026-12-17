@@ -1,9 +1,11 @@
 ---
-name: maintain
+name: next
 description: >-
-  Run the task loop on one task at a time — work, checks, review, fixes, landing — or set the loop
-  up with --init. Use for task work: "next task", "do T-014", "continue"; and for a request to work
-  by the loop or the full cycle, which starts with the setup where the loop is not set up.
+  Take the next task, or the one the user names by its number or in words, through the task loop —
+  work, checks, review, fixes, landing — or set the loop up with --init. Use for task work: "next
+  task", "do T-014", "continue"; and for a request to work by the loop or the full cycle, which
+  starts with the setup where the loop is not set up.
+argument-hint: "[T-014 | what to do first]"
 hooks:
   UserPromptSubmit:
     - hooks:
@@ -15,7 +17,7 @@ hooks:
           command: f="$CLAUDE_PROJECT_DIR/CodingStandards/templates/review/lib/standstill.sh"; [ ! -x "$f" ] || "$f"
 ---
 
-# Maintain Skill
+# Next Skill
 
 Runs the task loop on one task at a time — the work, the checks, the review, the fixes, the
 landing — and shows the finished task to the user; or sets the loop up in a project that has none.
@@ -35,7 +37,7 @@ of the setup: do them, then take the task through the loop. Where the setup ends
 repository on GitHub, the task waits with it. What the user already said — "the full cycle up to the
 merge" is the answer to "Who writes to git" — is used, never asked again.
 
-### The loop: `--task T-014`, no argument, or any request to do task work
+### The loop: a number, words, no argument, or any request to do task work
 
 A question, a typo fix, a rename, or "skip the review" is done directly, without the loop, which is
 not offered again.
@@ -67,11 +69,12 @@ The model of each role is in `.claude/agents.conf`.
 
 The scripts are in `CodingStandards/templates/review/lib/`.
 
-1. **Take the task**: the one named, or the next one in the tracker that nothing blocks, or without
-   a tracker what the user asked, its exit criteria in their words. Write
-   `.review/current-task.json`: `id`, `title`, `category`, `scope` (the paths the work may touch:
-   the code, the tests and the files of `requirements/` it changes), `exit_criteria`. When no task
-   of its epic has started yet, `/groom` the epic first.
+1. **Take the task**: the one whose number was given; with words, the open tasks of the tracker they
+   fit, first of all the others, and where none fits, what the words say is the task, its exit
+   criteria in them; with neither, of the open tasks that nothing blocks the one of the highest
+   priority, the first of equals. Write `.review/current-task.json`: `id`, `title`, `category`,
+   `scope` (the paths the work may touch: the code, the tests and the files of `requirements/` it
+   changes), `exit_criteria`. When no task of its epic has started yet, `/groom` the epic first.
 2. **The work**, inside the scope, after reading the requirements of the task and the rules in short
    of the stack (`CodingStandards/standards/checklists/`), until the project's own checks are green:
    `.review/gates.sh`. A file outside the scope is a change of the task: ask the user.
@@ -242,8 +245,9 @@ issue with `/reflect`.
 ## Example Usage
 
 ```
-/maintain --init          # set up .review/ for this project's stack, or bring it up to date
-/maintain                 # run the loop on the next unblocked task
-/maintain --task T-014    # run the loop on a specific task
-/maintain --dry-run       # run the loop but stop before land.sh commits
+/next --init          # set up .review/ for this project's stack, or bring it up to date
+/next                 # the next task that nothing blocks
+/next T-014           # that task
+/next login errors    # the tasks these words fit first; where none does, this is the task
+/next --dry-run       # run the loop but stop before land.sh commits
 ```

@@ -44,7 +44,7 @@ is not opened again: what is left lives in a new one.
 `policy.work-runs-to-its-end`
 - **Status**: agreed
 - **Serves**: `goal.working-code-without-owner`
-- **Kept by**: `/write`, where a question is written; `/maintain`, "What goes to the user"
+- **Kept by**: `/write`, where a question is written; `/next`, "What goes to the user"
 
 An agent does not stop work it was given to ask whether it may go on, spend more tokens or take a
 cheaper way. The owner is asked what should come out, where that is written nowhere, and before what
@@ -119,7 +119,7 @@ The review reads the code. It runs no gate.
 `policy.loop-corrects-agents-miss`
 - **Status**: agreed
 - **Serves**: `goal.working-code-without-owner`
-- **Kept by**: `/maintain`, `templates/review/lib/`
+- **Kept by**: `/next`, `templates/review/lib/`
 - **Behind it**: the scripts' line names the user for what a second `/qa` left open, a miss among it
 
 A miss of an agent is corrected by the loop. Only decisions about the product go to the owner. What

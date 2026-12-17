@@ -46,7 +46,7 @@ try_area() (
 promise_notices="a loop that stands still or repeats a question notices it and files why"
 do_notices() { return 1; }
 try_notices() (
-  hook="$(sed -n '/^hooks:/,/^---/s/^ *command: //p' .claude/skills/maintain/SKILL.md | head -n 1)"
+  hook="$(sed -n '/^hooks:/,/^---/s/^ *command: //p' .claude/skills/next/SKILL.md | head -n 1)"
   jq -cn --arg at "$(($(date +%s) - 20000))" '{type: "assistant", timestamp: ($at | tonumber
     | todate), message: {content: "Run the sixth review?"}}' >"$work/session.jsonl"
   [ -n "$hook" ] && jq -n --arg record "$work/session.jsonl" '{transcript_path: $record}' \

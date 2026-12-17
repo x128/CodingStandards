@@ -4,7 +4,7 @@
 # code and runs no check and no test: those are autotests.sh, which comes first, and a review is
 # refused until it is green on the work as it is.
 #
-# The loop around this (rounds, landing, advancing) is driven by /maintain.
+# The loop around this (rounds, landing, advancing) is driven by /next.
 # Landing lives in land.sh.
 #
 # Runs FROM THE SUBMODULE. Never copy or edit this file: it is shared across
@@ -33,7 +33,7 @@
 # Exit codes:
 #   0  clean — nothing accepted above the threshold
 #   3  accepted findings remain — hand them to the executor; then autotests.sh, then this again
-#   4  escalations — answered before landing (/maintain, "What the scripts answer")
+#   4  escalations — answered before landing (/next, "What the scripts answer")
 #   5  review unusable — every finding failed quote verification; re-run
 #   6  nothing ran: the task is at its limit of reviews, or the script read a circle in its runs
 #      or in its /qa records — its last line says whose turn it is (--past-limit runs once more)

@@ -58,9 +58,11 @@ and new), what should get better and the number that will show it, what must not
 number, and which result means the change failed.
 
 - **The human decides** a new rule, a removed rule, anything against a decision of theirs, and
-  anything they would want to see first. Put it in two or three plain sentences with the evidence
-  and the cost, so they can say "go", "not now" or "go this other way". Propose the wording
-  yourself; the human corrects.
+  anything they would want to see first. So is every name a person types or sees, new or left behind
+  by a changed role — a skill, a command, a setting, a file they edit: they choose it, before the
+  release that brings it, from a list of names that say what they get by it and that the tool does
+  not use itself. Put it in two or three plain sentences with the evidence and the cost, so they can
+  say "go", "not now" or "go this other way". Propose the wording yourself; the human corrects.
 - **You decide** a change that follows from the evidence and from what the human already decided:
   make it, and bring back the numbers before and after. A default you chose where the standards
   needed one answer you may change on evidence; a rule the human decided goes in once it passes

@@ -89,7 +89,7 @@ What is broken fails, on the list or not: `/qa` writes its case and lists it in 
 app does that is not broken and that no requirement, exit criterion or case describes is none of
 these: nothing says what should be, and `/qa` does not decide it. It is reported apart, with what
 the user does and sees and where, and `/qa` writes no case for it until what should be is decided
-(`/maintain`, "What goes to the user").
+(`/next`, "What goes to the user").
 
 An item is after the merge only when nothing can check it while the pull request is open. Its reason
 says why, and its `check` says what will be looked at then. An item that needs the user — their
@@ -202,11 +202,11 @@ task — is a defect of this skill as well as of the code.
    and did not see it (the screen after the transition, not the transition); the challenge accepted
    it.
 3. **Correct where it went wrong**: this file when a tester missed it, a case was never written or
-   `/qa` did not see how far the change reaches; `/maintain`, where it asks the author what the
-   change may affect, when that account left the place out; the general instruction that would have
-   caught it, never the single case, and never by a list of what to look at. In a project the
-   correction is an issue (`/reflect`), never an edit of the project's copy of the standards, and
-   the replay is made where the issue is taken up.
+   `/qa` did not see how far the change reaches; `/next`, where it asks the author what the change
+   may affect, when that account left the place out; the general instruction that would have caught
+   it, never the single case, and never by a list of what to look at. In a project the correction is
+   an issue (`/reflect`), never an edit of the project's copy of the standards, and the replay is
+   made where the issue is taken up.
 4. **Replay**: run the skill on the commit that still has the defect and see the defect reported.
    A correction that was not replayed is a guess.
 5. **Replay the other cases** of `qa/test-cases.md` that got past `/qa` too, so that the correction
@@ -221,7 +221,7 @@ task — is a defect of this skill as well as of the code.
   the run no longer needs them
 - Write recordings, frames and reports under `.review/runs/` when the project has `.review/`, and
   otherwise under a temporary directory; write `qa/test-cases.md`; outside a project, correct this
-  file, or `/maintain`, after a defect got past
+  file, or `/next`, after a defect got past
 - At every level, read `pr-post.sh work` and run `pr-post.sh qa <qa-dir>`
 - The working tree's source and tests: read only — QA reports, the work is done elsewhere
 - Git: read-only (`status`, `diff`, `log`, `show`, `ls-tree`, `cat-file`)
