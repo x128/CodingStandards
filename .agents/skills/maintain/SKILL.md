@@ -73,13 +73,12 @@ The scripts are in `CodingStandards/templates/review/lib/`.
    the code, the tests and the files of `requirements/` it changes), `exit_criteria`. When no task
    of its epic has started yet, `/groom` the epic first.
 2. **The work**, inside the scope, after reading the requirements of the task and the rules in short
-   of the stack, `CodingStandards/standards/checklists/`: clean-code.md, architecture.md, testing.md
-   and the language's own; until the project's own checks are green: `.review/gates.sh`. A file
-   outside the scope is a change of the task: ask the user. `requirements/` changes with the code:
-   each point its number and its test, and what you decided where the user said nothing is marked
-   there `Decided by: agent`. Before handing over, write for `/qa` what the change may affect
-   anywhere in the app — every place that uses what it changed, the shared state it touched, what a
-   user could now see differently — and what was checked already.
+   of the stack (`CodingStandards/standards/checklists/`), until the project's own checks are green:
+   `.review/gates.sh`. A file outside the scope is a change of the task: ask the user.
+   `requirements/` changes with the code: each point its number and its test, and what you decided
+   where the user said nothing is marked there `Decided by: agent`. Before handing over, write for
+   `/qa` what the change may affect anywhere in the app — every place that uses what it changed, the
+   shared state it touched, what a user could now see differently — and what was checked already.
 3. **Commit and publish**: `land.sh --task-file .review/current-task.json`. It checks the branch,
    the scope and the checks, commits on `task/<id>`, pushes and opens the pull request.
 4. **Autotests**: `autotests.sh --task-file .review/current-task.json`: the project's checks, where
