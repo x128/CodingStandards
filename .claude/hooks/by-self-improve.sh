@@ -89,12 +89,19 @@ if [ -n "$(git config --get standards.issues)" ]; then
 " <result.md> alone: it closes the issue with the version." >&2
     exit 2
   fi
-  at="$(field .cwd)"
-  of_standards "$at" && [ -f "$(cd "$at" && cd "$(git rev-parse --git-common-dir)" && pwd \
-    )/unseen/$(git -C "$at" rev-parse 'HEAD^{tree}')" ] && exit 0
-  echo "This change has not passed tools/evals/unseen.py <issue.md>: it may cure only the case it"\
-" was made for. Run it on the branch, committed, and merge from that checkout." >&2
-  exit 2
+  # The copy of merge.sh that judges is the one this hook stands beside: a change that brings its
+  # own would be judged by itself.
+  own="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)/tools/merge.sh"
+  while IFS= read -r called; do
+    [ "${called#/}" != "$called" ] || called="$(field .cwd)/$called"
+    called="$(cd "$(dirname "$called")" 2>/dev/null && pwd -P)/merge.sh"
+    [ "$called" = "$own" ] || {
+      echo "A change is merged by $own, by its full name, and by no other copy: the checks that"\
+" were there before the change judge it." >&2
+      exit 2
+    }
+  done <<<"$(grep -oE "$by_script" <<<"$command" | grep -oE '[^ ;&|(]*tools/merge\.sh')"
+  exit 0
 fi
 echo "/self-improve works only with the private repository for the issues about the standards."\
 " Ask the user which it is, then: git config --global standards.issues <owner>/<repository>" >&2

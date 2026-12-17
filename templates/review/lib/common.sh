@@ -26,7 +26,7 @@ NOT_TASK_WORK=(':(exclude).review')
 # under `.review/` but is reviewed and lands like task work: a change to it is in the
 # reviewed diff and the fingerprint, and lands in the task's commit — so a harness
 # changed to pass without a test running does not go unseen.
-HARNESS=(.review/e2e.sh ':(glob).review/e2e-*')
+HARNESS=(.review/e2e.sh ':(glob).review/e2e-*' ':(glob).review/e2e-*/**')
 for loop_file in "${LOOP_FILES[@]}" "${OWNER_FILES[@]}"; do
   NOT_TASK_WORK+=(":(exclude)$loop_file")
 done
@@ -325,8 +325,8 @@ work_tree_id() {
 # files were added or removed between the two. A renamed file is one removed and one
 # added, so that both its names are among the files.
 task_files_between() {
-  git diff --no-renames --name-only -z "$1" "$2" -- . "${NOT_TASK_WORK[@]}"
-  git diff --no-renames --name-only -z "$1" "$2" -- "${HARNESS[@]}"
+  changed_names_z "$1" "$2" -- . "${NOT_TASK_WORK[@]}"
+  changed_names_z "$1" "$2" -- "${HARNESS[@]}"
 }
 lines_between() {
   local from="$1" to="$2"
@@ -349,12 +349,22 @@ commit_fingerprint() {
   rm -rf "$scratch"
 }
 
-# The paths under the pathspecs that differ from HEAD, tracked or new, one per line, named
-# as they are (core.quotePath=false). Only read: the index is never written.
-uncommitted() {
-  { git -c core.quotePath=false diff --name-only HEAD -- "$@"
-    git -c core.quotePath=false ls-files --others --exclude-standard -- "$@"; } | sort -u
+# The names of the files a `git diff` with these arguments finds changed, and of the new ones under
+# these pathspecs, one per line. Every script takes its names here, so that one file has one name
+# in all of them: as it is, never quoted, and a file that was renamed under both its names.
+# changed_names_z ends each with NUL. changed_lines has before each name the
+# lines added and removed. names_of_commit <commit>: the files one commit changed.
+changed_names_z() { git diff --name-only --no-renames -z "$@"; }
+changed_names() { changed_names_z "$@" | tr '\0' '\n'; }
+changed_lines() { git diff --numstat --no-renames -z "$@" | tr '\0' '\n'; }
+names_of_commit() {
+  git diff-tree --root --no-commit-id --name-only --no-renames -r -z "$1" | tr '\0' '\n'
 }
+new_names() { git ls-files --others --exclude-standard -z -- "$@" | tr '\0' '\n'; }
+
+# The paths under the pathspecs that differ from HEAD, tracked or new, one per line. Only read:
+# the index is never written.
+uncommitted() { { changed_names HEAD -- "$@"; new_names "$@"; } | sort -u; }
 
 # The task's work that is not committed: at the pull request levels the loop tests and reviews, and
 # publish.sh merges, only what is committed and pushed.
@@ -1105,6 +1115,10 @@ turn_words() {
   esac
 }
 
+# What follows a stop that names no step of its own (halt).
+WAY_ON="mend what it names and run this again. Where the loop cannot — a rule of the standards or "\
+"a guard of the machine stands in the way — standards-issue.sh files it, this task waits for that, "\
+"and the next one is taken; the report says so in one line, and nothing is asked"
 turn() {
   local words
   words="$(turn_words "$1")" || {
@@ -1113,6 +1127,29 @@ turn() {
   }
   shift
   printf '   %s: %s\n' "$words" "$*" >&2
+  [ -z "${NEXT_STEP_SAID:-}" ] || echo said >"$NEXT_STEP_SAID"
+}
+# No script of the loop ends with an error and no next step, wherever in it that is: each calls
+# names_next_step once it has read this file, and one that sets a trap of its own on EXIT calls
+# say_next_step <exit> in it (tools/whole-way.py looks for both). Of scripts that call each other
+# the outermost says it, and only where none did.
+names_next_step() {
+  [ -z "${NEXT_STEP_SAID:-}" ] || return 0
+  NEXT_STEP_SAID="$(mktemp)" || return 0
+  export NEXT_STEP_SAID
+  NEXT_STEP_OWNER=$$
+  trap 'say_next_step $?' EXIT
+}
+say_next_step() {
+  [ "${NEXT_STEP_OWNER:-}" = "$$" ] || return 0
+  [ "$1" -eq 0 ] || [ -s "$NEXT_STEP_SAID" ] || turn loop "$WAY_ON"
+  rm -f "$NEXT_STEP_SAID"
+}
+# The way out of a script that stops: halt <exit> <what stopped> [<whose> <what>].
+halt() {
+  echo "$2" >&2
+  turn "${3:-loop}" "${4:-$WAY_ON}"
+  exit "$1"
 }
 
 # The platforms the tree ships, one per line: `android` for an Android app with a
@@ -1569,8 +1606,9 @@ harness_blobs() {
 
 # Whether the harness can run chosen tests: it names E2E_TESTS outside of its comments.
 harness_takes_tests() {
-  { cat .review/e2e.sh .review/e2e-* 2>/dev/null || true; } | grep -v '^[[:space:]]*#' \
-    | grep E2E_TESTS >/dev/null
+  # -a: a binary file beside the scripts hides none of their lines.
+  { cat .review/e2e.sh .review/e2e-* 2>/dev/null || true; } | LC_ALL=C grep -av '^[[:space:]]*#' \
+    | LC_ALL=C grep -a E2E_TESTS >/dev/null
 }
 
 # What the project lacks for a change to be tested on its area alone, one task a line; nothing
@@ -1631,8 +1669,7 @@ e2e_extent() {
   paths="$(read_conf "$config" E2E_PATHS "")"
   scratch="$(mktemp)" || return 1
   for ref in $(git for-each-ref --format='%(refname)' refs/e2e/whole); do
-    changed="$(git -c core.quotePath=false diff --numstat --no-renames "$ref" "$tree" -- \
-      2>/dev/null | grep -vE "$NO_APP_CODE")"
+    changed="$(changed_lines "$ref" "$tree" -- 2>/dev/null | grep -vE "$NO_APP_CODE")"
     cut -f3- <<<"$changed" | inside_globs "${paths:-*}" >"$scratch"
     inside_globs "$(read_conf "$config" RISK_PATHS "")" <"$scratch" | sed 's/^/risk:/' \
       >"$scratch.risk"
@@ -1724,7 +1761,7 @@ change_reaches_app() {
   # read -a splits at the blanks and expands no glob against the files here.
   read -r -a patterns <<<"$paths"
   # What git cannot list reaches the app: the tests run rather than be skipped.
-  tracked="$(git -c core.quotePath=false ls-files)" || return 0
+  tracked="$(git ls-files -z | tr '\0' '\n')" || return 0
   for pattern in "${patterns[@]}"; do
     while IFS= read -r file; do
       # shellcheck disable=SC2053
@@ -1734,9 +1771,8 @@ change_reaches_app() {
 " end-to-end tests until it does" >&2
     return 0
   done
-  files="$(git -c core.quotePath=false diff --no-renames --name-only "$2")" || return 0
-  files="$files"$'\n'"$(git -c core.quotePath=false ls-files --others --exclude-standard)" \
-    || return 0
+  files="$(changed_names "$2")" || return 0
+  files="$files"$'\n'"$(new_names)" || return 0
   while IFS= read -r file; do
     [ -n "$file" ] || continue
     ! is_harness "$file" || return 0
@@ -1832,20 +1868,27 @@ outside_scope() {
   done
 }
 
+# The files that land with a task and that its scope need not name: the loop's own, its records,
+# the end-to-end harness, and the removal of a file the standards retired. The landing picks them by
+# this list and the merge lets them in by it: a kind added here is added to both.
+lands_beside_scope() {
+  local retired
+  ! is_loop_file "$1" && ! is_harness "$1" && ! is_record "$1" || return 0
+  for retired in "${RETIRED[@]}"; do
+    [ "$1" != "$retired" ] || [ -e "$1" ] || [ -L "$1" ] || return 0
+  done
+  return 1
+}
+
 # What the commits since <merge-base> change that neither the task's scope nor a landing let in,
 # one a line: pull_request_outside_scope <merge-base> <task-file>. What land.sh commits beside the
 # scope passes here too, or a landed task could never be merged: the loop's own files, the harness,
 # the records, the removal of what no script reads, and a setting that every commit which changed
 # it left as an update of the standards carried it.
 pull_request_outside_scope() {
-  local merge_base="$1" task_file="$2" file commit retired
-  git -c core.quotePath=false diff --name-only --no-renames "$merge_base" HEAD \
-    | while IFS= read -r file; do
-        ! is_loop_file "$file" && ! is_harness "$file" && ! is_record "$file" || continue
-        for retired in "${RETIRED[@]}"; do
-          [ "$file" != "$retired" ] || git cat-file -e "HEAD:$file" 2>/dev/null || continue 2
-        done
-        printf '%s\n' "$file"
+  local merge_base="$1" task_file="$2" file commit
+  changed_names "$merge_base" HEAD | while IFS= read -r file; do
+        lands_beside_scope "$file" || printf '%s\n' "$file"
       done | outside_scope "$task_file" | while IFS= read -r file; do
         while IFS= read -r commit; do
           [ -n "$commit" ] && grep -qxF -- "$file" <<<"$(carried_settings "$commit")" \

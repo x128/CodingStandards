@@ -78,7 +78,11 @@ if [ "${SELFTEST_RUN:-}" != "$$" ] || [ "${SELFTEST_COPY:-}" != "$STANDARDS" ] \
     exit 1
   }
   SELFTEST_RUN="$$"
-  export SELFTEST_COPY SELFTEST_LOCK SELFTEST_RUN
+  # Where a whole pass over these scripts is kept, for tools/merge.sh.
+  SELFTEST_PASS="$(cd "$STANDARDS" && cd "$(git rev-parse --git-common-dir 2>/dev/null)" && pwd)" \
+    && SELFTEST_PASS="$SELFTEST_PASS/selftest/$("$SELFTEST_COPY/tools/scripts-key.sh" \
+      "$SELFTEST_COPY")" || SELFTEST_PASS=""
+  export SELFTEST_COPY SELFTEST_LOCK SELFTEST_RUN SELFTEST_PASS
   exec bash "$SELFTEST_COPY/templates/review/lib/selftest.sh" "$@"
 fi
 unlock_selftest() {
@@ -4167,355 +4171,7 @@ path_without_gh="$(path_without gh)"
 [ -n "$path_without_gh" ] || fail_setup "a PATH without gh"
 
 mkdir -p "$WORK/gh-bin"
-cat >"$WORK/gh-bin/gh" <<'EOF'
-#!/usr/bin/env bash
-export GIT_AUTHOR_NAME=gh GIT_AUTHOR_EMAIL=gh@example.com \
-  GIT_COMMITTER_NAME=gh GIT_COMMITTER_EMAIL=gh@example.com
-printf '%s\n' "$*" >>"$GH_STATE/calls"
-# offline: GitHub gives no answer to any call.
-if [ -e "$GH_STATE/offline" ]; then
-  echo "error connecting to api.github.com" >&2
-  exit 1
-fi
-PRS="$GH_STATE/prs.json"
-STATUSES="$GH_STATE/statuses.json"
-COMMENTS="$GH_STATE/comments.json"
-for state in "$PRS" "$STATUSES" "$COMMENTS"; do
-  [ -e "$state" ] || printf '[]' >"$state"
-done
-
-flag() {
-  local name="$1"; shift
-  while [ $# -gt 0 ]; do
-    if [ "$1" = "$name" ]; then printf '%s' "${2:-}"; return 0; fi
-    shift
-  done
-  return 1
-}
-
-fields() {
-  jq --arg fields "$(flag --json "$@")" '
-    def pick: . as $record | ($fields | split(",") | map({(.): $record[.]}) | add);
-    if type == "array" then map(pick) else pick end'
-}
-
-# A number selects that pull request, whatever a branch is called.
-find_pr() {
-  jq -c --arg selector "$1" '
-    [.[] | select(if ($selector | test("^[0-9]+$")) then .number == ($selector | tonumber)
-                  elif ($selector | test("^https://")) then .url == $selector
-                  else .headRefName == $selector end)] | last // empty' "$PRS"
-}
-
-update_json() {
-  local file="$1" updated
-  shift
-  updated="$(jq "$@" "$file")" && printf '%s' "$updated" >"$file"
-}
-
-update_prs() { update_json "$PRS" "$@"; }
-
-set_pr() {
-  update_prs --argjson number "$1" "map(if .number == \$number then $2 else . end)"
-}
-
-current_heads() {
-  local number head oid
-  for number in $(jq -r '.[] | select(.state == "OPEN") | .number' "$PRS"); do
-    head="$(jq -r --argjson number "$number" \
-      '.[] | select(.number == $number) | .headRefName' "$PRS")"
-    oid="$(git -C "$GH_REMOTE" rev-parse --verify --quiet "refs/heads/$head")" &&
-      set_pr "$number" ".headRefOid = \"$oid\""
-  done
-}
-
-someone_pushes() {
-  local head="refs/heads/$1"
-  git -C "$GH_REMOTE" update-ref "$head" \
-    "$(git -C "$GH_REMOTE" commit-tree "$head^{tree}" -p "$head" -m "someone else")"
-}
-
-next_id() { jq '[.[].id] | (max // 99) + 1' "$COMMENTS"; }
-
-# What says which checks a pull request has: its own word, or the first line of the file
-# checks.
-checks_word() {
-  local word
-  word="$(find_pr "$1" | jq -r '.checks // empty')"
-  [ -n "$word" ] || word="$(head -1 "$GH_STATE/checks")"
-  printf '%s' "$word"
-}
-
-# The checks a pull request reports now, as gh pr checks lists them and as gh pr view
-# gives them in statusCheckRollup.
-checks_of() {
-  local checks
-  case "$(checks_word "$1")" in
-    passed) checks='[{"name":"build","bucket":"pass"}]' ;;
-    skipped) checks='[{"name":"build","bucket":"pass"},{"name":"docs","bucket":"skipping"}]' ;;
-    pending) checks='[{"name":"build","bucket":"pass"},{"name":"test","bucket":"pending"}]' ;;
-    failing) checks='[{"name":"build","bucket":"fail"}]' ;;
-    cancelled) checks='[{"name":"build","bucket":"cancel"}]' ;;
-    cancelled+pending)
-      checks='[{"name":"build","bucket":"cancel"},{"name":"test","bucket":"pending"}]' ;;
-    unknown) checks='[{"name":"build","bucket":"neutral"}]' ;;
-    # A failing check beside one whose description holds the words gh has for "none".
-    word) checks='[{"name":"build","bucket":"fail","description":"1 test failed"},
-                   {"name":"lint","bucket":"pass",
-                    "description":"no checks reported for Kotlin sources"}]' ;;
-    *) checks='[]' ;;
-  esac
-  # The statuses posted at the head of the pull request are checks of it too, the
-  # newest of each context.
-  current_heads
-  jq -c --argjson checks "$checks" --arg head "$(find_pr "$1" | jq -r .headRefOid)" '
-    $checks + ([.[] | select(.sha == $head)] | group_by(.context) | map(last)
-      | map({name: .context, description,
-             bucket: ({success: "pass", failure: "fail", error: "fail"}[.state]
-                      // "pending")}))' "$STATUSES"
-}
-
-case "$1 $2" in
-  "auth status") [ ! -e "$GH_STATE/logged-out" ]; exit ;;
-  "repo view") [ ! -e "$GH_STATE/no-repo" ]; exit ;;
-esac
-
-# gh api names the repository in its path, repos/<owner>/<repository>/..., and has no
-# --repo; the rest of the path says what is asked.
-if [ "$1" = api ]; then
-  # down-at-api: GitHub gives no answer from the first gh api call on.
-  if [ -e "$GH_STATE/down-at-api" ]; then
-    rm "$GH_STATE/down-at-api"
-    touch "$GH_STATE/offline"
-    echo "error connecting to api.github.com" >&2
-    exit 1
-  fi
-  if [ -e "$GH_STATE/api-fails" ] &&
-     printf '%s' "$2" | grep -Eq -- "$(cat "$GH_STATE/api-fails")"; then
-    echo "error connecting to api.github.com" >&2
-    exit 1
-  fi
-  if [ -e "$GH_STATE/api-read-fails" ] && ! flag --method "$@" >/dev/null &&
-     printf '%s' "$2" | grep -Eq -- "$(cat "$GH_STATE/api-read-fails")"; then
-    echo "error connecting to api.github.com" >&2
-    exit 1
-  fi
-  if [ "$(printf '%s' "$2" | cut -d/ -f3)" != "$(basename "$GH_REMOTE" .git)" ]; then
-    echo "gh: Not Found (HTTP 404)" >&2
-    exit 1
-  fi
-  rest="$(printf '%s' "$2" | cut -d/ -f4-)"
-  number="$(printf '%s' "$rest" | cut -d/ -f2)"
-  input="$(flag --input "$@")"
-  case "$(flag --method "$@" || echo GET) $rest" in
-    "POST statuses/"*)
-      update_json "$STATUSES" --arg sha "${rest#statuses/}" --slurpfile input "$input" \
-        '. + [$input[0] + {sha: $sha}]'
-      echo '{"id": 1}' ;;
-    "POST pulls/"*"/reviews")
-      if [ -e "$GH_STATE/review-422" ] && [ "$(jq '.comments | length' "$input")" -gt 0 ]; then
-        echo '{"message": "Unprocessable Entity"}'
-        echo "gh: Unprocessable Entity (HTTP 422)" >&2
-        exit 1
-      fi
-      id="$(next_id)"
-      update_json "$COMMENTS" --slurpfile input "$input" --argjson id "$id" \
-        --argjson pr "$number" '
-        . + [{id: $id, node_id: "PRR_\($id)", kind: "review", pr: $pr, state: "COMMENTED",
-              body: $input[0].body, commit_id: $input[0].commit_id}]
-          + [$input[0].comments // [] | to_entries[]
-             | {id: ($id + 1 + .key), node_id: "PRRC_\($id + 1 + .key)", kind: "line",
-                pr: $pr, review_id: $id, body: .value.body, path: .value.path,
-                line: .value.line}]'
-      printf '{"id": %s}\n' "$id" ;;
-    "POST pulls/"*"/comments/"*"/replies")
-      # GitHub takes a reply only to the first comment of a thread.
-      if jq -e --argjson to "$(printf '%s' "$rest" | cut -d/ -f4)" \
-           'any(.[]; .id == $to and .in_reply_to_id != null)' "$COMMENTS" >/dev/null; then
-        echo '{"message": "Validation Failed"}'
-        echo "gh: Validation Failed (HTTP 422)" >&2
-        exit 1
-      fi
-      id="$(next_id)"
-      update_json "$COMMENTS" --slurpfile input "$input" --argjson id "$id" \
-        --argjson pr "$number" --argjson to "$(printf '%s' "$rest" | cut -d/ -f4)" '
-        . + [{id: $id, node_id: "PRRC_\($id)", kind: "line", pr: $pr, in_reply_to_id: $to,
-              body: $input[0].body}]'
-      printf '{"id": %s}\n' "$id" ;;
-    "POST issues/"*"/comments")
-      id="$(next_id)"
-      update_json "$COMMENTS" --slurpfile input "$input" --argjson id "$id" \
-        --argjson pr "$number" '
-        . + [{id: $id, node_id: "IC_\($id)", kind: "issue", pr: $pr, body: $input[0].body}]'
-      printf '{"id": %s}\n' "$id" ;;
-    "GET pulls/"*"/reviews/"*"/comments")
-      jq --argjson review "$(printf '%s' "$rest" | cut -d/ -f4)" \
-        '[.[] | select(.kind == "line" and .review_id == $review)]' "$COMMENTS" ;;
-    "GET pulls/"*"/reviews")
-      jq --argjson pr "$number" '[.[] | select(.kind == "review" and .pr == $pr)]' "$COMMENTS" ;;
-    "GET pulls/"*"/comments")
-      jq --argjson pr "$number" '[.[] | select(.kind == "line" and .pr == $pr)]' "$COMMENTS" ;;
-    "GET issues/"*"/comments")
-      jq --argjson pr "$number" '[.[] | select(.kind == "issue" and .pr == $pr)]' "$COMMENTS" ;;
-    *) echo "gh: Not Found (HTTP 404): $*" >&2; exit 1 ;;
-  esac
-  exit
-fi
-
-repository="$(flag --repo "$@")"
-if [ "${repository##*/}" != "$(basename "$GH_REMOTE" .git)" ]; then
-  echo "no pull requests in '$repository'" >&2
-  exit 1
-fi
-
-case "$1 $2" in
-  "pr list")
-    [ ! -e "$GH_STATE/list-fails" ] || { echo "could not reach the server" >&2; exit 1; }
-    current_heads
-    jq --arg head "$(flag --head "$@")" --arg base "$(flag --base "$@")" \
-      --arg state "$(flag --state "$@" || echo open)" '
-      [.[] | select(.headRefName == $head and ($base == "" or .baseRefName == $base)
-                    and ($state == "all" or .state == ($state | ascii_upcase)))] | reverse' \
-      "$PRS" | fields "$@" ;;
-  "pr create")
-    [ ! -e "$GH_STATE/create-fails" ] || { echo "the server said no" >&2; exit 1; }
-    head="$(flag --head "$@")"
-    base="$(flag --base "$@")"
-    oid="$(git -C "$GH_REMOTE" rev-parse --verify --quiet "refs/heads/$head")" ||
-      { echo "no such head" >&2; exit 1; }
-    git -C "$GH_REMOTE" rev-parse --verify --quiet "refs/heads/$base" >/dev/null ||
-      { echo "no such base" >&2; exit 1; }
-    if [ -n "$(jq -r --arg head "$head" --arg base "$base" \
-         '.[] | select(.state == "OPEN" and .headRefName == $head and .baseRefName == $base
-                       and (.isCrossRepository | not)) | .url' "$PRS")" ]; then
-      echo "a pull request for that branch already exists" >&2
-      exit 1
-    fi
-    body="$(flag --body "$@")" || body="$(cat "$(flag --body-file "$@")")"
-    number="$(($(jq length "$PRS") + 1))"
-    url="https://example.test/pull/$number"
-    update_prs --arg url "$url" --arg head "$head" --arg base "$base" --arg oid "$oid" \
-      --argjson number "$number" --arg title "$(flag --title "$@")" --arg body "$body" \
-      '. + [{number: $number, url: $url, state: "OPEN", headRefName: $head, baseRefName: $base,
-             headRefOid: $oid, reviewDecision: "", isCrossRepository: false, title: $title,
-             body: $body}]'
-    printf '%s\n' "$url" ;;
-  "pr edit")
-    number="$(find_pr "$3" | jq -r .number)"
-    update_prs --argjson number "$number" --rawfile body "$(flag --body-file "$@")" \
-      'map(if .number == $number then .body = $body else . end)' ;;
-  "pr view")
-    [ ! -e "$GH_STATE/view-fails" ] || { echo "could not reach the server" >&2; exit 1; }
-    if [ -e "$GH_STATE/pushes-at-view" ]; then
-      rm "$GH_STATE/pushes-at-view"
-      someone_pushes "$(find_pr "$3" | jq -r .headRefName)"
-    fi
-    current_heads
-    record="$(find_pr "$3")"
-    case ",$(flag --json "$@")," in
-      *,statusCheckRollup,*)
-        if [ -e "$GH_STATE/checks-fail" ] &&
-           [ "$(cat "$GH_STATE/checks-fail")" != "pr checks" ]; then
-          echo "error connecting to api.github.com" >&2
-          exit 1
-        fi
-        record="$(printf '%s' "$record" | jq -c --argjson rollup "$(checks_of "$3")" \
-          '. + {statusCheckRollup: $rollup}')" ;;
-    esac
-    printf '%s' "$record" | fields "$@" ;;
-  "pr checks")
-    # down-at-checks: GitHub gives no answer from this call on.
-    if [ -e "$GH_STATE/down-at-checks" ]; then
-      rm "$GH_STATE/down-at-checks"
-      touch "$GH_STATE/offline"
-      echo "error connecting to api.github.com" >&2
-      exit 1
-    fi
-    if [ -e "$GH_STATE/pushes-at-checks" ]; then
-      rm "$GH_STATE/pushes-at-checks"
-      someone_pushes "$(find_pr "$3" | jq -r .headRefName)"
-    fi
-    answer="$(checks_word "$3")"
-    checks="$(checks_of "$3")"
-    # Each call takes one line of the file checks, down to its last.
-    if [ -z "$(find_pr "$3" | jq -r '.checks // empty')" ]; then
-      [ "$(wc -l <"$GH_STATE/checks")" -le 1 ] || sed -i.old 1d "$GH_STATE/checks"
-    fi
-    if [ -e "$GH_STATE/checks-fail" ] || [ "$answer" = unread ]; then
-      echo "error connecting to api.github.com" >&2
-      exit 1
-    fi
-    if [ "$checks" = "[]" ]; then
-      echo "no checks reported on the 'head' branch" >&2
-      exit 1
-    fi
-    flag --json "$@" >/dev/null ||
-      { printf '%s' "$checks" | jq -r '.[] | "\(.name)\t\(.bucket)"'; exit 0; }
-    printf '%s' "$checks" | fields "$@" ;;
-  "pr merge")
-    [ ! -e "$GH_STATE/refuses-merge" ] ||
-      { echo "the base branch policy prohibits the merge" >&2; exit 1; }
-    # down-at-merge: the connection goes at the merge — unsent: before it is sent;
-    # unanswered: after GitHub merged, before its answer came; after: once gh answered,
-    # with the remote too.
-    down="$(cat "$GH_STATE/down-at-merge" 2>/dev/null)"
-    rm -f "$GH_STATE/down-at-merge"
-    if [ "$down" = unsent ]; then
-      touch "$GH_STATE/offline"
-      echo "error connecting to api.github.com" >&2
-      exit 1
-    fi
-    record="$(find_pr "$3")"
-    number="$(printf '%s' "$record" | jq -r .number)"
-    head_branch="$(printf '%s' "$record" | jq -r .headRefName)"
-    base_branch="$(printf '%s' "$record" | jq -r .baseRefName)"
-    if [ -e "$GH_STATE/pushes-at-merge" ]; then
-      rm "$GH_STATE/pushes-at-merge"
-      someone_pushes "$head_branch"
-    fi
-    head="$(git -C "$GH_REMOTE" rev-parse "refs/heads/$head_branch")"
-    match="$(flag --match-head-commit "$@")"
-    if [ -n "$match" ] && [ "$match" != "$head" ]; then
-      echo "the head of the pull request is not the commit asked for" >&2
-      exit 1
-    fi
-    base="refs/heads/$base_branch"
-    # A squash is one commit on the base branch, with the subject and the body given.
-    case " $* " in
-      *" --squash "*)
-        merged="$(git -C "$GH_REMOTE" commit-tree "$head^{tree}" \
-          -p "$(git -C "$GH_REMOTE" rev-parse "$base")" \
-          -m "$(flag --subject "$@")" -m "$(flag --body "$@")")" ;;
-      *)
-        merged="$(git -C "$GH_REMOTE" commit-tree "$head^{tree}" \
-          -p "$(git -C "$GH_REMOTE" rev-parse "$base")" -p "$head" -m "Merge pull request")" ;;
-    esac
-    git -C "$GH_REMOTE" update-ref "$base" "$merged"
-    set_pr "$number" ".state = \"MERGED\" | .headRefOid = \"$head\""
-    if [ -e "$GH_STATE/moves-the-checkout" ]; then
-      git switch -q "$base_branch" &&
-        git pull -q --ff-only "$(git remote | head -1)" "refs/heads/$base_branch"
-      git branch -q -D "$head_branch"
-    fi
-    case "$down" in
-      unanswered)
-        case " $* " in
-          *" --delete-branch "*) git -C "$GH_REMOTE" update-ref -d "refs/heads/$head_branch" ;;
-        esac
-        touch "$GH_STATE/offline"
-        echo "error connecting to api.github.com" >&2
-        exit 1 ;;
-      after)
-        git config --unset "url.$GH_REMOTE.insteadOf"
-        touch "$GH_STATE/offline" ;;
-    esac
-    [ ! -e "$GH_STATE/fails-after-merge" ] ||
-      { echo "could not tidy the local checkout" >&2; exit 1; }
-    case " $* " in
-      *" --delete-branch "*) git -C "$GH_REMOTE" update-ref -d "refs/heads/$head_branch" ;;
-    esac ;;
-esac
-EOF
+cp "$LIB_DIR/../../../tools/stand-ins/gh" "$WORK/gh-bin/gh" || fail_setup "stand-ins/gh"
 chmod +x "$WORK/gh-bin/gh"
 # The stand-in of curl, which a script asks only after git or gh failed, to tell a host
 # that gives no answer from one that refuses: it logs its calls to curl-calls and exits 0,
@@ -7279,8 +6935,9 @@ touch "$GH_STATE/refuses-merge"
 publish "a merge gh refuses waits with its reason" 5 "the base branch policy prohibits the merge" \
   --merge
 says "trying the merge again is the loop's" \
-  "   The loop goes on: gh's reason is above; run publish.sh --merge again once it no longer "\
-"holds" "$WORK/publish.log"
+  "   The loop goes on: gh's reason is above; where it is that main went on, merge main into "\
+"task/T-001, then publish.sh, the autotests, a review and /qa again; otherwise run publish.sh "\
+"--merge again once the reason no longer holds" "$WORK/publish.log"
 on_pull_request 1 '.mergeable = "CONFLICTING"'
 publish "a merge gh refuses for a conflict is the loop's: the full cycle lets the agent merge" 5 \
   "   The loop goes on: merge main into task/T-001, a merge and never a rebase: the pull "\
@@ -9285,11 +8942,12 @@ setup_check "a LANDING line that only looks like one is named" 3 \
 # person and holds no kind of USER_DECIDES would send them what no kind covers.
 # names_a_person <file>... prints such lines, each with its file and the number of its
 # first line: a command that goes on after a `\` is read as one line, and a comment is
-# passed over. Six texts are named here and nowhere else. Three hand the commit over at
+# passed over. Seven texts are named here and nowhere else. Three hand the commit over at
 # LANDING=off and on a protected branch, where the hand-over is the setting itself. Three
 # are the scripts' own words about --user-decided, the flag of a stop that is the user's:
 # the two refusals of the flag where it is misused, each in task-run.sh and in land.sh, and
-# the line of the pull request for a stop that was passed with it.
+# the line of the pull request for a stop that was passed with it. One tells whoever answers a
+# finding what may show that it is none.
 user_kinds="$(. "$LIB_DIR/common.sh" && printf '%s' "$USER_DECIDES" | tr ' ' '|')"
 [ -n "$user_kinds" ] || fail_setup "USER_DECIDES"
 names_a_person() {
@@ -9306,6 +8964,7 @@ names_a_person() {
         -e 'Commands (for the user only when they ask for them; never run them):' \
         -e 'the loop would not commit here; the user decides where the commit goes' \
         -e 'and nothing keeps words where the user decided' \
+        -e "name the line or the user's decision that shows it" \
         -e "--user-decided is for a stop that is the user's" \
         -e "was passed on the user'\"'\"'s decision."
 }
@@ -10054,28 +9713,76 @@ if [ -x "$guard" ]; then
   echo "$started" >>session.jsonl; guarded "$change"
   holds "with the skill running they are" [ $? -eq 0 ]
   git -C own -c user.name=t -c user.email=t@t commit -q --allow-empty -m one
-  merge="{\"command\": \"tools/merge.sh 5 7 result.md\"}"
+  merge="{\"command\": \"$(cd "$lib/../../.." && pwd -P)/tools/merge.sh 5 7 result.md\"}"
   AT="$PWD/own" guarded '{"command": "gh pr merge 5 --squash"}'
   check "the standards are merged by their script alone" 2 "tools/merge.sh" $? guard.log
   AT="$PWD/own" guarded "$merge"
-  check "nothing is merged that the unseen cases did not pass" 2 "unseen.py" $? guard.log
+  holds "which does it" [ $? -eq 0 ]
   AT="$PWD/own" guarded "$merge" agent-1
-  check "nor by an agent of the session" 2 "unseen.py" $? guard.log
+  holds "and by an agent too" [ $? -eq 0 ]
+  for copy in tools/merge.sh "$PWD/own/tools/merge.sh" "bash ./tools/merge.sh"; do
+    AT="$PWD/own" guarded "{\"command\": \"cd x \u0026\u0026 $copy 5 7 result.md\"}"
+    check "the copy a change brings does not judge it: $copy" 2 "by no other copy" $? guard.log
+  done
   guarded '{"command": "gh issue create -R x/CodingStandards-Experiments --title a"}' agent-1
   check "who files no issue past its script either" 2 "standards-issue.sh" $? guard.log
   AT="$PWD/own" guarded '{"command": "git push github HEAD:master"}'
   check "nor pushed to the base branch past the pull request" 2 "tools/merge.sh" $? guard.log
   AT="$PWD/own" guarded '{"command": "git push -u github a-branch"}'
   holds "a branch of its own is pushed freely" [ $? -eq 0 ]
-  mkdir own/.git/unseen && touch "own/.git/unseen/$(git -C own rev-parse 'HEAD^{tree}')"
-  AT="$PWD/own" guarded "$merge"
-  holds "once they did, it is" [ $? -eq 0 ]
-  AT="$PWD/own" guarded "$merge" agent-1
-  holds "and by an agent too" [ $? -eq 0 ]
-  echo 1 >own/new && git -C own add new \
-    && git -C own -c user.name=t -c user.email=t@t commit -qm two
-  AT="$PWD/own" guarded "$merge"
-  check "and a change made after it passes anew" 2 "unseen.py" $? guard.log
+  # merge.sh in a checkout of the base branch, with a GitHub that knows one pull request.
+  base_copy="$PWD/base-copy"
+  ( git init -q --bare merged.git && git clone -q merged.git base-copy 2>/dev/null && cd base-copy \
+    && git checkout -q -b master && mkdir -p tools templates/review/lib .claude \
+    && cp "$lib/../../../tools/merge.sh" "$lib/../../../tools/scripts-key.sh" tools/ \
+    && printf 'import os, sys\nsys.exit(os.path.exists(os.environ["GH_DOES"] + "/uneven"))\n' \
+      >tools/whole-way.py \
+    && printf '#!/bin/sh\necho "$@" >"$GH_DOES/closed"\n' >templates/review/lib/standards-issue.sh \
+    && chmod +x templates/review/lib/standards-issue.sh && touch update.sh .claude/x && git add -A \
+    && git -c user.name=t -c user.email=t@t commit -qm base && git push -q origin master \
+    && git checkout -q -b change && echo 1 >templates/new && git add -A \
+    && git -c user.name=t -c user.email=t@t commit -qm change && git push -q origin change \
+    && git checkout -q master ) >/dev/null 2>&1 || fail_setup "base-copy"
+  mkdir -p gh-does gh-merge; echo done >result.md
+  cat >gh-merge/gh <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  *headRefOid*) printf '%s\tmaster\n' "$(git rev-parse origin/change)" ;;
+  "repo view"*) git remote get-url origin ;;
+  "pr merge"*) echo "$@" >"$GH_DOES/merged" ;;
+  *mergeCommit*) git rev-parse origin/change ;;
+esac
+EOF
+  chmod +x gh-merge/gh
+  merges() {
+    GH_DOES="$PWD/gh-does" PATH="$PWD/gh-merge:$PATH" "$base_copy/tools/merge.sh" 5 7 result.md \
+      >merge.log 2>&1
+  }
+  kept_for() { # kept_for unseen|selftest: the pass of the change as it is
+    mkdir -p "$base_copy/.git/$1" gh-tree && git -C "$base_copy" archive change | tar -x -C gh-tree
+    case "$1" in
+      unseen) touch "$base_copy/.git/unseen/$(git -C "$base_copy" rev-parse 'change^{tree}')" ;;
+      *) touch "$base_copy/.git/selftest/$("$base_copy/tools/scripts-key.sh" gh-tree)" ;;
+    esac
+  }
+  merges
+  check "nothing is merged that the unseen cases did not pass" 1 "unseen.py" $? merge.log
+  kept_for unseen; merges
+  check "nor whose scripts did not pass this test" 1 "selftest.sh" $? merge.log
+  kept_for selftest; touch gh-does/uneven; merges
+  check "nor whose steps do not agree" 1 "whole-way.py" $? merge.log
+  rm gh-does/uneven; echo "# weaker" >>"$base_copy/tools/whole-way.py"; merges
+  check "nor by checks that are not those of the base branch" 1 "are not those of" $? merge.log
+  git -C "$base_copy" checkout -q -- tools
+  holds "and none of them was merged" [ ! -e gh-does/merged ]
+  merges
+  holds "once they did, it is" [ -e gh-does/merged ]
+  says "and its issue is closed" "--close 7" gh-does/closed
+  ( cd "$base_copy" && git checkout -q change && echo 2 >templates/new \
+    && git -c user.name=t -c user.email=t@t commit -qam more && git push -q origin change \
+    && git checkout -q master ) >/dev/null 2>&1
+  merges
+  check "and a change made after it passes anew" 1 "unseen.py" $? merge.log
   holds "cases that stay wrong, a gain of none and a broken neighbour fail" python3 -c "
 import sys; sys.path.insert(0, '$lib/../../../tools/evals'); from unseen import judge
 one = lambda *c: [(n, b == '1', a == '1') for n, (b, a) in zip(
@@ -10123,4 +9830,5 @@ assert evals.trial({'turns': 15}) == ('right', 10) and turns == [15, 30]"
 fi
 
 [ "$FAILURES" -eq 0 ] || { echo "$FAILURES case(s) failed"; exit 1; }
+[ -z "${SELFTEST_PASS:-}" ] || { mkdir -p "${SELFTEST_PASS%/*}" && : >"$SELFTEST_PASS"; }
 echo "all cases behaved"

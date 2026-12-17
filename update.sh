@@ -60,8 +60,9 @@ set -uo pipefail
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/templates/review/lib" && pwd)" || exit 1
 # shellcheck source=templates/review/lib/common.sh
 . "$LIB_DIR/common.sh"
+names_next_step
 
-die() { echo "update.sh: $1" >&2; exit 1; }
+die() { halt 1 "update.sh: $1"; }
 
 [ $# -eq 0 ] || die "usage: update.sh"
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not inside a git repository"
@@ -119,7 +120,7 @@ git -C "$HERE" merge-base --is-ancestor "$NEW" origin/HEAD 2>/dev/null \
   || die "$HERE/ is at a revision the head of its origin does not hold"
 
 SCRATCH="$(mktemp -d)" || exit 1
-trap 'rm -rf "$SCRATCH"' EXIT
+trap 'CODE=$?; rm -rf "$SCRATCH"; say_next_step "$CODE"' EXIT
 # The revision an earlier run carried to from the same one, the move not committed since.
 EARLIER="$(git -C "$HERE" config --local update.carried 2>/dev/null)"
 case "$EARLIER" in "$OLD "*) EARLIER="${EARLIER#* }" ;; *) EARLIER="" ;; esac
@@ -277,7 +278,7 @@ for folder in .agents/skills .claude/skills; do
         && CARRIED+=("$folder/$skill"); }
   done < <(comm -13 <(skills_at "$OLD" | sort) <(skills_at "$NEW" | sort))
 done
-DROPPED="$(git -C "$HERE" diff --no-renames --diff-filter=D --name-only "$OLD" "$NEW" -- \
+DROPPED="$(cd "$HERE" && changed_names --diff-filter=D "$OLD" "$NEW" -- \
   templates/review/project templates/agents 2>/dev/null \
   | grep -v -e '/REVIEW_POLICY\.md$' -e '^templates/review/project/agents\.conf$')"
 

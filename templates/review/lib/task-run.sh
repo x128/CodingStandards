@@ -81,7 +81,7 @@ say_whether_standards_behind() {
   GIT_TERMINAL_PROMPT=0 $bound git -C "$standards" fetch -q >/dev/null 2>&1 || return 0
   behind="$(git -C "$standards" rev-list --count HEAD..origin/HEAD 2>/dev/null)" || return 0
   [ "${behind:-0}" -gt 0 ] 2>/dev/null || return 0
-  changed="$(git -C "$standards" diff --name-only HEAD...origin/HEAD -- \
+  changed="$(cd "$standards" && changed_names HEAD...origin/HEAD -- \
     templates/agents templates/review/project 2>/dev/null)"
   here="${standards#"$PROJECT_ROOT"/}"
   [ "$behind" -ne 1 ] || commits="commit"
@@ -507,9 +507,7 @@ case "$SCRIPT" in
   *)         REFUSED="AUTOTESTS REFUSED"; ACT="run the autotests"; TO_DO="test" ;;
 esac
 pr_refuse() {
-  echo "$REFUSED — $1" >&2
-  [ $# -lt 3 ] || turn "$2" "$3"
-  exit 1
+  halt 1 "$REFUSED — $1" "${2:-}" "${3:-}"
 }
 LANDING="$(landing_level "$REVIEW_DIR/land.conf")" || pr_refuse "$LANDING"
 PR_URL=""
@@ -625,13 +623,12 @@ FINGERPRINT="$(tree_fingerprint)"
 # a whole new source file would otherwise be committed with no review at all.
 the_change() {
   local untracked
-  git diff "$DIFF_FROM" -- . "${NOT_TASK_WORK[@]}"
-  git diff "$DIFF_FROM" -- "${HARNESS[@]}"
+  git -c core.quotePath=false diff "$DIFF_FROM" -- . "${NOT_TASK_WORK[@]}"
+  git -c core.quotePath=false diff "$DIFF_FROM" -- "${HARNESS[@]}"
   while IFS= read -r untracked; do
     [ -n "$untracked" ] || continue
-    git diff --no-index -- /dev/null "$untracked" 2>/dev/null
-  done < <(git ls-files --others --exclude-standard | only_task_work;
-           git ls-files --others --exclude-standard -- "${HARNESS[@]}")
+    git -c core.quotePath=false diff --no-index -- /dev/null "$untracked" 2>/dev/null
+  done < <(new_names | only_task_work; new_names "${HARNESS[@]}")
   # A diff of an untracked file against nothing exits 1.
   return 0
 }

@@ -47,6 +47,7 @@ set -uo pipefail
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 # shellcheck source=common.sh
 . "$LIB_DIR/common.sh"
+names_next_step
 
 TASK_FILE=""
 RUN_DIR=""
@@ -105,9 +106,7 @@ PROTECTED_BRANCHES="$(protected_branches "$CONFIG")"
 # refuse <condition> <reason> [<whose> <what>]: with the last two, the last line says
 # whose turn it is (turn, common.sh).
 refuse() {
-  echo "LANDING REFUSED — condition $1: $2" >&2
-  [ $# -lt 4 ] || turn "$3" "$4"
-  exit 3
+  halt 3 "LANDING REFUSED — condition $1: $2" "${3:-}" "${4:-}"
 }
 
 LANDING="$(landing_level "$CONFIG")" || refuse 8 "$LANDING"
@@ -184,12 +183,7 @@ fi
 # the task, below, even a task of the harness alone. The loop's own files land too,
 # but need a task to land with: alone, they are not a task — at pr and merge, the
 # task is the open pull request they land on (condition 8).
-# Names as they are (core.quotePath=false): a quoted non-ASCII name matches no
-# scope and is no file to stage.
-EVERY_CHANGE="$( { git -c core.quotePath=false diff --name-only;
-                   git -c core.quotePath=false diff --cached --name-only;
-                   git -c core.quotePath=false ls-files --others --exclude-standard; } \
-                 | sort -u )"
+EVERY_CHANGE="$({ changed_names; changed_names --cached; new_names; } | sort -u)"
 CHANGED_FILES="$(printf '%s\n' "$EVERY_CHANGE" | only_task_work)"
 HARNESS_CHANGED="$(printf '%s\n' "$EVERY_CHANGE" | while IFS= read -r file; do
     ! is_harness "$file" || printf '%s\n' "$file"
@@ -210,15 +204,10 @@ while IFS= read -r file; do
   [ -z "$file" ] || TO_COMMIT+=("$file")
 done <<<"$CHANGED_FILES"
 while IFS= read -r file; do
-  if is_loop_file "$file"; then
-    TO_COMMIT+=("$file")
-  elif [ "$WITH_RECORDS" = yes ] && is_record "$file"; then
-    TO_COMMIT+=("$file")
+  if [ -n "$file" ] && lands_beside_scope "$file"; then
+    [ "$WITH_RECORDS" != yes ] && is_record "$file" || TO_COMMIT+=("$file")
   fi
 done <<<"$EVERY_CHANGE"
-while IFS= read -r file; do
-  [ -z "$file" ] || TO_COMMIT+=("$file")
-done <<<"$HARNESS_CHANGED"
 # The settings an update of the standards carried land with the task that moves the
 # standards, and with no other.
 CARRIED_SETTINGS=""
@@ -229,10 +218,6 @@ if [ -n "$STANDARDS_HERE" ] && printf '%s\n' "$CHANGED_FILES" | grep -qxF -- "$S
     [ -z "$file" ] || TO_COMMIT+=("$file")
   done <<<"$CARRIED_SETTINGS"
 fi
-for file in "${RETIRED[@]}"; do
-  [ -e "$file" ] || [ -L "$file" ] || ! git cat-file -e "HEAD:$file" 2>/dev/null \
-    || TO_COMMIT+=("$file")
-done
 
 # A commit of the loop's files and records alone — the tracker's done, the cases of /qa,
 # the plan's [x], the logs — changes no task work, so at pr and merge it lands on the
@@ -406,7 +391,7 @@ if landing_opens_pull_request "$LANDING"; then
   # other. At pr a person merges, and sees it.
   if [ -n "$UNLANDED" ]; then
     TAKEN="$(printf '%s\n' "$UNLANDED" | while read -r commit _; do
-        git -c core.quotePath=false diff-tree --root --no-commit-id --name-only -r "$commit"
+        names_of_commit "$commit"
       done | sort -u)"
     if [ "$RECORDS_ONLY" -eq 1 ]; then
       TAKEN_WORK="$(printf '%s\n' "$TAKEN" | while IFS= read -r file; do
@@ -885,8 +870,14 @@ if [ "${#TO_COMMIT[@]}" -eq 0 ] || [ -n "$RECORDS_OUT" ]; then
 fi
 if [ "${#TO_COMMIT[@]}" -gt 0 ]; then
   to_add
-  [ "${#TO_ADD[@]}" -eq 0 ] || git add -- "${TO_ADD[@]}" || { echo "staging failed" >&2; exit 1; }
-  git commit --only -m "$MESSAGE" -m "$COMMIT_BODY" -- "${TO_COMMIT[@]}" || {
+  [ "${#TO_ADD[@]}" -eq 0 ] || git --literal-pathspecs add -- "${TO_ADD[@]}" || { echo "staging failed" >&2; exit 1; }
+  # A file that is a folder now is gone with what the folder holds, and git refuses its name.
+  COMMITTED=()
+  for file in "${TO_COMMIT[@]}"; do
+    [ -d "$file" ] && [ ! -L "$file" ] && [ "$file" != "$STANDARDS_HERE" ] \
+      && [ ! -e "$file/.git" ] || COMMITTED+=("$file")
+  done
+  git --literal-pathspecs commit --only -m "$MESSAGE" -m "$COMMIT_BODY" -- "${COMMITTED[@]}" || {
     # The add already happened, so the task's files are staged and the commit is
     # not there — a pre-commit hook rejecting the change is the usual cause. This
     # script has no unstage path on purpose (it may commit and nothing else), so

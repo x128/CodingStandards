@@ -19,6 +19,7 @@ set -uo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$LIB_DIR/common.sh"
+names_next_step
 
 case "$#:${1:-}" in
   1:case) PREFIX=TC ;;

@@ -56,6 +56,7 @@ set -uo pipefail
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 # shellcheck source=common.sh
 . "$LIB_DIR/common.sh"
+names_next_step
 SCRIPT=review.sh
 # A project set up before the documents were renamed keeps its policy as REVIEW_POLICY.md: it is
 # read under that name until the project renames it.
@@ -165,13 +166,12 @@ THRESHOLD="$(read_conf "$REVIEW_DIR/land.conf" THRESHOLD major)"
 AUTOTESTS="$(autotests_run_of "$TASK_ID")"
 LACK="$(autotests_lack "$AUTOTESTS" "$TASK_FILE" "$DIFF_FROM_COMMIT")"
 if [ -n "$LACK" ]; then
-  echo "REVIEW REFUSED — the autotests are not green on this work: $LACK. No review was made." >&2
   THEN="$LIB_DIR/autotests.sh"
   [ -z "$BASE" ] || THEN="$THEN --base $BASE"
   [ -z "$TASK_FILE" ] || THEN="$THEN --task-file ${TASK_FILE#"$PROJECT_ROOT"/}"
   [ "$DRY_RUN" = false ] || THEN="$THEN --dry-run"
-  turn loop "run ${THEN#"$PROJECT_ROOT"/}; once it is green, review.sh again"
-  exit 1
+  halt 1 "REVIEW REFUSED — the autotests are not green on this work: $LACK. No review was made." \
+    loop "run ${THEN#"$PROJECT_ROOT"/}; once it is green, review.sh again"
 fi
 # Autotests that passed a stop were run for one review, which no stop holds.
 if [ "$(jq -r '.[-1].run // ""' <<<"${RUNS:-[]}")" = "$AUTOTESTS" ] \
@@ -579,6 +579,7 @@ end_run() {
       fi
     fi
   fi
+  say_next_step "$code"
   exit "$code"
 }
 trap end_run EXIT
@@ -590,8 +591,7 @@ trap end_run EXIT
 WITH_RECORDS="$(read_conf "$REVIEW_DIR/land.conf" WITH_RECORDS no)"
 records_landing_unreviewed() {
   [ "$WITH_RECORDS" = yes ] || return 0
-  { git diff --name-only "$DIFF_FROM" -- "${RECORDS[@]}"
-    git ls-files --others --exclude-standard -- "${RECORDS[@]}"; } | sort -u
+  { changed_names "$DIFF_FROM" -- "${RECORDS[@]}"; new_names "${RECORDS[@]}"; } | sort -u
 }
 RECORDS_LANDING="$(records_landing_unreviewed)"
 say_records_landing() {
@@ -796,10 +796,10 @@ fi
       echo
     fi
     echo "## Files changed in this diff"
-    git diff --name-only "$DIFF_FROM" -- . "${NOT_TASK_WORK[@]}"
-    git ls-files --others --exclude-standard | only_task_work
-    git diff --name-only "$DIFF_FROM" -- "${HARNESS[@]}"
-    git ls-files --others --exclude-standard -- "${HARNESS[@]}"
+    changed_names "$DIFF_FROM" -- . "${NOT_TASK_WORK[@]}"
+    new_names | only_task_work
+    changed_names "$DIFF_FROM" -- "${HARNESS[@]}"
+    new_names "${HARNESS[@]}"
     say_records_landing
     echo
   else

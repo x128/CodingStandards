@@ -13,6 +13,10 @@
 # linked to the project's own checkout of it, and local.properties (local, never
 # committed, and needed by the Android build) is copied along when it exists.
 
+LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+. "$LIB_DIR/common.sh"
+names_next_step
 set -euo pipefail
 
 [ $# -eq 2 ] || { echo "usage: export-version.sh <ref>|WORKTREE <folder>" >&2; exit 1; }

@@ -52,6 +52,7 @@ set -uo pipefail
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 # shellcheck source=common.sh
 . "$LIB_DIR/common.sh"
+names_next_step
 
 TASK_FILE=""
 MODE=publish
@@ -94,20 +95,10 @@ refuse() {
     case "$1" in 1|2) set -- "M1: $2" ;; 3) set -- "M2: $2" ;; 4) set -- "M3: $2" ;;
                  5) set -- "M4: $2" ;; 7) set -- "M5: $2" ;; *) set -- "$1: $2" ;; esac
   fi
-  echo "PUBLISHING REFUSED — $1" >&2
-  [ -z "$whose" ] || turn "$whose" "$what"
-  exit 3
+  halt 3 "PUBLISHING REFUSED — $1" "$whose" "$what"
 }
-fail() {
-  echo "PUBLISHING FAILED — $1" >&2
-  [ $# -lt 3 ] || turn "$2" "$3"
-  exit 1
-}
-waiting() {
-  echo "PUBLISHING WAITS — $1" >&2
-  [ $# -lt 3 ] || turn "$2" "$3"
-  exit 5
-}
+fail() { halt 1 "PUBLISHING FAILED — $1" "${2:-}" "${3:-}"; }
+waiting() { halt 5 "PUBLISHING WAITS — $1" "${2:-}" "${3:-}"; }
 # The host of the remote, or GitHub, gives no answer at all: nothing more is sent, what is
 # owed is listed from the records (common.sh, owed_to_github), and what needs no GitHub goes
 # on. waits_for_github <reason> [<the loop's next step>].
@@ -629,7 +620,7 @@ CHANGES_REQUESTED="$(printf '%s' "$REVIEWS" | jq -r '
 # on stderr is kept apart, for the read that failed. The type and the length are
 # printed and compared: jq 1.6 ends -e with 0 on an answer that is empty.
 CHECKS_ERROR="$(mktemp)" || fail "no temporary file for what gh says of the checks"
-trap 'rm -f "$CHECKS_ERROR"' EXIT
+trap 'CODE=$?; rm -f "$CHECKS_ERROR"; say_next_step "$CODE"' EXIT
 read_checks() {
   local rollup
   LOOP_CHECKS='[]'
@@ -783,7 +774,9 @@ if ! MERGE_OUTPUT="$(gh pr merge "$PR_URL" "${MERGE_ARGUMENTS[@]}" 2>&1)"; then
         loop "merge $BASE into $BRANCH, a merge and never a rebase: the pull request conflicts "\
 "with it; then publish.sh, the autotests, a review and /qa again"
     waiting "gh did not merge $PR_URL: $MERGE_OUTPUT" \
-      loop "gh's reason is above; run publish.sh --merge again once it no longer holds"
+      loop "gh's reason is above; where it is that $BASE went on, merge $BASE into $BRANCH, then "\
+"publish.sh, the autotests, a review and /qa again; otherwise run publish.sh --merge again once "\
+"the reason no longer holds"
   fi
   echo "gh merged $PR_URL and did not finish tidying up, "\
 "so $BRANCH may be left on $REMOTE: $MERGE_OUTPUT"

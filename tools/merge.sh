@@ -4,24 +4,50 @@
 # memory: a merged issue that stays open is taken for work, and one closed by hand loses its
 # version. What was not done is an issue of its own before this runs.
 #
-# Usage, from the checkout of the branch, its change passed by tools/evals/unseen.py:
-#   tools/merge.sh <pull request> <issue> <result.md>
+# It is run from the checkout that stands on the base branch, never from that of the change: so a
+# change is judged by the checks that were there before it, and cannot weaken its own. The hook
+# by-self-improve.sh lets no other copy of this file merge.
+#
+# Usage: <checkout of the base branch>/tools/merge.sh <pull request> <issue> <result.md>
 # Exit: 0 — merged and closed; 1 — not merged, or merged and the issue still open, and why
 
 set -uo pipefail
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 stop() { echo "$1" >&2; exit 1; }
 [ $# -eq 3 ] && [ -s "$3" ] || stop "usage: tools/merge.sh <pull request> <issue> <result.md>"
 result="$(cd "$(dirname "$3")" && pwd)/$(basename "$3")"
-passed="$(cd "$root" && cd "$(git rev-parse --git-common-dir)" && pwd)/unseen"
-[ -f "$passed/$(git -C "$root" rev-parse 'HEAD^{tree}')" ] \
+cd "$here" || exit 1
+work="$(mktemp -d)" || exit 1
+trap 'git worktree remove --force "$work/merged" 2>/dev/null; rm -rf "$work"' EXIT
+
+IFS=$'\t' read -r head base <<<"$(gh pr view "$1" --json headRefOid,baseRefName \
+  -q '[.headRefOid, .baseRefName] | @tsv')"
+url="$(gh repo view --json url -q .url)"
+[ -n "$head" ] && [ -n "$base" ] && [ -n "$url" ] \
+  && git fetch -q "$url" "$head" && git fetch -q "$url" "refs/heads/$base" \
+  && base="$(git rev-parse FETCH_HEAD)" || stop "NOT MERGED — pull request $1 could not be read"
+git diff --quiet "$base" -- tools .claude \
+  || stop "NOT MERGED — the checks of this checkout, $here, are not those of the base branch: "\
+"bring it there, then run this again"
+git merge-base --is-ancestor "$base" "$head" \
+  || stop "NOT MERGED — the base branch moved: take it into the branch, then run this again"
+[ -f "$(cd "$(git rev-parse --git-common-dir)" && pwd)/unseen/$(git rev-parse "$head^{tree}")" ] \
   || stop "NOT MERGED — this change has not passed tools/evals/unseen.py <issue.md>"
-cd "$root" && gh pr merge "$1" --squash --match-head-commit "$(git rev-parse HEAD)" \
+mkdir "$work/change" "$work/base" && git archive "$head" | tar -x -C "$work/change" \
+  && git archive "$base" | tar -x -C "$work/base" || stop "NOT MERGED — the change was not copied"
+key="$(tools/scripts-key.sh "$work/change")"
+[ "$key" = "$(tools/scripts-key.sh "$work/base")" ] \
+  || [ -f "$(cd "$(git rev-parse --git-common-dir)" && pwd)/selftest/$key" ] \
+  || stop "NOT MERGED — these scripts have not passed templates/review/lib/selftest.sh"
+python3 tools/whole-way.py --gate "$work/change" --result "$result" \
+  || stop "NOT MERGED — tools/whole-way.py says above what does not hold"
+
+gh pr merge "$1" --squash --match-head-commit "$head" \
   || stop "NOT MERGED — GitHub's reason is above"
 # The issue is closed from the merged commit: its number is the version the fix is in.
 merged="$(gh pr view "$1" --json mergeCommit -q .mergeCommit.oid)" \
-  && git fetch -q "$(gh repo view --json url -q .url)" "$merged" \
-  && git checkout -q --detach "$merged" \
-  && templates/review/lib/standards-issue.sh --close "$2" "$result" \
+  && git fetch -q "$url" "$merged" \
+  && git worktree add -q --detach "$work/merged" "$merged" \
+  && "$work/merged/templates/review/lib/standards-issue.sh" --close "$2" "$result" \
   || stop "MERGED, and issue $2 is still open: on the merged commit, "\
 "templates/review/lib/standards-issue.sh --close $2 $result"

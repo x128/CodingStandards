@@ -44,6 +44,7 @@ set -uo pipefail
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 # shellcheck source=common.sh
 . "$LIB_DIR/common.sh"
+names_next_step
 
 usage() {
   echo "usage: device.sh take <platform>... [--minutes <n>] | off <platform> android <serial>"\

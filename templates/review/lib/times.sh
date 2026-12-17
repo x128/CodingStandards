@@ -17,6 +17,7 @@ set -uo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$LIB_DIR/common.sh"
+names_next_step
 
 [ $# -le 1 ] && [ "${1:-}" != --help ] && [ "${1:-}" != -h ] || {
   echo "usage: times.sh [<task-id>]" >&2
