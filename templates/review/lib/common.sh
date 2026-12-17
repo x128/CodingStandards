@@ -224,29 +224,41 @@ carried_over() {
 }
 
 # The loop's settings under .review/ that an update of the standards carried (update.sh),
-# one a line: carried_settings. A setting is the user's to commit, and it lands with a task
+# one a line: carried_settings [<commit>], in the working tree against HEAD, or in a commit
+# against the one before it. A setting is the user's to commit, and it lands with a task
 # in one case: the task moves the standards forward along their origin, and the file is
 # exactly what that move makes of the committed one — no line more, and a plain file, no
 # link. The harness and the records land by their own rules. The origin is read as the
 # standards' repository has it: this keeps a setting from changing by oversight, and is
 # no lock against an agent that may write to git.
 carried_settings() {
-  local here old new template file mine scratch
+  local commit="${1:-}" before=HEAD here old new template file mine scratch
   here="$(standards_here)" || return 0
-  old="$(git rev-parse -q --verify "HEAD:$here" 2>/dev/null)" || return 0
-  new="$(git -C "$here" rev-parse -q --verify HEAD 2>/dev/null)" || return 0
+  [ -z "$commit" ] || before="$commit^"
+  old="$(git rev-parse -q --verify "$before:$here" 2>/dev/null)" || return 0
+  if [ -n "$commit" ]; then
+    new="$(git rev-parse -q --verify "$commit:$here" 2>/dev/null)" || return 0
+  else
+    new="$(git -C "$here" rev-parse -q --verify HEAD 2>/dev/null)" || return 0
+  fi
   [ "$old" != "$new" ] && git -C "$here" merge-base --is-ancestor "$old" "$new" 2>/dev/null \
     && git -C "$here" merge-base --is-ancestor "$new" origin/HEAD 2>/dev/null || return 0
   scratch="$(mktemp -d)" || return 0
   while IFS=$'\t' read -r template file; do
     case "$file" in .review/*) ;; *) continue ;; esac
-    ! is_harness "$file" && ! is_record "$file" && [ -f "$file" ] && [ ! -L "$file" ] || continue
+    ! is_harness "$file" && ! is_record "$file" || continue
+    if [ -n "$commit" ]; then
+      case "$(git ls-tree "$commit" -- "$file")" in 100*) ;; *) continue ;; esac
+      git show "$commit:$file" >"$scratch/now" 2>/dev/null || continue
+    else
+      [ -f "$file" ] && [ ! -L "$file" ] && cat "$file" >"$scratch/now" || continue
+    fi
     mine=""
-    ! git show "HEAD:$file" >"$scratch/mine" 2>/dev/null || mine="$scratch/mine"
+    ! git show "$before:$file" >"$scratch/mine" 2>/dev/null || mine="$scratch/mine"
     carried_over "$here" "$old" "$new" "$template" "$mine" >"$scratch/carried" 2>/dev/null \
       || continue
-    cmp -s "$scratch/carried" "$file" || continue
-    [ -n "$mine" ] && cmp -s "$file" "$mine" || printf '%s\n' "$file"
+    cmp -s "$scratch/carried" "$scratch/now" || continue
+    [ -n "$mine" ] && cmp -s "$scratch/now" "$mine" || printf '%s\n' "$file"
   done < <(copied_out "$here" "$new")
   rm -rf "$scratch"
 }
@@ -1818,6 +1830,28 @@ outside_scope() {
     done
     [ "$matched" -eq 1 ] || printf '%s\n' "$file"
   done
+}
+
+# What the commits since <merge-base> change that neither the task's scope nor a landing let in,
+# one a line: pull_request_outside_scope <merge-base> <task-file>. What land.sh commits beside the
+# scope passes here too, or a landed task could never be merged: the loop's own files, the harness,
+# the records, the removal of what no script reads, and a setting that every commit which changed
+# it left as an update of the standards carried it.
+pull_request_outside_scope() {
+  local merge_base="$1" task_file="$2" file commit retired
+  git -c core.quotePath=false diff --name-only --no-renames "$merge_base" HEAD \
+    | while IFS= read -r file; do
+        ! is_loop_file "$file" && ! is_harness "$file" && ! is_record "$file" || continue
+        for retired in "${RETIRED[@]}"; do
+          [ "$file" != "$retired" ] || git cat-file -e "HEAD:$file" 2>/dev/null || continue 2
+        done
+        printf '%s\n' "$file"
+      done | outside_scope "$task_file" | while IFS= read -r file; do
+        while IFS= read -r commit; do
+          [ -n "$commit" ] && grep -qxF -- "$file" <<<"$(carried_settings "$commit")" \
+            || { printf '%s\n' "$file"; break; }
+        done <<<"$(git rev-list --no-merges "$merge_base..HEAD" -- "$file")"
+      done
 }
 
 # The review runs of a task, oldest first by the time each records, one folder per line. A

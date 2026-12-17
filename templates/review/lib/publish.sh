@@ -520,12 +520,9 @@ qa_checked_this_work "$TASK_ID" "$FINGERPRINT" "$MERGE_BASE" "refs/remotes/$REMO
 qa_left_nothing_open "$TASK_ID" "refs/remotes/$REMOTE/$BASE"
 qa_reports_posted "$TASK_ID" "refs/remotes/$REMOTE/$BASE" "$PR_URL"
 
-# M6: what the pull request changes stayed inside the task's scope, the loop's own files,
-# the harness and the records apart.
-OUT_OF_SCOPE="$(git -c core.quotePath=false diff --name-only --no-renames "$MERGE_BASE" HEAD \
-  | while IFS= read -r file; do
-      is_loop_file "$file" || is_harness "$file" || is_record "$file" || printf '%s\n' "$file"
-    done | outside_scope "$TASK_FILE" | tr '\n' ' ')"
+# M6: what the pull request changes stayed inside the task's scope, what land.sh commits
+# beside it apart (pull_request_outside_scope, common.sh).
+OUT_OF_SCOPE="$(pull_request_outside_scope "$MERGE_BASE" "$TASK_FILE" | tr '\n' ' ')"
 [ -z "$OUT_OF_SCOPE" ] || \
   refuse M6 "the pull request changes files outside the scope of $TASK_ID: $OUT_OF_SCOPE"
 
