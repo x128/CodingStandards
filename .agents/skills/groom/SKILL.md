@@ -37,7 +37,8 @@ the plan and the tracker, and writes only to them, after the user has answered.
    need a task of a later epic, or hold a task its thing works without. Say so, with the change you
    propose.
 3. **The tasks.** For each: is it needed for the epic's thing, is anything the thing needs missing,
-   does the order hold. Tasks to add, move, merge or cancel are proposed, not made.
+   does the order hold. Tasks to add, move, merge or cancel are proposed, not made. Where there is a
+   prototype, the plan says what becomes of its code: deleted, or taken over by a named task.
 4. **The criteria.** For each task, what is known now: what the user said, what done tasks hand it,
    what the product has no choice about — written as criteria: what the user sees or the product
    must match, never how the code is built, nor that it builds or its tests pass. A choice about the
