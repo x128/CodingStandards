@@ -9798,6 +9798,21 @@ done
 holds "the file no script reads is gone with it" \
   not git cat-file -e HEAD:.review/agents.conf 2>/dev/null
 holds "and not the gates, which did not change" not grep -qxF .review/gates.sh <<<"$landed_files"
+# What land.sh let into the commit publish.sh lets through at the merge (M6).
+merge_outside_scope() {
+  bash -c 'set -uo pipefail; LIB_DIR="$1"; . "$1/common.sh"; pull_request_outside_scope "$2" .review/T-001.json' _ \
+    "$PWD/$update_lib" "$(git rev-parse main)"
+}
+holds "the merge takes every file the landing took" [ -z "$(merge_outside_scope)" ]
+printf 'THRESHOLD=nit\n' >>.review/land.conf && git commit -qm "a line more" .review/land.conf \
+  || fail_setup "update-project line more"
+holds "and not a setting that a later commit changed" \
+  [ "$(merge_outside_scope)" = .review/land.conf ]
+git reset -q --hard HEAD~1 || fail_setup "update-project back"
+printf 'x\n' >beside.txt && git add beside.txt && git commit -qm beside \
+  || fail_setup "update-project beside"
+holds "nor a file of another task" [ "$(merge_outside_scope)" = beside.txt ]
+git reset -q --hard HEAD~1 || fail_setup "update-project back"
 # The update.sh of a revision that kept it among the loop's scripts moves the standards and
 # hands over to the place it had there: here the standards are moved by hand, then that place
 # is run.

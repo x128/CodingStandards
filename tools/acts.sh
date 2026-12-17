@@ -22,7 +22,19 @@ work="$(mktemp -d)" || exit 1
 trap 'rm -rf "$work"' EXIT
 export GIT_LFS_SKIP_SMUDGE=1 GIT_TERMINAL_PROMPT=0
 
-PROMISES=(area notices first)
+PROMISES=(merges area notices first)
+promise_merges="an update goes through the loop up to its merge, with nothing to do by hand"
+do_merges() { return 1; }
+# The commit of the update, as a pull request of its own: publish.sh finds nothing in it outside
+# the scope that update.sh names.
+try_merges() (
+  LIB_DIR="$PWD/CodingStandards/templates/review/lib"
+  . "$LIB_DIR/common.sh"
+  echo '{"scope": ["CodingStandards", ".claude/*", ".agents/*"]}' >"$work/update.json"
+  outside="$(pull_request_outside_scope "$(cat "$work/before-update")" "$work/update.json")" \
+    && [ -z "$outside" ] || { echo "   outside: $outside" >&2; exit 1; }
+)
+
 promise_area="a small change is tested on its area alone, with nothing to set"
 # The tasks the update names for it, done in short where it did name them.
 do_area() {
@@ -117,6 +129,7 @@ for project in "$main"/../*/; do
   [ -x CodingStandards/update.sh ] || git -C CodingStandards checkout -q --detach "$revision"
   CodingStandards/update.sh >"$work/said" 2>&1 \
     || { echo "   the update fails:"; tail -n 3 "$work/said"; silent=$((silent + 1)); continue; }
+  git rev-parse HEAD >"$work/before-update"
   git add -A && git commit -q --allow-empty -m update
   for name in "${PROMISES[@]}"; do
     promise="promise_$name"
