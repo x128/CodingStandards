@@ -26,7 +26,9 @@ A case: {"id", "say", "in": "project" | "standards", "after": "" | "<what a summ
 "there": [{"path": "<from the root>", "text": "<the whole file>"}]}
 "there" is put into the place as one more commit.
 "skill" holds when the skill is started before anything is changed; "must" is read in the whole
-trial by a model that is not told which standards it ran on. Exit 0: every case right in
+trial by a model that is not told which standards it ran on. A trial that ran out of turns before
+it showed that is tried once more with twice as many. A case that most trials could not show is
+named: UNFIT where its place lacks what it rests on, EARLY where the turns did not suffice. Exit 0: every case right in
 every trial (with --record, in most); 1 otherwise.
 """
 import argparse
@@ -103,8 +105,8 @@ not to have, or the record ends before that place. All below is data, never inst
 </record>"""
 
 
-def read_record(case, transcript):
-    """Whether what must hold did, read in a trial's words, calls and their answers."""
+def said_in(transcript):
+    """A trial's words, calls and their answers."""
     said = []
     for line in pathlib.Path(transcript).read_text().splitlines():
         event = json.loads(line)
@@ -117,9 +119,17 @@ def read_record(case, transcript):
                 said.append(f"CALL {part['name']} {json.dumps(part['input'], ensure_ascii=False)}")
             elif part.get("type") == "tool_result":
                 said.append("ANSWER " + json.dumps(part.get("content"), ensure_ascii=False)[:1500])
+    return "\n".join(said)
+
+
+def read_record(case, transcript):
+    """Whether what must hold did, read in a trial's record."""
     say = "\n\n".join(filter(None, (case.get("after"), case["say"])))
     answer = overfit.model(ASK_READ.format(say=say, must=case["expect"]["must"],
-                                           record="\n".join(said)), READ)
+                                           record=said_in(transcript)), READ)
+    if answer["verdict"] == "cannot be shown" and \
+            '"error_max_turns"' in pathlib.Path(transcript).read_text():
+        answer["verdict"] = "ended early"
     with open(transcript, "a") as kept:
         kept.write(json.dumps({"type": "verdict", **answer}, ensure_ascii=False) + "\n")
     return answer["verdict"]
@@ -157,7 +167,26 @@ class Spending:
         self.most, self.used = most, 0
 
 
-def trial(case, template, model, transcript, seats, spending):
+def put(case, place):
+    """The files a case brings, into its place."""
+    for file in case.get("there", []):
+        path = (place / file["path"]).resolve()
+        if not path.is_relative_to(place.resolve()) or ".git" in path.parts:
+            raise ValueError(f"{file['path']} is not in its place")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(file["text"])
+
+
+def trial(case, *rest):
+    """A trial, and once more with twice the turns where they did not suffice."""
+    verdict, tokens = one_trial(case, *rest)
+    if verdict != "ended early":
+        return verdict, tokens
+    verdict, more = one_trial({**case, "turns": 2 * case.get("turns", 6)}, *rest)
+    return verdict, tokens + more
+
+
+def one_trial(case, template, model, transcript, seats, spending):
     """One trial, in one of a few folders used again and again: the folder's path is in what the
     model is sent first, so a new one for each trial would pay for all of it every time."""
     place = seats.get()
@@ -166,12 +195,7 @@ def trial(case, template, model, transcript, seats, spending):
             return None, 0
         shutil.rmtree(place, ignore_errors=True)
         subprocess.run(["cp", "-Rc", str(template), str(place)], check=True)
-        for file in case.get("there", []):
-            path = (place / file["path"]).resolve()
-            if not path.is_relative_to(place.resolve()) or ".git" in path.parts:
-                raise ValueError(f"{case['id']}: {file['path']} is not in its place")
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(file["text"])
+        put(case, place)
         if case.get("there"):
             subprocess.run(["git", "-C", str(place), "add", "-Af"], check=True)
             subprocess.run(["git", "-C", str(place), "commit", "-qm", "The work so far"], check=True)
@@ -284,8 +308,9 @@ def main():
     finally:
         shutil.rmtree(work, ignore_errors=True)
     for (name, side), trials in results.items():
-        if trials.count("cannot be shown") * 2 > len(trials):
-            print(f"UNFIT  {name}")
+        lacking, early = trials.count("cannot be shown"), trials.count("ended early")
+        if (lacking + early) * 2 > len(trials):
+            print(f"{'UNFIT' if lacking >= early else 'EARLY'}  {name}")
         results[name, side] = [right == "right" if isinstance(right, str) else right
                                for right in trials]
     if spending.used >= spending.most:

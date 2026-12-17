@@ -10040,6 +10040,35 @@ assert not judge(one('01', '01', '00', '11', '11')) and not judge(one('01', '11'
 assert judge(one('01', '00', '00', '11', '11')) and judge(one('11', '11', '00', '11', '11'))
 assert judge(one('01', '01', '01', '10', '11'))
 assert not judge(one('00', '11', '00', '11', '11'), True) and judge(one('10', '11', '00', '11', '11'), True)"
+  holds "a case shown on the base alone is what the change broke, one shown on neither is replaced" \
+    python3 -c "
+import contextlib, io, json, pathlib, sys; sys.path.insert(0, '$lib/../../../tools/evals')
+import unseen
+case = lambda name: {'id': name, 'say': 's', 'expect': {'must': 'm'}}
+kept, issue = pathlib.Path('set.json'), pathlib.Path('issue.md')
+issue.write_text('i'); ran = []
+def run(on_head, on_base):
+    kept.write_text(json.dumps([case('cause-1'), case('cause-2'), case('neighbour-1')]))
+    del ran[:]
+    def right_on(side, cases, records):
+        ran.append((side, [c['id'] for c in cases]))
+        return {c['id']: (on_head if side == 'HEAD' else on_base)(c) for c in cases}
+    unseen.right_on = right_on
+    with contextlib.redirect_stdout(io.StringIO()):
+        return unseen.shown_on(kept, issue, 'base')
+unseen.fit_cases = lambda issue, base, need, beside: {k: [dict(say='new', after='', there=[], must='m', **{'in': 'project'})] * n for k, n in need.items()}
+lost = lambda c: None if c['id'] == 'neighbour-1' else True
+_, new, old = run(lost, lambda c: True)
+assert new == {'cause-1': True, 'cause-2': True, 'neighbour-1': False} and old == {'neighbour-1': True}
+assert ran == [('HEAD', ['cause-1', 'cause-2', 'neighbour-1']), ('base', ['neighbour-1'])]
+cases, new, old = run(lambda c: True if c['say'] == 'new' else lost(c), lost)
+assert new['neighbour-1'] is True and old == {} and ran[-1] == ('HEAD', ['neighbour-1'])
+assert [c['say'] for c in json.loads(kept.read_text())] == ['s', 's', 'new'] and len(cases) == 3"
+  holds "a trial that ran out of turns is tried once more with twice as many" python3 -c "
+import sys; sys.path.insert(0, '$lib/../../../tools/evals'); import evals
+turns = []
+evals.one_trial = lambda case, *rest: (turns.append(case['turns']), ('right' if case['turns'] > 15 else 'ended early', 5))[1]
+assert evals.trial({'turns': 15}) == ('right', 10) and turns == [15, 30]"
   SET="" guarded "$change"
   check "but not without the private repository" 2 "standards.issues" $? guard.log
   echo '{"type":"system","subtype":"compact_boundary"}' >>session.jsonl; guarded "$change"
