@@ -4,9 +4,10 @@
 Usage: tools/evals/linked.py [--base <revision>]      on the committed change
 An agent has in front of it what it is handed: AGENTS.md, the body of a skill it calls, what a
 script prints, a prompt, a role's file, the checklists that its assignment names. A file those only
-link to it opens or not. After a compaction Claude Code hands over the first 5,000 tokens of each
-skill it had called and nothing behind them, so a changed skill is no longer than that. The lines a change adds to such files go to a model, which names each new
+link to it opens or not. The lines a change adds to such files go to a model, which names each new
 rule that an agent must keep at a certain moment and that nothing handed to it says.
+After a compaction Claude Code hands over the first 5,000 tokens of each skill it had called and
+nothing behind them, so no skill of the set is longer than that.
 Exit: 0 there is none; 3 there is, each named; 1 no verdict.
 """
 import argparse
@@ -60,8 +61,9 @@ def main():
     options.add_argument("--base", default="@{upstream}")
     base = git("merge-base", options.parse_args().base, "HEAD").strip()
     changed = git("diff", "--name-only", "--diff-filter=d", base, "HEAD").splitlines()
-    longer = {name: len(git("show", f"HEAD:{name}")) for name in changed
-              if re.fullmatch(r"\.agents/skills/[^/]+/SKILL\.md", name)}
+    longer = {name: len(git("show", f"HEAD:{name}"))
+              for name in git("ls-tree", "-r", "--name-only", "HEAD", ".agents/skills").splitlines()
+              if name.endswith("/SKILL.md")}
     longer = {name: size for name, size in longer.items() if size > KEPT}
     for name, size in longer.items():
         print(f"  {name}: {size} characters, and a compaction keeps about {KEPT}")
