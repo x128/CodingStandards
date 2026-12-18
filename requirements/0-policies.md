@@ -65,6 +65,18 @@ work goes on. The standards are changed later, in a clean session that asks the 
 Both are done by their skill, never by memory. The issues are in the owner's private repository, a
 setting of the machine, and nothing is filed or changed without it: the standards are public.
 
+### The steps of the loop agree
+`policy.steps-agree`
+- **Status**: agreed
+- **Serves**: `goal.working-code-without-owner`
+- **Kept by**: `tools/whole-way.py`, without which `tools/merge.sh` merges nothing
+
+What one step of the loop lets in, no later step stops. A script proves that on the whole way of the
+work, without a model, and a change of the standards is judged by the proof that was there before
+it. A protection stops wrong work alone: where it stops, it says what the loop does next, and it is
+not the owner who removes it. The reason: each such disagreement reached the owner as a question
+about the scripts' own matters, however many tests each script had.
+
 ### A gate is a check between those who do the work
 `policy.gate-between-executors`
 - **Status**: agreed

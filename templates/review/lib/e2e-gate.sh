@@ -75,6 +75,7 @@ set -uo pipefail
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 # shellcheck source=common.sh
 . "$LIB_DIR/common.sh"
+names_next_step
 
 MODE="${1:-}"
 RUN_DIR="${2:-}"
@@ -175,7 +176,7 @@ if [ "$MODE" = before ]; then
   done
   rm -rf "$RUN_DIR/before" "$RUN_DIR/e2e-before.json" || exit 1
   COPY="$(mktemp -d)" || exit 1
-  trap 'rm -rf "$COPY"' EXIT
+  trap 'CODE=$?; rm -rf "$COPY"; say_next_step "$CODE"' EXIT
   "$LIB_DIR/export-version.sh" "$REF" "$COPY/tree" >/dev/null || exit 1
   for file in "$@"; do
     [ -e "$file" ] || [ -L "$file" ] || rm -f "$COPY/tree/$file" || exit 1
@@ -234,8 +235,9 @@ fi
 choose_tests() {
   local CHOSEN_DIR="$1" FROM="$2" AFFECTS="$3" CHANGED MARKED
   rm -rf "$CHOSEN_DIR" && mkdir -p "$CHOSEN_DIR" || return 1
-  CHANGED="$({ git -c core.quotePath=false diff --name-only "$FROM" -- . ':(exclude).review'
-      git -c core.quotePath=false ls-files --others --exclude-standard -- . ':(exclude).review'
+  # A file that is gone, under its old name too, has no tests to run.
+  CHANGED="$({ changed_names --diff-filter=d "$FROM" -- . ':(exclude).review'
+      new_names . ':(exclude).review'
     } | sed 's|.*/||; s|\..*||' | sort -u | as_json_array)" || return 1
   MARKED="$(case_marks | marks_json)" || return 1
   for record in "$REVIEW_DIR"/runs/*/e2e.json "$REVIEW_DIR"/runs/*/e2e-again/*/e2e.json \
@@ -442,7 +444,7 @@ stop_gate() {
 }
 trap 'stop_gate 143' TERM
 trap 'stop_gate 130' INT
-trap release_platform EXIT
+trap 'CODE=$?; release_platform; say_next_step "$CODE"' EXIT
 
 # One call of the harness, in a process group of its own, so that a stop of the gate, the
 # taker of a hold that ran out and E2E_TIMEOUT reach every process it started. Sets

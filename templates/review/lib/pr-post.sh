@@ -123,6 +123,7 @@ set -uo pipefail
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 # shellcheck source=common.sh
 . "$LIB_DIR/common.sh"
+names_next_step
 
 COMMAND=""
 ARGUMENTS=()
@@ -182,25 +183,21 @@ CONFIG=".review/land.conf"
 # it is (turn, common.sh). A failure while the remote or GitHub gives no answer at all is
 # no error: what is still owed is said, and it ends with 75.
 refuse() {
-  echo "POSTING REFUSED — $1" >&2
-  [ $# -lt 3 ] || turn "$2" "$3"
-  exit 3
+  halt 3 "POSTING REFUSED — $1" "${2:-}" "${3:-}"
 }
 fail() {
   if [ -n "${REPOSITORY:-}" ] && \
      { github_lost "$REPOSITORY" || connection_lost "${REMOTE:-}"; }; then
     [ "$COMMAND" != reply ] || keep_reply
-    echo "POSTING WAITS FOR GITHUB — $1: GitHub gives no answer, and nothing more was posted" >&2
     owed_by_command
-    exit 75
+    halt 75 "POSTING WAITS FOR GITHUB — $1: GitHub gives no answer, and nothing more was posted" \
+      loop "go on with what needs no GitHub; when it answers, publish.sh alone sends what is owed"
   fi
-  echo "POSTING FAILED — $1" >&2
-  [ $# -lt 3 ] || turn "$2" "$3"
-  exit 1
+  halt 1 "POSTING FAILED — $1" "${2:-}" "${3:-}"
 }
 
 SCRATCH="$(mktemp -d)" || exit 1
-trap 'rm -rf "$SCRATCH"' EXIT
+trap 'CODE=$?; rm -rf "$SCRATCH"; say_next_step "$CODE"' EXIT
 
 # ---------------------------------------------------------------------------
 # The pull request and the task.
@@ -338,14 +335,14 @@ keep_reply() {
            '{id: $id, answer: $answer, seen: $seen, file: $file, written: $written,
              time: (now | floor)}' >"$record.new" && mv "$record.new" "$record"; }; then
     rm -f "$record.new"
-    echo "POSTING FAILED — the reply to $id could not be kept in $record" >&2
-    exit 1
+    halt 1 "POSTING FAILED — the reply to $id could not be kept in $record"
   fi
 }
 
 if [ -n "$OFFLINE" ] && [ "$COMMAND" != work ] && [ -n "$(owed_by_command 2>&1)" ]; then
   [ "$COMMAND" != reply ] || keep_reply
   owed_by_command
+  turn loop "go on with what needs no GitHub"
   exit 75
 fi
 
@@ -1217,9 +1214,8 @@ case "$COMMAND" in
                 fail "could not read $BASE from $REMOTE; git says why above"
               OFFLINE="the remote $REMOTE"
               git show-ref --verify --quiet "refs/remotes/$REMOTE/$BASE" || {
-                echo "POSTING WAITS — $(remote_gives_no_answer "$REMOTE"), and its $BASE was "\
-"never fetched here" >&2
-                exit 75
+                halt 75 "POSTING WAITS — $(remote_gives_no_answer "$REMOTE"), and its $BASE was "\
+"never fetched here" loop "go on with what needs no GitHub, and run this again when it answers"
               }
               echo "── $OFFLINE gives no answer: the merge base is of $BASE as last fetched" >&2
             fi

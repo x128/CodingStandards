@@ -49,6 +49,7 @@ set -uo pipefail
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 # shellcheck source=common.sh
 . "$LIB_DIR/common.sh"
+names_next_step
 SCRIPT=autotests.sh
 NEEDED=(gates.sh)
 # shellcheck source=task-run.sh
@@ -298,6 +299,7 @@ say_end() {
     echo "GREEN — the work may be reviewed: review.sh."
   else
     echo "NOT GREEN — $(run_result "$1"). There is no review until they are green."
+    turn loop "find why it is red, mend that, commit it with land.sh, and run this again"
   fi
 }
 
@@ -420,6 +422,7 @@ end_run() {
   say_end "$RUN_DIR"
   turn_unmade "$RUN_DIR/e2e.json"
   say_red_again "$RUN_DIR"
+  say_next_step "$CODE"
   exit "$CODE"
 }
 trap end_run EXIT

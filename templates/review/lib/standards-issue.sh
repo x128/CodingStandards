@@ -21,14 +21,20 @@
 # Exit: 0 — done, the link is the last line; 1 — nothing was sent, and why
 
 set -uo pipefail
-stop() { echo "NOT FILED — $1" >&2; exit 1; }
-standards="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-
-repository="$(git config --get standards.issues)" || {
-  echo "For the user, only they know it: which private repository the issues about the standards"\
-" go to: git config --global standards.issues <owner>/<repository>" >&2
-  stop "no repository is set for the issues about the standards"
+LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+. "$LIB_DIR/common.sh"
+names_next_step
+standards="$(cd "$LIB_DIR/../../.." && pwd)"
+stop() {
+  halt 1 "NOT FILED — $1" "${2:-loop}" "${3:-mend what it names and file it again; where that "\
+"cannot be now, the report gives the text of the issue, and the work goes on}"
 }
+
+repository="$(git config --get standards.issues)" || \
+  stop "no repository is set for the issues about the standards" user:only-theirs \
+    "which private repository the issues about the standards go to: "\
+"git config --global standards.issues <owner>/<repository>"
 seen="$(gh repo view "$repository" --json visibility -q .visibility 2>/dev/null)" \
   || stop "GitHub does not show $repository: is the name right, is gh signed in?"
 [ "$seen" != PUBLIC ] || stop "$repository is public, and an issue tells of the owner's projects"

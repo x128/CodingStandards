@@ -43,6 +43,7 @@ set -uo pipefail
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 # shellcheck source=common.sh
 . "$LIB_DIR/common.sh"
+names_next_step
 
 [ $# -eq 0 ] || { echo "usage: setup-check.sh" >&2; exit 1; }
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" \
