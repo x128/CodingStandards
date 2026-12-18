@@ -192,7 +192,8 @@ HARNESS_CHANGED="$(printf '%s\n' "$EVERY_CHANGE" | while IFS= read -r file; do
 OUT_OF_SCOPE="$(printf '%s\n' "$CHANGED_FILES" | outside_scope "$TASK_FILE" \
   | while IFS= read -r file; do printf ' %s' "$file"; done)"
 [ -z "$OUT_OF_SCOPE" ] || \
-  refuse 6 "files outside task scope:$OUT_OF_SCOPE — split them into their own task"
+  refuse 6 "files outside task scope:$OUT_OF_SCOPE — split them into their own task" \
+    loop "$SCOPE_STAYS"
 
 # What the commit holds: the task's files, the loop's own, and the end-to-end harness
 # the task changed. The decision logs record what the user said, and the owner's files
@@ -583,7 +584,7 @@ if landing_opens_pull_request "$LANDING"; then
       [ "$USER_DECIDED" = true ] || {
         echo "this stop takes --user-decided: the work does not converge, and that is no "\
 "decision of the loop — run without --past-limit to read it; --past-limit --user-decided "\
-"lands once more" >&2
+"lands once more$THEIR_WORD" >&2
         exit 1
       }
       [ -z "$BECAUSE" ] || {

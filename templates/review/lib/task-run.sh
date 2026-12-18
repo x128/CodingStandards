@@ -407,7 +407,7 @@ act_on_stop() {
         [ "$USER_DECIDED" = true ] || {
           echo "this stop takes --user-decided: the work does not converge, and that is no "\
 "decision of the loop — run without --past-limit to read it; --past-limit --user-decided "\
-"runs once more" >&2
+"runs once more$THEIR_WORD" >&2
           exit 1
         }
         [ -z "$BECAUSE" ] || {
@@ -477,7 +477,7 @@ if [ "$FREE_GB" -lt "$MIN_FREE_GB" ]; then
   LEFT_KB="$(du -sk "$REVIEW_DIR/runs" 2>/dev/null | awk 'NR == 1 { print $1 }')"
   case "$LEFT_KB" in ''|*[!0-9]*) LEFT_KB=0 ;; esac
   if [ "$LEFT_KB" -ge $((MISSING_GB * 1048576)) ]; then
-    turn loop "delete what the loop left behind — recordings, frames, "\
+    turn loop "delete what the loop left behind with tidy.sh <task> — recordings, frames, "\
 "copies of the code and builds under $REVIEW_DIR/runs of tasks that landed — and run again. "\
 "With nothing of that left to delete: $(turn_words user:only-theirs): free $MISSING_GB GB on "\
 "this disk"
@@ -681,6 +681,12 @@ start_run() {
           because: ($because | or_null), cases: $cases,
           user_decided: (if $user_decided then true else null end)} + $more' \
     >"$RUN_DIR/meta.json" || exit 1
+  # While the run goes on, which process it is, of which copy: stop.sh ends that one alone.
+  jq -n --argjson pid "$$" --arg started "$(process_started "$$")" \
+    --arg root "$(git rev-parse --show-toplevel)" \
+    '{pid: $pid, pid_started: $started, root: $root}' >"$RUN_DIR/running.json" || exit 1
+  # A run that is stopped ends by its own way out, as stopped: its end is recorded so.
+  trap 'exit 143' TERM
 }
 
 # in_meta <run> <options of jq> <filter>: changes the record of a run.
@@ -704,6 +710,7 @@ STAGE=""
 END=""
 record_end() {
   local more="${2:-}"
+  rm -f "$RUN_DIR/running.json"
   in_meta "$RUN_DIR" --arg ending "${END:-error}" --argjson exit "$1" --arg stage "$STAGE" \
     --argjson more "${more:-null}" \
     '.end = $ending | .exit = $exit | .stage = (if $stage == "" then null else $stage end) | . + $more'

@@ -90,7 +90,9 @@ and needs no override.
 | `review/lib/setup-check.sh` | submodule | Whether the loop is set up, over the whole set it needs to run, naming each part that is missing; `/next` runs it before task work |
 | `review/lib/setup.md` | submodule | The steps of the setup, which `setup-check.sh` prints while a part is missing |
 | `review/lib/update.sh` | submodule | Hands over to `update.sh` at the root of the standards, for the revisions that kept the update here |
-| `review/lib/device.sh` | submodule | The hold on a platform for a check that drives a device by hand: take, switch a device off, release, and who holds each platform |
+| `review/lib/device.sh` | submodule | The hold on a platform for a check that drives a device by hand: take, record a device as booted, switch off what this copy booted, release, and who holds each platform |
+| `review/lib/stop.sh` | submodule | Ends the runs of the autotests and the review that this copy of the project started: the process each run recorded and those that descend from it, never one found by a name |
+| `review/lib/tidy.sh` | submodule | Removes the recordings, frames, copies and builds the checks of a task left under `.review/runs`, once the task is in the base branch; keeps reports, logs and records |
 | `review/lib/number.sh` | submodule | The number of a new case or task, one that no branch and no copy of the project has: `case` or `task`; at `pr` and `merge` `land.sh` and `publish.sh` refuse a number that is taken |
 | `review/lib/standstill.sh` | submodule | A hook that `/next` and the skill that changes the standards carry: tells a session that it stood still for hours, or asked the same the third time |
 | `review/lib/standards-issue.sh` | submodule | Files an issue about the standards in the private repository that the git setting `standards.issues` names |

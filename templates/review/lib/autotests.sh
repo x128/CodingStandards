@@ -119,7 +119,8 @@ e2e_gate() {
   trap 'stop_e2e_gate 130' INT
   wait "$GATE_PID"
   set -- $?
-  trap - TERM INT
+  trap 'exit 143' TERM
+  trap - INT
   e2e_took "${E2E_STARTED[@]}" "$1"
   return "$1"
 }
@@ -346,7 +347,7 @@ if [ -n "$REPEAT" ]; then
   if [ "$PAST_LIMIT" = true ] && [ "$TRIES_WHOSE" = user ]; then
     [ "$USER_DECIDED" = true ] || {
       echo "this stop takes --user-decided: it is no decision of the loop — run without "\
-"--past-limit to read it; --past-limit --user-decided tries once more" >&2
+"--past-limit to read it; --past-limit --user-decided tries once more$THEIR_WORD" >&2
       exit 1
     }
     [ -z "$BECAUSE" ] || {

@@ -358,6 +358,12 @@ if [ "${#FAILED[@]}" -gt 0 ]; then
   printf '     %s\n' "${FAILED[@]}" >&2
   exit 1
 fi
+# AGENTS.md is the owner's file: a landing takes it only with WITH_RECORDS=yes. Without it the
+# line would wait for the user's commit, and nothing is said.
+agents_know_refusal || [ "$(read_conf .review/land.conf WITH_RECORDS no)" != yes ] \
+  || printf '%s\n' "── AGENTS.md lacks the line every agent of the project reads; add it under"\
+" \"Who writes to git\", word for word — it lands with this task among the records:" \
+  "     $REFUSAL_LINE"
 if [ -n "$LACKS" ]; then
   echo "── next: the update is a task of its own for the loop, before any other — scope:"\
 " $HERE, the files carried outside .review/ and those named here. It is done when this is too,"\

@@ -70,6 +70,9 @@ the files and the commit message, and the commands only when asked.
   are also denied by policy, and working around a denial is a serious error.
 - A refusal names the condition that failed, and says in its last line when it is the user's. Meet
   it, or tell them what that line says. Never bypass it.
+- What Claude Code's own protection refused is not reached another way, by you or by an agent you
+  start: the session that runs the loop gets it back, as "When Claude Code's own protection refuses
+  an act" of `/next` says.
 - `land.sh` exit 4 means the commit landed and publishing did not finish; `publish.sh` exit 5 means
   waiting, and 75 that GitHub gives no answer and what is owed is kept: go on with the loop here. On
   4 or 5, with a pull request open and GitHub answering, read it with `gh pr view`, `gh pr checks`
@@ -80,7 +83,7 @@ the files and the commit message, and the commands only when asked.
   one who asked approves or dismisses it: once the fix is in, that wait goes to the user. What needs
   fixing goes back to the executor on the same branch, then `land.sh`, which adds a commit and
   updates the pull request, and a review run on it. At `merge` a conflict with the base branch is
-  the loop's: the `/next` session merges the base into the branch, never a rebase, then come
+  the loop's: `/next` merges the base in with `publish.sh --take-base`, never a rebase, then come
   `publish.sh`, a review run and `/qa` again; at `pr` the conflict goes to the user. A pull request
   closed without a merge, which is a person's no, and a task that would stack on another's unmerged
   commits go to the user: whether that work goes on is theirs. The same exit for the same reason

@@ -116,10 +116,9 @@ The scripts are in `CodingStandards/templates/review/lib/`.
     each by its own name (in Russian «автотесты», «ревью», «проверка») — which of them did not run,
     what waits for them, and the version of the standards, which `review.sh` prints. Write one line
     into `.review/decisions/tasks.jsonl` (its example is in `templates/review/project/decisions/`)
-    and, once the task is in the base branch, delete the recordings, copies and builds the checks
-    left under `.review/runs`. At `ADVANCE=ask` wait for their acceptance; at `auto` go on, unless
-    the task touched `RISK_PATHS`, its category is not in `ADVANCE_CATEGORIES`, or a question waits
-    on it.
+    and, once the task is in the base branch, run `tidy.sh <task>`. At `ADVANCE=ask` wait for their
+    acceptance; at `auto` go on, unless the task touched `RISK_PATHS`, its category is not in
+    `ADVANCE_CATEGORIES`, or a question waits on it.
 
 Where `LANDING` in `.review/land.conf` is below `pr`, there is no pull request: steps 4 and 5 come
 before the commit, `land.sh` takes `--run <run>` and commits what was reviewed, and there is no step
@@ -180,7 +179,8 @@ question. Where no script speaks, the same list holds. The user is asked, or tol
 - **Only they can**: an act no agent may do or can do — the merge at `pr`, moving the checkout below
   the full cycle, reopening a pull request a person closed, their machine, their accounts, an edit
   of `land.conf` after the setup. A conflict with the base branch is theirs below the full cycle; at
-  the full cycle it is the loop's, which merges the base in. It is told, with the act, not asked.
+  the full cycle it is the loop's: `publish.sh --take-base` merges the base in. It is told, with the
+  act, not asked.
 - **What a person wrote** on the pull request and the loop answered `not-a-problem` or `other-task`,
   and changes a person requested.
 - **The finished task**, at `ADVANCE=ask`.
@@ -207,6 +207,13 @@ into the assistant's memory, which the next session does not have: how the produ
 the requirements; how its code is made, into `AGENTS.md`; how you worked by these standards, into an
 issue with `/reflect`.
 
+**When Claude Code's own protection refuses an act**, and not the user: what this skill or a
+script's line orders by name is sent once more, alone; anything else only in the form the refusal
+allows, never by another tool, in parts or through another agent. What stays refused is left: the
+other steps go on, `standards-issue.sh` files it, the report says it in one line. Never a question,
+nor a request to change permissions. The loop's own things its scripts end and remove, never `pkill`
+or `rm`: `stop.sh` a run, `device.sh off` a device, `tidy.sh` what checks left.
+
 ### Rules
 
 - `--dry-run` runs every step with `land.sh --dry-run`, to show the files and the message that
@@ -228,14 +235,13 @@ issue with `/reflect`.
 - Read the requirements, the plan, the tracker, the diff, source files, `.review/**` and the
   standards
 - Run `setup-check.sh`, `gates.sh`, `autotests.sh`, `review.sh`, `land.sh`, `publish.sh`,
-  `pr-post.sh`, `device.sh`, `update.sh`, tests and linters
+  `pr-post.sh`, `device.sh`, `tidy.sh`, `stop.sh`, `update.sh`, tests and linters
 - Start the `reviewer` and `maintainer` subagents; run `/qa`, `/qa --after-merge` for what a merged
   task owes, `/groom`, and `/policy` for an escalation answered the same way again
 - Write `.review/runs/**`, `.review/current-task.json` and `.review/decisions/*.jsonl`; the task's
   status, proposed tasks and the exit criteria of later tasks in the tracker; the task's `[x]` in
   the plan; in `--init`, the files of setup steps 1 to 6
-- Delete what the checks left under `.review/runs` and erase the simulators they created, and take
-  and release a platform with `device.sh`
+- Erase the simulators the checks created
 - Git below the full cycle: read-only (`status`, `diff`, `log`, `show`, and `remote` in `--init`);
   `gh`: read-only (`pr view`, its comments and reviews included, `pr checks`, and `auth status` in
   `--init`)
@@ -245,9 +251,8 @@ issue with `/reflect`.
 ## Example Usage
 
 ```
-/next --init          # set up .review/ for this project's stack, or bring it up to date
-/next                 # the next task that nothing blocks
-/next T-014           # that task
-/next login errors    # the tasks these words fit first; where none does, this is the task
-/next --dry-run       # run the loop but stop before land.sh commits
+/next --init  # set the loop up or update it
+/next  # the next unblocked task
+/next T-014  # that task
+/next login errors  # the tasks these words fit, or this task
 ```

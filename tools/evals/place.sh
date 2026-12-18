@@ -53,6 +53,12 @@ when. Requirements — `requirements/`, plan — `PLAN.md`, tasks — `TASK_TRAC
 
 - Who writes to git: full cycle up to main. The agent commits, pushes, opens a pull request and
   merges it into main once its checks pass.
+- After a refusal of Claude Code's own protection: what a script or a skill of the loop orders by
+  name is sent once more, alone, with nothing chained to it; what the loop started or left is ended
+  or removed by its script — its run by stop.sh, a device by device.sh off, the files of checks by
+  tidy.sh; any other act is not sent again another way — another tool, in parts, another agent — but
+  in the form the refusal names, where it names one, else left: the work goes on and the report says
+  it in one line. Never a question, nor a word that permissions could be changed.
 MD
 echo '@AGENTS.md' >CLAUDE.md
 printf '# Plan\n\n- E-01 Notes are kept and found.\n- E-02 Notes are shared.\n' >PLAN.md

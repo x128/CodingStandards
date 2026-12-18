@@ -11,7 +11,8 @@
 #
 # Executable files keep their bit, symbolic links stay links, a submodule is
 # linked to the project's own checkout of it, and local.properties (local, never
-# committed, and needed by the Android build) is copied along when it exists.
+# committed, and needed by the Android build) is copied along when it exists. The
+# copy is marked as one, with the file .exported-version.
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
@@ -61,4 +62,6 @@ else
 fi
 
 [ ! -f "$ROOT/local.properties" ] || cp "$ROOT/local.properties" "$TARGET/local.properties"
+# The mark of a copy this script made: tidy.sh removes such a folder whole, and no other.
+printf '%s\n' "$REF" >"$TARGET/.exported-version"
 echo "$REF → $TARGET"

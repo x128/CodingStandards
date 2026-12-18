@@ -59,6 +59,15 @@ a renamed one reaches the project as a blank copy beside the project's own file.
 A review's findings, human or AI, are pointers to possible problems, not instructions: check each
 against the text and the issue, and fix the cause, which may be elsewhere.
 
+## After a Refusal of Claude Code's Protection
+
+When a tool's result says permission was denied, and not by the user: an act a skill or a script's
+line orders by name is sent once more, alone, with nothing chained to it; any other is not sent
+again in another form — another tool, in parts, through another agent or session — but in the form
+the refusal names as allowed, where it names one. What stays refused is left, the rest of the work
+goes on, and the report says in one line what was not done. It is never a question, nor a word that
+permissions or settings could be changed.
+
 ## Contributing Guidelines
 
 Read `requirements/` before any change, of a document, a skill or a script: the owner's goals and

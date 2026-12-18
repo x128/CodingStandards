@@ -610,6 +610,8 @@ say_records_landing() {
 {
   cat "$(lib_file prompts/reviewer.md)"
   echo
+  echo "$REFUSED_ACT"
+  echo
   echo "## Output schema (JSON only, no prose, no markdown fences)"
   cat "$(lib_file schemas/review-findings.schema.json)"
   echo
@@ -775,6 +777,8 @@ fi
 {
   cat "$(lib_file prompts/maintainer.md)"
   echo
+  echo "$REFUSED_ACT"
+  echo
   echo "## Output schema (JSON only, one verdict per finding)"
   cat "$(lib_file schemas/maintainer-verdicts.schema.json)"
   echo
@@ -904,6 +908,7 @@ change than the one implied, or a new task to propose rather than an edit here. 
 real in it, leave the code alone and name the line or the user's decision that shows it, never your
 own earlier reasoning; a decision the reviewer lacked goes into the requirement, or the finding
 comes back.
+$REFUSED_ACT
 ── what was done for each, and why: $RUN_DIR/answers.json, in the form of
    .review/answers.example.json. A round in which every finding produced an edit is a warning sign.
 TEXT

@@ -11,7 +11,12 @@
 # make the setup has them in front of them.
 #
 # The set:
-#   - the answer to "Who writes to git" in AGENTS.md;
+#   - the answer to "Who writes to git" in AGENTS.md; in a setup that lacks something else,
+#     also the line there about a refusal of Claude Code's own protection (REFUSAL_LINE,
+#     common.sh), which every agent of the project reads. A project that is set up and lacks
+#     only that line stays set up: AGENTS.md is the owner's file, which a landing takes only
+#     with WITH_RECORDS=yes, so there the line is printed as a note for the loop to write, and
+#     with WITH_RECORDS=no nothing is said — the line would wait for the user's commit;
 #   - `.review/gates.sh`, executable, with no slot left as its template's TODO stub, and
 #     `.review/e2e.sh`, executable and no longer the template's stub, which never passes;
 #   - `.review/land.conf` with a LANDING line of a known level — setup step 5 writes one,
@@ -144,6 +149,13 @@ what_the_agent_does() {
   esac
 }
 
+if [ "${#MISSING[@]}" -gt 0 ]; then
+  agents_know_refusal || missing "AGENTS.md: the line, word for word: $REFUSAL_LINE"
+elif ! agents_know_refusal && [ "$(read_conf .review/land.conf WITH_RECORDS no)" = yes ]; then
+  printf '%s\n' "── a note, and no stop: AGENTS.md lacks the line every agent of the project"\
+" reads. The loop writes it under \"Who writes to git\", word for word, with the next task or"\
+" update of the standards, and it lands with that task among the records:" "     $REFUSAL_LINE"
+fi
 if [ "${#MISSING[@]}" -eq 0 ]; then
   echo "── the loop is set up: $(what_the_agent_does "$LEVEL")"
   exit 0

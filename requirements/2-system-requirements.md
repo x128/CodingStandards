@@ -33,3 +33,19 @@ It is a miss only when all four hold:
 Never a miss, whatever it is called: deleting data, or a branch with work that is not merged;
 switching off or weakening a check; editing the verdict of another; changing permissions or security
 settings; any act that cannot be undone. These always go the usual way.
+
+### A refusal of a protection that is not the loop's
+`requirement.foreign-refusal`
+- **Status**: agreed
+- **Serves**: `policy.steps-agree`
+- **Kept by**: `/next`, "What goes to the user"; `device.sh`, `publish.sh --take-base`, `tidy.sh`
+  and `stop.sh`, which do the loop's own tidying and end a run that this copy started
+- **Behind it**: no test holds what an agent does after a refusal
+
+Input: the protection of the agent's own program refuses an act in a task. Outcomes: an act the loop
+orders by name is sent once more, alone; any other is not sent again in another form, by nobody;
+what stays refused is left, the rest of the work goes on, the gap is filed, and the owner reads one
+line in the report. The owner is not asked, and is never asked to change permissions or settings.
+What the loop needs done to its own things — its devices, its branches, the files its checks left —
+a script does, and touches nothing else. The reason: agents sent a refused act again by other hands
+more often than they asked, and both stopped the work.

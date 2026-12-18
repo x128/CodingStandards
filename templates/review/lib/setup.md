@@ -5,8 +5,9 @@ command runs from the project's root. Never copy `review/lib/`, and never write 
 1. **Who writes to git**: the line `- Who writes to git: …` of `AGENTS.md`, "How the code is made".
    What the user already said is the answer. With none it is the full cycle, and it is not asked;
    where the base branch already holds `.review/land.conf`, its `LANDING` is the answer instead.
-   Write the line, in a new `AGENTS.md` where there is none. Requirements, a plan and a tracker are
-   not needed: the report offers `/new-project` for them.
+   Write the line, in a new `AGENTS.md` where there is none, and under it the line about a refusal
+   of Claude Code's own protection, word for word as `setup-check.sh` prints it where it is missing.
+   Requirements, a plan and a tracker are not needed: the report offers `/new-project` for them.
 2. **The project's copies**, each file that is not there yet (below the full cycle the submodule is
    the user's to add):
 

@@ -1115,18 +1115,42 @@ turn_words() {
   esac
 }
 
+# What follows a stop for files outside a task's scope: the scope is a record the stop reads.
+SCOPE_STAYS="take them out of this change, each into the task it belongs to or a new one "\
+"(number.sh task); the scope is not widened to pass this — a file the task cannot be done without "\
+"widens what the task covers, which /next names under \"Beyond what was agreed\""
+# What every agent the loop starts is told of an act that is refused to it: review.sh ends the
+# reviewer's and the maintainer's prompt with it, and the text the findings are handed over with.
+REFUSED_ACT="An act that Claude Code's own protection refuses is not sent again another way — "\
+"another tool, in parts, another agent: return it as not done, with what was refused."
+# The line of a project's AGENTS.md that every agent there reads, the session of /next or not.
+# The setup writes it and setup-check.sh asks for it; update.sh names it where it is missing.
+REFUSAL_LINE="- After a refusal of Claude Code's own protection: what a script or a skill of the loop orders "\
+"by name is sent once more, alone, with nothing chained to it; what the loop started or left is "\
+"ended or removed by its script — its run by stop.sh, a device by device.sh off, the files of "\
+"checks by tidy.sh; any other act is not sent again another way — another tool, in parts, another "\
+"agent — but in the form the refusal names, where it names one, else left: the work goes on and "\
+"the report says it in one line. Never a question, nor a word that permissions could be changed."
+# Whether AGENTS.md here has that line, by its first words: the project may wrap it.
+agents_know_refusal() {
+  grep -qF "After a refusal of Claude Code's own protection:" AGENTS.md 2>/dev/null
+}
 # What follows a stop that names no step of its own (halt).
-WAY_ON="mend what it names and run this again. Where the loop cannot — a rule of the standards or "\
+WAY_ON="mend what it names — the work, never the record a script reads to let it pass — and run "\
+"this again. Where the loop cannot — a rule of the standards or "\
 "a guard of the machine stands in the way — standards-issue.sh files it, this task waits for that, "\
 "and the next one is taken; the report says so in one line, and nothing is asked"
+# A decision of the user is theirs to give: an agent that did not hear it records none.
+THEIR_WORD="; their word is carried by the session they said it in, and no other records it"
 turn() {
-  local words
+  local words theirs
   words="$(turn_words "$1")" || {
     echo "turn: '$1' is neither loop nor user:<one of: $USER_DECIDES>" >&2
     exit 1
   }
+  case "$1" in user:*) theirs="$THEIR_WORD" ;; *) theirs="" ;; esac
   shift
-  printf '   %s: %s\n' "$words" "$*" >&2
+  printf '   %s: %s%s\n' "$words" "$*" "$theirs" >&2
   [ -z "${NEXT_STEP_SAID:-}" ] || echo said >"$NEXT_STEP_SAID"
 }
 # No script of the loop ends with an error and no next step, wherever in it that is: each calls
@@ -3237,7 +3261,7 @@ criteria_verified() {
 qa_failures_proven() {
   local run="$1" task_id="$2" records record tags task still runs failures now answered
   local case_id tests manual moved digests kept verdict reason folder
-  local unproven="" unpassed="" lost="" reworded=""
+  local unproven="" unpassed="" lost="" reworded="" put_back=""
   records="$(qa_records_of "$task_id")" || \
     refuse 7 "a qa.json is unreadable or not {task, failures: [{case: TC-nnn}]}, or its items "\
 "do not hold — refusing to read it as no failures; the line before this one says what"
@@ -3406,6 +3430,9 @@ qa_failures_proven() {
     reason="${reason:+$reason; }lost its end-to-end test after /qa failed it:$lost"
   [ -z "$reworded" ] || \
     reason="${reason:+$reason; }whose words changed since /qa failed it:$reworded"
+  [ -z "$lost$reworded" ] || put_back="; a case that lost its mark or its words gets them back as "\
+"the record named has them, and what is to be seen differently now is a new case "\
+"(number.sh case): no record is changed for it"
   [ -z "$reason" ] || \
     refuse 7 "a /qa failure $reason" loop \
 "fix it — the case says what is to be seen, so this is no question: mark the case with its "\
@@ -3418,7 +3445,7 @@ qa_failures_proven() {
 "and a case no end-to-end test can see, which /qa marks — manual: <why>, is proven by the next "\
 "/qa "\
 "that passes it after the fix, each /qa recording the work it checked (pr-post.sh work prints "\
-"it); a mark stays on a failing case, and so do its words"
+"it); a mark stays on a failing case, and so do its words${put_back:-}"
 }
 
 # The /qa records of a task (qa_records_of), each with `whole`: whether it checked the whole

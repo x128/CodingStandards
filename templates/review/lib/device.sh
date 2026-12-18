@@ -20,11 +20,17 @@
 #       this copy for <n> minutes (30). Taken again, the hold is made longer. Several
 #       platforms are taken in one order, android before ios; a take that cannot hold
 #       them all gives back again those it took.
-#   device.sh off <platform> android <serial> | ios <udid>
-#       switches that device off now (adb -s <serial> emu kill, xcrun simctl shutdown
-#       <udid>), only while a check of this copy holds the platform.
+#   device.sh booted <platform> android <serial> | ios <udid>
+#       records that a check of this copy booted that device: who boots one says so.
+#   device.sh off <platform> [android <serial> | ios <udid>]
+#       switches off now the devices this copy recorded as booted, or the one named among
+#       them (adb -s <serial> emu kill, xcrun simctl shutdown <udid>), only while a check of
+#       this copy holds the platform. A device this copy did not record is left as it is.
 #   device.sh release <platform>...
-#       gives the platform back.
+#       gives the platform back where a check of this copy holds it, and leaves every take
+#       that waits alone: the next tester gets the platform. Where this copy does not hold it
+#       and a take of this copy still waits for it, ends that take: the process the take
+#       recorded, never one found by a name.
 #   device.sh status
 #       one line for each platform that is held: who, of which copy, since when, until when.
 # With E2E_LOCK=off in .review/land.conf each copy has devices of its own: nothing is
@@ -34,8 +40,8 @@
 #   0  done
 #   75 take: a platform is still held by another after E2E_WAIT
 #   1  the hold cannot be made; off or release: no check of this copy holds the platform,
-#      and nothing is switched off or given back; a device that was not switched off;
-#      usage or environment error
+#      and nothing is switched off or given back; off: a device this copy did not record; a
+#      device that was not switched off; usage or environment error
 #
 # Requires: jq >= 1.6, git; adb or xcrun for off
 
@@ -47,15 +53,16 @@ LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 names_next_step
 
 usage() {
-  echo "usage: device.sh take <platform>... [--minutes <n>] | off <platform> android <serial>"\
-" | off <platform> ios <udid> | release <platform>... | status" >&2
+  echo "usage: device.sh take <platform>... [--minutes <n>] | booted <platform> android <serial>"\
+" | booted <platform> ios <udid> | off <platform> [android <serial> | ios <udid>]"\
+" | release <platform>... | status" >&2
   exit 1
 }
 
 COMMAND="${1:-}"
 [ $# -eq 0 ] || shift
 case "$COMMAND" in
-  take|off|release|status) ;;
+  take|booted|off|release|status) ;;
   *) usage ;;
 esac
 
@@ -117,6 +124,59 @@ give_back() {
   return 1
 }
 
+# What this copy alone wrote beside the holds, by the name of its folder: the devices it booted
+# on <platform> (`booted`), and the take of process <pid> that waits for it (`waiting`). Each
+# names the copy inside too, and is read only where that is this one.
+COPY_KEY="$(printf '%s' "$PROJECT_ROOT" | cksum | cut -d ' ' -f 1)"
+record_of() { printf '%s/%s.%s.%s%s' "$HOLD_PLACE" "$1" "$2" "$COPY_KEY" "${3:+.$3}"; }
+is_this_copys() { json_holds --arg root "$(pwd)" '.root == $root' "$1" 2>/dev/null; }
+
+# The devices this copy recorded as booted on <platform>, one per line.
+booted_here() {
+  local record
+  record="$(record_of "$1" booted)"
+  is_this_copys "$record" || return 0
+  jq -r '.devices[]? | strings' "$record"
+}
+# booted_set <platform> <jq filter of .devices, with $id> <id>: changes the record.
+booted_set() {
+  local record devices
+  record="$(record_of "$1" booted)"
+  devices="$(booted_here "$1" | jq -Rn --arg id "$3" "[inputs] | $2 | unique")" || return 1
+  if [ "$devices" = "[]" ]; then
+    rm -f "$record"
+    return
+  fi
+  mkdir -p "$HOLD_PLACE" 2>/dev/null
+  jq -n --arg root "$(pwd)" --argjson devices "$devices" '{root: $root, devices: $devices}' \
+    >"$record.$$" 2>/dev/null && mv "$record.$$" "$record" || { rm -f "$record.$$"; return 1; }
+}
+
+# Ends each take of this copy that still waits for <platform>: the process the take recorded,
+# while it is still that process. 1, none waited.
+end_waiting_takes() {
+  local record pid started ended=1 tenths
+  for record in "$(record_of "$1" waiting)".*; do
+    [ -f "$record" ] || continue
+    pid=""
+    ! is_this_copys "$record" || pid="$(jq -r '.pid // "" | tostring' "$record" 2>/dev/null)"
+    case "$pid" in ''|*[!0-9]*) rm -f "$record"; continue ;; esac
+    started="$(process_started "$pid")"
+    if [ -n "$started" ] && [ "$started" = "$(jq -r '.pid_started // ""' "$record")" ] \
+       && kill -TERM "$pid" 2>/dev/null; then
+      tenths=0
+      while kill -0 "$pid" 2>/dev/null && [ "$tenths" -lt 50 ]; do
+        sleep 0.1
+        tenths=$((tenths + 1))
+      done
+      echo "── $1: the take of this copy that waited for it is ended (process $pid)"
+      ended=0
+    fi
+    rm -f "$record"
+  done
+  return "$ended"
+}
+
 if [ "$COMMAND" = status ]; then
   [ $# -eq 0 ] || usage
   if [ "$E2E_LOCK" = off ]; then
@@ -141,9 +201,22 @@ if [ "$COMMAND" = status ]; then
   exit 0
 fi
 
-if [ "$COMMAND" = off ]; then
+if [ "$COMMAND" = booted ]; then
   [ $# -eq 3 ] || usage
   platform="$1" device="$2" id="$3"
+  platforms_named "$platform"
+  [ "$device" = "$platform" ] || usage
+  booted_set "$platform" '. + [$id]' "$id" \
+    || halt 1 "$platform: $id cannot be recorded at $(record_of "$platform" booted)" loop \
+      "go on: device.sh off $platform will not switch it off, and it is left as it is"
+  echo "── $platform: $id is recorded as booted by this copy (device.sh off $platform switches"\
+" it off)"
+  exit 0
+fi
+
+if [ "$COMMAND" = off ]; then
+  [ $# -eq 3 ] || [ $# -eq 1 ] || usage
+  platform="$1" device="${2:-$1}" id="${3:-}"
   platforms_named "$platform"
   [ "$device" = "$platform" ] || {
     echo "device.sh off $platform switches off a device of $platform: $platform <id>, not"\
@@ -164,21 +237,41 @@ if [ "$COMMAND" = off ]; then
 " of another copy is on it"
     exit 1
   fi
+  ids="$(booted_here "$platform")"
+  if [ -z "$id" ]; then
+    [ -n "$ids" ] || { echo "── $platform: this copy recorded no device as booted: nothing is"\
+" switched off"; exit 0; }
+  elif printf '%s\n' "$ids" | awk -v id="$id" '$0 == id { found = 1 } END { exit !found }'; then
+    ids="$id"
+  else
+    halt 1 "$platform: $id is not a device this copy recorded as booted (device.sh booted): it"\
+" is not switched off" loop "go on: it is not this run's device and is left as it is — whoever"\
+" booted it switches it off"
+  fi
   case "$device" in
     android) tool=adb ;;
     ios)     tool=xcrun ;;
   esac
   command -v "$tool" >/dev/null 2>&1 || {
-    echo "$tool is not on PATH: $id is not switched off" >&2
+    echo "$tool is not on PATH: ${ids//$'\n'/, } is not switched off" >&2
     exit 1
   }
-  case "$device" in
-    android) adb -s "$id" emu kill ;;
-    ios)     xcrun simctl shutdown "$id" ;;
-  esac
-  code=$?
-  [ "$code" -eq 0 ] || { echo "$platform: $id was not switched off: $tool exited $code" >&2; exit 1; }
-  echo "── $platform: switched off $id"
+  left=""
+  while IFS= read -r id; do
+    case "$device" in
+      android) adb -s "$id" emu kill </dev/null ;;
+      ios)     xcrun simctl shutdown "$id" </dev/null ;;
+    esac
+    code=$?
+    if [ "$code" -eq 0 ]; then
+      booted_set "$platform" '. - [$id]' "$id"
+      echo "── $platform: switched off $id"
+    else
+      echo "$platform: $id was not switched off: $tool exited $code" >&2
+      left=yes
+    fi
+  done <<<"$ids"
+  [ -z "$left" ] || exit 1
   exit 0
 fi
 
@@ -209,6 +302,10 @@ fi
 if [ "$COMMAND" = release ]; then
   refused=""
   for platform in $PLATFORMS; do
+    if ! hold_is_this_copys_check "$(hold_holder "$(lock_of "$platform")")" && \
+       end_waiting_takes "$platform"; then
+      continue
+    fi
     give_back "$platform" || refused=yes
   done
   [ -z "$refused" ] || {
@@ -221,11 +318,29 @@ fi
 
 E2E_WAIT="$(hold_seconds "$CONF" E2E_WAIT 1800)" || exit 1
 taken=""
+# While it waits, a take records its process, so that a release of this copy can end it; ended,
+# it gives back again what it took.
+WAITING=""
+PID_STARTED="$(process_started "$$")"
+end_take() {
+  local given
+  [ -z "$WAITING" ] || rm -f "$WAITING"
+  for given in $taken; do give_back "$given" >/dev/null; done
+  echo "── a release of this copy ended this take: nothing is held by it" >&2
+  turn loop "go on: take the platform again when a check needs it"
+  exit 143
+}
+trap end_take TERM
 for platform in $PLATFORMS; do
   held_before=no
   hold_is_this_copys_check "$(hold_holder "$(lock_of "$platform")")" && held_before=yes
+  WAITING="$(record_of "$platform" waiting "$$")"
+  ! mkdir -p "$HOLD_PLACE" 2>/dev/null || \
+    jq -n --argjson pid "$$" --arg started "$PID_STARTED" --arg root "$(pwd)" \
+      '{pid: $pid, pid_started: $started, root: $root}' >"$WAITING"
   hold_take "$platform" "$WHO" agent $((MINUTES * 60)) "$E2E_WAIT"
   code=$?
+  rm -f "$WAITING" 2>/dev/null
   if [ "$code" -ne 0 ]; then
     echo "$HOLD_SAID" >&2
     for given in $taken; do

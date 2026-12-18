@@ -372,8 +372,72 @@ review "an accepted finding goes to the executor" 3 "accepted (>= major): 1" \
   "$(finding '"bug"')" "$(verdict '"accept"' no-rule-fired)"
 holds "and the words it is handed over with are printed, with where the findings and answers are" \
   grep -qF "Much of it may be wrong" "$WORK/run.log"
+refused_act="An act that Claude Code's own protection refuses is not sent again another way — "\
+"another tool, in parts, another agent: return it as not done, with what was refused."
+says "among them, what whoever does the work does with an act that is refused to it" \
+  "$refused_act" "$WORK/run.log"
+says "the reviewer is told the same" "$refused_act" "$(newest_run)/reviewer-prompt.md"
+says "and so is the maintainer" "$refused_act" "$(newest_run)/maintainer-prompt.md"
 holds "the findings handed over are the accepted ones of that run" \
   test -s "$(sed -n 's/.*word for word, with \(.*approved\.json\):$/\1/p' "$WORK/run.log")"
+# stop.sh ends the run that this copy started, by the record the run made of itself, with the
+# processes that descend from it. The record of another copy, and one whose number another
+# process has now or whose process is gone, end nothing.
+stop() {
+  "$LIB_DIR/stop.sh" >"$WORK/stop.log" 2>&1
+  check "$1" "$2" "$3" $? "$WORK/stop.log"
+}
+stop "with no run going on stop.sh stops nothing" 0 \
+  "── no run of the autotests or the review that this copy started goes on"
+printf '{"id": "T-150", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
+'"exit_criteria": []}' >.review/T-150.json
+REVIEWER_CMD="sleep 300 #" MAINTAINER_CMD="cat $WORK/maintainer.json #" \
+  "$WORK/pass.sh" --task-file .review/T-150.json >"$WORK/run.log" 2>&1 &
+pass_pid=$!
+tenths=0
+until grep -q "── reviewer" "$WORK/run.log" 2>/dev/null && pgrep -P "$pass_pid" >/dev/null; do
+  tenths=$((tenths + 1))
+  [ "$tenths" -lt 600 ] || fail_setup "the review that stop.sh ends did not start"
+  sleep 0.1
+done
+stopped_run="$(newest_run)"
+reviewer_pid="$(pgrep -P "$pass_pid" | head -n 1)"
+sleep 300 &
+other_pid=$!
+sleep 300 &
+reused_pid=$!
+(. "$LIB_DIR/common.sh"
+ mkdir -p .review/runs/of-another .review/runs/reused .review/runs/gone
+ jq -n --argjson pid "$other_pid" --arg started "$(process_started "$other_pid")" \
+   '{pid: $pid, pid_started: $started, root: "/elsewhere/project"}' \
+   >.review/runs/of-another/running.json
+ jq -n --argjson pid "$reused_pid" --arg root "$repository" \
+   '{pid: $pid, pid_started: "Mon Jan  1 00:00:00 2001", root: $root}' \
+   >.review/runs/reused/running.json
+ jq -n --arg root "$repository" '{pid: 99999999, pid_started: "Mon Jan  1 00:00:00 2001",
+   root: $root}' >.review/runs/gone/running.json) || fail_setup "the records stop.sh must pass"
+stop "stop.sh ends the review that this copy started" 0 "── stopped $stopped_run: process $pass_pid"
+says "and what follows is the loop's" "   The loop goes on: go on: run autotests.sh, then review.sh" \
+  "$WORK/stop.log"
+wait "$pass_pid"
+holds "the run is ended, and the agent it had started with it" eval \
+  '! kill -0 "$pass_pid" 2>/dev/null && ! kill -0 "$reviewer_pid" 2>/dev/null'
+record_ended() { [ "$(jq -r '.exit' "$stopped_run/meta.json")" = 143 ]; }
+holds "it went out by its own way: its end is recorded, as stopped" record_ended
+says "and its next step said" "   The loop goes on: " "$WORK/run.log"
+holds "its record of a run that goes on is taken away" test ! -e "$stopped_run/running.json"
+holds "the process in the record of another copy goes on, and the record stays" eval \
+  'kill -0 "$other_pid" && [ -f .review/runs/of-another/running.json ]'
+holds "a number that another process has now is not that run: the process goes on" \
+  kill -0 "$reused_pid"
+holds "the records of this copy that name no run any more are taken away" eval \
+  '[ ! -e .review/runs/reused/running.json ] && [ ! -e .review/runs/gone/running.json ]'
+never_says "and only the one run was stopped" "of-another" "$WORK/stop.log"
+kill "$other_pid" "$reused_pid" 2>/dev/null
+wait "$other_pid" "$reused_pid" 2>/dev/null
+rm -rf .review/runs/of-another .review/runs/reused .review/runs/gone .review/T-150.json
+stop "and then nothing is left to stop" 0 \
+  "── no run of the autotests or the review that this copy started goes on"
 review "an escalated finding waits for an answer" 4 "escalated         : 1" \
   "$(finding '"bug"')" "$(verdict '"escalate"' needs-judgment)"
 review "a category outside the schema fails closed" 1 "reviewer output does not match" \
@@ -1839,6 +1903,20 @@ if runs_still "$harness_pid"; then
 else
   echo "ok    and stops its tests"
 fi
+# stop.sh ends the run by the record the run made of itself: the same way out, the platform
+# given back, its tests stopped.
+: >"$WORK/stamps"
+E2E_SLEEP=30 E2E_STAMPS="$WORK/stamps" held_start "$repository" "$WORK/run.log" --again
+stamped "android start" || fail_setup "the tests of the run stop.sh ends did not start"
+harness_pid="$(awk '$2 == "start" { print $3; exit }' "$WORK/stamps")"
+"$LIB_DIR/stop.sh" >"$WORK/stop.log" 2>&1
+check "stop.sh ends a run of the autotests while its tests go on" 0 "── stopped .review/runs/" $? \
+  "$WORK/stop.log"
+wait "$held_pid"
+holds "the platform is given back" test ! -e "$holds/android.lock"
+holds "its tests are stopped" eval '! runs_still "$harness_pid"'
+record_holds "and the run recorded its end, as stopped" "$(newest_run)/meta.json" '.exit == 143'
+says "with its next step" "   The loop goes on: " "$WORK/run.log"
 rm -f "$WORK/reviewer-ran"
 : >"$WORK/a-file"
 DEVICE_LOCK_DIR="$WORK/a-file/devices" held_review "$repository" "$WORK/run.log" --again
@@ -2000,6 +2078,15 @@ check "device.sh release gives the platform back" 0 "── android: given back"
 device "$repository" "$WORK/device-take.log" take ios android
 check "device.sh take holds several platforms" 0 "── ios: held for this copy" $? \
   "$WORK/device-take.log"
+# A device is switched off only where this copy recorded that it booted it (device.sh booted):
+# one that another task or another copy booted, or that every task shares, is left as it is.
+device "$repository" "$WORK/device-booted.log" booted android android emulator-5558
+check "device.sh booted records a device this copy booted" 0 \
+  "── android: emulator-5558 is recorded as booted by this copy" $? "$WORK/device-booted.log"
+device "$repository" "$WORK/device-booted.log" booted android android emulator-5556
+device "$repository" "$WORK/device-booted.log" booted android android emulator-5562
+device "$repository" "$WORK/device-booted.log" booted ios ios UDID-1
+device "$copy" "$WORK/device-booted.log" booted android android emulator-5570
 device "$repository" "$WORK/device-off.log" off android android emulator-5558
 check "device.sh off switches a device off while this copy holds its platform" 0 \
   "── android: switched off emulator-5558" $? "$WORK/device-off.log"
@@ -2007,6 +2094,28 @@ says "with adb" "adb -s emulator-5558 emu kill" "$WORK/device.log"
 device "$repository" "$WORK/device-off.log" off ios ios UDID-1
 check "and a simulator" 0 "── ios: switched off UDID-1" $? "$WORK/device-off.log"
 says "with simctl" "xcrun simctl shutdown UDID-1" "$WORK/device.log"
+cp "$WORK/device.log" "$WORK/device.log.before"
+for foreign in emulator-5554 emulator-5570 emulator-5558; do
+  device "$repository" "$WORK/device-off.log" off android android "$foreign"
+  check "off refuses $foreign, which this copy did not record or has switched off" 1 \
+    "android: $foreign is not a device this copy recorded as booted" $? "$WORK/device-off.log"
+done
+says "it is left as it is, and the loop goes on" \
+  "   The loop goes on: go on: it is not this run's device and is left as it is" \
+  "$WORK/device-off.log"
+holds "and nothing is switched off" cmp -s "$WORK/device.log" "$WORK/device.log.before"
+device "$repository" "$WORK/device-off.log" off android
+check "off with no device switches off what this copy booted" 0 \
+  "── android: switched off emulator-5556" $? "$WORK/device-off.log"
+says "each of them" "── android: switched off emulator-5562" "$WORK/device-off.log"
+never_says "and never the device another copy booted" "emulator-5570" "$WORK/device.log"
+never_says "nor one nobody recorded" "emulator-5554" "$WORK/device.log"
+holds "the record of the other copy stays" grep -qsF emulator-5570 "$holds"/android.booted.*
+device "$repository" "$WORK/device-off.log" off android
+check "and once more there is nothing of this copy to switch off" 0 \
+  "── android: this copy recorded no device as booted: nothing is switched off" $? \
+  "$WORK/device-off.log"
+rm -f "$holds"/android.booted.* "$WORK/device.log.before"
 held_before="$(held_until android)"
 device "$repository" "$WORK/device-take.log" take android --minutes 90
 held_after="$(held_until android)"
@@ -2079,6 +2188,69 @@ fi
 kill "$holder_pid" 2>/dev/null
 wait "$holder_pid" 2>/dev/null
 rm -rf "$holds/ios.lock" "$holds/android.lock"
+# A take that still waits is ended by a release of its own copy: the process the take recorded.
+# The take of another copy that waits for the same platform goes on, and so does the holder.
+printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nE2E_WAIT=120\n' >.review/land.conf
+sleep 300 &
+holder_pid=$!
+hold_by_another 600 "$holder_pid"
+waits_in() {
+  local tenths=0
+  until grep -q "android: waiting — held by" "$1" 2>/dev/null; do
+    tenths=$((tenths + 1))
+    [ "$tenths" -lt 300 ] || return 1
+    sleep 0.1
+  done
+}
+device "$repository" "$WORK/device-take.log" take android &
+take_pid=$!
+device "$copy" "$WORK/device-take-copy.log" take android &
+other_take_pid=$!
+waits_in "$WORK/device-take.log" && waits_in "$WORK/device-take-copy.log" \
+  || fail_setup "the takes that wait for a held platform"
+device "$repository" "$WORK/device-release.log" release android
+check "device.sh release ends the take of its copy that still waits" 0 \
+  "── android: the take of this copy that waited for it is ended (process " $? \
+  "$WORK/device-release.log"
+wait "$take_pid"
+check "the take ends as stopped, and taking again is the loop's" 143 \
+  "   The loop goes on: go on: take the platform again when a check needs it" $? \
+  "$WORK/device-take.log"
+holds "the take of another copy waits on" kill -0 "$other_take_pid"
+holds "the one who holds the platform goes on, and holds it" test \
+  "$(jq -r '.root' "$holds/android.lock/holder" 2>/dev/null)" = /elsewhere/project \
+  -a -n "$(ps -o pid= -p "$holder_pid")"
+device "$repository" "$WORK/device-release.log" release android
+check "with no take waiting, release behaves as before" 1 \
+  "android is held by .review/runs/elsewhere of /elsewhere/project since " $? \
+  "$WORK/device-release.log"
+holds "and still the take of another copy waits on" kill -0 "$other_take_pid"
+device "$copy" "$WORK/device-release.log" release android
+wait "$other_take_pid" 2>/dev/null
+none_waits() { ! ls "$holds"/android.waiting.* >/dev/null 2>&1; }
+holds "no record of a waiting take is left" none_waits
+# Where a check of this copy holds the platform, its release gives the hold back and ends no
+# take: a take of the same copy that still waits, a tester after the first, gets the platform.
+device "$repository" "$WORK/device-take.log" take android &
+take_pid=$!
+waits_in "$WORK/device-take.log" || fail_setup "the take of a second tester that waits"
+jq -n --arg root "$repository" '{pid: 1, pid_started: "", root: $root, who: "a check by hand",
+    kind: "agent", since: (now | floor), until: ((now | floor) + 600)}' \
+  >"$holds/android.lock/holder.new" \
+  && mv "$holds/android.lock/holder.new" "$holds/android.lock/holder" \
+  || fail_setup "the hold of the first tester of this copy"
+device "$repository" "$WORK/device-release.log" release android
+check "where this copy holds the platform, release gives it back" 0 "── android: given back" $? \
+  "$WORK/device-release.log"
+never_says "and ends no take that waits" "is ended" "$WORK/device-release.log"
+wait "$take_pid"
+check "the take of the same copy that waited then gets the platform" 0 \
+  "── android: held for this copy of the project until " $? "$WORK/device-take.log"
+device "$repository" "$WORK/device-release.log" release android
+holds "and no record of a waiting take is left" none_waits
+kill "$holder_pid" 2>/dev/null
+wait "$holder_pid" 2>/dev/null
+rm -rf "$holds/android.lock"
 mkdir -p "$holds/android.lock" && \
   jq -n --argjson until "$(( $(date +%s) - 5 ))" \
     '{pid: 1, pid_started: "", root: "/elsewhere/project", who: "a check by hand",
@@ -2123,6 +2295,7 @@ else
   echo "FAIL  and makes no hold: $holds/android.lock is there"
   FAILURES=$((FAILURES + 1))
 fi
+device "$repository" "$WORK/device-booted.log" booted android android emulator-5560
 device "$repository" "$WORK/device-off.log" off android android emulator-5560
 check "and switches a device off with no hold" 0 "── android: switched off emulator-5560" $? \
   "$WORK/device-off.log"
@@ -4607,7 +4780,8 @@ says "bringing the two branches together is the user's" \
 holds "that refusal commits nothing" [ "$(git rev-parse HEAD)" = "$landed" ]
 publish "a rejected push is an error saying the branch moved" 1 "the remote branch task/T-001 moved"
 holds "a push refused for a branch that moved is the user's too, as before the commit" \
-  test "$(tail -1 "$WORK/publish.log")" = "   For the user, only they can: bring the two together"
+  test "$(tail -1 "$WORK/publish.log")" = "   For the user, only they can: bring the two together; "\
+"their word is carried by the session they said it in, and no other records it"
 holds "a rejected push forces nothing" remote_is task/T-001 "$moved"
 git config remote.origin.push '+refs/heads/*:refs/heads/*'
 publish "a + in remote.origin.push does not force it" 1 "the remote branch task/T-001 moved"
@@ -4887,11 +5061,16 @@ never_says "nothing is left out" "stay out of the branch" "$WORK/land.log"
 holds "the branch holds the record" eval 'git show HEAD:PLAN.md | grep -q "changed by hand"'
 
 published_project origin
+git switch -q -c other && git push -q origin other && git switch -q main \
+  || fail_setup "another branch beside the task's"
 git switch -q -c feature
 merged_change "merge from a branch of its own merges" 0 "merged T-001"
-holds "that branch is not deleted: it is not the task's" not gh_called "--delete-branch"
-holds "that branch stays on the remote" remote_has feature
-holds "that branch stays here" local_has feature
+holds "that branch is deleted too: it is the head of the pull request that was merged" \
+  gh_called "--delete-branch"
+holds "that branch is gone from the remote" not remote_has feature
+holds "that branch is gone here" not local_has feature
+holds "another branch stays on the remote: it is someone's" remote_has other
+holds "and stays here" local_has other
 
 # ---- the loop's own files ---------------------------------------------------
 
@@ -6936,12 +7115,12 @@ publish "a merge gh refuses waits with its reason" 5 "the base branch policy pro
   --merge
 says "trying the merge again is the loop's" \
   "   The loop goes on: gh's reason is above; where it is that main went on, merge main into "\
-"task/T-001, then publish.sh, the autotests, a review and /qa again; otherwise run publish.sh "\
-"--merge again once the reason no longer holds" "$WORK/publish.log"
+"task/T-001 with publish.sh --take-base, then publish.sh, the autotests, a review and /qa again; "\
+"otherwise run publish.sh --merge again once the reason no longer holds" "$WORK/publish.log"
 on_pull_request 1 '.mergeable = "CONFLICTING"'
 publish "a merge gh refuses for a conflict is the loop's: the full cycle lets the agent merge" 5 \
-  "   The loop goes on: merge main into task/T-001, a merge and never a rebase: the pull "\
-"request conflicts with it" --merge
+  "   The loop goes on: merge main into task/T-001 with publish.sh --take-base, a merge and "\
+"never a rebase: the pull request conflicts with it" --merge
 on_pull_request 1 '.mergeable = "MERGEABLE"'
 rm "$GH_STATE/refuses-merge"
 publish "publish.sh finishes the merge once nothing stands in the way" 0 "merged T-001" --merge
@@ -7024,6 +7203,156 @@ publish "reviewed again, a merge of the base by a person does not stop the merge
   "merged T-001" --merge
 holds "the task reaches the base branch" remote_log_has main "Task-Id: T-001"
 holds "and what the base had" remote_file_has main src/other.kt "from main"
+
+# publish.sh --take-base merges the base branch into the branch of the task itself: a merge
+# commit on top of the work, nothing pushed, reset or rebased. A conflict is left open in the
+# tree for the agent, and the same command concludes the merge once it is resolved.
+main_goes_on() {
+  git switch -q main && printf '%s\n' "$2" >"$1" && git add "$1" && git commit -q -m "moved on" \
+    && git push -q origin main && git switch -q task/T-001 || fail_setup "a base that went on"
+}
+published_project origin
+reviewed_pull_request merge
+main_goes_on src/other.kt 'from main'
+main_tip="$(git rev-parse main)"
+head_before="$(git rev-parse HEAD)"
+pushed_before="$(git -C "$GH_REMOTE" rev-parse refs/heads/task/T-001)"
+publish "--take-base merges the base branch into the branch of the task" 0 \
+  "merged main into task/T-001, with a merge commit" --take-base
+says "what follows it is the loop's" \
+  "   The loop goes on: then publish.sh, the autotests, a review and /qa again" "$WORK/publish.log"
+holds "it is a merge commit on top of the work: nothing is reset or rebased" eval \
+  '[ "$(git rev-parse HEAD^1)" = "$head_before" ] && [ "$(git rev-parse HEAD^2)" = "$main_tip" ]'
+holds "it pushes nothing" remote_is task/T-001 "$pushed_before"
+holds "and the base branch is where it was, here and on the remote" eval \
+  '[ "$(git rev-parse main)" = "$main_tip" ] && remote_is main "$main_tip"'
+publish "with the base merged in already there is nothing to merge" 0 "nothing to merge" --take-base
+publish "that merge is published" 0 "pull request: https://example.test/pull/1"
+main_goes_on src/answer.kt 'fun answer() = -1'
+head_before="$(git rev-parse HEAD)"
+publish "a base that conflicts with the work is left open for the agent" 5 \
+  "main conflicts with task/T-001 in: src/answer.kt" --take-base
+says "resolving it is the loop's, and the command to run then is named" \
+  "   The loop goes on: resolve each of them in its file and git add it, then run publish.sh "\
+"--take-base again" "$WORK/publish.log"
+never_says "nobody is asked" "For the user" "$WORK/publish.log"
+holds "the branch is where it was" [ "$(git rev-parse HEAD)" = "$head_before" ]
+publish "while it is not resolved the same is said" 5 \
+  "main conflicts with task/T-001 in: src/answer.kt" --take-base
+printf 'fun answer() = 5\n' >src/answer.kt && git add src/answer.kt
+publish "resolved, the same command concludes the merge" 0 \
+  "merged main into task/T-001, with a merge commit" --take-base
+holds "on top of the work, with the base as it went on" eval \
+  '[ "$(git rev-parse HEAD^1)" = "$head_before" ] && [ "$(git rev-parse HEAD^2)" = "$(git rev-parse main)" ]'
+holds "and still nothing is pushed by it" not remote_is task/T-001 "$(git rev-parse HEAD)"
+set_level pr
+publish "below the full cycle --take-base merges nothing" 3 \
+  "publish.sh merges the base branch into the branch of a task at merge alone" --take-base
+never_says "and asks nobody" "For the user" "$WORK/publish.log"
+
+# tidy.sh removes what the checks of a task left under .review/runs, once the task is in the
+# base branch: recordings and the folders of frames, copies and builds. Reports, logs and
+# records stay, and so does everything of another task, of a run made after the merge, and
+# outside .review/runs.
+tidy() {
+  local name="$1" expected_exit="$2" expected_line="$3"; shift 3
+  "$LIB_DIR/tidy.sh" "$@" >"$WORK/tidy.log" 2>&1
+  check "$name" "$expected_exit" "$expected_line" $? "$WORK/tidy.log"
+}
+all_there() { local path; for path in "$@"; do [ -e "$path" ] || return 1; done; }
+none_there() { local path; for path in "$@"; do [ ! -e "$path" ] || return 1; done; }
+published_project origin
+reviewed_pull_request merge
+left="$qa_folder"
+review_run="$run"
+step "a copy of the code in the run's folder" "$WORK/tidy.log" \
+  "$LIB_DIR/export-version.sh" HEAD "$left/copy"
+mkdir -p "$left/tap-1" "$left/copy/build" "$left/logs/attached" "$left/.gradle" \
+  .review/runs/qa-other/frames "$WORK/outside" || fail_setup "what the checks left"
+: >"$left/tap.mp4"; : >"$left/tap-1/1.png"; : >"$left/tap-1/tap.mov"; : >"$left/shot.png"
+: >"$left/copy/build/app.apk"; : >"$left/copy/build/report.md"; : >"$left/.gradle/cache.bin"
+: >"$left/logs/run.log"; : >"$left/logs/attached/crash.bin"; : >"$review_run/replay.webm"
+ln -s "$repository/src" "$left/copy/linked" && ln -s "$repository/src" "$left/tap-1/linked" \
+  || fail_setup "links in what the checks left"
+printf '{"task": "T-999", "failures": []}' >.review/runs/qa-other/qa.json
+: >.review/runs/qa-other/tap.mp4; : >.review/runs/qa-other/frames/1.png
+: >.review/keep.mp4; : >"$WORK/outside/tap.mp4"
+removable=("$left/tap.mp4" "$left/tap-1" "$left/copy" "$left/.gradle" "$left/logs/attached"
+           "$review_run/replay.webm")
+kept=("$left/qa.json" "$left/report.md" "$left/logs/run.log" "$left/shot.png"
+      "$review_run/meta.json" "$review_run/gates.json" "$review_run/e2e.json"
+      .review/runs/0-qa-T-001/qa.json src/answer.kt)
+others=(.review/runs/qa-other/qa.json .review/runs/qa-other/tap.mp4
+        .review/runs/qa-other/frames/1.png .review/keep.mp4 "$WORK/outside/tap.mp4")
+# Every report, log and record under .review/runs, the copy of the code apart.
+records_there() {
+  find .review/runs -path "$left/copy" -prune -o -type f \( -name '*.json' -o -name '*.jsonl' \
+    -o -name '*.md' -o -name '*.log' -o -name '*.xml' -o -name '*.tsv' -o -name '*.patch' \) \
+    -print | sort
+}
+tidy "tidy.sh removes nothing of a task that is not in the base branch" 3 \
+  "TIDY REFUSED — T-001 is not in the base branch main" T-001
+says "and trying again after the merge is the loop's" \
+  "   The loop goes on: go on: run tidy.sh T-001 once the task is merged" "$WORK/tidy.log"
+holds "everything its checks left is still there" all_there "${removable[@]}" "${kept[@]}"
+# A copy of the code goes at any time, the task merged or not: only the folder under
+# .review/runs that export-version.sh marked.
+step "a second copy of the code" "$WORK/tidy.log" \
+  "$LIB_DIR/export-version.sh" HEAD "$left/copy-2"
+step "a copy of the code outside the runs" "$WORK/tidy.log" \
+  "$LIB_DIR/export-version.sh" HEAD "$WORK/outside/copy"
+: >.review/runs/qa-other/.exported-version
+tidy "tidy.sh --copy removes a copy of the code before the task is merged" 0 \
+  "── tidy: removed the copy of the code " --copy "$left/copy-2"
+holds "that copy is gone, and nothing else" eval \
+  '[ ! -e "$left/copy-2" ] && all_there "${removable[@]}" "${kept[@]}" "${others[@]}"'
+tidy "a folder export-version.sh did not mark is refused" 3 \
+  "has no mark of export-version.sh (.exported-version)" --copy "$left/tap-1"
+says "it is left as it is, and the loop goes on" \
+  "   The loop goes on: go on: it is left as it is" "$WORK/tidy.log"
+tidy "a marked copy outside .review/runs is refused" 3 \
+  "is not under .review/runs of this project" --copy "$WORK/outside/copy"
+tidy "a folder of a run is refused, whatever mark it has" 3 \
+  "holds the record of a run" --copy .review/runs/qa-other
+tidy "and so is .review/runs itself" 3 "is not under .review/runs of this project" \
+  --copy .review/runs
+holds "nothing of them is removed" all_there "$left/tap-1/1.png" "$WORK/outside/copy/src" \
+  "${removable[@]}" "${kept[@]}" "${others[@]}"
+rm -rf "$WORK/outside/copy" .review/runs/qa-other/.exported-version
+publish "that task then reaches the base branch" 0 "merged T-001" --merge
+mkdir -p .review/runs/qa-later && : >.review/runs/qa-later/tap.mp4 \
+  && jq -n '{task: "T-001", failures: [], time: (now + 3600)}' >.review/runs/qa-later/qa.json \
+  || fail_setup "a run of the same id made after the task reached the base branch"
+# Evidence: a file the report of its run names, from the run's folder or from the project
+# root, stays; one beside it that nothing names goes.
+mkdir -p "$left/screens" "$left/copy/build/shots" || fail_setup "evidence"
+: >"$left/screens/cited.png"; : >"$left/screens/by-root.png"; : >"$left/screens/other.png"
+: >"$left/cited.mp4"; : >"$left/copy/build/shots/crash.png"
+printf '\nSee screens/cited.png, %s, cited.mp4 and copy/build/shots/crash.png.\n' \
+  "$left/screens/by-root.png" >>"$left/report.md"
+evidence=("$left/screens/cited.png" "$left/screens/by-root.png" "$left/cited.mp4"
+          "$left/copy/build/shots/crash.png")
+removable=("$left/tap.mp4" "$left/tap-1" "$left/copy/src" "$left/copy/build/app.apk"
+           "$left/.gradle" "$left/logs/attached" "$review_run/replay.webm"
+           "$left/screens/other.png")
+records_there >"$WORK/records.before"
+tidy "once the task is in the base branch tidy.sh removes what its checks left" 0 \
+  "── tidy: removed what the checks of T-001 left under .review/runs" T-001
+holds "the recordings, the frames, the copy and its build are gone" none_there "${removable[@]}"
+holds "what the report of the run cites stays: a screenshot in a folder, a recording, a file "\
+"of the copy" all_there "${evidence[@]}"
+holds "the records, the reports and the logs stay, and what a link pointed to" \
+  all_there "${kept[@]}"
+records_there >"$WORK/records.after"
+holds "no report, log or record of any run is gone" \
+  cmp -s "$WORK/records.before" "$WORK/records.after"
+holds "nothing of another task, outside .review/runs or of a later run is touched" all_there \
+  "${others[@]}" .review/runs/qa-later/tap.mp4
+tidy "run again it finds nothing left" 0 \
+  "── tidy: the checks of T-001 left nothing to remove under .review/runs" T-001
+tidy "a task that never landed is refused" 3 "TIDY REFUSED — T-999 is not in the base branch" T-999
+holds "and its folder is as it was" all_there "${others[@]}"
+rm -rf "$WORK/outside" .review/keep.mp4
 
 # A merge of the base branch into the branch of the task moves the merge base. The /qa of
 # the whole pull request made before it stays one: its since is the merge base of its own
@@ -7205,6 +7534,19 @@ printf 'unread\npassed\n' >"$GH_STATE/checks"
 merged_change "checks that could not be read at first are asked for again within CHECKS_WAIT" 0 \
   "merged T-001" CHECKS_WAIT=5
 holds "it asked until gh answered" gh_count_is "pr checks" 2
+
+# The line about a refusal that an update of the standards names for AGENTS.md: at the full
+# cycle, where the setup writes WITH_RECORDS=yes, it lands with the task and is merged with it,
+# with nothing done by hand — though AGENTS.md is the owner's file and outside the task's scope.
+published_project origin
+(. "$LIB_DIR/common.sh" && printf '%s\n' '- Who writes to git: full cycle' "$REFUSAL_LINE") \
+  >AGENTS.md || fail_setup "AGENTS.md with the line about a refusal"
+merged_change "a task with the line about a refusal added to AGENTS.md lands and merges" 0 \
+  "merged T-001" WITH_RECORDS=yes
+holds "the base branch has the line" \
+  remote_file_has main AGENTS.md "After a refusal of Claude Code's own protection:"
+holds "and nothing of AGENTS.md waits in the tree for the user" \
+  eval '[ -z "$(git status --porcelain -- AGENTS.md)" ]'
 
 # ---- the end of a merge ----------------------------------------------------
 
@@ -8839,6 +9181,7 @@ set_up_project() {
     printf '%s\n' .review/runs/ .review/current-task.json >.gitignore
     printf '## How the code is made\n\n- Who writes to git: full cycle up to the main branch\n' \
       >AGENTS.md
+    (. "$LIB_DIR/common.sh" && printf '%s\n' "$REFUSAL_LINE") >>AGENTS.md
     if [ "$level" = "merge" ]; then
       printf '{"permissions":{"deny":["Bash(adb kill-server:*)"]}}\n' >.claude/settings.json
     else
@@ -8867,6 +9210,9 @@ setup_check "one .review/gates.sh is not a set-up loop" 3 "   - .review/land.con
 says "it names the rest that is missing" "   - .claude/agents/maintainer.md" "$WORK/setup-check.log"
 says "the answer on git among it" \
   "   - the answer to \"Who writes to git\" in AGENTS.md" "$WORK/setup-check.log"
+says "and, in a setup still to be made, the line about a refusal, word for word, for the loop" \
+  "   - AGENTS.md: the line, word for word: - After a refusal of Claude Code's own protection: " \
+  "$WORK/setup-check.log"
 
 whole="$WORK/setup/whole"
 set_up_project "$whole" merge
@@ -8876,6 +9222,41 @@ setup_check "the whole set at merge, with no requirements, plan or tracker, is a
 never_says "and no step of the setup is printed" "**Who writes to git**" "$WORK/setup-check.log"
 never_says "it tells the level by what the agent does, never by its key" "LANDING" \
   "$WORK/setup-check.log"
+# The line of AGENTS.md about a refusal of Claude Code's own protection: every agent of the
+# project reads that file. A project that is set up and lacks only the line stays set up, and
+# its task work is not stopped. AGENTS.md is the owner's file: where a landing takes it
+# (WITH_RECORDS=yes) the line is a note for the loop, word for word; where the file would wait
+# for the user's commit nothing is said.
+refusal_line="- After a refusal of Claude Code's own protection: what a script or a skill of the loop orders "\
+"by name is sent once more, alone, with nothing chained to it; what the loop started or left is "\
+"ended or removed by its script — its run by stop.sh, a device by device.sh off, the files of "\
+"checks by tidy.sh; any other act is not sent again another way — another tool, in parts, another "\
+"agent — but in the form the refusal names, where it names one, else left: the work goes on and "\
+"the report says it in one line. Never a question, nor a word that permissions could be changed."
+holds "the set-up project has the line about a refusal" grep -qxF -- "$refusal_line" \
+  "$whole/AGENTS.md"
+printf '## How the code is made\n\n- Who writes to git: full cycle up to the main branch\n' \
+  >"$whole/AGENTS.md"
+git -C "$whole" commit -qam "no line about a refusal" || fail_setup "AGENTS.md without the line"
+setup_check "a set-up project without the line about a refusal is still set up" 0 \
+  "── the loop is set up" "$whole"
+never_says "where a landing leaves AGENTS.md to the user, nothing is said of the line" \
+  "After a refusal" "$WORK/setup-check.log"
+printf 'WITH_RECORDS=yes\n' >>"$whole/.review/land.conf"
+setup_check "where a landing takes AGENTS.md the project is set up too" 0 \
+  "── the loop is set up" "$whole"
+says "and the line is a note for the loop, word for word" "     $refusal_line" \
+  "$WORK/setup-check.log"
+says "which says that it is no stop and who writes it" \
+  "── a note, and no stop: AGENTS.md lacks the line every agent of the project reads. The loop "\
+"writes it" "$WORK/setup-check.log"
+never_says "and nobody is asked" "For the user" "$WORK/setup-check.log"
+printf '%s\n' "- After a refusal of Claude Code's own protection: the act is not sent again" \
+  "  another way." >>"$whole/AGENTS.md"
+git -C "$whole" commit -qam "the line, wrapped" || fail_setup "the line about a refusal, wrapped"
+setup_check "the line as the project wrapped it is the line" 0 "── the loop is set up" "$whole"
+never_says "and no note is printed" "a note, and no stop" "$WORK/setup-check.log"
+git -C "$whole" checkout -q -- .review/land.conf || fail_setup "the level of the whole set back"
 printf '{"permissions":{"deny":["Bash(git fetch:*)"]}}\n' >"$whole/.claude/settings.json"
 setup_check "at the full cycle a ban on git is not a set-up loop" 3 \
   "denies git or gh, which the full cycle gives the agent" "$whole"
@@ -9389,7 +9770,19 @@ never_says "nor one that only got a new name" \
 says "a template the standards dropped is named" \
   "     templates/review/project/old.example.json" "$WORK/update.log"
 says "the last line says what follows" "next: the update is a task of its own" "$WORK/update.log"
+never_says "where a landing leaves AGENTS.md to the user, the update says nothing of its line" \
+  "After a refusal of Claude Code's own protection" "$WORK/update.log"
 update "an update run again changes nothing" 0 "no file the project copied out of them changed"
+cp .review/land.conf "$WORK/land.conf.no-records" && printf 'WITH_RECORDS=yes\n' \
+  >>.review/land.conf || fail_setup "update-project with records"
+update "where a landing takes AGENTS.md, a project that lacks the line about a refusal is told" 0 \
+  "── AGENTS.md lacks the line every agent of the project reads; add it under"
+says "with the line, word for word" \
+  "     - After a refusal of Claude Code's own protection: what a script or a skill of the loop" \
+  "$WORK/update.log"
+cp "$WORK/land.conf.no-records" .review/land.conf || fail_setup "update-project records back"
+update "and with the level back nothing is said again" 0 \
+  "no file the project copied out of them changed"
 never_says "and it says once only that the hooks are on" "from now on" "$WORK/update.log"
 git checkout -q -- .review/agents.conf .review/REVIEW_POLICY.md || fail_setup "update-project old"
 update "with the old files back beside the new ones, the one no script reads is named" 0 \
