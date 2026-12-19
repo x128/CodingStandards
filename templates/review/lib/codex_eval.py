@@ -99,25 +99,26 @@ def shell_body(command):
     return command
 
 
-def commands(command):
-    """Split simple AND chains in execution order. Other shell constructs stay opaque."""
+def commands(command, verified=False):
+    """Split sequential commands. A semicolon alone cannot prove the first read succeeded."""
     # Keep quoted and escaped punctuation intact until after finding boundaries.
-    if "\n" in command:
+    if not verified and "\n" in command:
         return [(command, [])]
     start, steps = 0, []
     try:
-        for token in re.finditer(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|&&|[;&|()#`]|$""", command):
+        for token in re.finditer(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|&&|[;\n&|()#`]|$""", command):
             marker = token.group()
             if marker.startswith(("'", '"', "\\")):
                 continue
-            if marker not in ("&&", ""):
+            if marker not in ("&&", "") and not (verified and marker in (";", "\n")):
                 return [(command, [])]
             body = command[start:token.start()].strip()
-            steps.append((body, shlex.split(body)))
+            if body:
+                steps.append((body, shlex.split(body)))
             start = token.end()
     except ValueError:
         return [(command, [])]
-    return steps
+    return steps or [(command, [])]
 
 
 def opened_skills(words):
@@ -176,7 +177,10 @@ def parts(items, expect=None, place=None, *, transcript=False):
             yield {"type": "text", "text": item["text"]}
         elif kind == "command_execution":
             body = shell_body(item["command"])
-            steps = [(body, [])] if transcript else commands(body)
+            visible = visible_skills(item, expect, place) if expect else set()
+            steps = [(body, [])] if transcript else commands(body, verified=bool(visible))
+            if visible and not steps[0][1]:
+                raise Incomplete("cannot order skill evidence in a non-sequential command")
             if item.get("exit_code") != 0:
                 if expect and (len(steps) != 1 or not steps[0][1]):
                     raise Incomplete("the command failed without reporting which steps ran")
@@ -184,7 +188,6 @@ def parts(items, expect=None, place=None, *, transcript=False):
             elif expect and "call" in expect:
                 # A call pattern refers to the native invocation, including its arguments.
                 steps = [(body, [])]
-            visible = visible_skills(item, expect, place) if expect else set()
             if len(steps) > 1 and visible.difference(
                     name for _, words in steps for name in opened_skills(words)):
                 raise Incomplete("cannot order an indirect skill read within a compound command")

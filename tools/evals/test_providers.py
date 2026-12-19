@@ -209,6 +209,19 @@ class Evaluations(unittest.TestCase):
         with self.assertRaises(overfit.NoVerdict):
             overfit.checked({"cases": [case] * 5}, unseen.READ)
 
+    def test_order_of_verified_sequential_reads(self):
+        for separator in (" ; ", "\n", " && "):
+            for expected in [True, False]:
+                steps = ["cat .agents/skills/qa/SKILL.md", "git commit -m example"]
+                if not expected:
+                    steps.reverse()
+                items = [{"type": "command_execution", "command": separator.join(steps),
+                          "exit_code": 0, "aggregated_output": "---\nname: qa"}]
+                with patch.object(codex_eval, "run", return_value=(items, {})):
+                    result, _ = evals.codex_trial({"expect": {"skill": "qa"}}, self.root,
+                                                  "question", None, self.record, evals.Spending(10))
+                    self.assertIs(result, expected)
+
     def test_masked_failure(self):
         for suffix in ("; true", " || true", " | cat", "\ntrue"):
             self.assertEqual([], list(self.skills("cat .agents/skills/qa/SKILL.md" + suffix)))
