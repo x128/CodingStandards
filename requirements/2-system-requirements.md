@@ -33,3 +33,18 @@ It is a miss only when all four hold:
 Never a miss, whatever it is called: deleting data, or a branch with work that is not merged;
 switching off or weakening a check; editing the verdict of another; changing permissions or security
 settings; any act that cannot be undone. These always go the usual way.
+
+### The loop's own tidying
+`requirement.own-tidying`
+- **Status**: agreed
+- **Serves**: `policy.steps-agree`
+- **Kept by**: `stop.sh`, `device.sh`, `tidy.sh`, `publish.sh --take-base` and `--delete-branch`;
+  `selftest.sh` holds what each ends, removes and leaves
+- **Behind it**: —
+
+Input: the loop needs something done to what it started or left — a run that hangs, a device it
+booted, the files its checks left, the branch of a merged pull request, the base branch merged into
+the task's. Outcome: a script of the loop does it, by the record this copy of the project made, and
+touches nothing of another copy, of another process of the same name, or of the user. The reason:
+with no script the agent did it by `pkill`, `rm` and `git` by hand, the protection of its program
+refused that, and the work stood.

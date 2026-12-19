@@ -104,9 +104,13 @@ device setting — network, permissions, appearance, text size, rotation — set
 ends. Before a tester boots, drives, erases or switches off a simulator, emulator or device, it
 takes the platform with `CodingStandards/templates/review/lib/device.sh take <platform>`, which
 waits while a run of the end-to-end tests, or a check of another copy of the project, is on it; it
-takes it again to keep it, and the last tester switches off what the run booted and gives the
-platform back with `device.sh release <platform>`. A device is switched off only with
-`device.sh off`, never another way.
+takes it again to keep it, records each device it boots with `device.sh booted <platform> <platform>
+<id>`, each simulator it creates with `device.sh created ios <udid>` and each process it leaves in
+the background with `stop.sh --started <pid>`, and the last tester switches off what the run booted
+with `device.sh off <platform>`, deletes what it created with `device.sh delete ios`, ends those
+processes with `stop.sh` and gives the platform back with `device.sh release <platform>`; where the
+copy does not hold it, that ends its own `take` that still waits. A device is switched off only with
+`device.sh off`, never another way, and one the run did not boot is left as it is.
 
 **A device of the user's own**, not one the project keeps for checks, is theirs: installing,
 recording and driving each need their yes, given for a term — this once, this session, today — that
@@ -119,7 +123,8 @@ describes, under the heaviest load — an empty cache, data not seen before, the
 with that scenario written beside the result.
 
 **Recording.** A screenshot after a transition shows where it ended, not what the user saw on the
-way; a recording shows that.
+way; a recording shows that. Each recording, with its frames, goes into a new folder of the run, so
+nothing is emptied before it.
 
 - iOS: `xcrun simctl io <device> recordVideo --codec=h264 <file> &`, wait for `Recording started`,
   touch, wait until nothing moves, then `kill -INT` the recorder and `wait` for it. Touch with the
@@ -137,11 +142,11 @@ way; a recording shows that.
 
 **Another version of the code.** A replay, and the version before the change where somebody compares
 with it — `--base` or `HEAD`, at the pull request levels the commit the change is checked from — is
-built in a folder of its own, never by changing the working tree:
+built in a folder of its own inside the run's folder, never by changing the working tree:
 `CodingStandards/templates/review/lib/export-version.sh <ref> <folder>` (or `WORKTREE` for a copy of
-the uncommitted work). Once nobody in the run needs a copy any more, the copy and its builds are
-deleted, and the reports and logs cited as evidence are kept with the run's other evidence;
-recordings and frames stay until the task is in the base branch.
+the uncommitted work). Once nobody in the run needs a copy any more, `tidy.sh --copy <folder>`
+removes it with its builds; recordings and frames stay until the task is in the base branch, when
+`tidy.sh <task>` removes them and keeps the reports, the logs and every file the report cites.
 
 ### 3. Challenge every pass
 
@@ -217,8 +222,8 @@ task — is a defect of this skill as well as of the code.
 - Take and release a platform with `device.sh`; build, install and run the app on the simulators,
   emulators and devices it holds, record the screen, cut frames
 - Start the testers and the agent of the challenge
-- Take another version of the code out into a folder of its own, and delete it and its builds once
-  the run no longer needs them
+- Take another version of the code out into a folder of its own inside the run's folder, and remove
+  it with `tidy.sh --copy` once the run no longer needs it
 - Write recordings, frames and reports under `.review/runs/` when the project has `.review/`, and
   otherwise under a temporary directory; write `qa/test-cases.md`; outside a project, correct this
   file, or `/next`, after a defect got past

@@ -80,7 +80,7 @@ the files and the commit message, and the commands only when asked.
   one who asked approves or dismisses it: once the fix is in, that wait goes to the user. What needs
   fixing goes back to the executor on the same branch, then `land.sh`, which adds a commit and
   updates the pull request, and a review run on it. At `merge` a conflict with the base branch is
-  the loop's: the `/next` session merges the base into the branch, never a rebase, then come
+  the loop's: `/next` merges the base in with `publish.sh --take-base`, never a rebase, then come
   `publish.sh`, a review run and `/qa` again; at `pr` the conflict goes to the user. A pull request
   closed without a merge, which is a person's no, and a task that would stack on another's unmerged
   commits go to the user: whether that work goes on is theirs. The same exit for the same reason

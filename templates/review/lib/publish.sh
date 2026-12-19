@@ -6,13 +6,14 @@
 # Runs FROM THE SUBMODULE and is deliberately NOT overridable by projects, for the
 # reason land.sh is not: it must not be widenable locally.
 #
-# It has no code path for commit, amend, --force, rebase, reset, stash or clean.
+# It has no code path for amend, --force, rebase, reset, stash or clean, and the one commit
+# it makes is the merge of the base branch into the branch of the task (--take-base).
 # It works only from a branch that is not protected, on a HEAD land.sh made for
 # this task. What a push adds to the remote must come from landings, and what a
 # merge takes into the base branch must be this task's alone, so the loop reaches
 # the base branch only through a pull request. The one branch it moves to is the
-# base branch, after a merge, by fast-forward; the one it deletes is task/<id>, once
-# that is merged.
+# base branch, after a merge, by fast-forward; the one it deletes is the head branch of the
+# pull request it merged, whatever its name, and never another.
 #
 # land.sh calls it after a commit at LANDING=push, pr and merge: it pushes, and at pr
 # and merge opens the pull request and sends what the records show is owed to it — the
@@ -26,19 +27,24 @@
 # At pr and merge, --check checks the merge contract and merges nothing; --merge, at
 # merge alone, checks it and merges the pull request with a squash.
 #
+# At merge, --take-base brings the base branch into the branch of the task where the two went
+# apart: it fetches the base and merges it in, with a merge commit, and pushes nothing. Where
+# they conflict it leaves the merge open, names the files, and, run again once they are
+# resolved and added, concludes it.
+#
 # Whenever it finds the pull request of the task merged — by its own --merge, or by a
 # person at pr — it writes down the checks /qa put off until after the merge
 # (.review/runs/after-merge-<task>/owed.json) and lists those that have no result yet.
 # No later task merges while one is missing (M10).
 #
 # Usage, from the project root:
-#   publish.sh --task-file <task.json> [--check | --merge]
+#   publish.sh --task-file <task.json> [--check | --merge | --take-base]
 #
 # Exit codes:
 #   0  done, as far as LANDING says; with --check, the pull request is ready to merge
 #   3  refused, with the reason on stderr
 #   5  waiting — the pull request stays as it is, and the reason and its URL are on
-#      stderr
+#      stderr; --take-base: the base branch conflicts with the work, in the files named
 #   75 GitHub gives no answer: nothing more was sent, and the output lists what is owed,
 #      in the order publish.sh alone sends it when it answers; meanwhile the work, land.sh,
 #      review.sh and /qa go on here. The merge is never kept: --check and --merge check
@@ -62,6 +68,7 @@ while [ $# -gt 0 ]; do
     --task-file) require_value "--task-file" $#; TASK_FILE="$2"; shift 2 ;;
     --check)     MODE=check; shift ;;
     --merge)     MODE=merge; shift ;;
+    --take-base) MODE=take-base; shift ;;
     *) echo "unknown argument: $1" >&2; exit 1 ;;
   esac
 done
@@ -114,6 +121,8 @@ waits_for_github() {
   if [ "$MODE" = publish ]; then
     turn loop "${2:-go on here: the work, land.sh, autotests.sh, review.sh and /qa need no "\
 "GitHub; run publish.sh alone when it answers}"
+  elif [ "$MODE" = take-base ]; then
+    turn loop "go on here; when it answers, run publish.sh --take-base again"
   else
     echo "   The merge is never kept: publish.sh --$MODE then checks the whole contract anew." >&2
     turn loop "${2:-go on here: the work, land.sh, autotests.sh, review.sh and /qa need no "\
@@ -139,6 +148,10 @@ if [ "$MODE" != publish ]; then
   [ "$MODE$LANDING" != mergepr ] || \
     refuse "LANDING=pr in $CONFIG: publish.sh merges nothing there, and --check says whether "\
 "the pull request is ready" user:only-theirs "the merge, with squash"
+  [ "$MODE" != take-base ] || [ "$LANDING" = merge ] || \
+    refuse "LANDING=$LANDING in $CONFIG: publish.sh merges the base branch into the branch of a "\
+"task at merge alone" loop "go on: the pull request stays as it is, and the task's report says "\
+"that the base branch went on"
 fi
 
 task_id_names_branch "$TASK_ID" || \
@@ -191,6 +204,50 @@ if [ -n "$UNLANDED" ]; then
     refuse "$UNLANDED" loop "land the task: land.sh commits on top of them and takes them in"
   refuse "$UNLANDED" \
     user:only-theirs "push or move them: the loop publishes only what its landings made"
+fi
+
+# ---------------------------------------------------------------------------
+# --take-base: the base branch, as just fetched, merged into the branch of the task. A merge
+# and nothing else: what conflicts stays in the tree for the agent to resolve, and the merge
+# this command began is the only one it concludes.
+# ---------------------------------------------------------------------------
+
+if [ "$MODE" = take-base ]; then
+  BASE_TIP="$(git rev-parse --verify -q "refs/remotes/$REMOTE/$BASE^{commit}")" || \
+    fail "refs/remotes/$REMOTE/$BASE is no commit here"
+  AFTER_IT="then publish.sh, the autotests, a review and /qa again"
+  conflicts_wait() {
+    local files
+    files="$(git ls-files -u -z | tr '\0' '\n' | cut -f 2- | sort -u | tr '\n' ' ')"
+    [ -z "$files" ] || \
+      waiting "$BASE conflicts with $BRANCH in: ${files% }. The merge is left open in the tree" \
+        loop "resolve each of them in its file and git add it, then run publish.sh --take-base "\
+"again: it concludes the merge; $AFTER_IT"
+  }
+  MERGING="$(git rev-parse --verify -q MERGE_HEAD)"
+  if [ -n "$MERGING" ]; then
+    git merge-base --is-ancestor "$MERGING" "$BASE_TIP" || \
+      refuse "a merge of a commit that is not of $REMOTE/$BASE is open on $BRANCH ($MERGING): "\
+"publish.sh concludes only a merge of the base branch" \
+        loop "conclude or leave that merge, which this command did not begin, then run this again"
+    conflicts_wait
+    git commit -q --no-edit >&2 || \
+      fail "the merge of $BASE into $BRANCH could not be concluded; git says why above"
+  fi
+  if ! git merge-base --is-ancestor "$BASE_TIP" HEAD; then
+    git merge -q --no-ff --no-edit -m "Merge $BASE into $BRANCH" "$BASE_TIP" >&2
+    conflicts_wait
+    git merge-base --is-ancestor "$BASE_TIP" HEAD || \
+      fail "$BASE was not merged into $BRANCH; git says why above" \
+        loop "where it names work that is not committed, land it with land.sh; then run "\
+"publish.sh --take-base again"
+  elif [ -z "$MERGING" ]; then
+    echo "$BRANCH has all of $BASE as $REMOTE has it: nothing to merge"
+    exit 0
+  fi
+  echo "merged $BASE into $BRANCH, with a merge commit: $(git log -1 --format=%h)"
+  turn loop "$AFTER_IT"
+  exit 0
 fi
 
 # ---------------------------------------------------------------------------
@@ -274,7 +331,7 @@ finish_on_base() {
   fi
   # Not -D, which is a force: after a squash the branch is in no commit of the base, but
   # its upstream still names the head that was merged.
-  if [ "$BRANCH" = "task/$TASK_ID" ] && git show-ref --verify --quiet "refs/heads/$BRANCH"; then
+  if git show-ref --verify --quiet "refs/heads/$BRANCH"; then
     git branch -q -d "$BRANCH" || echo "$BRANCH stays here: git would not delete it"
   fi
   echo "merged $TASK_ID: $PR_URL into $BASE, with the standards $(standards_version) in its "\
@@ -745,14 +802,13 @@ fi
 
 # ---------------------------------------------------------------------------
 # 5. Merge: a squash of the head checked here, so the base branch gets one commit per
-#    task, whose message carries the audit trailers. Only the branch of the task goes
-#    with it: any other branch is someone's.
+#    task, whose message carries the audit trailers. Only the head branch of this pull
+#    request goes with it, whatever its name: any other branch is someone's.
 # ---------------------------------------------------------------------------
 
 MERGE_ARGUMENTS=(--repo "$REPOSITORY" --squash --match-head-commit "$HEAD_COMMIT"
                  --subject "$TASK_ID: $(jq -r '.title // .id' "$TASK_FILE")"
-                 --body "$(squash_trailers "$TASK_FILE" "$PR_URL")")
-[ "$BRANCH" != "task/$TASK_ID" ] || MERGE_ARGUMENTS+=(--delete-branch)
+                 --body "$(squash_trailers "$TASK_FILE" "$PR_URL")" --delete-branch)
 
 if ! MERGE_OUTPUT="$(gh pr merge "$PR_URL" "${MERGE_ARGUMENTS[@]}" 2>&1)"; then
   # gh tidies up after the merge, and can fail there with the pull request already
@@ -771,11 +827,12 @@ if ! MERGE_OUTPUT="$(gh pr merge "$PR_URL" "${MERGE_ARGUMENTS[@]}" 2>&1)"; then
   if [ "$PR_STATE" != "MERGED" ]; then
     [ "$(printf '%s' "$PR_AFTER" | jq -r '.mergeable' 2>/dev/null)" != "CONFLICTING" ] || \
       waiting "gh did not merge $PR_URL: $MERGE_OUTPUT" \
-        loop "merge $BASE into $BRANCH, a merge and never a rebase: the pull request conflicts "\
-"with it; then publish.sh, the autotests, a review and /qa again"
+        loop "merge $BASE into $BRANCH with publish.sh --take-base, a merge and never a rebase: "\
+"the pull request conflicts with it; then publish.sh, the autotests, a review and /qa again"
     waiting "gh did not merge $PR_URL: $MERGE_OUTPUT" \
-      loop "gh's reason is above; where it is that $BASE went on, merge $BASE into $BRANCH, then "\
-"publish.sh, the autotests, a review and /qa again; otherwise run publish.sh --merge again once "\
+      loop "gh's reason is above; where it is that $BASE went on, merge $BASE into $BRANCH with "\
+"publish.sh --take-base, then publish.sh, the autotests, a review and /qa again; otherwise run "\
+"publish.sh --merge again once "\
 "the reason no longer holds"
   fi
   echo "gh merged $PR_URL and did not finish tidying up, "\
