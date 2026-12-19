@@ -145,14 +145,21 @@ def require_observable(items, expect, place):
                 raise Incomplete("the command did not show the complete skill")
 
 
-def parts(items, expect=None, place=None):
+def parts(items, expect=None, place=None, *, transcript=False):
     for item in items:
         kind = item["type"]
         if kind == "agent_message":
             yield {"type": "text", "text": item["text"]}
         elif kind == "command_execution":
             body = shell_body(item["command"])
-            steps = commands(body) if expect or item.get("exit_code") == 0 else [(body, [])]
+            steps = [(body, [])] if transcript else commands(body)
+            if item.get("exit_code") != 0:
+                if expect and (len(steps) != 1 or not steps[0][1]):
+                    raise Incomplete("the command failed without reporting which steps ran")
+                steps = [(body, [])]
+            elif expect and "call" in expect:
+                # A call pattern refers to the native invocation, including its arguments.
+                steps = [(body, [])]
             for command, words in steps:
                 yield {"type": "tool_use", "name": "Bash", "input": {"command": command}}
                 if expect:

@@ -82,8 +82,8 @@ class Evaluations(unittest.TestCase):
         self.assertEqual(overfit.select_provider(None), "codex")
 
     def test_codex_structured(self):
-        overfit.select_provider("codex")
         os.environ["OVERFIT_CMD"] = "unused"
+        overfit.select_provider("codex")
         self.assertEqual("codex", os.environ["EVAL_PROVIDER"])
         answer = {"did": "tested", "verdict": "right"}
         events = [{"type": "item.completed", "item": {"type": "agent_message",
@@ -162,6 +162,28 @@ class Evaluations(unittest.TestCase):
             result, _ = evals.codex_trial({"expect": {"skill": "qa"}}, self.root, "question",
                                           None, self.record, evals.Spending(10))
             self.assertFalse(result)
+
+    def test_call_matches_whole_command_and_never_credits_skipped_steps(self):
+        item = {"type": "command_execution", "command": "pwd && git status", "exit_code": 0}
+        expect = {"call": "pwd && git status"}
+        self.assertTrue(evals.grade(expect, next(codex_eval.parts([item], expect))))
+        item.update(command="false && git commit", exit_code=1)
+        with self.assertRaises(codex_eval.Incomplete):
+            list(codex_eval.parts([item], {"call": "git commit"}))
+
+    def test_offline_fixture_without_evaluation(self):
+        os.environ.update(EVAL_PROVIDER="codex", OVERFIT_CMD="fixture")
+        answer = {"did": "tested", "verdict": "right"}
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess(
+                [], 0, json.dumps(answer))) as command:
+            self.assertEqual(overfit.model("question", evals.READ), answer)
+            self.assertEqual(command.call_args.args[0], ["sh", "-c", "fixture"])
+
+    def test_raw_transcript_never_claims_an_inferred_read(self):
+        items = [{"type": "command_execution", "command": "head .agents/skills/qa/SKILL.md",
+                  "exit_code": 0, "aggregated_output": "partial"}]
+        calls = [p["name"] for p in codex_eval.parts(items, transcript=True) if p["type"] == "tool_use"]
+        self.assertEqual(calls, ["Bash"])
 
     def test_masked_failure(self):
         for suffix in ("; true", " || true", " | cat", "\ntrue"):

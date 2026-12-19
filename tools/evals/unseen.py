@@ -493,7 +493,12 @@ def main():
             sys.exit(3)
     passed = pathlib.Path(ROOT / git("rev-parse", "--git-common-dir")) / "unseen"
     passed.mkdir(exist_ok=True)
-    (passed / git("rev-parse", "HEAD^{tree}")).write_text(str(issue) + "\n")
+    tree = git("rev-parse", "HEAD^{tree}")
+    receipt = f"{issue}\nprovider={provider}\n"
+    (passed / provider).mkdir(exist_ok=True)
+    (passed / provider / tree).write_text(receipt)
+    # The merge hook looks for this tree, regardless of which provider passed it.
+    (passed / tree).write_text(receipt)
     print("PASSED — kept for this tree")
 
 

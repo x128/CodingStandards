@@ -96,6 +96,9 @@ def provider():
 
 
 def select_provider(name):
+    # The standalone offline loop tests supply a fixture via OVERFIT_CMD. An actual
+    # evaluation chooses its own readers, including every subprocess it starts.
+    os.environ.pop("OVERFIT_CMD", None)
     os.environ["EVAL_PROVIDER"] = name or provider()
     return provider()
 
@@ -103,13 +106,13 @@ def select_provider(name):
 def model(question, schema, tools="", folder=None):
     """What a model with no other context answers, in the form of the schema; it may read the
     folder where `tools` says so."""
-    if provider() == "codex":
+    command = os.environ.get("OVERFIT_CMD")
+    if not command and provider() == "codex":
         import codex_eval
         try:
             return codex_eval.answer(question, schema, tools, folder)
         except codex_eval.Incomplete as error:
             no_verdict(str(error))
-    command = None if "EVAL_PROVIDER" in os.environ else os.environ.get("OVERFIT_CMD")
     command = ["sh", "-c", command] if command else [
         os.environ.get("CLAUDE", "claude"), "-p", "--model", "opus", "--tools", tools, "--safe-mode",
         "--no-session-persistence", "--system-prompt", "You answer with the JSON asked for.",

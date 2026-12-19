@@ -162,7 +162,7 @@ def codex_trial(case, place, say, model, transcript, spending):
         items, usage = codex_eval.run(say, place, model)
     except codex_eval.Incomplete as error:
         overfit.no_verdict(str(error))
-    parts = list(codex_eval.parts(items))
+    parts = list(codex_eval.parts(items, transcript=True))
     event = {"type": "assistant", "provider": "codex", "message": {"content": parts,
              "usage": usage}}
     transcript.write_text(json.dumps(event, ensure_ascii=False) + "\n")
