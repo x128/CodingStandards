@@ -681,6 +681,12 @@ start_run() {
           because: ($because | or_null), cases: $cases,
           user_decided: (if $user_decided then true else null end)} + $more' \
     >"$RUN_DIR/meta.json" || exit 1
+  # While the run goes on, which process it is, of which copy: stop.sh ends that one alone.
+  jq -n --argjson pid "$$" --arg started "$(process_started "$$")" \
+    --arg root "$(git rev-parse --show-toplevel)" \
+    '{pid: $pid, pid_started: $started, root: $root}' >"$RUN_DIR/running.json" || exit 1
+  # A run that is stopped ends by its own way out, as stopped: its end is recorded so.
+  trap 'exit 143' TERM
 }
 
 # in_meta <run> <options of jq> <filter>: changes the record of a run.
@@ -704,6 +710,7 @@ STAGE=""
 END=""
 record_end() {
   local more="${2:-}"
+  rm -f "$RUN_DIR/running.json"
   in_meta "$RUN_DIR" --arg ending "${END:-error}" --argjson exit "$1" --arg stage "$STAGE" \
     --argjson more "${more:-null}" \
     '.end = $ending | .exit = $exit | .stage = (if $stage == "" then null else $stage end) | . + $more'

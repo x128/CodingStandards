@@ -207,6 +207,10 @@ into the assistant's memory, which the next session does not have: how the produ
 the requirements; how its code is made, into `AGENTS.md`; how you worked by these standards, into an
 issue with `/reflect`.
 
+**What the loop started** its scripts end, never `pkill` or `simctl delete`: `stop.sh` a run of the
+autotests or the review that hangs and each process recorded with `stop.sh --started <pid>`,
+`device.sh off` a device, `device.sh delete ios` the simulators the checks created.
+
 ### Rules
 
 - `--dry-run` runs every step with `land.sh --dry-run`, to show the files and the message that
@@ -228,14 +232,13 @@ issue with `/reflect`.
 - Read the requirements, the plan, the tracker, the diff, source files, `.review/**` and the
   standards
 - Run `setup-check.sh`, `gates.sh`, `autotests.sh`, `review.sh`, `land.sh`, `publish.sh`,
-  `pr-post.sh`, `device.sh`, `update.sh`, tests and linters
+  `pr-post.sh`, `device.sh`, `stop.sh`, `update.sh`, tests and linters
 - Start the `reviewer` and `maintainer` subagents; run `/qa`, `/qa --after-merge` for what a merged
   task owes, `/groom`, and `/policy` for an escalation answered the same way again
 - Write `.review/runs/**`, `.review/current-task.json` and `.review/decisions/*.jsonl`; the task's
   status, proposed tasks and the exit criteria of later tasks in the tracker; the task's `[x]` in
   the plan; in `--init`, the files of setup steps 1 to 6
-- Delete what the checks left under `.review/runs` and erase the simulators they created, and take
-  and release a platform with `device.sh`
+- Delete what the checks left under `.review/runs`
 - Git below the full cycle: read-only (`status`, `diff`, `log`, `show`, and `remote` in `--init`);
   `gh`: read-only (`pr view`, its comments and reviews included, `pr checks`, and `auth status` in
   `--init`)

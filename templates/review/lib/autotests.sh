@@ -119,7 +119,8 @@ e2e_gate() {
   trap 'stop_e2e_gate 130' INT
   wait "$GATE_PID"
   set -- $?
-  trap - TERM INT
+  trap 'exit 143' TERM
+  trap - INT
   e2e_took "${E2E_STARTED[@]}" "$1"
   return "$1"
 }

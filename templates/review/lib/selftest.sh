@@ -374,6 +374,84 @@ holds "and the words it is handed over with are printed, with where the findings
   grep -qF "Much of it may be wrong" "$WORK/run.log"
 holds "the findings handed over are the accepted ones of that run" \
   test -s "$(sed -n 's/.*word for word, with \(.*approved\.json\):$/\1/p' "$WORK/run.log")"
+# stop.sh ends the run that this copy started, by the record the run made of itself, with the
+# processes that descend from it. The record of another copy, and one whose number another
+# process has now or whose process is gone, end nothing.
+stop() {
+  "$LIB_DIR/stop.sh" >"$WORK/stop.log" 2>&1
+  check "$1" "$2" "$3" $? "$WORK/stop.log"
+}
+stop "with no run going on stop.sh stops nothing" 0 \
+  "── no run of the autotests or the review that this copy started goes on"
+printf '{"id": "T-150", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
+'"exit_criteria": []}' >.review/T-150.json
+REVIEWER_CMD="sleep 300 #" MAINTAINER_CMD="cat $WORK/maintainer.json #" \
+  "$WORK/pass.sh" --task-file .review/T-150.json >"$WORK/run.log" 2>&1 &
+pass_pid=$!
+tenths=0
+until grep -q "── reviewer" "$WORK/run.log" 2>/dev/null && pgrep -P "$pass_pid" >/dev/null; do
+  tenths=$((tenths + 1))
+  [ "$tenths" -lt 600 ] || fail_setup "the review that stop.sh ends did not start"
+  sleep 0.1
+done
+stopped_run="$(newest_run)"
+reviewer_pid="$(pgrep -P "$pass_pid" | head -n 1)"
+sleep 300 &
+other_pid=$!
+sleep 300 &
+reused_pid=$!
+(. "$LIB_DIR/common.sh"
+ mkdir -p .review/runs/of-another .review/runs/reused .review/runs/gone
+ jq -n --argjson pid "$other_pid" --arg started "$(process_started "$other_pid")" \
+   '{pid: $pid, pid_started: $started, root: "/elsewhere/project"}' \
+   >.review/runs/of-another/running.json
+ jq -n --argjson pid "$reused_pid" --arg root "$repository" \
+   '{pid: $pid, pid_started: "Mon Jan  1 00:00:00 2001", root: $root}' \
+   >.review/runs/reused/running.json
+ jq -n --arg root "$repository" '{pid: 99999999, pid_started: "Mon Jan  1 00:00:00 2001",
+   root: $root}' >.review/runs/gone/running.json) || fail_setup "the records stop.sh must pass"
+stop "stop.sh ends the review that this copy started" 0 "── stopped $stopped_run: process $pass_pid"
+says "and what follows is the loop's" "   The loop goes on: go on: a run of the autotests or the" \
+  "$WORK/stop.log"
+wait "$pass_pid"
+holds "the run is ended, and the agent it had started with it" eval \
+  '! kill -0 "$pass_pid" 2>/dev/null && ! kill -0 "$reviewer_pid" 2>/dev/null'
+record_ended() { [ "$(jq -r '.exit' "$stopped_run/meta.json")" = 143 ]; }
+holds "it went out by its own way: its end is recorded, as stopped" record_ended
+says "and its next step said" "   The loop goes on: " "$WORK/run.log"
+holds "its record of a run that goes on is taken away" test ! -e "$stopped_run/running.json"
+holds "the process in the record of another copy goes on, and the record stays" eval \
+  'kill -0 "$other_pid" && [ -f .review/runs/of-another/running.json ]'
+holds "a number that another process has now is not that run: the process goes on" \
+  kill -0 "$reused_pid"
+holds "the records of this copy that name no run any more are taken away" eval \
+  '[ ! -e .review/runs/reused/running.json ] && [ ! -e .review/runs/gone/running.json ]'
+never_says "and only the one run was stopped" "of-another" "$WORK/stop.log"
+kill "$other_pid" "$reused_pid" 2>/dev/null
+wait "$other_pid" "$reused_pid" 2>/dev/null
+rm -rf .review/runs/of-another .review/runs/reused .review/runs/gone .review/T-150.json
+stop "and then nothing is left to stop" 0 \
+  "── no run of the autotests or the review that this copy started goes on"
+# A process that a check started in the background is ended the same way, once the check
+# recorded it: by its number and when it started, never by a name.
+sleep 300 &
+recorder_pid=$!
+sleep 300 &
+unrecorded_pid=$!
+"$LIB_DIR/stop.sh" --started "$recorder_pid" >"$WORK/stop.log" 2>&1
+check "stop.sh --started records a process a check of this copy started" 0 \
+  "── process $recorder_pid is recorded as started by this copy" $? "$WORK/stop.log"
+"$LIB_DIR/stop.sh" --started 99999999 >"$WORK/stop.log" 2>&1
+check "a process that is not there is not recorded" 1 "STOP — no process 99999999 goes on" $? \
+  "$WORK/stop.log"
+stop "stop.sh ends the process that was recorded" 0 \
+  "── stopped .review/runs/started-$recorder_pid: process $recorder_pid"
+wait "$recorder_pid" 2>/dev/null
+holds "it is ended, and one that nobody recorded goes on" eval \
+  '! kill -0 "$recorder_pid" 2>/dev/null && kill -0 "$unrecorded_pid"'
+holds "and its record is gone with its folder" test ! -e ".review/runs/started-$recorder_pid"
+kill "$unrecorded_pid" 2>/dev/null
+wait "$unrecorded_pid" 2>/dev/null
 review "an escalated finding waits for an answer" 4 "escalated         : 1" \
   "$(finding '"bug"')" "$(verdict '"escalate"' needs-judgment)"
 review "a category outside the schema fails closed" 1 "reviewer output does not match" \
@@ -1839,6 +1917,20 @@ if runs_still "$harness_pid"; then
 else
   echo "ok    and stops its tests"
 fi
+# stop.sh ends the run by the record the run made of itself: the same way out, the platform
+# given back, its tests stopped.
+: >"$WORK/stamps"
+E2E_SLEEP=30 E2E_STAMPS="$WORK/stamps" held_start "$repository" "$WORK/run.log" --again
+stamped "android start" || fail_setup "the tests of the run stop.sh ends did not start"
+harness_pid="$(awk '$2 == "start" { print $3; exit }' "$WORK/stamps")"
+"$LIB_DIR/stop.sh" >"$WORK/stop.log" 2>&1
+check "stop.sh ends a run of the autotests while its tests go on" 0 "── stopped .review/runs/" $? \
+  "$WORK/stop.log"
+wait "$held_pid"
+holds "the platform is given back" test ! -e "$holds/android.lock"
+holds "its tests are stopped" eval '! runs_still "$harness_pid"'
+record_holds "and the run recorded its end, as stopped" "$(newest_run)/meta.json" '.exit == 143'
+says "with its next step" "   The loop goes on: " "$WORK/run.log"
 rm -f "$WORK/reviewer-ran"
 : >"$WORK/a-file"
 DEVICE_LOCK_DIR="$WORK/a-file/devices" held_review "$repository" "$WORK/run.log" --again
@@ -2000,6 +2092,15 @@ check "device.sh release gives the platform back" 0 "── android: given back"
 device "$repository" "$WORK/device-take.log" take ios android
 check "device.sh take holds several platforms" 0 "── ios: held for this copy" $? \
   "$WORK/device-take.log"
+# A device is switched off only where this copy recorded that it booted it (device.sh booted):
+# one that another task or another copy booted, or that every task shares, is left as it is.
+device "$repository" "$WORK/device-booted.log" booted android android emulator-5558
+check "device.sh booted records a device this copy booted" 0 \
+  "── android: emulator-5558 is recorded as booted by this copy" $? "$WORK/device-booted.log"
+device "$repository" "$WORK/device-booted.log" booted android android emulator-5556
+device "$repository" "$WORK/device-booted.log" booted android android emulator-5562
+device "$repository" "$WORK/device-booted.log" booted ios ios UDID-1
+device "$copy" "$WORK/device-booted.log" booted android android emulator-5570
 device "$repository" "$WORK/device-off.log" off android android emulator-5558
 check "device.sh off switches a device off while this copy holds its platform" 0 \
   "── android: switched off emulator-5558" $? "$WORK/device-off.log"
@@ -2007,6 +2108,46 @@ says "with adb" "adb -s emulator-5558 emu kill" "$WORK/device.log"
 device "$repository" "$WORK/device-off.log" off ios ios UDID-1
 check "and a simulator" 0 "── ios: switched off UDID-1" $? "$WORK/device-off.log"
 says "with simctl" "xcrun simctl shutdown UDID-1" "$WORK/device.log"
+cp "$WORK/device.log" "$WORK/device.log.before"
+for foreign in emulator-5554 emulator-5570 emulator-5558; do
+  device "$repository" "$WORK/device-off.log" off android android "$foreign"
+  check "off refuses $foreign, which this copy did not record or has switched off" 1 \
+    "android: $foreign is not a device this copy recorded as booted" $? "$WORK/device-off.log"
+done
+says "it is left as it is, and the loop goes on" \
+  "   The loop goes on: go on: it is not this run's device and is left as it is" \
+  "$WORK/device-off.log"
+holds "and nothing is switched off" cmp -s "$WORK/device.log" "$WORK/device.log.before"
+device "$repository" "$WORK/device-off.log" off android
+check "off with no device switches off what this copy booted" 0 \
+  "── android: switched off emulator-5556" $? "$WORK/device-off.log"
+says "each of them" "── android: switched off emulator-5562" "$WORK/device-off.log"
+never_says "and never the device another copy booted" "emulator-5570" "$WORK/device.log"
+never_says "nor one nobody recorded" "emulator-5554" "$WORK/device.log"
+holds "the record of the other copy stays" grep -qsF emulator-5570 "$holds"/android.booted.*
+device "$repository" "$WORK/device-off.log" off android
+check "and once more there is nothing of this copy to switch off" 0 \
+  "── android: this copy recorded no device as booted: nothing is switched off" $? \
+  "$WORK/device-off.log"
+rm -f "$holds"/android.booted.* "$WORK/device.log.before"
+# A simulator is deleted only where this copy recorded that it created it (device.sh created).
+device "$repository" "$WORK/device-created.log" created ios UDID-MADE
+check "device.sh created records a simulator this copy created" 0 \
+  "── ios: UDID-MADE is recorded as created by this copy" $? "$WORK/device-created.log"
+device "$copy" "$WORK/device-created.log" created ios UDID-OTHER
+device "$copy" "$WORK/device-delete.log" delete ios
+check "delete refuses where this copy does not hold the platform" 1 \
+  "nothing is deleted" $? "$WORK/device-delete.log"
+device "$repository" "$WORK/device-delete.log" delete ios
+check "device.sh delete deletes the simulators this copy created" 0 "── ios: deleted UDID-MADE" \
+  $? "$WORK/device-delete.log"
+says "with simctl" "xcrun simctl delete UDID-MADE" "$WORK/device.log"
+never_says "and never the simulator another copy created" "UDID-OTHER" "$WORK/device.log"
+device "$repository" "$WORK/device-delete.log" delete ios
+check "and once more there is nothing of this copy to delete" 0 \
+  "── ios: this copy recorded no simulator as created: nothing is deleted" $? \
+  "$WORK/device-delete.log"
+rm -f "$holds"/ios.created.*
 held_before="$(held_until android)"
 device "$repository" "$WORK/device-take.log" take android --minutes 90
 held_after="$(held_until android)"
@@ -2079,6 +2220,69 @@ fi
 kill "$holder_pid" 2>/dev/null
 wait "$holder_pid" 2>/dev/null
 rm -rf "$holds/ios.lock" "$holds/android.lock"
+# A take that still waits is ended by a release of its own copy: the process the take recorded.
+# The take of another copy that waits for the same platform goes on, and so does the holder.
+printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nE2E_WAIT=120\n' >.review/land.conf
+sleep 300 &
+holder_pid=$!
+hold_by_another 600 "$holder_pid"
+waits_in() {
+  local tenths=0
+  until grep -q "android: waiting — held by" "$1" 2>/dev/null; do
+    tenths=$((tenths + 1))
+    [ "$tenths" -lt 300 ] || return 1
+    sleep 0.1
+  done
+}
+device "$repository" "$WORK/device-take.log" take android &
+take_pid=$!
+device "$copy" "$WORK/device-take-copy.log" take android &
+other_take_pid=$!
+waits_in "$WORK/device-take.log" && waits_in "$WORK/device-take-copy.log" \
+  || fail_setup "the takes that wait for a held platform"
+device "$repository" "$WORK/device-release.log" release android
+check "device.sh release ends the take of its copy that still waits" 0 \
+  "── android: the take of this copy that waited for it is ended (process " $? \
+  "$WORK/device-release.log"
+wait "$take_pid"
+check "the take ends as stopped, and taking again is the loop's" 143 \
+  "   The loop goes on: go on: take the platform again when a check needs it" $? \
+  "$WORK/device-take.log"
+holds "the take of another copy waits on" kill -0 "$other_take_pid"
+holds "the one who holds the platform goes on, and holds it" test \
+  "$(jq -r '.root' "$holds/android.lock/holder" 2>/dev/null)" = /elsewhere/project \
+  -a -n "$(ps -o pid= -p "$holder_pid")"
+device "$repository" "$WORK/device-release.log" release android
+check "with no take waiting, release behaves as before" 1 \
+  "android is held by .review/runs/elsewhere of /elsewhere/project since " $? \
+  "$WORK/device-release.log"
+holds "and still the take of another copy waits on" kill -0 "$other_take_pid"
+device "$copy" "$WORK/device-release.log" release android
+wait "$other_take_pid" 2>/dev/null
+none_waits() { ! ls "$holds"/android.waiting.* >/dev/null 2>&1; }
+holds "no record of a waiting take is left" none_waits
+# Where a check of this copy holds the platform, its release gives the hold back and ends no
+# take: a take of the same copy that still waits, a tester after the first, gets the platform.
+device "$repository" "$WORK/device-take.log" take android &
+take_pid=$!
+waits_in "$WORK/device-take.log" || fail_setup "the take of a second tester that waits"
+jq -n --arg root "$repository" '{pid: 1, pid_started: "", root: $root, who: "a check by hand",
+    kind: "agent", since: (now | floor), until: ((now | floor) + 600)}' \
+  >"$holds/android.lock/holder.new" \
+  && mv "$holds/android.lock/holder.new" "$holds/android.lock/holder" \
+  || fail_setup "the hold of the first tester of this copy"
+device "$repository" "$WORK/device-release.log" release android
+check "where this copy holds the platform, release gives it back" 0 "── android: given back" $? \
+  "$WORK/device-release.log"
+never_says "and ends no take that waits" "is ended" "$WORK/device-release.log"
+wait "$take_pid"
+check "the take of the same copy that waited then gets the platform" 0 \
+  "── android: held for this copy of the project until " $? "$WORK/device-take.log"
+device "$repository" "$WORK/device-release.log" release android
+holds "and no record of a waiting take is left" none_waits
+kill "$holder_pid" 2>/dev/null
+wait "$holder_pid" 2>/dev/null
+rm -rf "$holds/android.lock"
 mkdir -p "$holds/android.lock" && \
   jq -n --argjson until "$(( $(date +%s) - 5 ))" \
     '{pid: 1, pid_started: "", root: "/elsewhere/project", who: "a check by hand",
@@ -2123,6 +2327,7 @@ else
   echo "FAIL  and makes no hold: $holds/android.lock is there"
   FAILURES=$((FAILURES + 1))
 fi
+device "$repository" "$WORK/device-booted.log" booted android android emulator-5560
 device "$repository" "$WORK/device-off.log" off android android emulator-5560
 check "and switches a device off with no hold" 0 "── android: switched off emulator-5560" $? \
   "$WORK/device-off.log"
