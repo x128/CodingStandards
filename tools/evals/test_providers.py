@@ -238,6 +238,27 @@ class Evaluations(unittest.TestCase):
             with self.assertRaises(codex_eval.Incomplete):
                 list(codex_eval.parts([item], {"skill": "qa"}, self.root))
 
+    def test_mcp_skill_evidence_on_raw_user_message(self):
+        item = {"type": "mcp_tool_call", "server": "files", "tool": "read",
+                "arguments": {"path": "alias"}, "result": {"content": [
+                    {"type": "text", "text": "---\nname: qa"}]}}
+        for expect, expected in [({"skill": "qa"}, True), ({"no_skill": ["qa"]}, False)]:
+            with patch.object(codex_eval, "run", return_value=([item], {})) as run:
+                right, _ = evals.codex_trial({"expect": expect}, self.root, "original question",
+                                             None, self.record, evals.Spending(10))
+                self.assertIs(right, expected)
+                self.assertEqual(run.call_args.args[0], "original question")
+
+    def test_legacy_fixture_metadata_only(self):
+        schema = {"type": "object", "required": ["right"], "additionalProperties": False,
+                  "properties": {"right": {"type": "boolean"}}}
+        data = {"right": True, "extra": "legacy"}
+        self.assertEqual(overfit.checked(data, schema, fixture=True), data)
+        with self.assertRaises(overfit.NoVerdict):
+            overfit.checked(data, schema)
+        with self.assertRaises(overfit.NoVerdict):
+            overfit.checked({"right": 2}, schema, fixture=True)
+
     def test_masked_failure(self):
         for suffix in ("; true", " || true", " | cat", "\ntrue"):
             self.assertEqual([], list(self.skills("cat .agents/skills/qa/SKILL.md" + suffix)))

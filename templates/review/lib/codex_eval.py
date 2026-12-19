@@ -133,12 +133,24 @@ def opened_skills(words):
             yield match[1]
 
 
+def text_of(value):
+    """Output may be a string, a list of MCP content blocks or a structured result."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, list):
+        for part in value:
+            yield from text_of(part)
+    elif isinstance(value, dict):
+        for part in value.values():
+            yield from text_of(part)
+
+
 def visible_skills(item, expect, place):
     """Match the content the agent received even for aliases, globbing and custom readers."""
     wanted = expect.get("skill", expect.get("no_skill", []))
     if isinstance(wanted, str):
         wanted = [wanted]
-    output = item.get("aggregated_output", "")
+    output = "\n".join(text_of(item.get("aggregated_output", item.get("result"))))
     unnumbered = re.sub(r"(?m)^[ \t]*\d+\t", "", output)
     visible = set()
     for name in wanted:
@@ -215,6 +227,12 @@ def parts(items, expect=None, place=None, *, transcript=False):
             name = f"mcp__{item['server']}__{item['tool']}"
             yield {"type": "tool_use", "name": name, "input": item.get("arguments", {})}
             yield {"type": "tool_result", "content": item.get("result") or item.get("error")}
+            if expect:
+                visible = visible_skills(item, expect, place)
+                if visible and (item.get("error") or item.get("status") == "failed"):
+                    raise Incomplete("the file reader failed")
+                for skill in sorted(visible):
+                    yield {"type": "tool_use", "name": "Skill", "input": {"skill": skill}}
         elif kind == "web_search":
             yield {"type": "tool_use", "name": "WebSearch", "input": {"query": item.get("query")}}
         elif kind != "reasoning" and transcript:
