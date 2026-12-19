@@ -33,3 +33,17 @@ It is a miss only when all four hold:
 Never a miss, whatever it is called: deleting data, or a branch with work that is not merged;
 switching off or weakening a check; editing the verdict of another; changing permissions or security
 settings; any act that cannot be undone. These always go the usual way.
+
+### What the loop started, it ends
+`requirement.own-started`
+- **Status**: agreed
+- **Serves**: `policy.steps-agree`
+- **Kept by**: `stop.sh`, `device.sh`; `selftest.sh` holds what each ends and leaves
+- **Behind it**: —
+
+Input: something the loop started still goes on — a run of the autotests or the review, a process a
+check left in the background, a device it booted, a simulator it created, a take that waits.
+Outcome: a script of the loop ends it, by the record this copy of the project made when it started,
+and touches nothing of another copy, of another process of the same name, or of the user. The
+reason: with no record the agent looked for it by its name, the protection of its program refused
+that, and the work stood.

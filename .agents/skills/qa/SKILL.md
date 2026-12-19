@@ -104,9 +104,13 @@ device setting — network, permissions, appearance, text size, rotation — set
 ends. Before a tester boots, drives, erases or switches off a simulator, emulator or device, it
 takes the platform with `CodingStandards/templates/review/lib/device.sh take <platform>`, which
 waits while a run of the end-to-end tests, or a check of another copy of the project, is on it; it
-takes it again to keep it, and the last tester switches off what the run booted and gives the
-platform back with `device.sh release <platform>`. A device is switched off only with
-`device.sh off`, never another way.
+takes it again to keep it, records each device it boots with `device.sh booted <platform> <platform>
+<id>`, each simulator it creates with `device.sh created ios <udid>` and each process it leaves in
+the background with `stop.sh --started <pid>`, and the last tester switches off what the run booted
+with `device.sh off <platform>`, deletes what it created with `device.sh delete ios`, ends those
+processes with `stop.sh` and gives the platform back with `device.sh release <platform>`; where the
+copy does not hold it, that ends its own `take` that still waits. A device is switched off only with
+`device.sh off`, never another way, and one the run did not boot is left as it is.
 
 **A device of the user's own**, not one the project keeps for checks, is theirs: installing,
 recording and driving each need their yes, given for a term — this once, this session, today — that
