@@ -4,7 +4,9 @@
 A case is a message of the user in a place: a small project that runs the loop, or the
 standards themselves; in a new session, or after the context was compacted. Each is tried
 several times in a folder of its own, and graded by tool calls or a blind reading for "must".
-A mechanical decision uses the first decisive call, once the provider completes successfully.
+A mechanical decision uses the first decisive call. A configured Claude turn cap ends the
+observation window. A call already observed still counts at that cap. An actual provider
+failure invalidates the run. Incomplete evidence without a decisive call is retried.
 
 Usage: tools/evals/evals.py <cases.json, or a folder of such files> [options]
   --standards <revision>   the standards to try: default HEAD; "." the working tree
@@ -290,7 +292,9 @@ def one_trial(case, template, model, transcript, seats, spending):
         if not answered or failed:
             return None, new
         if limited and process.returncode in (0, 1):
-            return "ended early", new
+            # A configured observation limit is distinct from a CLI outage. An objective
+            # call already occurred. No reader may infer a grade from a partial response.
+            return ("ended early" if verdict is None else verdict), new
         if not completed or process.returncode:
             return None, new
         if "must" in case["expect"]:

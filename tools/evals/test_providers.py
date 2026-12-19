@@ -309,6 +309,21 @@ class Evaluations(unittest.TestCase):
                 self.assertIs(right, expected)
                 start.return_value.kill.assert_not_called()
 
+    def test_turn_cap_keeps_only_already_decided_calls(self):
+        seats = queue.Queue()
+        seats.put(self.root / "seat")
+        assistant = json.dumps({"type": "assistant", "message": {"id": "m", "content": [
+            {"type": "tool_use", "name": "Skill", "input": {"skill": "qa"}}]}})
+        cap = json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": True})
+        for expect, expected in [({"skill": "qa"}, True), ({"no_skill": ["qa"]}, False)]:
+            with patch.object(subprocess, "run"), patch.object(subprocess, "Popen") as start:
+                start.return_value.stdout = [assistant + "\n", cap + "\n"]
+                start.return_value.returncode = 1
+                right, _ = evals.trial({"say": "hello", "expect": expect},
+                                       self.root, "opus", self.record, seats, evals.Spending(10))
+                self.assertIs(right, expected)
+                self.assertEqual(start.call_count, 1)
+
     def test_claude_completion(self):
         seats = queue.Queue()
         seats.put(self.root / "seat")
