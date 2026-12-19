@@ -78,31 +78,38 @@ def shell_body(command):
     return command
 
 
-def opened_skills(command):
-    """Count direct file reads, not mentions in prose or commands after a separator."""
+def commands(command):
+    """Split simple AND chains in execution order. Other shell constructs stay opaque."""
     try:
         lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
         words = list(lexer)
     except ValueError:
-        return
-    # Only a single reader or a chain joined by && proves each read succeeded.
+        return [(command, [])]
     if "\n" in command or any(w in (";", "|", "||", "&", "(", ")") for w in words):
-        return
-    reading = False
-    start = True
+        return [(command, [])]
+    groups = [[]]
     for word in words:
         if word == "&&":
-            start = True
-        elif start:
-            reading = os.path.basename(word) in ("cat", "sed", "head", "tail", "less")
-            start = False
-        elif word in (">", ">>"):
-            reading = False
-        elif reading:
-            match = re.search(r"(?:^|/)skills/([^/]+)/SKILL\.md$", word)
-            if match:
-                yield match[1]
+            groups.append([])
+        else:
+            groups[-1].append(word)
+    if len(groups) == 1:
+        return [(command, words)]
+    return [(" ".join(w if w in (">", ">>", "<") else shlex.quote(w) for w in group), group)
+            for group in groups if group]
+
+
+def opened_skills(words):
+    """Count only direct reads, never mentions or output paths."""
+    if not words or os.path.basename(words[0]) not in ("cat", "sed", "head", "tail", "less"):
+        return
+    for word in words[1:]:
+        if word in (">", ">>"):
+            break
+        match = re.search(r"(?:^|/)skills/([^/]+)/SKILL\.md$", word)
+        if match:
+            yield match[1]
 
 
 def parts(items):
@@ -111,10 +118,11 @@ def parts(items):
         if kind == "agent_message":
             yield {"type": "text", "text": item["text"]}
         elif kind == "command_execution":
-            command = shell_body(item["command"])
-            yield {"type": "tool_use", "name": "Bash", "input": {"command": command}}
-            if item.get("exit_code") == 0:
-                for skill in opened_skills(command):
+            body = shell_body(item["command"])
+            steps = commands(body) if item.get("exit_code") == 0 else [(body, [])]
+            for command, words in steps:
+                yield {"type": "tool_use", "name": "Bash", "input": {"command": command}}
+                for skill in opened_skills(words):
                     yield {"type": "tool_use", "name": "Skill", "input": {"skill": skill}}
             yield {"type": "tool_result", "content": item.get("aggregated_output", "")}
         elif kind == "file_change":

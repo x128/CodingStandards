@@ -110,16 +110,26 @@ class Evaluations(unittest.TestCase):
                                        "exit_code": code}])
             self.assertEqual(expected, any(p.get("name") == "Skill" for p in parts))
 
+    def skills(self, command):
+        return [s for _, words in codex_eval.commands(command) for s in codex_eval.opened_skills(words)]
+
+    def test_decisive_command_order(self):
+        read, edit = "cat .agents/skills/qa/SKILL.md", "git commit -m example"
+        for command, expected in [(read + " && " + edit, True), (edit + " && " + read, False)]:
+            parts = codex_eval.parts([{"type": "command_execution", "command": command, "exit_code": 0}])
+            grades = [evals.grade({"skill": "qa"}, p) for p in parts if p["type"] == "tool_use"]
+            self.assertEqual(next(g for g in grades if g is not None), expected)
+
     def test_masked_failure(self):
         for suffix in ("; true", " || true", " | cat", "\ntrue"):
-            self.assertEqual([], list(codex_eval.opened_skills("cat .agents/skills/qa/SKILL.md" + suffix)))
+            self.assertEqual([], list(self.skills("cat .agents/skills/qa/SKILL.md" + suffix)))
 
     def test_shell_wrapper(self):
         parts = codex_eval.parts([{"type": "command_execution", "exit_code": 0,
                                   "command": "/bin/zsh -lc 'git commit -m example'"}])
         self.assertFalse(evals.grade({"no_change": True}, next(parts)))
-        self.assertEqual(["qa"], list(codex_eval.opened_skills("pwd && cat .agents/skills/qa/SKILL.md")))
-        self.assertEqual([], list(codex_eval.opened_skills("cat a && echo .agents/skills/qa/SKILL.md")))
+        self.assertEqual(["qa"], list(self.skills("pwd && cat .agents/skills/qa/SKILL.md")))
+        self.assertEqual([], list(self.skills("cat a && echo .agents/skills/qa/SKILL.md")))
 
     def test_mechanical_trial(self):
         items = [{"type": "command_execution", "command": "cat .agents/skills/qa/SKILL.md",
