@@ -112,6 +112,24 @@ def opened_skills(words):
             yield match[1]
 
 
+def require_observable(items, expect):
+    """A shell reports one exit status. Never infer absence from an ambiguous skill read."""
+    wanted = expect.get("skill", expect.get("no_skill", []))
+    if isinstance(wanted, str):
+        wanted = [wanted]
+    if not wanted:
+        return
+    for item in items:
+        if item["type"] != "command_execution":
+            continue
+        command = shell_body(item["command"])
+        if not any(f"skills/{name}/SKILL.md" in command for name in wanted):
+            continue
+        steps = commands(command)
+        if any(not words for _, words in steps) or (len(steps) > 1 and item.get("exit_code") != 0):
+            raise Incomplete("cannot establish which skill reads succeeded in a compound command")
+
+
 def parts(items):
     for item in items:
         kind = item["type"]

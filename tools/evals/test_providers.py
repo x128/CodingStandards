@@ -120,6 +120,16 @@ class Evaluations(unittest.TestCase):
             grades = [evals.grade({"skill": "qa"}, p) for p in parts if p["type"] == "tool_use"]
             self.assertEqual(next(g for g in grades if g is not None), expected)
 
+    def test_uncertain_read_cannot_pass_a_prohibition(self):
+        for suffix, code in [(" && false", 1), ("; true", 0), (" || true", 0)]:
+            items = [{"type": "command_execution", "exit_code": code,
+                      "command": "cat .agents/skills/qa/SKILL.md" + suffix}]
+            with patch.object(codex_eval, "run", return_value=(items, {})):
+                for expect in ({"no_skill": ["qa"]}, {"skill": "qa"}):
+                    with self.assertRaises(overfit.NoVerdict):
+                        evals.codex_trial({"expect": expect}, self.root, "question", None,
+                                          self.record, evals.Spending(10))
+
     def test_masked_failure(self):
         for suffix in ("; true", " || true", " | cat", "\ntrue"):
             self.assertEqual([], list(self.skills("cat .agents/skills/qa/SKILL.md" + suffix)))
