@@ -110,6 +110,10 @@ class Evaluations(unittest.TestCase):
                                        "exit_code": code}])
             self.assertEqual(expected, any(p.get("name") == "Skill" for p in parts))
 
+    def test_masked_failure(self):
+        for suffix in ("; true", " || true", " | cat", "\ntrue"):
+            self.assertEqual([], list(codex_eval.opened_skills("cat .agents/skills/qa/SKILL.md" + suffix)))
+
     def test_shell_wrapper(self):
         parts = codex_eval.parts([{"type": "command_execution", "exit_code": 0,
                                   "command": "/bin/zsh -lc 'git commit -m example'"}])
@@ -130,8 +134,10 @@ class Evaluations(unittest.TestCase):
         seats = queue.Queue()
         seats.put(self.root / "seat")
         assistant = json.dumps({"type": "assistant", "message": {"id": "m", "content": []}})
+        error = json.dumps({"type": "assistant", "error": "failed", "message": {"id": "error",
+                            "content": [{"type": "tool_use", "name": "Skill", "input": {"skill": "qa"}}]}})
         success = json.dumps({"type": "result", "subtype": "success"})
-        for lines, code, expected in [([assistant], 0, None), ([assistant, success], 1, None),
+        for lines, code, expected in [([assistant], 0, None), ([assistant, error, success], 0, None), ([assistant, success], 1, None),
                                       ([assistant, success], 0, True)]:
             with patch.object(subprocess, "run"), patch.object(subprocess, "Popen") as start:
                 start.return_value.stdout = [line + "\n" for line in lines]

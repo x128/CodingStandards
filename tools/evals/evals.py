@@ -258,7 +258,7 @@ def one_trial(case, template, model, transcript, seats, spending):
             env={**os.environ, "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}, cwd=place, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, text=True)
         verdict, tokens, answered = None, {}, False
-        completed = limited = False
+        completed = limited = failed = False
         with open(transcript, "w") as kept:
             for line in process.stdout:
                 kept.write(line)
@@ -267,8 +267,13 @@ def one_trial(case, template, model, transcript, seats, spending):
                     limited = event.get("subtype") == "error_max_turns"
                     completed = event.get("subtype") == "success" and not event.get("is_error")
                 if event.get("type") == "assistant":
-                    answered = answered or not event.get("error")
+                    if event.get("error"):
+                        failed = True
+                        continue
+                    answered = True
                     tokens[event["message"]["id"]] = event["message"].get("usage", {})
+                if failed:
+                    continue
                 for call in calls_of(event):
                     if verdict is None:
                         verdict = grade(case["expect"], call)
@@ -279,7 +284,7 @@ def one_trial(case, template, model, transcript, seats, spending):
         new = sum(use.get("input_tokens", 0) + use.get("cache_creation_input_tokens", 0)
                   + use.get("output_tokens", 0) for use in tokens.values())
         spending.used += new
-        if not answered:
+        if not answered or failed or (verdict is not None and process.returncode not in (0, -9)):
             return None, new
         if verdict is None:
             if limited and process.returncode in (0, 1):

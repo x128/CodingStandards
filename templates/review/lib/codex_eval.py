@@ -86,14 +86,14 @@ def opened_skills(command):
         words = list(lexer)
     except ValueError:
         return
+    # Only a single reader or a chain joined by && proves each read succeeded.
+    if "\n" in command or any(w in (";", "|", "||", "&", "(", ")") for w in words):
+        return
     reading = False
     start = True
     for word in words:
-        if word in ("&&", ";", "|", "&"):
+        if word == "&&":
             start = True
-        elif word == "||":
-            # A successful compound command cannot prove which alternative ran.
-            break
         elif start:
             reading = os.path.basename(word) in ("cat", "sed", "head", "tail", "less")
             start = False
