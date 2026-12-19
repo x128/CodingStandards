@@ -130,6 +130,21 @@ class Evaluations(unittest.TestCase):
             self.assertEqual((True, 8), evals.codex_trial({"expect": {"skill": "qa"}},
                              self.root, "request", None, self.record, evals.Spending(100)))
 
+    def test_turn_limit_retries_without_reading_partial_evidence(self):
+        seats = queue.Queue()
+        seats.put(self.root / "seat")
+        assistant = json.dumps({"type": "assistant", "message": {"id": "m", "content": []}})
+        limit = json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": True})
+        with patch.object(subprocess, "run"), patch.object(subprocess, "Popen") as start, \
+                patch.object(overfit, "model", side_effect=AssertionError):
+            start.return_value.stdout = [assistant + "\n", limit + "\n"]
+            start.return_value.returncode = 1
+            right, _ = evals.trial({"say": "hi", "expect": {"must": "criterion"}},
+                                    self.root, "opus", self.record, seats, evals.Spending(10))
+            self.assertEqual(right, "ended early")
+            self.assertTrue(self.record.with_suffix(".first").exists())
+            self.assertEqual(start.call_count, 2)
+
     def test_claude_completion(self):
         seats = queue.Queue()
         seats.put(self.root / "seat")

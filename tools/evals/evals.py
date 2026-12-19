@@ -147,8 +147,6 @@ def read_record(case, transcript):
         else:
             print(json.dumps({"type": "verdict", "verdict": "no majority"}), file=kept)
             overfit.no_verdict("three independent readers disagreed")
-        if vote == "cannot be shown" and '"error_max_turns"' in pathlib.Path(transcript).read_text():
-            vote = "ended early"
         print(json.dumps({"type": "verdict", "verdict": vote, "votes": votes}), file=kept)
     return vote
 
@@ -288,9 +286,8 @@ def one_trial(case, template, model, transcript, seats, spending):
             return None, new
         if verdict is None:
             if limited and process.returncode in (0, 1):
-                if "must" not in case["expect"]:
-                    return "ended early", new
-            elif not completed or process.returncode:
+                return "ended early", new
+            if not completed or process.returncode:
                 return None, new
         if "must" in case["expect"]:
             return read_record(case, transcript), new
