@@ -80,24 +80,23 @@ def shell_body(command):
 
 def commands(command):
     """Split simple AND chains in execution order. Other shell constructs stay opaque."""
+    # Keep quoted and escaped punctuation intact until after finding boundaries.
+    if "\n" in command:
+        return [(command, [])]
+    start, steps = 0, []
     try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        words = list(lexer)
+        for token in re.finditer(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|&&|[;&|()#`]|$""", command):
+            marker = token.group()
+            if marker.startswith(("'", '"', "\\")):
+                continue
+            if marker not in ("&&", ""):
+                return [(command, [])]
+            body = command[start:token.start()].strip()
+            steps.append((body, shlex.split(body)))
+            start = token.end()
     except ValueError:
         return [(command, [])]
-    if "\n" in command or any(w in (";", "|", "||", "&", "(", ")") for w in words):
-        return [(command, [])]
-    groups = [[]]
-    for word in words:
-        if word == "&&":
-            groups.append([])
-        else:
-            groups[-1].append(word)
-    if len(groups) == 1:
-        return [(command, words)]
-    return [(" ".join(w if w in (">", ">>", "<") else shlex.quote(w) for w in group), group)
-            for group in groups if group]
+    return steps
 
 
 def opened_skills(words):
@@ -130,7 +129,8 @@ def require_observable(items, expect):
         referenced = set(re.findall(r"skills/([^/\s]+)/SKILL\.md", command))
         if referenced and not referenced.intersection(wanted):
             continue
-        if not referenced or not referenced.issubset(observed) or item.get("exit_code") != 0:
+        if (not referenced or not referenced.issubset(observed) or item.get("exit_code") != 0
+                or not item.get("aggregated_output", "").strip()):
             raise Incomplete("cannot establish which skill reads succeeded")
 
 

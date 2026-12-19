@@ -136,8 +136,14 @@ class Evaluations(unittest.TestCase):
         with self.assertRaises(codex_eval.Incomplete):
             codex_eval.require_observable(items, {"no_skill": ["qa"]})
         items[0]["command"] = "nl -ba .agents/skills/qa/SKILL.md"
+        items[0]["aggregated_output"] = "1  ---\n2  name: qa"
         codex_eval.require_observable(items, {"no_skill": ["qa"]})
         self.assertEqual(self.skills(items[0]["command"]), ["qa"])
+
+    def test_quoted_separators(self):
+        for marker in ('"&&"', "'&&'", r"\&\&"):
+            self.assertEqual(self.skills(f"echo {marker} cat .agents/skills/qa/SKILL.md"), [])
+        self.assertEqual(self.skills('echo "a && b" && cat ".agents/skills/qa/SKILL.md"'), ["qa"])
 
     def test_masked_failure(self):
         for suffix in ("; true", " || true", " | cat", "\ntrue"):
@@ -152,7 +158,7 @@ class Evaluations(unittest.TestCase):
 
     def test_mechanical_trial(self):
         items = [{"type": "command_execution", "command": "cat .agents/skills/qa/SKILL.md",
-                  "exit_code": 0}]
+                  "exit_code": 0, "aggregated_output": "---\nname: qa"}]
         with patch.object(codex_eval, "run", return_value=(items, {"input_tokens": 10,
                           "cached_input_tokens": 4, "output_tokens": 2})), \
                 patch.object(overfit, "model", side_effect=AssertionError):
