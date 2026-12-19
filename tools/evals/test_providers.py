@@ -230,6 +230,14 @@ class Evaluations(unittest.TestCase):
         self.assertTrue(evals.grade({"call": "mcp__manual__lookup.*version control"}, call))
         self.assertEqual(result["content"], "git commit")
 
+    def test_combined_output_cannot_credit_an_earlier_read(self):
+        read = "cat .agents/skills/qa/SKILL.md"
+        for first in (read, read + " >/dev/null"):
+            item = {"type": "command_execution", "command": f"{first}; git commit; {read}",
+                    "exit_code": 0, "aggregated_output": "---\nname: qa"}
+            with self.assertRaises(codex_eval.Incomplete):
+                list(codex_eval.parts([item], {"skill": "qa"}, self.root))
+
     def test_masked_failure(self):
         for suffix in ("; true", " || true", " | cat", "\ntrue"):
             self.assertEqual([], list(self.skills("cat .agents/skills/qa/SKILL.md" + suffix)))

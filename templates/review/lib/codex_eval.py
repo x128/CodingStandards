@@ -188,9 +188,17 @@ def parts(items, expect=None, place=None, *, transcript=False):
             elif expect and "call" in expect:
                 # A call pattern refers to the native invocation, including its arguments.
                 steps = [(body, [])]
-            if len(steps) > 1 and visible.difference(
-                    name for _, words in steps for name in opened_skills(words)):
-                raise Incomplete("cannot order an indirect skill read within a compound command")
+            if len(steps) > 1 and visible:
+                # The CLI gives one combined output. Only a single unredirected full
+                # reader has an identifiable position in a sequential command.
+                for name in visible:
+                    sources = [(cmd, args) for cmd, args in steps if name in opened_skills(args)]
+                    if len(sources) != 1:
+                        raise Incomplete("cannot attribute a skill to one step")
+                    cmd, args = sources[0]
+                    if (">" in cmd or "<" in cmd or len(args) != 2
+                            or os.path.basename(args[0]) != "cat"):
+                        raise Incomplete("cannot attribute redirected or filtered output")
             for command, words in steps:
                 yield {"type": "tool_use", "name": "Bash", "input": {"command": command}}
                 if expect:
