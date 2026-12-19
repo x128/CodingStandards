@@ -86,14 +86,23 @@ def opened_skills(command):
         words = list(lexer)
     except ValueError:
         return
-    if not words or os.path.basename(words[0]) not in ("cat", "sed", "head", "tail", "less"):
-        return
-    for word in words[1:]:
-        if word in ("&&", "||", ";", "|", "&", ">", ">>"):
+    reading = False
+    start = True
+    for word in words:
+        if word in ("&&", ";", "|", "&"):
+            start = True
+        elif word == "||":
+            # A successful compound command cannot prove which alternative ran.
             break
-        match = re.search(r"(?:^|/)skills/([^/]+)/SKILL\.md$", word)
-        if match:
-            yield match[1]
+        elif start:
+            reading = os.path.basename(word) in ("cat", "sed", "head", "tail", "less")
+            start = False
+        elif word in (">", ">>"):
+            reading = False
+        elif reading:
+            match = re.search(r"(?:^|/)skills/([^/]+)/SKILL\.md$", word)
+            if match:
+                yield match[1]
 
 
 def parts(items):

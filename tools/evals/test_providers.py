@@ -62,6 +62,22 @@ class Evaluations(unittest.TestCase):
             for name, file in [("claude", "abc.json"), ("codex", "codex/abc.json")]:
                 self.assertEqual(self.root / file, evals.result_file(self.root, "HEAD", name))
 
+    def test_explicit_claude_ignores_external_reader_and_rejects_error(self):
+        os.environ["OVERFIT_CMD"] = "unused"
+        overfit.select_provider("claude")
+        output = {"subtype": "error_during_execution", "is_error": True,
+                  "structured_output": {"did": "partial", "verdict": "right"}}
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess(
+                [], 0, json.dumps(output))) as command:
+            with self.assertRaises(overfit.NoVerdict):
+                overfit.model("question", evals.READ)
+            self.assertIn("--json-schema", command.call_args.args[0])
+
+    def test_provider_propagates(self):
+        os.environ["EVAL_PROVIDER"] = "claude"
+        self.assertEqual(overfit.select_provider("codex"), "codex")
+        self.assertEqual(overfit.select_provider(None), "codex")
+
     def test_codex_structured(self):
         overfit.select_provider("codex")
         os.environ["OVERFIT_CMD"] = "unused"
@@ -98,6 +114,7 @@ class Evaluations(unittest.TestCase):
         parts = codex_eval.parts([{"type": "command_execution", "exit_code": 0,
                                   "command": "/bin/zsh -lc 'git commit -m example'"}])
         self.assertFalse(evals.grade({"no_change": True}, next(parts)))
+        self.assertEqual(["qa"], list(codex_eval.opened_skills("pwd && cat .agents/skills/qa/SKILL.md")))
         self.assertEqual([], list(codex_eval.opened_skills("cat a && echo .agents/skills/qa/SKILL.md")))
 
     def test_mechanical_trial(self):

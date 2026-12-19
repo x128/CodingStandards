@@ -22,7 +22,13 @@ work="$(mktemp -d)" || exit 1
 trap 'rm -rf "$work"' EXIT
 export GIT_LFS_SKIP_SMUDGE=1 GIT_TERMINAL_PROMPT=0
 
-PROMISES=(merges area notices first ends)
+PROMISES=(merges area notices first ends evaluations)
+promise_evaluations="the installed evaluator supports Claude and Codex and checks disputed readings offline"
+do_evaluations() { return 1; }
+try_evaluations() (
+  python3 -B CodingStandards/tools/evals/test_providers.py
+)
+
 promise_merges="an update goes through the loop up to its merge, with nothing to do by hand"
 do_merges() { return 1; }
 # The commit of the update, as a pull request of its own: publish.sh finds nothing in it outside

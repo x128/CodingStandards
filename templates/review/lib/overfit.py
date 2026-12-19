@@ -10,7 +10,7 @@ Usage: overfit.py <issue.md> [<change.diff>]
 Asks three times; the answer in the middle counts. Prints what it found, the verdict last. Exit: 0 it is general; 3 it fits one case,
 or spoils more than it mends; 1 no verdict,
 which lets nothing through.
-OVERFIT_CMD replaces the command that asks the model: the question is its stdin, its stdout is
+Outside provider-selected evaluations OVERFIT_CMD replaces the command that asks the model: the question is its stdin, its stdout is
 the answer as JSON.
 """
 import concurrent.futures
@@ -96,8 +96,7 @@ def provider():
 
 
 def select_provider(name):
-    if name:
-        os.environ["EVAL_PROVIDER"] = name
+    os.environ["EVAL_PROVIDER"] = name or provider()
     return provider()
 
 
@@ -110,7 +109,7 @@ def model(question, schema, tools="", folder=None):
             return codex_eval.answer(question, schema, tools, folder)
         except codex_eval.Incomplete as error:
             no_verdict(str(error))
-    command = os.environ.get("OVERFIT_CMD")
+    command = None if "EVAL_PROVIDER" in os.environ else os.environ.get("OVERFIT_CMD")
     command = ["sh", "-c", command] if command else [
         os.environ.get("CLAUDE", "claude"), "-p", "--model", "opus", "--tools", tools, "--safe-mode",
         "--no-session-persistence", "--system-prompt", "You answer with the JSON asked for.",
@@ -120,6 +119,8 @@ def model(question, schema, tools="", folder=None):
         no_verdict("the structured reader failed")
     try:
         said = json.loads(done.stdout)
+        if said.get("is_error") or said.get("subtype", "success") != "success":
+            no_verdict("the structured reader returned an error")
         answer = said.get("structured_output", said)
         assert all(name in answer for name in schema["required"])
         return answer

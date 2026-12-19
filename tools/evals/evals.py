@@ -216,13 +216,14 @@ def put(case, place):
         path.write_text(file["text"])
 
 
-def trial(case, template, model, transcript, seats, spending):
+def trial(case, *rest):
     """A trial, and once more with twice the turns where they did not suffice."""
-    rest = template, model, transcript, seats, spending
     verdict, tokens = one_trial(case, *rest)
     if verdict != "ended early":
         return verdict, tokens
-    transcript.replace(transcript.with_suffix(".first"))
+    if rest:
+        transcript = rest[2]
+        transcript.replace(transcript.with_suffix(".first"))
     verdict, more = one_trial({**case, "turns": 2 * case.get("turns", 6)}, *rest)
     return verdict, tokens + more
 
