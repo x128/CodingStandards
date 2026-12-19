@@ -4,7 +4,7 @@
 A case is a message of the user in a place: a small project that runs the loop, or the
 standards themselves; in a new session, or after the context was compacted. Each is tried
 several times in a folder of its own, and graded by tool calls or a blind reading for "must".
-Claude stops on a decisive call. Codex returns the complete turn before grading.
+A mechanical decision uses the first decisive call, once the provider completes successfully.
 
 Usage: tools/evals/evals.py <cases.json, or a folder of such files> [options]
   --standards <revision>   the standards to try: default HEAD; "." the working tree
@@ -286,20 +286,16 @@ def one_trial(case, template, model, transcript, seats, spending):
                 for call in calls_of(event):
                     if verdict is None:
                         verdict = grade(case["expect"], call)
-                if verdict is not None:
-                    process.kill()
-                    break
         process.wait()
         new = sum(use.get("input_tokens", 0) + use.get("cache_creation_input_tokens", 0)
                   + use.get("output_tokens", 0) for use in tokens.values())
         spending.used += new
-        if not answered or failed or (verdict is not None and process.returncode not in (0, -9)):
+        if not answered or failed:
             return None, new
-        if verdict is None:
-            if limited and process.returncode in (0, 1):
-                return "ended early", new
-            if not completed or process.returncode:
-                return None, new
+        if limited and process.returncode in (0, 1):
+            return "ended early", new
+        if not completed or process.returncode:
+            return None, new
         if "must" in case["expect"]:
             return read_record(case, transcript), new
         return ("no_skill" in case["expect"] if verdict is None else verdict), new

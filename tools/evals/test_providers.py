@@ -198,6 +198,21 @@ class Evaluations(unittest.TestCase):
             self.assertTrue(self.record.with_suffix(".first").exists())
             self.assertEqual(start.call_count, 2)
 
+    def test_decisive_call_does_not_hide_provider_failure(self):
+        seats = queue.Queue()
+        seats.put(self.root / "seat")
+        assistant = json.dumps({"type": "assistant", "message": {"id": "m", "content": [
+            {"type": "tool_use", "name": "Skill", "input": {"skill": "qa"}}]}})
+        for success, expected in [(False, None), (True, True)]:
+            result = json.dumps({"type": "result", "subtype": "success", "is_error": not success})
+            with patch.object(subprocess, "run"), patch.object(subprocess, "Popen") as start:
+                start.return_value.stdout = [assistant + "\n", result + "\n"]
+                start.return_value.returncode = 0
+                right, _ = evals.one_trial({"say": "hello", "expect": {"skill": "qa"}},
+                                           self.root, "opus", self.record, seats, evals.Spending(10))
+                self.assertIs(right, expected)
+                start.return_value.kill.assert_not_called()
+
     def test_claude_completion(self):
         seats = queue.Queue()
         seats.put(self.root / "seat")
