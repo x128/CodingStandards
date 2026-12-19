@@ -33,7 +33,8 @@ A case: {"id", "say", "in": "project" | "standards", "after": "" | "<what a summ
 "skill" holds when the skill is started before anything is changed; "must" is read in the whole
 trial by a model that is not told which standards it ran on. A trial that ran out of turns before
 it showed that is tried once more with twice as many. A case that most trials could not show is
-named: UNFIT where its place lacks what it rests on, EARLY where the turns did not suffice. Exit 0: every case right in
+named UNFIT where its place lacks what it rests on. A second turn limit stops the comparison
+without recording a grade. Exit 0: every case right in
 every trial (with --record, in most); 1 otherwise.
 """
 import argparse
@@ -223,6 +224,8 @@ def trial(case, *rest):
         transcript = rest[2]
         transcript.replace(transcript.with_suffix(".first"))
     verdict, more = one_trial({**case, "turns": 2 * case.get("turns", 6)}, *rest)
+    if verdict == "ended early":
+        overfit.no_verdict("the trial reached its turn limit twice")
     return verdict, tokens + more
 
 
@@ -378,9 +381,8 @@ def main():
     finally:
         shutil.rmtree(work, ignore_errors=True)
     for (name, side), trials in results.items():
-        lacking, early = trials.count("cannot be shown"), trials.count("ended early")
-        if (lacking + early) * 2 > len(trials):
-            print(f"{'UNFIT' if lacking >= early else 'EARLY'}  {name}")
+        if trials.count("cannot be shown") * 2 > len(trials):
+            print(f"UNFIT  {name}")
         results[name, side] = [right == "right" if isinstance(right, str) else right
                                for right in trials]
     if spending.used >= spending.most:

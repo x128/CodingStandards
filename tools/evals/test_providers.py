@@ -139,9 +139,9 @@ class Evaluations(unittest.TestCase):
                 patch.object(overfit, "model", side_effect=AssertionError):
             start.return_value.stdout = [assistant + "\n", limit + "\n"]
             start.return_value.returncode = 1
-            right, _ = evals.trial({"say": "hi", "expect": {"must": "criterion"}},
-                                    self.root, "opus", self.record, seats, evals.Spending(10))
-            self.assertEqual(right, "ended early")
+            with self.assertRaises(overfit.NoVerdict):
+                evals.trial({"say": "hi", "expect": {"must": "criterion"}},
+                            self.root, "opus", self.record, seats, evals.Spending(10))
             self.assertTrue(self.record.with_suffix(".first").exists())
             self.assertEqual(start.call_count, 2)
 
