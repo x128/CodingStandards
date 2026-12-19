@@ -111,7 +111,7 @@ def opened_skills(words):
             yield match[1]
 
 
-def require_observable(items, expect):
+def require_observable(items, expect, place):
     """A shell reports one exit status. Never infer absence from an ambiguous skill read."""
     wanted = expect.get("skill", expect.get("no_skill", []))
     if isinstance(wanted, str):
@@ -129,9 +129,20 @@ def require_observable(items, expect):
         referenced = set(re.findall(r"skills/([^/\s]+)/SKILL\.md", command))
         if referenced and not referenced.intersection(wanted):
             continue
-        if (not referenced or not referenced.issubset(observed) or item.get("exit_code") != 0
-                or not item.get("aggregated_output", "").strip()):
+        if not referenced or not referenced.issubset(observed) or item.get("exit_code") != 0:
             raise Incomplete("cannot establish which skill reads succeeded")
+        # A command may succeed with its output redirected. Check the actual evidence,
+        # independent of the command spelling and of unrelated output in the same item.
+        output = item.get("aggregated_output", "")
+        for name in referenced.intersection(wanted):
+            skill = pathlib.Path(place) / ".agents" / "skills" / name / "SKILL.md"
+            try:
+                source = skill.read_text().strip()
+            except OSError as error:
+                raise Incomplete("cannot verify the installed skill") from error
+            unnumbered = re.sub(r"(?m)^[ \t]*\d+\t", "", output)
+            if not source or (source not in output and source not in unnumbered):
+                raise Incomplete("the command did not show the complete skill")
 
 
 def parts(items):

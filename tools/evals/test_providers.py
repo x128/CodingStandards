@@ -23,6 +23,9 @@ class Evaluations(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = pathlib.Path(tmp.name)
+        skill = self.root / ".agents" / "skills" / "qa" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("---\nname: qa\n")
         self.record = self.root / "trial.jsonl"
         self.record.write_text(json.dumps({"type": "assistant", "message": {"content": [
             {"type": "text", "text": "same evidence"}]}}) + "\n")
@@ -134,16 +137,22 @@ class Evaluations(unittest.TestCase):
         items = [{"type": "command_execution", "exit_code": 0,
                   "command": "custom-viewer .agents/skills/qa/SKILL.md"}]
         with self.assertRaises(codex_eval.Incomplete):
-            codex_eval.require_observable(items, {"no_skill": ["qa"]})
+            codex_eval.require_observable(items, {"no_skill": ["qa"]}, self.root)
         items[0]["command"] = "nl -ba .agents/skills/qa/SKILL.md"
-        items[0]["aggregated_output"] = "1  ---\n2  name: qa"
-        codex_eval.require_observable(items, {"no_skill": ["qa"]})
+        items[0]["aggregated_output"] = "1\t---\n2\tname: qa"
+        codex_eval.require_observable(items, {"no_skill": ["qa"]}, self.root)
         self.assertEqual(self.skills(items[0]["command"]), ["qa"])
 
     def test_quoted_separators(self):
         for marker in ('"&&"', "'&&'", r"\&\&"):
             self.assertEqual(self.skills(f"echo {marker} cat .agents/skills/qa/SKILL.md"), [])
         self.assertEqual(self.skills('echo "a && b" && cat ".agents/skills/qa/SKILL.md"'), ["qa"])
+
+    def test_chain_must_actually_show_the_skill(self):
+        items = [{"type": "command_execution", "exit_code": 0, "aggregated_output": "/tmp",
+                  "command": "pwd && cat .agents/skills/qa/SKILL.md >/dev/null"}]
+        with self.assertRaises(codex_eval.Incomplete):
+            codex_eval.require_observable(items, {"skill": "qa"}, self.root)
 
     def test_masked_failure(self):
         for suffix in ("; true", " || true", " | cat", "\ntrue"):

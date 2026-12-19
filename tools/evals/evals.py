@@ -16,8 +16,8 @@ Usage: tools/evals/evals.py <cases.json, or a folder of such files> [options]
   --provider claude|codex   EVAL_PROVIDER or claude. CODEX names the Codex CLI.
   --model <name>           trial model (claude-opus-5-5 as in the projects, or Codex CLI default)
   Two independent sessions grade each subjective transcript. A split needs a third.
-  Codex runs one complete read-only CLI turn. Its successful direct reads of a skill
-  file count as starting it. An ambiguous compound read yields no verdict.
+  Codex runs one complete read-only CLI turn. A verified direct read of the complete
+  skill file counts as starting it. An ambiguous compound read yields no verdict.
   Claude uses its native Skill events and turn budget.
   --record <folder>        one trial of each case, two more where it fails; right in most of
                            them is right. Writes <folder>/<id of the texts>.json for Claude,
@@ -171,7 +171,7 @@ def codex_trial(case, place, say, model, transcript, spending):
     if "must" in case["expect"]:
         return read_record(case, transcript), used
     try:
-        codex_eval.require_observable(items, case["expect"])
+        codex_eval.require_observable(items, case["expect"], place)
     except codex_eval.Incomplete as error:
         overfit.no_verdict(str(error))
     for call in calls_of(event):
