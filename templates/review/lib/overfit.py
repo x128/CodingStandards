@@ -88,15 +88,36 @@ def no_verdict(why):
     raise NoVerdict(1)
 
 
+def provider():
+    name = os.environ.get("EVAL_PROVIDER", "claude")
+    if name not in ("claude", "codex"):
+        no_verdict("EVAL_PROVIDER must be claude or codex")
+    return name
+
+
+def select_provider(name):
+    if name:
+        os.environ["EVAL_PROVIDER"] = name
+    return provider()
+
+
 def model(question, schema, tools="", folder=None):
     """What a model with no other context answers, in the form of the schema; it may read the
     folder where `tools` says so."""
+    if provider() == "codex":
+        import codex_eval
+        try:
+            return codex_eval.answer(question, schema, tools, folder)
+        except codex_eval.Incomplete as error:
+            no_verdict(str(error))
     command = os.environ.get("OVERFIT_CMD")
     command = ["sh", "-c", command] if command else [
         os.environ.get("CLAUDE", "claude"), "-p", "--model", "opus", "--tools", tools, "--safe-mode",
         "--no-session-persistence", "--system-prompt", "You answer with the JSON asked for.",
         "--json-schema", json.dumps(schema), "--output-format", "json"]
     done = subprocess.run(command, input=question, capture_output=True, text=True, cwd=folder)
+    if done.returncode:
+        no_verdict("the structured reader failed")
     try:
         said = json.loads(done.stdout)
         answer = said.get("structured_output", said)

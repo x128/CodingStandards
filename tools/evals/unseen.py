@@ -286,7 +286,8 @@ def unseen_folder():
     folder = (ROOT / git("rev-parse", "--git-common-dir")).resolve().parent.parent / private
     if not folder.is_dir():
         overfit.no_verdict(f"no copy of {private} stands beside this repository")
-    return folder / "evals" / "unseen"
+    root = folder / "evals" / "unseen"
+    return root if overfit.provider() == "claude" else root / "codex"
 
 
 def right_by_reading(revision, cases):
@@ -419,12 +420,16 @@ def main():
     options = argparse.ArgumentParser(description=__doc__,
                                       formatter_class=argparse.RawDescriptionHelpFormatter)
     options.add_argument("issue")
+    options.add_argument("--provider", choices=("claude", "codex"),
+                         help="CLI for generation, trials and judges (EVAL_PROVIDER or claude)")
     options.add_argument("--write", action="store_true")
     options.add_argument("--why", action="store_true")
     options.add_argument("--evidence", action="append", default=[], type=os.path.abspath,
                          help="a record of checks made outside the code")
     options.add_argument("--base", default="@{upstream}")
     asked = options.parse_args()
+    provider = overfit.select_provider(asked.provider)
+    print(f"Evaluation provider: {provider}", flush=True)
     issue = pathlib.Path(asked.issue).resolve()
     if asked.why:
         why_wrong(unseen_folder(), issue)

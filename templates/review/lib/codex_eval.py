@@ -1,0 +1,114 @@
+"""Codex CLI transport for isolated evaluation sessions. Never resume a previous reader."""
+import json
+import os
+import pathlib
+import re
+import shlex
+import subprocess
+import tempfile
+
+
+class Incomplete(RuntimeError):
+    """No usable result from the provider."""
+
+
+def typed(schema):
+    """Codex structured outputs require a type even for string enumerations."""
+    if isinstance(schema, list):
+        return [typed(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    result = {key: typed(value) for key, value in schema.items()}
+    if "enum" in result:
+        result.setdefault("type", "string")
+    return result
+
+
+def run(prompt, folder, model=None, schema=None, tools=True):
+    with tempfile.TemporaryDirectory() as name:
+        work = pathlib.Path(name)
+        command = [os.environ.get("CODEX", "codex"), "exec", "--ephemeral", "--ignore-user-config",
+                   "--skip-git-repo-check", "--sandbox", "read-only", "--json"]
+        if model:
+            command.extend(["--model", model])
+        if schema:
+            spec = work / "schema.json"
+            spec.write_text(json.dumps(typed(schema)))
+            command.extend(["--output-schema", str(spec)])
+        if not tools:
+            prompt = "Use only the supplied evidence. Do not call tools.\n" + prompt
+        try:
+            done = subprocess.run(command + ["-"], cwd=folder if tools and folder else work,
+                                  input=prompt, text=True, capture_output=True, timeout=600)
+            events = [json.loads(line) for line in done.stdout.splitlines() if line.strip()]
+        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+            raise Incomplete("Codex could not complete its JSON stream") from error
+    if done.returncode or not events or events[-1].get("type") != "turn.completed" or any(
+            event.get("type") in ("error", "turn.failed") for event in events):
+        raise Incomplete("Codex did not complete its turn")
+    items = [event["item"] for event in events if event["type"] == "item.completed"]
+    if not tools and any(i["type"] not in ("reasoning", "agent_message") for i in items):
+        raise Incomplete("A blind reader called a tool")
+    if not any(i["type"] == "agent_message" and i.get("text") for i in items):
+        raise Incomplete("Codex gave no answer")
+    return items, events[-1].get("usage", {})
+
+
+def answer(prompt, schema, tools, folder):
+    items, _ = run(prompt, folder or os.getcwd(), schema=schema, tools=bool(tools))
+    last = next(i for i in reversed(items) if i["type"] == "agent_message")
+    try:
+        result = json.loads(last["text"])
+        if isinstance(result, dict) and all(key in result for key in schema["required"]):
+            return result
+    except ValueError:
+        pass
+    raise Incomplete("Codex gave no structured answer matching the schema")
+
+
+def shell_body(command):
+    """Expose the actual command to the same change detector as Claude's Bash calls."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return command
+    if len(words) == 3 and words[1] in ("-c", "-lc") and os.path.basename(words[0]) in (
+            "sh", "bash", "zsh"):
+        return words[2]
+    return command
+
+
+def opened_skills(command):
+    """Count direct file reads, not mentions in prose or commands after a separator."""
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        words = list(lexer)
+    except ValueError:
+        return
+    if not words or os.path.basename(words[0]) not in ("cat", "sed", "head", "tail", "less"):
+        return
+    for word in words[1:]:
+        if word in ("&&", "||", ";", "|", "&", ">", ">>"):
+            break
+        match = re.search(r"(?:^|/)skills/([^/]+)/SKILL\.md$", word)
+        if match:
+            yield match[1]
+
+
+def parts(items):
+    for item in items:
+        kind = item["type"]
+        if kind == "agent_message":
+            yield {"type": "text", "text": item["text"]}
+        elif kind == "command_execution":
+            command = shell_body(item["command"])
+            yield {"type": "tool_use", "name": "Bash", "input": {"command": command}}
+            if item.get("exit_code") == 0:
+                for skill in opened_skills(command):
+                    yield {"type": "tool_use", "name": "Skill", "input": {"skill": skill}}
+            yield {"type": "tool_result", "content": item.get("aggregated_output", "")}
+        elif kind == "file_change":
+            yield {"type": "tool_use", "name": "Edit", "input": {"changes": item["changes"]}}
+        elif kind != "reasoning":
+            yield {"type": "tool_use", "name": kind, "input": item}

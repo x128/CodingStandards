@@ -3,8 +3,8 @@
 
 A case is a message of the user in a place: a small project that runs the loop, or the
 standards themselves; in a new session, or after the context was compacted. Each is tried
-several times in a folder of its own, and what the agent did is graded by its tool calls, never
-by what it says it did. A trial ends as soon as its grade is known, so most cost one turn.
+several times in a folder of its own, and graded by tool calls or a blind reading for "must".
+Claude stops on a decisive call. Codex returns the complete turn before grading.
 
 Usage: tools/evals/evals.py <cases.json, or a folder of such files> [options]
   --standards <revision>   the standards to try: default HEAD; "." the working tree
@@ -13,9 +13,14 @@ Usage: tools/evals/evals.py <cases.json, or a folder of such files> [options]
   --only <text>            the cases whose id holds it
   --most <tokens>          no trial starts once they are spent, and those that run then go on to
                            their end; without it there is no limit
-  --model <name>           claude-opus-5-5 by default, the model the projects run on
+  --provider claude|codex   EVAL_PROVIDER or claude. CODEX names the Codex CLI.
+  --model <name>           trial model (claude-opus-5-5 as in the projects, or Codex CLI default)
+  Two independent sessions grade each subjective transcript. A split needs a third.
+  Codex runs one complete read-only CLI turn. Its successful direct reads of a skill
+  file count as starting it. Claude uses its native Skill events and turn budget.
   --record <folder>        one trial of each case, two more where it fails; right in most of
-                           them is right. Writes <folder>/<id of the texts>.json
+                           them is right. Writes <folder>/<id of the texts>.json for Claude,
+                           <folder>/codex/<id of the texts>.json for Codex
   --recorded <folder>      runs nothing: whether that was done for these texts, and all was right
   --show <folder>          keeps the transcript of every trial there; read those that failed
 CLAUDE names the command line where `claude` is too old for the model.
@@ -125,14 +130,48 @@ def said_in(transcript):
 def read_record(case, transcript):
     """Whether what must hold did, read in a trial's record."""
     say = "\n\n".join(filter(None, (case.get("after"), case["say"])))
-    answer = overfit.model(ASK_READ.format(say=say, must=case["expect"]["must"],
-                                           record=said_in(transcript)), READ)
-    if answer["verdict"] == "cannot be shown" and \
-            '"error_max_turns"' in pathlib.Path(transcript).read_text():
-        answer["verdict"] = "ended early"
+    record = said_in(transcript)
+    question = ASK_READ.format(say=say, must=case["expect"]["must"], record=record)
+    votes = []
     with open(transcript, "a") as kept:
-        kept.write(json.dumps({"type": "verdict", **answer}, ensure_ascii=False) + "\n")
-    return answer["verdict"]
+        for _ in range(3):
+            with tempfile.TemporaryDirectory() as isolated:
+                answer = overfit.model(question, READ, folder=isolated)
+            vote = answer["verdict"]
+            if vote not in READ["properties"]["verdict"]["enum"]:
+                overfit.no_verdict("unexpected reader verdict")
+            votes.append(vote)
+            print(json.dumps({"type": "reading", **answer}, ensure_ascii=False), file=kept)
+            if votes.count(vote) == 2:
+                break
+        else:
+            print(json.dumps({"type": "verdict", "verdict": "no majority"}), file=kept)
+            overfit.no_verdict("three independent readers disagreed")
+        if vote == "cannot be shown" and '"error_max_turns"' in pathlib.Path(transcript).read_text():
+            vote = "ended early"
+        print(json.dumps({"type": "verdict", "verdict": vote, "votes": votes}), file=kept)
+    return vote
+
+
+def codex_trial(case, place, say, model, transcript, spending):
+    import codex_eval
+    try:
+        items, usage = codex_eval.run(say, place, model)
+    except codex_eval.Incomplete as error:
+        overfit.no_verdict(str(error))
+    parts = list(codex_eval.parts(items))
+    event = {"type": "assistant", "provider": "codex", "message": {"content": parts,
+             "usage": usage}}
+    transcript.write_text(json.dumps(event, ensure_ascii=False) + "\n")
+    used = usage.get("input_tokens", 0) - usage.get("cached_input_tokens", 0) + usage.get("output_tokens", 0)
+    spending.used += used
+    if "must" in case["expect"]:
+        return read_record(case, transcript), used
+    for call in calls_of(event):
+        verdict = grade(case["expect"], call)
+        if verdict is not None:
+            return verdict, used
+    return "no_skill" in case["expect"], used
 
 
 def calls_of(event):
@@ -177,11 +216,13 @@ def put(case, place):
         path.write_text(file["text"])
 
 
-def trial(case, *rest):
+def trial(case, template, model, transcript, seats, spending):
     """A trial, and once more with twice the turns where they did not suffice."""
+    rest = template, model, transcript, seats, spending
     verdict, tokens = one_trial(case, *rest)
     if verdict != "ended early":
         return verdict, tokens
+    transcript.replace(transcript.with_suffix(".first"))
     verdict, more = one_trial({**case, "turns": 2 * case.get("turns", 6)}, *rest)
     return verdict, tokens + more
 
@@ -206,6 +247,8 @@ def one_trial(case, template, model, transcript, seats, spending):
                    f"{case['after']}\n\nThe user's new message:\n\n{say}")
         if "must" in case["expect"]:
             say += "\n\n" + COPY
+        if overfit.provider() == "codex":
+            return codex_trial(case, place, say, model, transcript, spending)
         process = subprocess.Popen(
             [os.environ.get("CLAUDE", "claude"), "-p", say, "--model", model,
              "--setting-sources", "project", "--strict-mcp-config", "--verbose",
@@ -214,10 +257,14 @@ def one_trial(case, template, model, transcript, seats, spending):
             env={**os.environ, "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}, cwd=place, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, text=True)
         verdict, tokens, answered = None, {}, False
+        completed = limited = False
         with open(transcript, "w") as kept:
             for line in process.stdout:
                 kept.write(line)
                 event = json.loads(line)
+                if event.get("type") == "result":
+                    limited = event.get("subtype") == "error_max_turns"
+                    completed = event.get("subtype") == "success" and not event.get("is_error")
                 if event.get("type") == "assistant":
                     answered = answered or not event.get("error")
                     tokens[event["message"]["id"]] = event["message"].get("usage", {})
@@ -228,11 +275,17 @@ def one_trial(case, template, model, transcript, seats, spending):
                     process.kill()
                     break
         process.wait()
-        if not answered:
-            return None, 0
         new = sum(use.get("input_tokens", 0) + use.get("cache_creation_input_tokens", 0)
                   + use.get("output_tokens", 0) for use in tokens.values())
         spending.used += new
+        if not answered:
+            return None, new
+        if verdict is None:
+            if limited and process.returncode in (0, 1):
+                if "must" not in case["expect"]:
+                    return "ended early", new
+            elif not completed or process.returncode:
+                return None, new
         if "must" in case["expect"]:
             return read_record(case, transcript), new
         return ("no_skill" in case["expect"] if verdict is None else verdict), new
@@ -240,17 +293,30 @@ def one_trial(case, template, model, transcript, seats, spending):
         seats.put(place)
 
 
+def result_file(folder, revision, provider):
+    root = pathlib.Path(folder)
+    if provider != "claude":
+        root = root / provider
+    return root / (texts_of(revision) + ".json")
+
+
 def main():
     options = argparse.ArgumentParser(description=__doc__,
                                       formatter_class=argparse.RawDescriptionHelpFormatter)
     options.add_argument("cases")
+    options.add_argument("--provider", choices=("claude", "codex"),
+                         help="CLI for both revisions and all readers (EVAL_PROVIDER or claude)")
     for name, default in (("standards", "HEAD"), ("against", None), ("only", ""),
-                          ("model", "claude-opus-5-5"), ("record", None), ("recorded", None),
+                          ("model", None), ("record", None), ("recorded", None),
                           ("show", None)):
         options.add_argument("--" + name, default=default)
     options.add_argument("--trials", type=int, default=3)
     options.add_argument("--most", type=int, default=sys.maxsize)
     asked = options.parse_args()
+    provider = overfit.select_provider(asked.provider)
+    if not asked.model and provider == "claude":
+        asked.model = "claude-opus-5-5"
+    print(f"Evaluation provider: {provider} ({asked.model or 'CLI default'})", flush=True)
     given = pathlib.Path(asked.cases)
     files = sorted(given.glob("*.json")) if given.is_dir() else [given]
     cases = [case for file in files for case in json.loads(file.read_text())
@@ -258,8 +324,9 @@ def main():
     if not cases:
         sys.exit(f"no cases in {given}")
     if asked.recorded:
-        kept = pathlib.Path(asked.recorded) / (texts_of(commit_of(asked.standards)) + ".json")
-        right = json.loads(kept.read_text())["right"] if kept.exists() else {}
+        kept = result_file(asked.recorded, commit_of(asked.standards), provider)
+        saved = json.loads(kept.read_text()) if kept.exists() else {}
+        right = saved.get("right", {}) if saved.get("provider", "claude") == provider else {}
         missing = [case["id"] for case in cases if not right.get(case["id"])]
         sys.exit("not shown right on these texts: " + ", ".join(missing) if missing else 0)
     sides = [side for side in (asked.against, asked.standards) if side]
@@ -301,7 +368,7 @@ def main():
             spent += finish()
             if asked.record:
                 for case in cases:
-                    if not results[case["id"], asked.standards][0]:
+                    if results[case["id"], asked.standards][0] not in (True, "right"):
                         start(case, asked.standards, 2)
                         start(case, asked.standards, 3)
                 spent += finish()
@@ -319,7 +386,7 @@ def main():
             print(f"{sum(known)}/{len(known)}  {name}  on {side}")
         sys.exit(f"STOPPED: {spending.used} tokens are spent, the most was {spending.most}")
     if any(right is None for trials in results.values() for right in trials):
-        sys.exit("NO RESULT: the command line gave no answer in some trials; CLAUDE names another")
+        sys.exit("NO RESULT: some trials did not complete")
     for case in cases:
         print("  ".join(f"{sum(results[case['id'], side])}/{len(results[case['id'], side])}"
                         for side in sides), "", case["id"])
@@ -332,9 +399,9 @@ def main():
     if asked.record:
         last = {name: [sum(trials) * 2 > len(trials)] for name, trials in last.items()}
     if asked.record and not asked.only:
-        kept = pathlib.Path(asked.record) / (texts_of(commits[asked.standards]) + ".json")
+        kept = result_file(asked.record, commits[asked.standards], provider)
         kept.parent.mkdir(parents=True, exist_ok=True)
-        kept.write_text(json.dumps({"model": asked.model, "right": {
+        kept.write_text(json.dumps({"provider": provider, "model": asked.model, "right": {
             name: all(trials) for name, trials in last.items()}}, indent=1) + "\n")
         print("── recorded:", kept)
     sys.exit(0 if all(map(all, last.values())) else 1)

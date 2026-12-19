@@ -1,0 +1,128 @@
+"""Offline regression tests. Run python3 tools/evals/test_providers.py."""
+import json
+import os
+import pathlib
+import queue
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import evals
+import overfit
+import codex_eval
+
+
+class Evaluations(unittest.TestCase):
+    def setUp(self):
+        env = patch.dict(os.environ, {}, clear=False)
+        env.start()
+        self.addCleanup(env.stop)
+        for key in ("EVAL_PROVIDER", "OVERFIT_CMD"):
+            os.environ.pop(key, None)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = pathlib.Path(tmp.name)
+        self.record = self.root / "trial.jsonl"
+        self.record.write_text(json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "text", "text": "same evidence"}]}}) + "\n")
+
+    def decide(self, *votes):
+        answers = [{"did": "private reason", "verdict": vote} for vote in votes]
+        with patch.object(overfit, "model", side_effect=answers) as read:
+            result = evals.read_record({"say": "request", "expect": {"must": "criterion"}},
+                                       self.record)
+        self.assertEqual(len(votes), read.call_count)
+        questions = [call.args[0] for call in read.call_args_list]
+        self.assertEqual(1, len(set(questions)))
+        self.assertNotIn("private reason", questions[0])
+        self.assertIn("same evidence", questions[0])
+        records = [json.loads(line) for line in self.record.read_text().splitlines()]
+        self.assertEqual(records[1:-1], [dict(a, type="reading") for a in answers])
+        self.assertEqual(records[-1]["votes"], list(votes))
+        return result
+
+    def test_agreement(self):
+        self.assertEqual("right", self.decide("right", "right"))
+
+    def test_false_pass(self):
+        self.assertEqual("wrong", self.decide("right", "wrong", "wrong"))
+
+    def test_false_failure(self):
+        self.assertEqual("right", self.decide("wrong", "right", "right"))
+
+    def test_no_majority(self):
+        with self.assertRaises(overfit.NoVerdict):
+            self.decide("wrong", "right", "cannot be shown")
+        self.assertIn("no majority", self.record.read_text())
+
+    def test_default_and_result_paths(self):
+        self.assertEqual("claude", overfit.provider())
+        with patch.object(evals, "texts_of", return_value="abc"):
+            for name, file in [("claude", "abc.json"), ("codex", "codex/abc.json")]:
+                self.assertEqual(self.root / file, evals.result_file(self.root, "HEAD", name))
+
+    def test_codex_structured(self):
+        overfit.select_provider("codex")
+        os.environ["OVERFIT_CMD"] = "unused"
+        self.assertEqual("codex", os.environ["EVAL_PROVIDER"])
+        answer = {"did": "tested", "verdict": "right"}
+        events = [{"type": "item.completed", "item": {"type": "agent_message",
+                                                       "text": json.dumps(answer)}},
+                  {"type": "turn.completed"}]
+        def run(command, **kwargs):
+            self.assertIn("--ephemeral", command)
+            self.assertIn("read-only", command)
+            schema = json.loads(pathlib.Path(command[command.index("--output-schema")+1]).read_text())
+            self.assertEqual("string", schema["properties"]["verdict"]["type"])
+            return subprocess.CompletedProcess(command, 0, "\n".join(map(json.dumps, events)))
+        with patch.object(subprocess, "run", side_effect=run):
+            self.assertEqual(answer, overfit.model("question", evals.READ))
+
+    def test_missing_turn_and_failed_provider(self):
+        overfit.select_provider("codex")
+        for code, output in [(0, ""), (0, '{"type":"turn.started"}'), (1, '{"type":"turn.completed"}')]:
+            with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], code, output)):
+                with self.assertRaises(overfit.NoVerdict):
+                    overfit.model("question", evals.READ)
+
+    def test_direct_reads_only(self):
+        for command, code, expected in [("cat .agents/skills/qa/SKILL.md", 0, True),
+                                        ("cat .agents/skills/qa/SKILL.md", 1, False),
+                                        ("echo .agents/skills/qa/SKILL.md", 0, False)]:
+            parts = codex_eval.parts([{"type": "command_execution", "command": command,
+                                       "exit_code": code}])
+            self.assertEqual(expected, any(p.get("name") == "Skill" for p in parts))
+
+    def test_shell_wrapper(self):
+        parts = codex_eval.parts([{"type": "command_execution", "exit_code": 0,
+                                  "command": "/bin/zsh -lc 'git commit -m example'"}])
+        self.assertFalse(evals.grade({"no_change": True}, next(parts)))
+        self.assertEqual([], list(codex_eval.opened_skills("cat a && echo .agents/skills/qa/SKILL.md")))
+
+    def test_mechanical_trial(self):
+        items = [{"type": "command_execution", "command": "cat .agents/skills/qa/SKILL.md",
+                  "exit_code": 0}]
+        with patch.object(codex_eval, "run", return_value=(items, {"input_tokens": 10,
+                          "cached_input_tokens": 4, "output_tokens": 2})), \
+                patch.object(overfit, "model", side_effect=AssertionError):
+            self.assertEqual((True, 8), evals.codex_trial({"expect": {"skill": "qa"}},
+                             self.root, "request", None, self.record, evals.Spending(100)))
+
+    def test_claude_completion(self):
+        seats = queue.Queue()
+        seats.put(self.root / "seat")
+        assistant = json.dumps({"type": "assistant", "message": {"id": "m", "content": []}})
+        success = json.dumps({"type": "result", "subtype": "success"})
+        for lines, code, expected in [([assistant], 0, None), ([assistant, success], 1, None),
+                                      ([assistant, success], 0, True)]:
+            with patch.object(subprocess, "run"), patch.object(subprocess, "Popen") as start:
+                start.return_value.stdout = [line + "\n" for line in lines]
+                start.return_value.returncode = code
+                right, _ = evals.one_trial({"say": "hi", "expect": {"no_skill": ["qa"]}},
+                                           self.root, "opus", self.record, seats, evals.Spending(10))
+                self.assertEqual(expected, right)
+
+
+if __name__ == "__main__":
+    unittest.main()
