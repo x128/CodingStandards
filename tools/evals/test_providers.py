@@ -185,6 +185,15 @@ class Evaluations(unittest.TestCase):
         calls = [p["name"] for p in codex_eval.parts(items, transcript=True) if p["type"] == "tool_use"]
         self.assertEqual(calls, ["Bash"])
 
+    def test_indirect_read_of_a_forbidden_skill(self):
+        for command in ["cat .agents/skills/qa/*.md", "custom-viewer", "cat path/to/alias"]:
+            items = [{"type": "command_execution", "command": command, "exit_code": 0,
+                      "aggregated_output": "---\nname: qa"}]
+            with patch.object(codex_eval, "run", return_value=(items, {})):
+                result, _ = evals.codex_trial({"expect": {"no_skill": ["qa"]}}, self.root,
+                                              "question", None, self.record, evals.Spending(10))
+                self.assertIs(result, False)
+
     def test_masked_failure(self):
         for suffix in ("; true", " || true", " | cat", "\ntrue"):
             self.assertEqual([], list(self.skills("cat .agents/skills/qa/SKILL.md" + suffix)))

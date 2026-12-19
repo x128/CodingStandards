@@ -111,8 +111,27 @@ def opened_skills(words):
             yield match[1]
 
 
+def visible_skills(item, expect, place):
+    """Match the content the agent received even for aliases, globbing and custom readers."""
+    wanted = expect.get("skill", expect.get("no_skill", []))
+    if isinstance(wanted, str):
+        wanted = [wanted]
+    output = item.get("aggregated_output", "")
+    unnumbered = re.sub(r"(?m)^[ \t]*\d+\t", "", output)
+    visible = set()
+    for name in wanted:
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", name):
+            raise Incomplete("invalid skill name")
+        skill = pathlib.Path(place) / ".agents" / "skills" / name / "SKILL.md"
+        if skill.is_file():
+            source = skill.read_text().strip()
+            if source and (source in output or source in unnumbered):
+                visible.add(name)
+    return visible
+
+
 def require_observable(items, expect, place):
-    """A shell reports one exit status. Never infer absence from an ambiguous skill read."""
+    """Never infer absence from an ambiguous read."""
     wanted = expect.get("skill", expect.get("no_skill", []))
     if isinstance(wanted, str):
         wanted = [wanted]
@@ -122,27 +141,11 @@ def require_observable(items, expect, place):
         if item["type"] != "command_execution":
             continue
         command = shell_body(item["command"])
-        if "SKILL.md" not in command:
-            continue
-        steps = commands(command)
-        observed = {name for _, words in steps for name in opened_skills(words)}
+        visible = visible_skills(item, expect, place)
         referenced = set(re.findall(r"skills/([^/\s]+)/SKILL\.md", command))
-        if referenced and not referenced.intersection(wanted):
-            continue
-        if not referenced or not referenced.issubset(observed) or item.get("exit_code") != 0:
-            raise Incomplete("cannot establish which skill reads succeeded")
-        # A command may succeed with its output redirected. Check the actual evidence,
-        # independent of the command spelling and of unrelated output in the same item.
-        output = item.get("aggregated_output", "")
-        for name in referenced.intersection(wanted):
-            skill = pathlib.Path(place) / ".agents" / "skills" / name / "SKILL.md"
-            try:
-                source = skill.read_text().strip()
-            except OSError as error:
-                raise Incomplete("cannot verify the installed skill") from error
-            unnumbered = re.sub(r"(?m)^[ \t]*\d+\t", "", output)
-            if not source or (source not in output and source not in unnumbered):
-                raise Incomplete("the command did not show the complete skill")
+        if ("SKILL.md" in command and not referenced or not referenced.intersection(wanted) <= visible
+                or visible and item.get("exit_code") != 0):
+            raise Incomplete("cannot verify the contents of the skill read")
 
 
 def parts(items, expect=None, place=None, *, transcript=False):
@@ -160,12 +163,19 @@ def parts(items, expect=None, place=None, *, transcript=False):
             elif expect and "call" in expect:
                 # A call pattern refers to the native invocation, including its arguments.
                 steps = [(body, [])]
+            visible = visible_skills(item, expect, place) if expect else set()
+            if len(steps) > 1 and visible.difference(
+                    name for _, words in steps for name in opened_skills(words)):
+                raise Incomplete("cannot order an indirect skill read within a compound command")
             for command, words in steps:
                 yield {"type": "tool_use", "name": "Bash", "input": {"command": command}}
                 if expect:
                     require_observable([{**item, "command": command}], expect, place)
-                for skill in opened_skills(words if item.get("exit_code") == 0 else []):
-                    yield {"type": "tool_use", "name": "Skill", "input": {"skill": skill}}
+                direct = list(opened_skills(words)) if item.get("exit_code") == 0 else []
+                observed = sorted(visible) if expect and len(steps) == 1 else direct
+                for skill in observed:
+                    if not expect or skill in visible:
+                        yield {"type": "tool_use", "name": "Skill", "input": {"skill": skill}}
             yield {"type": "tool_result", "content": item.get("aggregated_output", "")}
         elif kind == "file_change":
             yield {"type": "tool_use", "name": "Edit", "input": {"changes": item["changes"]}}
