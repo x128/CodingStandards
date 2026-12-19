@@ -24,6 +24,27 @@ def typed(schema):
     return result
 
 
+def ordered_items(events):
+    """Parallel calls can finish in reverse order. A start reserves its place."""
+    calls = {}
+    for number, event in enumerate(events):
+        if event["type"] not in ("item.started", "item.completed"):
+            continue
+        item = event["item"]
+        key = item.get("id", number)
+        if event["type"] == "item.started":
+            if key in calls:
+                raise Incomplete("duplicate item start")
+            calls[key] = None
+        else:
+            if calls.get(key) is not None:
+                raise Incomplete("duplicate item completion")
+            calls[key] = item
+    if None in calls.values():
+        raise Incomplete("Codex left an item unfinished")
+    return list(calls.values())
+
+
 def run(prompt, folder, model=None, schema=None, tools=True):
     with tempfile.TemporaryDirectory() as name:
         work = pathlib.Path(name)
@@ -46,7 +67,7 @@ def run(prompt, folder, model=None, schema=None, tools=True):
     if done.returncode or not events or events[-1].get("type") != "turn.completed" or any(
             event.get("type") in ("error", "turn.failed") for event in events):
         raise Incomplete("Codex did not complete its turn")
-    items = [event["item"] for event in events if event["type"] == "item.completed"]
+    items = ordered_items(events)
     if not tools and any(i["type"] not in ("reasoning", "agent_message") for i in items):
         raise Incomplete("A blind reader called a tool")
     if not any(i["type"] == "agent_message" and i.get("text") for i in items):

@@ -194,6 +194,21 @@ class Evaluations(unittest.TestCase):
                                               "question", None, self.record, evals.Spending(10))
                 self.assertIs(result, False)
 
+    def test_parallel_items_keep_start_order(self):
+        def event(action, key):
+            return {"type": "item." + action, "item": {"id": key}}
+        events = [event("started", "edit"), event("started", "read"), event("completed", "read")]
+        with self.assertRaises(codex_eval.Incomplete):
+            codex_eval.ordered_items(events)
+        items = codex_eval.ordered_items(events + [event("completed", "edit")])
+        self.assertEqual(["edit", "read"], [item["id"] for item in items])
+
+    def test_bad_boolean_never_counts_as_votes(self):
+        import unseen
+        case = {"id": "test", "does": "test", "right": 2}
+        with self.assertRaises(overfit.NoVerdict):
+            overfit.checked({"cases": [case] * 5}, unseen.READ)
+
     def test_masked_failure(self):
         for suffix in ("; true", " || true", " | cat", "\ntrue"):
             self.assertEqual([], list(self.skills("cat .agents/skills/qa/SKILL.md" + suffix)))

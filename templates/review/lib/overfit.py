@@ -103,6 +103,34 @@ def select_provider(name):
     return provider()
 
 
+def checked(value, schema):
+    """Validate the JSON subset used by the evaluation schemas, including nested votes."""
+    kind = schema.get("type")
+    if "enum" in schema:
+        good = value in schema["enum"]
+    elif kind == "boolean":
+        good = isinstance(value, bool)
+    elif kind == "string":
+        good = isinstance(value, str)
+    elif kind == "array":
+        good = isinstance(value, list) and schema.get("minItems", 0) <= len(value) <= schema.get("maxItems", sys.maxsize)
+        if good:
+            for item in value:
+                checked(item, schema["items"])
+    elif kind == "object":
+        fields = schema["properties"]
+        good = (isinstance(value, dict) and set(schema.get("required", [])) <= value.keys()
+                and (schema.get("additionalProperties", True) or value.keys() <= fields.keys()))
+        if good:
+            for field in value.keys() & fields.keys():
+                checked(value[field], fields[field])
+    else:
+        good = False
+    if not good:
+        no_verdict("the reader response does not match the requested schema")
+    return value
+
+
 def model(question, schema, tools="", folder=None):
     """What a model with no other context answers, in the form of the schema; it may read the
     folder where `tools` says so."""
@@ -110,7 +138,7 @@ def model(question, schema, tools="", folder=None):
     if not command and provider() == "codex":
         import codex_eval
         try:
-            return codex_eval.answer(question, schema, tools, folder)
+            return checked(codex_eval.answer(question, schema, tools, folder), schema)
         except codex_eval.Incomplete as error:
             no_verdict(str(error))
     command = ["sh", "-c", command] if command else [
@@ -125,8 +153,7 @@ def model(question, schema, tools="", folder=None):
         if said.get("is_error") or said.get("subtype", "success") != "success":
             no_verdict("the structured reader returned an error")
         answer = said.get("structured_output", said)
-        assert all(name in answer for name in schema["required"])
-        return answer
+        return checked(answer, schema)
     except (ValueError, TypeError, AttributeError, AssertionError):
         no_verdict("the model gave no answer that can be read: "
                    + (done.stderr or done.stdout).strip()[-300:])

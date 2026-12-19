@@ -303,7 +303,11 @@ def right_by_reading(revision, cases):
         finally:
             git("worktree", "remove", "--force", str(tree))
     right = {}
-    for case in json.loads(cases.read_text()):
+    expected = json.loads(cases.read_text())
+    ids = sorted(case["id"] for case in expected)
+    if any(sorted(item["id"] for item in answer["cases"]) != ids for answer in answers):
+        overfit.no_verdict("each reader must judge each situation exactly once")
+    for case in expected:
         says = [item["right"] for answer in answers for item in answer["cases"]
                 if item["id"] == case["id"]]
         if len(says) != 3:
