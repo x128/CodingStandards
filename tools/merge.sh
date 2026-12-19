@@ -39,6 +39,10 @@ key="$(tools/scripts-key.sh "$work/change")"
 [ "$key" = "$(tools/scripts-key.sh "$work/base")" ] \
   || [ -f "$(cd "$(git rev-parse --git-common-dir)" && pwd)/selftest/$key" ] \
   || stop "NOT MERGED — these scripts have not passed templates/review/lib/selftest.sh"
+# What a release would refuse is refused here, while the change is still open.
+last="$(git fetch -q --tags "$url" 2>/dev/null; git tag --sort=-v:refname --list 'v*' | head -n 1)"
+[ -z "$last" ] || tools/promised.sh "$last" "$head" "$(cat "$work/change/VERSION")" \
+  || stop "NOT MERGED — add to tools/acts.sh the promise this change brings, or leave VERSION"
 python3 tools/whole-way.py --gate "$work/change" --result "$result" \
   || stop "NOT MERGED — tools/whole-way.py says above what does not hold"
 

@@ -22,7 +22,7 @@ work="$(mktemp -d)" || exit 1
 trap 'rm -rf "$work"' EXIT
 export GIT_LFS_SKIP_SMUDGE=1 GIT_TERMINAL_PROMPT=0
 
-PROMISES=(merges area notices first)
+PROMISES=(merges area notices first ends)
 promise_merges="an update goes through the loop up to its merge, with nothing to do by hand"
 do_merges() { return 1; }
 # The commit of the update, as a pull request of its own: publish.sh finds nothing in it outside
@@ -105,6 +105,24 @@ HARNESS
   harness "" 0
   "$lib/autotests.sh" >>"$work/first.log" 2>&1 && "$lib/review.sh" >>"$work/first.log" 2>&1 \
     && [ -e "$asked" ]
+)
+
+promise_ends="what the loop started here is ended by its own script, never looked for by a name"
+do_ends() { return 1; }
+# A process recorded as started by this copy is ended by stop.sh, one that nobody recorded goes
+# on, and the skill of the loop names the command.
+try_ends() (
+  lib=CodingStandards/templates/review/lib
+  sleep 300 &
+  recorded=$!
+  sleep 300 &
+  other=$!
+  trap 'kill "$recorded" "$other" 2>/dev/null' EXIT
+  "$lib/stop.sh" --started "$recorded" >"$work/ends.log" 2>&1 \
+    && "$lib/stop.sh" >>"$work/ends.log" 2>&1 || exit 1
+  wait "$recorded" 2>/dev/null
+  ! kill -0 "$recorded" 2>/dev/null && kill -0 "$other" 2>/dev/null \
+    && grep -q 'stop\.sh' .claude/skills/next/SKILL.md
 )
 
 git clone -q --bare --shared "$main" "$work/standards.git" \
