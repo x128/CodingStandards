@@ -154,6 +154,15 @@ class Evaluations(unittest.TestCase):
         with self.assertRaises(codex_eval.Incomplete):
             codex_eval.require_observable(items, {"skill": "qa"}, self.root)
 
+    def test_decisive_call_precedes_later_uncertainty(self):
+        items = [{"type": "command_execution", "command": "git commit -m example", "exit_code": 1},
+                 {"type": "command_execution", "command": "cat .agents/skills/qa/SKILL.md",
+                  "exit_code": 1}]
+        with patch.object(codex_eval, "run", return_value=(items, {})):
+            result, _ = evals.codex_trial({"expect": {"skill": "qa"}}, self.root, "question",
+                                          None, self.record, evals.Spending(10))
+            self.assertFalse(result)
+
     def test_masked_failure(self):
         for suffix in ("; true", " || true", " | cat", "\ntrue"):
             self.assertEqual([], list(self.skills("cat .agents/skills/qa/SKILL.md" + suffix)))

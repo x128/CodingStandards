@@ -171,13 +171,13 @@ def codex_trial(case, place, say, model, transcript, spending):
     if "must" in case["expect"]:
         return read_record(case, transcript), used
     try:
-        codex_eval.require_observable(items, case["expect"], place)
+        for part in codex_eval.parts(items, case["expect"], place):
+            if part["type"] == "tool_use":
+                verdict = grade(case["expect"], part)
+                if verdict is not None:
+                    return verdict, used
     except codex_eval.Incomplete as error:
         overfit.no_verdict(str(error))
-    for call in calls_of(event):
-        verdict = grade(case["expect"], call)
-        if verdict is not None:
-            return verdict, used
     return "no_skill" in case["expect"], used
 
 

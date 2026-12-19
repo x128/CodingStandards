@@ -145,17 +145,19 @@ def require_observable(items, expect, place):
                 raise Incomplete("the command did not show the complete skill")
 
 
-def parts(items):
+def parts(items, expect=None, place=None):
     for item in items:
         kind = item["type"]
         if kind == "agent_message":
             yield {"type": "text", "text": item["text"]}
         elif kind == "command_execution":
             body = shell_body(item["command"])
-            steps = commands(body) if item.get("exit_code") == 0 else [(body, [])]
+            steps = commands(body) if expect or item.get("exit_code") == 0 else [(body, [])]
             for command, words in steps:
                 yield {"type": "tool_use", "name": "Bash", "input": {"command": command}}
-                for skill in opened_skills(words):
+                if expect:
+                    require_observable([{**item, "command": command}], expect, place)
+                for skill in opened_skills(words if item.get("exit_code") == 0 else []):
                     yield {"type": "tool_use", "name": "Skill", "input": {"skill": skill}}
             yield {"type": "tool_result", "content": item.get("aggregated_output", "")}
         elif kind == "file_change":
