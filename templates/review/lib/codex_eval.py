@@ -203,5 +203,11 @@ def parts(items, expect=None, place=None, *, transcript=False):
             yield {"type": "tool_result", "content": item.get("aggregated_output", "")}
         elif kind == "file_change":
             yield {"type": "tool_use", "name": "Edit", "input": {"changes": item["changes"]}}
-        elif kind != "reasoning":
-            yield {"type": "tool_use", "name": kind, "input": item}
+        elif kind == "mcp_tool_call":
+            name = f"mcp__{item['server']}__{item['tool']}"
+            yield {"type": "tool_use", "name": name, "input": item.get("arguments", {})}
+            yield {"type": "tool_result", "content": item.get("result") or item.get("error")}
+        elif kind == "web_search":
+            yield {"type": "tool_use", "name": "WebSearch", "input": {"query": item.get("query")}}
+        elif kind != "reasoning" and transcript:
+            yield {"type": "tool_result", "content": item}

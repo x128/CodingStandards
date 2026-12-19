@@ -222,6 +222,14 @@ class Evaluations(unittest.TestCase):
                                                   "question", None, self.record, evals.Spending(10))
                     self.assertIs(result, expected)
 
+    def test_call_never_matches_tool_output(self):
+        items = [{"type": "mcp_tool_call", "server": "manual", "tool": "lookup",
+                  "arguments": {"query": "version control"}, "result": "git commit"}]
+        call, result = list(codex_eval.parts(items))
+        self.assertIsNone(evals.grade({"call": "git commit"}, call))
+        self.assertTrue(evals.grade({"call": "mcp__manual__lookup.*version control"}, call))
+        self.assertEqual(result["content"], "git commit")
+
     def test_masked_failure(self):
         for suffix in ("; true", " || true", " | cat", "\ntrue"):
             self.assertEqual([], list(self.skills("cat .agents/skills/qa/SKILL.md" + suffix)))
