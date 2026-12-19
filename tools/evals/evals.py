@@ -156,6 +156,9 @@ def read_record(case, transcript):
 def codex_trial(case, place, say, model, transcript, spending):
     import codex_eval
     try:
+        if "skill" in case["expect"] or "no_skill" in case["expect"]:
+            say += ("\nWhen opening any skill, read its SKILL.md with a separate cat command "
+                    "using the full path, so the trial can observe which skills you use.")
         items, usage = codex_eval.run(say, place, model)
     except codex_eval.Incomplete as error:
         overfit.no_verdict(str(error))

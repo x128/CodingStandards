@@ -102,7 +102,7 @@ def commands(command):
 
 def opened_skills(words):
     """Count only direct reads, never mentions or output paths."""
-    if not words or os.path.basename(words[0]) not in ("cat", "sed", "head", "tail", "less"):
+    if not words or os.path.basename(words[0]) not in ("cat", "sed", "head", "tail", "less", "nl"):
         return
     for word in words[1:]:
         if word in (">", ">>"):
@@ -123,11 +123,15 @@ def require_observable(items, expect):
         if item["type"] != "command_execution":
             continue
         command = shell_body(item["command"])
-        if not any(f"skills/{name}/SKILL.md" in command for name in wanted):
+        if "SKILL.md" not in command:
             continue
         steps = commands(command)
-        if any(not words for _, words in steps) or (len(steps) > 1 and item.get("exit_code") != 0):
-            raise Incomplete("cannot establish which skill reads succeeded in a compound command")
+        observed = {name for _, words in steps for name in opened_skills(words)}
+        referenced = set(re.findall(r"skills/([^/\s]+)/SKILL\.md", command))
+        if referenced and not referenced.intersection(wanted):
+            continue
+        if not referenced or not referenced.issubset(observed) or item.get("exit_code") != 0:
+            raise Incomplete("cannot establish which skill reads succeeded")
 
 
 def parts(items):

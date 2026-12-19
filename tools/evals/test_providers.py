@@ -130,6 +130,15 @@ class Evaluations(unittest.TestCase):
                         evals.codex_trial({"expect": expect}, self.root, "question", None,
                                           self.record, evals.Spending(10))
 
+    def test_unknown_reader_is_not_evidence_of_absence(self):
+        items = [{"type": "command_execution", "exit_code": 0,
+                  "command": "custom-viewer .agents/skills/qa/SKILL.md"}]
+        with self.assertRaises(codex_eval.Incomplete):
+            codex_eval.require_observable(items, {"no_skill": ["qa"]})
+        items[0]["command"] = "nl -ba .agents/skills/qa/SKILL.md"
+        codex_eval.require_observable(items, {"no_skill": ["qa"]})
+        self.assertEqual(self.skills(items[0]["command"]), ["qa"])
+
     def test_masked_failure(self):
         for suffix in ("; true", " || true", " | cat", "\ntrue"):
             self.assertEqual([], list(self.skills("cat .agents/skills/qa/SKILL.md" + suffix)))
