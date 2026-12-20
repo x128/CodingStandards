@@ -190,6 +190,12 @@ report="$2/${E2E_NAME:-r.xml}"
 mkdir -p "$(dirname "$report")"
 [ -z "${E2E_TOUCH:-}" ] || printf 'touched\n' >>"$E2E_TOUCH"
 [ -z "${E2E_STAMPS:-}" ] || echo "$1 start $$" >>"$E2E_STAMPS"
+if [ -n "${E2E_WAIT_LOG:-}" ]; then
+  until grep -q 'android: waiting' "$E2E_WAIT_LOG" 2>/dev/null; do
+    [ "$SECONDS" -lt 60 ] || exit 1
+    sleep 0.1
+  done
+fi
 [ -z "${E2E_SLEEP:-}" ] || sleep "$E2E_SLEEP"
 if [ -n "${E2E_ENV_TIMES:-}" ] && [ "$(cat "$E2E_ENV_TIMES")" -gt 0 ]; then
   echo "$(($(cat "$E2E_ENV_TIMES") - 1))" >"$E2E_ENV_TIMES"
@@ -1685,7 +1691,7 @@ arrives() {
   done
 }
 : >"$WORK/stamps"
-E2E_SLEEP=8 E2E_STAMPS="$WORK/stamps" held_start "$repository" "$WORK/first.log" --again
+E2E_WAIT_LOG="$WORK/second.log" E2E_STAMPS="$WORK/stamps" held_start "$repository" "$WORK/first.log" --again
 first_pid="$held_pid"
 stamped "android start" || fail_setup "the first run's tests did not start"
 E2E_SLEEP=3 E2E_STAMPS="$WORK/stamps" held_review "$copy" "$WORK/second.log" --again
