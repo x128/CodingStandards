@@ -1,0 +1,82 @@
+"""One independent call. Only a confirmed quota event permits a second client."""
+import json
+import os
+import sys
+import subprocess
+
+
+class Quota(RuntimeError):
+    """No result from this client. Never use a partial answer."""
+
+
+def exhausted(event):
+    if not isinstance(event, dict):
+        return False
+    kind = event.get("type")
+    if kind == "rate_limit_event":
+        info = event.get("rate_limit_info") or {}
+        return (isinstance(info, dict) and info.get("status") == "rejected"
+                and info.get("rateLimitType") in ("seven_day", "five_hour"))
+    if kind == "result" and event.get("is_error") is True:
+        return (event.get("api_error_status") == 429
+                and str(event.get("result", "")).startswith("You've hit your limit"))
+    if kind not in ("turn.failed", "error"):
+        return False
+    error = event.get("error", event)
+    if not isinstance(error, dict):
+        return False
+    code = error.get("code")
+    if code:
+        return code in ("usage_limit_reached", "quota_exceeded")
+    return str(error.get("message", "")).startswith("You've hit your usage limit.")
+
+
+def invoke(call, role, *, record=None, report=False):
+    """Explicit commands never enter here. Paired evaluations pin all calls to one client."""
+    primary = os.environ.get("EVAL_PROVIDER", "claude")
+    backup = os.environ.get("EVAL_FALLBACK")
+    if primary not in ("claude", "codex") or backup not in (None, "", "claude", "codex"):
+        raise ValueError("choose claude or codex for EVAL_PROVIDER and optional EVAL_FALLBACK")
+    for client in dict.fromkeys([primary, backup] if backup else [primary]):
+        def note(status):
+            if record:
+                with open(record, "a", encoding="utf-8") as log:
+                    print(json.dumps(dict(role=role, provider=client, status=status)), file=log)
+            print(f"{role}: {client} {status}", file=sys.stdout if report else sys.stderr)
+        try:
+            value = call(client)
+        except Quota:
+            note("quota reached")
+            continue
+        except Exception:
+            note("failed")
+            raise
+        note("completed")
+        return value
+    if backup and backup != primary:
+        raise Quota(f"{role} incomplete. Both clients reached quota. Keep the records and "
+                    "retry this step with an authorized account that has capacity.")
+    other = "codex" if primary == "claude" else "claude"
+    raise Quota(f"{role} incomplete. Keep the records. Select an available client with "
+                f"EVAL_PROVIDER={other} before retrying this step. Restart paired comparisons "
+                "on both revisions under the same provider.")
+
+
+def claude(command, prompt, folder=None):
+    """Check the envelope before accepting any text, including a partial verdict."""
+    done = subprocess.run(command, input=prompt, text=True, capture_output=True, cwd=folder)
+    if done.stderr:
+        print(done.stderr.rstrip(), file=sys.stderr)
+    try:
+        reply = json.loads(done.stdout)
+    except ValueError as error:
+        raise ValueError(f"Claude exited {done.returncode} without JSON. Check CLI access "
+                         "and authentication.") from error
+    if exhausted(reply):
+        raise Quota()
+    if (done.returncode or not isinstance(reply, dict) or reply.get("is_error")
+            or reply.get("subtype", "success") != "success"):
+        status = reply.get("api_error_status") if isinstance(reply, dict) else None
+        raise ValueError(f"Claude did not complete its turn (exit {done.returncode}, "
+                         f"API status {status})")
+    return reply

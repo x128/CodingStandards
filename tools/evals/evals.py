@@ -55,6 +55,7 @@ import tempfile
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(ROOT / "templates/review/lib"))
+import providers
 import overfit  # noqa: E402
 
 CHANGES = re.compile(
@@ -159,7 +160,7 @@ def codex_trial(case, place, say, model, transcript, spending):
     import codex_eval
     try:
         items, usage = codex_eval.run(say, place, model)
-    except codex_eval.Incomplete as error:
+    except (codex_eval.Incomplete, providers.Quota) as error:
         overfit.no_verdict(str(error))
     parts = list(codex_eval.parts(items, transcript=True))
     event = {"type": "assistant", "provider": "codex", "message": {"content": parts,
@@ -175,7 +176,7 @@ def codex_trial(case, place, say, model, transcript, spending):
                 verdict = grade(case["expect"], part)
                 if verdict is not None:
                     return verdict, used
-    except codex_eval.Incomplete as error:
+    except (codex_eval.Incomplete, providers.Quota) as error:
         overfit.no_verdict(str(error))
     return "no_skill" in case["expect"], used
 
@@ -266,11 +267,12 @@ def one_trial(case, template, model, transcript, seats, spending):
             env={**os.environ, "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}, cwd=place, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, text=True)
         verdict, tokens, answered = None, {}, False
-        completed = limited = failed = False
+        completed = limited = failed = quota = False
         with open(transcript, "w") as kept:
             for line in process.stdout:
                 kept.write(line)
                 event = json.loads(line)
+                quota = quota or providers.exhausted(event)
                 if event.get("type") == "result":
                     limited = event.get("subtype") == "error_max_turns"
                     completed = event.get("subtype") == "success" and not event.get("is_error")
@@ -289,6 +291,9 @@ def one_trial(case, template, model, transcript, seats, spending):
         new = sum(use.get("input_tokens", 0) + use.get("cache_creation_input_tokens", 0)
                   + use.get("output_tokens", 0) for use in tokens.values())
         spending.used += new
+        if quota:
+            overfit.no_verdict("Claude quota reached. Keep records and restart both arms "
+                               "with --provider codex if available.")
         if not answered or failed:
             return None, new
         if limited and process.returncode in (0, 1):
@@ -383,6 +388,12 @@ def main():
                         start(case, asked.standards, 2)
                         start(case, asked.standards, 3)
                 spent += finish()
+    except overfit.NoVerdict:
+        if not asked.show:
+            saved = pathlib.Path(tempfile.mkdtemp(prefix="incomplete-evals-")) / "transcripts"
+            show = pathlib.Path(shutil.move(show, saved))
+        print(f"Incomplete trial records: {show}", file=sys.stderr)
+        raise
     finally:
         shutil.rmtree(work, ignore_errors=True)
     for (name, side), trials in results.items():

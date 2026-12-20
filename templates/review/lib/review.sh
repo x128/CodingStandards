@@ -106,7 +106,7 @@ done
 AGENTS_CONF="$(dirname "$REVIEW_DIR")/.claude/agents.conf"
 role_setting() {
   local role="$1" value model effort
-  value="$(read_conf "$AGENTS_CONF" "$role" opus | tr '\t' ' ' | tr -s ' ')"
+  value="$(read_conf "$AGENTS_CONF" "$role" "${2:-opus}" | tr '\t' ' ' | tr -s ' ')"
   model="${value%% *}"
   effort=""
   [ "$model" = "$value" ] || effort="${value#* }"
@@ -147,6 +147,16 @@ MAINTAINER_CMD="${MAINTAINER_CMD:-claude -p $(role_flags \
 "$MAINTAINER_SETTING")--tools Read --allowedTools Read --output-format json}"
 MODELS="reviewer ${REVIEWER_SHOWN:-$REVIEWER_SETTING}, "\
 "maintainer ${MAINTAINER_SHOWN:-$MAINTAINER_SETTING}"
+CODEX_REVIEWER=default
+CODEX_MAINTAINER=default
+if [ "${EVAL_PROVIDER:-}" = codex ] || [ "${EVAL_FALLBACK:-}" = codex ]; then
+  CODEX_REVIEWER="$(role_setting CODEX_REVIEWER default)" || exit 1
+  CODEX_MAINTAINER="$(role_setting CODEX_MAINTAINER default)" || exit 1
+fi
+if [ "${EVAL_PROVIDER:-claude}" = codex ]; then
+  MODELS="reviewer ${REVIEWER_SHOWN:-codex $CODEX_REVIEWER}, "\
+"maintainer ${MAINTAINER_SHOWN:-codex $CODEX_MAINTAINER}"
+fi
 echo "── models: $MODELS ($AGENTS_CONF)"
 [ -z "$STANDARDS_VERSION" ] || echo "── standards: version $STANDARDS_VERSION"
 
@@ -307,9 +317,24 @@ ask_agent() {
   # eval, not word splitting: a command with a quoted argument
   # (--append-system-prompt "a b") must survive intact. The CLI's answer is kept
   # whole, <run>/<label>.cli.json: its tokens and cost go into the summary.
-  if ! eval "$command" <"$prompt_file" >"$RUN_DIR/$label.cli.json"; then
-    echo "   $label failed to run" >&2
-    return 1
+  local explicit="$REVIEWER_SHOWN" setting="$CODEX_REVIEWER"
+  if [ "$label" = maintainer ]; then
+    explicit="$MAINTAINER_SHOWN"
+    setting="$CODEX_MAINTAINER"
+  fi
+  if [ -z "$explicit" ]; then
+    task_files_between "$DIFF_FROM_COMMIT" "$WORK_TREE" | \
+      python3 -B "$LIB_DIR/review_role.py" "$label" "$prompt_file" \
+      "$command" "$setting" "$WORK_TREE" >"$RUN_DIR/$label.cli.json" || return 1
+  else
+    local status=completed
+    eval "$command" <"$prompt_file" >"$RUN_DIR/$label.cli.json" || status=failed
+    printf '{"role":"%s","provider":"%s","status":"%s"}\n' "$label" "$explicit" "$status" \
+      >>"$RUN_DIR/providers.jsonl"
+    if [ "$status" = failed ]; then
+      echo "   $label failed to run" >&2
+      return 1
+    fi
   fi
   extract_json <"$RUN_DIR/$label.cli.json" >"$output_file"
   if ! jq -e . "$output_file" >/dev/null 2>&1; then
@@ -553,6 +578,21 @@ record_review() {
   local count=null
   if [ -n "$REVIEW_END" ] && [ -n "$TASK_ID" ] && [ "$PAST_LIMIT" != true ]; then
     count=$((REVIEWS_SO_FAR + 1))
+  fi
+  if [ -s "$RUN_DIR/providers.jsonl" ]; then
+    in_meta "$RUN_DIR" --slurpfile calls "$RUN_DIR/providers.jsonl" \
+      --arg reviewer "${REVIEWER_SHOWN:-claude $REVIEWER_SETTING}" \
+      --arg maintainer "${MAINTAINER_SHOWN:-claude $MAINTAINER_SETTING}" \
+      --arg cr "$CODEX_REVIEWER" --arg cm "$CODEX_MAINTAINER" '
+      def ran($role; $configured; $setting):
+        [$calls[] | select(.role == $role)] | last
+        | if . == null then "not run"
+          elif .status != "completed" then .provider + " (" + .status + ")"
+          elif .provider == "codex" then "codex " + $setting else $configured end;
+      ran("reviewer"; $reviewer; $cr) as $r | ran("maintainer"; $maintainer; $cm) as $m
+      | .models = "reviewer \($r), maintainer \($m)"
+      | if $r | startswith("codex") or . == "not run" then .reviewer = $r else . end
+      | if $m | startswith("codex") or . == "not run" then .maintainer = $m else . end'
   fi
   record_end "$1" "{\"count\": $count, \"minor_only\": $MINOR_ONLY, \"recorded\": $RECORDED_COUNT}"
 }

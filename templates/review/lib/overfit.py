@@ -19,6 +19,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import providers
 
 ASK = """You are the gate against overfitting of a set of working rules for coding agents: texts, \
 skills and scripts that many projects use. You get an issue about them{with_change}. You did not see \
@@ -99,6 +100,7 @@ def select_provider(name):
     # The standalone offline loop tests supply a fixture via OVERFIT_CMD. An actual
     # evaluation chooses its own readers, including every subprocess it starts.
     os.environ.pop("OVERFIT_CMD", None)
+    os.environ.pop("EVAL_FALLBACK", None)  # pin both arms and their judges
     os.environ["EVAL_PROVIDER"] = name or provider()
     return provider()
 
@@ -131,34 +133,29 @@ def checked(value, schema, *, fixture=False):
     return value
 
 
-def model(question, schema, tools="", folder=None):
+def model(question, schema, tools="", folder=None, *, report=False):
     """What a model with no other context answers, in the form of the schema; it may read the
     folder where `tools` says so."""
-    command = os.environ.get("OVERFIT_CMD")
-    if not command and provider() == "codex":
-        import codex_eval
-        try:
-            return checked(codex_eval.answer(question, schema, tools, folder), schema)
-        except codex_eval.Incomplete as error:
-            no_verdict(str(error))
-    command = ["sh", "-c", command] if command else [
-        os.environ.get("CLAUDE", "claude"), "-p", "--model", "opus", "--tools", tools, "--safe-mode",
-        "--no-session-persistence", "--system-prompt", "You answer with the JSON asked for.",
-        "--json-schema", json.dumps(schema), "--output-format", "json"]
-    done = subprocess.run(command, input=question, capture_output=True, text=True, cwd=folder)
-    if done.returncode:
-        no_verdict("the structured reader failed")
+    fixture = os.environ.get("OVERFIT_CMD")
+    def ask(client):
+        if client == "codex":
+            import codex_eval
+            return codex_eval.answer(question, schema, tools, folder)
+        command = ["sh", "-c", fixture] if fixture else [
+            os.environ.get("CLAUDE", "claude"), "-p", "--model", "opus", "--tools", tools,
+            "--safe-mode", "--no-session-persistence", "--system-prompt",
+            "You answer with the JSON asked for.", "--json-schema", json.dumps(schema),
+            "--output-format", "json"]
+        reply = providers.claude(command, question, folder)
+        return reply.get("structured_output", reply)
     try:
-        said = json.loads(done.stdout)
-        if said.get("is_error") or said.get("subtype", "success") != "success":
-            no_verdict("the structured reader returned an error")
-        answer = said.get("structured_output", said)
         # Legacy offline fixtures carry metadata beyond the requested fields.
-        # select_provider clears this override before running any real evaluation.
-        return checked(answer, schema, fixture=bool(os.environ.get("OVERFIT_CMD")))
-    except (ValueError, TypeError, AttributeError, AssertionError):
-        no_verdict("the model gave no answer that can be read: "
-                   + (done.stderr or done.stdout).strip()[-300:])
+        if fixture:
+            return checked(ask("fixture"), schema, fixture=True)
+        return providers.invoke(lambda client: checked(ask(client), schema),
+                                "independent check", report=report)
+    except (OSError, ValueError, RuntimeError, TypeError, AssertionError) as error:
+        no_verdict(str(error))
 
 
 def stopped_by(answer):

@@ -1,5 +1,6 @@
 """Codex CLI transport for isolated evaluation sessions. Never resume a previous reader."""
 import json
+import providers
 import os
 import pathlib
 import re
@@ -45,13 +46,17 @@ def ordered_items(events):
     return list(calls.values())
 
 
-def run(prompt, folder, model=None, schema=None, tools=True):
+def run(prompt, folder, model=None, schema=None, tools=True, isolated=False, effort=None):
     with tempfile.TemporaryDirectory() as name:
         work = pathlib.Path(name)
         command = [os.environ.get("CODEX", "codex"), "exec", "--ephemeral", "--ignore-user-config",
                    "--skip-git-repo-check", "--sandbox", "read-only", "--json"]
+        if isolated:
+            command.extend(["--disable", "shell_tool", "--disable", "multi_agent"])
         if model:
             command.extend(["--model", model])
+        if effort:
+            command.extend(["-c", f"model_reasoning_effort={effort}"])
         if schema:
             spec = work / "schema.json"
             spec.write_text(json.dumps(typed(schema)))
@@ -64,9 +69,14 @@ def run(prompt, folder, model=None, schema=None, tools=True):
             events = [json.loads(line) for line in done.stdout.splitlines() if line.strip()]
         except (OSError, ValueError, subprocess.TimeoutExpired) as error:
             raise Incomplete("Codex could not complete its JSON stream") from error
+    failures = [e for e in events if e.get("type") in ("error", "turn.failed")]
+    if (failures and failures[-1] == events[-1] and any(map(providers.exhausted, failures))
+            and all(providers.exhausted(e) or e == {"type": "turn.failed"} for e in failures)):
+        raise providers.Quota("Codex quota reached. Keep the records and restart both arms "
+                              "with --provider claude if available.")
     if done.returncode or not events or events[-1].get("type") != "turn.completed" or any(
             event.get("type") in ("error", "turn.failed") for event in events):
-        raise Incomplete("Codex did not complete its turn")
+        raise Incomplete(f"Codex did not complete its turn (exit {done.returncode}). Check CLI access.")
     items = ordered_items(events)
     if not tools and any(i["type"] not in ("reasoning", "agent_message") for i in items):
         raise Incomplete("A blind reader called a tool")
