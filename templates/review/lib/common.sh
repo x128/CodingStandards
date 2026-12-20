@@ -86,6 +86,45 @@ standards_here() {
   case "$standards" in "$root"/*) printf '%s\n' "${standards#"$root"/}" ;; *) return 1 ;; esac
 }
 
+# Claude and Codex share the role files but discover skills in different folders.
+skill_folder() {
+  local client="${EVAL_PROVIDER:-${CODEX_THREAD_ID:+codex}}"
+  if [ "$client" = codex ] || { [ -z "$client" ] && [ -d .agents/skills ] &&
+      [ ! -d .claude/skills ]; }; then
+    echo .agents/skills
+  else
+    echo .claude/skills
+  fi
+}
+
+# Link only missing skills. Never write through a directory link or replace local content.
+link_skills() {
+  local here="$1" folder source name
+  folder="$(skill_folder)"
+  [ -f "$here/.agents/skills/next/SKILL.md" ] || return 1
+  if [ -L "${folder%/*}" ]; then
+    echo "   check $folder manually: its parent is a symlink"
+    return 0
+  fi
+  if [ -L "$folder" ]; then
+    if [ ! "$folder" -ef "$here/.agents/skills" ]; then
+      echo "   check $folder (local link kept); expected ../$here/.agents/skills"
+    fi
+    return 0
+  fi
+  mkdir -p "$folder" || return 1
+  for source in "$here"/.agents/skills/*/SKILL.md; do
+    [ -f "$source" ] || continue
+    name="${source%/*}"; name="${name##*/}"
+    [ ! -e "$folder/$name" ] && [ ! -L "$folder/$name" ] || {
+      [ -f "$folder/$name/SKILL.md" ] || echo "   $folder/$name needs repair; local entry kept"
+      continue
+    }
+    ln -s "../../$here/.agents/skills/$name" "$folder/$name" || return 1
+    echo "   linked $folder/$name"
+  done
+}
+
 # The version of the standards the scripts run from, as `1.4.2 (d937c97)`: the number in
 # the file VERSION at their root — major.minor.patch, raised with every merged change
 # (AGENTS.md) — and the revision. Nothing where the scripts are not in a repository of
@@ -392,6 +431,26 @@ read_conf() {
            | sed -e 's/[[:space:]]*#.*$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
            | sed -e 's/^"//' -e "s/^'//" -e 's/"$//' -e "s/'$//")"
   printf '%s' "${value:-$fallback}"
+}
+
+role_setting() {
+  local role="$1" value model effort
+  value="$(read_conf "$AGENTS_CONF" "$role" "${2:-opus}" | tr '\t' ' ' | tr -s ' ')"
+  model="${value%% *}"
+  effort=""
+  [ "$model" = "$value" ] || effort="${value#* }"
+  case "$model" in
+    ''|*[!A-Za-z0-9._-]*) \
+      echo "$role in $AGENTS_CONF names no model: '$value'" >&2; return 1 ;;
+  esac
+  [ "$model" != inherit ] || { echo "$role in $AGENTS_CONF is inherit, but review.sh "\
+"starts it in a process of its own, with no session to inherit from: name a model" >&2; return 1; }
+  case "$effort" in
+    ''|low|medium|high|xhigh|max) ;;
+    *) echo "$role in $AGENTS_CONF has effort '$effort' "\
+"— use low, medium, high, xhigh or max" >&2; return 1 ;;
+  esac
+  printf '%s' "$model${effort:+ $effort}"
 }
 
 # The level of LANDING in a project's land.conf; with no such line, off. Prints it,

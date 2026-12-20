@@ -104,26 +104,6 @@ done
 # what a run costs before it does. REVIEWER_CMD or MAINTAINER_CMD replaces a role's
 # whole command.
 AGENTS_CONF="$(dirname "$REVIEW_DIR")/.claude/agents.conf"
-role_setting() {
-  local role="$1" value model effort
-  value="$(read_conf "$AGENTS_CONF" "$role" "${2:-opus}" | tr '\t' ' ' | tr -s ' ')"
-  model="${value%% *}"
-  effort=""
-  [ "$model" = "$value" ] || effort="${value#* }"
-  case "$model" in
-    ''|*[!A-Za-z0-9._-]*) \
-      echo "$role in $AGENTS_CONF names no model: '$value'" >&2; return 1 ;;
-  esac
-  [ "$model" != inherit ] || { echo "$role in $AGENTS_CONF is inherit, but review.sh "\
-"starts it in a process of its own, with no session to inherit from: name a model" >&2; return 1; }
-  case "$effort" in
-    ''|low|medium|high|xhigh|max) ;;
-    *) echo "$role in $AGENTS_CONF has effort '$effort' "\
-"— use low, medium, high, xhigh or max" >&2; return 1 ;;
-  esac
-  printf '%s' "$model${effort:+ $effort}"
-}
-
 role_flags() {
   local model="${1%% *}" effort=""
   [ "$model" = "$1" ] || effort="${1#* }"

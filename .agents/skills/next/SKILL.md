@@ -26,10 +26,10 @@ hand. Follow the last line of a stopped script.
 
 ### Setup: `--init`
 
-Before task work run `CodingStandards/templates/review/lib/setup-check.sh`. No single project file
-proves readiness. Complete any setup steps printed, then run the task. If setup needs a GitHub
-repository, the task waits too. Reuse prior answers, including full cycle through merge for "Who
-writes to git".
+In Codex, unless a client was chosen, export `EVAL_PROVIDER=codex` for setup and the loop. Before
+task work run `CodingStandards/templates/review/lib/setup-check.sh`. Complete any setup steps
+printed, then run the task. If setup needs a GitHub repository, the task waits too. Reuse prior
+answers, including full cycle through merge for "Who writes to git".
 
 ### The loop
 

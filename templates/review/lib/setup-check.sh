@@ -17,9 +17,9 @@
 #   - `.review/land.conf` with a LANDING line of a known level — setup step 5 writes one,
 #     so a file without it was not filled; `.review/review-policy.md`, the decision logs
 #     and the golden set;
-#   - the two subagents and `.claude/agents.conf`; the skill /next linked;
+#   - the two subagents and `.claude/agents.conf`; the selected client’s skills;
 #   - `.gitignore` keeping out the runs and the task file;
-#   - `.claude/settings.json`: below LANDING=merge the deny list on git, at merge no line
+#   - for Claude, `.claude/settings.json`: below LANDING=merge the deny list on git, at merge no line
 #     that denies git or gh — the full cycle gives the agent both;
 #   - at push and up, what another copy of the project needs to run the loop committed:
 #     a task's branch starts from a commit that holds the setup. The decision logs and the
@@ -31,7 +31,7 @@
 # It says the level by what the agent does with a finished task, never by its key: the
 # agent passes those words on to the user.
 #
-# Usage:   setup-check.sh
+# Usage:   setup-check.sh [--link-skills]
 # Exit:    0 — the loop is set up
 #          3 — it is not; each missing part is named, and the last line says what follows
 #          1 — not inside a git repository, or an error
@@ -45,12 +45,18 @@ LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 . "$LIB_DIR/common.sh"
 names_next_step
 
-[ $# -eq 0 ] || { echo "usage: setup-check.sh" >&2; exit 1; }
+case "$#:${1:-}" in
+  0:|1:--link-skills) ;;
+  *) echo "usage: setup-check.sh [--link-skills]" >&2; exit 1 ;;
+esac
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" \
   || { echo "setup-check.sh: not inside a git repository" >&2; exit 1; }
 cd "$ROOT" || exit 1
 command -v jq >/dev/null || { echo "setup-check.sh: jq is not installed" >&2; exit 1; }
 
+HERE="$(standards_here)" || HERE=CodingStandards
+if [ "$#" = 1 ]; then link_skills "$HERE"; exit $?; fi
+SKILLS="$(skill_folder)"
 MISSING=()
 missing() { MISSING+=("$1"); }
 
@@ -60,7 +66,7 @@ need_file() {
 
 # AGENTS.md holds the answer as the line "- Who writes to git: <answer>" (/new-project,
 # setup.md); its sample's "[the answer]" is no answer.
-answer="$(grep -iE '^[[:space:]]*[-*]?[[:space:]]*Who writes to git:' AGENTS.md 2>/dev/null \
+answer="$(grep -iE '^[[:space:]]*[-*]?[[:space:]]*(Who writes to git|Кто пишет в git):' AGENTS.md 2>/dev/null \
   | head -1 | sed -E 's/^[^:]*:[[:space:]]*//')"
 case "$answer" in
   ""|"[the answer]") missing "the answer to \"Who writes to git\" in AGENTS.md" ;;
@@ -96,10 +102,43 @@ fi
 
 for file in .review/review-policy.md .review/decisions/findings.jsonl \
   .review/decisions/tasks.jsonl .review/decisions/escalations.jsonl .review/eval/golden.jsonl \
-  .claude/agents/reviewer.md .claude/agents/maintainer.md .claude/agents.conf \
-  .claude/skills/next/SKILL.md; do
+  .claude/agents/reviewer.md .claude/agents/maintainer.md .claude/agents.conf; do
   need_file "$file"
 done
+
+AGENTS_CONF=.claude/agents.conf
+roles=(REVIEWER MAINTAINER)
+if [ "$SKILLS" = .agents/skills ] || [ "${EVAL_FALLBACK:-}" = codex ]; then
+  roles+=(CODEX_REVIEWER CODEX_MAINTAINER)
+fi
+for role in "${roles[@]}"; do
+  reason="$(role_setting "$role" 2>&1)" || missing "$reason"
+done
+
+# A directory link is itself the tracked entry. Otherwise check each link or local skill.
+entries="$(git ls-tree -r --name-only HEAD -- "$SKILLS" .review .claude AGENTS.md .gitignore 2>/dev/null)"
+changed="$(git diff --name-only HEAD -- "$SKILLS" 2>/dev/null)"
+check_skill() {
+  local entry="$1" file="$1/SKILL.md"
+  [ -f "$file" ] || { missing "$file"; return; }
+  landing_publishes "$LEVEL" || return 0
+  if [ -L "$SKILLS" ]; then entry="$SKILLS"
+  elif [ ! -L "$entry" ]; then entry="$file"; fi
+  if ! grep -Fxq "$entry" <<<"$entries" || grep -Fxq "$entry" <<<"$changed"; then
+    missing "$entry is not committed"
+  elif [ -L "$entry" ]; then
+    case "$(readlink "$entry")" in /*) missing "$entry needs a relative link"; return ;; esac
+    [ "$file" -ef "$HERE/.agents/skills/${1##*/}/SKILL.md" ] || missing "$entry points outside the standards"
+  fi
+}
+if [ ! -d "$SKILLS" ] || [ ! -d "$HERE/.agents/skills" ]; then
+  check_skill "$SKILLS/next"
+else
+  for source in "$HERE"/.agents/skills/*/SKILL.md; do
+    name="${source%/*}"
+    check_skill "$SKILLS/${name##*/}"
+  done
+fi
 
 for line in .review/runs/ .review/current-task.json; do
   grep -qxF "$line" .gitignore 2>/dev/null || missing ".gitignore: the line $line"
@@ -112,24 +151,26 @@ denied() {
     '[.permissions.deny[]? | select(test("^Bash\\(" + $command + "([ :)]|$)"))] | length > 0' \
     .claude/settings.json >/dev/null 2>&1
 }
-if [ ! -f .claude/settings.json ]; then
-  missing ".claude/settings.json"
-elif ! jq -e . .claude/settings.json >/dev/null 2>&1; then
-  missing ".claude/settings.json is not JSON"
-elif [ "$LEVEL" = "merge" ]; then
-  if denied git || denied gh; then
-    missing ".claude/settings.json denies git or gh, which the full cycle gives the agent"
+if [ "$SKILLS" = .claude/skills ]; then
+  if [ ! -f .claude/settings.json ]; then
+    missing ".claude/settings.json"
+  elif ! jq -e . .claude/settings.json >/dev/null 2>&1; then
+    missing ".claude/settings.json is not JSON"
+  elif [ "$LEVEL" = "merge" ]; then
+    if denied git || denied gh; then
+      missing ".claude/settings.json denies git or gh, which the full cycle gives the agent"
+    fi
+  elif [ -n "$LEVEL" ] && ! denied "git commit"; then
+    missing ".claude/settings.json: the deny list on git (setup step 6)"
   fi
-elif [ -n "$LEVEL" ] && ! denied "git commit"; then
-  missing ".claude/settings.json: the deny list on git (setup step 6)"
 fi
 
 if landing_publishes "$LEVEL"; then
+  settings=""
+  [ "$SKILLS" != .claude/skills ] || settings=.claude/settings.json
   for file in AGENTS.md .gitignore .review/gates.sh .review/e2e.sh .review/land.conf \
-    .claude/settings.json \
-    .claude/agents/reviewer.md .claude/agents/maintainer.md .claude/agents.conf \
-    .claude/skills/next; do
-    [ ! -e "$file" ] || git ls-files --error-unmatch -- "$file" >/dev/null 2>&1 \
+    $settings .claude/agents/reviewer.md .claude/agents/maintainer.md .claude/agents.conf; do
+    [ ! -e "$file" ] || grep -Fxq "$file" <<<"$entries" \
       || missing "$file is not committed"
   done
 fi

@@ -9005,7 +9005,7 @@ set_up_project() {
 }
 setup_check() {
   local name="$1" expected_exit="$2" expected_line="$3" dir="$4"
-  (cd "$dir" && "$LIB_DIR/setup-check.sh") >"$WORK/setup-check.log" 2>&1
+  (cd "$dir" && EVAL_PROVIDER=claude "$LIB_DIR/setup-check.sh") >"$WORK/setup-check.log" 2>&1
   check "$name" "$expected_exit" "$expected_line" $? "$WORK/setup-check.log"
 }
 
