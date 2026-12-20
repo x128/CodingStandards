@@ -1958,8 +1958,11 @@ held_review "$repository" "$WORK/run.log" --again
 check "and with E2E_LOCK=off one that ends within E2E_TIMEOUT passes" 0 \
   "── e2e: pass on android" $? "$WORK/run.log"
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nE2E_TIMEOUT=2\n' >.review/land.conf
+: >"$WORK/stamps"
+E2E_STAMPS="$WORK/stamps" E2E_SLEEP=60 held_start "$repository" "$WORK/run.log" --again
+stamped "android start" || fail_setup "the tests of the run to time out did not start"
 started_at="$(date +%s)"
-E2E_SLEEP=60 held_review "$repository" "$WORK/run.log" --again
+wait "$held_pid"
 check "a harness that does not end is stopped" 75 \
   "android: .review/e2e.sh did not end in 2 s (E2E_TIMEOUT) and was stopped" $? "$WORK/run.log"
 if [ $(( $(date +%s) - started_at )) -lt 20 ] && [ ! -e "$holds/android.lock" ]; then
