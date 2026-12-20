@@ -522,6 +522,7 @@ OUT_OF_SCOPE="$(pull_request_outside_scope "$MERGE_BASE" "$TASK_FILE" | tr '\n' 
 # The optional ones never reach anyone, and a run that is passed over, its commit gone
 # from the branch, is not waited for.
 UNANSWERED="$(review_runs_on "$TASK_ID" "$PR_URL" | while IFS= read -r run; do
+    quota_interrupted "$run" && continue
     if ! jq -e --arg url "$PR_URL" '.pr_url == $url' "$run/pr-review.json" >/dev/null 2>&1; then
       ! run_passed_over "$run" || continue
       echo "$(basename "$run"): not posted — pr-post.sh run $run"

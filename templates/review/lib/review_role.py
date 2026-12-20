@@ -6,6 +6,7 @@ import shlex
 import sys
 import subprocess
 
+import providers
 from providers import claude, invoke
 
 
@@ -77,7 +78,11 @@ def review(role, prompt_file, claude_args, setting, tree, files):
                 raise ValueError(f"missing {field}")
             return {"result": last, "usage": usage}
 
-    return invoke(attempt, role, record=path.parent / "providers.jsonl")
+    try:
+        return invoke(attempt, role, record=path.parent / "providers.jsonl")
+    except providers.Quota:
+        (path.parent / "quota").touch()
+        raise
 
 
 if __name__ == "__main__":

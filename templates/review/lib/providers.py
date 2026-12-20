@@ -1,5 +1,7 @@
 """One independent call. Only a confirmed quota event permits a second client."""
+import hashlib
 import json
+from pathlib import Path
 import os
 import sys
 import subprocess
@@ -7,6 +9,22 @@ import subprocess
 
 class Quota(RuntimeError):
     """No result from this client. Never use a partial answer."""
+
+
+def checkpoint(step, *inputs):
+    """Keep only complete work on quota failure, outside the project files."""
+    root = subprocess.run(["git", "rev-parse", "--git-path", "standards-pending"],
+                          capture_output=True, text=True)
+    folder = (Path.home() / ".cache" / "coding-standards" if root.returncode
+              else Path(root.stdout.strip()))
+    key = hashlib.sha256(json.dumps([str(Path.cwd()), inputs], sort_keys=True).encode()).hexdigest()
+    return folder / f"{step}-{key}"
+
+
+def save(path, value):
+    if path:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path.write_text(json.dumps(value))
 
 
 def exhausted(event):

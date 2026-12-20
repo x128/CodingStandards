@@ -817,6 +817,7 @@ post_run() {
   local run="$1" name head merge_base pr_url findings verdicts inline in_body review_id
   name="$(basename "$run")"
   [ -f "$run/meta.json" ] || refuse "$run has no meta.json — this is not a review run"
+  quota_interrupted "$run" && refuse "incomplete review: retry review.sh with an available client"
   pr_url="$(jq -r '.pr_url // ""' "$run/meta.json")"
   [ -n "$pr_url" ] || \
     refuse "$name was not made on a pull request — review.sh --dry-run, or another level"

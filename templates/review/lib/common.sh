@@ -633,6 +633,13 @@ owed_replies() {
 # there yet. publish.sh alone sends it, in the order owed_to_github lists it (pr-post.sh
 # owed), and lists it when it cannot.
 #
+# A quota stop has no verdict to post. It remains a failed run for the latest-review gate.
+quota_interrupted() {
+  [ -f "$1/quota" ] && [ ! -f "$1/approved.json" ] && [ ! -f "$1/escalated.json" ] \
+    && json_holds '.end == "error" and .exit == 1 and
+        (.stage == "reviewer" or .stage == "maintainer")' "$1/meta.json"
+}
+
 # owed_runs <task-id> <pr-url>: the review runs of the task that are not posted, oldest
 # first: no pr-review.json, and meta.json names the pull request, or says the run was made
 # offline and names none — then it was made after the task last landed with its review
@@ -643,6 +650,7 @@ owed_runs() {
   local task_id="$1" pr_url="$2" run landed_at
   landed_at="$(task_landed_at "$task_id")"
   review_runs_of "$task_id" | while IFS= read -r run; do
+    quota_interrupted "$run" && continue
     [ ! -f "$run/pr-review.json" ] || continue
     if [ -n "$pr_url" ] && json_holds --arg url "$pr_url" '.pr_url == $url' "$run/meta.json"
     then

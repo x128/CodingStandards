@@ -322,7 +322,12 @@ ask_agent() {
     explicit="$MAINTAINER_SHOWN"
     setting="$CODEX_MAINTAINER"
   fi
-  if [ -z "$explicit" ]; then
+  if [ "$label" = reviewer ] && [ -s "$PENDING_REVIEW" ]; then
+    jq -ce '.call' "$PENDING_REVIEW" >>"$RUN_DIR/providers.jsonl" || return 1
+    jq -ce '{result: (.answer | tojson)}' "$PENDING_REVIEW" >"$RUN_DIR/reviewer.cli.json" || return 1
+    echo "   reused completed review from $(jq -r '.run' "$PENDING_REVIEW")" >&2
+    rm -f "$PENDING_REVIEW"
+  elif [ -z "$explicit" ]; then
     task_files_between "$DIFF_FROM_COMMIT" "$WORK_TREE" | \
       python3 -B "$LIB_DIR/review_role.py" "$label" "$prompt_file" \
       "$command" "$setting" "$WORK_TREE" >"$RUN_DIR/$label.cli.json" || return 1
@@ -588,6 +593,7 @@ record_review() {
         [$calls[] | select(.role == $role)] | last
         | if . == null then "not run"
           elif .status != "completed" then .provider + " (" + .status + ")"
+          elif .model then .model
           elif .provider == "codex" then "codex " + $setting else $configured end;
       ran("reviewer"; $reviewer; $cr) as $r | ran("maintainer"; $maintainer; $cm) as $m
       | .models = "reviewer \($r), maintainer \($m)"
@@ -597,7 +603,7 @@ record_review() {
   record_end "$1" "{\"count\": $count, \"minor_only\": $MINOR_ONLY, \"recorded\": $RECORDED_COUNT}"
 }
 
-# At the pull request levels every review is posted there, whatever its end. A post that fails is
+# Quota interruptions stay local until the role completes. A post that fails is
 # said, and a clean run then exits 1. Offline nothing is posted, and a post that ends
 # because GitHub gives no answer (pr-post.sh exit 75) fails nothing: the run keeps its own
 # end, and says what it owes.
@@ -606,7 +612,16 @@ end_run() {
   trap - EXIT
   record_review "$code"
   say_what_repeats
-  if [ -n "$OFFLINE" ]; then
+  if [ -f "$RUN_DIR/quota" ]; then
+    if [ "$STAGE" = maintainer ]; then
+      jq -nc --slurpfile calls "$RUN_DIR/providers.jsonl" --slurpfile data "$RUN_DIR/findings.raw.json" \
+        --arg run "${RUN_DIR##*/}" --arg setting "$CODEX_REVIEWER" '
+        ($calls | map(select(.role == "reviewer" and .status == "completed")) | last) as $call
+        | {run: $run, answer: $data[0], call: ($call | if .provider == "codex"
+            then .model //= ("codex " + $setting) else . end)}' >"$PENDING_REVIEW"
+    fi
+    echo "   incomplete review kept locally. Retry review.sh with an available EVAL_PROVIDER" >&2
+  elif [ -n "$OFFLINE" ]; then
     echo "   owed to GitHub: the review of $RUN_DIR — publish.sh alone sends it" >&2
   elif [ -n "$PR_URL" ]; then
     "$LIB_DIR/pr-post.sh" run "$RUN_DIR"
@@ -699,6 +714,11 @@ elif [ "$CHANGED_LINES" != null ] && [ "$CHANGED_LINES" -gt 0 ]; then
 "since its last full review, more than FULL_REVIEW_AFTER=$FULL_REVIEW_AFTER percent"
 fi
 
+# A completed reviewer survives an interrupted triage only with the same inputs.
+review_key="$( { printf '%s\0' "$TASK_ID" "$WORK_TREE" "$FINGERPRINT" "$DIFF_FROM_COMMIT" \
+  "$STANDARDS_VERSION" "$REVIEWER_CMD" "$(git rev-parse HEAD)"
+  cat "$RUN_DIR/reviewer-prompt.md"; } | sha256_stdin)"
+PENDING_REVIEW="$(git rev-parse --git-path "pending-review-$review_key")" || exit 1
 STAGE=reviewer
 run_agent "$REVIEWER_CMD" "$RUN_DIR/reviewer-prompt.md" "$RUN_DIR/findings.raw.json" \
   "reviewer" || exit 1

@@ -134,7 +134,7 @@ def checked(value, schema, *, fixture=False):
     return value
 
 
-def model(question, schema, tools="", folder=None, *, report=False):
+def model(question, schema, tools="", folder=None, *, report=False, role="independent check", identify=False):
     """What a model with no other context answers, in the form of the schema; it may read the
     folder where `tools` says so."""
     fixture = os.environ.get("OVERFIT_CMD")
@@ -152,9 +152,11 @@ def model(question, schema, tools="", folder=None, *, report=False):
     try:
         # Legacy offline fixtures carry metadata beyond the requested fields.
         if fixture:
-            return checked(ask("fixture"), schema, fixture=True)
-        return providers.invoke(lambda client: checked(ask(client), schema),
-                                "independent check", report=report)
+            result = ("fixture", checked(ask("fixture"), schema, fixture=True))
+        else:
+            result = providers.invoke(lambda client: (client, checked(ask(client), schema)),
+                                      role, report=report)
+        return result if identify else result[1]
     except (OSError, ValueError, RuntimeError, TypeError, AssertionError) as error:
         no_verdict(str(error))
 
@@ -173,9 +175,26 @@ def stopped_by(answer):
 
 def asked_thrice(question):
     """The answer that two of three agree with: near the line one answer falls on either side."""
+    path = None if os.environ.get("OVERFIT_CMD") else providers.checkpoint("overfit", question, SCHEMA)
+    answers = json.loads(path.read_text()) if path and path.exists() else {}
     with concurrent.futures.ThreadPoolExecutor(3) as pool:
-        answers = sorted(pool.map(lambda _: model(question, SCHEMA), range(3)), key=stopped_by)
-    return answers[1]
+        jobs = {i: pool.submit(model, question, SCHEMA, role=f"reader {i}", identify=True)
+                for i in ("1", "2", "3") if i not in answers}
+    for i, job in jobs.items():
+        if not job.exception():
+            answers[i] = job.result()
+    errors = [job.exception() for job in jobs.values() if job.exception()]
+    if errors:
+        if all(isinstance(error.__context__, providers.Quota) for error in errors):
+            providers.save(path, answers)
+        raise errors[0]
+    if path:
+        path.unlink(missing_ok=True)
+    for i in ("1", "2", "3"):
+        checked(answers[i][1], SCHEMA, fixture=answers[i][0] == "fixture")
+    middle = sorted(("1", "2", "3"), key=lambda i: stopped_by(answers[i][1]))[1]
+    print(f"Selected reader {middle} ({answers[middle][0]})")
+    return answers[middle][1]
 
 
 def main():
