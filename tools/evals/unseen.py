@@ -206,7 +206,7 @@ def places(revision):
         yield pathlib.Path(folder)
 
 
-def what_lacks(case, made, issue):
+def what_lacks(case, made, issue, label):
     """What the case rests on and its place does not have, or ""."""
     with tempfile.TemporaryDirectory() as folder:
         place = pathlib.Path(folder) / "place"
@@ -216,7 +216,7 @@ def what_lacks(case, made, issue):
         except (ValueError, OSError) as error:
             return str(error)
         asked = ASK_FIT.format(issue=issue, case=json.dumps(case, ensure_ascii=False))
-        answer = overfit.model(asked, FIT, "Read,Grep,Glob", place)
+        answer = overfit.model(asked, FIT, "Read,Grep,Glob", place, role=label)
         return "" if answer["shows"] else answer["lacks"] or answer["does"]
 
 
@@ -233,11 +233,13 @@ def fit_cases(issue, revision, need, beside=(), pending=None):
         for attempt in range(saved.get("attempt", 0), 4):
             cases = saved.get("cases")
             if cases is None:
-                cases = overfit.model(asked, SCHEMA, "Read,Grep,Glob", made)["cases"]
+                cases = overfit.model(asked, SCHEMA, "Read,Grep,Glob", made,
+                                      role=f"case writer round {attempt + 1}")["cases"]
                 cases = [case for case in cases if case["kind"] in need]
             lacks = saved.get("lacks", [None] * len(cases))
             with concurrent.futures.ThreadPoolExecutor(5) as pool:
-                jobs = {pool.submit(what_lacks, case, made, issue): i
+                jobs = {pool.submit(what_lacks, case, made, issue,
+                                    f"fit round {attempt + 1} case {i + 1}"): i
                         for i, case in enumerate(cases) if lacks[i] is None}
             for job, i in jobs.items():
                 if not job.exception():
@@ -275,7 +277,7 @@ def unseen_cases(issue, revision, pending):
 
 def unseen_situations(issue, _revision):
     cases, seen = [], {}
-    for case in overfit.model(ASK_MET.format(issue=issue), MET)["cases"]:
+    for case in overfit.model(ASK_MET.format(issue=issue), MET, role="script case writer")["cases"]:
         seen[case["kind"]] = seen.get(case["kind"], 0) + 1
         cases.append({"id": f"{case['kind']}-{seen[case['kind']]}",
                       "situation": case["situation"], "must": case["must"]})
@@ -324,7 +326,8 @@ def right_by_reading(revision, cases):
         try:
             with concurrent.futures.ThreadPoolExecutor(3) as pool:
                 answers = list(pool.map(
-                    lambda _: overfit.model(asked, READ, "Read,Grep,Glob", tree), range(3)))
+                    lambda n: overfit.model(asked, READ, "Read,Grep,Glob", tree,
+                                            role=f"script reader {n} on {revision}"), range(1, 4)))
         finally:
             git("worktree", "remove", "--force", str(tree))
     right = {}
@@ -419,7 +422,7 @@ def why_wrong(folder, issue):
             answer = overfit.model(ASK_WHY.format(
                 issue=issue.read_text(), case=json.dumps(case, ensure_ascii=False),
                 records="\n\n".join(f"<record>\n{evals.said_in(record)}\n</record>"
-                                    for record in wrong)), WHY)
+                                    for record in wrong)), WHY, role=f"diagnosis {case['id']}")
             print(f"{case['id']}: {answer['why']}")
 
 
