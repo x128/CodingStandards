@@ -142,8 +142,8 @@ finds is filed, not changed in the same run.
   until a second, different application confirms it, is taken out if it does not, and stays a trial
   while the second is mixed.
 - Git as the human decided for this repository; say which files to commit and give the message.
-- `tools/merge.sh` merges and closes the issue. The state in the private repository is as it is now,
-  not a diary.
+- Only the base branch’s `tools/merge.sh` runs `whole-way.py --gate`, merges and closes the issue.
+  Keep only the current private state.
 
 ## Corrections of the human
 
