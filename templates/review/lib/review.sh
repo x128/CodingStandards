@@ -17,7 +17,7 @@
 #
 # Usage, from your project root:
 #   review.sh [--base <ref>] [--threshold <sev>] [--task-file <task.json>]
-#             [--past-limit [--because <why>] [--user-decided]] [--dry-run]
+#             [--past-limit [--because <why>]] [--dry-run]
 #
 # Without --base, reviews the uncommitted work — exactly what land.sh commits.
 # What the autotests of the work came to, gates.json and e2e.json, is copied into the run: a

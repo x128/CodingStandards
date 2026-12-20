@@ -34,6 +34,8 @@ to go on with.
    - What let that happen, asked again until the answer is something whose change would have stopped
      the case? Which requirement of the standards (`requirements/`) does it serve: was it broken,
      does it say too little, or is there none?
+   - For repeats compare each example and fix with its prior expectation, independent checks, cost,
+     later failures and feedback. What should the loop try sooner or stop repeating?
    - What worked and should stay?
 3. **The changes.** For each: the lines old and new, the evidence with its source, how sure you
    are and what would prove it wrong, what measuring it would cost, and whether it needs the human

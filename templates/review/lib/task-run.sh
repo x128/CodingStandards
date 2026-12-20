@@ -16,7 +16,6 @@ TASK_FILE=""
 PAST_LIMIT=false
 BECAUSE=""
 BECAUSE_GIVEN=false
-USER_DECIDED=false
 AGAIN=false
 DRY_RUN=false
 
@@ -27,21 +26,18 @@ while [ $# -gt 0 ]; do
     *:--task-file) require_value "--task-file" $#; TASK_FILE="$2"; shift 2 ;;
     *:--past-limit) PAST_LIMIT=true; shift ;;
     *:--because) require_value "--because" $#; BECAUSE_GIVEN=true; BECAUSE="$2"; shift 2 ;;
-    *:--user-decided) USER_DECIDED=true; shift ;;
     autotests.sh:--again) AGAIN=true; shift ;;
     *:--dry-run) DRY_RUN=true; shift ;;
     *) echo "unknown argument: $1" >&2; exit 1 ;;
   esac
 done
 
-# What passes a stop goes with --past-limit alone: the loop's own reason, or that the user
-# decided to go on. --user-decided takes no words: nothing keeps what a person said. The
-# reason is read without the blanks around it, so one made of blanks is none.
+# What passes a stop goes with --past-limit alone: the reason to go on. It is read without
+# the blanks around it, so one made of blanks is none.
 BECAUSE="${BECAUSE#"${BECAUSE%%[![:space:]]*}"}"
 BECAUSE="${BECAUSE%"${BECAUSE##*[![:space:]]}"}"
 if [ "$PAST_LIMIT" = false ]; then
   [ "$BECAUSE_GIVEN" = false ] || { echo "--because goes with --past-limit" >&2; exit 1; }
-  [ "$USER_DECIDED" = false ] || { echo "--user-decided goes with --past-limit" >&2; exit 1; }
 fi
 
 # A task file that does not exist must be a usage error, never a silent
@@ -127,9 +123,7 @@ fi
 # and its /qa records before it makes a new run (task_runs_json, qa_records_of and JQ_READING,
 # common.sh) and stops, with exit 6 and nothing run, in five cases:
 #   a finding in a circle  a finding of the newest review was accepted at the same
-#                          place in three reviews in a row, each of other work than
-#                          the one before; once the user decided to go on, the stop
-#                          is lifted until the next review
+#                          place in three changed reviews in the current series
 #   a case in a circle     a case the newest /qa failed has failed on three works of
 #                          the task since a run last passed this stop for it,
 #                          counted as pr-post.sh qa counts them
@@ -143,18 +137,18 @@ fi
 #   the limit of runs      ASK_AFTER_RUNS runs in a row with neither a review nor
 #                          green autotests, whatever ended them
 # Each stop prints what was read and ends with one line that says whose turn it is
-# (turn). A finding in a circle is the user's: --past-limit --user-decided runs once
-# more when they decided to go on, and takes no reason beside it. A case in a circle is
-# the loop's the first time — one case names several things the user sees, and three
-# failures may be three defects, each fixed — and the user's after three more works on
+# (turn). No stop here is the user's: whether to try again, and how, is no choice about
+# the product. Where the fixes do not close a thing the work is `stuck`, and the way on is
+# another one, found by an agent that did not make the fixes, with a new assessment
+# (stuck_words). So is a finding in a circle. A case in a circle is at its first stop
+# only to be looked into — one case names several things the user sees, and three
+# failures may be three defects, each fixed — and stuck after three more works on
 # which it fails. Gates or end-to-end tests that stayed red the same way while the work
-# changed each time are the loop's the first time: the script cannot tell fixes that
-# do not close a failure from a device that went away each time, a stale build or a
+# changed each time are looked into the first time as well: the script cannot tell fixes
+# that do not close a failure from a device that went away each time, a stale build or a
 # service that was down, and the loop has the logs. It passes that stop with the
-# cause it found, --past-limit --because <why>, and --user-decided is refused
-# there. Three more runs in a row with that end after such a pass, each after a
-# change, show that the reason did not hold: then it is the user's. Every other
-# stop is the loop's, since a count alone is never a question. Where the script
+# cause it found, --past-limit --because <why>. Three more runs in a row with that end
+# after such a pass, each after a change, show that the reason did not hold. Where the script
 # reads that the work converges — no finding came back and the reviews do not accept
 # as many as before or more — --past-limit alone runs once more; where it cannot
 # read that, --past-limit takes the loop's own reason, --because <why>. What passed
@@ -211,7 +205,7 @@ say_stop() {
   local cases="" fixes=0 more="" first=""
   IFS=$'\t' read -r newest failed row came_back accepted < <(printf '%s' "$READING" | jq -r '
     [.newest.run // "-", .newest.failed // "-",
-     (if .stop == "finding" then ([.came_back[].row] | max) else .same_end_changed end),
+     (if .stop == "finding" then ([.came_back[].current] | max) else .same_end_changed end),
      (.came_back | length), (.accepted | add // 0)] | @tsv')
   case "$STOP" in
     reviews)
@@ -220,7 +214,7 @@ say_stop() {
           + "\(.runs_in_all) runs in all (ASK_AFTER_RUNS=\($limit)); nothing ran.",
         "   accepted by each review, oldest first: \(.accepted | map(tostring) | join(", "))",
         (.came_back[]
-         | "   came back after its fix: \(.file):\(.line) (\(.category)), in \(.row) reviews "
+         | "   nearby findings: \(.file):\(.line) (\(.category)), in \(.row) reviews "
            + "in a row (\(.runs | map(split("/") | last) | join(", ")))"),
         (if .not_fewer then "   they do not get fewer" else empty end)'
       if [ "$STOP_WHOSE" = converging ] && [ "$accepted" -eq 0 ]; then
@@ -232,33 +226,28 @@ say_stop() {
 "and each was fixed — run again with --past-limit, which runs once more and starts the count "\
 "again"
       elif [ "$came_back" -gt 0 ]; then
-        turn loop "a finding came back after its fix: find why the fix did not hold "\
+        turn loop "compare nearby findings: check whether a fix failed "\
 "— the cause may be elsewhere than the finding points — then run again with --past-limit --because \"<why it came back, and what "\
 "is different now>\""
       else
         turn loop "the findings differ and do not get fewer: judge whether the work moves "\
 "toward the goal — each was a defect of its own and is fixed: run again "\
 "with --past-limit --because \"<what moves>\"; each fix brings the next, or you cannot tell: "\
-"the work does not converge, and that is a question, asked with the lines above"
+"$(stuck_words)"
       fi ;;
     finding)
       # Every row ends at the newest review, which need not be the newest run. A run's
       # diff.patch is the whole change that review saw, not one fix.
       printf '%s' "$READING" | jq -r --arg id "$TASK_ID" '
-        "NOT CONVERGING — the fixes of \($id) do not close a finding of the review; nothing ran.",
-        (.came_back[] | select(.row >= 3)
-         | "   \(.file):\(.line) (\(.category)) `\(.quote)` was accepted in \(.row) reviews in "
-           + "a row, each after a change of the work: "
-           + (.runs | map(split("/") | last) | join(", "))),
-        "   what it says: \([.came_back[] | select(.row >= 3) | .runs | last] | first)"
-          + "/approved.json; the whole change as each review saw it: the diff.patch of each of "
-          + "those runs — what a fix changed is what differs between two"'
-      turn user:not-converging "the same finding came back after each of $((row - 1)) fixes "\
-"— whether to go on trying, to stop the task here, or to rule that it is no problem (/policy); "\
-"--past-limit --user-decided then runs once more"
+        "CHECK REPEATS — nearby findings in three reviews of \($id); nothing ran.",
+        (.came_back[] | select(.current >= 3) | .history[]
+         | "   series \(.epoch) \(.run) \(.id) \(.file):\(.line) (\(.category)) `\(.quote)`"),
+        "   Read each approved.json and compare successive whole changes (diff.patch). Proximity alone "
+          + "does not establish the same defect."'
+      turn loop "compare each scenario before deciding. $(stuck_words)"
       ;;
     case)
-      if [ "$STOP_WHOSE" = user ]; then
+      if [ "$STOP_WHOSE" = stuck ]; then
         echo "NOT CONVERGING — the fixes of $TASK_ID do not close a case of /qa; nothing ran."
       else
         echo "STOPPED — a case of /qa failed on three works of $TASK_ID, each after a fix; "\
@@ -275,8 +264,8 @@ say_stop() {
           echo "   qa/test-cases.md has no $case_id; what /qa saw each time: the report.md "\
 "of each"
         fi
-        # At the user's stop a case no run passed the stop for is at its first stop.
-        if [ "$STOP_WHOSE" = user ] && [ "$passed" = - ]; then
+        # Where the work is stuck, a case no run passed the stop for is at its first stop.
+        if [ "$STOP_WHOSE" = stuck ] && [ "$passed" = - ]; then
           first="${first:+$first, }$case_id"
           continue
         fi
@@ -290,36 +279,31 @@ say_stop() {
       done < <(printf '%s' "$READING" | jq -r '.qa_back[] | select(.times >= 3)
         | [.case, .times, (.runs | map(split("/") | last) | join(", ")),
            (.passed.run // "-")] | @tsv')
-      if [ "$STOP_WHOSE" = user ]; then
+      if [ "$STOP_WHOSE" = stuck ]; then
         printf '%s' "$READING" | jq -r '"   since \(.case_passed.run | split("/") | last) passed "
-          + "this stop" + (if .case_passed.user_decided == true then " with --user-decided"
-              else ", with the loop'"'"'s reason: "
-                + (.case_passed.because // "none is recorded" | gsub("\\s+"; " ")) end)'
-        turn user:not-converging "$cases failed again after each of $fixes fixes$more "\
-"since that run${first:+, and $first on three works for the first time} — whether to go on "\
-"trying, to stop the task here, or to change what the case expects; --past-limit "\
-"--user-decided then runs once more"
+          + (if .case_passed.user_decided then "this stop by a prior user decision"
+             else "this stop, with the loop'"'"'s reason: "
+               + (.case_passed.because // "none is recorded" | gsub("\\s+"; " ")) end)'
+        turn loop "$cases failed again after each of $fixes fixes$more "\
+"since that run${first:+, and $first on three works for the first time}. $(stuck_words)"
       else
         turn loop "read in those reports what /qa saw each time, and what each fix changed. "\
 "Where each failure had another cause and no cause came back after its fix, run again with "\
 "--past-limit --because \"<each cause, and its fix>\". Where a cause came back after its "\
-"fix, the work does not converge: that is a question, asked with the lines above, and "\
-"--past-limit --user-decided runs once more when they decided to go on. Three more works on "\
-"which the case fails after this stop take --user-decided"
+"fix: $(stuck_words)"
       fi
       ;;
     same-end-after-changes)
       what="$(what_failed "$newest" "$failed")"
-      if [ "$STOP_WHOSE" = user ]; then
+      if [ "$STOP_WHOSE" = stuck ]; then
         echo "NOT CONVERGING — $TASK_ID ended the same way in $row more runs in a row, each "\
 "after a change of the work, since "\
 "$(printf '%s' "$READING" | jq -r '.passed.run | split("/") | last') passed this stop; nothing ran."
         echo "   $what ($(basename "$newest"))"
         printf '%s' "$READING" | jq -r '"   the loop'"'"'s reason then, which did not hold: "
           + (.passed.because // "none is recorded" | gsub("\\s+"; " "))'
-        turn user:not-converging "the same check stayed red through the cause the loop found "\
-"and $row more fixes — whether to go on trying, to stop the task here, or to change what is "\
-"asked of it; --past-limit --user-decided then runs once more"
+        turn loop "the same check stayed red through the cause the loop found and $row more "\
+"fixes. $(stuck_words)"
       else
         echo "STOPPED — $TASK_ID ended the same way in $row runs in a row, each after a "\
 "change of the work; nothing ran."
@@ -403,33 +387,21 @@ act_on_stop() {
         echo "--past-limit is only for a task at its limit: $TASK_ID has had "\
 "$REVIEWS_SO_FAR of $ASK_AFTER_RUNS reviews, and $SCRIPT reads no circle — run without it" >&2
         exit 1 ;;
-      user)
-        [ "$USER_DECIDED" = true ] || {
-          echo "this stop takes --user-decided: the work does not converge, and that is no "\
-"decision of the loop — run without --past-limit to read it; --past-limit --user-decided "\
-"runs once more" >&2
-          exit 1
-        }
-        [ -z "$BECAUSE" ] || {
-          echo "this stop takes --user-decided alone: --because is the loop's reason at a "\
-"stop of its own, and nothing keeps words where the user decided — run again without it" >&2
+      stuck)
+        [ -n "$BECAUSE" ] || {
+          echo "--past-limit at this stop needs --because \"<the cause found anew, and what is "\
+"done another way>\" — run without --past-limit to read the stop" >&2
           exit 1
         } ;;
       loop)
         if [ "$STOP" = same-end-after-changes ]; then
-          [ "$USER_DECIDED" = false ] || {
-            echo "this stop is the loop's: --user-decided is for a stop that is the user's, "\
-"and nothing is theirs to decide here — find the cause and run again with --past-limit "\
-"--because \"<what the cause was, and what was done about it>\"" >&2
-            exit 1
-          }
           [ -n "$BECAUSE" ] || {
             echo "--past-limit at this stop needs --because \"<what the cause was, and what "\
 "was done about it>\" — run without --past-limit to read the stop" >&2
             exit 1
           }
         fi
-        [ -n "$BECAUSE" ] || [ "$USER_DECIDED" = true ] || {
+        [ -n "$BECAUSE" ] || {
           if [ "$STOP" = case ]; then
             echo "--past-limit at this stop needs --because \"<each cause, and its fix>\" "\
 "— run without --past-limit to read the stop" >&2
@@ -648,9 +620,9 @@ fi
 # `work_tree` and `diff_from` are the work and what it is compared with, as git objects. `end`,
 # `exit` and `stage` say how the run ended, and `count` which review of the ASK_AFTER_RUNS it
 # made: they are written when it ends (record_end). What a run with --past-limit passed: `stop`
-# names the stop, `past_limit_kind` whose it was — user, loop, or converging where the script read
-# that the work converges — `because` is the loop's reason, and `user_decided` is true when the
-# user decided to go on. All four are null on a plain run. `offline` is true when the remote
+# names the stop, `past_limit_kind` its kind — loop, stuck, or converging where the script read
+# that the work converges — and `because` is the reason given.
+# All three are null on a plain run. `offline` is true when the remote
 # or GitHub gave no answer and the run was made here, on the pull request last heard.
 start_run() {
   # Second precision alone collides when two passes run back to back.
@@ -660,7 +632,7 @@ start_run() {
         --arg fingerprint "$FINGERPRINT" --arg task "$TASK_FILE" \
         --arg task_id "$TASK_ID" --argjson past_limit "$PAST_LIMIT" \
         --argjson epoch "$EPOCH" --arg limit_kind "$PAST_LIMIT_KIND" --arg stop "$STOP" \
-        --arg because "$BECAUSE" --argjson user_decided "$USER_DECIDED" \
+        --arg because "$BECAUSE" \
         --arg standards "$STANDARDS_VERSION" \
         --argjson cases "$(if [ "$PAST_LIMIT" = true ] && [ "$STOP" = case ]; then
             printf '%s' "$READING" | jq -c '[.qa_back[] | select(.times >= 3) | .case]'
@@ -678,8 +650,7 @@ start_run() {
           end: null, exit: null, stage: null,
           past_limit_kind: ($limit_kind | or_null),
           stop: (if $past_limit then $stop else null end),
-          because: ($because | or_null), cases: $cases,
-          user_decided: (if $user_decided then true else null end)} + $more' \
+          because: ($because | or_null), cases: $cases} + $more' \
     >"$RUN_DIR/meta.json" || exit 1
   # While the run goes on, which process it is, of which copy: stop.sh ends that one alone.
   jq -n --argjson pid "$$" --arg started "$(process_started "$$")" \
@@ -729,12 +700,12 @@ say_what_repeats() {
   case "$END" in
     findings | escalations)
       printf '%s' "$reading" | jq -r '
-        (.came_back[] | "   again after a change: \(.id) \(.file):\(.line) — also accepted in "
+        (.came_back[] | "   again after a change: \(.id) \(.file):\(.line) — near findings in "
            + (.runs[:-1] | map(split("/") | last) | join(", "))),
-        (if any(.came_back[]; .row >= 3)
-         then "   that is \([.came_back[].row] | max) reviews in a row: the next run "
+        (if any(.came_back[]; .current >= 3)
+         then "   that is \([.came_back[].current] | max) reviews in a row: the next run "
               + "stops and says whose turn it is"
-         elif (.came_back | length) > 0
+         elif any(.came_back[]; .current == 2)
          then "   a third time in a row the next run stops"
          else empty end)' ;;
   esac

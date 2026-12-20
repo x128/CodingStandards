@@ -1101,14 +1101,21 @@ json_holds() {
 # names the user anywhere else (selftest.sh, "the scripts send the user only what is
 # theirs"): a stop that can name none of the kinds goes on. The line goes to stderr, after
 # the script's own.
-USER_DECIDES="what-should-be beyond-agreed not-converging only-theirs a-person-said"
+USER_DECIDES="what-should-be beyond-agreed only-theirs a-person-said"
+
+# Shared by review, QA, landing and retries of the same tests.
+stuck_words() {
+  printf '%s' "Give the records of those runs to an agent that made none of the fixes. "\
+"Compare causes, fixes and outcomes. Test a useful change now, narrow check first. At a limit use "\
+"--past-limit --because \"<evidence, changed approach and budget>\". With the result proved, "\
+"record any permitted residual risk and finish through all gates. Never wait on a count"
+}
 
 turn_words() {
   case "$1" in
     loop)                printf 'The loop goes on' ;;
     user:what-should-be) printf 'For the user, what should be' ;;
     user:beyond-agreed)  printf 'For the user, beyond what was agreed' ;;
-    user:not-converging) printf 'For the user, the work does not converge' ;;
     user:only-theirs)    printf 'For the user, only they can' ;;
     user:a-person-said)  printf 'For the user, what a person wrote' ;;
     *) return 1 ;;
@@ -2258,10 +2265,10 @@ def parsed: if . == "" then null else (try fromjson catch null) end;
 # The runs of a task as one JSON array, oldest first by the time each records: for each
 # folder under .review/runs whose meta.json names the task — a folder of a landing (land-*)
 # or of /qa (qa-*) is no review run —
-#   {run, time, epoch, past_limit, user_decided, stop, because, work, reviewed, green,
+#   {run, time, epoch, past_limit, stop, because, work, reviewed, green,
 #    accepted, end, failed, same}
-# `stop` names the stop a run with --past-limit passed, `user_decided` says that the user
-# decided to go on there, and `because` is the loop's reason. `work` is the fingerprint of
+# `stop` names the stop a run with --past-limit passed, and `because` is the reason
+# it was given. `work` is the fingerprint of
 # the tree the run looked at.
 # `reviewed`: the run made a review — its approved.json is there and is a list, which
 # review.sh writes only when the triage ended. `green`: a run of the autotests that passed.
@@ -2379,10 +2386,8 @@ def works_failed_since($records; $case; $passes):
 # time, work, failures: [case]} (qa_cases_of). limit: ASK_AFTER_RUNS.
 #
 # The stops, the first that holds: `finding` — a finding of the newest review was accepted
-# at the same place in three reviews in a row, each of other work than the one before,
-# until a run newer than that review passed this stop on the user's decision: the decision
-# holds until the next review, so a run past the stop that ended before its review does
-# not use it up;
+# near the same place in three consecutive changed reviews of the current series,
+# unless a later run already passed this stop before review;
 # `case` — a case the newest /qa failed has failed on three works since a run last passed
 # this stop for it (works_failed_since): a pass starts the count of its cases again, and
 # one taken at another stop is none on the case;
@@ -2390,28 +2395,28 @@ def works_failed_since($records; $case; $passes):
 # gates or end-to-end tests red, each of other work than the one before; `same-end` — three
 # runs in a row ended the same way otherwise: on the same work, or with no check of the
 # code red; `reviews` — `limit` reviews since the count started;
-# `runs` — `limit` runs in a row with neither a review nor green autotests. `whose`: `user` for a
+# `runs` — `limit` runs in a row with neither a review nor green autotests. `whose`: `stuck` for a
 # circle of the work — the finding, or the case and the same end after changes once the loop's
-# reason did not hold; `loop` where the script cannot read that the work converges; `converging` at
+# reason did not hold — where another way is needed (stuck_words); `loop` where
+# progress is unclear; `converging` at
 # the limit of reviews when no finding came back and the reviews accept fewer.
 #
 # A case is the loop's the first time: one case names several things the user sees, and the
 # script cannot tell three defects, each fixed, from one that came back; the loop can, from
 # what /qa saw each time. Three more works on which it fails after a run passed the stop
-# for it are the user's, and `case_passed` names that run and its reason.
+# for it show that the work is stuck, and `case_passed` names that run and its reason.
 #
 # The same end after changes is the loop's the first time: the script cannot tell fixes
 # that do not close a failure from a machine that failed each time, and the loop can. The
 # run that passes that stop with the loop's reason starts the row again: `same_end_row`
 # then counts the runs after it, and three more that end the same way, each of other work
-# than the one before, show that the reason did not hold — that is the user's, and
+# than the one before, show that the reason did not hold: the work is stuck, and
 # `passed` names the run and the reason. The one before the oldest run of that row is the
 # run that passed: a run on the work of that run is a retry, and none of the three. With
 # no such run the oldest of the row is compared with nothing. Such a run starts the row
 # again only while the run before it is of the row: after a different end the same end is
-# the first time once more. A run that passed the stop on the user's decision, or
-# `same-end`, starts nothing again: those stops stay in force while the runs end the same
-# way.
+# the first time once more. A run that passed
+# `same-end` starts nothing again: that stop stays in force while the runs end the same way.
 #
 # Green autotests between two unusable reviews say nothing of the review, and are passed over in
 # their row; any other row ends at them.
@@ -2421,7 +2426,7 @@ def works_failed_since($records; $case; $passes):
 # when each review was made: `return null` on three lines of a file is three places. A
 # review of the same work as the review after it is passed over: nothing was fixed between.
 # The count reads the reviews of the newest epoch; the rows read every run of the task, so
-# a run past the limit does not wipe a circle.
+# older matches remain evidence but cannot trigger a new stop.
 JQ_READING='
 def on_one_line: (.quote_lines // 1) <= 1;
 def same_place($a; $b):
@@ -2435,16 +2440,18 @@ def same_place($a; $b):
 | [range(0; $reviews | length) as $i
    | select($i == ($reviews | length) - 1 or $reviews[$i].work != $reviews[$i + 1].work)
    | $reviews[$i]] as $steps
-| ($steps | reverse) as $back
-| [ ($back[0].accepted // [])[] | . as $finding
-    | reduce $back[1:][] as $review ({row: 1, at: $finding, runs: [$back[0].run], open: true};
-        if .open | not then .
-        else (.at as $at | [$review.accepted[] | select(same_place(.; $at))] | first) as $hit
-          | if $hit == null then .open = false
-            else .row += 1 | .at = $hit | .runs += [$review.run] end
-        end)
-    | select(.row >= 2)
-    | $finding + {row: .row, runs: (.runs | reverse)} ] as $came_back
+# Keep the longest chain ending at each candidate. Taking the first nearby
+# predecessor would make a stop depend on the order of findings in one review.
+| (reduce $steps[] as $review ([];
+    . as $previous
+    | [$review.accepted[] as $hit
+       | ([$previous[] | select(same_place(.; $hit))]
+          | max_by([(.history | length), .id]) | .history // []) as $prior
+       | $hit + {history: ($prior + [$hit + {run: $review.run, epoch: ($review.epoch // 0)}])}]))
+    as $chains
+| [$chains[] | select(.history | length >= 2)
+   | . + {row: (.history | length), runs: (.history | map(.run)),
+          current: (.history | map(select(.epoch == $epoch)) | length)}] as $came_back
 | ([$runs | reverse | .[] | .reviewed or .green] | (index(true) // length)) as $no_review_row
 | ($runs | reverse) as $newest_first
 | (reduce $runs[] as $entry ([];
@@ -2464,7 +2471,7 @@ def same_place($a; $b):
 | (($told[0].failed // "") as $failed
    | $changed_row >= 3 and ($failed == "gates" or $failed == "e2e")) as $same_end_after_changes
 | (($reviews[-1].time // 0) as $newest
-   | any($runs[]; .user_decided == true and .stop == "finding" and (.time // 0) > $newest))
+   | any($runs[]; .past_limit == true and .stop == "finding" and (.time // 0) > $newest))
     as $finding_answered
 | [$runs[] | select(.past_limit == true and .stop == "case")
    | {time, cases, run, because, user_decided}] as $case_passes
@@ -2478,15 +2485,15 @@ def same_place($a; $b):
 | ([$reviews[] | select((.epoch // 0) == $epoch and .past_limit != true)] | length) as $counted
 | [$reviews[] | .accepted | length] as $series
 | (($series | length) >= 2 and $series[-1] > 0 and $series[-1] >= $series[-2]) as $not_fewer
-| (if ($finding_answered | not) and any($came_back[]; .row >= 3)
-     then {stop: "finding", whose: "user"}
+| (if ($finding_answered | not) and any($came_back[]; .current >= 3)
+     then {stop: "finding", whose: "stuck"}
    elif any($qa_back[]; .times >= 3)
      then {stop: "case",
-           whose: (if any($qa_back[]; .times >= 3 and .passed != null) then "user"
+           whose: (if any($qa_back[]; .times >= 3 and .passed != null) then "stuck"
                    else "loop" end)}
    elif $same_end_row >= 3 and $same_end_after_changes
      then {stop: "same-end-after-changes",
-           whose: (if $passed_at != null then "user" else "loop" end)}
+           whose: (if $passed_at != null then "stuck" else "loop" end)}
    elif $same_end_row >= 3 then {stop: "same-end", whose: "loop"}
    elif $counted >= $limit
      then {stop: "reviews",

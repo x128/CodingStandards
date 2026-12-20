@@ -150,6 +150,26 @@ message for the user. `LANDING` never goes further than the answer to "Who write
 | | 5 | waiting for the checks | run it again later |
 | | 75 | GitHub gives no answer | go on with the work here; `publish.sh` alone sends what is owed |
 
+**At a limit** (also landing, retries and QA), decide now. A count is no reason to ask, park or
+repeat. Compare each scenario, quote, cause, fix and result across series. Nearby lines can hide
+different defects. Distinguish a new example from a regression and a guess from a broken promise.
+For stalled fixes get an independent diagnosis from the records. Check a ready fix without waiting.
+
+- For each new failure record the expected result before fixing it. Reproduce cheaply, fix and
+  retest against independent examples. Weigh harm (especially data loss), reproducibility and the
+  last gain against time, tokens and cost. Set or raise the next budget yourself. Change approach
+  when a retry teaches nothing. Run required checks now. A retry limit on identical tests expires
+  when code changes. Run changed work normally without retry flags. For a limit still in force use
+  `--past-limit` and `--because "<evidence, change and budget>"` where requested. Reassess after
+  each result.
+- Once the required result is proved, record why any remaining risk fits the requirements. File
+  follow-up where needed, show a usable example for later user testing and finish within Git
+  permissions. Respect blocking findings, red checks, proof obligations and prohibitions. Name any
+  missing resource, authority, conflict or product choice and continue all independent work.
+- In `.review/decisions/tasks.jsonl` record the choice, evidence, budget and actual cost (time,
+  tokens and money where known), next result, recurrence and feedback. Use those outcomes to adjust
+  the next check and retry threshold, preserving the original success criteria.
+
 **Questions the review could not settle** (exit 4): find out first — read the code, run the check
 that settles it — then decide yourself. Record each answer in `<run>/escalations-answered.json` and
 one line in `.review/decisions/escalations.jsonl`; at the pull request levels post them with
@@ -174,9 +194,6 @@ question. Where no script speaks, the same list holds. The user is asked, or tol
   without a check that `/qa` could not make after the loop tried again. Where it serves the
   product's main goal, recommend the check, not the merge. While a test that sees the defect can be
   written, write it: a merge without the proof of a fix is no question.
-- **The work does not converge**: a script read a circle — the same finding or the same failing case
-  came back after its fixes, or the same red check after the cause the loop found — or you cannot
-  tell what to do next after finding out.
 - **Only they can**: an act no agent may do or can do — the merge at `pr`, moving the checkout below
   the full cycle, reopening a pull request a person closed, their machine, their accounts, an edit
   of `land.conf` after the setup. A conflict with the base branch is theirs below the full cycle; at
