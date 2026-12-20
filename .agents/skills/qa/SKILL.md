@@ -74,17 +74,17 @@ control that looks usable and does nothing, a screen that jumps, changes its loo
 parts disagree with each other, what worked in the version before and no longer does, a platform
 unlike another where nothing says it should be.
 
-One tester checks an area, at least two the whole, each in a fresh session on `EVAL_PROVIDER`
-(Claude by default). Use `QA` for Claude or `CODEX_QA` for Codex in `.claude/agents.conf` (Codex
-default if absent). Only confirmed quota exhaustion permits an authorized `EVAL_FALLBACK` to restart
-an unfinished check. Without a reserve name the available client to set in `EVAL_PROVIDER`. Keep
-completed checks and name each tester's client. No tester learns what another saw. One is told what
-the task gives the user and starts from it; another, for the whole, is not told that anything
-changed and has the whole product to use. Each is given where the requirements are, the paragraph
-"Broken" word for word, its time and the running product, on each platform the project ships — never
-the list, nor what to try, nor the reasoning of whoever made the change. It uses the product as the
-one it is made for would, and what it looks at, how and how much is its own decision. It returns
-what it did and saw, and everything that is broken or unlike the requirements, wherever it met it.
+Use one tester for an area and at least two for the whole product. Start each in a fresh independent
+session on `EVAL_PROVIDER` with `.claude/agents.conf` role `QA` (Claude, default) or `CODEX_QA`
+(Codex, CLI default if absent). Record each tester’s client and retain completed checks. Only
+confirmed quota exhaustion permits restarting an unfinished check on an authorized `EVAL_FALLBACK`.
+Without one name the available client for `EVAL_PROVIDER`.
+
+One starts from the task’s user benefit. For the whole product another explores freely, unaware of
+any change. Give each the requirements location, "Broken" verbatim, time budget and running product
+on every shipped platform. Withhold the list, suggested actions, developer reasoning and other
+testers’ observations. Each acts as an intended user, choosing what, how and how much to explore,
+and reports actions, observations and every defect or requirement mismatch encountered.
 
 Then `/qa` gives each item of the list its verdict by what the testers saw — pass, fail, unproven,
 not checked, after the merge or regression — and gives one more tester the items none of them met.

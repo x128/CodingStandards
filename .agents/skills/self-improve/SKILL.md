@@ -17,38 +17,33 @@ hooks:
 
 # Self-Improve Skill
 
-Changes these standards by evidence: their texts, their skills and the scripts of the loop. It is
-the second of two parts. The first, `/reflect`, runs where something went wrong and files an issue;
-this one takes the issue, asks anew what caused it, changes the standards, and measures the change
-before and after. The human sets the direction and corrects.
+After `/reflect` files a failure, reassess its cause, change these standards, skills or loop scripts
+and measure before and after. The human directs and corrects.
 
 ## Instructions
 
 ### 1. The issue and its cause
 
-Export `EVAL_PROVIDER=claude` (default) or `EVAL_PROVIDER=codex` for the whole run, from independent
-diagnosis through edit gates and measurement. Record each step’s client. Only on confirmed quota
-exhaustion retry an unfinished independent step in a fresh authorized `EVAL_FALLBACK` session.
-Without one keep progress and name the available client to set in `EVAL_PROVIDER`. Paired trials
-restart together (section 5).
+Export `EVAL_PROVIDER` (`claude` by default or `codex`) from diagnosis through edit gates and
+measurement. Record each step’s client. Only confirmed quota exhaustion permits retrying an
+unfinished independent step in a fresh authorized `EVAL_FALLBACK` session. Without one preserve
+progress and name an available authorized client for `EVAL_PROVIDER`. Restart paired trials together
+(§5).
 
-- `templates/review/lib/standards-issue.sh` names the private repository and its open issues. Where
-  it fails, stop and ask the human which repository it is: nothing is changed without one. A failure
-  told here that has no issue is filed first, by `/reflect`.
-- **In a clean context.** A session that did the work which failed judges it too kindly: there a
-  fresh agent, given the issue's number and not your view of it, answers this step.
-- **The questions are asked again**, from the facts and not from the issue's conclusion: what was
-  expected, what happened, what let it happen, and what let that happen, until the answer is a line,
-  a script or a check that is not there, whose change would have stopped this case and the ones
-  beside it. Use the issue, work records and run logs. Read local session history where available
-  (for Claude, `~/.claude/projects/`). Never write to it or to the sessions.
-- **Up the requirements**: from that line or script to the requirement it serves, its policy, its
-  goal (`requirements/`). On each level: it is there and was broken, it is there and says too
-  little, or it is not there. One that is missing is written as `/system-analyst` says; the human
-  confirms what they have not said. A line "Behind it" that already names the failure is the cause.
-- Say where this differs from the cause the issue gives, and write it there. Then, before anything
-  is changed, `tools/evals/unseen.py --write <issue.md>`: section 5 judges the change by those
-  cases.
+- Find the private repository and open issues with `templates/review/lib/standards-issue.sh`. On
+  failure stop and ask which repository. Change nothing without one. File any missing issue first
+  through `/reflect`.
+- **Clean context.** Authors judge their own work too kindly. If this session did the failed work,
+  give a fresh agent just the issue number to diagnose independently.
+- **Trace the facts.** From the issue, work records, run logs and available local history (Claude:
+  `~/.claude/projects/`), compare expectation with outcome. Never write to history or sessions.
+  Question each cause, including the issue’s, until changing a line, script or missing check would
+  prevent this and similar failures.
+- **Trace requirements** to policy and goal in `requirements/`. At each level identify a breach,
+  insufficient rule or omission. A matching "Behind it" identifies the cause. Write omissions per
+  `/system-analyst`. The human confirms anything they have not said.
+- Record any difference in diagnosis in the issue. Before editing prepare section 5’s cases with
+  `tools/evals/unseen.py --write <issue.md>`.
 
 Copies and runs are in a work folder outside every repository: the human names it, or it is
 `$SELF_IMPROVE_WORK`; results on another machine are copied over first. The human's decisions about
@@ -118,18 +113,15 @@ Keep both revisions and judges on one client. On quota exhaustion keep records a
 comparison on an authorized client. With `unseen.py --cases-from <original client>` carry over
 preparation alone, never verdicts.
 
-**What agents do** on a message or at a step: `tools/evals/evals.py <cases>`, its header says how.
-The cases are in the private repository, `evals/*.json`: each is a failure that was seen, in the
-words that were said, or its neighbour where the same must not happen. They show that the failure
-was there, not that its cause is gone: the text was written to them. The new case fails on the
-standards before the change, or it shows nothing; then `--against <before>` shows both. Read the
-transcripts of what failed before believing a grade. The whole set runs once on the final text with
-`--record`, and what no longer fails stays in it.
+**Agent behaviour.** Run `tools/evals/evals.py <cases>` (see its header) on messages or steps. Keep
+actual failures verbatim and nearby controls in private `evals/*.json`. Known cases establish
+reproduction alone. Each new reproduction must fail before the change. Controls must pass on both
+revisions. Compare with `--against <before>` and read failed transcripts before trusting grades. Run
+the entire suite once with `--record` on final text. Keep passing cases.
 
-**The gate against a change that fits one case**: `tools/evals/unseen.py <issue.md>`, on the
-committed change, before its merge, which waits for it. Another model writes cases from the cause
-alone, and they run before and after the change. Do not read them; a change that fails goes back to
-its cause, and the next run writes new ones.
+**Generalization.** Merge waits for `tools/evals/unseen.py <issue.md>` on the committed change.
+Another model writes cases from the cause alone for both versions. Never read them. On failure
+revisit the cause. The next comparison uses fresh cases.
 
 **What they build or refactor**, where no such case can show it: [projects.md](./projects.md).
 

@@ -132,12 +132,11 @@ doThing()
 
 ## A Whole Project, in Rounds
 
-A round is one list of the places where the code departs from the standards, worked through by
-fresh agents. Use `REVIEWER` for the list and checks and `EXECUTOR` for the work in
-`.claude/agents.conf`. With `EVAL_PROVIDER=codex` use `CODEX_REVIEWER` and `CODEX_EXECUTOR` (CLI
-defaults if absent). Record each step’s client. Only for confirmed quota exhaustion retry the
-unfinished step on an authorized `EVAL_FALLBACK` in a fresh session. Without one keep progress and
-name the client to set in `EVAL_PROVIDER`.
+Each round covers one list of departures from standards, with fresh agents. In `.claude/agents.conf`
+use `REVIEWER` for listing and checking and `EXECUTOR` for changes. For `EVAL_PROVIDER=codex` use
+`CODEX_REVIEWER` and `CODEX_EXECUTOR` (CLI defaults if absent). Record each step’s client. Only on
+confirmed quota exhaustion retry unfinished work in a fresh authorized `EVAL_FALLBACK` session.
+Without one keep progress and name the client for `EVAL_PROVIDER`.
 
 1. **Before starting**, ask one question at a time and wait for each answer: what must not change
    besides the behaviour ("only the behaviour", "the behaviour and the public types that the
