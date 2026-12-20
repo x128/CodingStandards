@@ -69,19 +69,20 @@ The scripts are in `CodingStandards/templates/review/lib/`.
    the scope and the checks, commits on `task/<id>`, pushes and opens the pull request.
 4. **Autotests**: `autotests.sh --task-file .review/current-task.json`: the project's checks, where
    no record says they are green on this work, and the end-to-end tests where the change reaches the
-   app (`E2E_PATHS`). Red, the work goes back to the developer; with no device it waits.
+   app (`E2E_PATHS`). On red, repair as in step 6. Restore or replace a missing device.
 5. **Review**: `review.sh --task-file .review/current-task.json`. It reads the pull request's
    change, runs no test, posts there, and refuses until the autotests are green on the same work.
-6. **Fix round**, until the review is clean; a review that accepts as many findings as the one
-   before, or more, is the sign to find the cause first. `review.sh` prints the text the findings
-   are handed over with: pass it word for word. Write for each what was done into
+6. **Fix round** until clean. If the accepted count did not fall, find the cause first. Pass the
+   handoff from `review.sh` word for word. For each new defect require the developer to record the
+   expected result and reproduce the defect cheaply with a failing test before editing, then fix,
+   retest and check independent examples. Write what was done for each finding into
    `<run>/answers.json` — `fixed`, `not-a-problem`, `other-task` or `unsettled`; at the pull request
    levels land the change when files changed (step 3) and post the answers with
    `pr-post.sh answers <run>`; then the autotests and the review again (steps 4 and 5).
 7. **Check as the user**: `/qa`, once the review is clean or its escalations are answered or wait
    for the user; then `pr-post.sh qa <qa-dir>`, which says what each thing `/qa` left needs and
-   whose it is. A case that fails is a defect to fix, never a question: back to the developer, then
-   steps 3 to 7 again. A defect this task did not bring and that is not quick to fix goes to the
+   whose it is. A case that fails is a defect to fix, never a question: repair as in step 6, then
+   repeat steps 3 to 7. A defect this task did not bring and that is not quick to fix goes to the
    task of the tracker it belongs to, or a new one, numbered by `number.sh task`: the defect is
    written into it, and its case names it, `— task: T-nnn`, until that task writes its test. What
    `/qa` saw that nothing describes and that has one reasonable answer, the loop decides before
@@ -133,18 +134,18 @@ message for the user. `LANDING` never goes further than the answer to "Who write
 | | 5 | waiting for the checks | run it again later |
 | | 75 | GitHub gives no answer | go on with the work here; `publish.sh` alone sends what is owed |
 
-**At a limit** (also landing, retries and QA), decide now. A count is no reason to ask, park or
-repeat. Compare each scenario, quote, cause, fix and result across series. Nearby lines can hide
-different defects. Distinguish a new example from a regression and a guess from a broken promise.
-For stalled fixes get an independent diagnosis from the records. Check a ready fix without waiting.
+**At a limit** (including landing, retries and QA), act now. A count alone never warrants asking,
+parking or repeating. Compare scenarios, quotes, causes, fixes and outcomes across series. Nearby
+lines can hide different defects. Distinguish a new example from a regression and a guess from a
+broken promise. If stalled, get an independent `/reflect` from the records. For a ready fix check
+the regression test on the old revision separately and run the fixed version now.
 
-- For each new failure add and tune a regression check yourself. Record its expected result before
-  changing code. Reproduce cheaply, fix and retest against independent examples. Weigh harm
-  (especially data loss), reproducibility and the last gain against time, tokens and cost. Set or
-  raise the next budget yourself. Change approach when a retry teaches nothing. Run required checks
-  now. A retry limit on identical tests expires when code changes. Run changed work normally without
-  retry flags. For a limit still in force use `--past-limit` and
-  `--because "<evidence, change and budget>"` where requested. Reassess after each result.
+- Add and tune a regression check for each new failure as in step 6. Weigh harm (especially data
+  loss), reproducibility and the last gain against time, tokens and cost. Set or raise the next
+  budget yourself. Change approach when a retry teaches nothing. Run the required checks and
+  reassess after each result. A code change clears only the identical-work E2E retry limit. Run
+  normally unless another limit applies. For an active limit use `--past-limit`, adding
+  `--because "<evidence, change and budget>"` where requested.
 - Once the required result is proved, record why any remaining risk fits the requirements. File
   follow-up where needed, show a usable example for later user testing and finish within Git
   permissions. Never override a blocking finding, risk data loss, skip required proof or cross a
