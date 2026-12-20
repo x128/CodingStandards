@@ -96,11 +96,12 @@ def provider():
     return name
 
 
-def select_provider(name):
+def select_provider(name, *, paired=True):
     # The standalone offline loop tests supply a fixture via OVERFIT_CMD. An actual
     # evaluation chooses its own readers, including every subprocess it starts.
     os.environ.pop("OVERFIT_CMD", None)
-    os.environ.pop("EVAL_FALLBACK", None)  # pin both arms and their judges
+    if paired:
+        os.environ.pop("EVAL_FALLBACK", None)  # pin both arms and their judges
     os.environ["EVAL_PROVIDER"] = name or provider()
     return provider()
 

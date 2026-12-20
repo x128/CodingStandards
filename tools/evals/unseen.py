@@ -30,6 +30,7 @@ kept in the git folder for this tree, where the hook by-self-improve.sh looks be
 import argparse
 import concurrent.futures
 import contextlib
+import hashlib
 import json
 import os
 import pathlib
@@ -219,19 +220,34 @@ def what_lacks(case, made, issue):
         return "" if answer["shows"] else answer["lacks"] or answer["does"]
 
 
-def fit_cases(issue, revision, need, beside=()):
+def fit_cases(issue, revision, need, beside=(), pending=None):
     """As many cases of each kind as are needed, that their place can show: what one lacks is told
     to the writer."""
     first = ASK.format(issue=issue)
     if beside:
         first += ASK_BESIDE.format(cases=json.dumps(beside, ensure_ascii=False))
-    asked, kept = first, {kind: [] for kind in need}
+    saved = json.loads(pending.read_text()) if pending and pending.exists() else {}
+    kept = saved.get("kept", {kind: [] for kind in need})
+    asked = saved.get("asked", first)
     with places(revision) as made:
-        for _ in range(4):
-            cases = overfit.model(asked, SCHEMA, "Read,Grep,Glob", made)["cases"]
-            cases = [case for case in cases if case["kind"] in need]
+        for attempt in range(saved.get("attempt", 0), 4):
+            cases = saved.get("cases")
+            if cases is None:
+                cases = overfit.model(asked, SCHEMA, "Read,Grep,Glob", made)["cases"]
+                cases = [case for case in cases if case["kind"] in need]
+            lacks = saved.get("lacks", [None] * len(cases))
             with concurrent.futures.ThreadPoolExecutor(5) as pool:
-                lacks = list(pool.map(lambda case: what_lacks(case, made, issue), cases))
+                jobs = {pool.submit(what_lacks, case, made, issue): i
+                        for i, case in enumerate(cases) if lacks[i] is None}
+            for job, i in jobs.items():
+                if not job.exception():
+                    lacks[i] = job.result()
+            if None in lacks:
+                if pending:
+                    pending.write_text(json.dumps(dict(kept=kept, cases=cases, lacks=lacks,
+                                                       attempt=attempt, asked=asked)))
+                raise next(job.exception() for job in jobs if job.exception())
+            saved = {}
             for case, lack in zip(cases, lacks):
                 if not lack:
                     kept[case["kind"]].append(case)
@@ -239,6 +255,10 @@ def fit_cases(issue, revision, need, beside=()):
                 return {kind: kept[kind][:number] for kind, number in need.items()}
             asked = first + ASK_AGAIN.format(lacks="\n".join(
                 f"- {case['say'][:200]} — {lack}" for case, lack in zip(cases, lacks) if lack))
+            if pending:
+                pending.write_text(json.dumps(dict(kept=kept, asked=asked, attempt=attempt + 1)))
+    if pending:
+        pending.unlink(missing_ok=True)
     overfit.no_verdict("the model wrote no cases that the place can show")
 
 
@@ -247,8 +267,8 @@ def as_tried(case, name):
             "there": case["there"], "expect": {"must": case["must"]}, "turns": 15}
 
 
-def unseen_cases(issue, revision):
-    written = fit_cases(issue, revision, {"cause": 3, "neighbour": 2})
+def unseen_cases(issue, revision, pending):
+    written = fit_cases(issue, revision, {"cause": 3, "neighbour": 2}, pending=pending)
     return [as_tried(case, f"{kind}-{number}") for kind, cases in written.items()
             for number, case in enumerate(cases, 1)]
 
@@ -275,19 +295,24 @@ def set_of(folder, issue, of_scripts):
 def write_set(folder, issue, of_scripts, revision):
     end = ".scripts.json" if of_scripts else ".json"
     kept = folder / f"{issue.stem}.{time.strftime('%Y%m%d-%H%M%S')}{end}"
-    write = unseen_situations if of_scripts else unseen_cases
     folder.mkdir(parents=True, exist_ok=True)
-    kept.write_text(json.dumps(write(issue.read_text(), revision), ensure_ascii=False, indent=1) + "\n")
+    text = issue.read_text()
+    key = hashlib.sha256((revision + text).encode()).hexdigest()
+    pending = folder / f"{issue.stem}.{key}.pending"
+    cases = unseen_situations(text, revision) if of_scripts else unseen_cases(text, revision, pending)
+    kept.write_text(json.dumps(cases, ensure_ascii=False, indent=1) + "\n")
+    if not of_scripts:
+        pending.unlink(missing_ok=True)
     return kept
 
 
-def unseen_folder():
+def unseen_folder(client=None):
     private = git("config", "--get", "standards.issues").split("/")[-1]
     folder = (ROOT / git("rev-parse", "--git-common-dir")).resolve().parent.parent / private
     if not folder.is_dir():
         overfit.no_verdict(f"no copy of {private} stands beside this repository")
     root = folder / "evals" / "unseen"
-    return root if overfit.provider() == "claude" else root / "codex"
+    return root if (client or overfit.provider()) == "claude" else root / "codex"
 
 
 def right_by_reading(revision, cases):
@@ -385,6 +410,7 @@ def why_wrong(folder, issue):
            if cases.with_suffix(".records").is_dir()]
     if not ran:
         overfit.no_verdict("no run of this issue left its records")
+    ran.sort(key=lambda case: case.with_suffix(".records").stat().st_mtime_ns)
     for case in json.loads(ran[-1].read_text()):
         records = sorted(ran[-1].with_suffix(".records").glob(f"{case['id']}.HEAD.*.jsonl"))
         wrong = [record for record in records
@@ -426,13 +452,15 @@ def main():
     options.add_argument("issue")
     options.add_argument("--provider", choices=("claude", "codex"),
                          help="CLI for generation, trials and judges (EVAL_PROVIDER or claude)")
+    options.add_argument("--cases-from", choices=("claude", "codex"),
+                         help="original client after quota exhaustion; never imports a verdict")
     options.add_argument("--write", action="store_true")
     options.add_argument("--why", action="store_true")
     options.add_argument("--evidence", action="append", default=[], type=os.path.abspath,
                          help="a record of checks made outside the code")
     options.add_argument("--base", default="@{upstream}")
     asked = options.parse_args()
-    provider = overfit.select_provider(asked.provider)
+    provider = overfit.select_provider(asked.provider, paired=False)
     print(f"Evaluation provider: {provider}", flush=True)
     issue = pathlib.Path(asked.issue).resolve()
     if asked.why:
@@ -445,9 +473,15 @@ def main():
                                str(issue)])
         if gate.returncode:
             sys.exit(gate.returncode)
-        for of_scripts in (False, True):
-            write_set(unseen_folder(), issue, of_scripts,
-                      git("merge-base", asked.base, "HEAD"))
+        folder = unseen_folder(asked.cases_from)
+        base = git("merge-base", asked.base, "HEAD")
+        key = hashlib.sha256((base + issue.read_text()).encode()).hexdigest()
+        ready = folder / f"{issue.stem}.{key}.ready"
+        waiting = set_of(folder, issue, False)
+        if not waiting or not ready.exists() or ready.read_text() != waiting.name:
+            ready.write_text(write_set(folder, issue, False, base).name)
+        write_set(folder, issue, True, base)
+        ready.unlink()
         print("WRITTEN — they are not to be read")
         return
     if git("status", "--porcelain"):
@@ -475,22 +509,53 @@ def main():
     changed = git("diff", "--name-only", base, "HEAD").splitlines()
     of_texts = any(TEXTS.match(name) for name in changed)
     if of_texts or any(SCRIPTS.search(name) for name in changed):
+        # Only the standalone checks above may switch. Trials and judges are one comparison.
+        overfit.select_provider(provider)
         folder, of_scripts = unseen_folder(), not of_texts
-        kept = set_of(folder, issue, of_scripts)
+        source = unseen_folder(asked.cases_from)
+        kept = set_of(source, issue, of_scripts)
         begun = int(git("log", "--reverse", "--format=%at", f"{base}..HEAD").splitlines()[0])
-        ran_before = list(folder.glob(f"{issue.stem}.*.spent"))
+        ran_before = list(source.glob(f"{issue.stem}.*.spent"))
         # A base without this script is the change that brings it: nothing could write them before.
         could_be_written = git("ls-tree", base, "tools/evals/unseen.py")
         late = kept is None or kept.stat().st_mtime > begun
         if late and not ran_before and could_be_written:
             overfit.no_verdict("no cases were written before the change was begun: unseen.py "
                                f"--write {asked.issue}, then make the change anew from its base")
+        # A failed comparison has no verdict. Transfer only its inputs, never partial grades.
+        key = hashlib.sha256((base + git("rev-parse", "HEAD") + issue.read_text()).encode()).hexdigest()
+        retry = source / f"{issue.stem}.{key}.interrupted"
+        if asked.cases_from and retry.exists():
+            name = retry.read_text()
+            if pathlib.Path(name).name != name or not name.startswith(issue.stem + "."):
+                overfit.no_verdict("invalid interrupted set")
+            kept = source / name
+            if (not kept.is_file() or kept.is_symlink() or not kept.with_suffix(".spent").exists()
+                    or kept.name.endswith(".scripts.json") != of_scripts):
+                overfit.no_verdict("cannot recover the interrupted set")
+        if kept and (source != folder or kept.with_suffix(".spent").exists()):
+            folder.mkdir(parents=True, exist_ok=True)
+            end = ".scripts.json" if of_scripts else ".json"
+            target = folder / f"{issue.stem}.{time.strftime('%Y%m%d-%H%M%S')}.retry{end}"
+            if target.exists():
+                overfit.no_verdict("this set was already transferred")
+            shutil.copy2(kept, target)
+            kept.with_suffix(".spent").touch()
+            kept = target
+            retry.unlink(missing_ok=True)
         if kept is None:
             kept = write_set(folder, issue, of_scripts, base)
         kept.with_suffix(".spent").touch()
         shorter = of_texts and is_shorter(base)
-        old, new = of_scripts_right(kept, base) if of_scripts \
-            else of_texts_right(kept, issue, base, shorter)
+        try:
+            old, new = of_scripts_right(kept, base) if of_scripts \
+                else of_texts_right(kept, issue, base, shorter)
+        except overfit.NoVerdict:
+            (folder / retry.name).write_text(kept.name)
+            print("On quota exhaustion restart both sides with --provider <available client> "
+                  f"--cases-from {provider}. No verdicts carry over.", file=sys.stderr)
+            raise
+        (folder / retry.name).unlink(missing_ok=True)
         why = judge([(name, old[name], new[name]) for name in new], shorter)
         if why:
             print(f"ONE CASE — {why}. Look for the cause again; the next run writes new cases")

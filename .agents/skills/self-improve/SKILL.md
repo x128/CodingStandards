@@ -110,7 +110,8 @@ compares two versions names `diff -ru`. Before any project sees the change:
 
 Export `EVAL_PROVIDER=claude` (default) or `EVAL_PROVIDER=codex` before writing cases. Trials and
 judges stay on that client. If its quota runs out, keep the records and restart the whole comparison
-with an available authorized client.
+with an available authorized client. With `unseen.py`, use `--cases-from` and the original client to
+carry over preparation only. Never transfer verdicts.
 
 **What agents do** on a message or at a step: `tools/evals/evals.py <cases>`, its header says how.
 The cases are in the private repository, `evals/*.json`: each is a failure that was seen, in the

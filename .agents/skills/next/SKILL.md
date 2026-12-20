@@ -40,13 +40,15 @@ tasks concurrently in separate working copies.
 
 #### Who does what
 
-Give each role the whole chain of task requirements (requirements.md). Models are in
-`.claude/agents.conf`. The orchestrator follows this skill, starts agents, runs scripts and decides
-the rest. Develop yourself or delegate to `EXECUTOR`. The developer reads the stack checklists and
-changes requirements, code and tests in scope. Use separate sessions for review and `/qa`. The
-reviewer reads the stack standards and code for defects, changes and runs nothing. `review.sh`
-starts review and triage. Only accepted findings reach the developer. QA reads the cases and checks
-the built product as a user.
+Give each role the whole chain of task requirements (requirements.md). Use `EVAL_PROVIDER` (default
+Claude). In `.claude/agents.conf` use the role for Claude, `CODEX_<role>` for Codex (CLI default if
+absent). On confirmed quota exhaustion only, a permitted `EVAL_FALLBACK` may take over the
+unfinished step in a fresh session. Keep completed work and record who did each step. The
+orchestrator follows this skill, starts agents, runs scripts and decides the rest. Develop yourself
+or delegate to `EXECUTOR`. The developer reads the stack checklists and changes requirements, code
+and tests in scope. Use separate sessions for review and `/qa`. The reviewer reads the stack
+standards and code for defects, changes and runs nothing. `review.sh` starts review and triage. Only
+accepted findings reach the developer. QA reads the cases and checks the built product as a user.
 
 #### The steps
 

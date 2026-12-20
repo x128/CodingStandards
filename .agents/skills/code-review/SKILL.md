@@ -51,16 +51,17 @@ The task loop has its own reviewer; this skill is review on request.
 5. **Locate each finding**: `file:line`. A finding that cannot be located does not exist.
 
 **Who reviews.** When this session wrote the change or any of it, a fix of an earlier round
-included, steps 2-5 run in a fresh agent, on the model and effort of the `reviewer` role in
-`.claude/agents.conf` where the project has one — not as the loop's `reviewer` agent, which keeps to
-the loop's contract. It is given this skill, the target and what it is for (step 1), and never this
-session's reasoning, its answers to earlier findings or a list of what it fixed: whoever wrote a
-change reads it too kindly, and a reviewer told what was fixed looks there. Of this skill, that
-agent does steps 2-5, How a finding is written and the Rules, and returns its findings without `fix`
-and `options`, with what it checked and found clean and what it did not check; the rest is this
-session's, the file included, and the Rules hold for both. One reviewer per round. When this session
-did not write the change, it reviews it itself, and the user is the author; from the round after
-this session fixed something in it, this session answers every finding as the author.
+included, steps 2-5 run in a fresh agent, with model and effort from `.claude/agents.conf` if
+present. Use `REVIEWER` for Claude or `CODEX_REVIEWER` with `EVAL_PROVIDER=codex` (CLI default if
+absent). Keep the loop's `reviewer` agent separate for its own contract. It is given this skill, the
+target and what it is for (step 1), and never this session's reasoning, its answers to earlier
+findings or a list of what it fixed: whoever wrote a change reads it too kindly, and a reviewer told
+what was fixed looks there. Of this skill, that agent does steps 2-5, How a finding is written and
+the Rules, and returns its findings without `fix` and `options`, with what it checked and found
+clean and what it did not check; the rest is this session's, the file included, and the Rules hold
+for both. One reviewer per round. When this session did not write the change, it reviews it itself,
+and the user is the author; from the round after this session fixed something in it, this session
+answers every finding as the author.
 
 **The author's answer** (`author`). Before the user sees a finding, this session, as the author,
 checks it against the code and the task, those it is least sure of first. A finding is no
