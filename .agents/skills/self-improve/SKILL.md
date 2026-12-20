@@ -26,6 +26,12 @@ before and after. The human sets the direction and corrects.
 
 ### 1. The issue and its cause
 
+Export `EVAL_PROVIDER=claude` (default) or `EVAL_PROVIDER=codex` for the whole run, from independent
+diagnosis through edit gates and measurement. Record each step’s client. Only on confirmed quota
+exhaustion retry an unfinished independent step in a fresh authorized `EVAL_FALLBACK` session.
+Without one keep progress and name the available client to set in `EVAL_PROVIDER`. Paired trials
+restart together (section 5).
+
 - `templates/review/lib/standards-issue.sh` names the private repository and its open issues. Where
   it fails, stop and ask the human which repository it is: nothing is changed without one. A failure
   told here that has no issue is filed first, by `/reflect`.
@@ -108,10 +114,9 @@ compares two versions names `diff -ru`. Before any project sees the change:
 
 ### 5. Measure before and after
 
-Export `EVAL_PROVIDER=claude` (default) or `EVAL_PROVIDER=codex` before writing cases. Trials and
-judges stay on that client. If its quota runs out, keep the records and restart the whole comparison
-with an available authorized client. With `unseen.py`, use `--cases-from` and the original client to
-carry over preparation only. Never transfer verdicts.
+Keep both revisions and judges on one client. On quota exhaustion keep records and restart the
+comparison on an authorized client. With `unseen.py --cases-from <original client>` carry over
+preparation alone, never verdicts.
 
 **What agents do** on a message or at a step: `tools/evals/evals.py <cases>`, its header says how.
 The cases are in the private repository, `evals/*.json`: each is a failure that was seen, in the

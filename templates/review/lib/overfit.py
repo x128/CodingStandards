@@ -185,7 +185,7 @@ def asked_thrice(question):
             answers[i] = job.result()
     errors = [job.exception() for job in jobs.values() if job.exception()]
     if errors:
-        if all(isinstance(error.__context__, providers.Quota) for error in errors):
+        if all(isinstance(error.__context__, providers.Interrupted) for error in errors):
             providers.save(path, answers)
         raise errors[0]
     if path:

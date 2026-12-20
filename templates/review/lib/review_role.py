@@ -80,7 +80,7 @@ def review(role, prompt_file, claude_args, setting, tree, files):
 
     try:
         return invoke(attempt, role, record=path.parent / "providers.jsonl")
-    except providers.Quota:
+    except providers.Interrupted:
         (path.parent / "quota").touch()
         raise
 

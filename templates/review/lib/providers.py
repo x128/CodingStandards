@@ -7,7 +7,11 @@ import sys
 import subprocess
 
 
-class Quota(RuntimeError):
+class Interrupted(RuntimeError):
+    """The primary hit quota. Save completed steps even if the backup failed differently."""
+
+
+class Quota(Interrupted):
     """No result from this client. Never use a partial answer."""
 
 
@@ -66,8 +70,12 @@ def invoke(call, role, *, record=None, report=False):
         except Quota:
             note("quota reached")
             continue
-        except Exception:
+        except Exception as error:
             note("failed")
+            if client != primary:
+                raise Interrupted(f"{role}: {primary} quota reached, {client} failed: {error}. "
+                            f"Keep completed work. Restore authorized access to {client} and "
+                            f"retry this step with EVAL_PROVIDER={client}.") from error
             raise
         note("completed")
         return value
