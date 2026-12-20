@@ -19,51 +19,34 @@ hooks:
 
 # Next Skill
 
-Runs the task loop on one task at a time — the work, the checks, the review, the fixes, the
-landing — and shows the finished task to the user; or sets the loop up in a project that has none.
-Without a tracker a task is what the user asked. The steps that need judgment live here; the fixed
-ones are scripts: `gates.sh` for the checks, `autotests.sh` for the checks with the end-to-end
-tests, `review.sh` for review and triage, `land.sh` for the commit, `publish.sh` for the push, the
-pull request and the merge, `pr-post.sh` for what the loop writes on the pull request. The loop
-calls them and never does their work by hand.
+Run one task per agent through delivery. Use the scripts for all fixed steps, never do their work by
+hand. Follow the last line of a stopped script.
 
 ## Instructions
 
 ### Setup: `--init`
 
-Run `CodingStandards/templates/review/lib/setup-check.sh` before task work: it says whether the loop
-is set up, never one file such as `.review/gates.sh`. Where something is missing it prints the steps
-of the setup: do them, then take the task through the loop. Where the setup ends for want of the
-repository on GitHub, the task waits with it. What the user already said — "the full cycle up to the
-merge" is the answer to "Who writes to git" — is used, never asked again.
+Before task work run `CodingStandards/templates/review/lib/setup-check.sh`. No single project file
+proves readiness. Complete any setup steps printed, then run the task. If setup needs a GitHub
+repository, the task waits too. Reuse prior answers, including full cycle through merge for "Who
+writes to git".
 
-### The loop: a number, words, no argument, or any request to do task work
+### The loop
 
-A question, a typo fix, a rename, or "skip the review" is done directly, without the loop, which is
-not offered again.
-
-Every piece of task work goes through this loop: a task of the tracker, or a wish of the user said
-in a sentence. Work already done at the user's request gets no task: it is committed as "Who writes
-to git" says. One task at a time for an agent, and tasks that wait on no other at once, each by an
-agent in a work copy of its own: the work, the autotests, the review, the fixes, the check as the
-user, the landing. The fixed steps are scripts. A script that stops says in its last line what is
-missing and whose turn it is: do what it says, and never do a script's work by hand.
+Answer questions and do typo fixes, renames and explicit "skip the review" requests directly without
+offering the loop again. Commit work already done at the user's request under "Who writes to git"
+without creating a task. Run every other task, tracked or stated, through the loop. Run independent
+tasks concurrently in separate working copies.
 
 #### Who does what
 
-Each has the requirements of the task in front of it, the whole chain upward (requirements.md). The
-reviewer and `/qa` work in sessions of their own. The session that runs the loop does the
-developer's work itself or starts an agent on the role `EXECUTOR` for it.
-
-| Who | Reads | Does |
-|---|---|---|
-| The session that runs the loop | this text | starts the others, runs the scripts, decides what the scripts leave to it |
-| The developer (role `EXECUTOR`) | the rules in short of the stack (`standards/checklists/`), the chain | changes the requirements, the code and the tests inside the task's scope |
-| The reviewer | the standards of the stack, the chain | reads the code for what is broken; writes findings, touches and runs nothing |
-| `/qa` | the chain, the cases | checks the built product the way its user meets it |
-
-`review.sh` starts the reviewer and sorts its findings; only the accepted ones reach the developer.
-The model of each role is in `.claude/agents.conf`.
+Give each role the whole chain of task requirements (requirements.md). Models are in
+`.claude/agents.conf`. The orchestrator follows this skill, starts agents, runs scripts and decides
+the rest. Develop yourself or delegate to `EXECUTOR`. The developer reads the stack checklists and
+changes requirements, code and tests in scope. Use separate sessions for review and `/qa`. The
+reviewer reads the stack standards and code for defects, changes and runs nothing. `review.sh`
+starts review and triage. Only accepted findings reach the developer. QA reads the cases and checks
+the built product as a user.
 
 #### The steps
 
@@ -178,11 +161,8 @@ one line in `.review/decisions/escalations.jsonl`; at the pull request levels po
 
 ### What goes to the user
 
-The loop goes on by itself wherever it can name no decision of the user's, and says nothing of how a
-task goes: the user hears of it when it is done. A script that stops for the user says so in a line
-`For the user, <why it is theirs>: <what they decide or do>`; every other stop is the loop's, with
-its next step in the line `The loop goes on: …` where the script names one, and is done without a
-question. Where no script speaks, the same list holds. The user is asked, or told, only this:
+Report only at completion. Handle every stop yourself (`The loop goes on: …`) except
+`For the user, <why>: <action>`. With or without a script, involve the user only for:
 
 - **What should be**, where it is written nowhere — no requirement, exit criterion or case of
   `qa/test-cases.md` says it — or two of them disagree, and the reasonable answers differ noticeably
