@@ -1194,7 +1194,7 @@ platforms() {
 }
 
 # The cases of qa/test-cases.md and the end-to-end tests their marks name, one
-# `TC-nnn` TAB `<test>` per line, and `TC-nnn` TAB nothing for a case with no
+# `TC-id` TAB `<test>` per line, and `TC-id` TAB nothing for a case with no
 # mark. A case is a list item that starts with its id (`- **TC-001`, `1. **TC-001`,
 # `* TC-001`) and runs to the next case or heading, its lines joined as Markdown
 # joins them. The mark is `e2e:` and the ids after it, all in backticks or all
@@ -1202,6 +1202,19 @@ platforms() {
 # "and". A trailing `()` is dropped, and so is the space a line wrapped inside
 # an id leaves next to a dot.
 #
+CASE_ID_RE='TC-([0-9]+|u[0-9a-f]{32})'
+# Older awk versions lack interval quantifiers. Check the UUID length at the heading.
+AWK_ID_RE='TC-([0-9]+|u[0-9a-f]+)'
+AWK_CASE='
+    function case_id(   line) {
+      line = $0
+      if (sub(/^[ \t]*([-*+]|[0-9]+[.)])[ \t]+(\*\*)?/, "", line) &&
+          match(line, /^'"$AWK_ID_RE"'/) && (line !~ /^TC-u/ || RLENGTH == 36))
+        return substr(line, 1, RLENGTH)
+      return ""
+    }
+'
+
 # AWK_MARK reads the ids, for case_marks and for case_words, which takes the mark out of
 # the words: take_id() takes the next id off the start of `rest`, the text after `e2e:`,
 # into `id`, and says whether there was one; more_ids() takes the separator that announces
@@ -1229,7 +1242,7 @@ AWK_MARK='
 '
 case_marks() {
   [ -f qa/test-cases.md ] || return 0
-  awk "$AWK_MARK"'
+  awk "$AWK_CASE$AWK_MARK"'
     function flush(   text, at, marked) {
       if (current == "") return
       text = block
@@ -1248,17 +1261,16 @@ case_marks() {
       current = ""
     }
     /^#/ { flush(); next }
-    /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+(\*\*)?TC-[0-9]+/ {
+    (heading = case_id()) != "" {
       flush()
-      match($0, /TC-[0-9]+/)
-      current = substr($0, RSTART, RLENGTH)
+      current = heading
       block = ""
     }
     current != "" { block = block " " $0 }
     END { flush() }' qa/test-cases.md
 }
 
-# The words of the cases of qa/test-cases.md, one `TC-nnn` TAB `<words>` per line: the
+# The words of the cases of qa/test-cases.md, one `TC-id` TAB `<words>` per line: the
 # lines of the case up to the first list item after it — a note, a line of its history —
 # without its list marker and without its mark, runs of blanks as one blank. The mark is
 # `e2e:` with the ids after it, as case_marks reads them, and the dash before it, or, after
@@ -1270,7 +1282,7 @@ case_marks() {
 case_words() {
   local file="${1:-qa/test-cases.md}"
   [ -f "$file" ] || return 0
-  awk "$AWK_MARK"'
+  awk "$AWK_CASE$AWK_MARK"'
     function flush(   text, at, words, after) {
       if (current == "") return
       text = block
@@ -1295,10 +1307,9 @@ case_words() {
       current = ""
     }
     /^#/ { flush(); next }
-    /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+(\*\*)?TC-[0-9]+/ {
+    (heading = case_id()) != "" {
       flush()
-      match($0, /TC-[0-9]+/)
-      current = substr($0, RSTART, RLENGTH)
+      current = heading
       block = ""
       open = 1
     }
@@ -1322,8 +1333,8 @@ numbers_in() {
     case) case_words "$2" | awk -F'\t' '
       { name = ""
         if (match($2, /^\*\*[^*]+\*\*/)) name = substr($2, 3, RLENGTH - 4)
-        sub(/^TC-[0-9]+[ .:]*/, "", name); sub(/[ .:]+$/, "", name)
-        words = $2; sub(/TC-[0-9]+/, "", words)
+        sub(/^'"$AWK_ID_RE"'[ .:]*/, "", name); sub(/[ .:]+$/, "", name)
+        words = $2; sub(/'"$AWK_ID_RE"'/, "", words)
         print $1 "\t" name "\t" words }' ;;
     task) awk '
       match($0, /^### T-[0-9]+: /) {
@@ -1371,6 +1382,9 @@ numbers_clash() {
   [ -n "$new" ] || return 0
   taken="$(numbers_shared "$new" "$theirs" "${base_ref#refs/remotes/*/}")"
   [ -z "$taken" ] || printf '%s\n' "$taken"
+  # New case UUIDs need only the local and base checks. Old branches may still allocate numbers.
+  if [ "$kind" = case ]; then new="$(printf '%s\n' "$new" | sed '/^TC-u/d')"; fi
+  [ -n "$new" ] || return 0
   unseen="$(numbers_unlike "$(numbers_unlike "$new" "$(printf '%s' "$taken" | cut -f1)")" \
     "$(numbers_at "$kind" "refs/remotes/$remote/$branch" | cut -f1)")"
   [ -n "$unseen" ] && [ -n "$remote" ] || return 0
@@ -1416,7 +1430,7 @@ NUMBERS_NEXT="what the base branch has keeps its number, and what is new in this
 "a number that is not on the base branch yet may change — wherever the work names it. The "\
 "words of a case stay as they are: what /qa recorded of it finds it by them"
 
-# A digest of the words of each case, as one JSON object {"TC-nnn": <sha256>}. A run of the
+# A digest of the words of each case, as one JSON object {"TC-id": <sha256>}. A run of the
 # end-to-end tests records it before it runs; land.sh compares the words of a case /qa
 # failed, as they are now, with the words its test was seen failing against. The words go
 # into one file for each case and are hashed in one pass: a project has hundreds of cases.
@@ -1426,13 +1440,13 @@ case_digests() {
   local scratch status
   scratch="$(mktemp -d)" || return 1
   case_words | awk -F'\t' -v dir="$scratch" -v number="${1:-}" '
-    $1 != "" { if (number != "") sub(/TC-[0-9]+/, number, $2)
+    $1 != "" { if (number != "") sub(/'"$AWK_ID_RE"'/, number, $2)
                file = dir "/" $1; printf "%s", $2 >file; close(file) }'
   ( cd "$scratch" || exit 1
     set -- TC-*
     [ -f "$1" ] || exit 0
     if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$@"; else sha256sum "$@"; fi
-  ) | jq -Rnc '[inputs | capture("^(?<digest>[0-9a-f]{64})[ *]+(?<case>TC-[0-9]+)$")
+  ) | jq -Rnc '[inputs | capture("^(?<digest>[0-9a-f]{64})[ *]+(?<case>'"$CASE_ID_RE"')$")
                 | {(.case): .digest}] | add // {}'
   status=$?
   rm -rf "$scratch"
@@ -1440,7 +1454,7 @@ case_digests() {
 }
 
 # The words of the cases a /qa failed, as they are when it failed them: a digest of each,
-# {"TC-nnn": <sha256>}, beside its record as cases.json. pr-post.sh qa writes it right after
+# {"TC-id": <sha256>}, beside its record as cases.json. pr-post.sh qa writes it right after
 # /qa and never again; land.sh compares the words at landing with it, so a case reworded
 # after /qa failed it — before its test was ever seen failing, too — proves nothing. A /qa
 # that failed no case of the file keeps nothing.
@@ -1454,13 +1468,13 @@ qa_keeps_words() {
   [ "$kept" = "{}" ] || printf '%s\n' "$kept" >"$qa_dir/cases.json"
 }
 
-# The cases that say why no end-to-end test can see them, one `TC-nnn` TAB `<why>` per
+# The cases that say why no end-to-end test can see them, one `TC-id` TAB `<why>` per
 # line: a case whose text, up to the first list item after it, ends with a blank, a dash,
 # `manual:` and words after it. A bare `manual` gives no line, and neither does a word
 # that ends in `-manual:`.
 case_manual() {
   [ -f qa/test-cases.md ] || return 0
-  awk '
+  awk "$AWK_CASE"'
     function flush(   text) {
       if (current == "") return
       text = block
@@ -1476,10 +1490,9 @@ case_manual() {
       current = ""
     }
     /^#/ { flush(); next }
-    /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+(\*\*)?TC-[0-9]+/ {
+    (heading = case_id()) != "" {
       flush()
-      match($0, /TC-[0-9]+/)
-      current = substr($0, RSTART, RLENGTH)
+      current = heading
       block = ""
       open = 1
     }
@@ -1488,13 +1501,13 @@ case_manual() {
     END { flush() }' qa/test-cases.md
 }
 
-# The task of the tracker that takes a defect /qa found in a case, one `TC-nnn` TAB `T-nnn`
+# The task of the tracker that takes a defect /qa found in a case, one `TC-id` TAB `T-nnn`
 # per line: a case whose text, up to the first list item after it, holds a dash and
 # `task: T-nnn`. The loop writes it when the defect is not this task's to fix now: the task
 # it belongs to, or a new one, writes its test and its fix.
 case_tasks() {
   [ -f qa/test-cases.md ] || return 0
-  awk '
+  awk "$AWK_CASE"'
     function flush(   text) {
       if (current == "") return
       text = block
@@ -1507,10 +1520,9 @@ case_tasks() {
       current = ""
     }
     /^#/ { flush(); next }
-    /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+(\*\*)?TC-[0-9]+/ {
+    (heading = case_id()) != "" {
       flush()
-      match($0, /TC-[0-9]+/)
-      current = substr($0, RSTART, RLENGTH)
+      current = heading
       block = ""
       open = 1
     }
@@ -1536,11 +1548,7 @@ tracker_tasks() {
 # The line of qa/test-cases.md on which a case starts, or nothing when it has no such case.
 case_line() {
   [ -f qa/test-cases.md ] || return 0
-  awk -v wanted="$1" '
-    /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+(\*\*)?TC-[0-9]+/ {
-      match($0, /TC-[0-9]+/)
-      if (substr($0, RSTART, RLENGTH) == wanted) { print NR; exit }
-    }' qa/test-cases.md
+  awk -v wanted="$1" "$AWK_CASE"'case_id() == wanted { print NR; exit }' qa/test-cases.md
 }
 
 # How a row of a JUnit report answers to a test a case names, as jq: the same
@@ -1575,7 +1583,7 @@ marks_json() {
 # a submodule, is searched like any other folder, and its examples are no skips.
 STANDARDS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)"
 
-# The end-to-end tests skipped for a task, one `T-nnn: TC-nnn` TAB file per line:
+# The end-to-end tests skipped for a task, one `T-nnn: TC-id` TAB file per line:
 # the reason of the skip names the task the defect belongs to and the case it
 # breaks, quoted or not, with more words after it or none, and a task of several
 # ids as T-016+T-004 — @Ignore("T-017: TC-009"), XCTSkip("T-017: TC-009"),
@@ -1586,7 +1594,7 @@ skip_tags() {
   local root outside=()
   root="$(pwd -P)"
   case "$STANDARDS_DIR" in "$root"/*) outside=(":(exclude)${STANDARDS_DIR#"$root"/}") ;; esac
-  git grep -z -I -o --untracked -E 'T-[0-9]+(\+T-[0-9]+)*:[[:space:]]*TC-[0-9]+' \
+  git grep -z -I -o --untracked -E 'T-[0-9]+(\+T-[0-9]+)*:[[:space:]]*'"$CASE_ID_RE" \
       -- . ':(exclude)*.md' ':(exclude).review' ${outside[@]+"${outside[@]}"} \
     | tr '\0' '\t' \
     | awk -F'\t' '{ tag = $2; sub(/:[ \t]*/, ": ", tag); print tag "\t" $1 }' | sort -u
@@ -2629,7 +2637,7 @@ people_comments_open() {
 }
 
 # The first fault of a /qa record, or nothing when it holds. Beside what a record always
-# had — its task and failures: [{case: TC-nnn}] — it may list its items, one {id, verdict,
+# had — its task and failures: [{case: TC-id}] — it may list its items, one {id, verdict,
 # reason, check} for each: the verdict as counts names it, a reason for every verdict but
 # pass, for after_merge and regression the check that will be made then, and for fail an
 # id that is of a case of failures (of_case): no failure is recorded under no case. A count
@@ -2646,7 +2654,7 @@ JQ_OF_CASE='def of_case($case):
   . == $case or (startswith($case) and (.[($case | length):] | test("^[^A-Za-z0-9-]")));
 '
 qa_record_fault() {
-  local fault unreadable="it is not one JSON object with a task and failures: [{case: TC-nnn}]"
+  local fault unreadable="it is not one JSON object with a task and failures: [{case: TC-id}]"
   fault="$(jq -rs --arg unreadable "$unreadable" "$JQ_OF_CASE"'
     def text: type == "string" and . != "";
     def fault:
@@ -2654,7 +2662,7 @@ qa_record_fault() {
       | ["pass", "fail", "unproven", "not_checked", "after_merge", "regression"] as $verdicts
       | first(
           (select(type != "object" or (.task | text | not) or (.failures | type) != "array"
-                  or (all(.failures[]; (.case? // "") | text and test("^TC-[0-9]+$")) | not))
+                  or (all(.failures[]; (.case? // "") | text and test("^'"$CASE_ID_RE"'$")) | not))
            | $unreadable),
           (select(has("items"))
            | select((.items | type) != "array"
@@ -2675,7 +2683,7 @@ qa_record_fault() {
                   and ((.items | type) != "array"))
            | "counts.regression is set and no item says what is checked then: items lists "
              + "each, with its reason and its check"),
-          (.items[]? | select(.verdict == "after_merge" and (.id | test("TC-[0-9]+")))
+          (.items[]? | select(.verdict == "after_merge" and (.id | test("'"$CASE_ID_RE"'")))
            | "item \(.id) is put off until after the merge and names a case: a case is what "
              + "is seen in the app, and is checked on the pull request"),
           (select(has("items")) | $verdicts[] as $verdict
@@ -2694,7 +2702,7 @@ qa_record_fault() {
                     or (all(.behaviour_without_requirement[];
                             type == "object" and (.what | text) and (.where | text)) | not))
            | "behaviour_without_requirement is not a list of {what, where}"),
-          (.behaviour_without_requirement[]? | (.what, .where) | select(test("TC-[0-9]+"))
+          (.behaviour_without_requirement[]? | (.what, .where) | select(test("'"$CASE_ID_RE"'"))
            | "a behaviour nothing written describes names a case (\(.)): a case is written, "
              + "so what fails in it is a failure: list the case in failures, or leave its id "
              + "out of what and where"),
@@ -2739,6 +2747,9 @@ qa_records_of() {
 # cases.json that cannot be read, which qa_failures_proven refuses.
 qa_records_renumbered() {
   local records="$1" digests='{}' as_then='{}' failing record folder was
+  # UUIDs keep their identity. Only legacy numeric failures can follow a renumbering.
+  if ! printf '%s' "$records" | jq -e 'any(.[].failures[]; .case | test("^TC-[0-9]+$"))' >/dev/null
+  then printf '%s\n' "$records"; return 0; fi
   failing="$(printf '%s' "$records" | jq -c '.[]' | while IFS= read -r record; do
       folder="$(printf '%s' "$record" | jq -r '.run')"
       { [ -f "$folder/cases.json" ] && jq -c 'objects' "$folder/cases.json" 2>/dev/null \
@@ -2751,7 +2762,8 @@ qa_records_renumbered() {
   if printf '%s' "$failing" | jq -e 'any(.[]; .words != null)' >/dev/null; then
     digests="$(case_digests)" || return 1
     as_then="$(printf '%s' "$failing" | jq -r --argjson digests "$digests" \
-        '[.[] | select(.words != null and .words != $digests[.case]) | .case] | unique[]' \
+        '[.[] | select(.words != null and .words != $digests[.case])
+          | .case | select(startswith("TC-u") | not)] | unique[]' \
       | while IFS= read -r was; do
           case_digests "$was" | jq -c --arg was "$was" '{($was): .}' || exit 1
         done | jq -sc 'add // {}')" || return 1
@@ -3231,7 +3243,7 @@ criteria_verified() {
   [ "$later" != "[]" ] || return 0
   put_off="$(qa_after_merge_items "$(jq -r '.id' "$1")")" \
     && waiting="$(qa_regression_items "$(jq -r '.id' "$1")")" || \
-    refuse 7 "a qa.json is unreadable or not {task, failures: [{case: TC-nnn}]}, or its items "\
+    refuse 7 "a qa.json is unreadable or not {task, failures: [{case: TC-id}]}, or its items "\
 "do not hold — refusing to read what /qa put off; the line before this one says what"
   unnamed="$(jq -rn --argjson later "$later" --argjson put_off "$put_off" \
     --argjson waiting "$waiting" '
@@ -3276,7 +3288,7 @@ criteria_verified() {
 #    - it has no red side, or no test and says why none can see it (case_manual): a later
 #      /qa passed it. The newest /qa record of
 #      the task with items of the case passed them all — and among them each item of the
-#      case that failed in the failing record (`TC-nnn on <platform>`): a pass on another
+#      case that failed in the failing record (`TC-id on <platform>`): a pass on another
 #      platform proves nothing, and an item that passed then is not asked again —, is
 #      newer than the newest record that lists the case in failures, and is of other work
 #      than that one, both works known: pr-post.sh work prints the work at every level.
@@ -3291,7 +3303,7 @@ qa_failures_proven() {
   local case_id tests manual moved digests kept verdict reason folder
   local unproven="" unpassed="" lost="" reworded=""
   records="$(qa_records_of "$task_id")" || \
-    refuse 7 "a qa.json is unreadable or not {task, failures: [{case: TC-nnn}]}, or its items "\
+    refuse 7 "a qa.json is unreadable or not {task, failures: [{case: TC-id}]}, or its items "\
 "do not hold — refusing to read it as no failures; the line before this one says what"
   [ "$(printf '%s' "$records" | jq 'length')" -gt 0 ] || \
     refuse 7 "no /qa record (qa.json) for $task_id — /qa has not checked this task"
@@ -3538,7 +3550,7 @@ qa_came_since() {
 qa_checked_this_work() {
   local task_id="$1" fingerprint="$2" merge_base="$3" base_ref="$4" records came="" since=""
   records="$(qa_records_marked "$task_id" "$base_ref")" || \
-    refuse 7 "a qa.json is unreadable or not {task, failures: [{case: TC-nnn}]}, or its items "\
+    refuse 7 "a qa.json is unreadable or not {task, failures: [{case: TC-id}]}, or its items "\
 "do not hold — refusing to read it as no failures; the line before this one says what"
   if ! printf '%s' "$records" | jq -e --arg work "$fingerprint" 'last.work == $work' >/dev/null
   then
@@ -3601,7 +3613,7 @@ qa_left_nothing_open() {
   local task_id="$1" records landed_at accepted open run counts tried detail
   local unproven unchecked unlisted next
   records="$(qa_records_marked "$task_id" "$2")" || \
-    refuse 7 "a qa.json is unreadable or not {task, failures: [{case: TC-nnn}]}, or its items "\
+    refuse 7 "a qa.json is unreadable or not {task, failures: [{case: TC-id}]}, or its items "\
 "do not hold; the line before this one says what"
   landed_at="$(task_landed_at "$task_id")"
   accepted="$(printf '%s' "$records" | jq -r '.[].run' | while IFS= read -r run; do
@@ -3678,7 +3690,7 @@ qa_left_nothing_open() {
 qa_reports_posted() {
   local task_id="$1" pr_url="$3" records run
   records="$(qa_records_marked "$task_id" "$2")" || \
-    refuse 7 "a qa.json is unreadable or not {task, failures: [{case: TC-nnn}]}, or its items "\
+    refuse 7 "a qa.json is unreadable or not {task, failures: [{case: TC-id}]}, or its items "\
 "do not hold; the line before this one says what"
   for run in $(printf '%s' "$records" | jq -r \
                  '[last, (map(select(.whole)) | last)] | map(.run) | unique | .[]'); do

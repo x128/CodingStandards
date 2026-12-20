@@ -59,10 +59,10 @@ testers do not get it.
    Judge from the whole app which features the change can reach — through shared code, state, data,
    navigation and platforms — including what the author did not name, and take their cases. A
    behaviour the change adds or changes gets its case added or changed in the file, a new one under
-   the number that `CodingStandards/templates/review/lib/number.sh case` prints. A case covered
-   by an end-to-end test is not walked by hand, except a few chosen anew each run to check the
-   tests themselves; a case that fails by hand while its test passes is reported as a fault of
-   that test or its environment.
+   the id that `CodingStandards/templates/review/lib/number.sh case` prints. Keep the id (including
+   old numeric ids) when editing or merging cases. A case covered by an end-to-end test is not
+   walked by hand, except a few chosen anew each run to check the tests themselves; a case that
+   fails by hand while its test passes is reported as a fault of that test or its environment.
 3. **The numbers the requirements set** for these behaviours — time, memory, size — and where each
    is written: `/qa` has each measured.
 4. **The time the run has**, set by what is at stake, and the share of each tester.
@@ -175,7 +175,7 @@ items of the list; `items`, one `{"id", "verdict", "reason", "check"}` for each 
 or the name of the item, an item of a case on one platform starting with the case id and then a
 blank, a colon or another character that is no letter, digit or dash (`TC-012 on iOS`); the verdict
 as `counts` names it, the reason for every verdict but `pass`, and for `after_merge` and
-`regression` the check that will be made then; `failures`, `[{"case": "TC-nnn"}]`; and
+`regression` the check that will be made then; `failures`, `[{"case": "<case id>"}]`; and
 `behaviour_without_requirement`, `[{"what", "where"}]`, what the app does that nothing written
 describes. Run in an agent, `/qa` writes no file `pr-post.sh` reads, now or after the merge: it
 returns their text, and the session that runs the loop, or without a loop the top one, writes them

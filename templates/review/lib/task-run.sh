@@ -361,7 +361,7 @@ if [ -n "$TASK_ID" ]; then
   # as no failure: qa_records_of says which and what, and nothing runs.
   QA="$(qa_records_of "$TASK_ID" | qa_cases_of "$LANDED_AT")" && [ -n "$QA" ] || {
     echo "the /qa records of $TASK_ID could not be read: a qa.json is unreadable or not "\
-"{task, failures: [{case: TC-nnn}]}, or its items do not hold; the line before this one says "\
+"{task, failures: [{case: TC-id}]}, or its items do not hold; the line before this one says "\
 "what; nothing ran" >&2
     exit 1
   }

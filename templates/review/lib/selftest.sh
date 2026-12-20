@@ -2630,7 +2630,7 @@ e2e_land "a task /qa never checked refuses" 3 "no /qa record (qa.json) for T-007
 mv "$WORK/0-qa-T-007" .review/runs/0-qa-T-007
 printf '{"task": "T-007", "failures": [{"case": "the answer is 41"}]}' \
   >.review/runs/0-qa-T-007/qa.json
-e2e_land "a /qa failure with no case refuses" 3 "not {task, failures: [{case: TC-nnn}]}" \
+e2e_land "a /qa failure with no case refuses" 3 "not {task, failures: [{case: TC-id}]}" \
   .review/T-007.json "$run_of_t007"
 printf '{"task": "T-007", "failures": [{"case": "TC-001"}]}' >.review/runs/0-qa-T-007/qa.json
 e2e_land "a /qa failure whose test never failed refuses" 3 "seen red, then green: TC-001" \
@@ -5214,18 +5214,11 @@ case_is TC-001 "Opening an item. It opens."
 printf '### T-001: Answer 42\n\n### T-002: Ask again\n' >TASK_TRACKER.md
 git add qa TASK_TRACKER.md && git commit -q -m "cases and tasks" && git push -q origin main \
   || fail_setup "cases and tasks"
-number_is "the next case has the number after the last" TC-002 case
-number_is "a number given once is not given again, used or not" TC-003 case
 number_is "a task has numbers of its own" T-003 task
 others_add task/T-009 qa/test-cases.md '- **TC-007 Sorting. By name.** — manual'
-number_is "a number on another's branch is taken" TC-008 case
-git worktree add -q "$repository-copy" -b second-copy
-(cd "$repository-copy" && case_is TC-011 "Not committed. Yet.")
-number_is "a number in another copy here is taken before it is committed" TC-012 case
-git worktree remove --force "$repository-copy"
 git remote set-url origin "$GH_REMOTE.gone"
-number_is "with no remote a number is given all the same" TC-013 case
-says "and what it did not ask is said" "its branches are counted as last fetched" "$WORK/number.log"
+number_is "a new case needs no remote or shared counter" TC-u case
+never_says "a case does not fetch branches" "last fetched" "$WORK/number.log"
 git remote set-url origin "$GH_REMOTE"
 "$LIB_DIR/number.sh" story >"$WORK/number.log" 2>&1
 check "a number is of a case or of a task" 1 "usage: number.sh case | task" $? "$WORK/number.log"

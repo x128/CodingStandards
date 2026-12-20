@@ -582,7 +582,7 @@ write_body() {
         "$run/meta.json"
     done | jq -sc .)" || return 1
   qa_records="$(qa_records_of "$TASK_ID")" || \
-    fail "a qa.json of $TASK_ID is unreadable or not {task, failures: [{case: TC-nnn}]}, or its "\
+    fail "a qa.json of $TASK_ID is unreadable or not {task, failures: [{case: TC-id}]}, or its "\
 "items do not hold; the line before this one says what"
   qa_asks="$(qa_questions "$TASK_ID")" || return 1
   later="$(qa_after_merge_items "$TASK_ID")" || return 1
