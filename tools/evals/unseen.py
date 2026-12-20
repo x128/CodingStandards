@@ -545,8 +545,6 @@ def main():
     changed = git("diff", "--name-only", base, "HEAD").splitlines()
     of_texts = any(TEXTS.match(name) for name in changed)
     if of_texts or any(SCRIPTS.search(name) for name in changed):
-        # Only the standalone checks above may switch. Trials and judges are one comparison.
-        overfit.select_provider(provider)
         folder, of_scripts = unseen_folder(), not of_texts
         source = unseen_folder(asked.cases_from)
         kept = set_of(source, issue, of_scripts)
@@ -581,6 +579,8 @@ def main():
             retry.unlink(missing_ok=True)
         if kept is None:
             kept = write_set(folder, issue, of_scripts, base)
+        # Allow a reserve while preparing cases. Pin both trials and judges before comparing.
+        overfit.select_provider(provider)
         kept.with_suffix(".spent").touch()
         shorter = of_texts and is_shorter(base)
         try:
