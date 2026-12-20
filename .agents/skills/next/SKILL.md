@@ -78,17 +78,22 @@ The scripts are in `CodingStandards/templates/review/lib/`.
    handoff from `review.sh` word for word. For each new defect require the developer to record the
    expected result and reproduce the defect cheaply with a failing test before editing, then fix,
    retest and check independent examples. Write what was done for each finding into
-   `<run>/answers.json` — `fixed`, `not-a-problem`, `other-task` or `unsettled`; at the pull request
-   levels land the change when files changed (step 3) and post the answers with
-   `pr-post.sh answers <run>`; then the autotests and the review again (steps 4 and 5).
+   `<run>/answers.json` — `fixed`, `not-a-problem`, `other-task` or `unsettled`. For `other-task`,
+   name one other open tracker task in `text`. At the pull request levels land changes (step 3) and
+   post answers with `pr-post.sh answers <run>`; then the autotests and the review again (steps 4
+   and 5).
 7. **Check as the user**: `/qa`, once the review is clean or its escalations are answered or wait
    for the user; then `pr-post.sh qa <qa-dir>`, which says what each thing `/qa` left needs and
    whose it is. A case that fails is a defect to fix, never a question: repair as in step 6, then
    repeat steps 3 to 7. A defect this task did not bring and that is not quick to fix goes to the
    task of the tracker it belongs to, or a new one, numbered by `number.sh task`: the defect is
-   written into it, and its case names it, `— task: T-nnn`, until that task writes its test. What
-   `/qa` saw that nothing describes and that has one reasonable answer, the loop decides before
-   `pr-post.sh qa`: into the case or the requirement, and into `<qa-dir>/decided.json`.
+   written into it, and its case names it, `— task: T-nnn`, until that task writes its test. If two
+   successive whole pull request checks leave the same item unproven or unchecked because the
+   environment cannot show it or the change leaves that behaviour untouched, record it in another
+   open tracker task. Keep the verdict and reason in the second item, adding `task` (its id) and
+   `cause` (`environment` or `unchanged`). What `/qa` saw that nothing describes and that has one
+   reasonable answer, the loop decides before `pr-post.sh qa`: into the case or the requirement, and
+   into `<qa-dir>/decided.json`.
 8. **Evidence and records**: each exit criterion gets what proves it: a test, what `/qa` saw, or
    what was checked by hand. Mark the task done in the tracker; what it showed about a later task
    goes into that task; a change the plan rests on: `/groom --change`. Land the records (step 3).
@@ -175,7 +180,7 @@ Report only at completion. Handle every stop yourself (`The loop goes on: …`) 
   one answer.
 - **Beyond what was agreed**: a scope the task did not have, or what cannot be undone — a file
   outside the scope that widens what the task covers, a library the plan does not name, a merge
-  without a check that `/qa` could not make after the loop tried again. Where it serves the
+  without a check still owed here after the second whole `/qa` (step 7). Where it serves the
   product's main goal, recommend the check, not the merge. While a test that sees the defect can be
   written, write it: a merge without the proof of a fix is no question.
 - **Only they can**: an act no agent may do or can do — the merge at `pr`, moving the checkout below

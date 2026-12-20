@@ -179,7 +179,8 @@ as `counts` names it, the reason for every verdict but `pass`, and for `after_me
 `behaviour_without_requirement`, `[{"what", "where"}]`, what the app does that nothing written
 describes. Run in an agent, `/qa` writes no file `pr-post.sh` reads, now or after the merge: it
 returns their text, and the session that runs the loop, or without a loop the top one, writes them
-word for word and runs `pr-post.sh`. At every level
+word for word. Before `pr-post.sh` that session adds only the destination `task` and `cause` to
+items it transferred under step 7 of `/next`. At every level
 `CodingStandards/templates/review/lib/pr-post.sh work` prints `work` and `head` as they are, and at
 the pull request levels `merge_base` too: there a `/qa` of the whole pull request records
 `merge_base` as `since`, any other the `head` of the `qa.json` before it. Then, at every level,

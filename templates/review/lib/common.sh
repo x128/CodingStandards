@@ -2219,6 +2219,29 @@ red_gates_words() {
   if [ -n "$names" ]; then printf '%s red' "$names"; else printf 'no gate red'; fi
 }
 
+# Both the task history and landing use the same verified transfers. Keep the verdicts intact.
+JQ_DESTINATION='def destination($task; $open):
+  select(type == "string" and test("^T-[0-9]+$"))
+  | . as $id | select(($task | split("+") | index($id)) == null and ($open | index($id)) != null);
+'
+review_moves() {
+  local run="$1"
+  [ -s "$run/answers.json" ] && [ -s "$run/approved.json" ] || { echo '[]'; return; }
+  jq -ce --argjson open "$(tracker_tasks open)" --slurpfile meta "$run/meta.json" \
+    --slurpfile answers "$run/answers.json" "$JQ_DESTINATION"'
+    select(($answers | length) == 1 and ($answers[0] | type) == "array")
+    | ($meta[0].task | strings | select(length > 0)) as $task
+    | . as $all
+    | [.[] | .finding_id as $id
+       | select(($id | type) == "string" and ($id | length) > 0)
+       | select(([$all[] | select(.finding_id == $id)] | length) == 1)
+       | ([$answers[0][] | select(.finding_id == $id)] | select(length == 1) | .[0]) as $a
+       | select($a.answer == "other-task")
+       | ([$a.text | strings | scan("\\bT-[0-9]+\\b")] | unique | select(length == 1)
+          | .[0] | destination($task; $open)) as $to
+       | {id: $id, task: $to, answer: $a.text, file: .finding.file, evidence: .finding.evidence}]' "$run/approved.json" 2>/dev/null || echo '[]'
+}
+
 # One run of a task as task_runs_json gives it, read from its meta.json and the files beside
 # it; $run, $approved, $escalated, $gates, $e2e, $findings and $quote_lines are the folder
 # and the text of each file, empty when it is not there. `same` is here the text that says
@@ -2254,8 +2277,9 @@ def parsed: if . == "" then null else (try fromjson catch null) end;
    user_decided: (.user_decided == true), stop: (.stop // null),
    because: (.because // null), cases: (.cases // null), work: .tree_fingerprint,
    reviewed: $reviewed, green: ($ending == "passed"),
-   accepted: [$approved | arrays | .[] | objects
+   moves: $moves, accepted: [$approved | arrays | .[] | objects
               | .finding_id as $id
+              | select(all($moves[]; .id != $id))
               | {id: $id}
                 + (.finding | objects
                    | {file, line, category,
@@ -2314,7 +2338,7 @@ task_run_json() {
   [ -f "$e2e" ] || e2e=/dev/null
   [ -f "$findings" ] || findings=/dev/null
   [ -f "$quote_lines" ] || quote_lines=/dev/null
-  entry="$(jq -c --arg run "$run" --rawfile approved "$approved" \
+  entry="$(jq -c --arg run "$run" --argjson moves "$(review_moves "$run")" --rawfile approved "$approved" \
     --rawfile escalated "$escalated" --rawfile gates "$gates" --rawfile e2e "$e2e" \
     --rawfile findings "$findings" --rawfile quote_lines "$quote_lines" \
     "$JQ_GATES$JQ_RUN" "$run/meta.json")" \
@@ -2935,13 +2959,16 @@ qa_left() {
     printf '%s\n' "$line"
     turn loop "have /qa write the case of each, then fix it"
   fi
+  if jq -e 'any(.items[]?; .cause and .task)' "$record" >/dev/null; then
+    echo "   For transferred gaps, check the merge conditions before repeating /qa."
+  fi
   if qa_left_items "$record" unproven "unproven"; then
     said=true
-    turn loop "an unproven item goes back to the work, which makes it provable"
+    turn loop "an unproven item goes back to the work, which makes it provable unless transferred"
   fi
   if qa_left_items "$record" not_checked "not checked"; then
     said=true
-    turn loop "restore what failed — a tool, a device — and run /qa again"
+    turn loop "restore what failed — a tool, a device — and run /qa again unless transferred"
   fi
   line="$(jq -r '
     [.items[]? | select(.verdict == "after_merge")]
@@ -3155,6 +3182,7 @@ run_has_no_findings() {
   threshold="$(jq -r '.threshold // "major"' "$run/meta.json")"
   count="$(require_array_length "$run/approved.json")" || \
     refuse 4 "approved.json is unreadable — refusing to assume it is empty"
+  count=$((count - $(review_moves "$run" | jq length)))
   [ "$count" -eq 0 ] || refuse 4 "$count accepted finding(s) at or above $threshold are unresolved"
 }
 
@@ -3548,7 +3576,8 @@ qa_checked_this_work() {
 # keeps no words; a record made before, which holds some, is read as it is
 # (qa_open_accepted). A /qa after a fix checks only what the fix can reach, so what an
 # earlier one left open goes away only with a later /qa of the whole pull request or with
-# the user's acceptance. An item put off until after the merge is in neither count:
+# the user's acceptance. A repeated gap caused by the environment or unchanged behaviour
+# can instead go to a different open task after two whole checks. An item put off until after the merge is in neither count:
 # the merge does not wait on it, and owes its check (owe_after_merge). A count of items put
 # off that no item backs is among those not checked (JQ_NOT_CHECKED), and the refusal says
 # how many of them are such.
@@ -3580,17 +3609,32 @@ qa_left_nothing_open() {
     done | jq -R . | jq -sc .)"
   open="$(printf '%s' "$records" | jq -r \
     --argjson after "${landed_at:-0}" --argjson accepted "${accepted:-[]}" \
-    "$JQ_NOT_CHECKED$JQ_LANDED_SINCE"'
+    --arg task "$task_id" --argjson tracker "$(tracker_tasks open)" \
+    "$JQ_NOT_CHECKED$JQ_LANDED_SINCE$JQ_DESTINATION"'
     def left: (.counts.unproven // 0) + not_checked;
     def open_items: [.items[]? | select(.verdict == "unproven" or .verdict == "not_checked")];
     def by_counts: (.items | type) != "array" or (open_items | length) == 0;
+    def transferred($previous):
+      . as $item
+      | (.cause == "environment" or .cause == "unchanged")
+        and (.reason | type == "string" and test("\\S"))
+        and any(.task | destination($task; $tracker); true)
+        and ([$previous | open_items[] | select(.id == $item.id)] | length) == 1;
     def left_before($id):
       by_counts or ((.run as $run | all($accepted[]; . != $run))
                     and any(open_items[]; .id == $id));
     ([to_entries[] | select(.value.whole and (.value.counts | type) == "object")
       | .key] | last // 0) as $from
+    | ([.[:$from][] | select(.whole and landed_since($after))] | last) as $previous
     | [.[:$from][] | select(landed_since($after) and left > 0)] as $older
     | .[$from:] | to_entries[] | .key as $at | .value | select(left > 0)
+    | if $at == 0 and .whole and ($previous != null)
+         and ($previous.run as $run | all($accepted[]; . != $run))
+         and (open_items | length) == left and (.items | unique_by(.id) | length) == (.items | length)
+      then reduce (open_items[] | select(transferred($previous))) as $m (.;
+             .counts[$m.verdict] -= 1 | .items |= map(select(.id != $m.id)))
+      else . end
+    | select(left > 0)
     | (if $at > 0 or ($older | length) == 0 then "first"
        elif by_counts then "again"
        elif all(open_items[]; .id as $id | any($older[]; left_before($id))) then "again"
@@ -3603,7 +3647,7 @@ qa_left_nothing_open() {
           else "" end)
          + (open_items | map("\(.id) (\(.reason))")
             | if length > 0 then ": " + join("; ") else "" end)
-         | gsub("[\\t\\n\\r]+"; " "))')"
+         | gsub("[\\t\\n\\r]+"; " "))')" || refuse 7 "cannot read open QA items"
   while IFS=$'\t' read -r run counts tried next detail; do
     [ -n "$run" ] || continue
     ! qa_open_accepted "$run" || continue

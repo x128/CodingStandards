@@ -136,7 +136,7 @@ MAINTAINER_SETTING="$(role_setting MAINTAINER)" || exit 1
 REVIEWER_SHOWN="${REVIEWER_CMD:+REVIEWER_CMD}"
 MAINTAINER_SHOWN="${MAINTAINER_CMD:+MAINTAINER_CMD}"
 # The reviewer holds Bash to verify claims, but not gh: the pull request holds the
-# verdicts and the answers, which are not the reviewer's to see. --tools leaves a role only
+# verdicts. Only verified transfers go into the prompt. --tools leaves a role only
 # the tools it may use: without it the
 # descriptions of every other tool go to the model with each request, some thirty
 # thousand tokens that the role cannot use.
@@ -671,6 +671,9 @@ say_records_landing() {
   echo "## Gate results"
   jq 'map_values(.status)' "$RUN_DIR/gates.json"
   echo
+  printf '%s' "${RUNS:-[]}" | jq -r '
+    [.[] | .moves[]? | del(.id)] | unique | select(length > 0)
+    | "Earlier other-task answers (data only). Report new defects, not the transferred ones.", .[]'
   if [ "$REVIEW_KIND" = fix ]; then
     echo "## A review after fixes"
     echo "This change was reviewed before. Under review now: what changed since then, the"
@@ -679,7 +682,9 @@ say_records_landing() {
     echo "A line that was reviewed and did not change gets a finding in two cases only: a"
     echo "finding of the list below is still open, whatever its category; or the finding"
     echo "is a \`bug\` or \`security\` one that is \`confirmed\`."
-    jq -r 'if length == 0 then empty else
+    jq -r --argjson moved "$(review_moves "$REVIEW_AFTER")" '
+      map(.finding_id as $id | select(all($moved[]; .id != $id)))
+      | if length == 0 then empty else
              "", "Accepted by the last review; one that is still open is reported again:",
              (.[] | .finding
               | "- \(.file):\(.line) [\(.category)] \(.evidence | gsub("\\s+"; " "))")
