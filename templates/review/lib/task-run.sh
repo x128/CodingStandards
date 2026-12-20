@@ -700,6 +700,8 @@ say_what_repeats() {
   case "$END" in
     findings | escalations)
       printf '%s' "$reading" | jq -r '
+        (.prior_series[] | "   compare across series (possible regression): "
+           + ([.before,.now] | map("\(.run) \(.id) \(.file):\(.line) `\(.quote)`") | join(" -> "))),
         (.came_back[] | "   again after a change: \(.id) \(.file):\(.line) — near findings in "
            + (.runs[:-1] | map(split("/") | last) | join(", "))),
         (if any(.came_back[]; .current >= 3)

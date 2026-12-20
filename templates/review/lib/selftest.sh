@@ -3792,6 +3792,18 @@ on_the_way 3 T-068 same 10 --past-limit --because "another fix"
 round "a new series keeps earlier evidence without another stop" 3 \
   "near findings in" T-068 new 10
 
+# An intervening review can break a streak but cannot hide a prior regression.
+(
+  . "$LIB_DIR/common.sh"
+  runs="$(jq -nc '[29,80,29] | to_entries | map({reviewed:true, run:(.key|tostring),
+      epoch:(if .key == 0 then 0 else 1 end), work:.key,
+      accepted:[{file:"a",category:"bug",line:.value,quote:(.value|tostring)}]})')"
+  task_reading "$runs" '[]' 5
+) >"$WORK/regression.json"
+holds "a return across series remains visible without stopping the run" jq -e \
+  '.stop == null and (.prior_series | map([.before.run,.now.run])) == [["0","2"]]' \
+  "$WORK/regression.json"
+
 # Runs that end the same way: the same gates red with the same output.
 limit_is 100
 red_gates "the pickup test fails"
@@ -3855,7 +3867,7 @@ run_records "and the run records it" \
    and .because == "the gate is mended"'
 # Each of the three more comes after a change: the oldest of them is compared with the run
 # that passed the stop as well. A run on the work of that run is a retry and none of the
-# three, so the stop after it is the stop of a retry, the loop's, and the user's comes once
+# three, so the stop after it is the stop of a retry, and a fresh diagnosis is needed once
 # three runs since the pass each came after a change.
 for attempt in first second third; do on_the_way 2 T-088 new -; done
 on_the_way 6 T-088 new -
@@ -3939,7 +3951,7 @@ round "after passes on the same work the same end through changes is the loop's 
 never_says "a retry passed before makes it no question" "the user" "$WORK/run.log"
 # End-to-end tests that ran and failed the same way through changes are read as red gates
 # are: the script cannot tell a device that went away under them from the code, so the
-# first time the loop finds the cause, and after its reason three more are the user's. A
+# first time the loop finds the cause, and after its reason three more call for a fresh diagnosis. A
 # harness that ran no test checked nothing: that is the loop's to restore, every time.
 green_gates
 no_device='<testsuite hostname="app"><testcase classname="AnswerE2E" name="shows42">'\

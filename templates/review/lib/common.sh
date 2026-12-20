@@ -2452,6 +2452,14 @@ def same_place($a; $b):
 | [$chains[] | select(.history | length >= 2)
    | . + {row: (.history | length), runs: (.history | map(.run)),
           current: (.history | map(select(.epoch == $epoch)) | length)}] as $came_back
+# A regression can skip reviews. Surface earlier evidence separately from
+# consecutive matches, even when a different finding intervened.
+| [$chains[] as $latest
+   | $steps[] as $earlier
+   | select(($earlier.epoch // 0) < ($latest.history[-1].epoch)
+            and $earlier.work != $steps[-1].work)
+   | $earlier.accepted[] | select(same_place(.; $latest))
+   | {before: (. + {run:$earlier.run}), now: $latest.history[-1]}] as $prior_series
 | ([$runs | reverse | .[] | .reviewed or .green] | (index(true) // length)) as $no_review_row
 | ($runs | reverse) as $newest_first
 | (reduce $runs[] as $entry ([];
@@ -2501,7 +2509,8 @@ def same_place($a; $b):
    elif $no_review_row >= $limit then {stop: "runs", whose: "loop"}
    else {stop: null, whose: null} end) as $stop
 | {epoch: $epoch, reviews: $counted, runs_in_all: ($runs | length), accepted: $series,
-   not_fewer: $not_fewer, came_back: $came_back, no_review_row: $no_review_row,
+   not_fewer: $not_fewer, came_back: $came_back, prior_series: $prior_series,
+   no_review_row: $no_review_row,
    ends: [$newest_first[0:$no_review_row] | reverse | .[].end],
    same_end_row: $same_end_row, same_end_changed: $changed_row,
    same_end_runs: [$told[0:$same_end_row] | reverse | .[].run],
