@@ -155,17 +155,18 @@ repeat. Compare each scenario, quote, cause, fix and result across series. Nearb
 different defects. Distinguish a new example from a regression and a guess from a broken promise.
 For stalled fixes get an independent diagnosis from the records. Check a ready fix without waiting.
 
-- For each new failure record the expected result before fixing it. Reproduce cheaply, fix and
-  retest against independent examples. Weigh harm (especially data loss), reproducibility and the
-  last gain against time, tokens and cost. Set or raise the next budget yourself. Change approach
-  when a retry teaches nothing. Run required checks now. A retry limit on identical tests expires
-  when code changes. Run changed work normally without retry flags. For a limit still in force use
-  `--past-limit` and `--because "<evidence, change and budget>"` where requested. Reassess after
-  each result.
+- For each new failure add and tune a regression check yourself. Record its expected result before
+  changing code. Reproduce cheaply, fix and retest against independent examples. Weigh harm
+  (especially data loss), reproducibility and the last gain against time, tokens and cost. Set or
+  raise the next budget yourself. Change approach when a retry teaches nothing. Run required checks
+  now. A retry limit on identical tests expires when code changes. Run changed work normally without
+  retry flags. For a limit still in force use `--past-limit` and
+  `--because "<evidence, change and budget>"` where requested. Reassess after each result.
 - Once the required result is proved, record why any remaining risk fits the requirements. File
   follow-up where needed, show a usable example for later user testing and finish within Git
-  permissions. Respect blocking findings, red checks, proof obligations and prohibitions. Name any
-  missing resource, authority, conflict or product choice and continue all independent work.
+  permissions. Never override a blocking finding, risk data loss, skip required proof or cross a
+  prohibition. Name any missing resource, authority, conflict or product choice and continue all
+  independent work.
 - In `.review/decisions/tasks.jsonl` record the choice, evidence, budget and actual cost (time,
   tokens and money where known), next result, recurrence and feedback. Use those outcomes to adjust
   the next check and retry threshold, preserving the original success criteria.
