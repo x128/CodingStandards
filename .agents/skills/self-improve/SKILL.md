@@ -141,9 +141,13 @@ finds is filed, not changed in the same run.
 - Keep or revert by the result. A rule brought in by measurements on one application stays a trial
   until a second, different application confirms it, is taken out if it does not, and stays a trial
   while the second is mixed.
-- Git as the human decided for this repository; say which files to commit and give the message.
-- Never run full `whole-way.py` separately. Base-branch `tools/merge.sh` runs it, merges and closes
-  the issue. Keep only current private state.
+- Finish through the Git step the user granted for CodingStandards itself ("Who writes to git" in
+  its base branch's `AGENTS.md`, or their explicit instruction here). A question grants nothing.
+  Without a grant give files and commit message. Respect any narrower limit.
+- At full cycle, once the exact pull request head passes its checks, run the base branch's
+  `tools/merge.sh <pr> <issue> <result.md>` immediately. It alone runs full `whole-way.py`. Recheck
+  a changed head first. Verify the merge and issue closure. Release needs a separate decision. Keep
+  private state current.
 
 ## Corrections of the human
 
