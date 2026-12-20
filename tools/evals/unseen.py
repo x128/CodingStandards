@@ -286,7 +286,8 @@ def unseen_folder():
     folder = (ROOT / git("rev-parse", "--git-common-dir")).resolve().parent.parent / private
     if not folder.is_dir():
         overfit.no_verdict(f"no copy of {private} stands beside this repository")
-    return folder / "evals" / "unseen"
+    root = folder / "evals" / "unseen"
+    return root if overfit.provider() == "claude" else root / "codex"
 
 
 def right_by_reading(revision, cases):
@@ -302,7 +303,11 @@ def right_by_reading(revision, cases):
         finally:
             git("worktree", "remove", "--force", str(tree))
     right = {}
-    for case in json.loads(cases.read_text()):
+    expected = json.loads(cases.read_text())
+    ids = sorted(case["id"] for case in expected)
+    if any(sorted(item["id"] for item in answer["cases"]) != ids for answer in answers):
+        overfit.no_verdict("each reader must judge each situation exactly once")
+    for case in expected:
         says = [item["right"] for answer in answers for item in answer["cases"]
                 if item["id"] == case["id"]]
         if len(says) != 3:
@@ -419,12 +424,16 @@ def main():
     options = argparse.ArgumentParser(description=__doc__,
                                       formatter_class=argparse.RawDescriptionHelpFormatter)
     options.add_argument("issue")
+    options.add_argument("--provider", choices=("claude", "codex"),
+                         help="CLI for generation, trials and judges (EVAL_PROVIDER or claude)")
     options.add_argument("--write", action="store_true")
     options.add_argument("--why", action="store_true")
     options.add_argument("--evidence", action="append", default=[], type=os.path.abspath,
                          help="a record of checks made outside the code")
     options.add_argument("--base", default="@{upstream}")
     asked = options.parse_args()
+    provider = overfit.select_provider(asked.provider)
+    print(f"Evaluation provider: {provider}", flush=True)
     issue = pathlib.Path(asked.issue).resolve()
     if asked.why:
         why_wrong(unseen_folder(), issue)
@@ -488,7 +497,12 @@ def main():
             sys.exit(3)
     passed = pathlib.Path(ROOT / git("rev-parse", "--git-common-dir")) / "unseen"
     passed.mkdir(exist_ok=True)
-    (passed / git("rev-parse", "HEAD^{tree}")).write_text(str(issue) + "\n")
+    tree = git("rev-parse", "HEAD^{tree}")
+    receipt = f"{issue}\nprovider={provider}\n"
+    (passed / provider).mkdir(exist_ok=True)
+    (passed / provider / tree).write_text(receipt)
+    # The merge hook looks for this tree, regardless of which provider passed it.
+    (passed / tree).write_text(receipt)
     print("PASSED — kept for this tree")
 
 

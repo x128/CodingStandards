@@ -10,7 +10,7 @@ Usage: overfit.py <issue.md> [<change.diff>]
 Asks three times; the answer in the middle counts. Prints what it found, the verdict last. Exit: 0 it is general; 3 it fits one case,
 or spoils more than it mends; 1 no verdict,
 which lets nothing through.
-OVERFIT_CMD replaces the command that asks the model: the question is its stdin, its stdout is
+Outside provider-selected evaluations OVERFIT_CMD replaces the command that asks the model: the question is its stdin, its stdout is
 the answer as JSON.
 """
 import concurrent.futures
@@ -88,20 +88,74 @@ def no_verdict(why):
     raise NoVerdict(1)
 
 
+def provider():
+    name = os.environ.get("EVAL_PROVIDER", "claude")
+    if name not in ("claude", "codex"):
+        no_verdict("EVAL_PROVIDER must be claude or codex")
+    return name
+
+
+def select_provider(name):
+    # The standalone offline loop tests supply a fixture via OVERFIT_CMD. An actual
+    # evaluation chooses its own readers, including every subprocess it starts.
+    os.environ.pop("OVERFIT_CMD", None)
+    os.environ["EVAL_PROVIDER"] = name or provider()
+    return provider()
+
+
+def checked(value, schema, *, fixture=False):
+    """Validate the JSON subset used by the evaluation schemas, including nested votes."""
+    kind = schema.get("type")
+    if "enum" in schema:
+        good = value in schema["enum"]
+    elif kind == "boolean":
+        good = isinstance(value, bool)
+    elif kind == "string":
+        good = isinstance(value, str)
+    elif kind == "array":
+        good = isinstance(value, list) and schema.get("minItems", 0) <= len(value) <= schema.get("maxItems", sys.maxsize)
+        if good:
+            for item in value:
+                checked(item, schema["items"], fixture=fixture)
+    elif kind == "object":
+        fields = schema["properties"]
+        good = (isinstance(value, dict) and set(schema.get("required", [])) <= value.keys()
+                and (fixture or schema.get("additionalProperties", True) or value.keys() <= fields.keys()))
+        if good:
+            for field in value.keys() & fields.keys():
+                checked(value[field], fields[field], fixture=fixture)
+    else:
+        good = False
+    if not good:
+        no_verdict("the reader response does not match the requested schema")
+    return value
+
+
 def model(question, schema, tools="", folder=None):
     """What a model with no other context answers, in the form of the schema; it may read the
     folder where `tools` says so."""
     command = os.environ.get("OVERFIT_CMD")
+    if not command and provider() == "codex":
+        import codex_eval
+        try:
+            return checked(codex_eval.answer(question, schema, tools, folder), schema)
+        except codex_eval.Incomplete as error:
+            no_verdict(str(error))
     command = ["sh", "-c", command] if command else [
         os.environ.get("CLAUDE", "claude"), "-p", "--model", "opus", "--tools", tools, "--safe-mode",
         "--no-session-persistence", "--system-prompt", "You answer with the JSON asked for.",
         "--json-schema", json.dumps(schema), "--output-format", "json"]
     done = subprocess.run(command, input=question, capture_output=True, text=True, cwd=folder)
+    if done.returncode:
+        no_verdict("the structured reader failed")
     try:
         said = json.loads(done.stdout)
+        if said.get("is_error") or said.get("subtype", "success") != "success":
+            no_verdict("the structured reader returned an error")
         answer = said.get("structured_output", said)
-        assert all(name in answer for name in schema["required"])
-        return answer
+        # Legacy offline fixtures carry metadata beyond the requested fields.
+        # select_provider clears this override before running any real evaluation.
+        return checked(answer, schema, fixture=bool(os.environ.get("OVERFIT_CMD")))
     except (ValueError, TypeError, AttributeError, AssertionError):
         no_verdict("the model gave no answer that can be read: "
                    + (done.stderr or done.stdout).strip()[-300:])
