@@ -407,23 +407,37 @@ def of_scripts_right(kept, base):
     return right_by_reading(base, kept) if cured >= 2 else dict.fromkeys(new, False), new
 
 
-def why_wrong(folder, issue):
+def why_wrong(folder, issue, resume=False):
     """Whose fault each wrong case of the last run was, in a word that tells nothing of the case."""
     ran = [cases for cases in sorted(folder.glob(f"{issue.stem}.*.json"))
            if cases.with_suffix(".records").is_dir()]
     if not ran:
         overfit.no_verdict("no run of this issue left its records")
     ran.sort(key=lambda case: case.with_suffix(".records").stat().st_mtime_ns)
+    if resume:
+        ran = [case for case in ran if case.with_suffix(".diagnoses").exists()] or ran
+    pending = ran[-1].with_suffix(".diagnoses")
+    done = json.loads(pending.read_text()) if pending.exists() else {}
+    pending.write_text(json.dumps(done))
     for case in json.loads(ran[-1].read_text()):
         records = sorted(ran[-1].with_suffix(".records").glob(f"{case['id']}.HEAD.*.jsonl"))
         wrong = [record for record in records
                  if json.loads(record.read_text().splitlines()[-1]).get("verdict") != "right"]
         if len(wrong) * 2 > len(records):
-            answer = overfit.model(ASK_WHY.format(
+            question = ASK_WHY.format(
                 issue=issue.read_text(), case=json.dumps(case, ensure_ascii=False),
                 records="\n\n".join(f"<record>\n{evals.said_in(record)}\n</record>"
-                                    for record in wrong)), WHY, role=f"diagnosis {case['id']}")
-            print(f"{case['id']}: {answer['why']}")
+                                    for record in wrong))
+            key = hashlib.sha256(question.encode()).hexdigest()
+            if key not in done:
+                client, answer = overfit.model(question, WHY, role=f"diagnosis {case['id']}",
+                                               identify=True)
+                done[key] = [client, answer["why"]]
+                pending.write_text(json.dumps(done))
+            else:
+                print(f"Resuming after diagnosis {case['id']} by {done[key][0]}", file=sys.stderr)
+            print(f"{case['id']}: {done[key][1]}")
+    pending.unlink(missing_ok=True)
 
 
 def is_shorter(base):
@@ -467,7 +481,13 @@ def main():
     print(f"Evaluation provider: {provider}", flush=True)
     issue = pathlib.Path(asked.issue).resolve()
     if asked.why:
-        why_wrong(unseen_folder(), issue)
+        source = asked.cases_from or provider
+        try:
+            why_wrong(unseen_folder(source), issue, resume=bool(asked.cases_from))
+        except overfit.NoVerdict:
+            print(f"Resume --why with --cases-from {source} and an authorized --provider",
+                  file=sys.stderr)
+            raise
         return
     if not asked.write and git("status", "--porcelain"):
         overfit.no_verdict("commit the change first: what is judged is what is merged")
