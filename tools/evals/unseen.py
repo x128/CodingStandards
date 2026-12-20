@@ -466,15 +466,40 @@ def main():
     if asked.why:
         why_wrong(unseen_folder(), issue)
         return
+    if not asked.write and git("status", "--porcelain"):
+        overfit.no_verdict("commit the change first: what is judged is what is merged")
+    base = git("merge-base", asked.base, "HEAD")
+    # Resume independent checks only for the identical committed change and evidence.
+    inputs = [asked.write, base, git("rev-parse", "HEAD"), str(issue), issue.read_text(),
+              [(name, pathlib.Path(name).read_text()) for name in asked.evidence]]
+    digest = hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
+    pending = ROOT / git("rev-parse", "--git-common-dir") / f"pending-checks-{digest}"
+    reports = json.loads(pending.read_text()) if pending.exists() else {}
+
+    def check(script, *arguments):
+        if script.name not in reports:
+            done = subprocess.run([sys.executable, str(script), *arguments], cwd=ROOT,
+                                  text=True, capture_output=True)
+            if done.returncode:
+                if done.returncode != 1:
+                    pending.unlink(missing_ok=True)
+                print(done.stdout, end="")
+                print(done.stderr, end="", file=sys.stderr)
+                sys.exit(done.returncode)
+            reports[script.name] = (done.stdout, done.stderr)
+            pending.write_text(json.dumps(reports))
+        else:
+            print(f"Resuming after {script.name}")
+        output, diagnostics = reports[script.name]
+        print(output, end="")
+        print(diagnostics, end="", file=sys.stderr)
+
+    lib = ROOT / "templates/review/lib"
     if asked.write:
         # An issue can be filed past standards-issue.sh, from a project or by hand: none is begun
         # before it has passed.
-        gate = subprocess.run([sys.executable, str(ROOT / "templates/review/lib/overfit.py"),
-                               str(issue)])
-        if gate.returncode:
-            sys.exit(gate.returncode)
+        check(lib / "overfit.py", str(issue))
         folder = unseen_folder(asked.cases_from)
-        base = git("merge-base", asked.base, "HEAD")
         key = hashlib.sha256((base + issue.read_text()).encode()).hexdigest()
         ready = folder / f"{issue.stem}.{key}.ready"
         waiting = set_of(folder, issue, False)
@@ -482,30 +507,18 @@ def main():
             ready.write_text(write_set(folder, issue, False, base).name)
         write_set(folder, issue, True, base)
         ready.unlink()
+        pending.unlink()
         print("WRITTEN — they are not to be read")
         return
-    if git("status", "--porcelain"):
-        overfit.no_verdict("commit the change first: what is judged is what is merged")
-    base = git("merge-base", asked.base, "HEAD")
-    lib = ROOT / "templates/review/lib"
     with tempfile.NamedTemporaryFile("w", suffix=".md") as later:
         later.write(STILL_TO_RUN)
         later.flush()
-        asked_for = subprocess.run([sys.executable, str(lib / "as-asked.py"),
-                                    str(issue), *asked.evidence, later.name,
-                                    "--from", base], cwd=ROOT)
-    if asked_for.returncode:
-        sys.exit(asked_for.returncode)
+        check(lib / "as-asked.py", str(issue), *asked.evidence, later.name, "--from", base)
     with tempfile.NamedTemporaryFile("w", suffix=".diff") as diff:
         diff.write(git("diff", base, "HEAD"))
         diff.flush()
-        read = subprocess.run([sys.executable, str(lib / "overfit.py"),
-                               str(issue), diff.name])
-    if read.returncode:
-        sys.exit(read.returncode)
-    handed = subprocess.run([sys.executable, str(HERE / "linked.py"), "--base", base])
-    if handed.returncode:
-        sys.exit(handed.returncode)
+        check(lib / "overfit.py", str(issue), diff.name)
+    check(HERE / "linked.py", "--base", base)
     changed = git("diff", "--name-only", base, "HEAD").splitlines()
     of_texts = any(TEXTS.match(name) for name in changed)
     if of_texts or any(SCRIPTS.search(name) for name in changed):
@@ -558,8 +571,10 @@ def main():
         (folder / retry.name).unlink(missing_ok=True)
         why = judge([(name, old[name], new[name]) for name in new], shorter)
         if why:
+            pending.unlink(missing_ok=True)
             print(f"ONE CASE — {why}. Look for the cause again; the next run writes new cases")
             sys.exit(3)
+    pending.unlink(missing_ok=True)
     passed = pathlib.Path(ROOT / git("rev-parse", "--git-common-dir")) / "unseen"
     passed.mkdir(exist_ok=True)
     tree = git("rev-parse", "HEAD^{tree}")
