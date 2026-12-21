@@ -136,7 +136,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --threshold) review+=("$1" "$2"); shift ;;
     --because) tests+=("$1"); [ $# -lt 2 ] || { tests+=("$2"); shift; } ;;
-    --past-limit | --user-decided | --again) tests+=("$1") ;;
+    --past-limit | --again) tests+=("$1") ;;
     --task-file | --base) tests+=("$1" "$2"); review+=("$1" "$2"); shift ;;
     *) tests+=("$1"); review+=("$1") ;;
   esac
@@ -190,6 +190,12 @@ report="$2/${E2E_NAME:-r.xml}"
 mkdir -p "$(dirname "$report")"
 [ -z "${E2E_TOUCH:-}" ] || printf 'touched\n' >>"$E2E_TOUCH"
 [ -z "${E2E_STAMPS:-}" ] || echo "$1 start $$" >>"$E2E_STAMPS"
+if [ -n "${E2E_WAIT_LOG:-}" ]; then
+  until grep -q 'android: waiting' "$E2E_WAIT_LOG" 2>/dev/null; do
+    [ "$SECONDS" -lt 60 ] || exit 1
+    sleep 0.1
+  done
+fi
 [ -z "${E2E_SLEEP:-}" ] || sleep "$E2E_SLEEP"
 if [ -n "${E2E_ENV_TIMES:-}" ] && [ "$(cat "$E2E_ENV_TIMES")" -gt 0 ]; then
   echo "$(($(cat "$E2E_ENV_TIMES") - 1))" >"$E2E_ENV_TIMES"
@@ -952,38 +958,33 @@ else
 fi
 e2e_repeat "--past-limit there needs the loop's reason" 1 "needs --because" .review/T-100.json \
   --past-limit
-e2e_repeat "and takes no decision of the user" 1 "--user-decided is for a stop that is the user's" \
-  .review/T-100.json --past-limit --user-decided
 E2E_XML="$(xml shows42=failed starts)" \
   e2e_repeat "its reason lets it try once more" 7 "the checks of this work are green" \
   .review/T-100.json --past-limit --because "the device was busy with another run"
 record_holds "the reason is kept with the repeat" "$red_run/e2e-again/3/past-limit.json" \
-  '.because == "the device was busy with another run" and .user_decided == null'
+  '.because == "the device was busy with another run"'
 record_holds "and not in the run's meta.json" "$red_run/meta.json" \
-  '.past_limit == false and .stop == null and .because == null and .user_decided == null'
+  '.past_limit == false and .stop == null and .because == null'
 for attempt in second third; do
   E2E_XML="$(xml shows42=failed starts)" \
     e2e_repeat "a red try after the loop's reason runs ($attempt)" 7 "E2E RED" .review/T-100.json
 done
 E2E_XML="$(xml shows42=failed starts)" \
-  e2e_repeat "red tries on the same work after the loop's reason are the user's" 6 \
+  e2e_repeat "red tries on the same work after the loop's reason stop again" 6 \
   "NOT CONVERGING — the end-to-end tests of T-100 were red in 3 tries in a row on the same work "\
 "($(basename "$red_run")) after the loop's reason passed this stop; nothing ran." \
   .review/T-100.json
 says "it says the reason that did not hold" \
   "   the loop's reason then, which did not hold: the device was busy with another run" \
   "$WORK/run.log"
-says "and that the work does not converge" "   For the user, the work does not converge:" \
-  "$WORK/run.log"
-e2e_repeat "there the loop's reason passes no more" 1 "this stop takes --user-decided" \
-  .review/T-100.json --past-limit --because "the device is free now"
+says "and that a fresh agent looks for another way" \
+  "to an agent that made none of the fixes" "$WORK/run.log"
+never_says "which is no question" "For the user" "$WORK/run.log"
 E2E_XML="$(xml shows42=failed starts)" \
-  e2e_repeat "once the user decided to go on it tries once more" 7 \
-  "the checks of this work are green" .review/T-100.json --past-limit --user-decided
-record_holds "the repeat records that they decided, and no words" \
-  "$red_run/e2e-again/6/past-limit.json" '.user_decided == true and .because == null'
-E2E_XML="$(xml shows42=failed starts)" \
-  e2e_repeat "a decision of the user lets one try through" 6 "NOT CONVERGING" .review/T-100.json
+  e2e_repeat "another way found is tried" 7 \
+  "the checks of this work are green" .review/T-100.json --past-limit --because "the clock is faked"
+record_holds "the repeat records the new reason" \
+  "$red_run/e2e-again/6/past-limit.json" '.whose == "stuck" and .because == "the clock is faked"'
 E2E_ONLY=none E2E_EXIT=75 \
   e2e_repeat "--again runs all the autotests again" 75 "E2E COULD NOT RUN" .review/T-100.json \
   --again
@@ -1009,10 +1010,10 @@ for attempt in second third; do
     "the checks of this work are green" .review/T-100.json
 done
 E2E_ONLY=none E2E_EXIT=75 \
-  e2e_repeat "a device still away after what the loop restored is the user's to bring" 6 \
+  e2e_repeat "the loop diagnoses the missing device after a failed recovery" 6 \
   "could not run in 3 tries in a row on the same work ($(basename "$absent_run")) after the "\
 "loop's reason passed this stop; nothing ran." .review/T-100.json
-says "only they can bring it" "   For the user, only they can:" "$WORK/run.log"
+says "check the external dependency first" "   The loop goes on: identify what is missing" "$WORK/run.log"
 E2E_XML='<testsuite tests="0"/>' \
   e2e_repeat "a harness that ran no test" 1 "NO END-TO-END TEST RAN" .review/T-100.json --again
 no_test_run="$(newest_run)"
@@ -1690,7 +1691,7 @@ arrives() {
   done
 }
 : >"$WORK/stamps"
-E2E_SLEEP=8 E2E_STAMPS="$WORK/stamps" held_start "$repository" "$WORK/first.log" --again
+E2E_WAIT_LOG="$WORK/second.log" E2E_STAMPS="$WORK/stamps" held_start "$repository" "$WORK/first.log" --again
 first_pid="$held_pid"
 stamped "android start" || fail_setup "the first run's tests did not start"
 E2E_SLEEP=3 E2E_STAMPS="$WORK/stamps" held_review "$copy" "$WORK/second.log" --again
@@ -1957,8 +1958,11 @@ held_review "$repository" "$WORK/run.log" --again
 check "and with E2E_LOCK=off one that ends within E2E_TIMEOUT passes" 0 \
   "── e2e: pass on android" $? "$WORK/run.log"
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nE2E_TIMEOUT=2\n' >.review/land.conf
+: >"$WORK/stamps"
+E2E_STAMPS="$WORK/stamps" E2E_SLEEP=60 held_start "$repository" "$WORK/run.log" --again
+stamped "android start" || fail_setup "the tests of the run to time out did not start"
 started_at="$(date +%s)"
-E2E_SLEEP=60 held_review "$repository" "$WORK/run.log" --again
+wait "$held_pid"
 check "a harness that does not end is stopped" 75 \
   "android: .review/e2e.sh did not end in 2 s (E2E_TIMEOUT) and was stopped" $? "$WORK/run.log"
 if [ $(( $(date +%s) - started_at )) -lt 20 ] && [ ! -e "$holds/android.lock" ]; then
@@ -2635,7 +2639,7 @@ e2e_land "a task /qa never checked refuses" 3 "no /qa record (qa.json) for T-007
 mv "$WORK/0-qa-T-007" .review/runs/0-qa-T-007
 printf '{"task": "T-007", "failures": [{"case": "the answer is 41"}]}' \
   >.review/runs/0-qa-T-007/qa.json
-e2e_land "a /qa failure with no case refuses" 3 "not {task, failures: [{case: TC-nnn}]}" \
+e2e_land "a /qa failure with no case refuses" 3 "not {task, failures: [{case: TC-id}]}" \
   .review/T-007.json "$run_of_t007"
 printf '{"task": "T-007", "failures": [{"case": "TC-001"}]}' >.review/runs/0-qa-T-007/qa.json
 e2e_land "a /qa failure whose test never failed refuses" 3 "seen red, then green: TC-001" \
@@ -3622,7 +3626,7 @@ never_says "nor a circle" "runs /reflect" "$WORK/run.log"
 round "--past-limit then runs the sixth with nobody's words" 0 "CLEAN" T-060 same - --past-limit
 tests_record "a run past a limit that converges records that" \
   '.past_limit_kind == "converging" and .stop == "reviews" and .because == null
-   and .user_decided == null and .count == null'
+   and .count == null'
 
 on_the_way 0 T-061 new -
 red_gates "could not compile"
@@ -3660,27 +3664,19 @@ says "reviews that accepted nothing are no question either" \
 limit_is 100
 on_the_way 3 T-063 new 10
 round "a finding that comes back after its fix is said at the end of the run" 3 \
-  "   again after a change: F-001 src/pickup.kt:10 — also accepted in " T-063 new 10
+  "   again after a change: F-001 src/pickup.kt:10 — near findings in " T-063 new 10
 says "with what comes of a third time" "   a third time in a row the next run stops" "$WORK/run.log"
 round "the third review of it still runs, and says that the next run stops" 3 \
   "   that is 3 reviews in a row: the next run stops" T-063 new 10
 third_review_of_t063="$(newest_run)"
 runs_before="$(ls .review/runs | wc -l)"
 round "a third time in a row the loop stops" 6 \
-  "NOT CONVERGING — the fixes of T-063 do not close a finding of the review; nothing ran." \
+  "CHECK REPEATS — nearby findings in three reviews of T-063; nothing ran." \
   T-063 new 10
-says "it says what does not converge" \
-  '   src/pickup.kt:10 (bug) `val l10 = 10` was accepted in 3 reviews in a row, each after' \
-  "$WORK/run.log"
-says "it says where the finding is written, and that a run's patch is the whole change" \
-  "   what it says: $third_review_of_t063/approved.json; the whole change as each review saw "\
-"it: the diff.patch of each of those runs — what a fix changed is what differs between two" \
-  "$WORK/run.log"
-says "and that it is the user's" \
-  "   For the user, the work does not converge: the same finding came back after each of 2 fixes" \
-  "$WORK/run.log"
-says "with the way on once they decided" "--past-limit --user-decided then runs once more" \
-  "$WORK/run.log"
+says "the latest run has its own quote" "$third_review_of_t063 F-001 src/pickup.kt:10" "$WORK/run.log"
+says "a fresh agent compares causes" "Give the records of those runs" "$WORK/run.log"
+says "completion needs proof" "finish through all gates" "$WORK/run.log"
+never_says "which is no question" "For the user" "$WORK/run.log"
 says "a circle is told to be looked into" "goes in circles, or stops again and again" "$WORK/run.log"
 if [ "$(ls .review/runs | wc -l)" -eq "$runs_before" ]; then
   echo "ok    a stop leaves no run behind"
@@ -3688,31 +3684,25 @@ else
   echo "FAIL  a stop left a run directory behind"
   FAILURES=$((FAILURES + 1))
 fi
-round "--past-limit alone does not pass a stop that is the user's" 1 \
-  "this stop takes --user-decided" T-063 same 10 --past-limit
-round "the loop's own reason does not pass it either" 1 \
-  "this stop takes --user-decided" T-063 same 10 --past-limit --because "it moves"
-round "--user-decided takes no words" 1 "unknown argument: try the other rounding" \
-  T-063 same 10 --past-limit --user-decided "try the other rounding"
-round "beside the user's decision no reason is taken: nothing keeps words there" 1 \
-  "this stop takes --user-decided alone" \
-  T-063 same 10 --past-limit --user-decided --because "they said to try the other rounding"
-round "once the user decided to go on it runs once more" 3 "accepted (>= major): 1" \
+round "--past-limit alone does not pass it" 1 "needs --because" T-063 same 10 --past-limit
+round "there is no flag that says what the user decided" 1 "unknown argument: --user-decided" \
   T-063 same 10 --past-limit --user-decided
-tests_record "and the run records that they decided, and no words" \
-  '.user_decided == true and .past_limit_kind == "user" and .stop == "finding"
-   and .because == null and ([.. | strings] | all(test("rounding") | not))'
-# The user's decision to go on holds until the next review. A run past the stop that ended
-# before its review made none: nothing is new, and the same question is not asked again.
+round "another way passes it" 3 "accepted (>= major): 1" \
+  T-063 same 10 --past-limit --because "the rounding is done in the model now"
+tests_record "and the run records it" \
+  '.past_limit_kind == "stuck" and .stop == "finding"
+   and .because == "the rounding is done in the model now"'
+# A pass of that stop holds until the next review. A run past the stop that ended before its
+# review made none: nothing is new, and the same stop is not made again.
 for attempt in first second third; do on_the_way 3 T-082 new 10; done
 on_the_way 6 T-082 new 10
 red_gates "could not compile"
-on_the_way 2 T-082 same 10 --past-limit --user-decided
+on_the_way 2 T-082 same 10 --past-limit --because "another way"
 green_gates
-round "a run past the stop of a finding that made no review does not use up the user's decision" \
+round "a run past the stop of a finding that made no review does not use up the pass" \
   3 "accepted (>= major): 1" T-082 same 10
-round "the review made on that decision, which accepts the finding again, brings the stop back" \
-  6 "was accepted in 4 reviews in a row" T-082 new 10
+round "the prior series is evidence but cannot stop a new one" 3 \
+  "accepted (>= major): 1" T-082 new 10
 # What the finding says is read where the newest review of the row wrote it, also when a
 # run after that review made none: runs made before review.sh read them may stand so.
 on_the_way 3 T-083 new 10
@@ -3726,7 +3716,7 @@ third_review_of_t083="$(newest_run)"
 jq '.time = now' "$red_run_of_t083/meta.json" >"$WORK/meta.json" \
   && mv "$WORK/meta.json" "$red_run_of_t083/meta.json"
 round "the stop of a finding names the run of the newest review, not a newer run without one" \
-  6 "   what it says: $third_review_of_t083/approved.json; " T-083 new 10
+  6 "$third_review_of_t083 F-001" T-083 new 10
 on_the_way 3 T-064 new 10
 round "the same finding on unchanged work did not come back after a fix" 3 \
   "accepted (>= major): 1" T-064 same 10
@@ -3739,7 +3729,10 @@ on_the_way 3 T-065 new 10
 on_the_way 3 T-065 new 12
 on_the_way 3 T-065 new 14
 round "a finding whose line moved with each fix is the same place" 6 \
-  "NOT CONVERGING — the fixes of T-065 do not close a finding of the review" T-065 new 14
+  "CHECK REPEATS — nearby findings in three reviews of T-065" T-065 new 14
+for line in 10 12 14; do
+  says "each review has its own quote at $line" "src/pickup.kt:$line (bug) \`val l$line = $line\`" "$WORK/run.log"
+done
 on_the_way 3 T-066 new 3
 round "another finding in the same file is not the first come back" 3 \
   "accepted (>= major): 1" T-066 new 20
@@ -3770,7 +3763,7 @@ for line in 10 30 50; do
     >"$WORK/moved.kt" && mv "$WORK/moved.kt" src/moved.kt
 done
 round "a finding that each fix moved far, quoted by a line the file holds once, is the same place" \
-  6 '   src/moved.kt:50 (bug) `val l10 = 10` was accepted in 3 reviews in a row' T-081 new -
+  6 'src/moved.kt:50 (bug) `val l10 = 10`' T-081 new -
 rm src/guard.kt src/moved.kt
 
 # At the limit, where the script cannot read that the work converges, the loop judges and
@@ -3794,30 +3787,31 @@ round "a reason of blanks is no reason" 1 \
 round "the loop's reason passes it" 3 "accepted (>= major): 1" \
   T-067 same 50 --past-limit --because "each was a defect of its own"
 tests_record "and the run records it" \
-  '.past_limit_kind == "loop" and .stop == "reviews" and .user_decided == null
+  '.past_limit_kind == "loop" and .stop == "reviews"
    and .because == "each was a defect of its own"'
-# Where the loop cannot tell whether the work moves, the line makes it a question, and the
-# user's decision to go on passes that stop too.
-on_the_way 3 T-084 new 3
-on_the_way 3 T-084 new 20
-on_the_way 3 T-084 new 35
-on_the_way 6 T-084 new 50
-round "the user's decision to go on passes a stop of the loop's too" 3 "accepted (>= major): 1" \
-  T-084 same 50 --past-limit --user-decided
-tests_record "and the run records whose stop it was, and that they decided" \
-  '.past_limit_kind == "loop" and .stop == "reviews" and .user_decided == true
-   and .because == null'
 limit_is 2
 on_the_way 3 T-068 new 10
 on_the_way 3 T-068 new 10
 round "a finding that came back once asks why at the limit" 6 \
-  "   came back after its fix: src/pickup.kt:10 (bug), in 2 reviews in a row (" T-068 new 10
+  "   nearby findings: src/pickup.kt:10 (bug), in 2 reviews in a row (" T-068 new 10
 says "the loop finds why the fix did not hold" \
-  "   The loop goes on: a finding came back after its fix: find why the fix did not hold" \
+  "   The loop goes on: compare nearby findings: check whether a fix failed" \
   "$WORK/run.log"
 on_the_way 3 T-068 same 10 --past-limit --because "another fix"
-round "a run past the limit does not wipe the circle" 6 \
-  "was accepted in 3 reviews in a row" T-068 new 10
+round "a new series keeps earlier evidence without another stop" 3 \
+  "near findings in" T-068 new 10
+
+# An intervening review can break a streak but cannot hide a prior regression.
+(
+  . "$LIB_DIR/common.sh"
+  runs="$(jq -nc '[29,80,29] | to_entries | map({reviewed:true, run:(.key|tostring),
+      epoch:(if .key == 0 then 0 else 1 end), work:.key,
+      accepted:[{file:"a",category:"bug",line:.value,quote:(.value|tostring)}]})')"
+  task_reading "$runs" '[]' 5
+) >"$WORK/regression.json"
+holds "a return across series remains visible without stopping the run" jq -e \
+  '.stop == null and (.prior_series | map([.before.run,.now.run])) == [["0","2"]]' \
+  "$WORK/regression.json"
 
 # Runs that end the same way: the same gates red with the same output.
 limit_is 100
@@ -3846,23 +3840,17 @@ never_says "the same end the first time is no question" "the user" "$WORK/run.lo
 round "with no reason that stop is not passed" 1 \
   '--past-limit at this stop needs --because "<what the cause was, and what was done about it>"' \
   T-069 same - --past-limit
-round "the user's decision does not pass it: nothing is theirs to decide there" 1 \
-  "this stop is the loop's: --user-decided is for a stop that is the user's" \
-  T-069 same - --past-limit --user-decided
-round "nor does their decision beside a reason" 1 \
-  "this stop is the loop's: --user-decided is for a stop that is the user's" \
-  T-069 same - --past-limit --user-decided --because "the build was stale"
 round "the cause the loop found passes it" 2 "GATES RED" \
   T-069 same - --past-limit --because "the build was stale and is made from nothing"
 pass_of_t069="$(basename "$(newest_run)")"
 run_records "and the run records which stop it passed, and the reason" \
-  '.stop == "same-end-after-changes" and .past_limit_kind == "loop" and .user_decided == null
+  '.stop == "same-end-after-changes" and .past_limit_kind == "loop"
    and .because == "the build was stale and is made from nothing"'
 says "a run past that stop that ends the same way again says so" \
   "── the same end as before this stop was passed: gates red: test, the same output each time "\
 "but for its numbers; three more times in a row and the next run stops again" "$WORK/run.log"
 # After such a pass the row starts again: three more runs in a row that end the same way,
-# each after a change, and the reason did not hold. Only then is it the user's.
+# each after a change, and the reason did not hold.
 round "after the pass the next run that ends the same way runs" 2 "GATES RED" T-069 new -
 never_says "one more of the same end is said nowhere yet" "the same end as" "$WORK/run.log"
 round "the second more says that it ended as the run before" 2 \
@@ -3876,22 +3864,19 @@ round "the same end three more times after the loop's reason stops the next run"
 says "it says which reason did not hold" \
   "   the loop's reason then, which did not hold: the build was stale and is made from nothing" \
   "$WORK/run.log"
-says "and now it is the user's" \
-  "   For the user, the work does not converge: the same check stayed red through the cause "\
-"the loop found and 3 more fixes" "$WORK/run.log"
-says "with what they decide, and the way on" \
-  "whether to go on trying, to stop the task here, or to change what is asked of it; "\
-"--past-limit --user-decided then runs once more" "$WORK/run.log"
-round "there the loop's reason passes no more" 1 "this stop takes --user-decided" \
+says "and another way is the loop's to find" \
+  "   The loop goes on: the same check stayed red through the cause the loop found and 3 more "\
+"fixes. Give the records" "$WORK/run.log"
+never_says "which is no question" "For the user" "$WORK/run.log"
+round "with no reason it is not passed" 1 "needs --because" T-069 same - --past-limit
+round "another way passes it" 2 "GATES RED" \
   T-069 same - --past-limit --because "the gate is mended"
-round "once the user decided to go on at that stop it runs once more" 2 "GATES RED" \
-  T-069 same - --past-limit --user-decided
-run_records "and the run records that they decided" \
-  '.stop == "same-end-after-changes" and .past_limit_kind == "user" and .user_decided == true
-   and .because == null'
+run_records "and the run records it" \
+  '.stop == "same-end-after-changes" and .past_limit_kind == "stuck"
+   and .because == "the gate is mended"'
 # Each of the three more comes after a change: the oldest of them is compared with the run
 # that passed the stop as well. A run on the work of that run is a retry and none of the
-# three, so the stop after it is the stop of a retry, the loop's, and the user's comes once
+# three, so the stop after it is the stop of a retry, and a fresh diagnosis is needed once
 # three runs since the pass each came after a change.
 for attempt in first second third; do on_the_way 2 T-088 new -; done
 on_the_way 6 T-088 new -
@@ -3908,11 +3893,11 @@ never_says "two runs after a change since the loop's reason are no question" "th
   "$WORK/run.log"
 round "the loop's reason passes the stop after such a retry" 2 "GATES RED" \
   T-088 same - --past-limit --because "the simulator is booted again"
-round "three runs since the pass, each after a change, are then the user's" 6 \
+round "three runs since the pass, each after a change, stop it again" 6 \
   "NOT CONVERGING — T-088 ended the same way in 3 more runs in a row, each after a change of "\
 "the work, since $pass_of_t088 passed this stop; nothing ran." T-088 new -
 says "the line counts a fix before each of the three" \
-  "   For the user, the work does not converge: the same check stayed red through the cause "\
+  "   The loop goes on: the same check stayed red through the cause "\
 "the loop found and 3 more fixes" "$WORK/run.log"
 # A different end between starts the row again: the same end three times after it is the
 # first time once more, and the loop's.
@@ -3975,7 +3960,7 @@ round "after passes on the same work the same end through changes is the loop's 
 never_says "a retry passed before makes it no question" "the user" "$WORK/run.log"
 # End-to-end tests that ran and failed the same way through changes are read as red gates
 # are: the script cannot tell a device that went away under them from the code, so the
-# first time the loop finds the cause, and after its reason three more are the user's. A
+# first time the loop finds the cause, and after its reason three more call for a fresh diagnosis. A
 # harness that ran no test checked nothing: that is the loop's to restore, every time.
 green_gates
 no_device='<testsuite hostname="app"><testcase classname="AnswerE2E" name="shows42">'\
@@ -3998,11 +3983,11 @@ E2E_XML="$no_device" E2E_EXIT=1 on_the_way 7 T-085 same - --past-limit \
 for attempt in first second third; do
   E2E_XML="$no_device" E2E_EXIT=1 on_the_way 7 T-085 new -
 done
-round "the same tests red three more times after the loop's reason are the user's" 6 \
+round "the same tests red three more times after the loop's reason stop the next run" 6 \
   "NOT CONVERGING — T-085 ended the same way in 3 more runs in a row, each after a change" \
   T-085 new -
 says "tests that stayed red through the cause the loop found do not converge" \
-  "   For the user, the work does not converge: the same check stayed red through the cause "\
+  "   The loop goes on: the same check stayed red through the cause "\
 "the loop found and 3 more fixes" "$WORK/run.log"
 for attempt in first second third; do
   E2E_ONLY=none E2E_EXIT=1 on_the_way 1 T-086 new -
@@ -4055,12 +4040,12 @@ for meta in $(grep -l '"kind": "autotests"' .review/runs/*/meta.json); do
   ! jq -e '.end == "passed"' "$meta" >/dev/null || rm -r "${meta%/meta.json}"
 done
 for meta in .review/runs/*/meta.json; do
-  jq 'del(.kind, .gates, .end, .exit, .stage, .past_limit_kind, .stop, .because, .user_decided)' "$meta" \
+  jq 'del(.kind, .gates, .end, .exit, .stage, .past_limit_kind, .stop, .because)' "$meta" \
     >"$meta.old" && mv "$meta.old" "$meta"
 done
 round "runs made before their end was recorded are read from what they left" 6 \
   "   how they ended, oldest first: gates red; gates red; gates red" T-073 same -
-round "and so are their reviews" 6 "was accepted in 3 reviews in a row" T-065 same 14
+round "and so are their reviews" 6 "nearby findings in three reviews" T-065 same 14
 green_gates
 limit_is 100
 
@@ -4078,15 +4063,13 @@ round "--because without --past-limit is a usage error" 1 "--because goes with -
   T-060 same - --because "it moves"
 round "an empty --because without --past-limit is one too" 1 \
   "--because goes with --past-limit" T-060 same - --because ""
-round "and so is --user-decided" 1 "--user-decided goes with --past-limit" \
-  T-060 same - --user-decided
 
 # A case of /qa in a circle. review.sh reads the /qa records of the task too, and counts as
 # pr-post.sh qa does: a case the newest /qa failed that has failed on three works, each
 # after a fix, stops the task. The first time the stop is the loop's: one case names
 # several things the user sees, and three failures may be three defects, each fixed. The
 # loop passes it with its reason, and the count starts again: three more works on which
-# the case fails after that are the user's.
+# the case fails after that need a fresh diagnosis.
 failing() { printf '{"failures": [{"case": "%s"}], "work": "%s"}' "$1" "$2"; }
 qa_record T-074 w1 "$(failing TC-001 w1)"
 qa_record T-074 w2 "$(failing TC-001 w2)"
@@ -4108,9 +4091,9 @@ says "the first time the stop is the loop's" \
   "$WORK/run.log"
 says "it says how the loop passes it" \
   "run again with --past-limit --because \"<each cause, and its fix>\"" "$WORK/run.log"
-says "and what is the user's" "Where a cause came back after its fix, the work does not converge" \
-  "$WORK/run.log"
-never_says "nothing of it is the user's yet" "For the user" "$WORK/run.log"
+says "and what it does where a cause came back" \
+  "Where a cause came back after its fix: Give the records of those runs" "$WORK/run.log"
+never_says "nothing of it is the user's" "For the user" "$WORK/run.log"
 if [ "$(ls .review/runs | wc -l)" -eq "$runs_before" ]; then
   echo "ok    the stop of a case leaves no run behind"
 else
@@ -4122,7 +4105,7 @@ round "--past-limit alone does not pass the stop of a case" 1 "needs --because" 
 round "the loop's reason passes it" 0 "CLEAN" \
   T-074 same - --past-limit --because "dark frames, then a slow change: each fixed"
 tests_record "and the run records which stop it passed, for which case, and why" \
-  '.stop == "case" and .user_decided == null and .past_limit_kind == "loop"
+  '.stop == "case" and .past_limit_kind == "loop"
    and .cases == ["TC-001"] and .because == "dark frames, then a slow change: each fixed"'
 round "and the reviews run again" 0 "CLEAN" T-074 new -
 qa_record T-074 w3-again "$(failing TC-001 w3)"
@@ -4131,7 +4114,7 @@ qa_record T-074 w5 "$(failing TC-001 w5)"
 round "two more works on which it fails after that, and a work of before, do not stop the task" \
   0 "CLEAN" T-074 new -
 qa_record T-074 w6 "$(failing TC-001 w6)"
-round "three more do, and now the stop is the user's" 6 \
+round "three more do, and the task stops again" 6 \
   "NOT CONVERGING — the fixes of T-074 do not close a case of /qa; nothing ran." T-074 new -
 says "it counts the works since the stop was passed" \
   "   TC-001 failed in 3 /qa of this task, each on other work: 0-qa-T-074-w4, "\
@@ -4140,18 +4123,15 @@ says "it counts the works since the stop was passed" \
 says "it names the loop's reason, which did not hold" \
   "passed this stop, with the loop's reason: dark frames, then a slow change: each fixed" \
   "$WORK/run.log"
-says "a case in a circle is the user's" \
-  "   For the user, the work does not converge: TC-001 failed again after each of 2 fixes" \
+says "another way is the loop's to find" \
+  "   The loop goes on: TC-001 failed again after each of 2 fixes since that run. Give the records" \
   "$WORK/run.log"
-says "it says what they decide" \
-  "whether to go on trying, to stop the task here, or to change what the case expects" \
-  "$WORK/run.log"
-round "the loop's own reason does not pass it now" 1 "this stop takes --user-decided" \
-  T-074 same - --past-limit --because "the next fix closes it"
-round "once the user decided to go on the review runs" 0 "CLEAN" \
-  T-074 same - --past-limit --user-decided
-tests_record "and the run records which stop they passed" \
-  '.stop == "case" and .user_decided == true and .past_limit_kind == "user"'
+never_says "which is no question" "For the user" "$WORK/run.log"
+round "with no reason it is not passed" 1 "needs --because" T-074 same - --past-limit
+round "another way passes it" 0 "CLEAN" \
+  T-074 same - --past-limit --because "the frame is drawn by the system now"
+tests_record "and the run records which stop it passed" \
+  '.stop == "case" and .past_limit_kind == "stuck"'
 qa_record T-074 w7 "$(failing TC-001 w7)"
 round "one more work on which it fails does not stop the task again" 0 "CLEAN" T-074 new -
 qa_record T-074 w8 '{"failures": [], "work": "w8"}'
@@ -4159,7 +4139,7 @@ round "nor does a /qa that passes it" 0 "CLEAN" T-074 new -
 
 # A pass counts for the cases it was made for: another case that fails on three works
 # after it is at its first stop, the loop's. A record that does not say when it was made
-# counts while no run passed the stop. The loop may pass on the user's decision too.
+# counts while no run passed the stop.
 for work in w1 w2 w3; do qa_record T-095 "$work" "$(failing TC-001 "$work")"; done
 on_the_way 0 T-095 new - --past-limit --because "each failure had its own cause"
 for work in w4 w5 w6; do qa_record T-095 "$work" "$(failing TC-002 "$work")"; done
@@ -4167,10 +4147,10 @@ round "another case that fails on three works after that pass is at its first st
   "STOPPED — a case of /qa failed on three works of T-095, each after a fix; nothing ran." \
   T-095 new -
 never_says "which is not the user's" "For the user" "$WORK/run.log"
-round "the loop passes its stop on the user's decision where a cause came back" 0 "CLEAN" \
-  T-095 same - --past-limit --user-decided
+round "and the loop's reason passes it" 0 "CLEAN" \
+  T-095 same - --past-limit --because "each was a defect of its own"
 tests_record "and the run records that, and the case" \
-  '.stop == "case" and .user_decided == true and .cases == ["TC-002"]'
+  '.stop == "case" and .past_limit_kind == "loop" and .cases == ["TC-002"]'
 for work in w1 w2 w3; do
   mkdir -p ".review/runs/0-qa-T-096-$work" && printf \
     '{"task": "T-096", "failures": [{"case": "TC-001"}], "work": "%s"}' "$work" \
@@ -4214,15 +4194,15 @@ done
 round "three /qa that do not say which work they checked stop no review" 0 "CLEAN" T-077 new -
 
 # The decision to go on is taken at one stop. A finding in a circle is read first; the
-# user's decision on it is none on the case, which the next run reads.
+# pass of it is none of the case, which the next run reads.
 on_the_way 3 T-078 new 10
 on_the_way 3 T-078 new 10
 on_the_way 3 T-078 new 10
 for work in w1 w2 w3; do qa_record T-078 "$work" "$(failing TC-002 "$work")"; done
 round "a finding in a circle is read before a case in a circle" 6 \
-  "NOT CONVERGING — the fixes of T-078 do not close a finding of the review" T-078 same -
-on_the_way 0 T-078 same - --past-limit --user-decided
-round "the decision to go on at another stop does not pass the stop of a case" 6 \
+  "CHECK REPEATS — nearby findings in three reviews of T-078" T-078 same -
+on_the_way 0 T-078 same - --past-limit --because "another way"
+round "the pass of another stop does not pass the stop of a case" 6 \
   "STOPPED — a case of /qa failed on three works of T-078" T-078 same -
 
 # A /qa record that does not hold, or cannot be read, is never read as no failure.
@@ -5243,18 +5223,11 @@ case_is TC-001 "Opening an item. It opens."
 printf '### T-001: Answer 42\n\n### T-002: Ask again\n' >TASK_TRACKER.md
 git add qa TASK_TRACKER.md && git commit -q -m "cases and tasks" && git push -q origin main \
   || fail_setup "cases and tasks"
-number_is "the next case has the number after the last" TC-002 case
-number_is "a number given once is not given again, used or not" TC-003 case
 number_is "a task has numbers of its own" T-003 task
 others_add task/T-009 qa/test-cases.md '- **TC-007 Sorting. By name.** — manual'
-number_is "a number on another's branch is taken" TC-008 case
-git worktree add -q "$repository-copy" -b second-copy
-(cd "$repository-copy" && case_is TC-011 "Not committed. Yet.")
-number_is "a number in another copy here is taken before it is committed" TC-012 case
-git worktree remove --force "$repository-copy"
 git remote set-url origin "$GH_REMOTE.gone"
-number_is "with no remote a number is given all the same" TC-013 case
-says "and what it did not ask is said" "its branches are counted as last fetched" "$WORK/number.log"
+number_is "a new case needs no remote or shared counter" TC-u case
+never_says "a case does not fetch branches" "last fetched" "$WORK/number.log"
 git remote set-url origin "$GH_REMOTE"
 "$LIB_DIR/number.sh" story >"$WORK/number.log" 2>&1
 check "a number is of a case or of a task" 1 "usage: number.sh case | task" $? "$WORK/number.log"
@@ -6477,7 +6450,7 @@ pr_land "--past-limit lands once more" 3 "gates are red at landing time" \
   --past-limit --because "the gate is mended"
 landing_records "the landing records what passed the limit" \
   '.past_limit == true and .past_limit_kind == "loop" and .because == "the gate is mended"
-   and .user_decided == null and .result == "red"'
+   and .result == "red"'
 cp "$WORK/gates.green" .review/gates.sh
 pr_land "after it the count starts again" 0 "landed T-001 on task/T-001"
 pr_work
@@ -6486,8 +6459,6 @@ pr_land "--because without --past-limit is a usage error at a landing too" 1 \
   "--because goes with --past-limit" --because "the gate is mended"
 pr_land "an empty --because without --past-limit is one at a landing too" 1 \
   "--because goes with --past-limit" --because ""
-pr_land "and so is --user-decided at a landing" 1 "--user-decided goes with --past-limit" \
-  --user-decided
 
 # land.sh reads its landings as review.sh reads its runs. At the limit, the newest three
 # that failed the same way — the same gates red with the same output but for its
@@ -6521,7 +6492,7 @@ for seconds in 6 7 9; do
 done
 landing_records "a landing records its work and what was red" \
   '(.work | type) == "string" and (.same | type) == "string" and .result == "red"
-   and .past_limit_kind == null and .because == null and .user_decided == null
+   and .past_limit_kind == null and .because == null
    and .stop == null'
 pr_work
 pr_land "three landings red the same way after changes stop the next" 3 \
@@ -6538,13 +6509,10 @@ never_says "the same gates red the first time are no question" "the user" "$WORK
 pr_land "with no reason that limit is not passed" 1 \
   '--past-limit at this stop needs --because "<what the cause was, and what was done about it>"' \
   --past-limit
-pr_land "the user's decision does not pass it at a landing either" 1 \
-  "this stop is the loop's: --user-decided is for a stop that is the user's" \
-  --past-limit --user-decided
 pr_land "the cause the loop found passes the limit" 3 "gates are red at landing time" \
   --past-limit --because "the build was stale and is made from nothing"
 landing_records "and the landing records which stop it passed, and the reason" \
-  '.stop == "same-end-after-changes" and .past_limit_kind == "loop" and .user_decided == null
+  '.stop == "same-end-after-changes" and .past_limit_kind == "loop"
    and .because == "the build was stale and is made from nothing" and .past_limit == true'
 pass_of_the_landings="$(basename "$(dirname "$(newest_landing)")")"
 for seconds in 3 4 5; do
@@ -6559,26 +6527,17 @@ pr_land "the same gates red through three more changes after the loop's reason s
 says "it says which reason did not hold" \
   "test red — as before $pass_of_the_landings passed this limit with the loop's reason, which "\
 "did not hold: the build was stale and is made from nothing" "$WORK/land.log"
-says "it says that the work does not converge" \
-  "   For the user, the work does not converge: the same gates stayed red through the cause "\
-"the loop found and the fixes after it" "$WORK/land.log"
-says "what they decide" \
-  "whether to go on trying, to stop the task here, or to change what is asked of it" \
-  "$WORK/land.log"
-says "and how the landing goes on once they decided" \
-  "land.sh --past-limit --user-decided then lands once more" "$WORK/land.log"
-pr_land "there --past-limit takes --user-decided" 1 "this stop takes --user-decided" \
+says "another way is the loop's to find" \
+  "   The loop goes on: the same gates stayed red through the cause the loop found and the fixes "\
+"after it. Give the records" "$WORK/land.log"
+never_says "which is no question" "For the user" "$WORK/land.log"
+pr_land "with no reason that limit is not passed either" 1 "needs --because" --past-limit
+pr_land "there is no flag for a decision of the user at a landing" 1 \
+  "unknown argument: --user-decided" --past-limit --user-decided
+pr_land "another way passes it" 3 "gates are red at landing time" \
   --past-limit --because "the gate is mended"
-pr_land "--past-limit alone does not pass it either" 1 "this stop takes --user-decided" \
-  --past-limit
-pr_land "--user-decided takes no words at a landing either" 1 "unknown argument: go on" \
-  --past-limit --user-decided "go on"
-pr_land "beside the user's decision a landing takes no reason either" 1 \
-  "this stop takes --user-decided alone" --past-limit --user-decided --because "they said go on"
-pr_land "once the user decided to go on the landing runs" 3 "gates are red at landing time" \
-  --past-limit --user-decided
-landing_records "and the landing records that they decided, and no words" \
-  '.user_decided == true and .past_limit_kind == "user" and .because == null
+landing_records "and the landing records it" \
+  '.past_limit_kind == "stuck" and .because == "the gate is mended"
    and .past_limit == true and .stop == "same-end-after-changes"'
 for attempt in first second third; do
   refused_landing
@@ -6606,7 +6565,7 @@ pr_land "gates that did not run are said as that" 3 \
 says "and are the loop's" "   The loop goes on: run .review/gates.sh alone" "$WORK/land.log"
 # A landing recorded before land.sh kept its work and what was red is read as it is.
 for record in .review/runs/land-*/landing.json; do
-  jq 'del(.work, .same, .past_limit_kind, .because, .user_decided)' "$record" >"$record.old" \
+  jq 'del(.work, .same, .past_limit_kind, .because)' "$record" >"$record.old" \
     && mv "$record.old" "$record"
 done
 pr_land "landings recorded before their work was kept are read from what they left" 3 \
@@ -6695,11 +6654,11 @@ for attempt in first second third; do
   refused_landing
 done
 pr_work
-pr_land "three landings since, each after a change, are then the user's" 3 \
+pr_land "three landings since, each after a change, stop it again" 3 \
   "test red — as before $pass_of_the_landings passed this limit with the loop's reason, which "\
 "did not hold: the build was stale and is made from nothing"
-says "and the landing says that the work does not converge" \
-  "   For the user, the work does not converge: the same gates stayed red through the cause "\
+says "and the landing says that another way is needed" \
+  "   The loop goes on: the same gates stayed red through the cause "\
 "the loop found and the fixes after it" "$WORK/land.log"
 
 # The landing of land.sh below the pull request levels is such a record: the new task
@@ -6783,15 +6742,15 @@ for fix in first second; do
     "   again after a change: F-001 src/answer.kt:1" "$answer_is_wrong" "$accepted"
 done
 pr_review "on the pull request too a third time in a row the loop stops" 6 \
-  "NOT CONVERGING — the fixes of T-001 do not close a finding of the review" \
+  "CHECK REPEATS — nearby findings in three reviews of T-001" \
   "$answer_is_wrong" "$accepted"
 REVIEWER_CMD="cat $WORK/reviewer.json #" MAINTAINER_CMD="cat $WORK/maintainer.json #" \
-  "$WORK/pass.sh" --task-file .review/task.json --past-limit --user-decided \
+  "$WORK/pass.sh" --task-file .review/task.json --past-limit --because "another way" \
   >"$WORK/run.log" 2>&1
-check "once the user decided to go on the pull request is reviewed again" 3 \
+check "with another way the pull request is reviewed again" 3 \
   "accepted (>= major): 1" $? "$WORK/run.log"
-holds "and the summary says that the stop was passed on their decision" posted \
-  "The stop was passed on the user's decision."
+holds "and the summary says why the stop was passed" posted \
+  "The stop was passed on the loop's judgement: another way."
 
 # A failure of /qa at the pull request levels: item M5 says the same as condition 7.
 published_project origin
@@ -9055,7 +9014,7 @@ set_up_project() {
 }
 setup_check() {
   local name="$1" expected_exit="$2" expected_line="$3" dir="$4"
-  (cd "$dir" && "$LIB_DIR/setup-check.sh") >"$WORK/setup-check.log" 2>&1
+  (cd "$dir" && EVAL_PROVIDER=claude "$LIB_DIR/setup-check.sh") >"$WORK/setup-check.log" 2>&1
   check "$name" "$expected_exit" "$expected_line" $? "$WORK/setup-check.log"
 }
 

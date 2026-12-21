@@ -76,7 +76,7 @@ def main():
                           capture_output=True, text=True)
     if diff.returncode or not diff.stdout.strip() or not task.strip():
         no_verdict(diff.stderr.strip() or "there is no task, or no change")
-    asked = model(ASK.format(task=task, change=diff.stdout), SCHEMA, "Read,Grep,Glob")["asked"]
+    asked = model(ASK.format(task=task, change=diff.stdout), SCHEMA, "Read,Grep,Glob", report=True)["asked"]
     left = [item for item in asked if item.get("state") != "done"]
     if not asked:
         no_verdict("the answer names nothing that was asked")

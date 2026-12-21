@@ -526,7 +526,7 @@ HARNESS_BEFORE="$(harness_blobs)"
 QA_KNOWN="$(for record in "$REVIEW_DIR"/runs/*/qa.json; do
     [ -f "$record" ] || continue
     jq -c --arg id "$TASK_ID" 'select(.task == $id) | [.failures[]?.case?]' "$record" 2>/dev/null
-  done | jq -sc 'add // [] | map(select(type == "string" and test("^TC-[0-9]+$"))) | unique')" \
+  done | jq -sc 'add // [] | map(select(type == "string" and test("^'"$CASE_ID_RE"'$"))) | unique')" \
   || exit 1
 
 # A change that reaches none of E2E_PATHS: no test runs, and the record says so, bound to the tree,

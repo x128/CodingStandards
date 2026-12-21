@@ -19,88 +19,76 @@ hooks:
 
 # Next Skill
 
-Runs the task loop on one task at a time — the work, the checks, the review, the fixes, the
-landing — and shows the finished task to the user; or sets the loop up in a project that has none.
-Without a tracker a task is what the user asked. The steps that need judgment live here; the fixed
-ones are scripts: `gates.sh` for the checks, `autotests.sh` for the checks with the end-to-end
-tests, `review.sh` for review and triage, `land.sh` for the commit, `publish.sh` for the push, the
-pull request and the merge, `pr-post.sh` for what the loop writes on the pull request. The loop
-calls them and never does their work by hand.
+Run one task per agent through delivery. Use the scripts for all fixed steps, never do their work by
+hand. Follow the last line of a stopped script.
 
 ## Instructions
 
 ### Setup: `--init`
 
-Run `CodingStandards/templates/review/lib/setup-check.sh` before task work: it says whether the loop
-is set up, never one file such as `.review/gates.sh`. Where something is missing it prints the steps
-of the setup: do them, then take the task through the loop. Where the setup ends for want of the
-repository on GitHub, the task waits with it. What the user already said — "the full cycle up to the
-merge" is the answer to "Who writes to git" — is used, never asked again.
+In Codex, unless a client was chosen, export `EVAL_PROVIDER=codex` for setup and the loop. Before
+task work run `CodingStandards/templates/review/lib/setup-check.sh`. Complete any setup steps
+printed, then run the task. If setup needs a GitHub repository, the task waits too. Reuse this
+project’s prior answers, including its Git decision. Setup in a consuming project cannot grant
+rights in CodingStandards.
 
-### The loop: a number, words, no argument, or any request to do task work
+### The loop
 
-A question, a typo fix, a rename, or "skip the review" is done directly, without the loop, which is
-not offered again.
-
-Every piece of task work goes through this loop: a task of the tracker, or a wish of the user said
-in a sentence. Work already done at the user's request gets no task: it is committed as "Who writes
-to git" says. One task at a time for an agent, and tasks that wait on no other at once, each by an
-agent in a work copy of its own: the work, the autotests, the review, the fixes, the check as the
-user, the landing. The fixed steps are scripts. A script that stops says in its last line what is
-missing and whose turn it is: do what it says, and never do a script's work by hand.
+Answer questions and do typo fixes, renames and explicit "skip the review" requests directly without
+offering the loop again. Commit work already done at the user's request under "Who writes to git"
+without creating a task. Run every other task, tracked or stated, through the loop. Run independent
+tasks concurrently in separate working copies.
 
 #### Who does what
 
-Each has the requirements of the task in front of it, the whole chain upward (requirements.md). The
-reviewer and `/qa` work in sessions of their own. The session that runs the loop does the
-developer's work itself or starts an agent on the role `EXECUTOR` for it.
-
-| Who | Reads | Does |
-|---|---|---|
-| The session that runs the loop | this text | starts the others, runs the scripts, decides what the scripts leave to it |
-| The developer (role `EXECUTOR`) | the rules in short of the stack (`standards/checklists/`), the chain | changes the requirements, the code and the tests inside the task's scope |
-| The reviewer | the standards of the stack, the chain | reads the code for what is broken; writes findings, touches and runs nothing |
-| `/qa` | the chain, the cases | checks the built product the way its user meets it |
-
-`review.sh` starts the reviewer and sorts its findings; only the accepted ones reach the developer.
-The model of each role is in `.claude/agents.conf`.
+Give each role the full requirements chain (requirements.md). For `EVAL_PROVIDER` use the role in
+`.claude/agents.conf` (Claude by default) or `CODEX_<role>` (Codex, CLI default if absent). Only on
+confirmed quota exhaustion, retry the unfinished step in a fresh authorized `EVAL_FALLBACK` session.
+Without a reserve save progress and name an authorized client for `EVAL_PROVIDER`. Record each
+step's client. Orchestrate agents and scripts, decide the rest. Develop or delegate to `EXECUTOR`.
+The developer reads the stack checklists and changes requirements, code and tests in scope. Use
+separate sessions for review and `/qa`. The reviewer reads the stack standards and code for defects,
+changes and runs nothing. `review.sh` starts review and triage. Only accepted findings reach the
+developer. QA reads the cases and checks the built product as a user.
 
 #### The steps
 
 The scripts are in `CodingStandards/templates/review/lib/`.
 
-1. **Take the task**: the one whose number was given; with words, the open tasks of the tracker they
-   fit, first of all the others, and where none fits, what the words say is the task, its exit
-   criteria in them; with neither, of the open tasks that nothing blocks the one of the highest
-   priority, the first of equals. Write `.review/current-task.json`: `id`, `title`, `category`,
-   `scope` (the paths the work may touch: the code, the tests and the files of `requirements/` it
-   changes), `exit_criteria`. When no task of its epic has started yet, `/groom` the epic first.
-2. **The work**, inside the scope, after reading the requirements of the task and the rules in short
-   of the stack (`CodingStandards/standards/checklists/`), until the project's own checks are green:
-   `.review/gates.sh`. A file outside the scope is a change of the task: ask the user.
-   `requirements/` changes with the code: each point its number and its test, and what you decided
-   where the user said nothing is marked there `Decided by: agent`. Before handing over, write for
-   `/qa` what the change may affect anywhere in the app — every place that uses what it changed, the
-   shared state it touched, what a user could now see differently — and what was checked already.
-3. **Commit and publish**: `land.sh --task-file .review/current-task.json`. It checks the branch,
-   the scope and the checks, commits on `task/<id>`, pushes and opens the pull request.
-4. **Autotests**: `autotests.sh --task-file .review/current-task.json`: the project's checks, where
-   no record says they are green on this work, and the end-to-end tests where the change reaches the
-   app (`E2E_PATHS`). Red, the work goes back to the developer; with no device it waits.
-5. **Review**: `review.sh --task-file .review/current-task.json`. It reads the pull request's
-   change, runs no test, posts there, and refuses until the autotests are green on the same work.
-6. **Fix round**, until the review is clean; a review that accepts as many findings as the one
-   before, or more, is the sign to find the cause first. `review.sh` prints the text the findings
-   are handed over with: pass it word for word. Write for each what was done into
-   `<run>/answers.json` — `fixed`, `not-a-problem`, `other-task` or `unsettled`; at the pull request
-   levels land the change when files changed (step 3) and post the answers with
-   `pr-post.sh answers <run>`; then the autotests and the review again (steps 4 and 5).
+1. **Take the task** by number. For a request in words, prioritize matching open tasks or use the
+   request itself as task and exit criteria. Without either, take the first highest-priority
+   unblocked open task. Before an epic's first task, `/groom` it. Write `.review/current-task.json`
+   with `id`, `title`, `category`, `scope` (allowed code, test and `requirements/` paths) and
+   `exit_criteria`.
+2. **Work** within scope after reading task requirements and stack rules in
+   `CodingStandards/standards/checklists/`. Ask before touching files outside scope. Update
+   `requirements/` with the code, numbering and testing each point. Mark choices the user left open
+   `Decided by: agent`. Get `.review/gates.sh` green. Before handoff, write for `/qa` every use of
+   what changed across the app, shared state touched, possible visible changes and checks already
+   made.
+3. **Commit and publish** with `land.sh --task-file .review/current-task.json`. It verifies branch,
+   scope and checks, commits on `task/<id>`, pushes and opens the pull request.
+4. **Autotests** via `autotests.sh --task-file .review/current-task.json`. Run project checks unless
+   already green on this work, and end-to-end tests for app changes (`E2E_PATHS`). Restore or
+   replace missing devices. Fix failures as in step 6.
+5. **Review** via `review.sh --task-file .review/current-task.json`. It requires green autotests on
+   this work, reads the pull request diff and posts there without running tests.
+6. **Fix until clean.** If the accepted count did not fall, diagnose first. Relay the `review.sh`
+   handoff verbatim. For each new defect have the developer record the expected result, reproduce
+   cheaply with a failing test before editing, fix, retest and check independent examples. Record
+   each response in `<run>/answers.json` as `fixed`, `not-a-problem`, `other-task` (name one other
+   open tracker task in `text`) or `unsettled`. At pull request levels repeat step 3 and post via
+   `pr-post.sh answers <run>`. Repeat steps 4–5.
 7. **Check as the user**: `/qa`, once the review is clean or its escalations are answered or wait
    for the user; then `pr-post.sh qa <qa-dir>`, which says what each thing `/qa` left needs and
-   whose it is. A case that fails is a defect to fix, never a question: back to the developer, then
-   steps 3 to 7 again. A defect this task did not bring and that is not quick to fix goes to the
+   whose it is. A case that fails is a defect to fix, never a question: repair as in step 6, then
+   repeat steps 3 to 7. A defect this task did not bring and that is not quick to fix goes to the
    task of the tracker it belongs to, or a new one, numbered by `number.sh task`: the defect is
-   written into it, and its case names it, `— task: T-nnn`, until that task writes its test. What
+   written into it, and its case names it, `— task: T-nnn`, until that task writes its test. If two
+   successive whole pull request checks leave the same item unproven or unchecked and both mark
+   `required: false`, transfer it only for an unavailable environment or unchanged behaviour. Record
+   `- QA <full source task id>: <item id>` in the receiving open task. Keep the verdict and reason,
+   adding its destination `task` and `cause` (`environment` or `unchanged`) to the second item. What
    `/qa` saw that nothing describes and that has one reasonable answer, the loop decides before
    `pr-post.sh qa`: into the case or the requirement, and into `<qa-dir>/decided.json`.
 8. **Evidence and records**: each exit criterion gets what proves it: a test, what `/qa` saw, or
@@ -150,6 +138,27 @@ message for the user. `LANDING` never goes further than the answer to "Who write
 | | 5 | waiting for the checks | run it again later |
 | | 75 | GitHub gives no answer | go on with the work here; `publish.sh` alone sends what is owed |
 
+**At a limit** (including landing, retries and QA), act now. A count alone never warrants asking,
+parking or repeating. Compare scenarios, quotes, causes, fixes and outcomes across series. Nearby
+lines can hide different defects. Distinguish a new example from a regression and a guess from a
+broken promise. If stalled, get an independent `/reflect` from the records. For a ready fix check
+the regression test on the old revision separately and run the fixed version now.
+
+- Add and tune a regression check for each new failure as in step 6. Weigh harm (especially data
+  loss), reproducibility and the last gain against time, tokens and cost. Set or raise the next
+  budget yourself. Change approach when a retry teaches nothing. Run the required checks and
+  reassess after each result. A code change clears only the identical-work E2E retry limit. Run
+  normally unless another limit applies. For an active limit use `--past-limit`, adding
+  `--because "<evidence, change and budget>"` where requested.
+- Once the required result is proved, record why any remaining risk fits the requirements. File
+  follow-up where needed, show a usable example for later user testing and finish within Git
+  permissions. Never override a blocking finding, risk data loss, skip required proof or cross a
+  prohibition. Name any missing resource, authority, conflict or product choice and continue all
+  independent work.
+- In `.review/decisions/tasks.jsonl` record the choice, evidence, budget and actual cost (time,
+  tokens and money where known), next result, recurrence and feedback. Use those outcomes to adjust
+  the next check and retry threshold, preserving the original success criteria.
+
 **Questions the review could not settle** (exit 4): find out first — read the code, run the check
 that settles it — then decide yourself. Record each answer in `<run>/escalations-answered.json` and
 one line in `.review/decisions/escalations.jsonl`; at the pull request levels post them with
@@ -157,11 +166,8 @@ one line in `.review/decisions/escalations.jsonl`; at the pull request levels po
 
 ### What goes to the user
 
-The loop goes on by itself wherever it can name no decision of the user's, and says nothing of how a
-task goes: the user hears of it when it is done. A script that stops for the user says so in a line
-`For the user, <why it is theirs>: <what they decide or do>`; every other stop is the loop's, with
-its next step in the line `The loop goes on: …` where the script names one, and is done without a
-question. Where no script speaks, the same list holds. The user is asked, or told, only this:
+Report only at completion. Handle every stop yourself (`The loop goes on: …`) except
+`For the user, <why>: <action>`. With or without a script, involve the user only for:
 
 - **What should be**, where it is written nowhere — no requirement, exit criterion or case of
   `qa/test-cases.md` says it — or two of them disagree, and the reasonable answers differ noticeably
@@ -171,12 +177,9 @@ question. Where no script speaks, the same list holds. The user is asked, or tol
   one answer.
 - **Beyond what was agreed**: a scope the task did not have, or what cannot be undone — a file
   outside the scope that widens what the task covers, a library the plan does not name, a merge
-  without a check that `/qa` could not make after the loop tried again. Where it serves the
+  without a check still owed here after the second whole `/qa` (step 7). Where it serves the
   product's main goal, recommend the check, not the merge. While a test that sees the defect can be
   written, write it: a merge without the proof of a fix is no question.
-- **The work does not converge**: a script read a circle — the same finding or the same failing case
-  came back after its fixes, or the same red check after the cause the loop found — or you cannot
-  tell what to do next after finding out.
 - **Only they can**: an act no agent may do or can do — the merge at `pr`, moving the checkout below
   the full cycle, reopening a pull request a person closed, their machine, their accounts, an edit
   of `land.conf` after the setup. A conflict with the base branch is theirs below the full cycle; at

@@ -582,7 +582,7 @@ write_body() {
         "$run/meta.json"
     done | jq -sc .)" || return 1
   qa_records="$(qa_records_of "$TASK_ID")" || \
-    fail "a qa.json of $TASK_ID is unreadable or not {task, failures: [{case: TC-nnn}]}, or its "\
+    fail "a qa.json of $TASK_ID is unreadable or not {task, failures: [{case: TC-id}]}, or its "\
 "items do not hold; the line before this one says what"
   qa_asks="$(qa_questions "$TASK_ID")" || return 1
   later="$(qa_after_merge_items "$TASK_ID")" || return 1
@@ -817,6 +817,7 @@ post_run() {
   local run="$1" name head merge_base pr_url findings verdicts inline in_body review_id
   name="$(basename "$run")"
   [ -f "$run/meta.json" ] || refuse "$run has no meta.json — this is not a review run"
+  quota_interrupted "$run" && refuse "incomplete review: retry review.sh with an available client"
   pr_url="$(jq -r '.pr_url // ""' "$run/meta.json")"
   [ -n "$pr_url" ] || \
     refuse "$name was not made on a pull request — review.sh --dry-run, or another level"
