@@ -74,8 +74,21 @@ def run(prompt, folder, model=None, schema=None, tools=True, isolated=False, eff
             and all(providers.exhausted(e) or e == {"type": "turn.failed"} for e in failures)):
         raise providers.Quota("Codex quota reached. Keep the records and restart both arms "
                               "with --provider claude if available.")
-    if done.returncode or not events or events[-1].get("type") != "turn.completed" or any(
-            event.get("type") in ("error", "turn.failed") for event in events):
+    # A capacity reconnect before the first item can recover within the same turn.
+    # A failed turn, an error after work started or a missing completion still fails.
+    pending = False
+    for event in events:
+        kind = event.get("type")
+        if kind == "turn.started":
+            pending = True
+        elif kind in ("item.started", "item.completed", "turn.completed"):
+            pending = False
+        if kind == "error" and pending and set(event) == {"type", "message"} and re.match(
+                r"Reconnecting\b.*\bcapacity\b", str(event["message"]), re.I):
+            continue
+        if kind in ("error", "turn.failed"):
+            raise Incomplete(f"Codex reported a turn error (exit {done.returncode}). Check CLI access.")
+    if done.returncode or not events or events[-1].get("type") != "turn.completed":
         raise Incomplete(f"Codex did not complete its turn (exit {done.returncode}). Check CLI access.")
     items = ordered_items(events)
     if not tools and any(i["type"] not in ("reasoning", "agent_message") for i in items):
