@@ -54,34 +54,30 @@ developer. QA reads the cases and checks the built product as a user.
 
 The scripts are in `CodingStandards/templates/review/lib/`.
 
-1. **Take the task**: the one whose number was given; with words, the open tasks of the tracker they
-   fit, first of all the others, and where none fits, what the words say is the task, its exit
-   criteria in them; with neither, of the open tasks that nothing blocks the one of the highest
-   priority, the first of equals. Write `.review/current-task.json`: `id`, `title`, `category`,
-   `scope` (the paths the work may touch: the code, the tests and the files of `requirements/` it
-   changes), `exit_criteria`. When no task of its epic has started yet, `/groom` the epic first.
-2. **The work**, inside the scope, after reading the requirements of the task and the rules in short
-   of the stack (`CodingStandards/standards/checklists/`), until the project's own checks are green:
-   `.review/gates.sh`. A file outside the scope is a change of the task: ask the user.
-   `requirements/` changes with the code: each point its number and its test, and what you decided
-   where the user said nothing is marked there `Decided by: agent`. Before handing over, write for
-   `/qa` what the change may affect anywhere in the app — every place that uses what it changed, the
-   shared state it touched, what a user could now see differently — and what was checked already.
-3. **Commit and publish**: `land.sh --task-file .review/current-task.json`. It checks the branch,
-   the scope and the checks, commits on `task/<id>`, pushes and opens the pull request.
-4. **Autotests**: `autotests.sh --task-file .review/current-task.json`: the project's checks, where
-   no record says they are green on this work, and the end-to-end tests where the change reaches the
-   app (`E2E_PATHS`). On red, repair as in step 6. Restore or replace a missing device.
-5. **Review**: `review.sh --task-file .review/current-task.json`. It reads the pull request's
-   change, runs no test, posts there, and refuses until the autotests are green on the same work.
-6. **Fix round** until clean. If the accepted count did not fall, find the cause first. Pass the
-   handoff from `review.sh` word for word. For each new defect require the developer to record the
-   expected result and reproduce the defect cheaply with a failing test before editing, then fix,
-   retest and check independent examples. Write what was done for each finding into
-   `<run>/answers.json` — `fixed`, `not-a-problem`, `other-task` or `unsettled`. For `other-task`,
-   name one other open tracker task in `text`. At the pull request levels land changes (step 3) and
-   post answers with `pr-post.sh answers <run>`; then the autotests and the review again (steps 4
-   and 5).
+1. **Take the task** by number. For a request in words, prioritize matching open tasks or use the
+   request itself as task and exit criteria. Without either, take the first highest-priority
+   unblocked open task. Before an epic's first task, `/groom` it. Write `.review/current-task.json`
+   with `id`, `title`, `category`, `scope` (allowed code, test and `requirements/` paths) and
+   `exit_criteria`.
+2. **Work** within scope after reading task requirements and stack rules in
+   `CodingStandards/standards/checklists/`. Ask before touching files outside scope. Update
+   `requirements/` with the code, numbering and testing each point. Mark choices the user left open
+   `Decided by: agent`. Get `.review/gates.sh` green. Before handoff, write for `/qa` every use of
+   what changed across the app, shared state touched, possible visible changes and checks already
+   made.
+3. **Commit and publish** with `land.sh --task-file .review/current-task.json`. It verifies branch,
+   scope and checks, commits on `task/<id>`, pushes and opens the pull request.
+4. **Autotests** via `autotests.sh --task-file .review/current-task.json`. Run project checks unless
+   already green on this work, and end-to-end tests for app changes (`E2E_PATHS`). Restore or
+   replace missing devices. Fix failures as in step 6.
+5. **Review** via `review.sh --task-file .review/current-task.json`. It requires green autotests on
+   this work, reads the pull request diff and posts there without running tests.
+6. **Fix until clean.** If the accepted count did not fall, diagnose first. Relay the `review.sh`
+   handoff verbatim. For each new defect have the developer record the expected result, reproduce
+   cheaply with a failing test before editing, fix, retest and check independent examples. Record
+   each response in `<run>/answers.json` as `fixed`, `not-a-problem`, `other-task` (name one other
+   open tracker task in `text`) or `unsettled`. At pull request levels repeat step 3 and post via
+   `pr-post.sh answers <run>`. Repeat steps 4–5.
 7. **Check as the user**: `/qa`, once the review is clean or its escalations are answered or wait
    for the user; then `pr-post.sh qa <qa-dir>`, which says what each thing `/qa` left needs and
    whose it is. A case that fails is a defect to fix, never a question: repair as in step 6, then
