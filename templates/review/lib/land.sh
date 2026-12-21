@@ -156,7 +156,6 @@ if [ -n "$RUN_DIR" ]; then
   run_is_complete "$RUN_DIR"
   run_reviewed_this_tree "$RUN_DIR" "$TASK_FILE" "$CURRENT_FINGERPRINT"
   run_e2e_passed "$RUN_DIR" "$CURRENT_FINGERPRINT"
-  OPEN_AT_REVIEW="$(tracker_tasks open)"
   run_has_no_findings "$RUN_DIR"
   run_escalations_answered "$RUN_DIR"
   # The threshold comes from the run that produced these verdicts, so landing can
@@ -779,7 +778,7 @@ fi
 "before landing"
 if [ -n "$RUN_DIR" ]; then
   marks_checked_by_run "$RUN_DIR"
-  [ "$OPEN_AT_REVIEW" = "$(tracker_tasks open)" ] || run_has_no_findings "$RUN_DIR"
+  run_has_no_findings "$RUN_DIR"
 fi
 
 # The one branch this script may create. `git switch -c` starts from HEAD and

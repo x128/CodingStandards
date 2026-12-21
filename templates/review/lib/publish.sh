@@ -756,8 +756,8 @@ MERGE_ARGUMENTS=(--repo "$REPOSITORY" --squash --match-head-commit "$HEAD_COMMIT
                  --body "$(squash_trailers "$TASK_FILE" "$PR_URL")")
 [ "$BRANCH" != "task/$TASK_ID" ] || MERGE_ARGUMENTS+=(--delete-branch)
 
+run_has_no_findings "$RUN"
 if [ "$TRACKER_AT_REVIEW" != "$(git hash-object TASK_TRACKER.md 2>/dev/null || echo missing)" ]; then
-  run_has_no_findings "$RUN"
   qa_left_nothing_open "$TASK_ID" "refs/remotes/$REMOTE/$BASE"
 fi
 if ! MERGE_OUTPUT="$(gh pr merge "$PR_URL" "${MERGE_ARGUMENTS[@]}" 2>&1)"; then

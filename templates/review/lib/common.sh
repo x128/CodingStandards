@@ -2300,8 +2300,14 @@ JQ_DESTINATION='def destination($task; $open):
 '
 # A reviewer can omit a finding in reliance on a transfer from an earlier review.
 transfers_still_open() {
-  json_holds --argjson open "$(tracker_tasks open)" \
-    '((.transfers // []) - $open | length) == 0' "$1/meta.json"
+  local records row prior
+  records="$(jq -ce 'if has("transfers") then .transfers | arrays else [] end' "$1/meta.json")" \
+    || return 1
+  [ "$records" != '[]' ] || return 0
+  while IFS= read -r row; do
+    prior="$(jq -er '.run | strings' <<<"$row")" || return 1
+    json_holds --argjson now "$(review_moves "$prior")" '.moves == $now' <<<"$row" || return 1
+  done < <(jq -c '.[]' <<<"$records")
 }
 review_moves() {
   local run="$1"
@@ -3265,7 +3271,7 @@ run_has_no_findings() {
   threshold="$(jq -r '.threshold // "major"' "$run/meta.json")"
   count="$(require_array_length "$run/approved.json")" || \
     refuse 4 "approved.json is unreadable — refusing to assume it is empty"
-  transfers_still_open "$run" || refuse 4 "an earlier transfer lost its destination — review again"
+  transfers_still_open "$run" || refuse 4 "an earlier transfer changed — review again"
   count=$((count - $(review_moves "$run" | jq length)))
   [ "$count" -eq 0 ] || refuse 4 "$count accepted finding(s) at or above $threshold are unresolved"
 }

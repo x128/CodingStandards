@@ -544,7 +544,7 @@ start_run review "$(jq -n --arg threshold "$THRESHOLD" --arg models "$MODELS" \
   --arg reviewer "$REVIEWER_CMD" --arg maintainer "$MAINTAINER_CMD" \
   --arg review_kind "$REVIEW_KIND" --argjson changed "$CHANGED_LINES" \
   --argjson since_full "$SINCE_FULL_LINES" --argjson whole "$WHOLE_LINES" \
-  --argjson transfers "$(jq -c '[.[] | .moves[]?.task] | unique' <<<"${RUNS:-[]}")" \
+  --argjson transfers "$(jq -c '[.[] | select(.moves | length > 0) | {run,moves}]' <<<"${RUNS:-[]}")" \
   --arg autotests "$(basename "$AUTOTESTS")" \
   --argjson gates "$(jq -c '.gates' "$AUTOTESTS/meta.json")" \
   '{threshold: $threshold, transfers: $transfers, review_kind: $review_kind, changed_lines: $changed,
