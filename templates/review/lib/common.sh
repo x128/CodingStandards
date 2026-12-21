@@ -3688,6 +3688,7 @@ qa_left_nothing_open() {
     def left: (.counts.unproven // 0) + not_checked;
     def open_items: [.items[]? | select(.verdict == "unproven" or .verdict == "not_checked")];
     def by_counts: (.items | type) != "array" or (open_items | length) == 0;
+    def distinct_ids: (.items | unique_by(.id) | length) == (.items | length);
     def transferred($previous):
       . as $item
       | (.cause == "environment" or .cause == "unchanged")
@@ -3704,7 +3705,8 @@ qa_left_nothing_open() {
     | .[$from:] | to_entries[] | .key as $at | .value | select(left > 0)
     | if $at == 0 and .whole and ($previous != null)
          and ($previous.run as $run | all($accepted[]; . != $run))
-         and (open_items | length) == left and (.items | unique_by(.id) | length) == (.items | length)
+         and (open_items | length) == left and distinct_ids
+         and ($previous | (.items | type) == "array" and distinct_ids)
       then reduce (open_items[] | select(transferred($previous))) as $m (.;
              .counts[$m.verdict] -= 1 | .items |= map(select(.id != $m.id)))
       else . end
