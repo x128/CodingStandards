@@ -1600,9 +1600,9 @@ tracker_tasks() {
   awk -v open="${1:-}" '
     function keep() {
       if (id == "" || (open != "" && (closed || id == "T-000"))) return
-      if (open == "qa") printf "%s", refs; else print id
+      if (open == "receipts") printf "%s", refs; else print id
     }
-    open == "qa" && /^- QA / { refs = refs id " " $0 "\n" }
+    open == "receipts" && /^- (QA|Review) / { refs = refs id " " $0 "\n" }
     /^### / { keep(); id = ""; refs = ""; closed = 0
               line = substr($0, 5); at = index(line, ": ")
               if (at > 1) id = substr(line, 1, at - 1); next }
@@ -2313,17 +2313,20 @@ review_moves() {
   local run="$1"
   [ -s "$run/answers.json" ] && [ -s "$run/approved.json" ] || { echo '[]'; return; }
   jq -ce --argjson open "$(tracker_tasks open)" --slurpfile meta "$run/meta.json" \
+    --arg name "${run##*/}" --argjson taken "$(tracker_tasks receipts)" \
     --slurpfile answers "$run/answers.json" "$JQ_DESTINATION"'
     select(($answers | length) == 1 and ($answers[0] | type) == "array")
     | ($meta[0].task | strings | select(length > 0)) as $task
     | . as $all
     | [.[] | .finding_id as $id
+       | select(.severity == "major" or .severity == "minor" or .severity == "nit")
        | select(($id | type) == "string" and ($id | length) > 0)
        | select(([$all[] | select(.finding_id == $id)] | length) == 1)
        | ([$answers[0][] | select(.finding_id == $id)] | select(length == 1) | .[0]) as $a
        | select($a.answer == "other-task")
        | ([$a.text | strings | scan("\\bT-[0-9]+\\b")] | unique | select(length == 1)
           | .[0] | destination($task; $open)) as $to
+       | select(($taken | index($to + " - Review " + $name + ": " + $id)) != null)
        | {id: $id, task: $to, answer: $a.text, file: .finding.file, evidence: .finding.evidence}]' "$run/approved.json" 2>/dev/null || echo '[]'
 }
 
@@ -3700,7 +3703,7 @@ qa_left_nothing_open() {
   open="$(printf '%s' "$records" | jq -r \
     --argjson after "${landed_at:-0}" --argjson accepted "${accepted:-[]}" \
     --arg task "$task_id" --argjson tracker "$(tracker_tasks open)" \
-    --argjson taken "$(tracker_tasks qa)" \
+    --argjson taken "$(tracker_tasks receipts)" \
     "$JQ_NOT_CHECKED$JQ_LANDED_SINCE$JQ_DESTINATION"'
     def left: (.counts.unproven // 0) + not_checked;
     def open_items: [.items[]? | select(.verdict == "unproven" or .verdict == "not_checked")];

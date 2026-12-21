@@ -76,8 +76,9 @@ The scripts are in `CodingStandards/templates/review/lib/`.
 6. **Fix until clean.** If the accepted count did not fall, diagnose first. Relay the `review.sh`
    handoff verbatim. For each new defect have the developer record the expected result, reproduce
    cheaply with a failing test before editing, fix, retest and check independent examples. Record
-   each response in `<run>/answers.json` as `fixed`, `not-a-problem`, `other-task` (name one other
-   open tracker task in `text`) or `unsettled`. At pull request levels repeat step 3 and post via
+   each response in `<run>/answers.json` as `fixed`, `not-a-problem`, `other-task` or `unsettled`.
+   For `other-task` (never a blocker), name one other open task in `text` and record
+   `- Review <run name>: <finding id>` there. At pull request levels repeat step 3 and post via
    `pr-post.sh answers <run>`. Repeat steps 4–5.
 7. **Check as the user**: `/qa`, once the review is clean or its escalations are answered or wait
    for the user; then `pr-post.sh qa <qa-dir>`, which says what each thing `/qa` left needs and
