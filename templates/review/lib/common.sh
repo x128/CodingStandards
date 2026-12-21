@@ -1598,8 +1598,12 @@ case_tasks() {
 # the tracker's example, T-000.
 tracker_tasks() {
   awk -v open="${1:-}" '
-    function keep() { if (id != "" && !(open != "" && (closed || id == "T-000"))) print id }
-    /^### / { keep(); id = ""; closed = 0
+    function keep() {
+      if (id == "" || (open != "" && (closed || id == "T-000"))) return
+      if (open == "qa") printf "%s", refs; else print id
+    }
+    open == "qa" && /^- QA / { refs = refs id " " $0 "\n" }
+    /^### / { keep(); id = ""; refs = ""; closed = 0
               line = substr($0, 5); at = index(line, ": ")
               if (at > 1) id = substr(line, 1, at - 1); next }
     id != "" && /\*\*Status\*\*/ && /(✅|❌|[Dd]one|[Cc]ancel)/ { closed = 1 }
@@ -3690,6 +3694,7 @@ qa_left_nothing_open() {
   open="$(printf '%s' "$records" | jq -r \
     --argjson after "${landed_at:-0}" --argjson accepted "${accepted:-[]}" \
     --arg task "$task_id" --argjson tracker "$(tracker_tasks open)" \
+    --argjson taken "$(tracker_tasks qa)" \
     "$JQ_NOT_CHECKED$JQ_LANDED_SINCE$JQ_DESTINATION"'
     def left: (.counts.unproven // 0) + not_checked;
     def open_items: [.items[]? | select(.verdict == "unproven" or .verdict == "not_checked")];
@@ -3700,7 +3705,9 @@ qa_left_nothing_open() {
       | (.cause == "environment" or .cause == "unchanged")
         and (.reason | type == "string" and test("\\S"))
         and any(.task | destination($task; $tracker); true)
-        and ([$previous | open_items[] | select(.id == $item.id)] | length) == 1;
+        and .required == false
+        and ($taken | index($item.task + " - QA " + $task + ": " + $item.id)) != null
+        and any($previous | open_items[]; .id == $item.id and .required == false);
     def left_before($id):
       by_counts or ((.run as $run | all($accepted[]; . != $run))
                     and any(open_items[]; .id == $id));

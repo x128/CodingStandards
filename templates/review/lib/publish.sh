@@ -503,7 +503,7 @@ jq -e --arg url "$PR_URL" '.pr_url == $url' "$RUN/pr-review.json" >/dev/null 2>&
   refuse M1 "$(basename "$RUN") is not posted on $PR_URL — publish.sh alone sends it, with "\
 "everything owed, in order"
 run_e2e_passed "$RUN" "$FINGERPRINT"
-OPEN_AT_REVIEW="$(tracker_tasks open)"
+TRACKER_AT_REVIEW="$(git hash-object TASK_TRACKER.md 2>/dev/null || echo missing)"
 run_has_no_findings "$RUN"
 run_escalations_answered "$RUN"
 criteria_verified "$TASK_FILE"
@@ -756,7 +756,7 @@ MERGE_ARGUMENTS=(--repo "$REPOSITORY" --squash --match-head-commit "$HEAD_COMMIT
                  --body "$(squash_trailers "$TASK_FILE" "$PR_URL")")
 [ "$BRANCH" != "task/$TASK_ID" ] || MERGE_ARGUMENTS+=(--delete-branch)
 
-if [ "$OPEN_AT_REVIEW" != "$(tracker_tasks open)" ]; then
+if [ "$TRACKER_AT_REVIEW" != "$(git hash-object TASK_TRACKER.md 2>/dev/null || echo missing)" ]; then
   run_has_no_findings "$RUN"
   qa_left_nothing_open "$TASK_ID" "refs/remotes/$REMOTE/$BASE"
 fi
