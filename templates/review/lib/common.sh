@@ -2294,6 +2294,11 @@ JQ_DESTINATION='def destination($task; $open):
   select(type == "string" and test("^T-[0-9]+$"))
   | . as $id | select(($task | split("+") | index($id)) == null and ($open | index($id)) != null);
 '
+# A reviewer can omit a finding in reliance on a transfer from an earlier review.
+transfers_still_open() {
+  json_holds --argjson open "$(tracker_tasks open)" \
+    '((.transfers // []) - $open | length) == 0' "$1/meta.json"
+}
 review_moves() {
   local run="$1"
   [ -s "$run/answers.json" ] && [ -s "$run/approved.json" ] || { echo '[]'; return; }
@@ -3256,6 +3261,7 @@ run_has_no_findings() {
   threshold="$(jq -r '.threshold // "major"' "$run/meta.json")"
   count="$(require_array_length "$run/approved.json")" || \
     refuse 4 "approved.json is unreadable — refusing to assume it is empty"
+  transfers_still_open "$run" || refuse 4 "an earlier transfer lost its destination — review again"
   count=$((count - $(review_moves "$run" | jq length)))
   [ "$count" -eq 0 ] || refuse 4 "$count accepted finding(s) at or above $threshold are unresolved"
 }

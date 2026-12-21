@@ -504,7 +504,7 @@ review_kind() {
   [ -n "$TASK_ID" ] && [ -z "$BASE" ] && [ -n "$WORK_TREE" ] && [ -n "$DIFF_FROM_COMMIT" ] \
     && [ "$FULL_REVIEW_AFTER" -gt 0 ] || return 0
   before="$(printf '%s' "$RUNS" | jq -r '[.[] | select(.reviewed)] | last | .run // ""')"
-  [ -n "$before" ] || return 0
+  [ -n "$before" ] && transfers_still_open "$before" || return 0
   while IFS= read -r run; do
     if [ "$(jq -r '.review_kind // "full"' "$run/meta.json" 2>/dev/null)" != fix ]; then
       full="$run"
@@ -544,9 +544,10 @@ start_run review "$(jq -n --arg threshold "$THRESHOLD" --arg models "$MODELS" \
   --arg reviewer "$REVIEWER_CMD" --arg maintainer "$MAINTAINER_CMD" \
   --arg review_kind "$REVIEW_KIND" --argjson changed "$CHANGED_LINES" \
   --argjson since_full "$SINCE_FULL_LINES" --argjson whole "$WHOLE_LINES" \
+  --argjson transfers "$(jq -c '[.[] | .moves[]?.task] | unique' <<<"${RUNS:-[]}")" \
   --arg autotests "$(basename "$AUTOTESTS")" \
   --argjson gates "$(jq -c '.gates' "$AUTOTESTS/meta.json")" \
-  '{threshold: $threshold, review_kind: $review_kind, changed_lines: $changed,
+  '{threshold: $threshold, transfers: $transfers, review_kind: $review_kind, changed_lines: $changed,
     since_full_lines: $since_full, whole_lines: $whole, models: $models, reviewer: $reviewer,
     maintainer: $maintainer, autotests: $autotests, gates: $gates}')"
 cp "$AUTOTESTS/gates.json" "$RUN_DIR/gates.json" \
