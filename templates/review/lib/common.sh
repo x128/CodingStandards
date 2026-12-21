@@ -101,7 +101,10 @@ skill_folder() {
 link_skills() {
   local here="$1" folder source name
   folder="$(skill_folder)"
-  [ -f "$here/.agents/skills/next/SKILL.md" ] || return 1
+  if [ ! -f "$here/.agents/skills/next/SKILL.md" ]; then
+    echo "   $here has no next skill; its workflow cannot be linked"
+    return 0
+  fi
   if [ -L "${folder%/*}" ]; then
     echo "   check $folder manually: its parent is a symlink"
     return 0

@@ -267,7 +267,6 @@ for file in ${MOVED[@]+"${MOVED[@]}"}; do
 done
 # The skills: a folder of links to them in the project follows what the standards have.
 skills_at() { git -C "$HERE" ls-tree --name-only "$1:.agents/skills" 2>/dev/null | grep -v '\.md$'; }
-link_skills "$HERE" || die "could not link skills"
 for folder in .agents/skills .claude/skills; do
   [ ! -L "${folder%/*}" ] && [ ! -L "$folder" ] || continue
   links="$(find "$folder" -maxdepth 1 -type l -lname "../../$HERE/.agents/skills/*" 2>/dev/null)"
@@ -281,6 +280,7 @@ for folder in .agents/skills .claude/skills; do
         && CARRIED+=("$folder/$skill"); }
   done < <(comm -13 <(skills_at "$OLD" | sort) <(skills_at "$NEW" | sort))
 done
+link_skills "$HERE" || die "could not link skills"
 DROPPED="$(cd "$HERE" && changed_names --diff-filter=D "$OLD" "$NEW" -- \
   templates/review/project templates/agents 2>/dev/null \
   | grep -v -e '/REVIEW_POLICY\.md$' -e '^templates/review/project/agents\.conf$')"

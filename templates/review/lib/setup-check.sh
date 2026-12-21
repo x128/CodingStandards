@@ -131,7 +131,7 @@ check_skill() {
     [ "$file" -ef "$HERE/.agents/skills/${1##*/}/SKILL.md" ] || missing "$entry points outside the standards"
   fi
 }
-if [ ! -d "$SKILLS" ] || [ ! -d "$HERE/.agents/skills" ]; then
+if [ ! -d "$SKILLS" ] || [ ! -f "$HERE/.agents/skills/next/SKILL.md" ]; then
   check_skill "$SKILLS/next"
 else
   for source in "$HERE"/.agents/skills/*/SKILL.md; do
