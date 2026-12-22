@@ -109,9 +109,9 @@ makes the update itself between two tasks, unless you said to keep the version; 
 says that there is a newer one. Its first run in a clone turns on the hooks of the standards' copy
 (`CodingStandards/.githooks`): from then on the submodule's commit moved by hand, with a checkout or
 a pull inside it or with `git submodule update --remote`, carries the templates too. A project whose
-revision of the standards has no `update.sh` there yet runs `git submodule update --remote
-CodingStandards` first and does not commit that move: a move that is committed leaves the program
-nothing to carry.
+revision of the standards has no `update.sh` there yet runs
+`git submodule update --remote CodingStandards` first and does not commit that move: a move that is
+committed leaves the program nothing to carry.
 
 ## Structure
 
