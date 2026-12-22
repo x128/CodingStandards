@@ -89,9 +89,19 @@ cmp -s .review/e2e.sh "$HERE/templates/review/project/e2e.sh" \
 check_delivery_permissions() {
   if [ -d .claude/skills ] && [ -f .review/land.conf ] \
      && [ "$(landing_level .review/land.conf)" = merge ] && [ -f "$LIB_DIR/permissions.py" ]; then
-    if [ "$(git show HEAD:.review/land.conf 2>/dev/null | grep -E '^LANDING=' | tail -1)" = LANDING=merge ]; then
+    local committed
+    committed="$(mktemp)" || return 1
+    git show HEAD:.review/land.conf >"$committed" 2>/dev/null || :
+    local level
+    level="$(landing_level "$committed")"
+    rm -f "$committed"
+    if [ "$level" = merge ]; then
       echo "── installing Claude permissions for the full delivery cycle"
-      python3 "$LIB_DIR/permissions.py" --install || echo "── Claude delivery still needs setup step 6"
+      if python3 "$LIB_DIR/permissions.py" --install; then
+        echo "── include changed .claude/settings.json and .review/command-guard.py in the update and restart Claude"
+      else
+        echo "── Claude delivery still needs setup step 6"
+      fi
     else
       python3 "$LIB_DIR/permissions.py" || echo "── finish setup step 6 before delivery"
     fi

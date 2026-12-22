@@ -11,7 +11,7 @@ SECRET = re.compile(r"(^|/)(\.env(?!\.example$)(?:\.[\w.-]+)?|\.ssh|\.aws|\.netr
 POLICY = re.compile(r"\.(review/(land\.conf|command-guard\.py)|git/(hooks|config)|"
                     r"claude/settings(\.local)?\.json)")
 READ = {"status", "diff", "show", "log", "rev-parse", "ls-files", "ls-remote", "merge-base",
-        "describe", "blame"}
+        "describe", "blame", "rev-list", "ls-tree", "show-ref"}
 
 
 def stop(reason):
@@ -74,11 +74,11 @@ def check_command(words):
             stop("Secret access requires the owner")
         return
     while len(words) > 1 and words[1].startswith("-"):
-        if words[1] == "--no-pager":
+        if words[1] in ("--no-pager", "--literal-pathspecs"):
             del words[1]
         elif words[1] == "-C" and len(words) >= 4 and (
                 Path(words[2]).resolve() == Path.cwd().resolve()
-                or (words[2] == "CodingStandards" and words[3] in READ)):
+                or words[3] in READ):
             del words[1:3]
         else:
             stop("Use the configured repository and Git options")

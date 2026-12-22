@@ -9051,11 +9051,26 @@ tool_call() (
   jq -nc --arg command "$1" '{tool_name:"Bash",tool_input:{command:$command}}' \
     | CLAUDE_PROJECT_DIR="$PWD" sh -c "$guard_command"
 )
+holds "allow a fast-forward merge" tool_call "git merge --ff-only origin/main"
+holds "keep direct commits off main" not tool_call "git commit -m probe"
+holds "keep policy edits with the owner" not tool_call "echo LANDING=off > .review/land.conf"
+holds "do not read credentials" not tool_call "cat .env"
 holds "read a project issue without a prompt" tool_call "gh issue view 2 --repo example/project"
 holds "read the configured private tracker" tool_call "git config --get standards.issues"
 holds "a branch from before setup can still fast-forward" tool_call "git pull --ff-only"
 holds "and still rejects a forced push" not tool_call "git push --force"
 mv "$WORK/guard.py" "$whole/.review/command-guard.py" || fail_setup "restore guard"
+(
+  cd "$whole" || exit 1
+  remote="$WORK/setup/remote.git"
+  git init -q --bare "$remote" && git remote add origin "$remote" &&
+    git push -q origin HEAD:refs/heads/task &&
+    not git push -q origin HEAD:refs/heads/main 2>"$WORK/refused" &&
+    grep -q 'Use a pull request for refs/heads/main' "$WORK/refused"
+) || fail_setup "only the task branch can be published"
+printf '{"permissions":{"ask":["Bash(gh issue view:*)"]}}\n' >"$whole/.claude/settings.local.json"
+setup_check "a local prompt can stop issue reads" 3 "settings.local.json: ask blocks" "$whole"
+rm "$whole/.claude/settings.local.json"
 printf '{"permissions":{"ask":["Bash(git add:*)","Bash(gh pr merge:*)"]}}\n' \
   >"$whole/.claude/settings.json"
 setup_check "full delivery with Git prompts is incomplete" 3 "ask blocks Bash(git add:*)" "$whole"

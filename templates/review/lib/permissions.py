@@ -34,13 +34,16 @@ COMMANDS = ("git status", "git diff", "git log", "git show", "git rev-parse", "g
             "git ls-remote", "git merge-base", "git describe", "git blame",
             "gh pr view", "gh pr list", "gh pr checks", "gh pr create", "gh pr merge",
             "gh pr diff", "gh pr ready", "gh pr edit", "gh pr comment", "gh auth status", "gh repo view",
-            "git restore --staged", "git stash list", "git worktree list", "gh run watch", "gh run rerun --failed",
+            "git restore --staged", "git stash list", "git stash show", "git worktree list",
+            "git worktree add", "git rev-list", "git ls-tree", "git show-ref", "gh run watch", "gh run rerun --failed",
             "git config --get standards.issues",
             "git config --get user.name", "git config --get user.email", "gh issue view", "gh issue list", "gh run view", "gh run list")
 
-SCRIPTS = ("setup-check", "autotests", "review", "land", "publish", "pr-post", "device", "stop", "standards-issue")
-ROUTINE = ("git -C", "git --no-pager") + COMMANDS + tuple(f"{prefix}CodingStandards/templates/review/lib/{name}.sh"
-                           for prefix in ("", "./") for name in SCRIPTS)
+SCRIPTS = ("setup-check", "autotests", "review", "land", "publish", "pr-post", "device", "stop", "number", "standards-issue")
+PATHS = (".review/gates.sh", "CodingStandards/update.sh",
+         *(f"CodingStandards/templates/review/lib/{name}.sh" for name in SCRIPTS))
+ROUTINE = ("git -C", "git --no-pager", "git --literal-pathspecs") + COMMANDS + tuple(
+    prefix + path for prefix in ("", "./") for path in PATHS)
 GRANTS = [f"Bash({name}:*)" for name in ROUTINE]
 TEMPLATE = json.loads((PROJECT/"settings.example.json").read_text())["permissions"]
 PROTECT = TEMPLATE["ask"]
@@ -117,7 +120,7 @@ def problems(data, hook):
     else:
         check = runpy.run_path(str(PROJECT/GUARD.name))["check"]
         # Commit and merge depend on the active branch and index. Exercise those in selftest.
-        for command in COMMANDS:
+        for command in COMMANDS + PATHS:
             if command in ("git commit", "git merge"):
                 continue
             try:
@@ -135,8 +138,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--install", action="store_true")
     args = parser.parse_args()
-    levels = re.findall(r"^\s*LANDING=(\w+)", Path(".review/land.conf").read_text(), re.M)
-    if levels != ["merge"]:
+    levels = re.findall(r"^[ \t]*LANDING=([^#\n]*)", Path(".review/land.conf").read_text(), re.M)
+    if not levels or levels[-1].strip().strip("\"'") != "merge":
         raise ValueError("only for LANDING=merge")
     hook = Path(subprocess.check_output(["git", "rev-parse", "--git-path", "hooks/pre-push"],
                                         text=True).strip())
@@ -168,6 +171,8 @@ def main():
             retained = {r for r in stock if not conflicts(r)}
             if stock.issubset(rules) or (OLD_HOOK in hooks and retained.issubset(rules)):
                 p[key] = [r for r in rules if r not in stock]
+        if BROAD.intersection(p.get("allow", [])):
+            print("Replacing blanket Git and GitHub grants with the commands for delivery.")
         p["allow"] = [r for r in p.get("allow", []) if r not in BROAD]
         for key, rules in (("allow", GRANTS), ("ask", PROTECT), ("deny", SECRETS)):
             items = p.setdefault(key, [])
