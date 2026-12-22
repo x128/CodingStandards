@@ -175,7 +175,8 @@ def stopped_by(answer):
 
 def asked_thrice(question):
     """The answer that two of three agree with: near the line one answer falls on either side."""
-    path = None if os.environ.get("OVERFIT_CMD") else providers.checkpoint("overfit", question, SCHEMA)
+    path = None if os.environ.get("OVERFIT_CMD") else providers.checkpoint(
+        "overfit", question, SCHEMA, providers.claude_model())
     answers = json.loads(path.read_text()) if path and path.exists() else {}
     with concurrent.futures.ThreadPoolExecutor(3) as pool:
         jobs = {i: pool.submit(model, question, SCHEMA, role=f"reader {i}", identify=True)

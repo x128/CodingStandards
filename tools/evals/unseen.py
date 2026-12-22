@@ -493,7 +493,8 @@ def main():
         overfit.no_verdict("commit the change first: what is judged is what is merged")
     base = git("merge-base", asked.base, "HEAD")
     # Resume independent checks only for the identical committed change and evidence.
-    inputs = [asked.write, base, git("rev-parse", "HEAD"), str(issue), issue.read_text(),
+    inputs = [asked.write, base, git("rev-parse", "HEAD"), overfit.providers.claude_model(),
+              str(issue), issue.read_text(),
               [(name, pathlib.Path(name).read_text()) for name in asked.evidence]]
     digest = hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
     pending = ROOT / git("rev-parse", "--git-common-dir") / f"pending-checks-{digest}"
