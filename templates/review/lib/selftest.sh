@@ -2495,16 +2495,26 @@ awk 'BEGIN {
   }
   print "<testcase classname=\"AnswerE2E\" name=\"shows42\"><failure/></testcase></testsuite>" }' \
   >"$WORK/big.xml"
-started=$SECONDS
 E2E_REPORT="$WORK/big.xml" \
   e2e_review "a report with megabytes of output is read whole" 7 \
   "app: failed: AnswerE2E.shows42" .review/T-006.json
-if [ $((SECONDS - started)) -le 20 ]; then
-  echo "ok    a report of $(wc -c <"$WORK/big.xml" | tr -d ' ') bytes is read in "\
-"$((SECONDS - started)) s"
+# Time the production reader alone. The review above also starts Git and the harness.
+awk 'BEGIN {
+  print "AnswerE2E.starts\tpassed"
+  for (i = 1; i <= 500; i++) print "Bulk.t" i "\tpassed"
+  print "AnswerE2E.shows42\tfailed"
+}' >"$WORK/expected.tsv"
+if (
+  . "$LIB_DIR/common.sh" || exit 1
+  started=$SECONDS
+  junit_rows "$WORK/big.xml" >"$WORK/big.tsv" || exit 1
+  elapsed=$((SECONDS - started))
+  echo "      JUnit reader: $elapsed s for $(wc -c <"$WORK/big.xml" | tr -d ' ') bytes"
+  [ "$elapsed" -le 20 ] && cmp "$WORK/expected.tsv" "$WORK/big.tsv"
+); then
+  echo "ok    all 502 rows of the large report are read within 20 s"
 else
-  echo "FAIL  a report of $(wc -c <"$WORK/big.xml" | tr -d ' ') bytes took "\
-"$((SECONDS - started)) s"
+  echo "FAIL  the large report was misread or took over 20 s to parse"
   FAILURES=$((FAILURES + 1))
 fi
 
