@@ -9059,6 +9059,8 @@ holds "read a project issue without a prompt" tool_call "gh issue view 2 --repo 
 holds "read the configured private tracker" tool_call "git config --get standards.issues"
 holds "a branch from before setup can still fast-forward" tool_call "git pull --ff-only"
 holds "and still rejects a forced push" not tool_call "git push --force"
+holds "check every command in a multiline call" not tool_call $'git status\ngit commit --amend'
+holds "a second command cannot skip the hook" not tool_call $'pwd\ngit push --no-verify origin main'
 mv "$WORK/guard.py" "$whole/.review/command-guard.py" || fail_setup "restore guard"
 (
   cd "$whole" || exit 1

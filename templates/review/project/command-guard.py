@@ -48,12 +48,13 @@ def check(event):
     if not re.search(r"(^|[;&|/\s])(git|gh)(\s|$)", command):
         return
     # Block unsafe operations. Leave everything else to Claude's own permission mode.
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer = shlex.shlex(command, posix=True, punctuation_chars="();<>|&\n")
+    lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
     lexer.commenters = ""
     words = []
     for token in [*lexer, ";"]:
-        if re.fullmatch(r"[;&|]+", token):
+        if re.fullmatch(r"[;&|()<>\n]+", token):
             if words:
                 check_command(words)
             words = []

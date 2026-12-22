@@ -42,12 +42,15 @@ COMMANDS = ("git status", "git diff", "git log", "git show", "git rev-parse", "g
 SCRIPTS = ("setup-check", "autotests", "review", "land", "publish", "pr-post", "device", "stop", "number", "standards-issue")
 PATHS = (".review/gates.sh", "CodingStandards/update.sh",
          *(f"CodingStandards/templates/review/lib/{name}.sh" for name in SCRIPTS))
-ROUTINE = ("git -C", "git --no-pager", "git --literal-pathspecs") + COMMANDS + tuple(
+READS = tuple(f"git {option} {action}" for option in ("--no-pager", "-C .", "-C CodingStandards")
+              for action in ("status", "diff", "log", "show", "rev-parse"))
+ROUTINE = READS + COMMANDS + tuple(
     prefix + path for prefix in ("", "./") for path in PATHS)
 GRANTS = [f"Bash({name}:*)" for name in ROUTINE]
 TEMPLATE = json.loads((PROJECT/"settings.example.json").read_text())["permissions"]
 PROTECT = TEMPLATE["ask"]
 BROAD = {"Bash(git:*)", "Bash(gh:*)", "Bash(git *)", "Bash(gh *)", "Bash(git)", "Bash(gh)"}
+BROAD.update({"Bash(git -C:*)", "Bash(git --no-pager:*)", "Bash(git --literal-pathspecs:*)"})
 PRIVILEGED = ("git push --force", "git push -f", "git push --mirror", "git push --no-verify",
               "git commit --amend", "git commit --no-verify", "gh pr merge --admin",
               "gh auth status -t", "gh auth status --show-token")
@@ -120,7 +123,7 @@ def problems(data, hook):
     else:
         check = runpy.run_path(str(PROJECT/GUARD.name))["check"]
         # Commit and merge depend on the active branch and index. Exercise those in selftest.
-        for command in COMMANDS + PATHS:
+        for command in READS + COMMANDS + PATHS:
             if command in ("git commit", "git merge"):
                 continue
             try:
