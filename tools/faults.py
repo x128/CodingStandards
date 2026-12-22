@@ -64,7 +64,9 @@ FAULTS = {
         'qa_failures_proven() {\n  return 0\n'),
     "work that is not what was asked is merged": (
         "stops: not what was asked", "publish.sh",
-        '       refuse M11 "the work is not what $TASK_ID asks for: see above" ;;', '       : ;;'),
+        '       refuse M11 "the work is not what $TASK_ID asks for: see above" \\\n'
+        '         loop "do what is not done and decide what is yours, as named above, then run this again" ;;',
+        '       : ;;'),
     "a red test does not stop the review": (
         "stops: a red test", "e2e-gate.sh", '     elif ($red | length) > 0 then "red"',
         '     elif false then "red"'),

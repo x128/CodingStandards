@@ -164,11 +164,17 @@ its next step in the line `The loop goes on: …` where the script names one, an
 question. Where no script speaks, the same list holds. The user is asked, or told, only this:
 
 - **What should be**, where it is written nowhere — no requirement, exit criterion or case of
-  `qa/test-cases.md` says it — or two of them disagree, and the reasonable answers differ noticeably
-  in what the user gets. One reasonable answer is no question: take it, write it where it belongs,
-  say it in the report. A behaviour that is written is no question: a defect against it is fixed, or
-  goes to a task (step 7). The look and place of an element a licence or a store demands is never
-  one answer.
+  `qa/test-cases.md` says it — or two of them disagree, and one of these holds: the user said that
+  they will decide it, or asked to be shown it first; the reasonable answers differ noticeably in
+  what they get with this very merge, and neither what is written nor how the product already works
+  speaks for one of them; it cannot be changed cheaply after the merge — the format of stored data,
+  a deletion, something sent outside, money, a licence; or it is the look or the place of an element
+  that a licence or a store demands. Any other is no question, also where an agent noted in the task
+  or the change that the user is to confirm it: take the reasonable answer, write it into the
+  requirement or the task as `Decided by: agent`, with where the user will see it and which task
+  shows it, and say it in one line of the report. The check before the merge goes by the same rule.
+  A behaviour that is written is no question: a defect against it is fixed, or goes to a task (step
+  7).
 - **Beyond what was agreed**: a scope the task did not have, or what cannot be undone — a file
   outside the scope that widens what the task covers, a library the plan does not name, a merge
   without a check that `/qa` could not make after the loop tried again. Where it serves the
@@ -197,6 +203,13 @@ already did; what stands still until they answer, and what goes on meanwhile. It
 While it is open the loop does every step and task that does not depend on the answer, and a later
 message names the question in one line instead of asking again. A count, a second failure or a red
 check alone is never a question.
+
+Where another session or agent stands between you and the user, hand it a decision, never a ready
+message: what is decided, what changes for the user by it and where they will see it, why you cannot
+decide it, what is done until they answer; decisions that do not hang together go apart. The one
+that speaks with the user holds each against the list above, whatever the sender calls it: what does
+not fit, it answers itself; what fits, it asks anew with `/write`, one at a time. The answer goes
+back to the sender.
 
 Never a question: an agent's miss, where a script's line names the user too — what the loop itself
 made wrong in this task, against a requirement, a fact or a script's output; a second agent confirms

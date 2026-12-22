@@ -25,7 +25,8 @@ Usage, on the committed change: tools/evals/unseen.py <issue.md> [--base <revisi
 Passes where two of the three are right after the change and more than before it, or as many where
 it makes the agents' texts shorter, and no neighbour is wrong that was right. Exit 0: passed, and
 kept in the git folder for this tree, where the hook by-self-improve.sh looks before `gh pr merge`;
-3: it fits one case; 1: no verdict.
+3: it fits one case, or is not what was asked; 4: the issue leaves a question for whoever asked;
+1: no verdict.
 """
 import argparse
 import concurrent.futures

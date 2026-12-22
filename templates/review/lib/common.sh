@@ -2995,8 +2995,9 @@ qa_question() {
   else
     turn user:what-should-be "$seen no requirement, exit criterion or case says what should "\
 "happen: ask it once, in their words; the task does not wait for the answer unless one of its "\
-"own criteria does. Where one answer is reasonable it is no question: the loop takes it, writes "\
-"it into the case or the requirement, and lists it in decided.json beside the /qa record, "\
+"own criteria does. Where it is not theirs by /next, \"What goes to the user\", it is no "\
+"question: the loop decides it, writes it into the case or the requirement, and lists it in "\
+"decided.json beside the /qa record, "\
 "[{\"what\": <as /qa wrote it>, \"written\": <where>}]"
   fi
 }

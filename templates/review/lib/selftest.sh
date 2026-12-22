@@ -2971,7 +2971,7 @@ says "the question is asked once, and holds nothing" \
 says "the task waits for the answer only where one of its own criteria does" \
   "the task does not wait for the answer unless one of its own criteria does"
 never_says "a question is not a thing that passed" "nothing: every item passed"
-says "one the loop can decide is no question" "Where one answer is reasonable it is no question"
+says "one the loop can decide is no question" "it is no question: the loop decides it"
 qa_record T-026 decided "{\"failures\": [], $double_tap}"
 printf '[{"what": "a double tap on a shelf opens it twice", "written": "qa/test-cases.md"}]' \
   >.review/runs/0-qa-T-026-decided/decided.json
@@ -5461,8 +5461,24 @@ publish "work that is not what was asked is not merged" 3 "M11: the work is not 
 says "and what it did otherwise is named" "otherwise  the order" "$WORK/publish.log"
 says "and that the rest is proposed before the merge" "proposed before the merge as a task of its own" \
   "$WORK/publish.log"
+says "what is not done is the loop's to do" \
+  "   The loop goes on: do what is not done and decide what is yours" "$WORK/publish.log"
+never_says "and no line turns to the user" "For the user" "$WORK/publish.log"
 asked_is unanswered
 publish "nor is one with a question nobody answered" 3 "unanswered the order" --check
+says "which is the user's to answer" \
+  "   For the user, what should be: answer what waits for an answer above" "$WORK/publish.log"
+never_says "and no line says that the loop goes on without it" "The loop goes on" "$WORK/publish.log"
+asked_is undecided
+publish "a question the agent may decide holds the merge until it is written down" 3 \
+  "YOURS TO DECIDE — 1" --check
+never_says "and goes to nobody" "For the user" "$WORK/publish.log"
+jq -n '{asked: [{thing: "a", state: "missing", where: "a"}, {thing: "b", state: "unanswered",
+  where: "b"}]}' >"$ASKED_ANSWER"
+publish "of a thing to do and a question, each has its own step" 3 "NOT DONE — 1" --check
+says "the question too" "WAITS FOR AN ANSWER — 1" "$WORK/publish.log"
+says "and the loop goes on with the first" "   The loop goes on: do what is not done" \
+  "$WORK/publish.log"
 cp .review/task.json "$WORK/task-kept.json"
 jq '.left = [{what: "b", task: "T-9", why: "c", by: "agent"}]' "$WORK/task-kept.json" \
   >.review/task.json

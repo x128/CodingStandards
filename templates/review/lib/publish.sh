@@ -722,7 +722,11 @@ if [ ! -f "$ASKED_PASSED" ]; then
   case $ASKED_EXIT in
     0) mkdir -p "${ASKED_PASSED%/*}" && printf '%s\n' "$ASKED_SAID" >"$ASKED_PASSED" ;;
     3) printf '%s\n' "$ASKED_SAID" >&2
-       refuse M11 "the work is not what $TASK_ID asks for: see above" ;;
+       refuse M11 "the work is not what $TASK_ID asks for: see above" \
+         loop "do what is not done and decide what is yours, as named above, then run this again" ;;
+    4) printf '%s\n' "$ASKED_SAID" >&2
+       refuse M11 "all that $TASK_ID asks for is done, but for a question that is the user's" \
+         user:what-should-be "answer what waits for an answer above" ;;
     *) fail "whether the work is what $TASK_ID asks for is not known; as-asked.py says why above" ;;
   esac
 fi
