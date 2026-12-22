@@ -19,13 +19,9 @@ hooks:
 
 # Next Skill
 
-Runs the task loop on one task at a time — the work, the checks, the review, the fixes, the
-landing — and shows the finished task to the user; or sets the loop up in a project that has none.
-Without a tracker a task is what the user asked. The steps that need judgment live here; the fixed
-ones are scripts: `gates.sh` for the checks, `autotests.sh` for the checks with the end-to-end
-tests, `review.sh` for review and triage, `land.sh` for the commit, `publish.sh` for the push, the
-pull request and the merge, `pr-post.sh` for what the loop writes on the pull request. The loop
-calls them and never does their work by hand.
+Runs the task loop on one task at a time and shows the finished task to the user, or sets the loop
+up in a project that has none. Without a tracker a task is what the user asked. The steps that need
+judgment live here; the fixed ones are scripts, each named in its step.
 
 ## Instructions
 
@@ -46,8 +42,8 @@ Every piece of task work goes through this loop: a task of the tracker, or a wis
 in a sentence. Work already done at the user's request gets no task: it is committed as "Who writes
 to git" says. One task at a time for an agent, and tasks that wait on no other at once, each by an
 agent in a work copy of its own: the work, the autotests, the review, the fixes, the check as the
-user, the landing. The fixed steps are scripts. A script that stops says in its last line what is
-missing and whose turn it is: do what it says, and never do a script's work by hand.
+user, the landing. A script that stops says in its last line what is missing and whose turn it is:
+do what it says, and never do a script's work by hand.
 
 #### Who does what
 
@@ -160,29 +156,26 @@ one line in `.review/decisions/escalations.jsonl`; at the pull request levels po
 The loop goes on by itself wherever it can name no decision of the user's, and says nothing of how a
 task goes: the user hears of it when it is done. A script that stops for the user says so in a line
 `For the user, <why it is theirs>: <what they decide or do>`; every other stop is the loop's, with
-its next step in the line `The loop goes on: …` where the script names one, and is done without a
-question. Where no script speaks, the same list holds. The user is asked, or told, only this:
+its next step in the line `The loop goes on: …`, and is done without a question. With a script or
+without, the user is asked, or told, only this:
 
-- **What should be**, where it is written nowhere — no requirement, exit criterion or case of
-  `qa/test-cases.md` says it — or two of them disagree, and one of these holds: the user said that
-  they will decide it, or asked to be shown it first; the reasonable answers differ noticeably in
-  what they get with this very merge, and neither what is written nor how the product already works
-  speaks for one of them; it cannot be changed cheaply after the merge — the format of stored data,
-  a deletion, something sent outside, money, a licence; or it is the look or the place of an element
-  that a licence or a store demands. Any other is no question, also where an agent noted in the task
-  or the change that the user is to confirm it: take the reasonable answer, write it into the
-  requirement or the task as `Decided by: agent`, with where the user will see it and which task
-  shows it, and say it in one line of the report. The check before the merge goes by the same rule.
-  A behaviour that is written is no question: a defect against it is fixed, or goes to a task (step
-  7).
+- **What should be**, where no requirement, exit criterion or case of `qa/test-cases.md` says it, or
+  two of them disagree, and one of these holds: the user said that they will decide it or want to be
+  shown it first; the reasonable answers differ noticeably in what they get with this very merge,
+  and nothing written or already working speaks for one; it cannot be changed cheaply after the
+  merge — stored data, a deletion, something sent outside, money, a licence; or it is the look or
+  place of an element a licence or a store demands. Any other is no question, also where an agent
+  noted that the user is to confirm it: take the reasonable answer, write it into the requirement or
+  the task as `Decided by: agent`, with where the user will see it and which task shows it, and say
+  it in one line of the report. The check before the merge goes by the same rule. A defect against
+  what is written is fixed, or goes to a task (step 7).
 - **Beyond what was agreed**: a scope the task did not have, or what cannot be undone — a file
   outside the scope that widens what the task covers, a library the plan does not name, a merge
   without a check that `/qa` could not make after the loop tried again. Where it serves the
   product's main goal, recommend the check, not the merge. While a test that sees the defect can be
   written, write it: a merge without the proof of a fix is no question.
-- **The work does not converge**: a script read a circle — the same finding or the same failing case
-  came back after its fixes, or the same red check after the cause the loop found — or you cannot
-  tell what to do next after finding out.
+- **The work does not converge**: a script read a circle — the same finding, failing case or red
+  check came back after its fixes — or you cannot tell what to do next after finding out.
 - **Only they can**: an act no agent may do or can do — the merge at `pr`, moving the checkout below
   the full cycle, reopening a pull request a person closed, their machine, their accounts, an edit
   of `land.conf` after the setup. A conflict with the base branch is theirs below the full cycle; at
@@ -192,24 +185,20 @@ question. Where no script speaks, the same list holds. The user is asked, or tol
 - **The finished task**, at `ADVANCE=ask`.
 
 When the first line of `autotests.sh` says the standards are behind their origin, the run goes on
-and the user is told once, in the task's report: whether to update is theirs. When they say so,
-`CodingStandards/update.sh` makes the update and says what follows. A setting is told by what it
-does, never by its name: "the agent merges a finished task once its checks pass", not
-`LANDING=merge`.
+and the user is told once, in the task's report: whether to update is theirs, and
+`CodingStandards/update.sh` does it. A setting is told by what it does ("the agent merges a finished
+task once its checks pass"), never by its name.
 
 A question says, in this order: what they decide, as two or more actions they can picture; why it is
 theirs — what is written nowhere and where you looked, what it costs, what repeats; what the loop
-already did; what stands still until they answer, and what goes on meanwhile. It is asked once.
-While it is open the loop does every step and task that does not depend on the answer, and a later
-message names the question in one line instead of asking again. A count, a second failure or a red
-check alone is never a question.
+already did; what stands still until they answer, and what goes on meanwhile. It is asked once:
+while it is open the loop does all that does not depend on the answer, and a later message only
+names it in one line. A count, a second failure or a red check alone is never a question.
 
-Where another session or agent stands between you and the user, hand it a decision, never a ready
-message: what is decided, what changes for the user by it and where they will see it, why you cannot
-decide it, what is done until they answer; decisions that do not hang together go apart. The one
-that speaks with the user holds each against the list above, whatever the sender calls it: what does
-not fit, it answers itself; what fits, it asks anew with `/write`, one at a time. The answer goes
-back to the sender.
+To another session or agent that speaks with the user, hand the same as a decision, not as a ready
+message, with what it changes for the user and where they will see it; unrelated ones apart. It
+holds each against this list, whatever the sender says, answers the needless itself, asks the others
+anew with `/write`, one at a time, and sends the answer back.
 
 Never a question: an agent's miss, where a script's line names the user too — what the loop itself
 made wrong in this task, against a requirement, a fact or a script's output; a second agent confirms
@@ -261,9 +250,9 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
 ## Example Usage
 
 ```
-/next --init          # set up .review/ for this project's stack, or bring it up to date
-/next                 # the next task that nothing blocks
-/next T-014           # that task
-/next login errors    # the tasks these words fit first; where none does, this is the task
-/next --dry-run       # run the loop but stop before land.sh commits
+/next --init        # set up or update .review/
+/next               # the next task that nothing blocks
+/next T-014         # that task
+/next login errors  # the task these words fit or say
+/next --dry-run     # stop before the commit
 ```

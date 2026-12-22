@@ -122,8 +122,8 @@ def main():
         no_verdict(diff.stderr.strip() or "there is no task, or no change")
     asked = model(ASK.format(task=task, change=diff.stdout), SCHEMA, "Read,Grep,Glob")["asked"]
     for item in asked:
-        if item["state"] == "undecided" and item.get("question", "none") not in ("none", "the agent's"):
-            item["state"] = "unanswered"
+        if item["state"] in ("unanswered", "undecided") and item.get("question", "none") != "none":
+            item["state"] = "undecided" if item["question"] == "the agent's" else "unanswered"
     left = [item for item in asked if item.get("state") != "done"]
     if not asked:
         no_verdict("the answer names nothing that was asked")
