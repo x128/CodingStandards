@@ -294,12 +294,18 @@ def set_of(folder, issue, of_scripts):
     return waiting[-1] if waiting else None
 
 
+def reader_key(*inputs):
+    """Do not combine independent answers from different model generations."""
+    data = json.dumps([overfit.providers.claude_model(), *inputs])
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
 def write_set(folder, issue, of_scripts, revision):
     end = ".scripts.json" if of_scripts else ".json"
     kept = folder / f"{issue.stem}.{time.strftime('%Y%m%d-%H%M%S')}{end}"
     folder.mkdir(parents=True, exist_ok=True)
     text = issue.read_text()
-    key = hashlib.sha256((revision + text).encode()).hexdigest()
+    key = reader_key(revision, text)
     pending = folder / f"{issue.stem}.{key}.pending"
     cases = unseen_situations(text, revision) if of_scripts else unseen_cases(text, revision, pending)
     kept.write_text(json.dumps(cases, ensure_ascii=False, indent=1) + "\n")
@@ -428,7 +434,7 @@ def why_wrong(folder, issue, resume=False):
                 issue=issue.read_text(), case=json.dumps(case, ensure_ascii=False),
                 records="\n\n".join(f"<record>\n{evals.said_in(record)}\n</record>"
                                     for record in wrong))
-            key = hashlib.sha256(question.encode()).hexdigest()
+            key = reader_key(question)
             if key not in done:
                 client, answer = overfit.model(question, WHY, role=f"diagnosis {case['id']}",
                                                identify=True)
@@ -493,10 +499,9 @@ def main():
         overfit.no_verdict("commit the change first: what is judged is what is merged")
     base = git("merge-base", asked.base, "HEAD")
     # Resume independent checks only for the identical committed change and evidence.
-    inputs = [asked.write, base, git("rev-parse", "HEAD"), overfit.providers.claude_model(),
-              str(issue), issue.read_text(),
+    inputs = [asked.write, base, git("rev-parse", "HEAD"), str(issue), issue.read_text(),
               [(name, pathlib.Path(name).read_text()) for name in asked.evidence]]
-    digest = hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
+    digest = reader_key(*inputs)
     pending = ROOT / git("rev-parse", "--git-common-dir") / f"pending-checks-{digest}"
     reports = json.loads(pending.read_text()) if pending.exists() else {}
 
@@ -524,7 +529,7 @@ def main():
         # before it has passed.
         check(lib / "overfit.py", str(issue))
         folder = unseen_folder(asked.cases_from)
-        key = hashlib.sha256((base + issue.read_text()).encode()).hexdigest()
+        key = reader_key(base, issue.read_text())
         ready = folder / f"{issue.stem}.{key}.ready"
         waiting = set_of(folder, issue, False)
         if not waiting or not ready.exists() or ready.read_text() != waiting.name:

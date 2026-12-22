@@ -274,6 +274,10 @@ def one_trial(case, template, model, transcript, seats, spending):
                 event = json.loads(line)
                 quota = quota or providers.exhausted(event)
                 if event.get("type") == "result":
+                    usage = event.get("modelUsage")
+                    if usage and model in providers.CLAUDE_MODELS.values() and model not in usage:
+                        print(f"Claude reported {list(usage)}, expected {model}", file=sys.stderr)
+                        failed = True
                     limited = event.get("subtype") == "error_max_turns"
                     completed = event.get("subtype") == "success" and not event.get("is_error")
                 if event.get("type") == "assistant":
@@ -344,12 +348,15 @@ def main():
              if asked.only in case["id"]]
     if not cases:
         sys.exit(f"no cases in {given}")
+    identity = {"provider": provider, "model": asked.model}
+    if provider == "claude":
+        identity["reader"] = providers.claude_model()
     if asked.recorded:
         kept = result_file(asked.recorded, commit_of(asked.standards), provider)
         saved = json.loads(kept.read_text()) if kept.exists() else {}
         right = saved.get("right", {})
         if (saved.get("provider", "claude") != provider
-                or (provider == "claude" and saved.get("model") != asked.model)):
+                or (provider == "claude" and any(saved.get(k) != v for k, v in identity.items()))):
             right = {}
         missing = [case["id"] for case in cases if not right.get(case["id"])]
         sys.exit("not shown right for these texts and model: " + ", ".join(missing) if missing else 0)
@@ -430,7 +437,7 @@ def main():
     if asked.record and not asked.only:
         kept = result_file(asked.record, commits[asked.standards], provider)
         kept.parent.mkdir(parents=True, exist_ok=True)
-        kept.write_text(json.dumps({"provider": provider, "model": asked.model, "right": {
+        kept.write_text(json.dumps({**identity, "right": {
             name: all(trials) for name, trials in last.items()}}, indent=1) + "\n")
         print("── recorded:", kept)
     sys.exit(0 if all(map(all, last.values())) else 1)
