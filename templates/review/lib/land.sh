@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# land.sh — the only thing in the pipeline that commits.
+# land.sh — the only thing in the pipeline that commits work (joint.sh joins what it committed).
 #
 # Runs FROM THE SUBMODULE and is deliberately NOT overridable by projects: it is
 # the one file with commit authority, so it must not be widenable locally.
@@ -28,6 +28,8 @@
 #   land.sh --task-file <task.json> --run <run-dir> [--message "..."] [--dry-run]
 #   land.sh --task-file <task.json> [--message "..."] [--dry-run]
 #           [--past-limit [--because <why>] [--user-decided]]   at LANDING=pr and merge
+#           [--ready]   at LANDING=pr and merge: commits and publishes nothing — the task is
+#                       finished and waits for the next joint check, where joint.sh takes it
 #
 # Exit codes:
 #   0  committed and published as far as LANDING says (or printed the commit, in
@@ -57,6 +59,7 @@ PAST_LIMIT=false
 BECAUSE=""
 BECAUSE_GIVEN=false
 USER_DECIDED=false
+READY=false
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -67,6 +70,7 @@ while [ $# -gt 0 ]; do
     --past-limit) PAST_LIMIT=true; shift ;;
     --because)    require_value "--because" $#; BECAUSE_GIVEN=true; BECAUSE="$2"; shift 2 ;;
     --user-decided) USER_DECIDED=true; shift ;;
+    --ready)      READY=true; shift ;;
     *) echo "unknown argument: $1" >&2; exit 1 ;;
   esac
 done
@@ -141,6 +145,24 @@ esac
 
 TASK_ID="$(jq -r '.id' "$TASK_FILE")"
 [ -n "$TASK_ID" ] && [ "$TASK_ID" != "null" ] || { echo "task file has no .id" >&2; exit 1; }
+JOINT_FAULT="$(joint_fault "$TASK_FILE")"
+[ -z "$JOINT_FAULT" ] || refuse 8 "$JOINT_FAULT"
+if [ "$READY" = true ]; then
+  landing_opens_pull_request "$LANDING" && [ -z "$(jq -r '.tasks // empty' "$TASK_FILE")" ] || \
+    refuse 8 "--ready is for a single task at LANDING=pr and merge"
+fi
+
+# The task waits for the next joint check from here on; its branch stays as it is.
+is_ready() {
+  mkdir -p "$(ready_folder)" && jq --arg head "$(git rev-parse HEAD)" \
+    --arg branch "$LANDING_BRANCH" '. + {head: $head, branch: $branch}' \
+    "$TASK_FILE" >"$(ready_folder)/$TASK_ID.json" || {
+      echo "$(ready_folder) cannot be written: the task is committed and not ready" >&2; exit 1; }
+  echo "ready: $TASK_ID on $LANDING_BRANCH — it is not published"
+  turn loop "hand over what the change may affect; joint.sh make takes it into the next joint "\
+"check with all that are ready then"
+  exit 0
+}
 
 # What the merges of earlier tasks still owe — checks that /qa put off until after them —
 # is said at every landing and stops none (common.sh).
@@ -371,6 +393,8 @@ if landing_opens_pull_request "$LANDING"; then
     refuse 8 "HEAD carries ${OTHER_TASKS}which is not on $BASE_BRANCH of $REMOTE: a squash never "\
 "puts those commits there, so a pull request on top of them could never merge — the task "\
 "starts from $BASE_BRANCH, updated"
+  ABSENT="$(joint_absent "$BASE_REF" "$TASK_ID")"
+  [ -z "$ABSENT" ] || refuse 8 "$TASK_ID names ${ABSENT}and no commit here is of it"
   CHANGE_BASE="$(git merge-base "$BASE_REF" HEAD)" || \
     refuse 8 "HEAD has no commit in common with $BASE_BRANCH of $REMOTE"
   # A case or a task of this work under a number another has (numbers_clash, common.sh).
@@ -382,7 +406,16 @@ if landing_opens_pull_request "$LANDING"; then
   # (commits_no_landing_made). With nothing of its own to commit it is a commit that
   # changes no file; it is a landing of work when they hold any.
   UNLANDED="$(commits_no_landing_made "$LANDING" "$REMOTE" "$BASE_BRANCH")"
-  [ "${#TO_COMMIT[@]}" -gt 0 ] || [ -n "$UNLANDED" ] || \
+  TASK_COMMITS="$(git rev-list --no-merges "$BASE_REF..HEAD" | while IFS= read -r commit; do
+    [ "$(task_id_of "$commit")" != "$TASK_ID" ] || printf '%s\n' "$commit"
+  done)"
+  # The first landing of a joint task holds the commits of its tasks and none of its own.
+  JOINING=false
+  case "$TASK_ID" in *+*) [ -n "$TASK_COMMITS" ] || { JOINING=true; RECORDS_ONLY=0; } ;; esac
+  # A task that is landed whole already only becomes ready.
+  [ "$READY" = false ] || [ "$DRY_RUN" -eq 1 ] || [ "${#TO_COMMIT[@]}" -gt 0 ] || [ -n "$UNLANDED" ] \
+    || [ -z "$TASK_COMMITS" ] || is_ready
+  [ "${#TO_COMMIT[@]}" -gt 0 ] || [ -n "$UNLANDED" ] || [ "$JOINING" = true ] || \
     refuse 6 "nothing to commit: no work of the task, no file of the loop's own and no record "\
 "it lands (WITH_RECORDS=$WITH_RECORDS) changed"
   # A record lands only with WITH_RECORDS=yes, and no review looks at one. At merge,
@@ -408,9 +441,6 @@ if landing_opens_pull_request "$LANDING"; then
         done)"
     fi
   fi
-  TASK_COMMITS="$(git rev-list --no-merges "$BASE_REF..HEAD" | while IFS= read -r commit; do
-    [ "$(task_id_of "$commit")" != "$TASK_ID" ] || printf '%s\n' "$commit"
-  done)"
 
   # The loop's files alone land on the branch of the task, under its own commit, while
   # the task's pull request is open: that is the task they belong to. Offline, on the
@@ -899,6 +929,7 @@ landing_ends committed
 echo "landed $TASK_ID on $LANDING_BRANCH: $LANDED"
 qa_asks "$TASK_ID"
 
+[ "$READY" = false ] || is_ready
 landing_publishes "$LANDING" || exit 0
 
 "$LIB_DIR/publish.sh" --task-file "$TASK_FILE"

@@ -54,6 +54,8 @@
     "allow": [
       "Bash(CodingStandards/templates/review/lib/land.sh:*)",
       "Bash(./CodingStandards/templates/review/lib/land.sh:*)",
+      "Bash(CodingStandards/templates/review/lib/joint.sh:*)",
+      "Bash(./CodingStandards/templates/review/lib/joint.sh:*)",
       "Bash(CodingStandards/templates/review/lib/publish.sh:*)",
       "Bash(./CodingStandards/templates/review/lib/publish.sh:*)",
       "Bash(CodingStandards/templates/review/lib/pr-post.sh:*)",
