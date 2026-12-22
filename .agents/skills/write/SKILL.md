@@ -22,7 +22,9 @@ reader decides. It leaves out how the work is organised. This skill is that meth
    they said that they will decide it or want to be shown it first; where the answers give them
    plainly another thing and nothing written or already working speaks for one; or where it cannot
    be changed cheaply later: stored data, a deletion, something sent outside, money, a licence. Any
-   other you answer yourself, to the sender; theirs you write anew by these steps.
+   other you answer yourself, to the sender. Theirs you write anew by these steps, and you look up
+   in the project what the sender left out: what each answer changes for the reader, and where in
+   their own use they meet it.
 2. **Find the reader's question**: what they asked, or what they would ask first on seeing the
    result. The message answers it. A fact that does not change what the reader understands or
    decides stays out, even when it is true and was hard to get.
