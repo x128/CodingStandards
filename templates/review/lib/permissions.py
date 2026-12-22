@@ -51,7 +51,7 @@ TEMPLATE = json.loads((PROJECT/"settings.example.json").read_text())["permission
 PROTECT = TEMPLATE["ask"]
 BROAD = {"Bash(git:*)", "Bash(gh:*)", "Bash(git *)", "Bash(gh *)", "Bash(git)", "Bash(gh)"}
 BROAD.update({"Bash(git -C:*)", "Bash(git --no-pager:*)", "Bash(git --literal-pathspecs:*)"})
-PRIVILEGED = ("git push --force", "git push -f", "git push --mirror", "git push --no-verify",
+PRIVILEGED = ("git push --force-with-lease", "git push --force", "git push -f", "git push --mirror", "git push --no-verify",
               "git commit --amend", "git commit --no-verify", "gh pr merge --admin",
               "gh auth status -t", "gh auth status --show-token")
 SECRETS = ["Read(**/.env)", "Read(**/.env.local)", "Read(**/*.pem)", "Read(**/*.key)",
@@ -63,11 +63,14 @@ def conflicts(rule):
         return True
     if not rule.startswith("Bash("):
         return False
-    pattern = rule[5:-1].removesuffix(":*").rstrip()
+    pattern = " ".join(rule[5:-1].removesuffix(":*").split())
     if any(pattern == cmd or pattern.startswith(cmd + " ") for cmd in PRIVILEGED):
         return False
     if re.fullmatch(r"git (?:branch -D|push (?:origin )?(?:HEAD:)?(?:refs/heads/)?(?:main|master))", pattern):
         return False
+    if pattern.startswith("*"):
+        return any(re.fullmatch(re.escape(pattern).replace(r"\*", ".*"), cmd)
+                   for cmd in ROUTINE)
     prefix = pattern.split("*")[0].strip()
     return any(cmd == prefix or cmd.startswith(prefix + " ") or prefix.startswith(cmd + " ")
                or ("*" in pattern and cmd.startswith(prefix)) for cmd in ROUTINE)
@@ -105,12 +108,15 @@ def problems(data, hook):
         excess = set(cfg.get("permissions", {}).get("allow", [])) & (BROAD | {"Bash", "Bash(*)"})
         if excess:
             yield f"{path}: replace unrestricted allow {sorted(excess)} with delivery grants"
+        if cfg.get("permissions", {}).get("defaultMode") == "plan":
+            yield f"{path}: permissions.defaultMode=plan prevents delivery"
         if cfg.get("disableAllHooks"):
             yield f"{path}: hooks disabled"
         for key in ("ask", "deny"):
             blocked = [r for r in cfg.get("permissions", {}).get(key, []) if conflicts(r)]
             if blocked:
-                yield f"{path}: {key} blocks " + ", ".join(blocked[:4])
+                more = f" (+{len(blocked) - 4} more)" if len(blocked) > 4 else ""
+                yield f"{path}: {key} blocks " + ", ".join(blocked[:4]) + more
     p = data.get("permissions", {})
     for name, rules in (("allow", GRANTS), ("ask", PROTECT), ("deny", SECRETS)):
         missing = [r for r in rules if r not in p.get(name, [])]
@@ -151,8 +157,10 @@ def main():
         backup = hook.with_name("delivery-guard.py")
         if backup.exists() and not backup.read_bytes().startswith(b'"""Protect delivery settings,'):
             raise ValueError(f"preserve existing {backup} and review the difference")
-        if subprocess.run(["git", "config", "--get", "core.hooksPath"], capture_output=True).returncode == 0:
-            raise ValueError("custom core.hooksPath: integrate the pre-push check locally before delivery")
+        custom = subprocess.run(["git", "config", "--get", "core.hooksPath"], capture_output=True)
+        if custom.returncode == 0 and Path.cwd() not in hook.resolve().parents:
+            raise ValueError(f"{hook} is shared outside this project. Configure a project-local "
+                             "core.hooksPath with your existing hooks before installing.")
         hooks = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
         if GUARD.exists() and GUARD.read_bytes() != (PROJECT/GUARD.name).read_bytes():
             managed = backup.is_file() and backup.read_bytes() == GUARD.read_bytes()
@@ -192,7 +200,8 @@ def main():
     if issues:
         print("\n".join(issues))
         print("Run python3 CodingStandards/templates/review/lib/permissions.py --install "
-              "and resolve any remaining local conflicts before restarting Claude.")
+              "to repair the stock profile. Move any remaining routine commands out of "
+              "ask or deny in the named file, keep protected rules and restart Claude.")
         return 3
     return 0
 
