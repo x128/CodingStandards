@@ -19,13 +19,8 @@ hooks:
 
 # Next Skill
 
-Runs the task loop on one task at a time — the work, the checks, the review, the fixes, the
-landing — and shows the finished task to the user; or sets the loop up in a project that has none.
-Without a tracker a task is what the user asked. The steps that need judgment live here; the fixed
-ones are scripts: `gates.sh` for the checks, `autotests.sh` for the checks with the end-to-end
-tests, `review.sh` for review and triage, `land.sh` for the commit, `publish.sh` for the push, the
-pull request and the merge, `pr-post.sh` for what the loop writes on the pull request. The loop
-calls them and never does their work by hand.
+Takes a task through the loop and shows it to the user finished, or sets the loop up in a project
+that has none. Its fixed steps are scripts.
 
 ## Instructions
 
@@ -44,10 +39,10 @@ not offered again.
 
 Every piece of task work goes through this loop: a task of the tracker, or a wish of the user said
 in a sentence. Work already done at the user's request gets no task: it is committed as "Who writes
-to git" says. One task at a time for an agent, and tasks that wait on no other at once, each by an
-agent in a work copy of its own: the work, the autotests, the review, the fixes, the check as the
-user, the landing. The fixed steps are scripts. A script that stops says in its last line what is
-missing and whose turn it is: do what it says, and never do a script's work by hand.
+to git" says. One task at a time for an agent. Tasks that wait on no other go on at once, each by an
+agent in a worktree of its own, and all that are finished are checked and land together ("Several
+tasks at once"). A script that stops says in its last line what is missing and whose turn it is: do
+what it says, and never do a script's work by hand.
 
 #### Who does what
 
@@ -62,7 +57,6 @@ developer's work itself or starts an agent on the role `EXECUTOR` for it.
 | The reviewer | the standards of the stack, the chain | reads the code for what is broken; writes findings, touches and runs nothing |
 | `/qa` | the chain, the cases | checks the built product the way its user meets it |
 
-`review.sh` starts the reviewer and sorts its findings; only the accepted ones reach the developer.
 The model of each role is in `.claude/agents.conf`.
 
 #### The steps
@@ -128,6 +122,22 @@ on `task/<id>`. With `LANDING=off` the loop commits nothing: `land.sh` prints th
 message for the user. `LANDING` never goes further than the answer to "Who writes to git" in
 `AGENTS.md`.
 
+#### Several tasks at once
+
+At any `LANDING` what is finished is checked once, together:
+
+- **An executor** does steps 1 and 2 without a simulator, emulator or device, and ends with
+  `land.sh --ready`.
+- **The joint check**: when none goes on and a task is ready, any session runs `joint.sh make` in a
+  free worktree. It takes all that are ready, waits for no other, and goes through the steps after
+  the work once. The next one starts when this one has landed or waits for the user. One ready task
+  goes on alone.
+- **What is found is sorted by task**: by the case, by the code (`scope`), or by the failed test run
+  again without one of the tasks. What the review found, and what shows only together, is fixed in
+  the joint work.
+- **A red task leaves**, one whose test or case failed: `joint.sh out <task>`, in place of the way
+  back in step 7. The others go on.
+
 #### What the scripts answer
 
 | Script | Exit code | Meaning | Next |
@@ -140,13 +150,11 @@ message for the user. `LANDING` never goes further than the answer to "Who write
 | | 3 | accepted findings | step 6 |
 | | 4 | questions the review could not settle | answer each, see below |
 | | 5 | the review is unusable | run it again |
-| both | 6 | the script stopped the task | its last line says why and whose turn it is |
+| both | 6 | the script stopped the task | its last line says why |
 | | 1 | an error, or it refuses: no green autotests of this work | read the output |
-| `land.sh` | 0 | landed | |
-| | 3 | refused, the condition named | meet it; never work around it |
+| `land.sh` | 3 | refused, the condition named | meet it; never work around it |
 | | 4 | committed, publishing not finished | run `publish.sh` alone |
-| `publish.sh` | 0 | done | |
-| | 3 | refused, the item named | meet it |
+| `publish.sh` | 3 | refused, the item named | meet it |
 | | 5 | waiting for the checks | run it again later |
 | | 75 | GitHub gives no answer | go on with the work here; `publish.sh` alone sends what is owed |
 
@@ -216,23 +224,23 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
 - `--dry-run` runs every step with `land.sh --dry-run`, to show the files and the message that
   would land; at the pull request levels the autotests and the review then take the uncommitted work
   as at `push`, and nothing is posted.
-- In a task only `land.sh` and `publish.sh` write to git, and `pr-post.sh` to the pull request, as
-  far as the answer to "Who writes to git" allows. Outside a task, at the full cycle, the agent's
-  own git is free, but for a commit or a push onto the base branch, which takes changes only through
-  a pull request, a force push, and a change of history a remote has.
+- In a task only `land.sh`, `joint.sh` and `publish.sh` write to git, and `pr-post.sh` to the pull
+  request, as far as the answer to "Who writes to git" allows. Outside a task the agent's own git is
+  free as far as "Allowed Prompts" goes.
 - An objection of the user at a task boundary goes to `/policy`; what it changes in merged work is a
   new task, or a revert, never the old task again.
 - When in doubt about advancing, ask.
 - Where the loop is not set up it is not imitated by hand: it is set up, or said not to be.
-- A task given to this session is carried to the end: the merge at the full cycle, or the line of
-  `publish.sh` that names what keeps it from being merged. A long command is waited for: no reply
-  ends with word that it runs, unless its end starts this session again.
+- A task given to this session is carried to the end: an executor's to `land.sh --ready`, else the
+  merge at the full cycle, or the line of `publish.sh` that names what keeps it from being merged. A
+  long command is waited for: no reply ends with word that it runs, unless its end starts this
+  session again.
 
 ## Allowed Prompts
 - Read the requirements, the plan, the tracker, the diff, source files, `.review/**` and the
   standards
-- Run `setup-check.sh`, `gates.sh`, `autotests.sh`, `review.sh`, `land.sh`, `publish.sh`,
-  `pr-post.sh`, `device.sh`, `stop.sh`, `update.sh`, tests and linters
+- Run `setup-check.sh`, `gates.sh`, `autotests.sh`, `review.sh`, `land.sh`, `joint.sh`,
+  `publish.sh`, `pr-post.sh`, `device.sh`, `stop.sh`, `update.sh`, tests and linters
 - Start the `reviewer` and `maintainer` subagents; run `/qa`, `/qa --after-merge` for what a merged
   task owes, `/groom`, and `/policy` for an escalation answered the same way again
 - Write `.review/runs/**`, `.review/current-task.json` and `.review/decisions/*.jsonl`; the task's
@@ -242,15 +250,14 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
 - Git below the full cycle: read-only (`status`, `diff`, `log`, `show`, and `remote` in `--init`);
   `gh`: read-only (`pr view`, its comments and reviews included, `pr checks`, and `auth status` in
   `--init`)
-- Git and `gh` at the full cycle: any command but a commit or a push onto the base branch and a
-  change of history a remote already has
+- Git and `gh` at the full cycle: any command but a commit or a push onto the base branch, which
+  takes changes only through a pull request, a force push, and a change of history a remote has
 
 ## Example Usage
 
 ```
-/next --init          # set up .review/ for this project's stack, or bring it up to date
+/next --init          # set the loop up, or bring it up to date
 /next                 # the next task that nothing blocks
-/next T-014           # that task
-/next login errors    # the tasks these words fit first; where none does, this is the task
+/next login errors    # the tasks these words fit, or this one
 /next --dry-run       # run the loop but stop before land.sh commits
 ```

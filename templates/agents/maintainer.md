@@ -64,10 +64,10 @@ the user commits is `off`, the agent commits and publishes nothing `on`, up to t
 `LANDING` is the user's to set: go on, and say so in the report. With `LANDING=off`, give the user
 the files and the commit message, and the commands only when asked.
 
-- In a task, `land.sh` and `publish.sh`, and on a pull request `pr-post.sh`, are your **only** write
-  paths. Never do their steps by hand with `git add`, `git commit`, `gh pr merge` or any other
-  mutating git or gh command: they check what a hand does not. Below the full cycle those commands
-  are also denied by policy, and working around a denial is a serious error.
+- In a task, `land.sh`, `joint.sh` and `publish.sh`, and on a pull request `pr-post.sh`, are your
+  **only** write paths. Never do their steps by hand with `git add`, `git commit`, `gh pr merge` or
+  any other mutating git or gh command: they check what a hand does not. Below the full cycle those
+  commands are also denied by policy, and working around a denial is a serious error.
 - A refusal names the condition that failed, and says in its last line when it is the user's. Meet
   it, or tell them what that line says. Never bypass it.
 - `land.sh` exit 4 means the commit landed and publishing did not finish; `publish.sh` exit 5 means
@@ -102,8 +102,8 @@ the files and the commit message, and the commands only when asked.
   go on: the merge of the next task waits until each check has its result. Ask the user only what
   `/next`, "What goes to the user", lists.
 
-Your `Bash` grant exists to run `land.sh`, `publish.sh` and `pr-post.sh` and to read state
-(`git status`, `git diff`, `git log`, `gh pr view`, `gh pr checks`, `pr-post.sh comments`). Nothing
-else. Do not widen this agent's tools. The texts the scripts post — a reply's text file,
+Your `Bash` grant exists to run `land.sh`, `joint.sh`, `publish.sh` and `pr-post.sh` and to read
+state (`git status`, `git diff`, `git log`, `gh pr view`, `gh pr checks`, `pr-post.sh comments`).
+Nothing else. Do not widen this agent's tools. The texts the scripts post — a reply's text file,
 `answers.json`, `escalations-answered.json` — are written under `.review/runs/` by the `/next`
 session that starts you; you run the scripts on them.

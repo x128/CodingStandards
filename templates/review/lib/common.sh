@@ -428,9 +428,12 @@ landing_opens_pull_request() {
 }
 
 # A task id that can name task/<id>. Both scripts use it before they trust the id:
-# it also goes into a trailer and a comparison, where a line break would be two ids.
+# it also goes into a trailer and a comparison, where a line break would be two ids. A plus
+# stands only between the ids of the tasks of a joint task (own_tasks).
 task_id_names_branch() {
-  [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]] && git check-ref-format "refs/heads/task/$1"
+  local part='[A-Za-z0-9._]+-[A-Za-z0-9._-]+'
+  [[ "$1" =~ ^[A-Za-z0-9._-]+$ || "$1" =~ ^$part(\+$part)+$ ]] \
+    && git check-ref-format "refs/heads/task/$1"
 }
 
 # The branch HEAD is on, by its plain name, and nothing on a detached HEAD. Not
@@ -881,6 +884,77 @@ publishing_problem() {
 task_id_of() {
   git log -1 --format='%(trailers:key=Task-Id,valueonly)' "$1"
 }
+
+# A joint task is several finished tasks checked and merged together (joint.sh). Its id names
+# them, T-001+T-002, and never changes. A task taken out leaves by a commit of joint.sh with
+# the trailers Task-Id, the joint one, and Taken-Out. taken_out <id>: each such commit of HEAD
+# and its task, apart by a tab.
+taken_out() {
+  local one='valueonly,separator=%x2C'
+  case "$1" in *+*) ;; *) return 0 ;; esac
+  git log --fixed-strings --grep="Task-Id: $1" \
+    --format="%H%x09%(trailers:key=Task-Id,$one)%x09%(trailers:key=Taken-Out,$one)" HEAD \
+    | awk -F'\t' -v id="$1" '$2 == id && $3 != "" { print $1 "\t" $3 }'
+}
+
+# The tasks taken out of a joint one, one a line. Below the pull request levels nothing is
+# committed before the review, so there joint.sh lists them in a file of the repository.
+tasks_out() {
+  case "$1" in *+*) ;; *) return 0 ;; esac
+  { taken_out "$1" | cut -f2; cat "$(shared_records)/taken-out/$1" 2>/dev/null; } | sort -u
+}
+
+# The tasks that a task stands for, one a line: itself, or those a joint one still holds.
+own_tasks() {
+  local out
+  out="$(tasks_out "$1")"
+  printf '%s\n' "$1" | tr '+' '\n' | grep -vxF -- "${out:-+}"
+}
+
+# What is wrong with a task file as that of a joint task, in words; nothing for a sound one and
+# for a single task. The file names each task the id still holds, with its scope and at least
+# one exit criterion, and lets in nothing beyond them: joint_fault <task-file>.
+joint_fault() {
+  local id
+  id="$(jq -r '.id' "$1")" || { echo "$1 cannot be read"; return 0; }
+  case "$id" in *+*) ;; *)
+    [ "$(jq 'has("tasks")' "$1")" = false ] || echo "$id names no tasks and its file does: a "\
+"joint task is made by joint.sh"
+    return 0 ;;
+  esac
+  jq -r --arg held "$(own_tasks "$id")" '
+    ($held | split("\n") | map(select(. != "")) | sort) as $held
+    | [.tasks[]?.id] as $named
+    | [.exit_criteria[]?.task] as $asked
+    | if $held == [] then "\(.id) holds no task any more"
+      elif ($named | sort) != $held then "\(.id) holds \($held | join(", ")) and its file names "
+        + "\($named | join(", ") | if . == "" then "none" else . end)"
+      elif any(.tasks[]; (.scope // []) == []) then
+        "\([.tasks[] | select((.scope // []) == []) | .id] | join(", ")) declares no scope"
+      elif $held - $asked != [] then "\($held - $asked | join(", ")) has no exit criterion (each "
+        + "names its task)"
+      elif $asked - $held != [] then "an exit criterion names no task that \(.id) holds"
+      elif (.scope // [] | unique) != ([.tasks[].scope[]] | unique) then
+        "its scope is not that of its tasks together"
+      elif [.tasks[].affects[]?] - (.affects // []) != [] then
+        "its affects leaves out cases that its tasks name"
+      else "" end' "$1" 2>/dev/null || echo "$1 is not the file of a joint task"
+}
+
+# The tasks a joint task holds that no commit since <base-ref> is of: joint_absent <base-ref>
+# <id>, one line. The id alone lets nobody say that a task is in.
+joint_absent() {
+  local there
+  case "$2" in *+*) ;; *) return 0 ;; esac
+  there="$(git rev-list --no-merges "$1..HEAD" | while IFS= read -r commit; do
+      task_id_of "$commit"; done | grep . | sort -u)"
+  own_tasks "$2" | grep -vxF -- "${there:-+}" | tr '\n' ' '
+}
+
+# Where a finished task waits for the next joint check: its task file with `head`, the commit
+# that is ready, and at the pull request levels its `branch` (land.sh --ready; joint.sh). Every
+# worktree of the repository has the same folder, so any session can take what is there.
+ready_folder() { printf '%s/ready' "$(shared_records)"; }
 
 # When a landing of the task last committed with its review, as the tree records it: the
 # time, in seconds since 1970, of the newest commit in the history of HEAD that carries the
@@ -2508,8 +2582,8 @@ def same_place($a; $b):
 # case names a task of the tracker (— task: T-nnn) that is open and none of this task's
 # ids. Its failure is that task's: it is no failure to prove here and counts in no circle.
 cases_moved() {
-  case_tasks | jq -Rnc --argjson tracker "$(tracker_tasks open)" --arg task "$1" '
-    ($task | split("+")) as $own
+  case_tasks | jq -Rnc --argjson tracker "$(tracker_tasks open)" --arg task "$(own_tasks "$1")" '
+    ($task | split("\n")) as $own
     | [inputs | split("\t") | select(.[1] as $to | ($tracker | index($to)) != null
                                      and ($own | index($to)) == null) | .[0]]'
 }
@@ -2525,12 +2599,23 @@ task_reading() {
 
 # The tasks other than <task-id> whose commits are between <base-ref> and HEAD, one line,
 # each followed by a space. A commit with no Task-Id trailer is none: commits_no_landing_made
-# judges those.
+# judges those. Of a joint task the commits of the tasks it holds are its own, and so are those
+# of a task taken out that lie under the commit that took it out.
 other_tasks_on() {
-  local commit commit_task
+  local commit commit_task named own out removal task
+  own="$(printf '%s\n' "$2"; own_tasks "$2")"
+  out="$(taken_out "$2")"
   git rev-list --no-merges "$1..HEAD" | while IFS= read -r commit; do
-    commit_task="$(task_id_of "$commit")"
-    [ -z "$commit_task" ] || [ "$commit_task" = "$2" ] || printf '%s\n' "$commit_task"
+    # A commit may name several tasks, a line for each: every one of them is judged.
+    named="$(task_id_of "$commit" | grep . | grep -vxF -- "$own")"
+    while IFS= read -r commit_task; do
+      [ -n "$commit_task" ] || continue
+      while IFS=$'\t' read -r removal task; do
+        [ "$task" != "$commit_task" ] \
+          || ! git merge-base --is-ancestor "$commit" "$removal" || continue 2
+      done <<<"$out"
+      printf '%s\n' "$commit_task"
+    done <<<"$named"
   done | sort -u | tr '\n' ' '
 }
 
@@ -2641,6 +2726,11 @@ qa_record_fault() {
            | select(any($record.failures[].case; . as $case | $id | of_case($case)) | not)
            | "item \($id) says fail and failures does not list its case: /qa writes the case "
              + "of every failure and lists it in failures"),
+          (select(.task | contains("+")) | (.task | split("+")) as $held
+           | (.items, .failures)[]? | select((.task // "") as $own
+               | $own != $record.task and ($held | index($own)) == null)
+           | "\(.id // .case) names no task of \($record.task): each item and each failure of a "
+             + "joint check says whose it is in `task`, the joint id where it shows only together"),
           (select(has("behaviour_without_requirement"))
            | select((.behaviour_without_requirement | type) != "array"
                     or (all(.behaviour_without_requirement[];
@@ -3246,7 +3336,7 @@ qa_failures_proven() {
 
   tags="$(skip_tags)"
   [ $? -le 1 ] || refuse 7 "could not search the tree for skipped end-to-end tests"
-  for task in $(printf '%s' "$task_id" | tr '+' ' '); do
+  for task in $(own_tasks "$task_id"); do
     still="$(printf '%s\n' "$tags" | awk -F'\t' -v task="$task" '
       { split($1, tag, ": "); n = split(tag[1], ids, "+")
         for (i = 1; i <= n; i++)
@@ -3285,6 +3375,14 @@ qa_failures_proven() {
             else . end) | unique)]')" || refuse 7 "could not gather the /qa failures of $task_id"
   failures="$(jq -nc --argjson records "$records" --argjson runs "$runs" \
     '[$records[].failures[].case] + [$runs[].qa[]] | unique')" || \
+    refuse 7 "could not gather the /qa failures of $task_id"
+  # What failed only for a task that was taken out of this one is that task's to mend.
+  failures="$(jq -nc --argjson failures "$failures" --argjson records "$records" \
+    --arg out "$(tasks_out "$task_id")" '
+    ($out | split("\n")) as $out
+    | $failures | map(select(. as $case
+        | [$records[].failures[] | select(.case == $case) | .task] as $whose
+        | $whose == [] or any($whose[]; . as $task | ($out | index($task)) == null)))')" || \
     refuse 7 "could not gather the /qa failures of $task_id"
   # A run that never got as far as its end-to-end tests saw nothing pass. What passed is
   # the newest try of the run's tests, a repeat of them included (run_e2e_record).
@@ -3518,6 +3616,18 @@ qa_checked_this_work() {
 "extent (reachable or full), reason, and counts of pass, fail, unproven and not_checked"
 }
 
+# 7, /qa of a joint task: each task it holds has an item of its own in a /qa record of it.
+qa_checked_each_task() {
+  local records unchecked
+  case "$1" in *+*) ;; *) return 0 ;; esac
+  records="$(qa_records_of "$1")" || refuse 7 "a qa.json of $1 is unreadable"
+  unchecked="$(printf '%s' "$records" | jq -r --arg held "$(own_tasks "$1")" '
+    ($held | split("\n") | map(select(. != ""))) - [.[].items[]?.task] | join(", ")')" \
+    || refuse 7 "the items of /qa of $1 could not be read"
+  [ -z "$unchecked" ] || refuse 7 "no /qa record of $1 holds an item of $unchecked" \
+    loop "run /qa on it: each item of a joint check names its task"
+}
+
 # 7, /qa at the pull request levels, continued. No /qa since the newest complete one of the
 # whole pull request left anything unproven or not checked, or the user accepted what it
 # left, in <its folder>/open-answered.json: {"by": "human", "answer": "accepted-as-is"}. It
@@ -3632,6 +3742,7 @@ squash_trailers() {
   fi
   newest="$(printf '%s\n' "$runs" | tail -1)"
   printf 'Task-Id: %s\n' "$task_id"
+  jq -r '.tasks[]? | "Joined-Task: \(.id)"' "$task_file"
   if [ -n "$newest" ]; then
     [ ! -f "$newest/gates.json" ] || printf 'Gates: %s\n' \
       "$(jq -r '[to_entries[] | "\(.key)=\(.value.status)"] | join(",")' "$newest/gates.json")"

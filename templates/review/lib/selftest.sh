@@ -7214,6 +7214,203 @@ publish "after a squash of the earlier one it still waits: those commits never r
 holds "the base branch holds the earlier task, squashed" remote_log_has main "Task-Id: T-001"
 holds "and not the stacked one" not remote_log_has main "Task-Id: T-002"
 
+# ---- a joint task ---------------------------------------------------------
+# Tasks that go on at once end with land.sh --ready; joint.sh takes all that are ready into one
+# branch, and one run of the autotests, one review and one /qa stand for them (joint.sh).
+# finished_task <id> <file> <text> [--ready]: a task made and landed in a branch of its own.
+finished_task() {
+  local id="$1" file="$2" text="$3"; shift 3
+  git switch -q -c "task/$id" origin/main && printf '%s\n' "$text" >"$file" || fail_setup "$id"
+  jq -n --arg id "$id" --arg file "$file" '{id: $id, title: "The work of \($id)", scope: [$file],
+    category: "feature", affects: [], exit_criteria: [{text: "\($id) works", verified_by: "read"}]}' \
+    >.review/task.json
+  step "$id is finished" "$WORK/land.log" "$LIB_DIR/land.sh" --task-file .review/task.json "$@"
+}
+joint() {
+  local name="$1" expected_exit="$2" expected_line="$3"; shift 3
+  "$LIB_DIR/joint.sh" "$@" >"$WORK/joint.log" 2>&1
+  check "$name" "$expected_exit" "$expected_line" $? "$WORK/joint.log"
+  cp .review/current-task.json .review/task.json 2>/dev/null
+}
+# joint_items <task>...: the items of a /qa, one of each task.
+joint_items() {
+  jq -nc '{items: ($ARGS.positional | map({id: "\(.) works", verdict: "pass", task: .})),
+    counts: {pass: ($ARGS.positional | length), fail: 0, unproven: 0, not_checked: 0}}' \
+    --args "$@"
+}
+
+published_project origin
+set_level merge
+joint "with nothing ready there is nothing to join" 3 "no task is ready" make
+finished_task T-011 src/one.kt "of T-011" --ready
+holds "a ready task is on its branch" on_branch task/T-011
+holds "and nothing of it is published" not remote_has task/T-011
+git switch -q main
+joint "one task that is ready waits for no other" 3 "one task is ready, T-011: it needs no other" \
+  make
+holds "and the copy is where it was" on_branch main
+jq '.exit_criteria = []' .review/task.json >"$WORK/t"
+git switch -q task/T-011
+check "a task with no exit criterion is not ready" 3 "needs a scope and an exit criterion of T-011" \
+  "$("$LIB_DIR/land.sh" --task-file "$WORK/t" --ready >"$WORK/land.log" 2>&1; echo $?)" "$WORK/land.log"
+git switch -q main
+mv .git/coding-standards/ready .git/coding-standards/ready.999999
+finished_task T-012 src/two.kt "of T-012" --ready
+finished_task T-013 src/three.kt "of T-013" --ready
+finished_task T-014 src/one.kt "another text" --ready
+git switch -q -c task/T-015 task/T-011
+printf 'five\n' >src/five.kt
+jq '.id = "T-015" | .scope = ["src/five.kt"]' .review/task.json >"$WORK/t" \
+  && cp "$WORK/t" .review/task.json || fail_setup "T-015"
+pr_land "a task that stands on another is not ready" 3 "HEAD carries T-011" --ready
+rm src/five.kt
+git switch -q main
+joint "all that are ready are joined" 0 "joined: T-011+T-012+T-013 on" make
+says "but one that conflicts with them" "T-014 conflicts with those joined before it" \
+  "$WORK/joint.log"
+holds "which stays ready" [ "$(ls .git/coding-standards/ready)" = T-014.json ]
+holds "the file names each task with its scope and its criterion" jq_true '
+  [.tasks[] | .id, .scope[]] == ["T-011", "src/one.kt", "T-012", "src/two.kt", "T-013",
+    "src/three.kt"] and [.exit_criteria[].task] == ["T-011", "T-012", "T-013"]' .review/task.json
+cp .review/task.json "$WORK/joint-task.json"
+
+# What the file may not be: each is refused by the landing and by the publishing alike.
+for wrong in 'del(.tasks[2]) | del(.exit_criteria[2])@its file names T-011, T-012' \
+  'del(.exit_criteria[1])@T-012 has no exit criterion' '.tasks[1].scope = []@T-012 declares no scope' \
+  '.scope += ["src/*"]@its scope is not that of its tasks together' \
+  '.id = "T-011"@T-011 names no tasks and its file does'; do
+  jq "${wrong%@*}" "$WORK/joint-task.json" >.review/task.json || fail_setup "a wrong joint file"
+  pr_land "a joint file does not land: ${wrong##*@}" 3 "${wrong##*@}"
+  publish "nor is it published" 3 "${wrong##*@}"
+done
+cp "$WORK/joint-task.json" .review/task.json
+git commit -q --allow-empty -m "T-099: of nobody here" -m "Task-Id: T-099"
+pr_land "a commit of a task that is not named is refused still" 3 "HEAD carries T-099 which is not"
+git commit -q --amend --allow-empty -m "two" -m "Task-Id: T-011
+Task-Id: T-099"
+pr_land "nor does a named one hide it in the same commit" 3 "HEAD carries T-099 which is not"
+git reset -q --hard HEAD~1
+pr_land "the joint task lands with nothing of its own to commit" 0 "landed T-011+T-012+T-013 on"
+holds "and has one pull request" gh_count_is "pr create" 1
+pr_review "one run of the autotests and one review are of all" 0 "CLEAN"
+qa_recorded "" "" 0 '{"items": [{"id": "it works", "verdict": "pass"}],
+  "counts": {"pass": 1, "fail": 0, "unproven": 0, "not_checked": 0}}'
+pr_post "/qa says of each item whose it is" 1 "it works names no task of T-011+T-012+T-013" \
+  qa "$qa_folder"
+rm -r "$qa_folder" ".review/runs/0-qa-T-001"
+qa_checked "" "" 0 "$(joint_items T-011 T-012)"
+publish "a task with no /qa record of its own is not merged" 3 "holds an item of T-013" --merge
+
+# One is red: it leaves, and the others are merged.
+joint "a task that is not there cannot leave" 3 "holds no T-099" out T-099
+qa_checked '[{"case": "TC-900", "task": "T-012"}]' "" 0 "$(joint_items T-011 T-012 T-013 | jq -c '.items[1] += {id: "TC-900", verdict: "fail", reason: "it shows nothing"} | .counts = {pass: 2, fail: 1, unproven: 0, not_checked: 0}')"
+joint "the red task is taken out" 0 "goes on with T-011 T-013" out T-012
+holds "with what it brought" [ ! -e src/two.kt ]
+holds "and its scope" jq_true '.scope == ["src/one.kt", "src/three.kt"]' .review/task.json
+publish "what is left is published" 0 "published T-011+T-012+T-013"
+publish "and is another work: the review of before does not stand for it" 3 \
+  "M1: the tree changed after this review ran" --merge
+pr_review_quietly
+qa_checked "" "" 0 "$(joint_items T-011 T-013)"
+git commit -q --allow-empty -m "T-012: again" -m "Task-Id: T-012"
+git commit -q --allow-empty -m "x" -m "Task-Id: T-011+T-012+T-013"
+publish "a commit of the task made after it left is foreign" 5 "also carries T-012" --merge
+git reset -q --hard HEAD~2
+publish "the others are merged, in one pull request" 0 "merged T-011+T-012+T-013" --merge
+holds "the first is in the base branch" remote_file_has main src/one.kt "of T-011"
+holds "the last too" remote_file_has main src/three.kt "of T-013"
+holds "the red one is not" not git -C "$GH_REMOTE" cat-file -e main:src/two.kt 2>/dev/null
+holds "the commit names those it holds" remote_log_has main "Joined-Task: T-013"
+holds "and not the red one" not remote_log_has main "Joined-Task: T-012"
+git switch -q task/T-012
+jq '.tasks[1] + {exit_criteria: [.exit_criteria[1]]}' "$WORK/joint-task.json" >.review/task.json
+pr_land "the red task is ready again once it is mended" 0 "ready: T-012" --ready
+
+# Tasks that had pull requests of their own, joined by hand on a branch of any name.
+published_project origin
+set_level merge
+finished_task T-021 src/one.kt "of T-021"
+finished_task T-022 src/two.kt "of T-022"
+git switch -q -c together origin/main && git merge -q --no-ff --no-edit task/T-021 \
+  && git merge -q --no-ff --no-edit task/T-022 || fail_setup "joined by hand"
+jq '.id = "T-023"' .review/task.json >"$WORK/t" && cp "$WORK/t" .review/task.json
+pr_land "two tasks that no file names are foreign" 3 "HEAD carries T-021 T-022 which is not"
+jq -n '{id: "T-021+T-022", title: "Two", category: "joint", scope: ["src/one.kt", "src/two.kt"],
+  affects: [], tasks: [{id: "T-021", scope: ["src/one.kt"]}, {id: "T-022", scope: ["src/two.kt"]}],
+  exit_criteria: [{task: "T-021", text: "a", verified_by: "read"},
+    {task: "T-022", text: "b", verified_by: "read"}]}' >.review/task.json
+pr_land "with a file that names both it lands" 0 "landed T-021+T-022 on"
+git switch -q task/T-022 && git commit -q --allow-empty -m "T-022: more" -m "Task-Id: T-022" \
+  && git push -q origin task/T-022 && git switch -q - || fail_setup "T-022 goes on"
+pr_review_quietly
+rm -rf .review/runs/0-qa-*
+qa_checked "" "" 0 "$(joint_items T-021 T-022)"
+cp "$GH_STATE/comments.json" "$WORK/comments.before"
+a_person_comments "Not like this."
+publish "what a person wrote on the pull request of one of them stops the merge" 5 \
+  "pull request 1 of T-021 has comments of people" --merge
+cp "$WORK/comments.before" "$GH_STATE/comments.json"
+updated="$(jq 'map(if .number == 1 then .state = "CLOSED" else . end)' "$GH_STATE/prs.json")" \
+  && printf '%s' "$updated" >"$GH_STATE/prs.json"
+publish "and so does its close" 5 "pull request 1 of T-021 was closed without a merge" --merge
+printf '%s' "${updated/CLOSED/OPEN}" >"$GH_STATE/prs.json"
+publish "and is merged" 0 "merged T-021+T-022" --merge
+says "the pull request of a task that is merged whole is closed" \
+  "closed pull request 1 of T-021" "$WORK/publish.log"
+says "one with more in it stays open" "pull request 2 of T-022 stays open" "$WORK/publish.log"
+
+# Below the pull request levels nothing is committed before its review: a ready task is kept on
+# no branch, and the joint one is the work of the copy until land.sh commits it, once.
+joint_reviewed() {
+  local runs_before
+  printf '{"findings":[]}' >"$WORK/reviewer.json"
+  printf '{"verdicts":[]}' >"$WORK/maintainer.json"
+  runs_before="$(ls .review/runs 2>/dev/null)"
+  REVIEWER_CMD="cat $WORK/reviewer.json #" MAINTAINER_CMD="cat $WORK/maintainer.json #" \
+    "$WORK/pass.sh" --task-file .review/task.json >"$WORK/run.log" 2>&1
+  check "$1" 0 "CLEAN" $? "$WORK/run.log"
+  run="$(run_made "$runs_before")"
+}
+# ready_below <id> <file> <text>: a task made in this copy, made ready, and gone from it.
+ready_below() {
+  printf '%s\n' "$3" >"$2"
+  jq -n --arg id "$1" --arg file "$2" '{id: $id, title: "The work of \($id)", scope: [$file],
+    category: "feature", affects: [], exit_criteria: [{text: "\($id) works", verified_by: "read"}]}' \
+    >.review/task.json
+  pr_land "$1 is ready" 0 "ready: $1 as" --ready
+  git checkout -q -- . && { git ls-files --error-unmatch "$2" >/dev/null 2>&1 || rm "$2"; }
+}
+for below in push on off; do
+  published_project origin
+  git switch -q -c work
+  set_level "$below"
+  start="$(git rev-parse HEAD)"
+  ready_below T-031 src/one.kt "of T-031"
+  ready_below T-032 src/two.kt "of T-032"
+  ready_below T-033 src/answer.kt "of T-033"
+  holds "at $below a ready task is committed on no branch" \
+    [ -z "$(git branch --list 'task/*')$(git log --format=%s "$start..HEAD")" ]
+  joint "at $below all that are ready are joined" 0 "joined: T-031+T-032+T-033 on" make
+  holds "at $below the joint work is not committed" [ "$(git rev-parse HEAD)" = "$start" ]
+  holds "at $below it holds the work of each" eval \
+    '[ "$(cat src/one.kt src/two.kt src/answer.kt)" = "$(printf "of T-031\nof T-032\nof T-033")" ]'
+  joint "at $below a red task is taken out" 0 "goes on with T-031 T-033" out T-032
+  holds "at $below with what it brought" [ ! -e src/two.kt ]
+  joint_reviewed "at $below one run of the autotests and one review are of all"
+  qa_recorded "" "$start" 0 "$(joint_items T-031)"
+  land_run "at $below a task with no /qa item of its own does not land" 3 "holds an item of T-033"
+  qa_recorded "" "$start" 0 "$(joint_items T-031 T-033)"
+  case "$below" in
+    off) land_run "at off the user gets one commit of all" 0 "Joined-Task: T-033"
+         holds "and nothing is committed" [ "$(git rev-parse HEAD)" = "$start" ] ;;
+    *) land_run "at $below they land together" 0 "landed T-031+T-032+T-033 on"
+       holds "at $below in one commit" [ "$(git rev-list --count "$start..HEAD")" = 1 ]
+       holds "at $below that names those it holds" eval \
+         'git log -1 | grep -q "Joined-Task: T-033" && ! git log -1 | grep -q "Joined-Task: T-032"' ;;
+  esac
+done
+holds "nothing is left ready" [ -z "$(ls .git/coding-standards/ready)" ]
+
 published_project origin
 reviewed_pull_request merge
 git switch -q main
