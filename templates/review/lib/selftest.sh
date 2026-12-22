@@ -7303,7 +7303,7 @@ publish "a task with no /qa record of its own is not merged" 3 "holds an item of
 
 # One is red: it leaves, and the others are merged.
 joint "a task that is not there cannot leave" 3 "holds no T-099" out T-099
-qa_checked '[{"case": "TC-900", "task": "T-012"}]' "" 0 "$(joint_items T-011 T-012 T-013 | jq -c '.items[1] += {id: "TC-900", verdict: "fail"} | .counts = {pass: 2, fail: 1, unproven: 0, not_checked: 0}')"
+qa_checked '[{"case": "TC-900", "task": "T-012"}]' "" 0 "$(joint_items T-011 T-012 T-013 | jq -c '.items[1] += {id: "TC-900", verdict: "fail", reason: "it shows nothing"} | .counts = {pass: 2, fail: 1, unproven: 0, not_checked: 0}')"
 joint "the red task is taken out" 0 "goes on with T-011 T-013" out T-012
 holds "with what it brought" [ ! -e src/two.kt ]
 holds "and its scope" jq_true '.scope == ["src/one.kt", "src/three.kt"]' .review/task.json
