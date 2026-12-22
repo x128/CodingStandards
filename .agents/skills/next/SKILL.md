@@ -44,8 +44,8 @@ not offered again.
 
 Every piece of task work goes through this loop: a task of the tracker, or a wish of the user said
 in a sentence. Work already done at the user's request gets no task: it is committed as "Who writes
-to git" says. One task at a time for an agent, and tasks that wait on no other at once, each by an
-agent in a work copy of its own up to the finished work: then all that are finished are checked and
+to git" says. One task at a time for an agent. Tasks that wait on no other go on at once, each by an
+agent in a worktree of its own; at the pull request levels all that are finished are checked and
 merged together ("Several tasks at once"). The fixed steps are scripts. A script that stops says in
 its last line what is missing and whose turn it is: do what it says, and never do a script's work by
 hand.
@@ -135,18 +135,22 @@ At `LANDING=pr` and `merge` no task waits its turn for a device: what is finishe
 together.
 
 - **An executor** does steps 1 and 2 and ends with `land.sh --ready` in place of step 3, with no
-  simulator, emulator or device. It hands over what its change may affect and takes the next task.
-- **The joint check** is this session's. When none goes on and a task is ready, run `joint.sh make`
-  in a copy where nobody works: it brings all that are ready into one branch and one task file, and
-  waits for none that is not. One ready task alone goes on from `publish.sh` by the steps above.
+  simulator, emulator or device. It hands over what its change may affect; the next task starts in a
+  new worktree from the base branch.
+- **The joint check** is this session's. When no joint check goes on and a task is ready, run
+  `joint.sh make` in a worktree where nobody works: it brings all that are ready into one branch and
+  one task file, and does not wait for those still in work. One ready task alone goes on from
+  `publish.sh` by the steps above.
 - **Steps 3 to 9 once for all of them**: one run of the autotests, one review of the joint change,
   one `/qa` over the cases of every task, whose `qa.json` names the `task` of each item and failure.
 - **What is found is sorted by task**: by the case (`affects`), by the code (`scope`), and where
   neither tells, by the failed test run again without one of the tasks. What the review found is
-  fixed in step 6 on the joint branch, and so is what shows only with the tasks together: its `task`
-  is the joint id.
+  fixed in step 6 on the joint branch, and so is what shows only with the tasks together: in
+  `qa.json` its `task` is the joint id.
 - **A red task leaves**, one whose test or case failed: `joint.sh out <task>`. It goes back to its
-  executor, and the others go on to the merge without it, checked again where it touched them.
+  executor, with what the script names as mended here, and the others go on without it: the
+  autotests and the review again, and `/qa` of what it touched. This stands in place of the way back
+  in step 7.
 
 #### What the scripts answer
 
@@ -246,9 +250,10 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
   new task, or a revert, never the old task again.
 - When in doubt about advancing, ask.
 - Where the loop is not set up it is not imitated by hand: it is set up, or said not to be.
-- A task given to this session is carried to the end: the merge at the full cycle, or the line of
-  `publish.sh` that names what keeps it from being merged. A long command is waited for: no reply
-  ends with word that it runs, unless its end starts this session again.
+- A task given to this session is carried to the end: for an executor of one of several,
+  `land.sh --ready`; else the merge at the full cycle, or the line of `publish.sh` that names what
+  keeps it from being merged. A long command is waited for: no reply ends with word that it runs,
+  unless its end starts this session again.
 
 ## Allowed Prompts
 - Read the requirements, the plan, the tracker, the diff, source files, `.review/**` and the

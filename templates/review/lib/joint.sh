@@ -54,11 +54,18 @@ if [ "$1" = out ]; then
     --format='%H %(trailers:key=Joined-Task,valueonly,separator=%x2C)' HEAD \
     | awk -v task="$TASK" '$2 == task { print $1; exit }')"
   [ -n "$BROUGHT" ] || refuse "no commit of joint.sh here brought $TASK"
+  # What was mended on the joint branch is on no branch of a single task.
+  MENDED="$(git log --reverse --format='%H %h %(trailers:key=Task-Id,valueonly,separator=%x2C)' \
+    "$BROUGHT..HEAD" | while read -r commit short id; do
+      [ "$id" != "$JOINT" ] || [ -z "$(git diff-tree --no-commit-id --name-only -r "$commit")" ] \
+        || printf '%s ' "$short"
+    done)"
   git revert --no-commit -m 1 "$BROUGHT" >/dev/null 2>&1 || {
     git revert --abort
     refuse "what came after $TASK stands on it, so it cannot be undone alone" loop \
-"make the joint task anew without it: land.sh --ready in the copy of each other task, then "\
-"joint.sh make"
+"make the joint task anew without it: bring what was mended here (${MENDED:-nothing }) to the "\
+"branch of the task it belongs to, land.sh --ready there for each other task, with its part of "\
+"$TASK_FILE as the task file, then joint.sh make"
   }
   git commit -q --allow-empty -m "$TASK taken out" \
     -m "$(printf 'Task-Id: %s\nTaken-Out: %s' "$JOINT" "$TASK")" || {
@@ -74,7 +81,8 @@ if [ "$1" = out ]; then
   echo "taken out: $TASK; $JOINT goes on with $(own_tasks "$JOINT" | tr '\n' ' ')"
   turn loop "give $TASK back to its executor with what was found — a case /qa failed for it "\
 "names it (— task: $TASK) — and check the others again: publish.sh, autotests.sh, review.sh, "\
-"and /qa of what this touched"
+"and /qa of what this touched${MENDED:+. Mended on this branch, and not on that of $TASK: "\
+"$MENDED— bring there what is its own}"
   exit 0
 fi
 
@@ -84,20 +92,23 @@ BASE_REF="refs/remotes/$REMOTE/$BASE"
 git fetch -q "$REMOTE" "+refs/heads/$BASE:$BASE_REF" || refuse "$BASE could not be read from $REMOTE"
 
 # A session that makes a joint task at the same moment takes none of these: each takes the
-# folder of what is ready away, whole, and gives back what it leaves.
+# folder of what is ready away, whole, and gives back what it leaves. What one that was killed
+# had taken is ready again.
 READY="$(ready_folder)"
 TAKEN="$READY.$$"
+give_back() {
+  mkdir -p "$READY" && for file in "$1"/*.json; do
+    [ ! -f "$file" ] || [ -e "$READY/${file##*/}" ] || mv "$file" "$READY/" || return 1
+  done && rm -rf "$1"
+}
+for left in "$READY".*; do
+  [ ! -d "$left" ] || kill -0 "${left##*.}" 2>/dev/null || give_back "$left"
+done
 mv "$READY" "$TAKEN" 2>/dev/null || refuse "no task is ready" \
   loop "land a finished one with land.sh --ready"
 WAS="$(current_branch)"
 [ -n "$WAS" ] || WAS="$(git rev-parse HEAD)"
-give_back() {
-  mkdir -p "$READY" && for file in "$TAKEN"/*.json; do
-    [ ! -f "$file" ] || [ -e "$READY/${file##*/}" ] || mv "$file" "$READY/"
-  done
-  rm -rf "$TAKEN"
-}
-trap 'CODE=$?; give_back; say_next_step "$CODE"' EXIT
+trap 'CODE=$?; give_back "$TAKEN"; say_next_step "$CODE"' EXIT
 
 git switch -q --detach "$BASE_REF" || exit 1
 JOINED=()
@@ -134,7 +145,7 @@ task_id_names_branch "$JOINT" && git switch -q -c "task/$JOINT" || {
 jq -s --arg id "$JOINT" '{id: $id, title: (map(.title) | join("; ")), category: "joint",
     scope: (map(.scope[]) | unique), affects: (map(.affects[]?) | unique),
     tasks: map({id, title, category, scope, affects: (.affects // [])}),
-    exit_criteria: [.[] | .id as $task | .exit_criteria[] | . + {task: $task}],
+    exit_criteria: [.[] | .id as $task | .exit_criteria[]? | . + {task: $task}],
     left: (map(.left[]?))}' "${JOINED[@]}" >"$TASK_FILE" || exit 1
 rm -f "${JOINED[@]}"
 echo "joined: $JOINT on task/$JOINT, in $TASK_FILE"

@@ -150,6 +150,9 @@ JOINT_FAULT="$(joint_fault "$TASK_FILE")"
 if [ "$READY" = true ]; then
   landing_opens_pull_request "$LANDING" && [ -z "$(jq -r '.tasks // empty' "$TASK_FILE")" ] || \
     refuse 8 "--ready is for a single task at LANDING=pr and merge"
+  json_holds '((.scope // []) | length > 0) and ((.exit_criteria // []) | length > 0)' \
+    "$TASK_FILE" || refuse 8 "a joint check needs a scope and an exit criterion of $TASK_ID" \
+      loop "write them into $TASK_FILE"
 fi
 
 # The task waits for the next joint check from here on; its branch stays as it is.
@@ -309,7 +312,7 @@ REMOTE_SILENT=0
 if landing_publishes "$LANDING"; then
   task_id_names_branch "$TASK_ID" || \
     refuse 8 "task id $TASK_ID cannot name a branch — "\
-"it must match ^[A-Za-z0-9._-]+\$ and be a valid ref"
+"it must match ^[A-Za-z0-9._-]+\$, or be such ids joined by +, and be a valid ref"
   REMOTE="$(resolve_remote "$CONFIG")" || refuse 8 "$REMOTE"
   BASE_BRANCH="$(resolve_base_branch "$CONFIG" "$REMOTE")"
   case $? in

@@ -7249,6 +7249,12 @@ git switch -q main
 joint "one task that is ready waits for no other" 3 "one task is ready, T-011: it needs no other" \
   make
 holds "and the copy is where it was" on_branch main
+jq '.exit_criteria = []' .review/task.json >"$WORK/t"
+git switch -q task/T-011
+check "a task with no exit criterion is not ready" 3 "needs a scope and an exit criterion of T-011" \
+  "$("$LIB_DIR/land.sh" --task-file "$WORK/t" --ready >"$WORK/land.log" 2>&1; echo $?)" "$WORK/land.log"
+git switch -q main
+mv .git/coding-standards/ready .git/coding-standards/ready.999999
 finished_task T-012 src/two.kt "of T-012" --ready
 finished_task T-013 src/three.kt "of T-013" --ready
 finished_task T-014 src/one.kt "another text" --ready
@@ -7280,6 +7286,9 @@ done
 cp "$WORK/joint-task.json" .review/task.json
 git commit -q --allow-empty -m "T-099: of nobody here" -m "Task-Id: T-099"
 pr_land "a commit of a task that is not named is refused still" 3 "HEAD carries T-099 which is not"
+git commit -q --amend --allow-empty -m "two" -m "Task-Id: T-011
+Task-Id: T-099"
+pr_land "nor does a named one hide it in the same commit" 3 "HEAD carries T-099 which is not"
 git reset -q --hard HEAD~1
 pr_land "the joint task lands with nothing of its own to commit" 0 "landed T-011+T-012+T-013 on"
 holds "and has one pull request" gh_count_is "pr create" 1
@@ -7294,6 +7303,7 @@ publish "a task with no /qa record of its own is not merged" 3 "holds an item of
 
 # One is red: it leaves, and the others are merged.
 joint "a task that is not there cannot leave" 3 "holds no T-099" out T-099
+qa_checked '[{"case": "TC-900", "task": "T-012"}]' "" 0 "$(joint_items T-011 T-012 T-013 | jq -c '.items[1] += {id: "TC-900", verdict: "fail"} | .counts = {pass: 2, fail: 1, unproven: 0, not_checked: 0}')"
 joint "the red task is taken out" 0 "goes on with T-011 T-013" out T-012
 holds "with what it brought" [ ! -e src/two.kt ]
 holds "and its scope" jq_true '.scope == ["src/one.kt", "src/three.kt"]' .review/task.json
@@ -7335,6 +7345,15 @@ git switch -q task/T-022 && git commit -q --allow-empty -m "T-022: more" -m "Tas
 pr_review_quietly
 rm -rf .review/runs/0-qa-*
 qa_checked "" "" 0 "$(joint_items T-021 T-022)"
+cp "$GH_STATE/comments.json" "$WORK/comments.before"
+a_person_comments "Not like this."
+publish "what a person wrote on the pull request of one of them stops the merge" 5 \
+  "pull request 1 of T-021 has comments of people" --merge
+cp "$WORK/comments.before" "$GH_STATE/comments.json"
+updated="$(jq 'map(if .number == 1 then .state = "CLOSED" else . end)' "$GH_STATE/prs.json")" \
+  && printf '%s' "$updated" >"$GH_STATE/prs.json"
+publish "and so does its close" 5 "pull request 1 of T-021 was closed without a merge" --merge
+printf '%s' "${updated/CLOSED/OPEN}" >"$GH_STATE/prs.json"
 publish "and is merged" 0 "merged T-021+T-022" --merge
 says "the pull request of a task that is merged whole is closed" \
   "closed pull request 1 of T-021" "$WORK/publish.log"

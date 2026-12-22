@@ -83,7 +83,7 @@ and needs no override.
 | `review/lib/task-run.sh` | submodule | What the two above share: arguments, the task and its stops, the disk, the change they look at, the record of a run |
 | `review/lib/land.sh` | submodule | The only thing that commits the work of a task; refuses unless eight conditions hold — at `pr` and `merge` three, before the review — and calls `publish.sh` at `LANDING=push`, `pr` and `merge` |
 | `review/lib/joint.sh` | submodule | Joins the finished tasks (`land.sh --ready`) into one branch and one task file, so that one run of the autotests, one review and one `/qa` stand for all; takes a red one out |
-| `review/lib/publish.sh` | submodule | The only thing that pushes a task, opens or merges its pull request; publishes only what landings made, never a protected branch; merges with squash once the merge contract holds |
+| `review/lib/publish.sh` | submodule | The only thing that pushes a task, opens or merges its pull request; publishes only what landings made, never a protected branch; merges with squash once the merge contract holds, and then closes the pull requests that the tasks of a joint one had of their own |
 | `review/lib/pr-post.sh` | submodule | The only thing that writes on a task's pull request apart from opening and merging it: statuses, the review with its findings and verdicts, answers, replies to people, the `/qa` report, the description; and reads what people wrote that is not settled (`comments`) and the work as it is (`work`) |
 | `review/lib/e2e-gate.sh` | submodule | The end-to-end tests: runs `.review/e2e.sh` once per platform the tree ships, or records that the change does not reach the app, and writes the result the review and the landing read; not overridable |
 | `review/lib/common.sh` | submodule | Tree fingerprint, fail-closed counts, config read as data, branch, remote and base branch, the conditions `land.sh` and `publish.sh` share |
@@ -117,7 +117,7 @@ and needs no override.
 | `qa/test-cases.example.md` | project | The format of the project's `qa/test-cases.md`: every case of the product, walked by `/qa` or run by an end-to-end test |
 | `agents/agents.conf` | project | The model and effort of each role |
 | `agents/reviewer.md` | project | Reviewer subagent, least-privilege tools |
-| `agents/maintainer.md` | project | Maintainer subagent; in a task it writes to git only through land.sh, publish.sh and pr-post.sh |
+| `agents/maintainer.md` | project | Maintainer subagent; in a task it writes to git only through land.sh, joint.sh, publish.sh and pr-post.sh |
 
 ## Self-improve
 

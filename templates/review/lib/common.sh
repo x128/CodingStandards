@@ -2594,17 +2594,20 @@ task_reading() {
 # judges those. Of a joint task the commits of the tasks it holds are its own, and so are those
 # of a task taken out that lie under the commit that took it out.
 other_tasks_on() {
-  local commit commit_task own out removal task
+  local commit commit_task named own out removal task
   own="$(printf '%s\n' "$2"; own_tasks "$2")"
   out="$(taken_out "$2")"
   git rev-list --no-merges "$1..HEAD" | while IFS= read -r commit; do
-    commit_task="$(task_id_of "$commit")"
-    [ -n "$commit_task" ] && ! grep -qxF -- "$commit_task" <<<"$own" || continue
-    while IFS=$'\t' read -r removal task; do
-      [ "$task" != "$commit_task" ] \
-        || ! git merge-base --is-ancestor "$commit" "$removal" || continue 2
-    done <<<"$out"
-    printf '%s\n' "$commit_task"
+    # A commit may name several tasks, a line for each: every one of them is judged.
+    named="$(task_id_of "$commit" | grep . | grep -vxF -- "$own")"
+    while IFS= read -r commit_task; do
+      [ -n "$commit_task" ] || continue
+      while IFS=$'\t' read -r removal task; do
+        [ "$task" != "$commit_task" ] \
+          || ! git merge-base --is-ancestor "$commit" "$removal" || continue 2
+      done <<<"$out"
+      printf '%s\n' "$commit_task"
+    done <<<"$named"
   done | sort -u | tr '\n' ' '
 }
 
@@ -3364,6 +3367,14 @@ qa_failures_proven() {
             else . end) | unique)]')" || refuse 7 "could not gather the /qa failures of $task_id"
   failures="$(jq -nc --argjson records "$records" --argjson runs "$runs" \
     '[$records[].failures[].case] + [$runs[].qa[]] | unique')" || \
+    refuse 7 "could not gather the /qa failures of $task_id"
+  # What failed only for a task that was taken out of this one is that task's to mend.
+  failures="$(jq -nc --argjson failures "$failures" --argjson records "$records" \
+    --arg out "$(taken_out "$task_id" | cut -f2)" '
+    ($out | split("\n")) as $out
+    | $failures | map(select(. as $case
+        | [$records[].failures[] | select(.case == $case) | .task] as $whose
+        | $whose == [] or any($whose[]; . as $task | ($out | index($task)) == null)))')" || \
     refuse 7 "could not gather the /qa failures of $task_id"
   # A run that never got as far as its end-to-end tests saw nothing pass. What passed is
   # the newest try of the run's tests, a repeat of them included (run_e2e_record).
