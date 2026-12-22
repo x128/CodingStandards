@@ -184,10 +184,10 @@ without, the user is asked, or told, only this:
   and changes a person requested.
 - **The finished task**, at `ADVANCE=ask`.
 
-When the first line of `autotests.sh` says the standards are behind their origin, the run goes on
-and the user is told once, in the task's report: whether to update is theirs, and
-`CodingStandards/update.sh` does it. A setting is told by what it does ("the agent merges a finished
-task once its checks pass"), never by its name.
+When the first line of `autotests.sh` says the standards are behind their origin, the run goes on,
+and the update is done as the lines under it say: a task of its own after this one, never a
+question. A setting is told by what it does ("the agent merges a task once its checks pass"), never
+by its name.
 
 A question says, in this order: what they decide, as two or more actions they can picture; why it is
 theirs — what is written nowhere and where you looked, what it costs, what repeats; what the loop

@@ -3,7 +3,7 @@
 # update.sh — moves the project's copy of the standards to the head of their origin and
 # carries what changed in the templates into the files the project copied out of them.
 #
-# Run from the project's root, by the user or by the agent when the user said to update:
+# Run from the project's root, by the user, or by the agent as a task of its own (/next):
 #   CodingStandards/update.sh
 #
 # The standards move first, unless they were moved already and the move is not committed.

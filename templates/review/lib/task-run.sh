@@ -68,13 +68,15 @@ fi
 cd "$PROJECT_ROOT" || exit 1
 
 # Whether the project's copy of the standards is behind their origin, so that the loop learns it
-# is time for the update (/next, "What goes to the user"; update.sh). Only where
+# is time for the update (/next, "What goes to the user"; update.sh), and what it does about it:
+# at LANDING=merge it makes the update itself, once for all the sessions of the project, which the
+# branch of that update tells them; below, the report says it. Never a question. Only where
 # the standards are a repository inside the project. With no network, or nothing new, nothing is
 # said. No stop: the run goes on, so the line is no turn line (turn, common.sh) and comes
 # before the run's own. The fetch never asks for a password, and where `timeout` is there it is
 # given 20 s.
 say_whether_standards_behind() {
-  local standards behind changed bound="" here commits="commits"
+  local standards behind changed bound="" here commits="commits" id
   standards="$(git -C "$LIB_DIR" rev-parse --show-toplevel 2>/dev/null)" || return 0
   case "$standards" in "$PROJECT_ROOT"/*) ;; *) return 0 ;; esac
   command -v timeout >/dev/null 2>&1 && bound="timeout 20"
@@ -90,6 +92,18 @@ say_whether_standards_behind() {
 " $here/update.sh; the run goes on."
     [ -z "$changed" ] || { echo "   changed there among the files copied into the project:"
       printf '%s\n' "$changed" | sed 's/^/     /'; }
+    id="standards-$(git -C "$standards" rev-parse --short=7 origin/HEAD)"
+    if [ "$(landing_level .review/land.conf 2>/dev/null)" != merge ]; then
+      echo "   Say it in one line of the report; it is no question."
+    elif [ -n "$(git for-each-ref "refs/heads/task/$id" "refs/remotes/*/task/$id")" ]; then
+      echo "   The branch task/$id is there: another run makes this update, or it failed. Leave it."
+    else
+      echo "   Make it yourself once this task is finished, never inside it, as the task $id:"\
+" git worktree add -b task/$id <folder> from the base branch, $here/update.sh there, then the loop"\
+" as for any task. Where the branch is there already, another session makes it. If the checks fail"\
+" because of it, the old version stays: keep the branch, file the reason. It is no question; the"\
+" report names the new version in one line. Where the user said to keep the version, leave it."
+    fi
   } >&2
 }
 [ "$SCRIPT" != autotests.sh ] || say_whether_standards_behind

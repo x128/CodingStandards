@@ -9271,6 +9271,25 @@ says "and with the command of the update" "the update is CodingStandards/update.
 says "and with the copied files that changed" "     templates/agents/role.md" "$WORK/behind.log"
 never_says "but not with the others" "notes.md" "$WORK/behind.log"
 says "and the run goes on" "missing .review/gates.sh" "$WORK/behind.log"
+says "below the full cycle the report says it, and nobody is asked" \
+  "Say it in one line of the report; it is no question." "$WORK/behind.log"
+newest="standards-$(git -C "$standards_copy" rev-parse --short=7 origin/HEAD)"
+mkdir -p "$behind_project/.review" && printf 'LANDING=merge\n' >"$behind_project/.review/land.conf" \
+  || fail_setup "behind project's level"
+behind_run env
+says "at the full cycle the loop makes the update itself, after the task" \
+  "Make it yourself once this task is finished, never inside it, as the task $newest:" \
+  "$WORK/behind.log"
+says "and the run in hand goes on" "missing .review/gates.sh" "$WORK/behind.log"
+git -C "$behind_project" update-ref "refs/heads/task/$newest" "$(git -C "$behind_project" \
+  -c user.name=selftest -c user.email=selftest@example.com commit-tree -m x \
+  "$(git -C "$behind_project" mktree </dev/null)")" || fail_setup "update's branch"
+behind_run env
+says "a second session leaves the update to the first" \
+  "The branch task/$newest is there: another run makes this update, or it failed. Leave it." \
+  "$WORK/behind.log"
+never_says "and is not told to make it" "Make it yourself" "$WORK/behind.log"
+rm -r "$behind_project/.review" || fail_setup "behind project's level away"
 behind_run env
 says "it is said at every run while the copy is behind" \
   "The standards in CodingStandards/ are 2 commits behind their origin" "$WORK/behind.log"
