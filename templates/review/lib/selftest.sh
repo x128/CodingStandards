@@ -2220,6 +2220,55 @@ fi
 kill "$holder_pid" 2>/dev/null
 wait "$holder_pid" 2>/dev/null
 rm -rf "$holds/ios.lock" "$holds/android.lock"
+# A project that keeps a device for itself holds that one alone (hold_name): beside another with
+# its own, and never beside one that holds the same device or the platform whole. own_device_of
+# <copy> <device> names the device and has the harness read it.
+own_device_of() {
+  printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nE2E_WAIT=1\nE2E_DEVICE_ANDROID="%s"\n' \
+    "$2" >"$1/.review/land.conf"
+  cp "$WORK/e2e.green" "$1/.review/e2e.sh"
+  [ -z "${3:-}" ] || printf '#!/usr/bin/env bash\n%s\n' "$3" | cat - "$WORK/e2e.green" \
+    >"$1/.review/e2e.sh"
+}
+says_device='echo "$E2E_DEVICE" >>"$DEVICES_DRIVEN"'
+cp .review/e2e.sh "$WORK/e2e.before-devices" && cp "$copy/.review/land.conf" "$WORK/copy.conf" \
+  && cp "$copy/.review/e2e.sh" "$WORK/copy.e2e" || fail_setup "own devices"
+export DEVICES_DRIVEN="$WORK/devices-driven"
+own_device_of "$repository" "Pixel one" "$says_device"
+own_device_of "$copy" "Pixel two" "$says_device"
+device "$copy" "$WORK/device-take.log" take android
+check "a project with a device of its own holds it" 0 "it is held on Pixel two alone" $? \
+  "$WORK/device-take.log"
+held_review "$repository" "$WORK/run.log" --again
+check "and a run of another project on its own device goes on meanwhile" 0 "CLEAN" $? \
+  "$WORK/run.log"
+holds "which its harness is told" [ "$(tail -n 1 "$DEVICES_DRIVEN")" = "Pixel one" ]
+holds "and the first still holds its own" [ -d "$holds/android@Pixel_two.lock" ]
+device "$copy" "$WORK/status.log" status
+says "status names the device" "android@Pixel_two: held by a check by hand of $copy since" \
+  "$WORK/status.log"
+own_device_of "$repository" "Pixel two" "$says_device"
+device "$repository" "$WORK/device-take.log" take android
+check "the same device is waited for" 75 "android@Pixel_two: busy — held by" $? \
+  "$WORK/device-take.log"
+own_device_of "$repository" ""
+device "$repository" "$WORK/device-take.log" take android
+check "one that takes any device waits for all" 75 "android: busy — held by" $? \
+  "$WORK/device-take.log"
+own_device_of "$repository" "Pixel one"
+device "$repository" "$WORK/device-take.log" take android
+check "and so does one whose harness does not read its device" 75 "android: busy — held by" $? \
+  "$WORK/device-take.log"
+device "$copy" "$WORK/device-release.log" release android
+holds "the device is given back" [ ! -e "$holds/android@Pixel_two.lock" ]
+device "$repository" "$WORK/device-take.log" take android
+device "$copy" "$WORK/status.log" take android
+check "a device waits while the platform is held whole" 75 \
+  "android@Pixel_two: busy — held by a check by hand of $repository" $? "$WORK/status.log"
+device "$repository" "$WORK/device-release.log" release android
+cp "$WORK/e2e.before-devices" .review/e2e.sh && cp "$WORK/copy.conf" "$copy/.review/land.conf" \
+  && cp "$WORK/copy.e2e" "$copy/.review/e2e.sh" || fail_setup "own devices away"
+unset DEVICES_DRIVEN
 # A take that still waits is ended by a release of its own copy: the process the take recorded.
 # The take of another copy that waits for the same platform goes on, and so does the holder.
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nE2E_WAIT=120\n' >.review/land.conf

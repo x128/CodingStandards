@@ -391,7 +391,8 @@ esac
 # The hold on a platform (common.sh). With E2E_LOCK=platform the run holds android and ios
 # while their harness runs, so that no other run of the loop, in any copy of any project
 # of the user on this machine, uses their devices meanwhile; off, where each copy has
-# devices of its own. E2E_WAIT is how long a busy platform is waited for, E2E_TIMEOUT how
+# devices of its own. A project that names its own device (E2E_DEVICE_IOS, E2E_DEVICE_ANDROID)
+# holds that device alone, and its harness gets it as E2E_DEVICE. E2E_WAIT is how long a busy platform is waited for, E2E_TIMEOUT how
 # long one platform's tests may take before they are stopped (0, no limit). HOLD_LEASE and
 # HOLD_RENEW, the lease and how often a living run renews it, are of the environment, for
 # selftest.sh alone.
@@ -466,6 +467,8 @@ call_harness() {
       E2E_TESTS="$(cat "$RUN_DIR/tests.$platform")" || exit 1
       export E2E_TESTS
     fi
+    E2E_DEVICE="$(own_device "$CONF" "$platform")"
+    export E2E_DEVICE
     exec "$HARNESS" "$platform" "$directory"
   ) </dev/null >"$RUN_DIR/e2e/$platform.log" 2>&1 &
   HARNESS_PID=$!
@@ -729,12 +732,13 @@ else
     rm -f "$RUN_DIR/e2e/$platform.log"
     absent=""
     if [ "$E2E_LOCK" = platform ] && [ "$platform" != app ]; then
-      hold_take "$platform" "$HOLDER" run "$HOLD_LEASE" "$E2E_WAIT"
+      hold="$(hold_name "$CONF" "$platform")"
+      hold_take "$hold" "$HOLDER" run "$HOLD_LEASE" "$E2E_WAIT"
       held=$?
       WAITED=$((WAITED + HOLD_WAITED))
       case $held in
-        0)  HELD="$platform"
-            renew_hold "$platform" </dev/null >/dev/null 2>&1 &
+        0)  HELD="$hold"
+            renew_hold "$hold" </dev/null >/dev/null 2>&1 &
             RENEWER=$! ;;
         75) absent="$HOLD_SAID"; BUSY="$(add_platform "$BUSY")" || exit 1 ;;
         *)  absent="$HOLD_SAID"; UNMADE="$(add_platform "$UNMADE")" || exit 1 ;;
@@ -746,7 +750,7 @@ else
         rm -rf "$directory" && mkdir -p "$directory" || exit 1
         echo "── e2e $platform" >&2
         call_harness "$platform" "$directory" || {
-          absent="$platform: the hold cannot be made at $HOLD_PLACE/$platform.lock"
+          absent="$platform: the hold cannot be made at $HOLD_PLACE/$hold.lock"
           UNMADE="$(add_platform "$UNMADE")" || exit 1
           break
         }

@@ -3866,6 +3866,37 @@ hold_lock_setting() {
     *) echo "E2E_LOCK in $1 must be platform or off, not '$value'" >&2; return 1 ;;
   esac
 }
+# The device a project keeps for itself, E2E_DEVICE_IOS or E2E_DEVICE_ANDROID of <config>, and
+# what the project holds by it: own_device <config> <platform>, hold_name <config> <platform>.
+# With a device of its own a project holds that device alone, `ios@<device>`, and runs beside
+# the others; with none it holds the platform whole, and so it does while its harness does not
+# read E2E_DEVICE: such a harness may drive the device of anybody. A name with @ is a hold
+# already.
+own_device() {
+  local own
+  own="$(read_conf "$1" "E2E_DEVICE_$(printf '%s' "$2" | tr '[:lower:]' '[:upper:]')" "")"
+  [ -n "$own" ] || return 0
+  cat .review/e2e.sh .review/e2e-* 2>/dev/null | awk '!/^[ \t]*#/ && /E2E_DEVICE([^_A-Za-z0-9]|$)/ {
+    reads = 1 } END { exit !reads }'
+  [ "${PIPESTATUS[1]}" -ne 0 ] || printf '%s' "$own"
+}
+hold_name() {
+  local own=""
+  case "$2" in *@*) ;; *) own="$(own_device "$1" "$2")" ;; esac
+  printf '%s%s' "$2" "${own:+@$(printf '%s' "$own" | LC_ALL=C tr -c 'A-Za-z0-9.-' _)}"
+}
+# The lock that keeps <hold> from being used while its own is free, or nothing: the platform held
+# whole keeps every device of it, and any device held keeps the platform whole.
+hold_crossed() {
+  local lock
+  case "$1" in
+    *@*) set -- "$HOLD_PLACE/${1%%@*}.lock" ;;
+    *) set -- "$HOLD_PLACE/$1"@*.lock ;;
+  esac
+  for lock in "$@"; do
+    [ ! -d "$lock" ] || { printf '%s' "$lock"; return 0; }
+  done
+}
 hold_seconds() {
   local value
   value="$(read_conf "$1" "$2" "$3")"
@@ -3967,7 +3998,8 @@ hold_take_over() {
   rm -rf "$aside"
 }
 
-# hold_take <platform> <who> <kind> <lease> <wait>: holds the platform for <lease> seconds,
+# hold_take <hold> <who> <kind> <lease> <wait>: holds the platform, or the device of it that
+# hold_name gives, for <lease> seconds,
 # waiting while another holds it, up to <wait> seconds, and saying every minute whom it waits
 # for. 0, held; 75, still held by another after the wait; 1, the hold cannot be made at all.
 # On 75 and 1, HOLD_SAID says why, as a reason of e2e.json: `<platform>: …`. A check's hold
@@ -3975,11 +4007,12 @@ hold_take_over() {
 # HOLD_WAITED is how many seconds it waited.
 hold_take() {
   local platform="$1" who="$2" kind="$3" lease="$4" wait="$5"
-  local lock="$HOLD_PLACE/$1.lock" waited=0 holder held_by now
+  local own="$HOLD_PLACE/$1.lock" lock waited=0 holder held_by now
   HOLD_SAID=""
   HOLD_WAITED=0
   mkdir -p "$HOLD_PLACE" 2>/dev/null
   while :; do
+    lock="$own"
     if mkdir "$lock" 2>/dev/null; then
       now="$(date +%s)"
       jq -n --argjson pid "$$" --arg started "$(process_started "$$")" --arg root "$(pwd)" \
@@ -3987,8 +4020,12 @@ hold_take() {
         --argjson until "$((now + lease))" \
         '{pid: $pid, pid_started: $started, root: $root, who: $who, kind: $kind,
           since: $since, until: $until}' \
-        >"$lock/holder" 2>/dev/null && return 0
-      rm -rf "$lock"
+        >"$lock/holder" 2>/dev/null && lock="$(hold_crossed "$platform")" \
+        && [ -z "$lock" ] && return 0
+      # Of two that crossed at one moment both step back, and not for the same time.
+      rm -rf "$own"
+      [ -z "$lock" ] || sleep "0.$((RANDOM % 10))"
+      lock="${lock:-$own}"
     fi
     if [ ! -d "$lock" ] && { [ ! -d "$HOLD_PLACE" ] || [ ! -w "$HOLD_PLACE" ]; }; then
       HOLD_SAID="$platform: the hold cannot be made at $lock"
@@ -3997,7 +4034,7 @@ hold_take() {
     if [ -d "$lock" ]; then
       holder="$(hold_holder "$lock")"
       if hold_is_this_copys_check "$holder"; then
-        if [ "$kind" = agent ]; then
+        if [ "$kind" = agent ] && [ "$lock" = "$own" ]; then
           hold_extend "$lock" "$lease" && return 0
           HOLD_SAID="$platform: the hold cannot be made at $lock"
           return 1

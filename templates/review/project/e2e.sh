@@ -19,6 +19,9 @@
 #          its own, and with nothing left writes no report and exits 0. A change is tested on
 #          its area by this; with no E2E_TESTS the whole set runs. Where no runner can do it,
 #          a line of this file that starts with "# E2E_TESTS cannot: " says why
+#          E2E_DEVICE, when it is not empty: the device this project keeps for itself
+#          (E2E_DEVICE_IOS, E2E_DEVICE_ANDROID of land.conf). Boot and drive that one and no
+#          other: other projects use theirs at the same time
 # Exit:    the exit code of the test command; 75 when the device or a tool the tests
 #          need is not there — nothing is known of the code then, e2e-gate.sh tries the
 #          platform once more, and the next run of autotests.sh repeats only the tests
@@ -79,7 +82,9 @@ exit 1
 #         -exec cp {} "$REPORTS" \;
 #       exit "$status" ;;
 #     ios)
-#       udid="$(xcrun simctl list devices booted -j | jq -r '[.devices[][] | .udid][0] // empty')"
+#       [ -z "${E2E_DEVICE:-}" ] || xcrun simctl bootstatus "$E2E_DEVICE" -b >/dev/null
+#       udid="$(xcrun simctl list devices booted -j | jq -r --arg own "${E2E_DEVICE:-}" \
+#         '[.devices[][] | select($own == "" or .name == $own) | .udid][0] // empty')"
 #       [ -n "$udid" ] || exit 75
 #       chosen=()   # E2E_TESTS as -only-testing:{App}UITests/SomeUITests/test_opens
 #       while IFS= read -r id; do

@@ -38,6 +38,8 @@
 #       recorded, never one found by a name.
 #   device.sh status
 #       one line for each platform that is held: who, of which copy, since when, until when.
+# Where land.conf names a device of the project's own (E2E_DEVICE_IOS, E2E_DEVICE_ANDROID) and
+# .review/e2e.sh reads it, take, off, delete and release are of that device alone.
 # With E2E_LOCK=off in .review/land.conf each copy has devices of its own: nothing is
 # held, and off asks no hold.
 #
@@ -98,7 +100,7 @@ platforms_named() {
   [ -n "$PLATFORMS" ] || usage
 }
 
-lock_of() { printf '%s/%s.lock' "$HOLD_PLACE" "$1"; }
+lock_of() { printf '%s/%s.lock' "$HOLD_PLACE" "$(hold_name "$CONF" "$1")"; }
 
 # Until when the hold on <platform> holds, as a time.
 held_until() {
@@ -387,7 +389,7 @@ for platform in $PLATFORMS; do
   ! mkdir -p "$HOLD_PLACE" 2>/dev/null || \
     jq -n --argjson pid "$$" --arg started "$PID_STARTED" --arg root "$(pwd)" \
       '{pid: $pid, pid_started: $started, root: $root}' >"$WAITING"
-  hold_take "$platform" "$WHO" agent $((MINUTES * 60)) "$E2E_WAIT"
+  hold_take "$(hold_name "$CONF" "$platform")" "$WHO" agent $((MINUTES * 60)) "$E2E_WAIT"
   code=$?
   rm -f "$WAITING" 2>/dev/null
   if [ "$code" -ne 0 ]; then
@@ -407,5 +409,8 @@ for platform in $PLATFORMS; do
   [ "$held_before" = yes ] || taken="$taken $platform"
   echo "── $platform: held for this copy of the project until $(held_until "$platform")"\
 " (device.sh release $platform gives it back)"
+  own="$(own_device "$CONF" "$platform")"
+  [ -z "$own" ] || echo "   it is held on $own alone: other projects use other devices meanwhile,"\
+" so boot and drive that one only"
 done
 exit 0
