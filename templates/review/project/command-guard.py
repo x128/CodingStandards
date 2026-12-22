@@ -38,9 +38,10 @@ def check(event):
         command = re.sub(r"""(--body|--title|-m|--message) +'[^']*'""", r"\1 text", command)
         command = re.sub(r"""(--body|-m|--message) +"\$\(cat <<\s*'([A-Za-z_]+)'\n(?:(?!\2\n)[^\n]*\n)*\2\n\)["]""",
                          r"\1 text", command)
-    if POLICY.search(command) and not re.fullmatch(
-            r"(?:cat|head|tail|git (?:diff|status|add)) [\w./ -]+", command):
-        stop("Use Read for delivery settings")
+    for part in re.split(r"[;&|\n]", command):
+        if POLICY.search(part) and not re.fullmatch(
+                r"(?:cat|head|tail|git (?:diff|status|add)) [\w./ -]+", part.strip()):
+            stop("Use Read for delivery settings")
     # A field selected inside jq is not a file.
     paths = re.sub(r"""\bjq +(?:-[a-zA-Z]+ +)*(['"]?)\.[a-zA-Z0-9_.]+\1(?=\s|$)""", "jq", command)
     if any(SECRET.search(word) for word in re.split(r"""[\s'";&|()<>=:]+""", paths)):

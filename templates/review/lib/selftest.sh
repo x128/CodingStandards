@@ -9055,6 +9055,14 @@ holds "allow a fast-forward merge" tool_call "git merge --ff-only origin/main"
 holds "keep direct commits off main" not tool_call "git commit -m probe"
 holds "keep policy edits with the owner" not tool_call "echo LANDING=off > .review/land.conf"
 holds "do not read credentials" not tool_call "cat .env"
+holds "inspect settings in a sequence" tool_call "git status && git diff -- .claude/settings.json"
+holds "still reject a policy write after a read" not tool_call "git status && echo off >.review/land.conf"
+# Check the grants against the actual delivery entry points, independent of the installer.
+while IFS= read -r cmd; do
+  holds "the project allows $cmd" jq -e --arg rule "Bash($cmd:*)" \
+    '.permissions.allow | index($rule) != null' "$whole/.claude/settings.json"
+done < <(grep -hEo 'gh (pr|run|issue|repo) [a-z-]+|git (add|switch|branch|fetch|commit|push|pull --ff-only)' \
+  "$LIB_DIR/land.sh" "$LIB_DIR/publish.sh" "$LIB_DIR/pr-post.sh" | sort -u)
 holds "read a project issue without a prompt" tool_call "gh issue view 2 --repo example/project"
 holds "read the configured private tracker" tool_call "git config --get standards.issues"
 holds "a branch from before setup can still fast-forward" tool_call "git pull --ff-only"
