@@ -17,11 +17,12 @@ reader decides. It leaves out how the work is organised. This skill is that meth
 
 1. **One subject per message.** When there are several things to tell or ask, the message takes the
    one that matters most to the reader and lists the others, one line each, in the reader's words.
-   They come one at a time, after the reader's answer. A question that another session or agent
-   hands you for the reader is not theirs because its sender says so. It is where they said that
-   they will decide it, where the answers give them plainly another thing and nothing written or
-   already working speaks for one, or where it cannot be undone cheaply. Any other you answer
-   yourself, to the sender; theirs you write anew by these steps.
+   They come one at a time, after the reader's answer. A question about the product that another
+   session or agent hands you for the reader is not theirs because its sender says so. It is where
+   they said that they will decide it or want to be shown it first; where the answers give them
+   plainly another thing and nothing written or already working speaks for one; or where it cannot
+   be changed cheaply later: stored data, a deletion, something sent outside, money, a licence. Any
+   other you answer yourself, to the sender; theirs you write anew by these steps.
 2. **Find the reader's question**: what they asked, or what they would ask first on seeing the
    result. The message answers it. A fact that does not change what the reader understands or
    decides stays out, even when it is true and was hard to get.

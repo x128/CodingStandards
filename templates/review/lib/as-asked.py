@@ -15,6 +15,7 @@ Prints each thing asked, the verdict, and the next step of each kind of thing th
 Exit: 0 all of it is done; 3 something is left for the agent to do or to decide; 4 all that is left
 is an answer of whoever asked; 1 no verdict, which lets nothing through.
 """
+import os
 import pathlib
 import subprocess
 import sys
@@ -88,6 +89,9 @@ SCHEMA = {
                        "where": {"type": "string"},
                        "state": {"enum": ["done", "missing", "otherwise",
                                           "unanswered", "undecided"]}}}}}}
+# An answer written by hand for a test may leave out whose a question is; a model says it always.
+if not os.environ.get("OVERFIT_CMD"):
+    SCHEMA["properties"]["asked"]["items"]["required"].append("question")
 
 # The one next step of each kind of thing that holds the merge.
 NEXT = (
@@ -99,8 +103,8 @@ NEXT = (
      "take the reasonable answer and write it where it belongs as `Decided by: agent`, with where"
      " the user will see it and which task shows it. It is no question to anybody"),
     (("unanswered",), "WAITS FOR AN ANSWER",
-     "whoever asked decides it. It goes to them once nothing else holds the merge, and their answer"
-     " into the task"),
+     "whoever asked decides it. It goes to them once nothing holds the merge but what waits for it,"
+     " and their answer into the task"),
 )
 
 
@@ -117,6 +121,9 @@ def main():
     if diff.returncode or not diff.stdout.strip() or not task.strip():
         no_verdict(diff.stderr.strip() or "there is no task, or no change")
     asked = model(ASK.format(task=task, change=diff.stdout), SCHEMA, "Read,Grep,Glob")["asked"]
+    for item in asked:
+        if item["state"] == "undecided" and item.get("question", "none") not in ("none", "the agent's"):
+            item["state"] = "unanswered"
     left = [item for item in asked if item.get("state") != "done"]
     if not asked:
         no_verdict("the answer names nothing that was asked")

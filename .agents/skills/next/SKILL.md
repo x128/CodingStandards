@@ -101,7 +101,7 @@ The scripts are in `CodingStandards/templates/review/lib/`.
    steps 3 to 7 again. A defect this task did not bring and that is not quick to fix goes to the
    task of the tracker it belongs to, or a new one, numbered by `number.sh task`: the defect is
    written into it, and its case names it, `— task: T-nnn`, until that task writes its test. What
-   `/qa` saw that nothing describes and that has one reasonable answer, the loop decides before
+   `/qa` saw that nothing describes and that is not for the user to decide, the loop decides before
    `pr-post.sh qa`: into the case or the requirement, and into `<qa-dir>/decided.json`.
 8. **Evidence and records**: each exit criterion gets what proves it: a test, what `/qa` saw, or
    what was checked by hand. Mark the task done in the tracker; what it showed about a later task
