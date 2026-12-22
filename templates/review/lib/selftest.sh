@@ -9294,11 +9294,14 @@ says "a second session leaves the update to the first" \
 never_says "and is not told to make it" "Make it yourself" "$WORK/behind.log"
 no_update_branch "refs/heads/task/$newest"
 older="task/standards-$(git -C "$standards_copy" rev-parse --short=7 origin/HEAD~1)"
-update_branch "refs/remotes/origin/$older"
+git init -q --bare "$WORK/behind-remote.git" \
+  && git -C "$behind_project" remote add origin "$WORK/behind-remote.git" \
+  && git -C "$behind_project" push -q origin "$update_begun:refs/heads/$older" 2>/dev/null \
+  || fail_setup "an update in another clone"
 behind_run env
-says "so it does with one to an older revision that goes on, seen on the remote" \
+says "so it does with one to an older revision that goes on in another clone" \
   "in the branch $older: leave it to that one" "$WORK/behind.log"
-no_update_branch "refs/remotes/origin/$older"
+git -C "$behind_project" push -q origin ":refs/heads/$older" || fail_setup "no $older"
 update_branch "refs/heads/$older-failed"
 update_branch "refs/heads/task/standards-$(git -C "$standards_copy" rev-parse --short=7 HEAD)"
 behind_run env

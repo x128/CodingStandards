@@ -77,9 +77,11 @@ cd "$PROJECT_ROOT" || exit 1
 # before the run's own. The fetch never asks for a password, and where `timeout` is there it is
 # given 20 s.
 # The branch of an update of the standards that goes on, or of one to <id> that failed; nothing
-# where there is none. One whose revision the copy already has is done, whatever became of it.
+# where there is none. One whose revision the copy already has is done, whatever became of it. The
+# remote is asked too: a session in another clone pushed its branch there.
 standards_update_branch() { # <folder of the standards> <id>
-  local name revision
+  local name revision remote
+  remote="$(resolve_remote .review/land.conf 2>/dev/null)" || remote=""
   while IFS= read -r name; do
     name="task/standards-${name##*task/standards-}"
     revision="${name#task/standards-}"
@@ -89,8 +91,9 @@ standards_update_branch() { # <folder of the standards> <id>
     esac
     printf '%s\n' "$name"
     return
-  done < <(git for-each-ref --format='%(refname)' "refs/heads/task/standards-*" \
-    "refs/remotes/*/task/standards-*")
+  done < <(git for-each-ref --format='%(refname)' "refs/heads/task/standards-*"
+    [ -z "$remote" ] || GIT_TERMINAL_PROMPT=0 $bound git ls-remote --heads "$remote" \
+      "refs/heads/task/standards-*" 2>/dev/null)
 }
 
 say_whether_standards_behind() {
@@ -121,11 +124,11 @@ say_whether_standards_behind() {
       esac
     else
       echo "   Make it yourself once this task is finished, never inside it, as the task $id:"\
-" git worktree add -b task/$id <folder> from the base branch, push the branch, $here/update.sh"\
-" there, then the loop as for any task. Where the branch is there already, another session"\
-" makes it."
+" git worktree add -b task/$id <folder> from the base branch, git submodule update --init"\
+" $here there, push the branch, $here/update.sh there, then the loop as for any task. Where the"\
+" branch is there already, another session makes it."
       echo "   If the checks fail because of it, the old version stays: rename the branch to"\
-" task/$id-failed and file the reason."
+" task/$id-failed, on the remote too, and file the reason."
       echo "   It is no question; the report names the new version in one line. Where the user said to"\
 " keep the version, leave it."
     fi
