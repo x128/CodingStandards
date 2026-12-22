@@ -29,12 +29,9 @@
 # file is that run's work with changes, or the committed one with changes, is told by which
 # of the two it is nearer to.
 #
-# .claude/settings.json is never written: what the agent may run is the user's to change.
-# Where the template of the permissions changed, the script names what it adds that the
-# project's settings lack — by their number where they are many — and what it dropped
-# that they still have, for the agent to tell the user by what it lets the loop do; the
-# loop works without it.
-#
+# Only an already committed full delivery choice carries the routine Claude permissions.
+# Other levels keep their restrictions and see changes in the example as a notice.
+
 # What the standards do that the project's own files do not let them do yet (area_lacks,
 # common.sh) is part of the update's task, or a task before any other where nothing is updated.
 #
@@ -89,6 +86,18 @@ LACKS=""
 cmp -s .review/e2e.sh "$HERE/templates/review/project/e2e.sh" \
   || LACKS="$(area_lacks | sed 's/^/     /')"
 
+check_delivery_permissions() {
+  if [ -d .claude/skills ] && [ -f .review/land.conf ] \
+     && [ "$(landing_level .review/land.conf)" = merge ] && [ -f "$LIB_DIR/permissions.py" ]; then
+    if [ "$(git show HEAD:.review/land.conf 2>/dev/null | grep -E '^LANDING=' | tail -1)" = LANDING=merge ]; then
+      echo "── installing Claude permissions for the full delivery cycle"
+      python3 "$LIB_DIR/permissions.py" --install || echo "── Claude delivery still needs setup step 6"
+    else
+      python3 "$LIB_DIR/permissions.py" || echo "── finish setup step 6 before delivery"
+    fi
+  fi
+}
+
 if [ "$NEW" = "$OLD" ]; then
   [ -z "$(git -C "$HERE" status --porcelain 2>/dev/null)" ] \
     || die "$HERE/ has changes of its own; the standards are never edited in place"
@@ -100,6 +109,7 @@ if [ "$NEW" = "$OLD" ]; then
     || die "the origin of $HERE/ names no head"
   if [ "$NEW" = "$OLD" ]; then
     link_skills "$HERE" || die "could not link skills"
+    check_delivery_permissions
     echo "── the standards in $HERE/ are at the head of their origin; nothing to update"
     [ -z "$LACKS" ] || printf '%s\n' "── but one task comes before any other, since until it is"\
 " done every change waits for all the end-to-end tests:" "$LACKS"
@@ -318,6 +328,7 @@ for file in "${RETIRED[@]}"; do
   [ ! -e "$file" ] || echo "   no script reads $file any more: remove it, the removal lands"\
 " with the task"
 done
+check_delivery_permissions
 PERMISSIONS=templates/review/project/settings.example.json
 if ! git -C "$HERE" diff --quiet "$OLD" "$NEW" -- "$PERMISSIONS" 2>/dev/null \
    && git -C "$HERE" show "$NEW:$PERMISSIONS" >"$SCRATCH/new.json" 2>/dev/null; then

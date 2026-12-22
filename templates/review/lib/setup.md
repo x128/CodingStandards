@@ -43,10 +43,12 @@ command runs from the project's root. Never copy `review/lib/`, and never write 
    app is built from; `CHECKS_WAIT`, a little over what the project's checks take. The full cycle
    needs the repository on GitHub with its base branch, and `gh` logged in: where one is missing the
    level stays `merge`, the setup ends here, and the report says first what is missing.
-6. **Claude permissions** (skip for Codex): `permissions` of
-   `templates/review/project/settings.example.json` into `.claude/settings.json`. At the full cycle
-   without the `git` and `gh` lines of `deny`, and with `Bash(git:*)` and `Bash(gh:*)` in `allow`.
-   Explain any new permission before the user grants it. Keep working without optional permissions.
+6. **Claude permissions** (skip for Codex). For the full cycle run
+   `python3 CodingStandards/templates/review/lib/permissions.py --install` in each clone. After the
+   full cycle is committed, `CodingStandards/update.sh` installs them too. Commit the settings and
+   `.review/command-guard.py`. Restart Claude after setup. Resolve any remaining local conflicts
+   without removing unrelated protections. Below the full cycle use the permissions from
+   `templates/review/project/settings.example.json` in `.claude/settings.json`.
 7. **The first commit.** At the full cycle it is yours: the setup's files on a branch, a pull
    request, the checks green, a squash merge, the checkout moved to the updated base branch. Then
    protect that branch on the host — changes only through a pull request, the loop's statuses

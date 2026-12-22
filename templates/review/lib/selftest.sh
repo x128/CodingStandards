@@ -9007,6 +9007,7 @@ set_up_project() {
       >AGENTS.md
     if [ "$level" = "merge" ]; then
       printf '{"permissions":{"deny":["Bash(adb kill-server:*)"]}}\n' >.claude/settings.json
+      python3 "$LIB_DIR/permissions.py" --install || exit 1
     else
       printf '{"permissions":{"deny":["Bash(git commit:*)","Bash(gh pr merge:*)"]}}\n' \
         >.claude/settings.json
@@ -9042,17 +9043,35 @@ setup_check "the whole set at merge, with no requirements, plan or tracker, is a
 never_says "and no step of the setup is printed" "**Who writes to git**" "$WORK/setup-check.log"
 never_says "it tells the level by what the agent does, never by its key" "LANDING" \
   "$WORK/setup-check.log"
+# Claude keeps the hook when switching back to a branch from before setup.
+guard_command="$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$whole/.claude/settings.json")"
+mv "$whole/.review/command-guard.py" "$WORK/guard.py" || fail_setup "old branch"
+tool_call() (
+  cd "$whole" || exit 1
+  jq -nc --arg command "$1" '{tool_name:"Bash",tool_input:{command:$command}}' \
+    | CLAUDE_PROJECT_DIR="$PWD" sh -c "$guard_command"
+)
+holds "read a project issue without a prompt" tool_call "gh issue view 2 --repo example/project"
+holds "read the configured private tracker" tool_call "git config --get standards.issues"
+holds "a branch from before setup can still fast-forward" tool_call "git pull --ff-only"
+holds "and still rejects a forced push" not tool_call "git push --force"
+mv "$WORK/guard.py" "$whole/.review/command-guard.py" || fail_setup "restore guard"
+printf '{"permissions":{"ask":["Bash(git add:*)","Bash(gh pr merge:*)"]}}\n' \
+  >"$whole/.claude/settings.json"
+setup_check "full delivery with Git prompts is incomplete" 3 "ask blocks Bash(git add:*)" "$whole"
+says "the missing grants are named" "missing allow" "$WORK/setup-check.log"
 printf '{"permissions":{"deny":["Bash(git fetch:*)"]}}\n' >"$whole/.claude/settings.json"
 setup_check "at the full cycle a ban on git is not a set-up loop" 3 \
-  "denies git or gh, which the full cycle gives the agent" "$whole"
+  "deny blocks Bash(git fetch:*)" "$whole"
 printf '{"permissions":{"deny":["Bash(gh pr merge:*)"]}}\n' >"$whole/.claude/settings.json"
-setup_check "nor is a ban on gh" 3 "denies git or gh" "$whole"
+setup_check "nor is a ban on gh" 3 "deny blocks" "$whole"
 printf '{"permissions":{"deny":["Bash(git:*)"]}}\n' >"$whole/.claude/settings.json"
-setup_check "nor a ban on the whole of git in one line" 3 "denies git or gh" "$whole"
+setup_check "nor a ban on the whole of git in one line" 3 "deny blocks" "$whole"
 printf '{"permissions":{"deny":["Bash(gh:*)"]}}\n' >"$whole/.claude/settings.json"
-setup_check "nor on the whole of gh" 3 "denies git or gh" "$whole"
+setup_check "nor on the whole of gh" 3 "deny blocks" "$whole"
 printf '{"permissions":{"deny":["Bash(adb kill-server:*)","Bash(github-backup:*)"]}}\n' \
   >"$whole/.claude/settings.json"
+(cd "$whole" && python3 "$LIB_DIR/permissions.py" --install) || fail_setup "permissions"
 setup_check "a ban on another command is no ban on git or gh" 0 "── the loop is set up" "$whole"
 
 set_up_project "$whole" merge
