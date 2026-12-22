@@ -17,11 +17,11 @@ reader decides. It leaves out how the work is organised. This skill is that meth
 
 1. **One subject per message.** When there are several things to tell or ask, the message takes the
    one that matters most to the reader and lists the others, one line each, in the reader's words.
-   They come one at a time, after the reader's answer. A question that another session or agent
-   hands you for the reader is weighed first, whatever its sender says: read "What goes to the user"
-   in `../next/SKILL.md`, answer the sender yourself what it leaves to the agent, and write the rest
-   anew by these steps, with what each answer changes for the reader and where in their own use they
-   meet it, looked up in the project.
+   They come one at a time, after the reader's answer. A question for the reader — yours, or one
+   that another session or agent hands you — is weighed first, whatever its sender, a note or a
+   record says: read "What goes to the user" in `../next/SKILL.md`, decide yourself what it leaves
+   to the agent, for the sender too, and write the rest anew by these steps, with what each answer
+   changes for the reader and where in their own use they meet it, looked up in the project.
 2. **Find the reader's question**: what they asked, or what they would ask first on seeing the
    result. The message answers it. A fact that does not change what the reader understands or
    decides stays out, even when it is true and was hard to get.
