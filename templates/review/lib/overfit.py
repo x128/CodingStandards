@@ -143,7 +143,7 @@ def model(question, schema, tools="", folder=None, *, report=False, role="indepe
             import codex_eval
             return codex_eval.answer(question, schema, tools, folder)
         command = ["sh", "-c", fixture] if fixture else [
-            os.environ.get("CLAUDE", "claude"), "-p", "--model", "opus", "--tools", tools,
+            os.environ.get("CLAUDE", "claude"), "-p", "--model", providers.claude_model(), "--tools", tools,
             "--safe-mode", "--no-session-persistence", "--system-prompt",
             "You answer with the JSON asked for.", "--json-schema", json.dumps(schema),
             "--output-format", "json"]

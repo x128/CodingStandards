@@ -7,6 +7,17 @@ import sys
 import subprocess
 
 
+CLAUDE_MODELS = json.loads(Path(__file__).with_name("claude-models.json").read_text())
+
+
+def claude_model(name="opus"):
+    """Resolve the project's family names and previous default, preserving custom choices."""
+    for family, model in CLAUDE_MODELS.items():
+        if name in (family, f"claude-{family}-5-5"):
+            return model
+    return name
+
+
 class Interrupted(RuntimeError):
     """The primary hit quota. Save completed steps even if the backup failed differently."""
 
@@ -105,4 +116,8 @@ def claude(command, prompt, folder=None):
         status = reply.get("api_error_status") if isinstance(reply, dict) else None
         raise ValueError(f"Claude did not complete its turn (exit {done.returncode}, "
                          f"API status {status})")
+    if "--model" in command and reply.get("modelUsage"):
+        requested = command[command.index("--model") + 1]
+        if requested in CLAUDE_MODELS.values() and requested not in reply["modelUsage"]:
+            raise ValueError(f"Claude did not report the requested model {requested}")
     return reply

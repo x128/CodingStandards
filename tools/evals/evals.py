@@ -16,7 +16,7 @@ Usage: tools/evals/evals.py <cases.json, or a folder of such files> [options]
   --most <tokens>          no trial starts once they are spent, and those that run then go on to
                            their end; without it there is no limit
   --provider claude|codex   EVAL_PROVIDER or claude. CODEX names the Codex CLI.
-  --model <name>           trial model (claude-opus-5-5 as in the projects, or Codex CLI default)
+  --model <name>           trial model (Opus from claude-models.json as in projects or Codex CLI default)
   Two independent sessions grade each subjective transcript. A split needs a third.
   Codex runs one complete read-only CLI turn. A verified direct read of the complete
   skill file counts as starting it. An ambiguous compound read yields no verdict.
@@ -24,7 +24,7 @@ Usage: tools/evals/evals.py <cases.json, or a folder of such files> [options]
   --record <folder>        one trial of each case, two more where it fails; right in most of
                            them is right. Writes <folder>/<id of the texts>.json for Claude,
                            <folder>/codex/<id of the texts>.json for Codex
-  --recorded <folder>      runs nothing: whether that was done for these texts, and all was right
+  --recorded <folder>      check saved results for these texts, provider and Claude model
   --show <folder>          keeps the transcript of every trial there; read those that failed
 CLAUDE names the command line where `claude` is too old for the model.
 
@@ -277,6 +277,11 @@ def one_trial(case, template, model, transcript, seats, spending):
                     limited = event.get("subtype") == "error_max_turns"
                     completed = event.get("subtype") == "success" and not event.get("is_error")
                 if event.get("type") == "assistant":
+                    reported = event.get("message", {}).get("model")
+                    if (reported and not event.get("parent_tool_use_id")
+                            and model in providers.CLAUDE_MODELS.values() and reported != model):
+                        print(f"Claude reported {reported}, expected {model}", file=sys.stderr)
+                        failed = True
                     if event.get("error"):
                         failed = True
                         continue
@@ -330,8 +335,8 @@ def main():
     options.add_argument("--most", type=int, default=sys.maxsize)
     asked = options.parse_args()
     provider = overfit.select_provider(asked.provider)
-    if not asked.model and provider == "claude":
-        asked.model = "claude-opus-5-5"
+    if provider == "claude":
+        asked.model = providers.claude_model(asked.model or "opus")
     print(f"Evaluation provider: {provider} ({asked.model or 'CLI default'})", flush=True)
     given = pathlib.Path(asked.cases)
     files = sorted(given.glob("*.json")) if given.is_dir() else [given]
@@ -342,9 +347,12 @@ def main():
     if asked.recorded:
         kept = result_file(asked.recorded, commit_of(asked.standards), provider)
         saved = json.loads(kept.read_text()) if kept.exists() else {}
-        right = saved.get("right", {}) if saved.get("provider", "claude") == provider else {}
+        right = saved.get("right", {})
+        if (saved.get("provider", "claude") != provider
+                or (provider == "claude" and saved.get("model") != asked.model)):
+            right = {}
         missing = [case["id"] for case in cases if not right.get(case["id"])]
-        sys.exit("not shown right on these texts: " + ", ".join(missing) if missing else 0)
+        sys.exit("not shown right for these texts and model: " + ", ".join(missing) if missing else 0)
     sides = [side for side in (asked.against, asked.standards) if side]
     commits = {side: commit_of(side) for side in sides}
     spending = Spending(asked.most)

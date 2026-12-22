@@ -569,20 +569,22 @@ through_claude() {
     "$WORK/pass.sh" --task-file .review/T-005.json >"$WORK/run.log" 2>&1
   check "$name" "$expected_exit" "$expected_line" $? "$WORK/run.log"
 }
+opus="$(jq -er .opus "$LIB_DIR/claude-models.json")"
+sonnet="$(jq -er .sonnet "$LIB_DIR/claude-models.json")"
 through_claude "with no agents.conf every role runs on opus" 0 \
-  "models: reviewer opus, maintainer opus"
+  "models: reviewer $opus, maintainer $opus"
 check "a role with no line starts claude with --model opus" 0 \
-  "-p --model opus --tools Read --allowedTools Read --output" 0 "$WORK/claude-args"
+  "-p --model $opus --tools Read --allowedTools Read --output" 0 "$WORK/claude-args"
 mkdir -p .claude && printf 'MAINTAINER=inherit\n' >.claude/agents.conf
 through_claude "inherit is refused for a role review.sh starts" 1 "with no session to inherit from"
 printf 'REVIEWER=opus \t high   # reviews the change\nMAINTAINER=sonnet\n' >.claude/agents.conf
 through_claude "the model of each role is printed before the run" 0 \
-  "models: reviewer opus high, maintainer sonnet"
+  "models: reviewer $opus high, maintainer $sonnet"
 check "the reviewer starts with the model and effort of its role" 0 \
-  "-p --model opus --effort high --tools Read,Grep,Glob,Bash --allowedTools Read,Grep,Glob,Bash" \
+  "-p --model $opus --effort high --tools Read,Grep,Glob,Bash --allowedTools Read,Grep,Glob,Bash" \
   0 "$WORK/claude-args"
 check "the run records the command of each role" 0 \
-  '"reviewer": "claude -p --model opus --effort high' \
+  '"reviewer": "claude -p --model '"$opus"' --effort high' \
   0 "$(newest_run)/meta.json"
 counted "a command set by hand is named instead of the model" 0 \
   "models: reviewer REVIEWER_CMD, maintainer MAINTAINER_CMD" T-005

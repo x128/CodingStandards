@@ -442,6 +442,15 @@ role_setting() {
   model="${value%% *}"
   effort=""
   [ "$model" = "$value" ] || effort="${value#* }"
+  case "$role" in
+    CODEX_*) ;;
+    *) case "$model" in
+      opus|sonnet|claude-opus-5-5|claude-sonnet-5-5)
+        model="${model#claude-}"
+        model="$(jq -er --arg family "${model%%-*}" '.[$family] | strings' \
+          "$LIB_DIR/claude-models.json")" || return 1 ;;
+    esac ;;
+  esac
   case "$model" in
     ''|*[!A-Za-z0-9._-]*) \
       echo "$role in $AGENTS_CONF names no model: '$value'" >&2; return 1 ;;
