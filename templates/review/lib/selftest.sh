@@ -9281,14 +9281,34 @@ says "at the full cycle the loop makes the update itself, after the task" \
   "Make it yourself once this task is finished, never inside it, as the task $newest:" \
   "$WORK/behind.log"
 says "and the run in hand goes on" "missing .review/gates.sh" "$WORK/behind.log"
-git -C "$behind_project" update-ref "refs/heads/task/$newest" "$(git -C "$behind_project" \
-  -c user.name=selftest -c user.email=selftest@example.com commit-tree -m x \
-  "$(git -C "$behind_project" mktree </dev/null)")" || fail_setup "update's branch"
+update_begun="$(git -C "$behind_project" -c user.name=selftest \
+  -c user.email=selftest@example.com commit-tree -m x \
+  "$(git -C "$behind_project" mktree </dev/null)")" || fail_setup "update's commit"
+update_branch() { git -C "$behind_project" update-ref "$1" "$update_begun" || fail_setup "$1"; }
+no_update_branch() { git -C "$behind_project" update-ref -d "$1" || fail_setup "no $1"; }
+update_branch "refs/heads/task/$newest"
 behind_run env
 says "a second session leaves the update to the first" \
-  "The branch task/$newest is there: another run makes this update, or it failed. Leave it." \
+  "Another session makes an update, in the branch task/$newest: leave it to that one." \
   "$WORK/behind.log"
 never_says "and is not told to make it" "Make it yourself" "$WORK/behind.log"
+no_update_branch "refs/heads/task/$newest"
+older="task/standards-$(git -C "$standards_copy" rev-parse --short=7 origin/HEAD~1)"
+update_branch "refs/remotes/origin/$older"
+behind_run env
+says "so it does with one to an older revision that goes on, seen on the remote" \
+  "in the branch $older: leave it to that one" "$WORK/behind.log"
+no_update_branch "refs/remotes/origin/$older"
+update_branch "refs/heads/$older-failed"
+update_branch "refs/heads/task/standards-$(git -C "$standards_copy" rev-parse --short=7 HEAD)"
+behind_run env
+says "an older one that failed, or one that is done, holds nothing back" "Make it yourself" \
+  "$WORK/behind.log"
+update_branch "refs/heads/task/$newest-failed"
+behind_run env
+says "one that failed is not tried again" "its branch is task/$newest-failed. The old version stays." \
+  "$WORK/behind.log"
+never_says "and nobody is told to make it" "Make it yourself" "$WORK/behind.log"
 rm -r "$behind_project/.review" || fail_setup "behind project's level away"
 behind_run env
 says "it is said at every run while the copy is behind" \
