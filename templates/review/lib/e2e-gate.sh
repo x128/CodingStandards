@@ -645,67 +645,6 @@ if [ "$MODE" = area ]; then
   fi
 fi
 
-# One row per test case of the JUnit reports: `<classname>.<name>` TAB passed,
-# failed or skipped; and `#timestamp` TAB the time each testsuite gives. The
-# reports are read tag by tag (each record starts after a `<`), so a testcase
-# may span lines or share one, be self-closing or not, and take its attributes
-# in any order and with spaces around `=`. Comments and CDATA — a test's own
-# output — are passed over, entities in a name are decoded, and a trailing `()`
-# of the name (XCTest, JUnit 5) is dropped. Each record is looked at once, so a
-# report with megabytes of output reads in about the time it takes to scan.
-junit_rows() {
-  awk '
-    BEGIN { RS = "<" }
-    function attribute(head, key,   value, quoted) {
-      quoted = "(\"[^\"]*\"|'\''[^'\'']*'\'')"
-      if (!match(head, "[ \t\r\n]" key "[ \t\r\n]*=[ \t\r\n]*" quoted)) return ""
-      value = substr(head, RSTART, RLENGTH)
-      sub(/^[^=]*=[ \t\r\n]*./, "", value)
-      value = substr(value, 1, length(value) - 1)
-      gsub(/&lt;/, "<", value); gsub(/&gt;/, ">", value); gsub(/&quot;/, "\"", value)
-      gsub(/&apos;/, "'\''", value); gsub(/&amp;/, "\\&", value)
-      return value
-    }
-    # The tag up to its closing ">", which may also stand inside a quoted value.
-    function tag(record,   i, n, c, quote) {
-      n = length(record)
-      for (i = 1; i <= n; i++) {
-        c = substr(record, i, 1)
-        if (quote != "") { if (c == quote) quote = "" }
-        else if (c == "\"" || c == "'\''") quote = c
-        else if (c == ">") return substr(record, 1, i - 1)
-      }
-      return record
-    }
-    function close_case() { if (open) print id "\t" status; open = 0 }
-    FNR == 1 { close_case(); skip = "" }
-    skip == "comment" { if (index($0, "-->")) skip = ""; next }
-    skip == "cdata"   { if (index($0, "]]>")) skip = ""; next }
-    /^!--/            { if (!index($0, "-->")) skip = "comment"; next }
-    /^!\[CDATA\[/     { if (!index($0, "]]>")) skip = "cdata"; next }
-    /^testsuite[ \t\r\n\/>]/ {
-      stamp = attribute(tag($0), "timestamp")
-      if (stamp != "") print "#timestamp\t" stamp
-      next
-    }
-    /^testcase[ \t\r\n\/>]/ {
-      close_case()
-      head = tag($0)
-      name = attribute(head, "name")
-      sub(/\(\)$/, "", name)
-      classname = attribute(head, "classname")
-      id = (classname == "" ? name : classname "." name)
-      status = "passed"
-      open = 1
-      if (head ~ /\/[ \t\r\n]*$/) close_case()
-      next
-    }
-    open && /^\/testcase[ \t\r\n>]/        { close_case(); next }
-    open && /^(failure|error)[ \t\r\n\/>]/ { status = "failed"; next }
-    open && /^skipped[ \t\r\n\/>]/         { if (status != "failed") status = "skipped"; next }
-    END { close_case() }' "$@"
-}
-
 # Each platform's tests, into <run-dir>/e2e/<platform>/, emptied first and read
 # as soon as its run ends: a report another platform's run wrote there is not
 # this platform's. The log and the rows go next to that folder. A platform whose
