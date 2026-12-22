@@ -140,7 +140,8 @@ together.
 - **The joint check** is this session's. When no joint check goes on and a task is ready, run
   `joint.sh make` in a worktree where nobody works: it brings all that are ready into one branch and
   one task file, and does not wait for those still in work. One ready task alone goes on from
-  `publish.sh` by the steps above.
+  `publish.sh` by the steps above. What gets ready meanwhile is taken by the next joint check, which
+  starts as soon as this one is merged or waits for the user.
 - **Steps 3 to 9 once for all of them**: one run of the autotests, one review of the joint change,
   one `/qa` over the cases of every task, whose `qa.json` names the `task` of each item and failure.
 - **What is found is sorted by task**: by the case (`affects`), by the code (`scope`), and where
