@@ -180,7 +180,7 @@ is_ready() {
   echo "ready: $TASK_ID as $(git rev-parse --short "$1") — it is not published, and what is changed "\
 "here from now on is not in it until land.sh --ready runs again"
   [ "$WITH_RECORDS" = yes ] || printf '%s\n' "$EVERY_CHANGE" | while IFS= read -r file; do
-    [ -z "$file" ] || ! is_record "$file" || echo "── $file is the user's and stays in this copy"
+    [ -z "$file" ] || ! is_record "$file" || echo "── $file is not in it: records do not land here (WITH_RECORDS=no)"
   done
   turn loop "any session takes it with all that are ready then: joint.sh make, in a worktree where "\
 "nobody works. The next task starts in a new worktree from the base branch"

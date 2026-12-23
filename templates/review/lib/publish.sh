@@ -246,8 +246,11 @@ said_against() {
     return 0
   }
   reviews="$(gh_repo_api_list "$REPOSITORY" "pulls/$number/reviews")" \
-    && [ "$(printf '%s' "$reviews" | changes_requested)" = false ] || \
-    echo "has changes requested, or its reviews could not be read"
+    && reviews="$(printf '%s' "$reviews" | changes_requested)" || {
+    echo "has reviews that could not be read"
+    return 0
+  }
+  [ "$reviews" = false ] || echo "has changes requested"
 }
 joined_unopposed() {
   local task own said
@@ -263,23 +266,34 @@ joined_unopposed() {
 
 # A task merged in a joint one has nothing left to merge in a pull request of its own: that one
 # is closed, with a link to where the task is, when the merged work holds all its commits. One
-# that has more stays open, and is named. No failure here undoes the merge or stops what follows.
+# that has more stays open, and is named with whose turn it is there. No failure here undoes the
+# merge or stops what follows.
 close_joined() {
-  local task own number head
+  local task own number head said close
   case "$TASK_ID" in *+*) ;; *) return 0 ;; esac
   for task in $(own_tasks "$TASK_ID"); do
     own="$(pull_request_of "$REPOSITORY" "task/$task" "$BASE")" || own=""
     number="$(printf '%s' "$own" | jq -r '.number // ""')"
     [ -n "$number" ] || continue
     head="$(printf '%s' "$own" | jq -r '.headRefOid')"
-    if git merge-base --is-ancestor "$head" "$HEAD_COMMIT" 2>/dev/null \
-       && [ -z "$(said_against "$own")" ] \
-       && gh pr close "$number" --repo "$REPOSITORY" --comment \
+    said="$(said_against "$own")"
+    close="gh pr close $number --repo $REPOSITORY"
+    if ! git merge-base --is-ancestor "$head" "$HEAD_COMMIT" 2>/dev/null; then
+      echo "pull request $number of $task stays open: it has commits that $PR_URL does not"
+      turn loop "what they bring beyond the merged $task is a task of its own; $close, once it has one"
+    elif [ "$said" = "has changes requested" ]; then
+      echo "pull request $number of $task stays open: it $said, and $task is merged"
+      turn user:a-person-said "whether the changes requested on pull request $number of $task, which "\
+"is merged, are still wanted"
+    elif [ -n "$said" ]; then
+      echo "pull request $number of $task stays open: it $said"
+      turn loop "read it there and answer each remark with pr-post.sh reply, then $close"
+    elif gh pr close "$number" --repo "$REPOSITORY" --comment \
          "<!-- loop:joined --> $task is merged with $TASK_ID: $PR_URL" >/dev/null; then
       echo "closed pull request $number of $task: it is merged with $TASK_ID"
     else
-      echo "pull request $number of $task stays open: it was not closed, or a person said something "\
-"there that is not settled, or it has commits that $PR_URL does not"
+      echo "pull request $number of $task stays open: gh did not close it, and says why above"
+      turn loop "$close, once GitHub answers: $task is merged with $TASK_ID"
     fi
   done
 }

@@ -7371,6 +7371,9 @@ publish "and is merged" 0 "merged T-021+T-022" --merge
 says "the pull request of a task that is merged whole is closed" \
   "closed pull request 1 of T-021" "$WORK/publish.log"
 says "one with more in it stays open" "pull request 2 of T-022 stays open" "$WORK/publish.log"
+says "and what it has more is the loop's to take up" \
+  "   The loop goes on: what they bring beyond the merged T-022 is a task of its own" \
+  "$WORK/publish.log"
 
 # Below the pull request levels nothing is committed before its review: a ready task is kept on
 # no branch, and the joint one is the work of the copy until land.sh commits it, once.
@@ -9465,7 +9468,7 @@ says "and one whose kind is not of the list" "/no-kind.sh:1:" "$WORK/names.log"
 never_says "a comment that names them is none" "/comment.sh" "$WORK/names.log"
 never_says "nor is a line that says the kind" "/kind.sh" "$WORK/names.log"
 named="$(cd "$LIB_DIR" && \
-  names_a_person autotests.sh task-run.sh review.sh land.sh publish.sh pr-post.sh e2e-gate.sh \
+  names_a_person autotests.sh task-run.sh review.sh land.sh joint.sh publish.sh pr-post.sh e2e-gate.sh \
     device.sh common.sh setup-check.sh)"
 if [ -z "$named" ]; then
   echo "ok    the scripts send the user only what is theirs"
