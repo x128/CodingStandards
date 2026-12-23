@@ -197,11 +197,11 @@ When the first line of `autotests.sh` says the standards are behind their origin
 and the user is told once, in the report: whether to update is theirs, and
 `CodingStandards/update.sh` does it. A setting is told by what it does, never by its name.
 
-A question says, in this order: what they decide, as actions they can picture; why it is theirs —
-what is written nowhere and where you looked, what it costs, what repeats; what the loop already
-did; what stands still until they answer. It is asked once: meanwhile the loop does all that does
-not depend on the answer, and a later message only names it in one line. A count, a second failure
-or a red check alone is never a question.
+A question says, in this order: what they decide, as two or more actions they can picture; why it is
+theirs — what is written nowhere and where you looked, what it costs, what repeats; what the loop
+already did; what stands still until they answer. It is asked once: meanwhile the loop does all that
+needs no answer, and a later message only names it in one line. A count, a second failure or a red
+check alone is never a question.
 
 To a session that speaks with the user hand it as a decision, not a ready message, with what it
 changes for the user and where they will see it; unrelated ones apart. That session weighs each by
