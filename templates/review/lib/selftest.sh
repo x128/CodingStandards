@@ -8920,6 +8920,8 @@ publish "once E2E_PATHS changed the merge waits for a review" 3 \
 cd "$WORK" || fail_setup "cd back"
 
 # suite: setup
+export CLAUDE_CONFIG_DIR="$WORK/claude-home"
+mkdir -p "$CLAUDE_CONFIG_DIR" || fail_setup "isolated Claude settings"
 cd "$WORK" || fail_setup "setup"
 rules_in_prompt="$(grep -oE '\(`[a-z-]+`\)' "$LIB_DIR/prompts/maintainer.md" \
   | tr -d '()`' | sort -u)"
@@ -9059,6 +9061,10 @@ setup_check "the whole set at merge, with no requirements, plan or tracker, is a
 never_says "and no step of the setup is printed" "**Who writes to git**" "$WORK/setup-check.log"
 never_says "it tells the level by what the agent does, never by its key" "LANDING" \
   "$WORK/setup-check.log"
+printf '{"permissions":{"ask":["Bash(git:*)"]}}\n' >"$CLAUDE_CONFIG_DIR/settings.json"
+setup_check "a global prompt interrupts full delivery" 3 "settings.json: ask blocks" "$whole"
+printf '{}\n' >"$CLAUDE_CONFIG_DIR/settings.json"
+setup_check "clearing the global prompt restores delivery" 0 "the loop is set up" "$whole"
 # Claude keeps the hook when switching back to a branch from before setup.
 guard_command="$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$whole/.claude/settings.json")"
 mv "$whole/.review/command-guard.py" "$WORK/guard.py" || fail_setup "old branch"
@@ -9164,6 +9170,8 @@ setup_check "a LANDING line that only looks like one is named" 3 \
   "is not LANDING=<level>" "$whole"
 
 # suite: update
+export CLAUDE_CONFIG_DIR="$WORK/claude-home"
+mkdir -p "$CLAUDE_CONFIG_DIR" || fail_setup "isolated Claude settings"
 cd "$WORK" || fail_setup "update"
 # The scripts send the user only what is theirs. A script that stops for the user says so
 # through `turn user:<kind>` (common.sh), so a line of a script that names the user or a
