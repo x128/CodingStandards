@@ -106,6 +106,13 @@ compares two versions names `diff -ru`. Before any project sees the change:
    `templates/review/lib/selftest.sh` passes, and `tools/acts.sh` of this repository shows that what
    changed acts in the human's projects.
 
+### Research mode
+
+The human says that a direction is being tried out. Its changes then go on one branch, which one
+project runs, and each is one commit with its reason: no gate, comparison or release for each. What
+the project shows is brought back into the branch at once. When the human says that the trial is
+over, the whole branch passes sections 4 and 5 as one change; until then nothing of it is merged.
+
 ### 5. Measure before and after
 
 **What agents do** on a message or at a step: `tools/evals/evals.py <cases>`, its header says how.

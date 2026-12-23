@@ -75,7 +75,8 @@ with what stood before it (`policy.change-is-measured`), on cases that its autho
 `tools/evals/unseen.py`. The case that caused it shows only that the failure was there; a change
 that cures that case alone is not merged. It is merged where more of the unseen cases come out right
 than before and none that was right goes wrong; where as many do, only if it makes the text shorter.
-The pull request names each gate passed and what the comparison showed.
+The pull request names each gate passed and what the comparison showed. While the human runs a
+direction as research, all this waits for its end (`/self-improve`, "Research mode").
 
 ### Standards Documents
 - A rule stands where the agent has it in front of it when it is needed: this file, the body of the

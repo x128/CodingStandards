@@ -74,6 +74,8 @@ the question it answers. What a picture settles is not put into it.
 
 - Text is readable on its real ground (4.5:1, 3:1 from 24 px); nothing is cut or overlaps, in the
   narrowest window and the longest language.
+- Every picture was opened and looked at in full size: a font draws the letters of each language as
+  its readers write them, and no sign is broken.
 - Every row of the inventory has its picture or its place in the model.
 - A fresh agent gets the pictures, the model and the descriptions, and nothing of this
   conversation. It writes how it would build each screen, and lists every place where it had to
