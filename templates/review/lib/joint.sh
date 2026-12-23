@@ -294,7 +294,7 @@ if [ "${#JOINED[@]}" -lt 2 ]; then
   ALONE="publish.sh, then the autotests, the review and /qa"
   [ "$COMMITS" = true ] || ALONE="the autotests, the review and /qa, then land.sh"
   refuse "one task is ready, $(jq -r '.id' "${JOINED[0]}"): it needs no other" \
-    loop "in its copy go on alone: $ALONE"
+    loop "in its copy go on alone: $ALONE. Where that copy is gone, its work is refs/ready/<id>"
 fi
 JOINT="$(jq -rs 'map(.id) | join("+")' "${JOINED[@]}")"
 WORK="$(git rev-parse HEAD)"

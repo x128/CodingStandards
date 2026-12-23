@@ -2730,7 +2730,8 @@ qa_record_fault() {
            | (.items, .failures)[]? | select((.task // "") as $own
                | $own != $record.task and ($held | index($own)) == null)
            | "\(.id // .case) names no task of \($record.task): each item and each failure of a "
-             + "joint check says whose it is in `task`, the joint id where it shows only together"),
+             + "joint check says whose it is in `task`, the joint id where it shows only together "
+             + "or no task brought it"),
           (select(has("behaviour_without_requirement"))
            | select((.behaviour_without_requirement | type) != "array"
                     or (all(.behaviour_without_requirement[];

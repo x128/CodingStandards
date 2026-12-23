@@ -40,9 +40,9 @@ not offered again.
 Every piece of task work goes through this loop: a task of the tracker, or a wish of the user said
 in a sentence. Work already done at the user's request gets no task: it is committed as "Who writes
 to git" says. One task at a time for an agent. Tasks that wait on no other go on at once, each by an
-agent in a worktree of its own, and all that are finished are checked and land together ("Several
-tasks at once"). A script that stops says in its last line what is missing and whose turn it is: do
-what it says, and never do a script's work by hand.
+agent on its own branch in its own worktree, and land together ("Several tasks at once"). A script
+that stops says in its last line what is missing and whose turn it is: do what it says, and never do
+a script's work by hand.
 
 #### Who does what
 
@@ -133,8 +133,8 @@ At any `LANDING` what is finished is checked once, together:
   the work once. The next one starts when this one has landed or waits for the user. One ready task
   goes on alone.
 - **What is found is sorted by task**: by the case, by the code (`scope`), or by the failed test run
-  again without one of the tasks. What the review found, and what shows only together, is fixed in
-  the joint work.
+  again without one of the tasks. What the review found, what shows only together, and a quick
+  defect no task brought are fixed in the joint work.
 - **A red task leaves**, one whose test or case failed: `joint.sh out <task>`, in place of the way
   back in step 7. The others go on.
 
