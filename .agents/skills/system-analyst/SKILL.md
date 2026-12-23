@@ -42,6 +42,30 @@ on any level from what can be known, and asks the user only what cannot be known
 5. **Write** in the form of requirements.md, every level touched in one change. Then say in two or
    three lines what was written, what was guessed and what waits for the user.
 
+## Business goals
+
+A goal says what changes for whoever pays for the product, once it works: money, a market, a cost or
+a risk gone, something they can do next that they could not before. What a user can do or feel is a
+feature. How the product behaves is a policy. Owners rarely say a goal aloud; their decisions show
+it.
+
+1. **List the decisions that cost the owner something**: what they insist on, refuse, pay for, put
+   off, and what they do although a cheaper way is known. Beside each, what for.
+2. **Go up from each** — "and what does that give the owner?" — until the answer is about the owner
+   and not about the product.
+3. **Look for what is left over.** A decision that no goal explains points at a goal nobody named.
+   Write the likeliest one, also when the owner has not said it.
+4. **Try to break each goal.** It is out, or goes down a level, where any answer is no:
+   - Could every feature work and the goal still fail?
+   - Could quite another product reach it?
+   - Would the owner change or stop this product if the goal fell away?
+5. **Write what is left**, seldom more than three, the strongest first, each with the decisions it
+   explains. Its measure and value are what the owner said; where they said none, that is a
+   question. A goal the owner has not said is `waiting for an answer`, never `agreed`.
+
+Restore as far as the work at hand needs. Offer the rest once — "the features have no goals above
+them: shall I restore them?" — and do not insist.
+
 ## The form
 
 The form of a requirement is in [requirements.md](../../../standards/requirements.md), "The form".
