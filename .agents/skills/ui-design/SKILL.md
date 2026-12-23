@@ -79,9 +79,10 @@ pointer seen, the last picture held. The scene, its `alt` and the feature say th
 ### 6. A working model, where a picture leaves a question
 
 For each thing the user does, ask: from the pictures and the words, could two developers make it
-differ in a way the user would notice? Where they could — a gesture, a threshold, what stays in
-place while something changes, an order of events — the working model shows it, and what it settled
-is written as a point of the requirement. What a picture settles is not put into it.
+differ in a way the user would notice? Where they could — a gesture two parts could take, a second
+tap before the first is done, what the search counts as a match, what stays in place, an order of
+events — the working model shows it, and what it settled is written as a point of the requirement.
+What a picture settles is not put into it.
 
 ### 7. The check, before the user sees it
 
@@ -93,9 +94,10 @@ is written as a point of the requirement. What a picture settles is not put into
   nothing that no requirement says.
 - A fresh agent gets `requirements/` alone, without `mockups/` and without this conversation. It
   writes how it would build each screen, and lists every place where it had to decide something
-  itself. Each is settled in the requirements, and a fresh one is asked again, until the list has
-  nothing the user would notice. Where no agent can be started, its assignment is written and the
-  user told: nothing becomes `agreed` before it has run.
+  itself. What a user would notice is settled in the requirements, and a fresh one is asked again,
+  until nothing of ordinary use is left; a feature that turned out to be missing is a question to
+  the user. Where no agent can be started, its assignment is written and the user told: nothing
+  becomes `agreed` before it has run.
 
 ### 8. Agreement
 
