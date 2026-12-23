@@ -125,8 +125,9 @@ say_whether_standards_behind() {
     else
       echo "   Make it yourself once this task is finished, never inside it, as the task $id:"\
 " git worktree add -b task/$id <folder> from the base branch, git submodule update --init"\
-" $here there, push the branch, $here/update.sh there, then the loop as for any task. Where the"\
-" branch is there already, another session makes it."
+" $here there, push the branch, $here/update.sh there, then the loop as for any task, by itself:"\
+" it is never joined with others (--ready). Where the branch is there already, another session"\
+" makes it."
       echo "   If the checks fail because of it, the old version stays: rename the branch to"\
 " task/$id-failed, on the remote too, and file the reason."
       echo "   It is no question; the report names the new version in one line. Where the user said to"\

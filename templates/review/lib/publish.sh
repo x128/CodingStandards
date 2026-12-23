@@ -30,6 +30,8 @@
 # person at pr — it writes down the checks /qa put off until after the merge
 # (.review/runs/after-merge-<task>/owed.json) and lists those that have no result yet.
 # No later task merges while one is missing (M10).
+# Of a joint task it then closes the pull requests its tasks had of their own, those the merged
+# work holds whole and nobody objects to.
 #
 # Usage, from the project root:
 #   publish.sh --task-file <task.json> [--check | --merge]
@@ -143,7 +145,11 @@ fi
 
 task_id_names_branch "$TASK_ID" || \
   refuse "task id $TASK_ID cannot name a branch — "\
-"it must match ^[A-Za-z0-9._-]+\$ and be a valid ref"
+"it must match ^[A-Za-z0-9._-]+\$, or be such ids joined by +, and be a valid ref"
+JOINT_FAULT="$(joint_fault "$TASK_FILE")"
+[ -z "$JOINT_FAULT" ] || refuse "$JOINT_FAULT"
+# A task that is published goes its own way: it waits for no joint check any more.
+rm -f "$(ready_folder)/$TASK_ID.json"
 
 BRANCH="$(current_branch)"
 [ -n "$BRANCH" ] || refuse "HEAD is detached — there is no branch to push"
@@ -216,6 +222,65 @@ owe_checks() {
     fail "$PR_URL is merged into $BASE, but the checks /qa put off until after the merge "\
 "could not be written down under .review/runs/after-merge-$TASK_ID; what is above says why" \
       loop "run publish.sh again on this branch: it writes the list and merges nothing twice"
+}
+
+# Whether the newest review of anybody that decides something asks for changes, from the reviews.
+changes_requested() {
+  jq -r '
+    [.[] | select(.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")]
+    | group_by(.user.login // "") | map(last) | any(.state == "CHANGES_REQUESTED")'
+}
+
+# M8 of the pull requests that the tasks of a joint one have of their own: what a person said
+# there against a task stands in the joint one too.
+said_against() {
+  local number reviews
+  number="$(printf '%s' "$1" | jq -r '.number // ""')"
+  case "$(printf '%s' "$1" | jq -r '.state // "MERGED"')" in
+    MERGED) return 0 ;;
+    CLOSED) echo "was closed without a merge"; return 0 ;;
+  esac
+  [ "$(people_comments_open "$REPOSITORY" "$number" | jq length)" = 0 ] || {
+    echo "has comments of people that are not settled, or that could not be read"
+    return 0
+  }
+  reviews="$(gh_repo_api_list "$REPOSITORY" "pulls/$number/reviews")" \
+    && [ "$(printf '%s' "$reviews" | changes_requested)" = false ] || \
+    echo "has changes requested, or its reviews could not be read"
+}
+joined_unopposed() {
+  local task own said
+  case "$TASK_ID" in *+*) ;; *) return 0 ;; esac
+  for task in $(own_tasks "$TASK_ID"); do
+    own="$(pull_request_of "$REPOSITORY" "task/$task" "$BASE" all)" || github_waits || \
+      fail "gh could not say what pull request $task has"
+    said="$(said_against "$own")"
+    [ -z "$said" ] || waiting "pull request $(printf '%s' "$own" | jq -r .number) of $task $said" loop \
+"take $task out (joint.sh out $task) and settle it there; the others go on"
+  done
+}
+
+# A task merged in a joint one has nothing left to merge in a pull request of its own: that one
+# is closed, with a link to where the task is, when the merged work holds all its commits. One
+# that has more stays open, and is named. No failure here undoes the merge or stops what follows.
+close_joined() {
+  local task own number head
+  case "$TASK_ID" in *+*) ;; *) return 0 ;; esac
+  for task in $(own_tasks "$TASK_ID"); do
+    own="$(pull_request_of "$REPOSITORY" "task/$task" "$BASE")" || own=""
+    number="$(printf '%s' "$own" | jq -r '.number // ""')"
+    [ -n "$number" ] || continue
+    head="$(printf '%s' "$own" | jq -r '.headRefOid')"
+    if git merge-base --is-ancestor "$head" "$HEAD_COMMIT" 2>/dev/null \
+       && [ -z "$(said_against "$own")" ] \
+       && gh pr close "$number" --repo "$REPOSITORY" --comment \
+         "<!-- loop:joined --> $task is merged with $TASK_ID: $PR_URL" >/dev/null; then
+      echo "closed pull request $number of $task: it is merged with $TASK_ID"
+    else
+      echo "pull request $number of $task stays open: it was not closed, or a person said something "\
+"there that is not settled, or it has commits that $PR_URL does not"
+    fi
+  done
 }
 
 # What the merge of this pull request owes and has no result for yet, after every end that
@@ -300,6 +365,7 @@ if landing_opens_pull_request "$LANDING"; then
       heard pull "$BRANCH" ""
       if [ "$PR_HEAD" = "$HEAD_COMMIT" ]; then
         owe_checks
+        close_joined
         if [ "$LANDING" = "merge" ] && [ "$MODE" != check ]; then
           finish_on_base
         else
@@ -508,6 +574,7 @@ run_escalations_answered "$RUN"
 criteria_verified "$TASK_FILE"
 qa_failures_proven "$RUN" "$TASK_ID"
 qa_checked_this_work "$TASK_ID" "$FINGERPRINT" "$MERGE_BASE" "refs/remotes/$REMOTE/$BASE"
+qa_checked_each_task "$TASK_ID"
 qa_left_nothing_open "$TASK_ID" "refs/remotes/$REMOTE/$BASE"
 qa_reports_posted "$TASK_ID" "refs/remotes/$REMOTE/$BASE" "$PR_URL"
 
@@ -585,6 +652,10 @@ OTHER_TASKS="$(other_tasks_on "refs/remotes/$REMOTE/$BASE" "$TASK_ID")"
 [ -z "$OTHER_TASKS" ] || \
   waiting "$PR_URL also carries ${OTHER_TASKS}which is not on $BASE yet: "\
 "that task's pull request goes first, then run publish.sh --$MODE again"
+ABSENT="$(joint_absent "refs/remotes/$REMOTE/$BASE" "$TASK_ID")"
+[ -z "$ABSENT" ] || refuse M6 "$TASK_ID names ${ABSENT}and no commit here is of it"
+
+joined_unopposed
 
 PR_VIEW="$(gh pr view "$PR_URL" --repo "$REPOSITORY" --json headRefOid,reviewDecision)" || \
   github_waits || fail "gh could not read the review decision of $PR_URL"
@@ -603,9 +674,7 @@ REVIEW_DECISION="$(printf '%s' "$PR_VIEW" | jq -r '.reviewDecision')"
 # reviews themselves are read too: each person's latest review that decides something.
 REVIEWS="$(gh_repo_api_list "$REPOSITORY" "pulls/$PR_NUMBER/reviews")" || github_waits || \
   fail "gh could not read the reviews of $PR_URL"
-CHANGES_REQUESTED="$(printf '%s' "$REVIEWS" | jq -r '
-  [.[] | select(.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")]
-  | group_by(.user.login // "") | map(last) | any(.state == "CHANGES_REQUESTED")')" || \
+CHANGES_REQUESTED="$(printf '%s' "$REVIEWS" | changes_requested)" || \
   fail "the reviews of $PR_URL are not readable"
 [ "$REVIEW_DECISION" != "CHANGES_REQUESTED" ] && [ "$CHANGES_REQUESTED" != true ] || \
   waiting "changes are requested on $PR_URL, and they stand until the one who asked approves "\
@@ -787,4 +856,5 @@ if ! MERGE_OUTPUT="$(gh pr merge "$PR_URL" "${MERGE_ARGUMENTS[@]}" 2>&1)"; then
 fi
 
 owe_checks "$AFTER_MERGE"
+close_joined
 finish_on_base

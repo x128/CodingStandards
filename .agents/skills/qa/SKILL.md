@@ -172,7 +172,8 @@ items of the list; `items`, one `{"id", "verdict", "reason", "check"}` for each 
 or the name of the item, an item of a case on one platform starting with the case id and then a
 blank, a colon or another character that is no letter, digit or dash (`TC-012 on iOS`); the verdict
 as `counts` names it, the reason for every verdict but `pass`, and for `after_merge` and
-`regression` the check that will be made then; `failures`, `[{"case": "TC-nnn"}]`; and
+`regression` the check that will be made then; `failures`, `[{"case": "TC-nnn"}]`, for a joint task
+with the `task` of each item and failure (`/next`, "Several tasks at once"); and
 `behaviour_without_requirement`, `[{"what", "where"}]`, what the app does that nothing written
 describes. Run in an agent, `/qa` writes no file `pr-post.sh` reads, now or after the merge: it
 returns their text, and the session that runs the loop, or without a loop the top one, writes them
