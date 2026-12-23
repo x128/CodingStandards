@@ -195,7 +195,7 @@ its next step in the line `The loop goes on: …`. The user is asked, or told, o
 
 When the first line of `autotests.sh` says the standards are behind their origin, the loop goes on
 and does what the lines under it say: the update as a task of its own after this, or a line in the
-report, never a question. A setting is told by what it does, never by its name.
+report, never a question. A setting is told by what it does, not by its name.
 
 A question says, in this order: what they decide, as two or more actions they can picture; why it is
 theirs — what is written nowhere and where you looked, what it costs, what repeats; what the loop
@@ -257,6 +257,6 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
 ## Example Usage
 
 ```
-/next --init     # set the loop up or update it
-/next --dry-run  # stop before the commit
+/next --init # set the loop up or update it
+/next --dry-run # stop before the commit
 ```
