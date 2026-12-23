@@ -41,6 +41,9 @@ for and what it costs, and your recommendation. The user may look from a phone: 
 whole and, beside that, its places that differ, large enough to read. Nothing of the next steps is made until the user has
 chosen.
 
+The choice is written into `design/README.md` as the user's decision, with their reason; what only
+the other directions used is deleted from `design/`.
+
 ### 4. Components
 
 Everything on the screens is made of components, and each is made once: the samples and the working
@@ -55,6 +58,7 @@ describes each:
 | Parts and sizes | in the units of the platform, by the names of the tokens |
 | States | usual, pointed at, pressed, focused, switched off, and its own |
 | Texts | word for word, in every language; what happens to one that does not fit |
+| Serves | the points of the system requirements it carries out, by their identifiers |
 | Does | on a click, a key, a gesture; what it does when the window narrows |
 
 A new component is added only where no existing one, or a state of it, will do.
@@ -77,6 +81,7 @@ the question it answers. What a picture settles is not put into it.
   narrowest window and the longest language.
 - Every picture was opened and looked at in full size: a font draws the letters of each language as
   its readers write them, and no sign is broken.
+- Every component and every sample names a requirement, and every point seen on a screen has both.
 - Every row of the inventory has its picture or its place in the model.
 - A fresh agent gets the pictures, the model and the descriptions, and nothing of this
   conversation. It writes how it would build each screen, and lists every place where it had to
