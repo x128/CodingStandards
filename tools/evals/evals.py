@@ -16,7 +16,7 @@ Usage: tools/evals/evals.py <cases.json, or a folder of such files> [options]
   --most <tokens>          no trial starts once they are spent, and those that run then go on to
                            their end; without it there is no limit
   --provider claude|codex   EVAL_PROVIDER or claude. CODEX names the Codex CLI.
-  --model <name>           trial model (claude-opus-5-5 as in the projects, or Codex CLI default)
+  --model <name>           trial model (Opus from claude-models.json as in projects or Codex CLI default)
   Two independent sessions grade each subjective transcript. A split needs a third.
   Codex runs one complete read-only CLI turn. A verified direct read of the complete
   skill file counts as starting it. An ambiguous compound read yields no verdict.
@@ -24,7 +24,7 @@ Usage: tools/evals/evals.py <cases.json, or a folder of such files> [options]
   --record <folder>        one trial of each case, two more where it fails; right in most of
                            them is right. Writes <folder>/<id of the texts>.json for Claude,
                            <folder>/codex/<id of the texts>.json for Codex
-  --recorded <folder>      runs nothing: whether that was done for these texts, and all was right
+  --recorded <folder>      check saved results for these texts, provider and Claude model
   --show <folder>          keeps the transcript of every trial there; read those that failed
 CLAUDE names the command line where `claude` is too old for the model.
 
@@ -55,6 +55,7 @@ import tempfile
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(ROOT / "templates/review/lib"))
+import providers
 import overfit  # noqa: E402
 
 CHANGES = re.compile(
@@ -159,7 +160,7 @@ def codex_trial(case, place, say, model, transcript, spending):
     import codex_eval
     try:
         items, usage = codex_eval.run(say, place, model)
-    except codex_eval.Incomplete as error:
+    except (codex_eval.Incomplete, providers.Quota) as error:
         overfit.no_verdict(str(error))
     parts = list(codex_eval.parts(items, transcript=True))
     event = {"type": "assistant", "provider": "codex", "message": {"content": parts,
@@ -175,7 +176,7 @@ def codex_trial(case, place, say, model, transcript, spending):
                 verdict = grade(case["expect"], part)
                 if verdict is not None:
                     return verdict, used
-    except codex_eval.Incomplete as error:
+    except (codex_eval.Incomplete, providers.Quota) as error:
         overfit.no_verdict(str(error))
     return "no_skill" in case["expect"], used
 
@@ -266,15 +267,25 @@ def one_trial(case, template, model, transcript, seats, spending):
             env={**os.environ, "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}, cwd=place, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, text=True)
         verdict, tokens, answered = None, {}, False
-        completed = limited = failed = False
+        completed = limited = failed = quota = False
         with open(transcript, "w") as kept:
             for line in process.stdout:
                 kept.write(line)
                 event = json.loads(line)
+                quota = quota or providers.exhausted(event)
                 if event.get("type") == "result":
+                    usage = event.get("modelUsage")
+                    if usage and model in providers.CLAUDE_MODELS.values() and model not in usage:
+                        print(f"Claude reported {list(usage)}, expected {model}", file=sys.stderr)
+                        failed = True
                     limited = event.get("subtype") == "error_max_turns"
                     completed = event.get("subtype") == "success" and not event.get("is_error")
                 if event.get("type") == "assistant":
+                    reported = event.get("message", {}).get("model")
+                    if (reported and not event.get("parent_tool_use_id")
+                            and model in providers.CLAUDE_MODELS.values() and reported != model):
+                        print(f"Claude reported {reported}, expected {model}", file=sys.stderr)
+                        failed = True
                     if event.get("error"):
                         failed = True
                         continue
@@ -289,6 +300,9 @@ def one_trial(case, template, model, transcript, seats, spending):
         new = sum(use.get("input_tokens", 0) + use.get("cache_creation_input_tokens", 0)
                   + use.get("output_tokens", 0) for use in tokens.values())
         spending.used += new
+        if quota:
+            overfit.no_verdict("Claude quota reached. Keep records and restart both arms "
+                               "with --provider codex if available.")
         if not answered or failed:
             return None, new
         if limited and process.returncode in (0, 1):
@@ -325,8 +339,8 @@ def main():
     options.add_argument("--most", type=int, default=sys.maxsize)
     asked = options.parse_args()
     provider = overfit.select_provider(asked.provider)
-    if not asked.model and provider == "claude":
-        asked.model = "claude-opus-5-5"
+    if provider == "claude":
+        asked.model = providers.claude_model(asked.model or "opus")
     print(f"Evaluation provider: {provider} ({asked.model or 'CLI default'})", flush=True)
     given = pathlib.Path(asked.cases)
     files = sorted(given.glob("*.json")) if given.is_dir() else [given]
@@ -334,12 +348,18 @@ def main():
              if asked.only in case["id"]]
     if not cases:
         sys.exit(f"no cases in {given}")
+    identity = {"provider": provider, "model": asked.model}
+    if provider == "claude":
+        identity["reader"] = providers.claude_model()
     if asked.recorded:
         kept = result_file(asked.recorded, commit_of(asked.standards), provider)
         saved = json.loads(kept.read_text()) if kept.exists() else {}
-        right = saved.get("right", {}) if saved.get("provider", "claude") == provider else {}
+        right = saved.get("right", {})
+        if (saved.get("provider", "claude") != provider
+                or (provider == "claude" and any(saved.get(k) != v for k, v in identity.items()))):
+            right = {}
         missing = [case["id"] for case in cases if not right.get(case["id"])]
-        sys.exit("not shown right on these texts: " + ", ".join(missing) if missing else 0)
+        sys.exit("not shown right for these texts and model: " + ", ".join(missing) if missing else 0)
     sides = [side for side in (asked.against, asked.standards) if side]
     commits = {side: commit_of(side) for side in sides}
     spending = Spending(asked.most)
@@ -383,6 +403,12 @@ def main():
                         start(case, asked.standards, 2)
                         start(case, asked.standards, 3)
                 spent += finish()
+    except overfit.NoVerdict:
+        if not asked.show:
+            saved = pathlib.Path(tempfile.mkdtemp(prefix="incomplete-evals-")) / "transcripts"
+            show = pathlib.Path(shutil.move(show, saved))
+        print(f"Incomplete trial records: {show}", file=sys.stderr)
+        raise
     finally:
         shutil.rmtree(work, ignore_errors=True)
     for (name, side), trials in results.items():
@@ -411,7 +437,7 @@ def main():
     if asked.record and not asked.only:
         kept = result_file(asked.record, commits[asked.standards], provider)
         kept.parent.mkdir(parents=True, exist_ok=True)
-        kept.write_text(json.dumps({"provider": provider, "model": asked.model, "right": {
+        kept.write_text(json.dumps({**identity, "right": {
             name: all(trials) for name, trials in last.items()}}, indent=1) + "\n")
         print("── recorded:", kept)
     sys.exit(0 if all(map(all, last.values())) else 1)

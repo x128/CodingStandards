@@ -6,11 +6,13 @@ command runs from the project's root. Never copy `review/lib/`, and never write 
    What the user already said is the answer. With none it is the full cycle, and it is not asked;
    where the base branch already holds `.review/land.conf`, its `LANDING` is the answer instead.
    Write the line, in a new `AGENTS.md` where there is none. Requirements, a plan and a tracker are
-   not needed: the report offers `/new-project` for them.
+   not needed: the report offers `/new-project` for them. If comments are forbidden, use
+   `/self-document` to express their meaning in names before removing them.
 2. **The project's copies**, each file that is not there yet (below the full cycle the submodule is
    the user's to add):
 
    ```bash
+   CodingStandards/templates/review/lib/setup-check.sh --link-skills
    mkdir -p .review .claude/agents
    cp -rn CodingStandards/templates/review/project/. .review/
    cp -n CodingStandards/templates/agents/*.md .claude/agents/
@@ -29,8 +31,9 @@ command runs from the project's root. Never copy `review/lib/`, and never write 
    :composeApp:linkDebugFrameworkIosSimulatorArm64 :androidApp:assembleDebug`,
    `./gradlew :composeApp:allTests :androidApp:testDebugUnitTest`, ktlintCheck, detekt, Konsist
    tests. A check never rewrites the tree, and one with nothing to run is no check. Run the file
-   until each check works or is reported as unfilled, with the reason; ask before you add a
-   dependency.
+   until each check works or is reported as unfilled, with the reason. In an empty project build the
+   smallest runnable example and its test as the first task, then fill and run the checks before
+   landing it. Ask before adding a dependency.
 4. **The end-to-end tests**, `.review/e2e.sh`, the same way, from the examples in it. An app with no
    such test yet still gets the command, and its first task writes the first test.
 5. **`.review/land.conf`**: `LANDING` from the answer — the user commits `off`, the agent commits
@@ -40,9 +43,12 @@ command runs from the project's root. Never copy `review/lib/`, and never write 
    app is built from; `CHECKS_WAIT`, a little over what the project's checks take. The full cycle
    needs the repository on GitHub with its base branch, and `gh` logged in: where one is missing the
    level stays `merge`, the setup ends here, and the report says first what is missing.
-6. **The permissions**: `permissions` of `templates/review/project/settings.example.json` into
-   `.claude/settings.json`. At the full cycle without the `git` and `gh` lines of `deny`, and with
-   `Bash(git:*)` and `Bash(gh:*)` in `allow`.
+6. **Claude permissions** (skip for Codex). For the full cycle run
+   `python3 CodingStandards/templates/review/lib/permissions.py --install` in each clone. After the
+   full cycle is committed, `CodingStandards/update.sh` installs them too. Commit the settings and
+   `.review/command-guard.py`. Restart Claude after setup. Resolve any remaining local conflicts
+   without removing unrelated protections. Below the full cycle use the permissions from
+   `templates/review/project/settings.example.json` in `.claude/settings.json`.
 7. **The first commit.** At the full cycle it is yours: the setup's files on a branch, a pull
    request, the checks green, a squash merge, the checkout moved to the updated base branch. Then
    protect that branch on the host — changes only through a pull request, the loop's statuses

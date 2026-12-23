@@ -62,6 +62,10 @@ against the text and the issue, and fix the cause, which may be elsewhere.
 
 ## Contributing Guidelines
 
+- Who writes to git: the agent, full cycle through merge in CodingStandards.
+- Release authority: publish each checked release after merge. Both grants apply only here. Run each
+  step’s checks before taking it. Follow any narrower instruction.
+
 Read `requirements/` before any change, of a document, a skill or a script: the owner's goals and
 policies for these standards. A change that contradicts one is not made; the owner alone changes a
 requirement. That does not make a doubt a question for the owner. "Is this text, or this

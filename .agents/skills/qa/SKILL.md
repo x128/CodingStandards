@@ -59,10 +59,10 @@ testers do not get it.
    Judge from the whole app which features the change can reach — through shared code, state, data,
    navigation and platforms — including what the author did not name, and take their cases. A
    behaviour the change adds or changes gets its case added or changed in the file, a new one under
-   the number that `CodingStandards/templates/review/lib/number.sh case` prints. A case covered
-   by an end-to-end test is not walked by hand, except a few chosen anew each run to check the
-   tests themselves; a case that fails by hand while its test passes is reported as a fault of
-   that test or its environment.
+   the id that `CodingStandards/templates/review/lib/number.sh case` prints. Keep the id (including
+   old numeric ids) when editing or merging cases. A case covered by an end-to-end test is not
+   walked by hand, except a few chosen anew each run to check the tests themselves; a case that
+   fails by hand while its test passes is reported as a fault of that test or its environment.
 3. **The numbers the requirements set** for these behaviours — time, memory, size — and where each
    is written: `/qa` has each measured.
 4. **The time the run has**, set by what is at stake, and the share of each tester.
@@ -74,14 +74,17 @@ control that looks usable and does nothing, a screen that jumps, changes its loo
 parts disagree with each other, what worked in the version before and no longer does, a platform
 unlike another where nothing says it should be.
 
-One tester checks an area, at least two the whole, each an agent of its own on the model of the role
-`QA` in `.claude/agents.conf`, told nothing of what another saw. One is told what the task gives the
-user and starts from it; another, for the whole, is not told that anything changed and has the whole
-product to use. Each is given where the requirements are, the paragraph "Broken" word for word, its
-time and the running product, on each platform the project ships — never the list, nor what to try,
-nor the reasoning of whoever made the change. It uses the product as the one it is made for would,
-and what it looks at, how and how much is its own decision. It returns what it did and saw, and
-everything that is broken or unlike the requirements, wherever it met it.
+Use one tester for an area and at least two for the whole product. Start each in a fresh independent
+session on `EVAL_PROVIDER` with `.claude/agents.conf` role `QA` (Claude, default) or `CODEX_QA`
+(Codex, CLI default if absent). Record each tester’s client and retain completed checks. Only
+confirmed quota exhaustion permits restarting an unfinished check on an authorized `EVAL_FALLBACK`.
+Without one name the available client for `EVAL_PROVIDER`.
+
+One starts from the task’s user benefit. For the whole product another explores freely, unaware of
+any change. Give each the requirements location, "Broken" verbatim, time budget and running product
+on every shipped platform. Withhold the list, suggested actions, developer reasoning and other
+testers’ observations. Each acts as an intended user, choosing what, how and how much to explore,
+and reports actions, observations and every defect or requirement mismatch encountered.
 
 Then `/qa` gives each item of the list its verdict by what the testers saw — pass, fail, unproven,
 not checked, after the merge or regression — and gives one more tester the items none of them met.
@@ -171,12 +174,14 @@ checked; `since`, the commit the change was checked from; `extent`, `reachable` 
 items of the list; `items`, one `{"id", "verdict", "reason", "check"}` for each — the id of its case
 or the name of the item, an item of a case on one platform starting with the case id and then a
 blank, a colon or another character that is no letter, digit or dash (`TC-012 on iOS`); the verdict
-as `counts` names it, the reason for every verdict but `pass`, and for `after_merge` and
-`regression` the check that will be made then; `failures`, `[{"case": "TC-nnn"}]`; and
+as `counts` names it, the reason for every verdict but `pass`. Mark an open item `required: false`
+only if no requirement, exit criterion or mandatory check needs its proof. For `after_merge` and
+`regression` give the check due then; `failures`, `[{"case": "<case id>"}]`; and
 `behaviour_without_requirement`, `[{"what", "where"}]`, what the app does that nothing written
 describes. Run in an agent, `/qa` writes no file `pr-post.sh` reads, now or after the merge: it
 returns their text, and the session that runs the loop, or without a loop the top one, writes them
-word for word and runs `pr-post.sh`. At every level
+word for word. Before `pr-post.sh` that session adds only the destination `task` and `cause` to
+items it transferred under step 7 of `/next`. At every level
 `CodingStandards/templates/review/lib/pr-post.sh work` prints `work` and `head` as they are, and at
 the pull request levels `merge_base` too: there a `/qa` of the whole pull request records
 `merge_base` as `since`, any other the `head` of the `qa.json` before it. Then, at every level,

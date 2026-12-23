@@ -9,7 +9,7 @@
 #
 # Usage, from your project root:
 #   autotests.sh [--base <ref>] [--task-file <task.json>]
-#                [--past-limit [--because <why>] [--user-decided]] [--again] [--dry-run]
+#                [--past-limit [--because <why>]] [--again] [--dry-run]
 #
 # The work is the one review.sh reviews with the same --base, --task-file and --dry-run: the
 # uncommitted work; with --base the whole branch since that ref; at LANDING=pr and merge the
@@ -189,7 +189,8 @@ E2E_EXTENT=null
 # (past-limit.json beside its e2e.json), never in the run's meta.json, whose fields of a
 # stop that was passed the reading of the runs takes for the run's. The row starts
 # again at that try; E2E_TRIES more that end the same way show that the reason did not
-# hold, and then the stop is the user's, which --past-limit --user-decided passes once.
+# hold, and then another way is needed (stuck_words), or the device or the tool is the
+# user's to bring back.
 GATES_SCRIPT="$(git hash-object "$REVIEW_DIR/gates.sh")" || exit 1
 PATHS="$(read_conf "$REVIEW_DIR/land.conf" E2E_PATHS "")"
 REPEAT=""
@@ -212,8 +213,7 @@ fi
 
 # The tries of the run's tests, newest first, as far as they end the same way: `kind` red,
 # or absent for tests that could not run; `row`, how many; `passed`, the try that passed this
-# stop with the loop's reason, where the row starts at one. A try that passed it on the
-# user's decision starts nothing again. A try that ended only because another run held its
+# stop, where the row starts at one. A try that ended only because another run held its
 # platform past E2E_WAIT (`busy` of its e2e.json), or because no hold on it could be made
 # (`unmade`), is passed over: it says nothing of the code, nor of a device, unless it passed
 # a stop.
@@ -251,7 +251,7 @@ if [ -n "$REPEAT" ]; then
     exit 1
   }
   IFS=$'\t' read -r TRIES_KIND TRIES_ROW TRIES_WHOSE < <(printf '%s' "$TRIES" | jq -r '
-    [.kind, .row, (if .passed == null then "loop" else "user" end)] | @tsv')
+    [.kind, .row, (if .passed == null then "loop" else "stuck" end)] | @tsv')
   if [ "$TRIES_KIND" != pass ] && [ "$TRIES_ROW" -ge "$E2E_TRIES" ]; then
     TRIES_STOP="e2e-$TRIES_KIND"
   fi
@@ -323,17 +323,17 @@ say_tries_stop() {
     red:loop)
       turn loop "a retry does not mend it: fix what fails, and the autotests run on the "\
 "new work; --past-limit --because \"<why once more>\" tries once more on this work" ;;
-    red:user)
-      turn user:not-converging "the same tests stayed red on the same work through the cause "\
-"the loop found — whether to go on trying, to stop the task here, or to change what is asked "\
-"of it; --past-limit --user-decided then tries once more" ;;
+    red:stuck)
+      turn loop "run changed work normally. Only a retry on unchanged work passes this limit. "\
+"$(stuck_words)" ;;
     *:loop)
       turn loop "restore it — boot the device, erase it, free the tool — then run again with "\
 "--past-limit --because \"<what was restored>\"; a cause in the code or the harness is fixed, "\
 "and the autotests run on the new work" ;;
     *)
-      turn user:only-theirs "bring back the device or the tool the tests need: it stayed away "\
-"through what the loop restored; --past-limit --user-decided then tries once more" ;;
+      turn loop "identify what is missing, restore it or use an equivalent available device. "\
+"Name a real external dependency if blocked. Once restored run --past-limit --because "\
+"\"<what changed>\"" ;;
   esac
 }
 
@@ -344,24 +344,7 @@ if [ -n "$REPEAT" ]; then
     say_tries_stop
     exit 6
   fi
-  if [ "$PAST_LIMIT" = true ] && [ "$TRIES_WHOSE" = user ]; then
-    [ "$USER_DECIDED" = true ] || {
-      echo "this stop takes --user-decided: it is no decision of the loop — run without "\
-"--past-limit to read it; --past-limit --user-decided tries once more" >&2
-      exit 1
-    }
-    [ -z "$BECAUSE" ] || {
-      echo "this stop takes --user-decided alone: --because is the loop's reason at a "\
-"stop of its own, and nothing keeps words where the user decided — run again without it" >&2
-      exit 1
-    }
-  elif [ "$PAST_LIMIT" = true ]; then
-    [ "$USER_DECIDED" = false ] || {
-      echo "this stop is the loop's: --user-decided is for a stop that is the user's, "\
-"and nothing is theirs to decide here — run again with --past-limit --because \"<what was "\
-"restored or mended>\"" >&2
-      exit 1
-    }
+  if [ "$PAST_LIMIT" = true ]; then
     [ -n "$BECAUSE" ] || {
       echo "--past-limit at this stop needs --because \"<what was restored or mended>\" — run "\
 "without --past-limit to read the stop" >&2
@@ -373,10 +356,8 @@ if [ -n "$REPEAT" ]; then
   mkdir -p "$TRY_DIR" || exit 1
   if [ "$PAST_LIMIT" = true ]; then
     jq -n --arg stop "$TRIES_STOP" --arg whose "$TRIES_WHOSE" --arg because "$BECAUSE" \
-      --argjson user_decided "$USER_DECIDED" \
       '{time: now, stop: $stop, whose: $whose,
-        because: (if $because == "" then null else $because end),
-        user_decided: (if $user_decided then true else null end)}' \
+        because: (if $because == "" then null else $because end)}' \
       >"$TRY_DIR/past-limit.json" || exit 1
   fi
   e2e_of_work "$TRY_DIR" true

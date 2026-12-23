@@ -22,7 +22,29 @@ work="$(mktemp -d)" || exit 1
 trap 'rm -rf "$work"' EXIT
 export GIT_LFS_SKIP_SMUDGE=1 GIT_TERMINAL_PROMPT=0
 
-PROMISES=(merges area notices first ends evaluations)
+PROMISES=(merges area notices first ends evaluations repeats delivery)
+promise_repeats="a review limit prompts diagnosis and never decides for the owner"
+do_repeats() { return 1; }
+try_repeats() (
+  LIB_DIR="$PWD/CodingStandards/templates/review/lib"
+  . "$LIB_DIR/common.sh"
+  runs="$(jq -nc '[0,1,2 | {epoch:0, run:tostring, work:tostring, reviewed:true,
+    accepted:[(if . == 1 then 20,10 elif . == 2 then 15 else 10 end) as $line |
+      {file:"a", line:$line, category:"bug", quote:($line|tostring)}]}]')"
+  task_reading "$runs" '[]' 5 | jq -e '.stop == "finding" and .whose == "stuck"' &&
+    task_reading "$(echo "$runs" | jq '.[-1].epoch = 1')" '[]' 5 |
+      jq -e '.stop == null and .came_back[0].row == 3'
+)
+promise_delivery="full Claude delivery names and repairs missing permissions in the copy"
+try_delivery() (
+  [ -f .claude/settings.json ] && grep -q '^LANDING=merge' .review/land.conf || exit 0
+  python3 CodingStandards/templates/review/lib/permissions.py
+)
+do_delivery() {
+  grep -qF 'permissions.py --install' "$1" &&
+    python3 CodingStandards/templates/review/lib/permissions.py --install
+}
+
 promise_evaluations="the installed evaluator supports Claude and Codex and checks disputed readings offline"
 do_evaluations() { return 1; }
 try_evaluations() (

@@ -111,6 +111,10 @@ too. A project whose revision of the standards has no `update.sh` there yet runs
 `git submodule update --remote CodingStandards` first and does not commit that move: a move that is
 committed leaves the program nothing to carry.
 
+For projects already committed to full delivery, the update installs Claude permissions for routine
+Git and GitHub work and a local pre-push check. It keeps existing hooks and reports conflicts with
+custom settings. Review the settings diff and restart Claude after setup.
+
 ## Structure
 
 ```

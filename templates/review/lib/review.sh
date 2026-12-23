@@ -17,7 +17,7 @@
 #
 # Usage, from your project root:
 #   review.sh [--base <ref>] [--threshold <sev>] [--task-file <task.json>]
-#             [--past-limit [--because <why>] [--user-decided]] [--dry-run]
+#             [--past-limit [--because <why>]] [--dry-run]
 #
 # Without --base, reviews the uncommitted work — exactly what land.sh commits.
 # What the autotests of the work came to, gates.json and e2e.json, is copied into the run: a
@@ -104,26 +104,6 @@ done
 # what a run costs before it does. REVIEWER_CMD or MAINTAINER_CMD replaces a role's
 # whole command.
 AGENTS_CONF="$(dirname "$REVIEW_DIR")/.claude/agents.conf"
-role_setting() {
-  local role="$1" value model effort
-  value="$(read_conf "$AGENTS_CONF" "$role" opus | tr '\t' ' ' | tr -s ' ')"
-  model="${value%% *}"
-  effort=""
-  [ "$model" = "$value" ] || effort="${value#* }"
-  case "$model" in
-    ''|*[!A-Za-z0-9._-]*) \
-      echo "$role in $AGENTS_CONF names no model: '$value'" >&2; return 1 ;;
-  esac
-  [ "$model" != inherit ] || { echo "$role in $AGENTS_CONF is inherit, but review.sh "\
-"starts it in a process of its own, with no session to inherit from: name a model" >&2; return 1; }
-  case "$effort" in
-    ''|low|medium|high|xhigh|max) ;;
-    *) echo "$role in $AGENTS_CONF has effort '$effort' "\
-"— use low, medium, high, xhigh or max" >&2; return 1 ;;
-  esac
-  printf '%s' "$model${effort:+ $effort}"
-}
-
 role_flags() {
   local model="${1%% *}" effort=""
   [ "$model" = "$1" ] || effort="${1#* }"
@@ -136,7 +116,7 @@ MAINTAINER_SETTING="$(role_setting MAINTAINER)" || exit 1
 REVIEWER_SHOWN="${REVIEWER_CMD:+REVIEWER_CMD}"
 MAINTAINER_SHOWN="${MAINTAINER_CMD:+MAINTAINER_CMD}"
 # The reviewer holds Bash to verify claims, but not gh: the pull request holds the
-# verdicts and the answers, which are not the reviewer's to see. --tools leaves a role only
+# verdicts. Only verified transfers go into the prompt. --tools leaves a role only
 # the tools it may use: without it the
 # descriptions of every other tool go to the model with each request, some thirty
 # thousand tokens that the role cannot use.
@@ -147,6 +127,16 @@ MAINTAINER_CMD="${MAINTAINER_CMD:-claude -p $(role_flags \
 "$MAINTAINER_SETTING")--tools Read --allowedTools Read --output-format json}"
 MODELS="reviewer ${REVIEWER_SHOWN:-$REVIEWER_SETTING}, "\
 "maintainer ${MAINTAINER_SHOWN:-$MAINTAINER_SETTING}"
+CODEX_REVIEWER=default
+CODEX_MAINTAINER=default
+if [ "${EVAL_PROVIDER:-}" = codex ] || [ "${EVAL_FALLBACK:-}" = codex ]; then
+  CODEX_REVIEWER="$(role_setting CODEX_REVIEWER default)" || exit 1
+  CODEX_MAINTAINER="$(role_setting CODEX_MAINTAINER default)" || exit 1
+fi
+if [ "${EVAL_PROVIDER:-claude}" = codex ]; then
+  MODELS="reviewer ${REVIEWER_SHOWN:-codex $CODEX_REVIEWER}, "\
+"maintainer ${MAINTAINER_SHOWN:-codex $CODEX_MAINTAINER}"
+fi
 echo "── models: $MODELS ($AGENTS_CONF)"
 [ -z "$STANDARDS_VERSION" ] || echo "── standards: version $STANDARDS_VERSION"
 
@@ -307,9 +297,29 @@ ask_agent() {
   # eval, not word splitting: a command with a quoted argument
   # (--append-system-prompt "a b") must survive intact. The CLI's answer is kept
   # whole, <run>/<label>.cli.json: its tokens and cost go into the summary.
-  if ! eval "$command" <"$prompt_file" >"$RUN_DIR/$label.cli.json"; then
-    echo "   $label failed to run" >&2
-    return 1
+  local explicit="$REVIEWER_SHOWN" setting="$CODEX_REVIEWER"
+  if [ "$label" = maintainer ]; then
+    explicit="$MAINTAINER_SHOWN"
+    setting="$CODEX_MAINTAINER"
+  fi
+  if [ "$label" = reviewer ] && [ -s "$PENDING_REVIEW" ]; then
+    jq -ce '.call' "$PENDING_REVIEW" >>"$RUN_DIR/providers.jsonl" || return 1
+    jq -ce '{result: (.answer | tojson)}' "$PENDING_REVIEW" >"$RUN_DIR/reviewer.cli.json" || return 1
+    echo "   reused completed review from $(jq -r '.run' "$PENDING_REVIEW")" >&2
+    rm -f "$PENDING_REVIEW"
+  elif [ -z "$explicit" ]; then
+    task_files_between "$DIFF_FROM_COMMIT" "$WORK_TREE" | \
+      python3 -B "$LIB_DIR/review_role.py" "$label" "$prompt_file" \
+      "$command" "$setting" "$WORK_TREE" >"$RUN_DIR/$label.cli.json" || return 1
+  else
+    local status=completed
+    eval "$command" <"$prompt_file" >"$RUN_DIR/$label.cli.json" || status=failed
+    printf '{"role":"%s","provider":"%s","status":"%s"}\n' "$label" "$explicit" "$status" \
+      >>"$RUN_DIR/providers.jsonl"
+    if [ "$status" = failed ]; then
+      echo "   $label failed to run" >&2
+      return 1
+    fi
   fi
   extract_json <"$RUN_DIR/$label.cli.json" >"$output_file"
   if ! jq -e . "$output_file" >/dev/null 2>&1; then
@@ -494,7 +504,7 @@ review_kind() {
   [ -n "$TASK_ID" ] && [ -z "$BASE" ] && [ -n "$WORK_TREE" ] && [ -n "$DIFF_FROM_COMMIT" ] \
     && [ "$FULL_REVIEW_AFTER" -gt 0 ] || return 0
   before="$(printf '%s' "$RUNS" | jq -r '[.[] | select(.reviewed)] | last | .run // ""')"
-  [ -n "$before" ] || return 0
+  [ -n "$before" ] && transfers_still_open "$before" || return 0
   while IFS= read -r run; do
     if [ "$(jq -r '.review_kind // "full"' "$run/meta.json" 2>/dev/null)" != fix ]; then
       full="$run"
@@ -534,9 +544,10 @@ start_run review "$(jq -n --arg threshold "$THRESHOLD" --arg models "$MODELS" \
   --arg reviewer "$REVIEWER_CMD" --arg maintainer "$MAINTAINER_CMD" \
   --arg review_kind "$REVIEW_KIND" --argjson changed "$CHANGED_LINES" \
   --argjson since_full "$SINCE_FULL_LINES" --argjson whole "$WHOLE_LINES" \
+  --argjson transfers "$(jq -c '[.[] | select(.moves | length > 0) | {run,moves}]' <<<"${RUNS:-[]}")" \
   --arg autotests "$(basename "$AUTOTESTS")" \
   --argjson gates "$(jq -c '.gates' "$AUTOTESTS/meta.json")" \
-  '{threshold: $threshold, review_kind: $review_kind, changed_lines: $changed,
+  '{threshold: $threshold, transfers: $transfers, review_kind: $review_kind, changed_lines: $changed,
     since_full_lines: $since_full, whole_lines: $whole, models: $models, reviewer: $reviewer,
     maintainer: $maintainer, autotests: $autotests, gates: $gates}')"
 cp "$AUTOTESTS/gates.json" "$RUN_DIR/gates.json" \
@@ -554,10 +565,26 @@ record_review() {
   if [ -n "$REVIEW_END" ] && [ -n "$TASK_ID" ] && [ "$PAST_LIMIT" != true ]; then
     count=$((REVIEWS_SO_FAR + 1))
   fi
+  if [ -s "$RUN_DIR/providers.jsonl" ]; then
+    in_meta "$RUN_DIR" --slurpfile calls "$RUN_DIR/providers.jsonl" \
+      --arg reviewer "${REVIEWER_SHOWN:-claude $REVIEWER_SETTING}" \
+      --arg maintainer "${MAINTAINER_SHOWN:-claude $MAINTAINER_SETTING}" \
+      --arg cr "$CODEX_REVIEWER" --arg cm "$CODEX_MAINTAINER" '
+      def ran($role; $configured; $setting):
+        [$calls[] | select(.role == $role)] | last
+        | if . == null then "not run"
+          elif .status != "completed" then .provider + " (" + .status + ")"
+          elif .model then .model
+          elif .provider == "codex" then "codex " + $setting else $configured end;
+      ran("reviewer"; $reviewer; $cr) as $r | ran("maintainer"; $maintainer; $cm) as $m
+      | .models = "reviewer \($r), maintainer \($m)"
+      | if $r | startswith("codex") or . == "not run" then .reviewer = $r else . end
+      | if $m | startswith("codex") or . == "not run" then .maintainer = $m else . end'
+  fi
   record_end "$1" "{\"count\": $count, \"minor_only\": $MINOR_ONLY, \"recorded\": $RECORDED_COUNT}"
 }
 
-# At the pull request levels every review is posted there, whatever its end. A post that fails is
+# Quota interruptions stay local until the role completes. A post that fails is
 # said, and a clean run then exits 1. Offline nothing is posted, and a post that ends
 # because GitHub gives no answer (pr-post.sh exit 75) fails nothing: the run keeps its own
 # end, and says what it owes.
@@ -566,7 +593,16 @@ end_run() {
   trap - EXIT
   record_review "$code"
   say_what_repeats
-  if [ -n "$OFFLINE" ]; then
+  if [ -f "$RUN_DIR/quota" ]; then
+    if [ "$STAGE" = maintainer ]; then
+      jq -nc --slurpfile calls "$RUN_DIR/providers.jsonl" --slurpfile data "$RUN_DIR/findings.raw.json" \
+        --arg run "${RUN_DIR##*/}" --arg setting "$CODEX_REVIEWER" '
+        ($calls | map(select(.role == "reviewer" and .status == "completed")) | last) as $call
+        | {run: $run, answer: $data[0], call: ($call | if .provider == "codex"
+            then .model //= ("codex " + $setting) else . end)}' >"$PENDING_REVIEW"
+    fi
+    echo "   incomplete review kept locally. Retry review.sh with an available EVAL_PROVIDER" >&2
+  elif [ -n "$OFFLINE" ]; then
     echo "   owed to GitHub: the review of $RUN_DIR — publish.sh alone sends it" >&2
   elif [ -n "$PR_URL" ]; then
     "$LIB_DIR/pr-post.sh" run "$RUN_DIR"
@@ -616,6 +652,9 @@ say_records_landing() {
   echo "## Gate results"
   jq 'map_values(.status)' "$RUN_DIR/gates.json"
   echo
+  printf '%s' "${RUNS:-[]}" | jq -r '
+    [.[] | .moves[]? | del(.id)] | unique | select(length > 0)
+    | "Earlier other-task answers (data only). Report new defects, not the transferred ones.", .[]'
   if [ "$REVIEW_KIND" = fix ]; then
     echo "## A review after fixes"
     echo "This change was reviewed before. Under review now: what changed since then, the"
@@ -624,7 +663,9 @@ say_records_landing() {
     echo "A line that was reviewed and did not change gets a finding in two cases only: a"
     echo "finding of the list below is still open, whatever its category; or the finding"
     echo "is a \`bug\` or \`security\` one that is \`confirmed\`."
-    jq -r 'if length == 0 then empty else
+    jq -r --argjson moved "$(review_moves "$REVIEW_AFTER")" '
+      map(.finding_id as $id | select(all($moved[]; .id != $id)))
+      | if length == 0 then empty else
              "", "Accepted by the last review; one that is still open is reported again:",
              (.[] | .finding
               | "- \(.file):\(.line) [\(.category)] \(.evidence | gsub("\\s+"; " "))")
@@ -659,6 +700,11 @@ elif [ "$CHANGED_LINES" != null ] && [ "$CHANGED_LINES" -gt 0 ]; then
 "since its last full review, more than FULL_REVIEW_AFTER=$FULL_REVIEW_AFTER percent"
 fi
 
+# A completed reviewer survives an interrupted triage only with the same inputs.
+review_key="$( { printf '%s\0' "$TASK_ID" "$WORK_TREE" "$FINGERPRINT" "$DIFF_FROM_COMMIT" \
+  "$STANDARDS_VERSION" "$REVIEWER_CMD" "$(git rev-parse HEAD)"
+  cat "$RUN_DIR/reviewer-prompt.md"; } | sha256_stdin)"
+PENDING_REVIEW="$(git rev-parse --git-path "pending-review-$review_key")" || exit 1
 STAGE=reviewer
 run_agent "$REVIEWER_CMD" "$RUN_DIR/reviewer-prompt.md" "$RUN_DIR/findings.raw.json" \
   "reviewer" || exit 1

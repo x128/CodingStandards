@@ -38,14 +38,18 @@ What that gets you, and what still needs your judgment:
 3. **Replace the example rules in `.review/review-policy.md`** with your own. `R-001` (perf needs a
    measurement) is worth keeping; `R-002`–`R-004` are shape examples. Do not restate the built-in
    decision rules as policy — the file explains why.
-4. **Check the agent CLI flags** in `lib/review.sh` against your installed versions. The model and
-   effort of each role are in `.claude/agents.conf`.
-5. **Add the permissions** of `review/project/settings.example.json` to `.claude/settings.json`: the
-   deny list of the `git` and `gh` commands that write, and the three scripts allowed to write. At
-   the full cycle, without the `git` and `gh` lines of its `deny`, and with git and `gh` allowed as
-   a whole.
-6. **Set `LANDING` in `.review/land.conf`** from the answer to "Who writes to git". `/next --init`
-   does this, and items 1 and 5.
+4. **Choose the client** for review and the checks of standards issues. Export `EVAL_PROVIDER`
+   (`claude` by default, or `codex`). Claude uses the model and effort in `.claude/agents.conf`. For
+   Codex set `CODEX_REVIEWER` and `CODEX_MAINTAINER` in the same file (model and optional effort,
+   CLI defaults when absent). Its reviewer gets numbered source and can search the tree for symbols.
+   Its maintainer gets only the handoff. Check CLI flags against installed versions. Set
+   `EVAL_FALLBACK` to the other client only if it may read the same evidence and take over an
+   unfinished call on confirmed quota exhaustion. Each review keeps attempts in `providers.jsonl`.
+   `REVIEWER_CMD` and `MAINTAINER_CMD` replace their respective calls, including any fallback.
+5. **Set `LANDING` in `.review/land.conf`** from the answer to "Who writes to git".
+6. **Install Claude permissions** with
+   `python3 CodingStandards/templates/review/lib/permissions.py --install` for full delivery. Below
+   it use `review/project/settings.example.json`. `/next --init` covers steps 1, 5 and 6.
 
 Run it from the project root. `/next` writes the task file itself; for a manual pass, start from the
 template:

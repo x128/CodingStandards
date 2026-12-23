@@ -50,17 +50,19 @@ The task loop has its own reviewer; this skill is review on request.
    sequence of calls), or, once what can be checked is checked, the plain word that it is unproven.
 5. **Locate each finding**: `file:line`. A finding that cannot be located does not exist.
 
-**Who reviews.** When this session wrote the change or any of it, a fix of an earlier round
-included, steps 2-5 run in a fresh agent, on the model and effort of the `reviewer` role in
-`.claude/agents.conf` where the project has one — not as the loop's `reviewer` agent, which keeps to
-the loop's contract. It is given this skill, the target and what it is for (step 1), and never this
-session's reasoning, its answers to earlier findings or a list of what it fixed: whoever wrote a
-change reads it too kindly, and a reviewer told what was fixed looks there. Of this skill, that
-agent does steps 2-5, How a finding is written and the Rules, and returns its findings without `fix`
-and `options`, with what it checked and found clean and what it did not check; the rest is this
-session's, the file included, and the Rules hold for both. One reviewer per round. When this session
-did not write the change, it reviews it itself, and the user is the author; from the round after
-this session fixed something in it, this session answers every finding as the author.
+**Who reviews.** One reviewer per round. If you wrote none of the change, review it yourself with
+the user as author. Once you contribute anything, including a fix, answer every finding as author
+and delegate steps 2–5 to a fresh agent. Keep the loop’s reviewer separate. Use the model and effort
+in `.claude/agents.conf` if present: `REVIEWER` for Claude or `CODEX_REVIEWER` with
+`EVAL_PROVIDER=codex` (CLI default if absent). Record each step’s client. Only on confirmed quota
+exhaustion retry unfinished work in a fresh authorized `EVAL_FALLBACK` session. Without one keep
+progress and name the client for `EVAL_PROVIDER`.
+
+Give the agent this skill, target and purpose (step 1). Withhold your reasoning, prior answers and
+lists of past fixes. Authors overlook their own errors. A list of fixes draws the reviewer’s
+attention there. It follows How a finding is written and the Rules, returning clean checks,
+unchecked areas and findings without `fix` or `options`. Handle the rest yourself, including the
+file. Rules bind both.
 
 **The author's answer** (`author`). Before the user sees a finding, this session, as the author,
 checks it against the code and the task, those it is least sure of first. A finding is no
