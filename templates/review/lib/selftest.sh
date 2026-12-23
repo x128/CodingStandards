@@ -13,8 +13,8 @@
 # in a temporary folder and are deleted at the end; the project's own repository
 # is only read.
 #
-# One run goes on at a time, on a copy of the standards made at its start: a second run stops
-# the first, and an edit made meanwhile is not tested.
+# Each group runs on a private copy. Completed groups with identical inputs are shared
+# across worktrees. A second call in the same checkout leaves the first running.
 #
 # Usage: CodingStandards/templates/review/lib/selftest.sh
 # Exit:  0 — every case behaved; 1 — at least one did not (each is printed)
@@ -23,12 +23,6 @@ set -uo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 
-# One run at a time, of the scripts as they were when it started. A run started while another
-# of the same standards goes on stops that one: the scripts have changed since, and what it
-# would say is of scripts that are no more. And the run tests a copy of the standards made at
-# its start — itself included, which bash reads as it goes — so that an edit made while it
-# goes on changes nothing of what it says.
-#
 # The lock is one file a user and a copy of the standards, in /tmp whatever TMPDIR is: the
 # number of the run that goes on and the time that process started, as ps tells it, so that a
 # number another process got since is never taken for the run. The run made from the copy is
@@ -46,18 +40,8 @@ if [ "${SELFTEST_RUN:-}" != "$$" ] || [ "${SELFTEST_COPY:-}" != "$STANDARDS" ] \
     '' | *[!0-9]*) ;;
     *)
       if [ -n "$going_since" ] && [ "$(started_at "$going")" = "$going_since" ]; then
-        echo "── another run of this self-test goes on ($going): it is stopped, and this one "\
-"tests the scripts as they are now"
-        pkill -TERM -P "$going" 2>/dev/null
-        kill -TERM "$going" 2>/dev/null
-        for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-          [ "$(started_at "$going")" = "$going_since" ] || break
-          sleep 0.5
-        done
-        if [ "$(started_at "$going")" = "$going_since" ]; then
-          echo "setup failed: the run $going did not stop — stop it, then run again"
-          exit 1
-        fi
+        echo "── self-test already running ($going). Follow it to completion."
+        exit 1
       fi ;;
   esac
   printf '%s\n%s\n' "$$" "$(started_at "$$")" >"$SELFTEST_LOCK" || {
@@ -92,6 +76,12 @@ unlock_selftest() {
 # strings. On macOS mktemp gives /var/folders/…, a link to /private/var/folders/….
 WORK="$(cd "$(mktemp -d)" && pwd -P)" || { echo "setup failed: no temporary folder"; exit 1; }
 trap 'rm -rf "$WORK" "$SELFTEST_COPY"; unlock_selftest' EXIT
+python3 -B "$LIB_DIR/selftest_groups.py" "$WORK" || exit 1
+[ -z "${SELFTEST_PASS:-}" ] || { mkdir -p "${SELFTEST_PASS%/*}" && : >"$SELFTEST_PASS"; }
+echo "all cases behaved"
+exit 0
+
+# suite: fixtures
 FAILURES=0
 
 # review.sh runs nothing on a disk with less than MIN_FREE_GB free, and measures it
@@ -359,6 +349,38 @@ e2e_check() {
   check "$name" "$expected_exit" "$expected_line" "$actual_exit" "$WORK/check.log"
 }
 
+xml() {
+  local testcase
+  printf '<testsuite>'
+  for testcase in "$@"; do
+    case "$testcase" in
+      *=failed)
+        printf '<testcase classname="AnswerE2E" name="%s"><failure message="41"/></testcase>' \
+          "${testcase%=*}" ;;
+      *=skipped)
+        printf '<testcase classname="AnswerE2E" name="%s"><skipped/></testcase>' \
+          "${testcase%=*}" ;;
+      *)         printf '<testcase classname="AnswerE2E" name="%s"/>' "$testcase" ;;
+    esac
+  done
+  printf '</testsuite>'
+}
+record_holds() {
+  if [ "$(jq -r "$3" "$2" 2>/dev/null)" = true ]; then
+    echo "ok    $1"
+  else
+    echo "FAIL  $1: «$3» does not hold in $2 — it follows"
+    sed 's/^/      /' "$2" 2>/dev/null
+    FAILURES=$((FAILURES + 1))
+  fi
+}
+not() { ! "$@"; }
+jq_true() { jq -e "$@" >/dev/null; }
+not_asked_again="— /qa saw it, and pr-post.sh qa, right after that /qa, is where it is asked, "\
+"once: it is not asked again here"
+cp .review/gates.sh "$WORK/gates.green" || fail_setup "green gates"
+
+# suite: review
 e2e_check "with no end-to-end run recorded /qa is held back" 2 "no end-to-end run is recorded"
 e2e_check "holding /qa back, the hook says it is the /qa skill's" 2 \
   "This is the hook of the /qa skill"
@@ -607,7 +629,6 @@ printf '%s' "$(verdict '"reject"' contradicts-green-gate)" >"$WORK/maintainer.js
 REVIEWER_CMD="cat $WORK/reviewer.json #" MAINTAINER_CMD="cat $WORK/maintainer.json #" \
   "$WORK/pass.sh" --task-file .review/T-004.json >"$WORK/run.log" 2>&1
 run_of_t004="$(run_made "$runs_listed")"
-cp .review/gates.sh "$WORK/gates.green"
 cat >.review/gates.sh <<'EOF'
 #!/usr/bin/env bash
 echo '{"test":{"status":"fail","blocking":true,"command":"false",'\
@@ -739,22 +760,6 @@ e2e_land() {
   "$LIB_DIR/land.sh" --task-file "$task_file" --run "$run" >"$WORK/land.log" 2>&1
   check "$name" "$expected_exit" "$expected_line" $? "$WORK/land.log"
 }
-xml() {
-  local testcase
-  printf '<testsuite>'
-  for testcase in "$@"; do
-    case "$testcase" in
-      *=failed)
-        printf '<testcase classname="AnswerE2E" name="%s"><failure message="41"/></testcase>' \
-          "${testcase%=*}" ;;
-      *=skipped)
-        printf '<testcase classname="AnswerE2E" name="%s"><skipped/></testcase>' \
-          "${testcase%=*}" ;;
-      *)         printf '<testcase classname="AnswerE2E" name="%s"/>' "$testcase" ;;
-    esac
-  done
-  printf '</testsuite>'
-}
 
 printf '{"id": "T-006", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
 '"exit_criteria": []}' >.review/T-006.json
@@ -870,15 +875,6 @@ e2e_repeat() {
     "$WORK/pass.sh" --task-file "$task_file" "$@" >"$WORK/run.log" 2>&1
   check "$name" "$expected_exit" "$expected_line" $? "$WORK/run.log"
   new_runs="$(comm -13 <(printf '%s\n' "$runs_listed") <(ls .review/runs) | grep -c .)"
-}
-record_holds() {
-  if [ "$(jq -r "$3" "$2" 2>/dev/null)" = true ]; then
-    echo "ok    $1"
-  else
-    echo "FAIL  $1: «$3» does not hold in $2 — it follows"
-    sed 's/^/      /' "$2" 2>/dev/null
-    FAILURES=$((FAILURES + 1))
-  fi
 }
 runs_made() {
   if [ "$new_runs" -eq "$2" ]; then
@@ -3129,8 +3125,6 @@ else
   sed 's/^/      /' "$WORK/land.log"
   FAILURES=$((FAILURES + 1))
 fi
-not_asked_again="— /qa saw it, and pr-post.sh qa, right after that /qa, is where it is asked, "\
-"once: it is not asked again here"
 says "the landing names the question, and says that it is not asked again there" \
   "(Shelves) $not_asked_again" "$WORK/land.log"
 never_says "nothing at a landing tells the loop to ask it" "ask it" "$WORK/land.log"
@@ -4330,6 +4324,8 @@ e2e_land "a harness committed as a link lands" 0 "For the user to commit" .revie
   "$last_run"
 
 # ---------------------------------------------------------------------------
+# suite: publish
+cp "$WORK/gates.green" "$WORK/gates.before-rounds" || fail_setup "green gates"
 # Publishing. Each project has a bare repository as its remote; gh is a stand-in
 # that logs its calls to calls, keeps the pull requests as JSON in prs.json, the
 # statuses posted in statuses.json and every comment and review in comments.json,
@@ -4585,8 +4581,6 @@ pr_post() {
   check "$name" "$expected_exit" "$expected_line" $? "$WORK/post.log"
 }
 
-not() { ! "$@"; }
-jq_true() { jq -e "$@" >/dev/null; }
 landing_ran() { ls -d .review/runs/land-* >/dev/null 2>&1; }
 on_branch() { [ "$(git branch --show-current)" = "$1" ]; }
 remote_has() { git -C "$GH_REMOTE" show-ref --verify --quiet "refs/heads/$1"; }
@@ -8915,6 +8909,8 @@ publish "once E2E_PATHS changed the merge waits for a review" 3 \
   "and E2E_PATHS of .review/land.conf has changed since" --check
 cd "$WORK" || fail_setup "cd back"
 
+# suite: setup
+cd "$WORK" || fail_setup "setup"
 rules_in_prompt="$(grep -oE '\(`[a-z-]+`\)' "$LIB_DIR/prompts/maintainer.md" \
   | tr -d '()`' | sort -u)"
 rules_in_schema="$(jq -r '.properties.verdicts.items.properties.decision_rule.enum[]' \
@@ -9157,6 +9153,8 @@ printf 'LANDING = merge\n' >"$whole/.review/land.conf"
 setup_check "a LANDING line that only looks like one is named" 3 \
   "is not LANDING=<level>" "$whole"
 
+# suite: update
+cd "$WORK" || fail_setup "update"
 # The scripts send the user only what is theirs. A script that stops for the user says so
 # through `turn user:<kind>` (common.sh), so a line of a script that names the user or a
 # person and holds no kind of USER_DECIDES would send them what no kind covers.
@@ -9777,6 +9775,7 @@ holds "and keeps what the hand changed" grep -qx THRESHOLD=nit .review/land.conf
 ) || fail_setup "a revision of its own"
 update "a revision the origin does not hold is not carried" 1 "the head of its origin does not hold"
 
+# suite: tools
 # --- what notices that the work goes wrong, and where it is filed ---------------------------
 lib="$LIB_DIR"
 mkdir -p "$WORK/still" && cd "$WORK/still" || fail_setup "the session's folder"
@@ -10049,6 +10048,5 @@ assert evals.trial({'turns': 15}) == ('right', 10) and turns == [15, 30]"
   holds "and one that kept it does not" [ $? -eq 0 ]
 fi
 
+# suite: finish
 [ "$FAILURES" -eq 0 ] || { echo "$FAILURES case(s) failed"; exit 1; }
-[ -z "${SELFTEST_PASS:-}" ] || { mkdir -p "${SELFTEST_PASS%/*}" && : >"$SELFTEST_PASS"; }
-echo "all cases behaved"
