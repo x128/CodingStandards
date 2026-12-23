@@ -2,9 +2,10 @@
 name: next
 description: >-
   Take the next task, or the one the user names by its number or in words, through the task loop —
-  work, checks, review, fixes, landing — or set the loop up with --init. Use for task work: "next
-  task", "do T-014", "continue"; and for a request to work by the loop or the full cycle, which
-  starts with the setup where the loop is not set up.
+  work, checks, review, fixes, landing — several at once too, check and land what is made and not
+  checked yet, or set the loop up with --init. Use for task work: "next task", "do
+  T-014", "continue", "merge what is finished"; and for a request to work by the loop or the full
+  cycle, which starts with the setup where the loop is not set up.
 argument-hint: "[T-014 | what to do first]"
 hooks:
   UserPromptSubmit:
@@ -20,7 +21,7 @@ hooks:
 # Next Skill
 
 Takes a task through the loop and shows it to the user finished, or sets the loop up in a project
-that has none. Its fixed steps are scripts.
+that has none.
 
 ## Instructions
 
@@ -39,10 +40,24 @@ not offered again.
 
 Every piece of task work goes through this loop: a task of the tracker, or a wish of the user said
 in a sentence. Work already done at the user's request gets no task: it is committed as "Who writes
-to git" says. One task at a time for an agent. Tasks that wait on no other go on at once, each by an
-agent on its own branch in its own worktree, and land together ("Several tasks at once"). A script
-that stops says in its last line what is missing and whose turn it is: do what it says, and never do
-a script's work by hand.
+to git" says. A script that stops says in its last line what is missing and whose turn it is: do
+what it says, and never do a script's work by hand.
+
+#### Several tasks at once
+
+Tasks that wait on no other go on at once, each by an agent on its own branch in its own worktree,
+and are checked once, together, at any `LANDING`:
+
+- **Beside other tasks the work ends at step 2 with `land.sh --ready`**: no device, autotests,
+  review, `/qa` or pull request of its own. The next task starts.
+- **What is made and not checked, whoever left it, is checked together**: each is made ready,
+  `joint.sh make` in a free worktree joins all that are ready, and steps 3 to 10 go once for all.
+  What gets ready meanwhile goes right after. One ready task goes on alone.
+- **What is found is sorted by task**: by the case, by the code (`scope`), or by the failed test run
+  again without one of the tasks. What the review found, what shows only together, and a quick
+  defect no task brought are fixed in the joint work.
+- **A red task leaves**, one whose test or case failed: `joint.sh out <task>`, in place of the way
+  back in step 7. The others go on.
 
 #### Who does what
 
@@ -76,6 +91,7 @@ The scripts are in `CodingStandards/templates/review/lib/`.
    where the user said nothing is marked there `Decided by: agent`. Before handing over, write for
    `/qa` what the change may affect anywhere in the app — every place that uses what it changed, the
    shared state it touched, what a user could now see differently — and what was checked already.
+   Beside other tasks it ends here: `land.sh --ready`.
 3. **Commit and publish**: `land.sh --task-file .review/current-task.json`. It checks the branch,
    the scope and the checks, commits on `task/<id>`, pushes and opens the pull request.
 4. **Autotests**: `autotests.sh --task-file .review/current-task.json`: the project's checks, where
@@ -121,22 +137,6 @@ before the commit, `land.sh` takes `--run <run>` and commits what was reviewed, 
 on `task/<id>`. With `LANDING=off` the loop commits nothing: `land.sh` prints the files and the
 message for the user. `LANDING` never goes further than the answer to "Who writes to git" in
 `AGENTS.md`.
-
-#### Several tasks at once
-
-At any `LANDING` what is finished is checked once, together:
-
-- **An executor** does steps 1 and 2 without a simulator, emulator or device, and ends with
-  `land.sh --ready`.
-- **The joint check**: when none goes on and a task is ready, any session runs `joint.sh make` in a
-  free worktree. It takes all that are ready, waits for no other, and goes through the steps after
-  the work once. The next one starts when this one has landed or waits for the user. One ready task
-  goes on alone.
-- **What is found is sorted by task**: by the case, by the code (`scope`), or by the failed test run
-  again without one of the tasks. What the review found, what shows only together, and a quick
-  defect no task brought are fixed in the joint work.
-- **A red task leaves**, one whose test or case failed: `joint.sh out <task>`, in place of the way
-  back in step 7. The others go on.
 
 #### What the scripts answer
 
@@ -241,8 +241,8 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
   standards
 - Run `setup-check.sh`, `gates.sh`, `autotests.sh`, `review.sh`, `land.sh`, `joint.sh`,
   `publish.sh`, `pr-post.sh`, `device.sh`, `stop.sh`, `update.sh`, tests and linters
-- Start the `reviewer` and `maintainer` subagents; run `/qa`, `/qa --after-merge` for what a merged
-  task owes, `/groom`, and `/policy` for an escalation answered the same way again
+- Start the `reviewer` and `maintainer` subagents; run `/qa`, `/qa --after-merge`, `/groom`, and
+  `/policy` for an escalation answered the same way again
 - Write `.review/runs/**`, `.review/current-task.json` and `.review/decisions/*.jsonl`; the task's
   status, proposed tasks and the exit criteria of later tasks in the tracker; the task's `[x]` in
   the plan; in `--init`, the files of setup steps 1 to 6
@@ -256,7 +256,7 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
 ## Example Usage
 
 ```
-/next --init          # set the loop up, or bring it up to date
+/next --init          # set the loop up or update it
 /next                 # the next task that nothing blocks
 /next login errors    # the tasks these words fit, or this one
 /next --dry-run       # run the loop but stop before land.sh commits
