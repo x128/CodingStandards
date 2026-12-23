@@ -137,7 +137,6 @@ CodingStandards/
 │       ├── README.md
 │       ├── code-review/
 │       ├── document/
-│       ├── design/
 │       ├── groom/
 │       ├── loss-check/
 │       ├── next/
@@ -152,6 +151,7 @@ CodingStandards/
 │       ├── system-analyst/
 │       ├── test/
 │       ├── theory/
+│       ├── ui-design/
 │       └── write/
 ├── .claude/
 │   ├── hooks/             # what holds the sessions that change this repository

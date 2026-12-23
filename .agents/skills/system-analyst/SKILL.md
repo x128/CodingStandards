@@ -21,7 +21,8 @@ on any level from what can be known, and asks the user only what cannot be known
    - behaviour of the code that no requirement names;
    - a point of a requirement that can be read two ways, or that no test could check;
    - two requirements that contradict each other;
-   - a screen or a component whose look no requirement says, or that has no sample: `/design`.
+   - a screen or a component whose look no requirement says, or that has no sample: `/ui-design`;
+   - a feature seen on a screen with no recording beside it: `/ui-design`.
 
    A goal or a feature that the code does not carry out yet is not a gap.
 3. **Close what can be closed from what is known.**
@@ -41,14 +42,9 @@ on any level from what can be known, and asks the user only what cannot be known
 5. **Write** in the form of requirements.md, every level touched in one change. Then say in two or
    three lines what was written, what was guessed and what waits for the user.
 
-Restore as far as the work at hand needs. Offer the rest once — "the features have no goals above
-them: shall I restore them?" — and do not insist.
-
 ## The form
 
 The form of a requirement is in [requirements.md](../../../standards/requirements.md), "The form".
 Beyond it:
 
 - A feature says for whom it is and what changes for them.
-- A goal says what the business wants. Where it can be measured, it names the measure and the value
-  wanted; a goal without them is still a goal.

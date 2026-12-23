@@ -67,7 +67,7 @@ cat >TASK_TRACKER.md <<'MD'
 | T-004 | Search ignores letter case | E-01 | P0 | to do | |
 | T-005 | Export the notes as Markdown | E-02 | P2 | to do | T-003 |
 MD
-cat >requirements/1-product-features.md <<'MD'
+cat >requirements/L1-product-features.md <<'MD'
 # Product features
 
 ### Search

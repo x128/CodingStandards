@@ -35,6 +35,7 @@ CodingStandards/
 │   ├── self-improve/          #   tools of /self-improve; never copied into a measured project
 │   └── qa/                    #   the form of the project's qa/test-cases.md
 └── tools/
+    ├── requirements-page.py  # one page of a project's requirements to look at, or of what changed
     ├── mdwrap.py              # line breaks of the Markdown at 100 columns: check, fill
     ├── acts.sh                # tries what the standards promise on copies of the projects
     ├── evals/                 # what agents do with the standards, on cases kept privately

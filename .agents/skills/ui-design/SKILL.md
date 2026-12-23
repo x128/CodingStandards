@@ -1,16 +1,16 @@
 ---
-name: design
+name: ui-design
 description: >-  Write the requirements for how the screens of a product look and behave, before they are built:
   directions the user chooses from, components, a sample of every state, a working model where a
   picture is not enough. Use when a feature has a screen whose look is not agreed in the
   requirements, when a screen changes, and when asked for a design, a mock-up or a prototype.
 ---
 
-# Design Skill
+# UI Design Skill
 
 Writes the requirements for the look: the direction, the components, the screens with a sample of
 every state. They stand in `requirements/`, in the form of requirements.md, "The look", so that two
-developers would build the same screen. `design/` holds only the source the samples are made from;
+developers would build the same screen. `mockups/` holds only the source the samples are made from;
 nothing is decided there, in the chat or in a mock-up. No product code is written.
 
 ## Instructions
@@ -33,37 +33,42 @@ none is found, say so and how to add one, and wait: a design made without one is
 
 ### 3. The direction is the user's
 
-Where no direction is `agreed`, write it as a policy with `Status: waiting for an answer`: two to
-four directions, each with a name that stays, how the screen is arranged, what it is good for, what
-it costs and its picture, and the one you would choose. Each picture is the main screen in its usual
-state with believable content. They differ in where things stand and how the screen is used; one
-arrangement in other colours is one direction. The user gets the pictures themselves, laid out for
-the screen they look from, and one question.
+Where no direction is `agreed`, write it into the design system with
+`Status: waiting for an answer`: two to four directions, each with a name that stays, how the screen
+is arranged, what it is good for, what it costs and its picture, and the one you would choose. Each
+picture is the main screen in its usual state with believable content. They differ in where things
+stand and how the screen is used; one arrangement in other colours is one direction. The user gets
+the pictures themselves, laid out for the screen they look from, and one question.
 
-Their answer turns the policy into the direction they chose, `agreed`; the others go out of the
-requirements, the tokens and `design/`. Nothing of the next steps rests on a direction not chosen.
+Their answer makes the direction they chose `agreed`; the others go out of the requirements, the
+tokens and `mockups/`. What is drawn before the answer is in the direction you would choose, says
+so, and is made again by the same script when they choose another.
 
 ### 4. Components
 
-Everything on the screens is made of components, each a system requirement:
+Everything on the screens is made of components, each in
+`requirements/L1-design-system/design-system.md` with its picture:
 
 | What | Says |
 |---|---|
 | Name | the one the code will use |
-| Serves | the features and requirements it carries out, by their identifiers |
-| Parts and sizes | in the units of the platform, by the names of `requirements/tokens.json` |
+| Parts and sizes | in the units of the platform, by the names of `tokens.json` |
 | States | usual, pointed at, pressed, focused, switched off, and its own |
 | Texts | word for word, in every language; what happens to one that does not fit |
-| Does | on a click, a key, a gesture; what it does when the window narrows |
 
-A new component is added only where no existing one, or a state of it, will do. `design/src/` draws
-each once, from the tokens, and the samples and the working model are both made of that.
+What a click, a key, a gesture or a narrower window does is a system requirement. A new component is
+added only where no existing one, or a state of it, will do. `mockups/src/` draws each once, from
+the tokens, and the samples and the working model are both made of that.
 
 ### 5. Samples
 
-One picture for every row of a screen's states, `requirements/pictures/<screen>-<state>.png`, named
+One picture for every row of a screen's states, `requirements/media/<screen>-<state>.png`, named
 in that row and made by a script from the components at a fixed size, time and content. A picture is
 never corrected by hand: the requirement is, then the source, then the picture is made again.
+
+Each feature seen on a screen gets its recording the same way, `requirements/media/<feature>.gif`,
+placed as requirements.md, "Pictures", says: three to eight seconds of a user doing the thing, the
+pointer seen, the last picture held. The scene, its `alt` and the feature say the same.
 
 ### 6. A working model, where a picture leaves a question
 
@@ -78,9 +83,9 @@ is written as a point of the requirement. What a picture settles is not put into
   narrowest window and the longest language.
 - Every picture was opened and looked at in full size: a font draws the letters of each language as
   its readers write them, and no sign is broken.
-- Every state has its picture, every component names what it serves, and the source does nothing
-  that no requirement says.
-- A fresh agent gets `requirements/` alone, without `design/` and without this conversation. It
+- Every state has its picture, every feature seen on a screen its recording, and the source does
+  nothing that no requirement says.
+- A fresh agent gets `requirements/` alone, without `mockups/` and without this conversation. It
   writes how it would build each screen, and lists every place where it had to decide something
   itself. Each is settled in the requirements, and a fresh one is asked again, until the list has
   nothing the user would notice.
@@ -105,13 +110,13 @@ system and the samples with the model as a canvas made from it. It is a copy for
 user changes there is written into the requirements before anything else is made.
 
 ## Allowed Prompts
-- Read the project and the standards; write `requirements/` and `design/`
+- Read the project and the standards; write `requirements/` and `mockups/`
 - Render pictures, start fresh agents for the check, publish private artifacts
 - Write no product code
 
 ## Example Usage
 
 ```
-/design                    # the next feature with a screen whose look is not agreed
-/design the settings window
+/ui-design                    # the next feature with a screen whose look is not agreed
+/ui-design the settings window
 ```

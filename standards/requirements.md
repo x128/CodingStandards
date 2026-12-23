@@ -13,13 +13,14 @@ section "How the code is made".
 
 ## Levels
 
-| Number | File or folder | What it holds | Id |
+| Level | File or folder | What it holds | Id |
 |---|---|---|---|
-| 0 | `0-business-goals` | what the business wants | `goal.` |
-| 0 | `0-policies` | what the product must keep whatever its features are: a principle of its owner, a law, a rule of the business | `policy.` |
-| 1 | `1-product-features` | what a user can do or get, and what changes for them | `feature.` |
-| 2 | `2-system-requirements` | exact behaviour and exact look: scenarios, messages, screens, components, numbers, data, contracts with other systems | `requirement.` |
-| 3 | `src/`, `tests/` | the code | |
+| L0 | `L0-business-goals` | what the business wants | `goal.` |
+| L0 | `L0-policies` | what the product must keep whatever its features are: a principle of its owner, a law, a rule of the business | `policy.` |
+| L1 | `L1-product-features` | what a user can do or get, and what changes for them | `feature.` |
+| L1 | `L1-design-system` | how everything looks: the direction, the rules of the look, the components | `design.` |
+| L2 | `L2-system-requirements` | exact behaviour and exact look: scenarios, messages, screens, components, numbers, data, contracts with other systems | `requirement.` |
+| L3 | `src/`, `tests/` | the code | |
 
 Each step down is a choice of how to meet the level above. A project starts at any level; a level
 with no text is not an error.
@@ -28,12 +29,12 @@ with no text is not an error.
 
 ```
 requirements/
-├── 0-business-goals.md
-├── 0-policies.md
-├── 1-product-features.md
-├── 2-system-requirements.md
-├── tokens.json               # colours, type, spacing, radii, by name
-└── pictures/                 # the samples of the screens
+├── L0-business-goals.md
+├── L0-policies.md
+├── L1-product-features.md
+├── L1-design-system/         # design-system.md and tokens.json: colours, type, spacing, by name
+├── L2-system-requirements.md
+└── media/                    # recordings of the features, pictures of components and screens
 ```
 
 A level is one file; when the file grows past about 400 lines it becomes a folder of the same name
@@ -41,14 +42,12 @@ with a file per area.
 
 ## The look
 
-How a product with screens looks is required on the same levels, in the same form:
-
-| Level | Requirement | Says |
-|---|---|---|
-| 0 | the direction, a policy | how every screen is arranged and what it feels like; the user chose it |
-| 0 | a policy of the look | what every screen keeps: readable text, a meaning never told by colour alone |
-| 2 | a component | its parts and sizes by the names of the tokens, its states, its texts in every language, what it does |
-| 2 | a screen | which components stand where, every state with its sample, what happens when the window narrows |
+How a product with screens looks is required too. The **design system** stands on level 1 beside the
+features: both answer to the goals and the policies, and the screens of level 2 are made of both. It
+holds the direction the user chose, the rules every screen keeps, and each component: its parts and
+sizes by the names of the tokens, its states, its texts in every language, and its picture. What a
+press or a gesture does is level 2, and so is a screen: which components stand where, every state
+with its sample, what happens when the window narrows.
 
 **The sample decides how a screen looks, the words what it does**; where the two disagree it is a
 question, never the developer's choice. A point such as "there is a button" says neither: it names
@@ -56,7 +55,25 @@ the component. A decision about the look that is only in a chat, a mock-up or it
 made: it is written here first, and what was not chosen is taken out.
 
 A task that builds a screen starts when its direction, components and samples are `agreed`. The
-skill `/design` makes them.
+skill `/ui-design` makes them.
+
+## Pictures
+
+A feature that is seen on a screen has one recording of it, in the current design system, at its
+right; a component has its picture:
+
+```markdown
+<img align="right" width="420" src="media/lend-a-book.gif" alt="The owner types two letters, picks
+the book from three, taps a friend's name. The row now shows the name and today's date.">
+```
+
+The picture is for people. The `alt` tells an agent everything that happens in it, so that nobody
+spends tokens on opening it: an agent opens a picture only when it works on the look. Both come from
+one scene in the mock-up's source, and are made again when the look or the behaviour changes.
+
+`CodingStandards/tools/requirements-page.py` makes one page of all the requirements with their
+pictures and links, for a person to read; with `--since <commit>`, of what changed, before and
+after.
 
 ## Working with them
 
@@ -84,8 +101,8 @@ The owner of the books records which book went to which friend in ten seconds, w
 still at the door.
 ```
 
-- The line under the heading is the id: `goal.`, `policy.`, `feature.` or `requirement.`, then
-  words. An id never changes.
+- The line under the heading is the id: `goal.`, `policy.`, `feature.`, `design.` or `requirement.`,
+  then words. An id never changes.
 - **Status**: `agreed`, `waiting for an answer`, `wanted, not planned` or `dropped`. **Serves**: the
   id of what it serves on the level above, or `nothing above`.
 - A dropped requirement stays in its file, under `## Dropped`, with one line of why.
