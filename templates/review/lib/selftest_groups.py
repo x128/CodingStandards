@@ -17,6 +17,13 @@ ROOT = Path(__file__).resolve().parents[3]
 LIB = Path("templates/review/lib")
 SCRIPT = LIB / "selftest.sh"
 GROUPS = ("review", "publish", "setup", "update", "tools")
+INPUTS = {
+    "review": (),
+    "publish": ("tools/stand-ins/gh",),
+    "setup": ("templates/review/project", "templates/agents", "update.sh"),
+    "update": ("update.sh", ".githooks", "VERSION"),
+    "tools": ("tools/evals", "tools/merge.sh", "tools/scripts-key.sh", ".claude/hooks", "VERSION"),
+}
 STOP = threading.Event()
 
 
@@ -29,16 +36,19 @@ def pieces():
 
 def prepare(group, root):
     launcher, parts = pieces()
+    # Give each worker only the files under test. Setup scans the complete suite.
+    excluded = [] if group == "setup" else ["selftest.sh"]
     if group in ("review", "publish"):
-        # Only files present on disk can influence the result.
-        shutil.copytree(ROOT / LIB, root / LIB, symlinks=True, ignore=shutil.ignore_patterns(
-            "setup-check.sh", "setup.md", "pre-push", "permissions.py", "selftest.sh"))
-        if group == "publish":
-            gh = Path("tools/stand-ins/gh")
-            (root / gh.parent).mkdir(parents=True)
-            shutil.copy2(ROOT / gh, root / gh)
-    else:
-        shutil.copytree(ROOT, root, symlinks=True)
+        excluded.extend(["setup-check.sh", "setup.md", "pre-push", "permissions.py"])
+    shutil.copytree(ROOT / LIB, root / LIB, symlinks=True,
+                    ignore=shutil.ignore_patterns(*excluded))
+    for name in INPUTS[group]:
+        target = root / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if (ROOT / name).is_dir():
+            shutil.copytree(ROOT / name, target, symlinks=True)
+        else:
+            shutil.copy2(ROOT / name, target)
     program = ('set -uo pipefail\nLIB_DIR="$(cd "$(dirname "$0")/templates/review/lib" && pwd -P)" || exit 1\n'
                'WORK="$1"; shift\n' + parts["fixtures"] + parts[group] + parts["finish"] +
                'echo passed >"$WORK/finished"\n')
