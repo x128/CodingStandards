@@ -72,9 +72,9 @@ merge into the main branch. A user who wants less says so, at any time.
 ### 2. The requirements and the plan
 
 The requirements, in levels, are written as `CodingStandards/standards/requirements.md` says: read
-it now. From existing code they are restored with `/system-analyst`. Only what the user decided goes
-in; a choice you made where nobody had said is marked `Decided by: agent`. What the product is built
-with is no requirement: it goes into `AGENTS.md`.
+it now. From existing code they are restored with `/system-analyst`. What the user decided goes in,
+and what you chose or guessed where nobody had said, marked `Decided by: agent`. What the product is
+built with is no requirement: it goes into `AGENTS.md`.
 
 `PLAN.md` is an index and nothing else: under the name of each epic, lines `- [ ] T-001 Title`; what
 comes after the first version is `F-001`, in epics named `Post-MVP: …`.
@@ -128,8 +128,8 @@ Measurable exit criteria:
 The relations are `Shares context with`, `Blocks`, `Blocked by`, each reference on its own line with
 its title; one with no entries is left out. One deliverable a task, and no task nobody asked for. No
 estimates of time. A criterion never says that the code builds, that the tests pass or how the code
-is made: the checks and the review hold that. A choice about the product nobody made is written into
-the task as a question, never as a criterion.
+is made: the checks and the review hold that. A choice that changes what a user gets and that no
+level above settles is written into the task as a question, never as a criterion.
 
 Then compare the two files: every task is in both, under the same epic, and no epic needs a task of
 a later one.

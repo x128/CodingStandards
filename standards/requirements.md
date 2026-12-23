@@ -85,7 +85,7 @@ after.
   everything.
 - **A feature is done on every level at once.** One change edits the feature, the system
   requirements, the code and the tests; it edits a goal or a policy only when the user said
-  something that belongs there.
+  something that belongs there, or the reason of a requirement is missing.
 - **Decide by the chain.** With the goal and the feature in front of you, make the technical
   decisions yourself. Ask the user only what the levels above do not settle and what changes the
   product a user gets.
@@ -100,8 +100,7 @@ after.
 - **Status**: agreed
 - **Serves**: `goal.books-come-back`
 
-The owner of the books records which book went to which friend in ten seconds, while the friend is
-still at the door.
+The owner of the books records which book went to which friend while the friend is still at the door.
 ```
 
 - The line under the heading is the id: `goal.`, `policy.`, `feature.`, `design.` or `requirement.`,
@@ -113,10 +112,11 @@ still at the door.
   would be dropped or changed. A policy that a law demands names the law instead. While the reason
   is not found it is `not known` and the owner is asked; until they answer nothing new is built from
   it, and a ban holds. In the end it has a reason or it is dropped. Where the level above has no
-  text yet, the link waits for that text and the work goes on.
+  text yet, **Serves** is left out and the work goes on.
 - What a whole section of features serves stands once, under the section's heading; a feature names
   only what it serves besides. The direction and the rules of the look serve goals and policies; a
-  component serves the features it shows, and how the owner likes it to look needs no other reason.
+  component serves the features it shows, and what the owner likes is `the owner's taste`, a reason
+  enough.
 - What was never a requirement is not written as a dropped one.
 - A dropped requirement stays in its file, under `## Dropped`, with one line of why.
 - A system requirement states its input and its outcomes, then numbered points of exact behaviour.
@@ -127,7 +127,8 @@ still at the door.
   itself, except a goal, a guessed reason and the look, which wait for the user:
   `Decided by: agent`, or the mark the project already uses.
 - A question that cannot be asked now is written into the task that waits on it, with the answer you
-  would choose; the requirement it is about has `Status: waiting for an answer`.
+  would choose; what waits for it has `Status: waiting for an answer`: of a requirement the user
+  stated themselves, only its reason.
 - A requirement says what holds now: no record of who said what and when, and no quotes.
 
 Restoring requirements that are missing, and sorting out ones that contradict each other, is the

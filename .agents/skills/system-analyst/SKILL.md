@@ -30,14 +30,16 @@ on any level from what can be known, and asks the user only what cannot be known
 3. **Close what can be closed from what is known.**
    - *Upward from the code.* What the code does is exact behaviour: system requirements. What a user
      gets from that behaviour is the feature. What the feature is for is the goal. Each step up is a
-     guess about intent: write it and mark it `Decided by: agent`.
+     guess about intent: write it, marked `Decided by: agent`; a goal also waits for an answer.
    - *Downward from a goal or a feature.* Choose the feature or the exact behaviour that meets it.
      Where the choice changes what a user gets and nothing above settles it, it is a question; so is
      the look of an element a licence or a store demands, the demand written with its source.
    - *From the user's words.* What they want to get from the product themselves is a goal; what a
      user can do or feel is a feature; exact behaviour is a system requirement; what must hold
      whatever the features are is a policy. Write what they said on the level it belongs to, and
-     nothing they did not say, except a goal as "Business goals" says.
+     nothing they did not say, except a missing reason, as the two sections below say. A wish no
+     test could check ("people should enjoy it") is asked about: what would show it, and what it
+     gives the owner.
 4. **Ask the user only what they alone can say**: the questions the work waits for first, a few at a
    time, in their words, each with why it is needed and the answer you would choose. What is not
    answered stays `waiting for an answer` and is written into the task that waits on it, and the
@@ -72,8 +74,8 @@ it.
 
 ## A requirement with no reason
 
-Each level carries out the one above it. Where a requirement has no true link upward, somebody still
-had a reason for it, or it is not needed. Find out which:
+Each level carries out the one above it. Where that level has text and a requirement has no true
+link to it, somebody still had a reason for it, or it is not needed. Find out which:
 
 1. **Look for the reason**: what does it save, bring or prevent, and for whom? What would the owner
    lose without it? "No server of our own" is there so that the product costs nothing to run.
