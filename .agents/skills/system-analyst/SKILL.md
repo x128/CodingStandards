@@ -66,6 +66,25 @@ it.
 Restore as far as the work at hand needs. Offer the rest once — "the features have no goals above
 them: shall I restore them?" — and do not insist.
 
+## Review of the whole chain
+
+When asked to check the requirements, and after a change of a goal, a policy or many features. A
+fresh agent does it, which wrote none of them; it reads every level and goes both ways:
+
+- **Up, each link.** Drop the upper requirement in thought: would the owner drop or change the lower
+  one? If not, the link is out, whatever words the two share. With no link left, it serves
+  `nothing above`, and that is said.
+- **Down, each goal and each policy.** What on the lower levels makes it come true? Where nothing
+  does, or only what would be there anyway, the goal is not carried, or is no goal.
+- **Each claim of an owner's decision** — `agreed`, "the owner decided", a reason — has words of the
+  owner behind it. What an agent proposed or explained is `Decided by: agent`.
+- **Each level holds its own**: no feature among the goals, no exact number among the features, no
+  look among the policies.
+- **Two that say one thing, or contradict each other.**
+
+It gives back a list: the requirement, what is wrong, the change. Fix them, and have the changed
+parts read once more.
+
 ## The form
 
 The form of a requirement is in [requirements.md](../../../standards/requirements.md), "The form".

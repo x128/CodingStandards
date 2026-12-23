@@ -104,7 +104,13 @@ still at the door.
 - The line under the heading is the id: `goal.`, `policy.`, `feature.`, `design.` or `requirement.`,
   then words. An id never changes.
 - **Status**: `agreed`, `waiting for an answer`, `wanted, not planned` or `dropped`. **Serves**: the
-  id of what it serves on the level above, or `nothing above`.
+  id of what it serves on the level above, or `nothing above`. The link says why the lower one
+  exists: were the upper one dropped, the lower one would be dropped or changed. A link that is only
+  about the same subject is not written.
+- What a whole section of features serves stands once, under the section's heading; a feature names
+  only what it serves besides. An element of the design system has no **Serves**: the screens name
+  it.
+- What was never a requirement is not written as a dropped one.
 - A dropped requirement stays in its file, under `## Dropped`, with one line of why.
 - A system requirement states its input and its outcomes, then numbered points of exact behaviour.
   Every point has an automated test, and a test counts only if it fails when the behaviour is
