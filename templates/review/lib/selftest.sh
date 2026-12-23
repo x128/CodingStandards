@@ -7254,7 +7254,9 @@ git switch -q task/T-011
 check "a task with no exit criterion is not ready" 3 "needs a scope and an exit criterion of T-011" \
   "$("$LIB_DIR/land.sh" --task-file "$WORK/t" --ready >"$WORK/land.log" 2>&1; echo $?)" "$WORK/land.log"
 git switch -q main
-mv .git/coding-standards/ready .git/coding-standards/ready.999999
+mkdir -p .git/coding-standards/joining/1 \
+  && mv .git/coding-standards/ready .git/coding-standards/joining/1/todo \
+  && echo 999999 >.git/coding-standards/joining/1/pid || fail_setup "a joining that was killed"
 finished_task T-012 src/two.kt "of T-012" --ready
 finished_task T-013 src/three.kt "of T-013" --ready
 finished_task T-014 src/one.kt "another text" --ready
@@ -7265,9 +7267,12 @@ jq '.id = "T-015" | .scope = ["src/five.kt"]' .review/task.json >"$WORK/t" \
 pr_land "a task that stands on another is not ready" 3 "HEAD carries T-011" --ready
 rm src/five.kt
 git switch -q main
-joint "all that are ready are joined" 0 "joined: T-011+T-012+T-013 on" make
-says "but one that conflicts with them" "T-014 conflicts with those joined before it" \
-  "$WORK/joint.log"
+joint "a task that conflicts with those before it stops the joining" 3 \
+  "T-014 conflicts with those joined before it, or with main, in src/one.kt" make
+joint "which waits while the conflict is there" 3 "T-014 conflicts" make
+joint "another task cannot be left in its place" 3 "of T-014, not of T-013" make --without T-013
+joint "without it all that are ready are joined" 0 "joined: T-011+T-012+T-013 on" \
+  make --without T-014
 holds "which stays ready" [ "$(ls .git/coding-standards/ready)" = T-014.json ]
 holds "the file names each task with its scope and its criterion" jq_true '
   [.tasks[] | .id, .scope[]] == ["T-011", "src/one.kt", "T-012", "src/two.kt", "T-013",
@@ -7388,22 +7393,25 @@ for below in push on off; do
   ready_below T-031 src/one.kt "of T-031"
   ready_below T-032 src/two.kt "of T-032"
   ready_below T-033 src/answer.kt "of T-033"
+  ready_below T-034 src/answer.kt "of T-034"
   holds "at $below a ready task is committed on no branch" \
     [ -z "$(git branch --list 'task/*')$(git log --format=%s "$start..HEAD")" ]
-  joint "at $below all that are ready are joined" 0 "joined: T-031+T-032+T-033 on" make
+  joint "at $below two that change one line stop the joining" 3 "T-034 conflicts" make
+  printf 'of T-033\nof T-034\n' >src/answer.kt
+  joint "at $below settled there, all are joined" 0 "joined: T-031+T-032+T-033+T-034 on" make
   holds "at $below the joint work is not committed" [ "$(git rev-parse HEAD)" = "$start" ]
   holds "at $below it holds the work of each" eval \
-    '[ "$(cat src/one.kt src/two.kt src/answer.kt)" = "$(printf "of T-031\nof T-032\nof T-033")" ]'
-  joint "at $below a red task is taken out" 0 "goes on with T-031 T-033" out T-032
+    '[ "$(cat src/one.kt src/two.kt src/answer.kt)" = "$(printf "of T-031\nof T-032\nof T-033\nof T-034")" ]'
+  joint "at $below a red task is taken out" 0 "goes on with T-031 T-033 T-034" out T-032
   holds "at $below with what it brought" [ ! -e src/two.kt ]
   joint_reviewed "at $below one run of the autotests and one review are of all"
   qa_recorded "" "$start" 0 "$(joint_items T-031)"
-  land_run "at $below a task with no /qa item of its own does not land" 3 "holds an item of T-033"
-  qa_recorded "" "$start" 0 "$(joint_items T-031 T-033)"
+  land_run "at $below a task with no /qa item of its own does not land" 3 "holds an item of T-033, T-034"
+  qa_recorded "" "$start" 0 "$(joint_items T-031 T-033 T-034)"
   case "$below" in
     off) land_run "at off the user gets one commit of all" 0 "Joined-Task: T-033"
          holds "and nothing is committed" [ "$(git rev-parse HEAD)" = "$start" ] ;;
-    *) land_run "at $below they land together" 0 "landed T-031+T-032+T-033 on"
+    *) land_run "at $below they land together" 0 "landed T-031+T-032+T-033+T-034 on"
        holds "at $below in one commit" [ "$(git rev-list --count "$start..HEAD")" = 1 ]
        holds "at $below that names those it holds" eval \
          'git log -1 | grep -q "Joined-Task: T-033" && ! git log -1 | grep -q "Joined-Task: T-032"' ;;

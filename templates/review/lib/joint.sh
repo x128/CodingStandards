@@ -8,7 +8,9 @@
 #   joint.sh make
 #       takes every task that is ready now, whichever session made it, and writes
 #       .review/current-task.json: the tasks, each with its scope, and the exit criteria, each
-#       with its task. One that conflicts with those before it stays ready for the next time.
+#       with its task. Where one conflicts with those before it, it stops with the conflict in
+#       the files: settle it there and run it again, or make --without <task> leaves that one
+#       ready for the next time.
 #       From there the joint task goes the way of every task at this LANDING: at pr and merge
 #       it is on the new branch task/<T-001+T-002>, joined by commits, and land.sh comes next;
 #       below them it is the uncommitted work of this copy, and autotests.sh comes next. It
@@ -31,9 +33,11 @@ names_next_step
 
 refuse() { halt 3 "NOT JOINED — $1" "${2:-}" "${3:-}"; }
 
-case "$#:${1:-}" in
-  1:make | 2:out) ;;
-  *) echo "usage: joint.sh make | out <task>" >&2; exit 1 ;;
+WITHOUT=""
+case "$#:${1:-}:${2:-}" in
+  1:make: | 2:out:*) ;;
+  3:make:--without) WITHOUT="$3" ;;
+  *) echo "usage: joint.sh make [--without <task>] | out <task>" >&2; exit 1 ;;
 esac
 TOP="$(git rev-parse --show-toplevel)" && cd "$TOP" || exit 1
 CONFIG=.review/land.conf
@@ -45,6 +49,14 @@ COMMITS=false
 clean_here() {
   [ -z "$(git status --porcelain --untracked-files=no)" ] || \
     refuse "this copy has work that is not committed" loop "land it first, or use another worktree"
+}
+
+# Stops with the conflict in the files; the same command goes on once it is settled.
+in_conflict() {
+  halt 3 "NOT JOINED YET — $1 conflicts with those joined before it, or with $(kept base), in "\
+"$2" loop "write into these files what keeps the work of each task, with no conflict mark left, "\
+"and run joint.sh make again: nothing else is needed from git. joint.sh make --without $1 leaves "\
+"it ready for the next time"
 }
 
 # Undoes the merge that brought a task, by a commit that says it left.
@@ -118,69 +130,119 @@ if [ "$1" = out ]; then
     "$TASK_FILE" >"$TASK_FILE.new" && mv "$TASK_FILE.new" "$TASK_FILE" || exit 1
   echo "taken out: $TASK; $JOINT goes on with $(own_tasks "$JOINT" | tr '\n' ' ')"
   turn loop "give $TASK back to its executor with what was found — a case /qa failed for it "\
-"names it (— task: $TASK) — and with what was mended here for it ($MENDED); mended, it is made "\
-"ready again. Check the others again: $NEXT, and /qa of what this touched"
+"names it (— task: $TASK) — and with what was mended here for it ($MENDED); mended, it is "\
+"made ready again. Check the others again: $NEXT, and /qa of what this touched"
   exit 0
 fi
 
-clean_here
-WAS="$(current_branch)"
-if landing_publishes "$LANDING"; then
-  REMOTE="$(resolve_remote "$CONFIG")" || refuse "$REMOTE"
-  BASE="$(resolve_base_branch "$CONFIG" "$REMOTE")" || refuse "$BASE"
-  FROM="refs/remotes/$REMOTE/$BASE"
-  git fetch -q "$REMOTE" "+refs/heads/$BASE:$FROM" || refuse "$BASE could not be read from $REMOTE"
-  [ -n "$WAS" ] || WAS="$(git rev-parse HEAD)"
-else
-  [ -n "$WAS" ] || refuse "HEAD is detached, and at LANDING=$LANDING the work lands on the branch "\
-"the copy is on" loop "run it on that branch"
-  BASE="$WAS"
-  FROM="$(git rev-parse HEAD)"
-fi
-
-# A session that makes a joint task at the same moment takes none of these: each takes the
-# folder of what is ready away, whole, and gives back what it leaves. What one that was killed
-# had taken is ready again.
+# What a joint task is made from while it is made: the folder STATE, in every worktree's sight,
+# with the task files in todo/, joined/ (in their order) and left/, and `top`, `was`, `from` and
+# `base`. It outlives the script only while a conflict of a task waits to be settled in this
+# worktree, and then `conflict` names its files; whatever else is there was left by one that was
+# killed, or its worktree is gone, and its tasks are ready again.
 READY="$(ready_folder)"
-TAKEN="$READY.$$"
+MAKING="$(shared_records)/joining"
+STATE="$MAKING/$(printf '%s' "$TOP" | cksum | cut -d ' ' -f 1)"
 give_back() {
-  mkdir -p "$READY" && for file in "$1"/*.json; do
-    [ ! -f "$file" ] || [ -e "$READY/${file##*/}" ] || mv "$file" "$READY/" || return 1
+  local file
+  mkdir -p "$READY" && for file in "$1"/todo/*.json "$1"/joined/*.json "$1"/left/*.json; do
+    [ ! -f "$file" ] || [ -e "$READY/$(jq -r '.id' "$file").json" ] \
+      || mv "$file" "$READY/$(jq -r '.id' "$file").json" || return 1
   done && rm -rf "$1"
 }
-for left in "$READY".*; do
-  [ ! -d "$left" ] || kill -0 "${left##*.}" 2>/dev/null || give_back "$left"
+for other in "$MAKING"/*/; do
+  other="${other%/}"
+  [ -d "$other" ] && [ "$other" != "$STATE" ] || continue
+  if [ -f "$other/conflict" ]; then [ ! -d "$(cat "$other/top")" ]
+  else ! kill -0 "$(cat "$other/pid" 2>/dev/null)" 2>/dev/null; fi && give_back "$other"
 done
-mv "$READY" "$TAKEN" 2>/dev/null || refuse "no task is ready" \
-  loop "finish one with land.sh --ready"
-trap 'CODE=$?; give_back "$TAKEN"; say_next_step "$CODE"' EXIT
-go_back() { git switch -q "$WAS" 2>/dev/null || git switch -q --detach "$WAS"; }
+kept() { cat "$STATE/$1"; }
+go_back() { git switch -q "$(kept was)" 2>/dev/null || git switch -q --detach "$(kept was)"; }
+stopped() {
+  CODE=$?
+  [ ! -d "$STATE" ] || [ -f "$STATE/conflict" ] || give_back "$STATE"
+  say_next_step "$CODE"
+}
+# The task whose work was merged is joined: its file goes behind those before it.
+is_joined() {
+  mv "$1" "$STATE/joined/$(printf '%04d' "$(ls "$STATE/joined" | wc -l)").json" || exit 1
+}
 
-git switch -q --detach "$FROM" || exit 1
-JOINED=()
-for file in "$TAKEN"/*.json; do
+if [ -f "$STATE/conflict" ] && git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+  file="$(ls "$STATE"/todo/*.json | head -n 1)"
+  id="$(jq -r '.id' "$file")"
+  if [ "$WITHOUT" = "$id" ]; then
+    git merge --abort || exit 1
+    mv "$file" "$STATE/left/" || exit 1
+  elif [ -n "$WITHOUT" ]; then
+    refuse "the conflict here is of $id, not of $WITHOUT"
+  else
+    while IFS= read -r name; do
+      ! grep -qE '^(<<<<<<<|>>>>>>>) ' "$name" 2>/dev/null || in_conflict "$id" "$name"
+      git --literal-pathspecs add -A -- "$name" || exit 1
+    done <"$STATE/conflict"
+    git commit -q --no-verify --no-edit || exit 1
+    is_joined "$file"
+  fi
+  rm -f "$STATE/conflict"
+else
+  [ -z "$WITHOUT" ] || refuse "no conflict waits here"
+  [ ! -d "$STATE" ] || give_back "$STATE"
+  clean_here
+  WAS="$(current_branch)"
+  if landing_publishes "$LANDING"; then
+    REMOTE="$(resolve_remote "$CONFIG")" || refuse "$REMOTE"
+    BASE="$(resolve_base_branch "$CONFIG" "$REMOTE")" || refuse "$BASE"
+    FROM="refs/remotes/$REMOTE/$BASE"
+    git fetch -q "$REMOTE" "+refs/heads/$BASE:$FROM" || \
+      refuse "$BASE could not be read from $REMOTE"
+    [ -n "$WAS" ] || WAS="$(git rev-parse HEAD)"
+  else
+    [ -n "$WAS" ] || refuse "HEAD is detached, and at LANDING=$LANDING the work lands on the "\
+"branch the copy is on" loop "run it on that branch"
+    BASE="$WAS"
+    FROM=HEAD
+  fi
+  # Of two sessions that make one at the same moment, one takes the folder, whole.
+  mkdir -p "$STATE/joined" "$STATE/left" && printf '%s\n' "$$" >"$STATE/pid" \
+    && printf '%s\n' "$TOP" >"$STATE/top" && printf '%s\n' "$WAS" >"$STATE/was" \
+    && printf '%s\n' "$BASE" >"$STATE/base" \
+    && git rev-parse "$FROM" >"$STATE/from" || exit 1
+  trap stopped EXIT
+  mv "$READY" "$STATE/todo" 2>/dev/null || refuse "no task is ready" \
+    loop "finish one with land.sh --ready"
+  git switch -q --detach "$(kept from)" || exit 1
+fi
+printf '%s\n' "$$" >"$STATE/pid"
+trap stopped EXIT
+
+for file in "$STATE"/todo/*.json; do
   [ -f "$file" ] || continue
   id="$(jq -r '.id' "$file")"
   head="$(jq -r '.head' "$file")"
   branch="$(jq -r '.branch // ""' "$file")"
   [ -z "$branch" ] || [ "$(git rev-parse -q --verify "refs/heads/$branch")" = "$head" ] || {
     echo "── $id changed after it was ready: it is left out until land.sh --ready again"
+    mv "$file" "$STATE/left/"
     continue
   }
-  other="$(git rev-list --no-merges "$FROM..$head" | while IFS= read -r commit; do
+  other="$(git rev-list --no-merges "$(kept from)..$head" | while IFS= read -r commit; do
       task_id_of "$commit"; done | grep -vxF -- "$id" | grep . | sort -u | tr '\n' ' ')"
   [ -z "$other" ] || {
     echo "── $id stands on $other: it is left out until that is merged"
+    mv "$file" "$STATE/left/"
     continue
   }
-  if git merge -q --no-ff -m "$id joined" -m "Joined-Task: $id" "$head" >/dev/null 2>&1; then
-    JOINED+=("$file")
-  else
-    echo "── $id conflicts with those joined before it, or with $BASE, in "\
-"$(git diff --name-only --diff-filter=U | tr '\n' ' '): it stays ready for the next time"
-    git merge --abort
-  fi
+  git merge -q --no-ff -m "$id joined" -m "Joined-Task: $id" "$head" >/dev/null 2>&1 || {
+    CONFLICT="$(git -c core.quotePath=false diff --name-only --diff-filter=U)"
+    [ -n "$CONFLICT" ] || { echo "$id could not be merged; git merge $head says why" >&2; exit 1; }
+    printf '%s\n' "$CONFLICT" >"$STATE/conflict"
+    in_conflict "$id" "$(printf '%s' "$CONFLICT" | tr '\n' ' ')"
+  }
+  is_joined "$file"
 done
+JOINED=("$STATE"/joined/*.json)
+[ -f "${JOINED[0]}" ] || JOINED=()
 if [ "${#JOINED[@]}" -lt 2 ]; then
   go_back
   [ "${#JOINED[@]}" -eq 1 ] || refuse "no task that is ready can be joined"
@@ -192,7 +254,7 @@ fi
 JOINT="$(jq -rs 'map(.id) | join("+")' "${JOINED[@]}")"
 WORK="$(git rev-parse HEAD)"
 START="$WORK"
-[ "$COMMITS" = true ] || START="$(git rev-parse "$FROM")"
+[ "$COMMITS" = true ] || START="$(kept from)"
 if landing_publishes "$LANDING"; then
   task_id_names_branch "$JOINT" && git switch -q -c "task/$JOINT" "$START" || {
     go_back
