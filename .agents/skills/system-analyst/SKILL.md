@@ -20,7 +20,8 @@ on any level from what can be known, and asks the user only what cannot be known
    - a requirement that serves nothing above it;
    - behaviour of the code that no requirement names;
    - a point of a requirement that can be read two ways, or that no test could check;
-   - two requirements that contradict each other.
+   - two requirements that contradict each other;
+   - a point about a screen with no agreed sample in `design/`: `/design` makes it.
 
    A goal or a feature that the code does not carry out yet is not a gap.
 3. **Close what can be closed from what is known.**

@@ -68,6 +68,9 @@ still at the door.
   id of what it serves on the level above, or `nothing above`.
 - A dropped requirement stays in its file, under `## Dropped`, with one line of why.
 - A system requirement states its input and its outcomes, then numbered points of exact behaviour.
+  A point about a screen never leaves the look to the developer — "there is a button" is no
+  requirement: a screen has its agreed sample and its components in `design/`, made by `/design`
+  before the work on it starts, and the requirement names the sample.
   Every point has an automated test, and a test counts only if it fails when the behaviour is
   broken. One that names another requirement whole takes on every point of it: name the points you
   mean.

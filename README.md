@@ -137,6 +137,7 @@ CodingStandards/
 │       ├── README.md
 │       ├── code-review/
 │       ├── document/
+│       ├── design/
 │       ├── groom/
 │       ├── loss-check/
 │       ├── next/
