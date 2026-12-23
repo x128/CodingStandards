@@ -429,9 +429,10 @@ landing_opens_pull_request() {
 
 # A task id that can name task/<id>. Both scripts use it before they trust the id:
 # it also goes into a trailer and a comparison, where a line break would be two ids. A plus
-# stands only between the ids of the tasks of a joint task (own_tasks).
+# stands only between the ids of the tasks of a joint task (own_tasks), each with a digit or a
+# dash of its own: T+001 is one id written wrong.
 task_id_names_branch() {
-  local part='[A-Za-z0-9._]+-[A-Za-z0-9._-]+'
+  local part='[A-Za-z0-9._-]*[0-9-][A-Za-z0-9._-]*'
   [[ "$1" =~ ^[A-Za-z0-9._-]+$ || "$1" =~ ^$part(\+$part)+$ ]] \
     && git check-ref-format "refs/heads/task/$1"
 }
@@ -886,7 +887,7 @@ task_id_of() {
 }
 
 # A joint task is several finished tasks checked and merged together (joint.sh). Its id names
-# them, T-006+T-012, and never changes. A task taken out leaves by a commit of joint.sh with
+# them, T-001+T-002, and never changes. A task taken out leaves by a commit of joint.sh with
 # the trailers Task-Id, the joint one, and Taken-Out. taken_out <id>: each such commit of HEAD
 # and its task, apart by a tab.
 taken_out() {
@@ -897,10 +898,17 @@ taken_out() {
     | awk -F'\t' -v id="$1" '$2 == id && $3 != "" { print $1 "\t" $3 }'
 }
 
+# The tasks taken out of a joint one, one a line. Below the pull request levels nothing is
+# committed before the review, so there joint.sh lists them in a file of the repository.
+tasks_out() {
+  case "$1" in *+*) ;; *) return 0 ;; esac
+  { taken_out "$1" | cut -f2; cat "$(shared_records)/taken-out/$1" 2>/dev/null; } | sort -u
+}
+
 # The tasks that a task stands for, one a line: itself, or those a joint one still holds.
 own_tasks() {
   local out
-  out="$(taken_out "$1" | cut -f2)"
+  out="$(tasks_out "$1")"
   printf '%s\n' "$1" | tr '+' '\n' | grep -vxF -- "${out:-+}"
 }
 
@@ -945,7 +953,8 @@ joint_absent() {
 }
 
 # Where a finished task waits for the next joint check: its task file with `head`, the commit
-# that is ready (land.sh --ready; joint.sh).
+# that is ready, and at the pull request levels its `branch` (land.sh --ready; joint.sh). Every
+# worktree of the repository has the same folder, so any session can take what is there.
 ready_folder() { printf '%s/ready' "$(shared_records)"; }
 
 # When a landing of the task last committed with its review, as the tree records it: the
@@ -2722,7 +2731,8 @@ qa_record_fault() {
            | (.items, .failures)[]? | select((.task // "") as $own
                | $own != $record.task and ($held | index($own)) == null)
            | "\(.id // .case) names no task of \($record.task): each item and each failure of a "
-             + "joint check says whose it is in `task`, the joint id where it shows only together"),
+             + "joint check says whose it is in `task`, the joint id where it shows only together "
+             + "or no task brought it"),
           (select(has("behaviour_without_requirement"))
            | select((.behaviour_without_requirement | type) != "array"
                     or (all(.behaviour_without_requirement[];
@@ -3370,7 +3380,7 @@ qa_failures_proven() {
     refuse 7 "could not gather the /qa failures of $task_id"
   # What failed only for a task that was taken out of this one is that task's to mend.
   failures="$(jq -nc --argjson failures "$failures" --argjson records "$records" \
-    --arg out "$(taken_out "$task_id" | cut -f2)" '
+    --arg out "$(tasks_out "$task_id")" '
     ($out | split("\n")) as $out
     | $failures | map(select(. as $case
         | [$records[].failures[] | select(.case == $case) | .task] as $whose

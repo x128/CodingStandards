@@ -7222,7 +7222,8 @@ finished_task() {
   local id="$1" file="$2" text="$3"; shift 3
   git switch -q -c "task/$id" origin/main && printf '%s\n' "$text" >"$file" || fail_setup "$id"
   jq -n --arg id "$id" --arg file "$file" '{id: $id, title: "The work of \($id)", scope: [$file],
-    category: "feature", affects: [], exit_criteria: [{text: "\($id) works", verified_by: "read"}]}' \
+    category: "feature", affects: [], hand_over: "nothing else",
+    exit_criteria: [{text: "\($id) works", verified_by: "read"}]}' \
     >.review/task.json
   step "$id is finished" "$WORK/land.log" "$LIB_DIR/land.sh" --task-file .review/task.json "$@"
 }
@@ -7249,12 +7250,16 @@ git switch -q main
 joint "one task that is ready waits for no other" 3 "one task is ready, T-011: it needs no other" \
   make
 holds "and the copy is where it was" on_branch main
+says "and it is said how another copy takes it" "git switch task/T-011, and its task file" \
+  "$WORK/joint.log"
 jq '.exit_criteria = []' .review/task.json >"$WORK/t"
 git switch -q task/T-011
 check "a task with no exit criterion is not ready" 3 "needs a scope and an exit criterion of T-011" \
   "$("$LIB_DIR/land.sh" --task-file "$WORK/t" --ready >"$WORK/land.log" 2>&1; echo $?)" "$WORK/land.log"
 git switch -q main
-mv .git/coding-standards/ready .git/coding-standards/ready.999999
+mkdir -p .git/coding-standards/joining/1 \
+  && mv .git/coding-standards/ready .git/coding-standards/joining/1/todo \
+  && echo 999999 >.git/coding-standards/joining/1/pid || fail_setup "a joining that was killed"
 finished_task T-012 src/two.kt "of T-012" --ready
 finished_task T-013 src/three.kt "of T-013" --ready
 finished_task T-014 src/one.kt "another text" --ready
@@ -7265,9 +7270,12 @@ jq '.id = "T-015" | .scope = ["src/five.kt"]' .review/task.json >"$WORK/t" \
 pr_land "a task that stands on another is not ready" 3 "HEAD carries T-011" --ready
 rm src/five.kt
 git switch -q main
-joint "all that are ready are joined" 0 "joined: T-011+T-012+T-013 on" make
-says "but one that conflicts with them" "T-014 conflicts with those joined before it" \
-  "$WORK/joint.log"
+joint "a task that conflicts with those before it stops the joining" 3 \
+  "T-014 conflicts with those joined before it, or with main, in src/one.kt" make
+joint "which waits while the conflict is there" 3 "T-014 conflicts" make
+joint "another task cannot be left in its place" 3 "of T-014, not of T-013" make --without T-013
+joint "without it all that are ready are joined" 0 "joined: T-011+T-012+T-013 on" \
+  make --without T-014
 holds "which stays ready" [ "$(ls .git/coding-standards/ready)" = T-014.json ]
 holds "the file names each task with its scope and its criterion" jq_true '
   [.tasks[] | .id, .scope[]] == ["T-011", "src/one.kt", "T-012", "src/two.kt", "T-013",
@@ -7358,6 +7366,124 @@ publish "and is merged" 0 "merged T-021+T-022" --merge
 says "the pull request of a task that is merged whole is closed" \
   "closed pull request 1 of T-021" "$WORK/publish.log"
 says "one with more in it stays open" "pull request 2 of T-022 stays open" "$WORK/publish.log"
+
+# Below the pull request levels nothing is committed before its review: a ready task is kept on
+# no branch, and the joint one is the work of the copy until land.sh commits it, once.
+joint_reviewed() {
+  local runs_before
+  printf '{"findings":[]}' >"$WORK/reviewer.json"
+  printf '{"verdicts":[]}' >"$WORK/maintainer.json"
+  runs_before="$(ls .review/runs 2>/dev/null)"
+  REVIEWER_CMD="cat $WORK/reviewer.json #" MAINTAINER_CMD="cat $WORK/maintainer.json #" \
+    "$WORK/pass.sh" --task-file .review/task.json >"$WORK/run.log" 2>&1
+  check "$1" 0 "CLEAN" $? "$WORK/run.log"
+  run="$(run_made "$runs_before")"
+}
+# ready_below <id> <file> <text>: a task made in this copy, made ready, and gone from it.
+ready_below() {
+  printf '%s\n' "$3" >"$2"
+  jq -n --arg id "$1" --arg file "$2" '{id: $id, title: "The work of \($id)", scope: [$file],
+    category: "feature", affects: [], hand_over: "nothing else",
+    exit_criteria: [{text: "\($id) works", verified_by: "read"}]}' \
+    >.review/task.json
+  pr_land "$1 is ready" 0 "ready: $1 as" --ready
+  git checkout -q -- . && { git ls-files --error-unmatch "$2" >/dev/null 2>&1 || rm "$2"; }
+}
+for below in push on off; do
+  published_project origin
+  git switch -q -c work
+  set_level "$below"
+  start="$(git rev-parse HEAD)"
+  ready_below T-031 src/one.kt "of T-031"
+  ready_below T-032 src/two.kt "of T-032"
+  ready_below T-033 src/answer.kt "of T-033"
+  ready_below T-034 src/answer.kt "of T-034"
+  holds "at $below a ready task is committed on no branch" \
+    [ -z "$(git branch --list 'task/*')$(git log --format=%s "$start..HEAD")" ]
+  joint "at $below two that change one line stop the joining" 3 "T-034 conflicts" make
+  printf 'of T-033\nof T-034\n' >src/answer.kt
+  joint "at $below settled there, all are joined" 0 "joined: T-031+T-032+T-033+T-034 on" make
+  holds "at $below the joint work is not committed" [ "$(git rev-parse HEAD)" = "$start" ]
+  holds "at $below it holds the work of each" eval \
+    '[ "$(cat src/one.kt src/two.kt src/answer.kt)" = "$(printf "of T-031\nof T-032\nof T-033\nof T-034")" ]'
+  joint "at $below a red task is taken out" 0 "goes on with T-031 T-033 T-034" out T-032
+  holds "at $below with what it brought" [ ! -e src/two.kt ]
+  joint_reviewed "at $below one run of the autotests and one review are of all"
+  qa_recorded "" "$start" 0 "$(joint_items T-031)"
+  land_run "at $below a task with no /qa item of its own does not land" 3 "holds an item of T-033, T-034"
+  qa_recorded "" "$start" 0 "$(joint_items T-031 T-033 T-034)"
+  case "$below" in
+    off) land_run "at off the user gets one commit of all" 0 "Joined-Task: T-033"
+         holds "and nothing is committed" [ "$(git rev-parse HEAD)" = "$start" ] ;;
+    *) land_run "at $below they land together" 0 "landed T-031+T-032+T-033+T-034 on"
+       holds "at $below in one commit" [ "$(git rev-list --count "$start..HEAD")" = 1 ]
+       holds "at $below that names those it holds" eval \
+         'git log -1 | grep -q "Joined-Task: T-033" && ! git log -1 | grep -q "Joined-Task: T-032"' ;;
+  esac
+done
+holds "nothing is left ready" [ -z "$(ls .git/coding-standards/ready)" ]
+
+# What a merge does not carry by itself, below the pull request levels: a submodule, a file with
+# no conflict marks; and a worktree that is gone takes no work with it.
+published_project origin
+git init -q -b main "$WORK/part" && git -C "$WORK/part" config user.email part@example.com \
+  && git -C "$WORK/part" config user.name part \
+  && git -C "$WORK/part" commit -q --allow-empty -m one \
+  && git -c protocol.file.allow=always submodule --quiet add "$WORK/part" part \
+  && git commit -q -m part && git switch -q -c work || fail_setup "a submodule"
+printf '.review/\n' >>.git/info/exclude
+printf 'src/picture binary\n' >.git/info/attributes
+export GIT_ALLOW_PROTOCOL=file
+set_level on
+git -C part config user.email part@example.com && git -C part config user.name part \
+  && git -C part commit -q --allow-empty -m two || fail_setup "a submodule that moved"
+moved="$(git -C part rev-parse HEAD)"
+jq -n '{id: "T-041", title: "The part", scope: ["part"], category: "feature", affects: [],
+  hand_over: "the part", exit_criteria: [{text: "it is there", verified_by: "read"}]}' >.review/task.json
+pr_land "a task that moves a submodule is ready" 0 "ready: T-041 as" --ready
+git submodule --quiet update
+ready_below T-042 src/picture "one picture"
+ready_below T-043 src/picture "another"
+rm -f src/picture
+git worktree add -q -b beside "$WORK/beside" && mkdir -p "$WORK/beside/.review" \
+  && cp -R .review/. "$WORK/beside/.review/" || fail_setup "a worktree beside"
+joint "two that made one binary file stop the joining" 3 "T-043 conflicts" make
+joint "and unsettled they are not joined" 3 "T-043 conflicts" make
+(cd "$WORK/beside" && "$LIB_DIR/joint.sh" make) >"$WORK/joint.log" 2>&1
+check "another worktree is told where the tasks wait" 3 "T-043 wait in" $? "$WORK/joint.log"
+git add src/picture
+joint "settled with git add they are" 0 "joined: T-041+T-042+T-043 on" make
+holds "the submodule moved with them" [ "$(git -C part rev-parse HEAD)" = "$moved" ]
+joint "the task that moved it leaves" 0 "goes on with T-042 T-043" out T-041
+holds "and the submodule goes back" [ "$(git -C part rev-parse HEAD)" != "$moved" ]
+rm -f src/picture
+ready_below T-044 src/four.kt "of T-044"
+ready_below T-045 src/five.kt "of T-045"
+(cd "$WORK/beside" && "$LIB_DIR/joint.sh" make) >"$WORK/joint.log" 2>&1
+check "a worktree beside joins what is ready" 0 "joined: T-044+T-045 on beside" $? "$WORK/joint.log"
+git worktree remove --force "$WORK/beside"
+joint "with that worktree gone they are ready again" 0 "joined: T-044+T-045 on work" make
+git reset -q --hard && git clean -qfd src
+printf 'mine\n' >src/mine.kt
+joint "a file that nobody added keeps a joint task from starting" 3 "work that is not committed" make
+rm src/mine.kt
+git commit -q --allow-empty -m "by hand" && ready_below 46 src/six.kt "of 46" \
+  && git reset -q --hard HEAD~1
+joint "a commit made by hand under a ready task does not come with it" 3 "no task that is ready" make
+says "and it is said" "46 stands on commits that work does not have" "$WORK/joint.log"
+rm "$(git rev-parse --git-common-dir)/coding-standards/ready/46.json"
+ready_below 47 src/seven.kt "of 47"
+ready_below 48 src/eight.kt "of 48"
+joint "tasks whose ids are bare numbers are joined too" 0 "joined: 47+48 on work" make
+git reset -q --hard && git clean -qfd src
+published_project origin
+set_level merge
+for id in 47 48; do
+  finished_task "$id" "src/of-$id.kt" "of $id" --ready
+  git switch -q main
+done
+joint "and on a branch of theirs" 0 "joined: 47+48 on task/47+48" make
+unset GIT_ALLOW_PROTOCOL
 
 published_project origin
 reviewed_pull_request merge

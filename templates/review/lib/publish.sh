@@ -30,6 +30,8 @@
 # person at pr — it writes down the checks /qa put off until after the merge
 # (.review/runs/after-merge-<task>/owed.json) and lists those that have no result yet.
 # No later task merges while one is missing (M10).
+# Of a joint task it then closes the pull requests its tasks had of their own, those the merged
+# work holds whole and nobody objects to.
 #
 # Usage, from the project root:
 #   publish.sh --task-file <task.json> [--check | --merge]
@@ -222,26 +224,38 @@ owe_checks() {
       loop "run publish.sh again on this branch: it writes the list and merges nothing twice"
 }
 
+# Whether the newest review of anybody that decides something asks for changes, from the reviews.
+changes_requested() {
+  jq -r '
+    [.[] | select(.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")]
+    | group_by(.user.login // "") | map(last) | any(.state == "CHANGES_REQUESTED")'
+}
+
 # M8 of the pull requests that the tasks of a joint one have of their own: what a person said
 # there against a task stands in the joint one too.
+said_against() {
+  local number reviews
+  number="$(printf '%s' "$1" | jq -r '.number // ""')"
+  case "$(printf '%s' "$1" | jq -r '.state // "MERGED"')" in
+    MERGED) return 0 ;;
+    CLOSED) echo "was closed without a merge"; return 0 ;;
+  esac
+  [ "$(people_comments_open "$REPOSITORY" "$number" | jq length)" = 0 ] || {
+    echo "has comments of people that are not settled, or that could not be read"
+    return 0
+  }
+  reviews="$(gh_repo_api_list "$REPOSITORY" "pulls/$number/reviews")" \
+    && [ "$(printf '%s' "$reviews" | changes_requested)" = false ] || \
+    echo "has changes requested, or its reviews could not be read"
+}
 joined_unopposed() {
-  local task own number said
+  local task own said
   case "$TASK_ID" in *+*) ;; *) return 0 ;; esac
   for task in $(own_tasks "$TASK_ID"); do
     own="$(pull_request_of "$REPOSITORY" "task/$task" "$BASE" all)" || github_waits || \
       fail "gh could not say what pull request $task has"
-    number="$(printf '%s' "$own" | jq -r '.number // ""')"
-    [ -n "$number" ] || continue
-    said=""
-    case "$(printf '%s' "$own" | jq -r '.state')" in
-      MERGED) continue ;;
-      CLOSED) said="was closed without a merge" ;;
-      *) [ "$(people_comments_open "$REPOSITORY" "$number" | jq length)" = 0 ] || \
-           said="has comments of people that are not settled, or that could not be read"
-         [ "$(gh pr view "$number" --repo "$REPOSITORY" --json reviewDecision \
-              | jq -r '.reviewDecision')" != CHANGES_REQUESTED ] || said="has changes requested" ;;
-    esac
-    [ -z "$said" ] || waiting "pull request $number of $task $said" loop \
+    said="$(said_against "$own")"
+    [ -z "$said" ] || waiting "pull request $(printf '%s' "$own" | jq -r .number) of $task $said" loop \
 "take $task out (joint.sh out $task) and settle it there; the others go on"
   done
 }
@@ -258,12 +272,13 @@ close_joined() {
     [ -n "$number" ] || continue
     head="$(printf '%s' "$own" | jq -r '.headRefOid')"
     if git merge-base --is-ancestor "$head" "$HEAD_COMMIT" 2>/dev/null \
+       && [ -z "$(said_against "$own")" ] \
        && gh pr close "$number" --repo "$REPOSITORY" --comment \
          "<!-- loop:joined --> $task is merged with $TASK_ID: $PR_URL" >/dev/null; then
       echo "closed pull request $number of $task: it is merged with $TASK_ID"
     else
-      echo "pull request $number of $task stays open: it was not closed, or it has commits that "\
-"$PR_URL does not"
+      echo "pull request $number of $task stays open: it was not closed, or a person said something "\
+"there that is not settled, or it has commits that $PR_URL does not"
     fi
   done
 }
@@ -659,9 +674,7 @@ REVIEW_DECISION="$(printf '%s' "$PR_VIEW" | jq -r '.reviewDecision')"
 # reviews themselves are read too: each person's latest review that decides something.
 REVIEWS="$(gh_repo_api_list "$REPOSITORY" "pulls/$PR_NUMBER/reviews")" || github_waits || \
   fail "gh could not read the reviews of $PR_URL"
-CHANGES_REQUESTED="$(printf '%s' "$REVIEWS" | jq -r '
-  [.[] | select(.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")]
-  | group_by(.user.login // "") | map(last) | any(.state == "CHANGES_REQUESTED")')" || \
+CHANGES_REQUESTED="$(printf '%s' "$REVIEWS" | changes_requested)" || \
   fail "the reviews of $PR_URL are not readable"
 [ "$REVIEW_DECISION" != "CHANGES_REQUESTED" ] && [ "$CHANGES_REQUESTED" != true ] || \
   waiting "changes are requested on $PR_URL, and they stand until the one who asked approves "\

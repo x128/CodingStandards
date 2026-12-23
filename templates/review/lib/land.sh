@@ -28,8 +28,11 @@
 #   land.sh --task-file <task.json> --run <run-dir> [--message "..."] [--dry-run]
 #   land.sh --task-file <task.json> [--message "..."] [--dry-run]
 #           [--past-limit [--because <why>] [--user-decided]]   at LANDING=pr and merge
-#           [--ready]   at LANDING=pr and merge: commits and publishes nothing — the task is
-#                       finished and waits for the next joint check, where joint.sh takes it
+#   land.sh --task-file <task.json> --ready
+#       the task is finished and waits for the next joint check, where joint.sh takes it; needs
+#       no run. Nothing is published. At LANDING=pr and merge it is committed; below them the
+#       work is kept as a commit on no branch (refs/ready/<id>), since only reviewed work is
+#       committed there
 #
 # Exit codes:
 #   0  committed and published as far as LANDING says (or printed the commit, in
@@ -121,6 +124,8 @@ if landing_opens_pull_request "$LANDING"; then
     echo "LANDING=$LANDING: --run is not used — the review runs on the pull request, "\
 "after this commit; publish.sh --check and --merge check it" >&2
   RUN_DIR=""
+elif [ "$READY" = true ]; then
+  RUN_DIR=""
 else
   [ -n "$RUN_DIR" ] || { echo "--run is required" >&2; exit 1; }
   [ -d "$RUN_DIR" ] || { echo "no such run directory: $RUN_DIR" >&2; exit 1; }
@@ -148,23 +153,49 @@ TASK_ID="$(jq -r '.id' "$TASK_FILE")"
 JOINT_FAULT="$(joint_fault "$TASK_FILE")"
 [ -z "$JOINT_FAULT" ] || refuse 8 "$JOINT_FAULT"
 if [ "$READY" = true ]; then
-  landing_opens_pull_request "$LANDING" && [ -z "$(jq -r '.tasks // empty' "$TASK_FILE")" ] || \
-    refuse 8 "--ready is for a single task at LANDING=pr and merge"
-  json_holds '((.scope // []) | length > 0) and ((.exit_criteria // []) | length > 0)' \
-    "$TASK_FILE" || refuse 8 "a joint check needs a scope and an exit criterion of $TASK_ID" \
-      loop "write them into $TASK_FILE"
+  [ -z "$(jq -r '.tasks // empty' "$TASK_FILE")" ] || refuse 8 "--ready is for a single task"
+  [ "$DRY_RUN" -eq 0 ] || refuse 8 "--ready has no dry run: it lands nothing"
+  json_holds '((.scope // []) | length > 0) and ((.exit_criteria // []) | length > 0)
+      and ((.hand_over // "") != "")' "$TASK_FILE" || \
+    refuse 8 "a joint check needs a scope and an exit criterion of $TASK_ID, and in hand_over "\
+"what its change may affect anywhere, for /qa" loop "write them into $TASK_FILE"
+elif [ "$DRY_RUN" -eq 0 ]; then
+  # A task that is landed goes its own way: it waits for no joint check any more.
+  rm -f "$(ready_folder)/$TASK_ID.json"
 fi
 
-# The task waits for the next joint check from here on; its branch stays as it is.
+# The task waits for the next joint check from here on, as the commit <head>: is_ready <head>
+# [<branch>].
 is_ready() {
-  mkdir -p "$(ready_folder)" && jq --arg head "$(git rev-parse HEAD)" \
-    --arg branch "$LANDING_BRANCH" '. + {head: $head, branch: $branch}' \
-    "$TASK_FILE" >"$(ready_folder)/$TASK_ID.json" || {
-      echo "$(ready_folder) cannot be written: the task is committed and not ready" >&2; exit 1; }
-  echo "ready: $TASK_ID on $LANDING_BRANCH — it is not published"
-  turn loop "hand over what the change may affect; joint.sh make takes it into the next joint "\
-"check with all that are ready then"
+  mkdir -p "$(ready_folder)" && jq --arg head "$1" --arg branch "${2:-}" '. + {head: $head, branch: $branch}' \
+    "$TASK_FILE" >"$(ready_folder)/$TASK_ID.json" && git update-ref "refs/ready/$TASK_ID" "$1" || {
+      echo "$(ready_folder) cannot be written: the task is not ready" >&2; exit 1; }
+  echo "ready: $TASK_ID as $(git rev-parse --short "$1") — it is not published, and what is changed "\
+"here from now on is not in it until land.sh --ready runs again"
+  [ "$WITH_RECORDS" = yes ] || printf '%s\n' "$EVERY_CHANGE" | while IFS= read -r file; do
+    [ -z "$file" ] || ! is_record "$file" || echo "── $file is the user's and stays in this copy"
+  done
+  turn loop "any session takes it with all that are ready then: joint.sh make, in a worktree where "\
+"nobody works. The next task starts in a new worktree from the base branch"
   exit 0
+}
+
+# Nothing of the tasks landed here waits to be joined any more.
+settled_here() {
+  local task
+  rm -rf "$(shared_records)/joined/$TASK_ID"
+  for task in $(own_tasks "$TASK_ID"); do git update-ref -d "refs/ready/$task"; done
+}
+
+# The files a landing would commit, as a commit on no branch, on top of HEAD.
+kept_work() {
+  local index file tree
+  index="$(mktemp)" || return 1
+  GIT_INDEX_FILE="$index" git read-tree HEAD && for file in "${TO_COMMIT[@]}"; do
+    GIT_INDEX_FILE="$index" git --literal-pathspecs add -A -- "$file" || { rm -f "$index"; return 1; }
+  done && tree="$(GIT_INDEX_FILE="$index" git write-tree)"
+  rm -f "$index"
+  [ -n "${tree:-}" ] && git commit-tree "$tree" -p HEAD -m "$TASK_ID: ready" -m "Task-Id: $TASK_ID"
 }
 
 # What the merges of earlier tasks still owe — checks that /qa put off until after them —
@@ -265,6 +296,7 @@ CRITERIA_COUNT="$(jq '.exit_criteria | length' "$TASK_FILE")"
 if [ -n "$RUN_DIR" ]; then
   criteria_verified "$TASK_FILE"
   qa_failures_proven "$RUN_DIR" "$TASK_ID"
+  qa_checked_each_task "$TASK_ID"
 fi
 
 # ---------------------------------------------------------------------------
@@ -417,7 +449,7 @@ if landing_opens_pull_request "$LANDING"; then
   case "$TASK_ID" in *+*) [ -n "$TASK_COMMITS" ] || { JOINING=true; RECORDS_ONLY=0; } ;; esac
   # A task that is landed whole already only becomes ready.
   [ "$READY" = false ] || [ "$DRY_RUN" -eq 1 ] || [ "${#TO_COMMIT[@]}" -gt 0 ] || [ -n "$UNLANDED" ] \
-    || [ -z "$TASK_COMMITS" ] || is_ready
+    || [ -z "$TASK_COMMITS" ] || is_ready "$(git rev-parse HEAD)" "$BRANCH"
   [ "${#TO_COMMIT[@]}" -gt 0 ] || [ -n "$UNLANDED" ] || [ "$JOINING" = true ] || \
     refuse 6 "nothing to commit: no work of the task, no file of the loop's own and no record "\
 "it lands (WITH_RECORDS=$WITH_RECORDS) changed"
@@ -519,8 +551,8 @@ GATES=null
 # again, other gates each time, gates that did not run, a landing that committed
 # between: --past-limit takes its reason, --because <why>. A landing with
 # --past-limit starts the count again, and the flag is accepted only at the limit.
-# What passed it is kept in the landing's record.
-if landing_opens_pull_request "$LANDING"; then
+# What passed it is kept in the landing's record. Below them a task made ready has no run either.
+if [ -z "$RUN_DIR" ]; then
   ASK_AFTER_RUNS="$(read_conf "$CONFIG" ASK_AFTER_RUNS 5)"
   case "$ASK_AFTER_RUNS" in
     ''|*[!0-9]*|0*|??????????*)
@@ -722,6 +754,14 @@ if [ "$GATES_EXIT" -ne 0 ]; then
   refuse 3 "gates are red at landing time: ${FAILED_GATES:-unknown}"
 fi
 
+if [ "$READY" = true ] && ! landing_opens_pull_request "$LANDING"; then
+  [ "$(tree_fingerprint)" = "$CURRENT_FINGERPRINT" ] || \
+    refuse 2 "the tree changed while the gates ran" loop "run land.sh --ready again"
+  KEPT="$(kept_work)" || { echo "the work could not be kept; git says why above" >&2; exit 1; }
+  landing_ends printed
+  is_ready "$KEPT"
+fi
+
 # ---------------------------------------------------------------------------
 # 9. Landing is explicitly delegated.
 # ---------------------------------------------------------------------------
@@ -770,6 +810,7 @@ else
     "$CRITERIA_COUNT" "$(basename "$RUN_DIR")")"
   [ -z "$(standards_version)" ] || COMMIT_BODY="$COMMIT_BODY
 Standards: $(standards_version)"
+  COMMIT_BODY="$COMMIT_BODY$(jq -r '[.tasks[]? | "\nJoined-Task: \(.id)"] | add // ""' "$TASK_FILE")"
 fi
 if [ -z "$MESSAGE" ]; then
   MESSAGE="$TASK_ID: $(jq -r '.title // .id' "$TASK_FILE")"
@@ -827,6 +868,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
     printf '\n'
   fi
   landing_ends printed
+  [ "$LANDING" != off ] || settled_here
   qa_asks "$TASK_ID"
   exit 0
 fi
@@ -929,10 +971,11 @@ if [ "${#TO_COMMIT[@]}" -gt 0 ]; then
 fi
 
 landing_ends committed
+settled_here
 echo "landed $TASK_ID on $LANDING_BRANCH: $LANDED"
 qa_asks "$TASK_ID"
 
-[ "$READY" = false ] || is_ready
+[ "$READY" = false ] || is_ready "$(git rev-parse HEAD)" "$LANDING_BRANCH"
 landing_publishes "$LANDING" || exit 0
 
 "$LIB_DIR/publish.sh" --task-file "$TASK_FILE"

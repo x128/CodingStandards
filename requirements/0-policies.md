@@ -112,14 +112,14 @@ automated is automated in the gates.
 - **Behind it**: projects with devices of their own still wait for each other; until a project's
   harness can run chosen tests, which the update names as a task, no change of its app is reviewed
 
-Every task is covered by end-to-end tests before its merge. Where tasks are merged through pull
-requests, those made at the same time are checked once, together, all that are finished by then:
-what is found is sorted by task, a red task is taken out and the rest merge. No task of a project
-waits its turn for a device alone. A small change runs those of the area it affects, which its
-executor names. Only a very large one is tested in full on its branch; one of critical behaviour
-counts as larger. So it works in every project with nothing to set. How careful the executor is,
-whether another estimates the area too, and how large a change must be for the full regression are
-varied, and what they came to is compared afterwards: the time all of it took, and what was missed.
+Every task is covered by end-to-end tests before its merge. Tasks made at the same time are checked
+once, together, all that are finished by then: what is found is sorted by task, a red task is taken
+out and the rest merge. No task of a project waits its turn for a device. A small change runs those
+of the area it affects, which its executor names. Only a very large one is tested in full on its
+branch; one of critical behaviour counts as larger. So it works in every project with nothing to
+set. How careful the executor is, whether another estimates the area too, and how large a change
+must be for the full regression are varied, and what they came to is compared afterwards: the time
+all of it took, and what was missed.
 
 ### The review reads the code
 `policy.review-reads-code`

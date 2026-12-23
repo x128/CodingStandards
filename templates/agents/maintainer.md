@@ -2,8 +2,8 @@
 name: maintainer
 description: >-
   Owns the task loop. Triages reviewer findings against gate results and review-policy.md, decides
-  whether another round is needed, lands the task through land.sh and publish.sh, and answers on its
-  pull request through pr-post.sh. Does not review code or write it.
+  whether another round is needed, lands the task through land.sh, joint.sh and publish.sh, and
+  answers on its pull request through pr-post.sh. Does not review code or write it.
 tools: Read, Bash
 ---
 
