@@ -74,8 +74,8 @@ The scripts are in `CodingStandards/templates/review/lib/`.
    criteria in them; with neither, of the open tasks that nothing blocks the one of the highest
    priority, the first of equals. Write `.review/current-task.json`: `id`, `title`, `category`,
    `scope` (the paths the work may touch: the code, the tests and the files of `requirements/` it
-   changes), `exit_criteria`. When no task of its epic has started yet, `/groom` the epic first. A task that builds a screen
-   with no agreed sample in `design/` waits: `/design` first.
+   changes), `exit_criteria`. When no task of its epic has started yet, `/groom` the epic first. A
+   task that builds a screen whose look is not `agreed` in `requirements/` waits: `/design` first.
 2. **The work**, inside the scope, after reading the requirements of the task and the rules in short
    of the stack (`CodingStandards/standards/checklists/`), until the project's own checks are green:
    `.review/gates.sh`. A file outside the scope is a change of the task: ask the user.

@@ -1,79 +1,76 @@
 ---
 name: design
-description: >-
-  Decide how the screens of a product look and behave before they are built: directions the user
-  chooses from, components, a sample of every state, a working model where a picture is not enough.
-  Use when a feature has a screen with no agreed sample, when a screen changes, and when asked for a
-  design, a mock-up or a prototype.
+description: >-  Write the requirements for how the screens of a product look and behave, before they are built:
+  directions the user chooses from, components, a sample of every state, a working model where a
+  picture is not enough. Use when a feature has a screen whose look is not agreed in the
+  requirements, when a screen changes, and when asked for a design, a mock-up or a prototype.
 ---
 
 # Design Skill
 
-Takes a feature with a screen from words to an agreed sample, so that two developers would build the
-same screen. It needs the feature in `requirements/`; it gives back `design/` — the components and
-the samples — and system requirements that point at them. No product code is written.
+Writes the requirements for the look: the direction, the components, the screens with a sample of
+every state. They stand in `requirements/`, in the form of requirements.md, "The look", so that two
+developers would build the same screen. `design/` holds only the source the samples are made from;
+nothing is decided there, in the chat or in a mock-up. No product code is written.
 
 ## Instructions
 
-The steps go in this order. A later one starts when the one before has given its result.
+The steps go in this order. Each ends with its result written into `requirements/`.
 
-### 1. What has to be shown
+### 1. The screens and their states
 
-Read the requirements of the feature up to the goals. Write the inventory into `design/README.md`: a
-row for each screen and each state of it — the usual one, empty, loading, each failure, the longest
-text, the narrowest window, each theme and language — and a row for each thing the user does there.
-Every point of the requirements that is seen on a screen has its row, and a state no requirement
-names goes back into them.
+Read the requirements of the feature up to the goals. Write a requirement for each screen: a row for
+each state of it — the usual one, empty, loading, each failure, the longest text, the narrowest
+window, each theme and language — with the requirement the state comes from. A state that no
+requirement names is written into the one it belongs to. What is not known yet has the status
+`waiting for an answer`.
 
 ### 2. What decides the look
 
-In this order: what the user said, the `design/` that is there, the product as it is, the rules of
-its platform. Then load a skill of visual design — `frontend-design`, or another the session has —
-and work by its process. Where none is found, say so and how to add one, and wait: a design made
-without one is not shown.
+In this order: the requirements, the product as it is, the rules of its platform. Then load a skill
+of visual design — `frontend-design`, or another the session has — and work by its process. Where
+none is found, say so and how to add one, and wait: a design made without one is not shown.
 
 ### 3. The direction is the user's
 
-Where `design/` has no agreed direction, make two to four, each the main screen in its usual state,
-with believable content of this product. They differ in where things stand and how the screen is
-used; one arrangement in other colours is one direction. Give each a name that stays, what it is good
-for and what it costs, and your recommendation. The user may look from a phone: a wide window is shown
-whole and, beside that, its places that differ, large enough to read. Nothing of the next steps is made until the user has
-chosen.
+Where no direction is `agreed`, write it as a policy with `Status: waiting for an answer`: two to
+four directions, each with a name that stays, how the screen is arranged, what it is good for, what
+it costs and its picture, and the one you would choose. Each picture is the main screen in its usual
+state with believable content. They differ in where things stand and how the screen is used; one
+arrangement in other colours is one direction. The user gets the pictures themselves, laid out for
+the screen they look from, and one question.
 
-The choice is written into `design/README.md` as the user's decision, with their reason; what only
-the other directions used is deleted from `design/`.
+Their answer turns the policy into the direction they chose, `agreed`; the others go out of the
+requirements, the tokens and `design/`. Nothing of the next steps rests on a direction not chosen.
 
 ### 4. Components
 
-Everything on the screens is made of components, and each is made once: the samples and the working
-model are built from the same source, so they cannot disagree. `design/tokens.json` holds the
-colours, the type, the spacing and the radii; `design/src/` the components; `design/README.md`
-describes each:
+Everything on the screens is made of components, each a system requirement:
 
 | What | Says |
 |---|---|
 | Name | the one the code will use |
-| For | what it is for, and where it is used |
-| Parts and sizes | in the units of the platform, by the names of the tokens |
+| Serves | the features and requirements it carries out, by their identifiers |
+| Parts and sizes | in the units of the platform, by the names of `requirements/tokens.json` |
 | States | usual, pointed at, pressed, focused, switched off, and its own |
 | Texts | word for word, in every language; what happens to one that does not fit |
-| Serves | the points of the system requirements it carries out, by their identifiers |
 | Does | on a click, a key, a gesture; what it does when the window narrows |
 
-A new component is added only where no existing one, or a state of it, will do.
+A new component is added only where no existing one, or a state of it, will do. `design/src/` draws
+each once, from the tokens, and the samples and the working model are both made of that.
 
 ### 5. Samples
 
-One picture for every row of the inventory, `design/screens/<screen>-<state>.png`, made by a script
-from the components at a fixed size, time and content. A picture is never corrected by hand.
+One picture for every row of a screen's states, `requirements/pictures/<screen>-<state>.png`, named
+in that row and made by a script from the components at a fixed size, time and content. A picture is
+never corrected by hand: the requirement is, then the source, then the picture is made again.
 
 ### 6. A working model, where a picture leaves a question
 
-For each row of what the user does, ask: from the pictures and the words, could two developers make
-it differ in a way the user would notice? Where they could — a gesture, a threshold, what stays in
-place while something changes, an order of events — the working model has it, and the inventory names
-the question it answers. What a picture settles is not put into it.
+For each thing the user does, ask: from the pictures and the words, could two developers make it
+differ in a way the user would notice? Where they could — a gesture, a threshold, what stays in
+place while something changes, an order of events — the working model shows it, and what it settled
+is written as a point of the requirement. What a picture settles is not put into it.
 
 ### 7. The check, before the user sees it
 
@@ -81,41 +78,40 @@ the question it answers. What a picture settles is not put into it.
   narrowest window and the longest language.
 - Every picture was opened and looked at in full size: a font draws the letters of each language as
   its readers write them, and no sign is broken.
-- Every component and every sample names a requirement, and every point seen on a screen has both.
-- Every row of the inventory has its picture or its place in the model.
-- A fresh agent gets the pictures, the model and the descriptions, and nothing of this
-  conversation. It writes how it would build each screen, and lists every place where it had to
-  decide something itself. Each is settled in the samples or the words, and a fresh one is asked
-  again, until the list has nothing the user would notice.
+- Every state has its picture, every component names what it serves, and the source does nothing
+  that no requirement says.
+- A fresh agent gets `requirements/` alone, without `design/` and without this conversation. It
+  writes how it would build each screen, and lists every place where it had to decide something
+  itself. Each is settled in the requirements, and a fresh one is asked again, until the list has
+  nothing the user would notice.
 
-### 8. Agreement, and the requirements
+### 8. Agreement
 
-Show the user the samples and the model, with what you decided yourself. Their corrections go into
-the components, and everything is made again. Once they agree, each screen gets a system requirement:
-its sample files, and numbered points for what the elements do. **The picture decides how it looks,
-the words what it does**; where the two disagree it is a question, never the developer's choice.
+Show the user the samples and the model, with what you decided yourself, marked in the requirements
+`Decided by: agent`. A correction changes the requirement first, then the source, and the samples
+are made again. Once they agree, the components and the screens become `agreed`, and the work on the
+screen can start.
 
 ### 9. What the developer gets
 
-The components are built under their names here, and a change of a screen starts in `design/`. An
-end-to-end test takes each state in the product and compares it with its sample; what may differ —
-the smoothing of the text, a control the platform draws itself — is written beside the sample.
+The requirements. The components are built under their names there. An end-to-end test takes each
+state in the product and compares it with its sample; what may differ — the smoothing of the text, a
+control the platform draws itself — is a point of the screen's requirement.
 
 ## Where the user looks
 
 With the tools of Claude Design (artifacts) in the session, the components are published as a design
-system and the samples with the model as a canvas made from it. Without them, `design/index.html`
-shows both. The files of the project are the source; what the user changes on the canvas is brought
-back into them before anything else is made.
+system and the samples with the model as a canvas made from it. It is a copy for looking: what the
+user changes there is written into the requirements before anything else is made.
 
 ## Allowed Prompts
-- Read the project and the standards; write `design/` and `requirements/`
+- Read the project and the standards; write `requirements/` and `design/`
 - Render pictures, start fresh agents for the check, publish private artifacts
 - Write no product code
 
 ## Example Usage
 
 ```
-/design                    # the next feature with a screen that has no agreed sample
+/design                    # the next feature with a screen whose look is not agreed
 /design the settings window
 ```
