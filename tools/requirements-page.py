@@ -9,7 +9,8 @@ Run from the project's root:
   CodingStandards/tools/requirements-page.py OUT_DIR [--since COMMIT] [--title TITLE]
 
 Writes OUT_DIR/index.html and the pictures it shows. Nothing in the project is changed.
-Exit: 0 — written; 1 — a link leads to no requirement, or a picture is missing or has no alt:
+Exit: 0 — written; 1 — a requirement has no reason above it, a link leads to no requirement, or a
+picture is missing or has no alt:
 the page is written all the same, and each is printed.
 """
 import argparse, difflib, html, os, posixpath, re, subprocess, sys
@@ -200,6 +201,10 @@ def whole(page, blobs, pages, known):
             for r in items:
                 for upper in r.serves() + (re.findall(IDENTIFIER, group[1]) if group else []):
                     served.setdefault(upper, []).append(r.id)
+            page.faults.extend(
+                f"no reason above it: {r.id}" for r in items
+                if r.id and not r.id.startswith("goal.") and r.fields.get("Status") != "dropped" and name != "Dropped"
+                and not r.serves() and not group)
     for number, (path, (title, sections)) in enumerate(pages.items()):
         level = re.search(r"/(L\d)-", path)
         label = f"{level[1]} {title}" if level else title
