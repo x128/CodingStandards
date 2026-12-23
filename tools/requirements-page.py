@@ -250,6 +250,7 @@ def main():
     title = html.escape(options.title or ("Changes in the requirements" if options.since else "Requirements"))
     with open(os.path.join(options.out, "index.html"), "w") as file:
         file.write(f'<!DOCTYPE html><html><head><meta charset="utf-8"><title>{title}</title>'
+                   f'<meta name="claude:search" content="The requirements of a product, level by level, with pictures and links between them.">'
                    f'<meta name="viewport" content="width=device-width,initial-scale=1"><style>{STYLE}</style></head><body>'
                    f'{"<nav>" + "".join(nav) + "</nav>" if nav else ""}<main><h1>{title}</h1>{"".join(body)}</main></body></html>')
     for fault in page.faults:

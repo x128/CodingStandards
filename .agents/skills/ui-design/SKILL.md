@@ -1,6 +1,7 @@
 ---
 name: ui-design
-description: >-  Write the requirements for how the screens of a product look and behave, before they are built:
+description: >-
+  Write the requirements for how the screens of a product look and behave, before they are built:
   directions the user chooses from, components, a sample of every state, a working model where a
   picture is not enough. Use when a feature has a screen whose look is not agreed in the
   requirements, when a screen changes, and when asked for a design, a mock-up or a prototype.
