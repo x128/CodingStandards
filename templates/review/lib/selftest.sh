@@ -7222,7 +7222,8 @@ finished_task() {
   local id="$1" file="$2" text="$3"; shift 3
   git switch -q -c "task/$id" origin/main && printf '%s\n' "$text" >"$file" || fail_setup "$id"
   jq -n --arg id "$id" --arg file "$file" '{id: $id, title: "The work of \($id)", scope: [$file],
-    category: "feature", affects: [], exit_criteria: [{text: "\($id) works", verified_by: "read"}]}' \
+    category: "feature", affects: [], hand_over: "nothing else",
+    exit_criteria: [{text: "\($id) works", verified_by: "read"}]}' \
     >.review/task.json
   step "$id is finished" "$WORK/land.log" "$LIB_DIR/land.sh" --task-file .review/task.json "$@"
 }
@@ -7380,7 +7381,8 @@ joint_reviewed() {
 ready_below() {
   printf '%s\n' "$3" >"$2"
   jq -n --arg id "$1" --arg file "$2" '{id: $id, title: "The work of \($id)", scope: [$file],
-    category: "feature", affects: [], exit_criteria: [{text: "\($id) works", verified_by: "read"}]}' \
+    category: "feature", affects: [], hand_over: "nothing else",
+    exit_criteria: [{text: "\($id) works", verified_by: "read"}]}' \
     >.review/task.json
   pr_land "$1 is ready" 0 "ready: $1 as" --ready
   git checkout -q -- . && { git ls-files --error-unmatch "$2" >/dev/null 2>&1 || rm "$2"; }
@@ -7418,6 +7420,56 @@ for below in push on off; do
   esac
 done
 holds "nothing is left ready" [ -z "$(ls .git/coding-standards/ready)" ]
+
+# What a merge does not carry by itself, below the pull request levels: a submodule, a file with
+# no conflict marks; and a worktree that is gone takes no work with it.
+published_project origin
+git init -q -b main "$WORK/part" && git -C "$WORK/part" config user.email part@example.com \
+  && git -C "$WORK/part" config user.name part \
+  && git -C "$WORK/part" commit -q --allow-empty -m one \
+  && git -c protocol.file.allow=always submodule --quiet add "$WORK/part" part \
+  && git commit -q -m part && git switch -q -c work || fail_setup "a submodule"
+printf '.review/\n' >>.git/info/exclude
+printf 'src/picture binary\n' >.git/info/attributes
+export GIT_ALLOW_PROTOCOL=file
+set_level on
+git -C part config user.email part@example.com && git -C part config user.name part \
+  && git -C part commit -q --allow-empty -m two || fail_setup "a submodule that moved"
+moved="$(git -C part rev-parse HEAD)"
+jq -n '{id: "T-041", title: "The part", scope: ["part"], category: "feature", affects: [],
+  hand_over: "the part", exit_criteria: [{text: "it is there", verified_by: "read"}]}' >.review/task.json
+pr_land "a task that moves a submodule is ready" 0 "ready: T-041 as" --ready
+git submodule --quiet update
+ready_below T-042 src/picture "one picture"
+ready_below T-043 src/picture "another"
+rm -f src/picture
+git worktree add -q -b beside "$WORK/beside" && mkdir -p "$WORK/beside/.review" \
+  && cp -R .review/. "$WORK/beside/.review/" || fail_setup "a worktree beside"
+joint "two that made one binary file stop the joining" 3 "T-043 conflicts" make
+joint "and unsettled they are not joined" 3 "T-043 conflicts" make
+(cd "$WORK/beside" && "$LIB_DIR/joint.sh" make) >"$WORK/joint.log" 2>&1
+check "another worktree is told where the tasks wait" 3 "T-043 wait in" $? "$WORK/joint.log"
+git add src/picture
+joint "settled with git add they are" 0 "joined: T-041+T-042+T-043 on" make
+holds "the submodule moved with them" [ "$(git -C part rev-parse HEAD)" = "$moved" ]
+joint "the task that moved it leaves" 0 "goes on with T-042 T-043" out T-041
+holds "and the submodule goes back" [ "$(git -C part rev-parse HEAD)" != "$moved" ]
+rm -f src/picture
+ready_below T-044 src/four.kt "of T-044"
+ready_below T-045 src/five.kt "of T-045"
+(cd "$WORK/beside" && "$LIB_DIR/joint.sh" make) >"$WORK/joint.log" 2>&1
+check "a worktree beside joins what is ready" 0 "joined: T-044+T-045 on beside" $? "$WORK/joint.log"
+git worktree remove --force "$WORK/beside"
+joint "with that worktree gone they are ready again" 0 "joined: T-044+T-045 on work" make
+git reset -q --hard && git clean -qfd src
+printf 'mine\n' >src/mine.kt
+joint "a file that nobody added keeps a joint task from starting" 3 "work that is not committed" make
+rm src/mine.kt
+git commit -q --allow-empty -m "by hand" && ready_below T-046 src/six.kt "of T-046" \
+  && git reset -q --hard HEAD~1
+joint "a commit made by hand under a ready task does not come with it" 3 "no task that is ready" make
+says "and it is said" "T-046 stands on commits that work does not have" "$WORK/joint.log"
+unset GIT_ALLOW_PROTOCOL
 
 published_project origin
 reviewed_pull_request merge

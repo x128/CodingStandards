@@ -31,7 +31,8 @@
 #   land.sh --task-file <task.json> --ready
 #       the task is finished and waits for the next joint check, where joint.sh takes it; needs
 #       no run. Nothing is published. At LANDING=pr and merge it is committed; below them the
-#       work is kept as a commit on no branch, since only reviewed work is committed there
+#       work is kept as a commit on no branch (refs/ready/<id>), since only reviewed work is
+#       committed there
 #
 # Exit codes:
 #   0  committed and published as far as LANDING says (or printed the commit, in
@@ -153,9 +154,11 @@ JOINT_FAULT="$(joint_fault "$TASK_FILE")"
 [ -z "$JOINT_FAULT" ] || refuse 8 "$JOINT_FAULT"
 if [ "$READY" = true ]; then
   [ -z "$(jq -r '.tasks // empty' "$TASK_FILE")" ] || refuse 8 "--ready is for a single task"
-  json_holds '((.scope // []) | length > 0) and ((.exit_criteria // []) | length > 0)' \
-    "$TASK_FILE" || refuse 8 "a joint check needs a scope and an exit criterion of $TASK_ID" \
-      loop "write them into $TASK_FILE"
+  [ "$DRY_RUN" -eq 0 ] || refuse 8 "--ready has no dry run: it lands nothing"
+  json_holds '((.scope // []) | length > 0) and ((.exit_criteria // []) | length > 0)
+      and ((.hand_over // "") != "")' "$TASK_FILE" || \
+    refuse 8 "a joint check needs a scope and an exit criterion of $TASK_ID, and in hand_over "\
+"what its change may affect anywhere, for /qa" loop "write them into $TASK_FILE"
 elif [ "$DRY_RUN" -eq 0 ]; then
   # A task that is landed goes its own way: it waits for no joint check any more.
   rm -f "$(ready_folder)/$TASK_ID.json"
@@ -165,13 +168,23 @@ fi
 # [<branch>].
 is_ready() {
   mkdir -p "$(ready_folder)" && jq --arg head "$1" --arg branch "${2:-}" '. + {head: $head, branch: $branch}' \
-    "$TASK_FILE" >"$(ready_folder)/$TASK_ID.json" || {
+    "$TASK_FILE" >"$(ready_folder)/$TASK_ID.json" && git update-ref "refs/ready/$TASK_ID" "$1" || {
       echo "$(ready_folder) cannot be written: the task is not ready" >&2; exit 1; }
-  echo "ready: $TASK_ID as $(git rev-parse --short "$1") — it is not published"
-  turn loop "hand over what the change may affect. Any session takes it with all that are ready "\
-"then: joint.sh make, in a worktree where nobody works. The next task starts in a new worktree "\
-"from the base branch"
+  echo "ready: $TASK_ID as $(git rev-parse --short "$1") — it is not published, and what is changed "\
+"here from now on is not in it until land.sh --ready runs again"
+  [ "$WITH_RECORDS" = yes ] || printf '%s\n' "$EVERY_CHANGE" | while IFS= read -r file; do
+    [ -z "$file" ] || ! is_record "$file" || echo "── $file is the user's and stays in this copy"
+  done
+  turn loop "any session takes it with all that are ready then: joint.sh make, in a worktree where "\
+"nobody works. The next task starts in a new worktree from the base branch"
   exit 0
+}
+
+# Nothing of the tasks landed here waits to be joined any more.
+settled_here() {
+  local task
+  rm -rf "$(shared_records)/joined/$TASK_ID"
+  for task in $(own_tasks "$TASK_ID"); do git update-ref -d "refs/ready/$task"; done
 }
 
 # The files a landing would commit, as a commit on no branch, on top of HEAD.
@@ -855,6 +868,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
     printf '\n'
   fi
   landing_ends printed
+  [ "$LANDING" != off ] || settled_here
   qa_asks "$TASK_ID"
   exit 0
 fi
@@ -957,6 +971,7 @@ if [ "${#TO_COMMIT[@]}" -gt 0 ]; then
 fi
 
 landing_ends committed
+settled_here
 echo "landed $TASK_ID on $LANDING_BRANCH: $LANDED"
 qa_asks "$TASK_ID"
 

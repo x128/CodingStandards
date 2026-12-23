@@ -46,8 +46,18 @@ LANDING="$(landing_level "$CONFIG")" || refuse "$LANDING"
 COMMITS=false
 ! landing_opens_pull_request "$LANDING" || COMMITS=true
 
+# The submodules stand where the index has them: git moves them with no switch and no merge.
+submodules_follow() {
+  [ ! -f .gitmodules ] || git submodule update -q || {
+    echo "a submodule could not be brought where the work has it; git says why above" >&2
+    exit 1
+  }
+}
+
+# A file nobody added would go into the joint work too, as that of nobody.
 clean_here() {
-  [ -z "$(git status --porcelain --untracked-files=no)" ] || \
+  [ -z "$(git status --porcelain --untracked-files=no
+          git status --porcelain -- . ':(exclude).review')" ] || \
     refuse "this copy has work that is not committed" loop "land it first, or use another worktree"
 }
 
@@ -55,8 +65,8 @@ clean_here() {
 in_conflict() {
   halt 3 "NOT JOINED YET — $1 conflicts with those joined before it, or with $(kept base), in "\
 "$2" loop "write into these files what keeps the work of each task, with no conflict mark left, "\
-"and run joint.sh make again: nothing else is needed from git. joint.sh make --without $1 leaves "\
-"it ready for the next time"
+"and run joint.sh make again; one that has no marks — binary, or deleted on one side — is settled "\
+"with git add or git rm. joint.sh make --without $1 leaves it ready for the next time"
 }
 
 # Undoes the merge that brought a task, by a commit that says it left.
@@ -84,6 +94,7 @@ undo_by_commit() {
       echo "the commit failed; git says why above" >&2
       exit 1
     }
+  submodules_follow
 }
 
 # The same where the joint work is not committed: the change the task brought, backwards.
@@ -95,6 +106,11 @@ undo_in_tree() {
   git diff --binary --no-ext-diff "$head^" "$head" >"$change" && [ -s "$change" ] \
     && git apply -R --whitespace=nowarn "$change" 2>/dev/null || { rm -f "$change"; stands_on_it; }
   rm -f "$change"
+  # git apply leaves a submodule where it is.
+  git diff --raw --no-abbrev "$head^" "$head" | awk -F'\t' '
+    { split($1, was, " ") } was[1] == ":160000" && was[2] == "160000" { print was[3] "\t" $2 }' \
+    | while IFS=$'\t' read -r before name; do git -C "$name" checkout -q "$before" || exit 1; done \
+    || exit 1
   mkdir -p "$(shared_records)/taken-out" \
     && printf '%s\n' "$TASK" >>"$(shared_records)/taken-out/$JOINT" || exit 1
 }
@@ -112,17 +128,21 @@ if [ "$1" = out ]; then
   case "$JOINT" in *+*) ;; *) refuse "$JOINT is no joint task" ;; esac
   ! landing_publishes "$LANDING" || [ "$(current_branch)" = "task/$JOINT" ] || \
     refuse "this is not the branch of $JOINT"
-  own_tasks "$JOINT" | grep -qxF -- "$TASK" || refuse "$JOINT holds no $TASK"
-  [ "$(own_tasks "$JOINT" | grep -c .)" -gt 1 ] || \
+  # One that was stopped after the undoing goes on with the task file.
+  UNDONE=false
+  own_tasks "$JOINT" | grep -qxF -- "$TASK" || {
+    json_holds --arg task "$TASK" 'any(.tasks[]; .id == $task)' "$TASK_FILE" && \
+      tasks_out "$JOINT" | grep -qxF -- "$TASK" || refuse "$JOINT holds no $TASK"
+    UNDONE=true
+  }
+  [ "$UNDONE" = true ] || [ "$(own_tasks "$JOINT" | grep -c .)" -gt 1 ] || \
     refuse "$TASK is the last task of $JOINT" loop "fix it here"
   MENDED="if anything"
   NEXT="publish.sh, autotests.sh, review.sh"
-  if [ "$COMMITS" = true ]; then
-    undo_by_commit
-  else
-    undo_in_tree
-    NEXT="autotests.sh, review.sh"
-  fi
+  [ "$COMMITS" = true ] || NEXT="autotests.sh, review.sh"
+  if [ "$UNDONE" = true ]; then :
+  elif [ "$COMMITS" = true ]; then undo_by_commit
+  else undo_in_tree; fi
   jq --arg task "$TASK" '
     .tasks |= map(select(.id != $task)) | .exit_criteria |= map(select(.task != $task))
     | .title = ([.tasks[].title] | join("; "))
@@ -142,6 +162,9 @@ fi
 # killed, or its worktree is gone, and its tasks are ready again.
 READY="$(ready_folder)"
 MAKING="$(shared_records)/joining"
+# Where the joint work is not committed, the task files stay in JOINED_FILES until land.sh lands
+# it: with its worktree gone, its tasks are ready again.
+JOINED_FILES="$(shared_records)/joined"
 STATE="$MAKING/$(printf '%s' "$TOP" | cksum | cut -d ' ' -f 1)"
 give_back() {
   local file
@@ -150,14 +173,25 @@ give_back() {
       || mv "$file" "$READY/$(jq -r '.id' "$file").json" || return 1
   done && rm -rf "$1"
 }
-for other in "$MAKING"/*/; do
+WAITING=""
+for other in "$MAKING"/*/ "$JOINED_FILES"/*/; do
   other="${other%/}"
   [ -d "$other" ] && [ "$other" != "$STATE" ] || continue
-  if [ -f "$other/conflict" ]; then [ ! -d "$(cat "$other/top")" ]
-  else ! kill -0 "$(cat "$other/pid" 2>/dev/null)" 2>/dev/null; fi && give_back "$other"
+  if [ ! -d "$(cat "$other/top" 2>/dev/null)" ]; then
+    give_back "$other"
+  elif [ -f "$other/conflict" ]; then
+    WAITING="$WAITING; $(jq -r '.id' "$other"/*/*.json | tr '\n' ' ')wait in $(cat "$other/top") "\
+"for a conflict to be settled"
+  elif [ "${other%/*}" = "$MAKING" ] && ! kill -0 "$(cat "$other/pid" 2>/dev/null)" 2>/dev/null; then
+    give_back "$other"
+  fi
 done
 kept() { cat "$STATE/$1"; }
-go_back() { git switch -q "$(kept was)" 2>/dev/null || git switch -q --detach "$(kept was)"; }
+go_back() {
+  git switch -q "$(kept was)" 2>/dev/null || git switch -q --detach "$(kept was)"
+  submodules_follow
+}
+marked() { grep -qE '^(<<<<<<<|>>>>>>>) ' "$1" 2>/dev/null; }
 stopped() {
   CODE=$?
   [ ! -d "$STATE" ] || [ -f "$STATE/conflict" ] || give_back "$STATE"
@@ -177,9 +211,13 @@ if [ -f "$STATE/conflict" ] && git rev-parse -q --verify MERGE_HEAD >/dev/null; 
   elif [ -n "$WITHOUT" ]; then
     refuse "the conflict here is of $id, not of $WITHOUT"
   else
-    while IFS= read -r name; do
-      ! grep -qE '^(<<<<<<<|>>>>>>>) ' "$name" 2>/dev/null || in_conflict "$id" "$name"
-      git --literal-pathspecs add -A -- "$name" || exit 1
+    while IFS=$'\t' read -r how name; do
+      if [ "$how" = marks ]; then
+        ! marked "$name" || in_conflict "$id" "$name"
+        git --literal-pathspecs add -A -- "$name" || exit 1
+      else
+        [ -z "$(git --literal-pathspecs ls-files -u -- "$name")" ] || in_conflict "$id" "$name"
+      fi
     done <"$STATE/conflict"
     git commit -q --no-verify --no-edit || exit 1
     is_joined "$file"
@@ -209,8 +247,8 @@ else
     && printf '%s\n' "$BASE" >"$STATE/base" \
     && git rev-parse "$FROM" >"$STATE/from" || exit 1
   trap stopped EXIT
-  mv "$READY" "$STATE/todo" 2>/dev/null || refuse "no task is ready" \
-    loop "finish one with land.sh --ready"
+  mv "$READY" "$STATE/todo" 2>/dev/null || refuse "no task is ready$WAITING" \
+    loop "finish one with land.sh --ready${WAITING:+, or settle that conflict there}"
   git switch -q --detach "$(kept from)" || exit 1
 fi
 printf '%s\n' "$$" >"$STATE/pid"
@@ -233,10 +271,17 @@ for file in "$STATE"/todo/*.json; do
     mv "$file" "$STATE/left/"
     continue
   }
+  [ "$COMMITS" = true ] || [ -z "$(git rev-list "$(kept from)..$head^")" ] || {
+    echo "── $id stands on commits that $(kept base) does not have: it is left out until it has them"
+    mv "$file" "$STATE/left/"
+    continue
+  }
   git merge -q --no-ff -m "$id joined" -m "Joined-Task: $id" "$head" >/dev/null 2>&1 || {
     CONFLICT="$(git -c core.quotePath=false diff --name-only --diff-filter=U)"
     [ -n "$CONFLICT" ] || { echo "$id could not be merged; git merge $head says why" >&2; exit 1; }
-    printf '%s\n' "$CONFLICT" >"$STATE/conflict"
+    printf '%s\n' "$CONFLICT" | while IFS= read -r name; do
+      if marked "$name"; then printf 'marks\t%s\n' "$name"; else printf 'none\t%s\n' "$name"; fi
+    done >"$STATE/conflict"
     in_conflict "$id" "$(printf '%s' "$CONFLICT" | tr '\n' ' ')"
   }
   is_joined "$file"
@@ -258,24 +303,34 @@ START="$WORK"
 if landing_publishes "$LANDING"; then
   task_id_names_branch "$JOINT" && git switch -q -c "task/$JOINT" "$START" || {
     go_back
-    refuse "the branch task/$JOINT cannot be made"
+    refuse "the branch task/$JOINT cannot be made" loop "where it is there from a joint task of "\
+"before, go on with that one on it; where that one was given up, delete the branch and run this again"
   }
 else
   go_back
 fi
-[ "$COMMITS" = true ] || { git read-tree -m -u HEAD "$WORK" && git reset -q; } || exit 1
+[ "$COMMITS" = true ] || git read-tree -m -u HEAD "$WORK" || exit 1
+submodules_follow
+[ "$COMMITS" = true ] || git reset -q || exit 1
 rm -f "$(shared_records)/taken-out/$JOINT"
 jq -s --arg id "$JOINT" '{id: $id, title: (map(.title) | join("; ")), category: "joint",
     scope: (map(.scope[]) | unique), affects: (map(.affects[]?) | unique),
-    tasks: map({id, title, category, scope, affects: (.affects // []), head}),
+    tasks: map({id, title, category, scope, affects: (.affects // []), head, hand_over}),
     exit_criteria: [.[] | .id as $task | .exit_criteria[]? | . + {task: $task}],
     left: (map(.left[]?))}' "${JOINED[@]}" >"$TASK_FILE" || exit 1
-rm -f "${JOINED[@]}"
+if [ "$COMMITS" = true ]; then
+  rm -f "${JOINED[@]}"
+else
+  mkdir -p "$JOINED_FILES" && rm -rf "$JOINED_FILES/$JOINT" && mkdir "$JOINED_FILES/$JOINT" \
+    && cp "$STATE/top" "$JOINED_FILES/$JOINT/" && mv "$STATE/joined" "$JOINED_FILES/$JOINT/" || exit 1
+fi
 echo "joined: $JOINT on $(current_branch), in $TASK_FILE"
 FAULT="$(joint_fault "$TASK_FILE")"
 [ -z "$FAULT" ] || refuse "$FAULT" loop "write it into $TASK_FILE, then go on with the joint task"
 if [ "$COMMITS" = true ]; then
-  turn loop "take it through the loop as one task: land.sh, autotests.sh, review.sh, one /qa"
+  turn loop "take it through the loop as one task: land.sh, autotests.sh, review.sh, one /qa, "\
+"which reads the hand_over of each task"
 else
-  turn loop "take it through the loop as one task: autotests.sh, review.sh, one /qa, land.sh"
+  turn loop "take it through the loop as one task: autotests.sh, review.sh, one /qa, which reads "\
+"the hand_over of each task, and land.sh"
 fi
