@@ -7250,6 +7250,8 @@ git switch -q main
 joint "one task that is ready waits for no other" 3 "one task is ready, T-011: it needs no other" \
   make
 holds "and the copy is where it was" on_branch main
+says "and it is said how another copy takes it" "git switch task/T-011, and its task file" \
+  "$WORK/joint.log"
 jq '.exit_criteria = []' .review/task.json >"$WORK/t"
 git switch -q task/T-011
 check "a task with no exit criterion is not ready" 3 "needs a scope and an exit criterion of T-011" \
@@ -7465,10 +7467,22 @@ git reset -q --hard && git clean -qfd src
 printf 'mine\n' >src/mine.kt
 joint "a file that nobody added keeps a joint task from starting" 3 "work that is not committed" make
 rm src/mine.kt
-git commit -q --allow-empty -m "by hand" && ready_below T-046 src/six.kt "of T-046" \
+git commit -q --allow-empty -m "by hand" && ready_below 46 src/six.kt "of 46" \
   && git reset -q --hard HEAD~1
 joint "a commit made by hand under a ready task does not come with it" 3 "no task that is ready" make
-says "and it is said" "T-046 stands on commits that work does not have" "$WORK/joint.log"
+says "and it is said" "46 stands on commits that work does not have" "$WORK/joint.log"
+rm "$(git rev-parse --git-common-dir)/coding-standards/ready/46.json"
+ready_below 47 src/seven.kt "of 47"
+ready_below 48 src/eight.kt "of 48"
+joint "tasks whose ids are bare numbers are joined too" 0 "joined: 47+48 on work" make
+git reset -q --hard && git clean -qfd src
+published_project origin
+set_level merge
+for id in 47 48; do
+  finished_task "$id" "src/of-$id.kt" "of $id" --ready
+  git switch -q main
+done
+joint "and on a branch of theirs" 0 "joined: 47+48 on task/47+48" make
 unset GIT_ALLOW_PROTOCOL
 
 published_project origin

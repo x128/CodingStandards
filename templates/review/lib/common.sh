@@ -429,9 +429,10 @@ landing_opens_pull_request() {
 
 # A task id that can name task/<id>. Both scripts use it before they trust the id:
 # it also goes into a trailer and a comparison, where a line break would be two ids. A plus
-# stands only between the ids of the tasks of a joint task (own_tasks).
+# stands only between the ids of the tasks of a joint task (own_tasks), each with a digit or a
+# dash of its own: T+001 is one id written wrong.
 task_id_names_branch() {
-  local part='[A-Za-z0-9._]+-[A-Za-z0-9._-]+'
+  local part='[A-Za-z0-9._-]*[0-9-][A-Za-z0-9._-]*'
   [[ "$1" =~ ^[A-Za-z0-9._-]+$ || "$1" =~ ^$part(\+$part)+$ ]] \
     && git check-ref-format "refs/heads/task/$1"
 }

@@ -291,10 +291,16 @@ JOINED=("$STATE"/joined/*.json)
 if [ "${#JOINED[@]}" -lt 2 ]; then
   go_back
   [ "${#JOINED[@]}" -eq 1 ] || refuse "no task that is ready can be joined"
-  ALONE="publish.sh, then the autotests, the review and /qa"
-  [ "$COMMITS" = true ] || ALONE="the autotests, the review and /qa, then land.sh"
-  refuse "one task is ready, $(jq -r '.id' "${JOINED[0]}"): it needs no other" \
-    loop "in its copy go on alone: $ALONE. Where that copy is gone, its work is refs/ready/<id>"
+  ALONE="$(jq -r '.id' "${JOINED[0]}")"
+  STEPS="publish.sh, then the autotests, the review and /qa"
+  BRING="git switch task/$ALONE"
+  [ "$COMMITS" = true ] || {
+    STEPS="the autotests, the review and /qa, then land.sh"
+    BRING="git cherry-pick -n refs/ready/$ALONE"
+  }
+  refuse "one task is ready, $ALONE: it needs no other" \
+    loop "in its copy go on alone: $STEPS. Where that copy is gone, any other takes it: $BRING, and "\
+"its task file $READY/$ALONE.json becomes $TASK_FILE"
 fi
 JOINT="$(jq -rs 'map(.id) | join("+")' "${JOINED[@]}")"
 WORK="$(git rev-parse HEAD)"
