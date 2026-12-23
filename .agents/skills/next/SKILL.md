@@ -258,5 +258,5 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
 
 ```
 /next --init # set the loop up or update it
-/next --dry-run # stop before the commit
+/next --dry-run # commit nothing
 ```
