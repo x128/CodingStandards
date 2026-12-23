@@ -7,6 +7,8 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import signal
+import threading
 import subprocess
 import sys
 import tempfile
@@ -15,11 +17,7 @@ ROOT = Path(__file__).resolve().parents[3]
 LIB = Path("templates/review/lib")
 SCRIPT = LIB / "selftest.sh"
 GROUPS = ("review", "publish", "setup", "update", "tools")
-# Remove setup files from the actual inputs of the loop tests as well as their key.
-SETUP = ("README.md", "templates/README.md", "update.sh", "tools/acts.sh",
-         "templates/review/project/command-guard.py", "templates/review/lib/setup-check.sh",
-         "templates/review/lib/setup.md", "templates/review/lib/pre-push",
-         "templates/review/lib/permissions.py")
+STOP = threading.Event()
 
 
 def pieces():
@@ -31,14 +29,20 @@ def pieces():
 
 def prepare(group, root):
     launcher, parts = pieces()
-    shutil.copytree(ROOT, root, symlinks=True)
     if group in ("review", "publish"):
-        for name in SETUP:
-            (root / name).unlink(missing_ok=True)
-    program = ('set -uo pipefail\nLIB_DIR="$(cd "$(dirname "$0")" && pwd -P)" || exit 1\n'
+        # Only files present on disk can influence the result.
+        shutil.copytree(ROOT / LIB, root / LIB, symlinks=True, ignore=shutil.ignore_patterns(
+            "setup-check.sh", "setup.md", "pre-push", "permissions.py", "selftest.sh"))
+        if group == "publish":
+            gh = Path("tools/stand-ins/gh")
+            (root / gh.parent).mkdir(parents=True)
+            shutil.copy2(ROOT / gh, root / gh)
+    else:
+        shutil.copytree(ROOT, root, symlinks=True)
+    program = ('set -uo pipefail\nLIB_DIR="$(cd "$(dirname "$0")/templates/review/lib" && pwd -P)" || exit 1\n'
                'WORK="$1"; shift\n' + parts["fixtures"] + parts[group] + parts["finish"] +
                'echo passed >"$WORK/finished"\n')
-    (root / SCRIPT).write_text(program)
+    (root / "run-group").write_text(program)
     return launcher
 
 
@@ -65,7 +69,14 @@ def run(group, parent, cache, environment):
     key = fingerprint(root, launcher, environment)
     record = cache / f"{group}-{key}"
     with record.with_suffix(".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        while not STOP.is_set():
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                STOP.wait(0.2)
+        else:
+            return False
         if record.is_file() and record.read_bytes() == key.encode():
             print(f"── {group}: identical inputs passed earlier", flush=True)
             return True
@@ -74,9 +85,20 @@ def run(group, parent, cache, environment):
         interrupted.touch()
         work.mkdir()
         env = {k: v for k, v in os.environ.items() if not k.startswith("SELFTEST_")}
-        result = subprocess.run(["bash", root / SCRIPT, work], cwd=work, env=env)
+        with subprocess.Popen(["bash", root / "run-group", work], cwd=work,
+                              env=env, start_new_session=True) as result:
+            while result.poll() is None:
+                if STOP.wait(0.2):
+                    try:
+                        os.killpg(result.pid, signal.SIGTERM)
+                        result.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(result.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    return False
         end = work / "finished"
-        if result.returncode or not end.is_file() or end.read_text() != "passed\n":
+        if STOP.is_set() or result.returncode or not end.is_file() or end.read_text() != "passed\n":
             print(f"FAIL  {group}: no complete pass", flush=True)
             return False
         with tempfile.NamedTemporaryFile(dir=cache, delete=False) as out:
@@ -90,6 +112,8 @@ def run(group, parent, cache, environment):
 def main():
     if ROOT != Path(os.environ["SELFTEST_COPY"]) or (ROOT / ".git").exists():
         raise SystemExit("Run selftest.sh from the standards checkout")
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda *_: STOP.set())
     parent = Path(sys.argv[1])
     target = os.environ.get("SELFTEST_PASS")
     cache = (Path(target).parent if target else parent) / "groups"
@@ -104,7 +128,7 @@ def main():
         raise SystemExit("incomplete self-test order")
     with concurrent.futures.ThreadPoolExecutor(3) as pool:
         results = list(pool.map(lambda group: run(group, parent, cache, environment), order))
-    return 0 if all(results) else 1
+    return 0 if all(results) and not STOP.is_set() else 1
 
 
 if __name__ == "__main__":

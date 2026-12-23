@@ -76,7 +76,17 @@ unlock_selftest() {
 # strings. On macOS mktemp gives /var/folders/…, a link to /private/var/folders/….
 WORK="$(cd "$(mktemp -d)" && pwd -P)" || { echo "setup failed: no temporary folder"; exit 1; }
 trap 'rm -rf "$WORK" "$SELFTEST_COPY"; unlock_selftest' EXIT
-python3 -B "$LIB_DIR/selftest_groups.py" "$WORK" || exit 1
+python3 -B "$LIB_DIR/selftest_groups.py" "$WORK" &
+worker=$!
+stop_groups() {
+  trap - HUP INT TERM
+  kill -TERM "$worker" 2>/dev/null
+  wait "$worker" 2>/dev/null
+  exit 1
+}
+trap stop_groups HUP INT TERM
+wait "$worker" || exit 1
+trap - HUP INT TERM
 [ -z "${SELFTEST_PASS:-}" ] || { mkdir -p "${SELFTEST_PASS%/*}" && : >"$SELFTEST_PASS"; }
 echo "all cases behaved"
 exit 0
@@ -9776,6 +9786,33 @@ holds "and keeps what the hand changed" grep -qx THRESHOLD=nit .review/land.conf
 update "a revision the origin does not hold is not carried" 1 "the head of its origin does not hold"
 
 # suite: tools
+# A cached pass must come from a complete worker with the same inputs.
+python3 -B - "$LIB_DIR" "$WORK" <<'CACHE' || fail_setup "self-test group recovery"
+import sys, contextlib, io
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import selftest_groups as groups
+
+parent = Path(sys.argv[2]) / "recovery"
+groups.ROOT = parent / "source"
+(groups.ROOT / groups.LIB).mkdir(parents=True)
+cache = parent / "records"
+cache.mkdir()
+count = parent / "starts"
+def attempt(number, command):
+    sections = "".join("# suite: " + name + "\ntrue\n" for name in groups.GROUPS)
+    (groups.ROOT / groups.SCRIPT).write_text(
+        f'# suite: fixtures\necho run >>"{count}"\n{command}\n{sections}# suite: finish\ntrue\n')
+    with contextlib.redirect_stdout(io.StringIO()):
+        return groups.run("review", parent / str(number), cache, "fixture")
+
+assert attempt(1, "true") and attempt(2, "true")
+assert count.read_text() == "run\n"
+(groups.ROOT / groups.LIB / "common.sh").touch()
+assert attempt(3, "true") and count.read_text() == "run\n" * 2
+assert not attempt(4, "exit 0") and not attempt(5, "exit 0")
+assert count.read_text() == "run\n" * 4
+CACHE
 # --- what notices that the work goes wrong, and where it is filed ---------------------------
 lib="$LIB_DIR"
 mkdir -p "$WORK/still" && cd "$WORK/still" || fail_setup "the session's folder"
