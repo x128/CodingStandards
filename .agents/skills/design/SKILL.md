@@ -37,7 +37,8 @@ without one is not shown.
 Where `design/` has no agreed direction, make two to four, each the main screen in its usual state,
 with believable content of this product. They differ in where things stand and how the screen is
 used; one arrangement in other colours is one direction. Give each a name that stays, what it is good
-for and what it costs, and your recommendation. Nothing of the next steps is made until the user has
+for and what it costs, and your recommendation. The user may look from a phone: a wide window is shown
+whole and, beside that, its places that differ, large enough to read. Nothing of the next steps is made until the user has
 chosen.
 
 ### 4. Components
