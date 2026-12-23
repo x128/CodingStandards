@@ -150,6 +150,13 @@ esac
 
 TASK_ID="$(jq -r '.id' "$TASK_FILE")"
 [ -n "$TASK_ID" ] && [ "$TASK_ID" != "null" ] || { echo "task file has no .id" >&2; exit 1; }
+# An id with a plus is that of a joint task at every level: one written wrong is told as that,
+# before its tasks are looked for in the file.
+case "$LANDING:$TASK_ID" in push:* | pr:* | merge:* | *+*)
+  task_id_names_branch "$TASK_ID" || refuse 8 "task id $TASK_ID cannot name a branch — "\
+"it must match ^[A-Za-z0-9._-]+\$, or be ids joined by +, each with a digit or a dash, and be "\
+"a valid ref" ;;
+esac
 JOINT_FAULT="$(joint_fault "$TASK_FILE")"
 [ -z "$JOINT_FAULT" ] || refuse 8 "$JOINT_FAULT"
 if [ "$READY" = true ]; then
@@ -342,9 +349,6 @@ REMOTE_SILENT=0
   refuse 8 "HEAD is detached — a commit here would be unreachable from any branch"
 
 if landing_publishes "$LANDING"; then
-  task_id_names_branch "$TASK_ID" || \
-    refuse 8 "task id $TASK_ID cannot name a branch — "\
-"it must match ^[A-Za-z0-9._-]+\$, or be such ids joined by +, and be a valid ref"
   REMOTE="$(resolve_remote "$CONFIG")" || refuse 8 "$REMOTE"
   BASE_BRANCH="$(resolve_base_branch "$CONFIG" "$REMOTE")"
   case $? in

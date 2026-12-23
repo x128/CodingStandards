@@ -4905,6 +4905,11 @@ for unusable_id in "T 001" "T+001" "T..001" "T/001"; do
   land_change "a task id of '$unusable_id' refuses" 3 "cannot name a branch" push
   holds "that refusal stays on main" on_branch main
 done
+published_project origin
+git switch -q -c feature
+task_with_id "T+001"
+land_change "at on an id with a plus that is no joint one refuses in the same words" 3 \
+  "cannot name a branch" on
 
 published_project origin
 git switch -q -c feature

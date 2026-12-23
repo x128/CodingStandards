@@ -145,7 +145,8 @@ fi
 
 task_id_names_branch "$TASK_ID" || \
   refuse "task id $TASK_ID cannot name a branch — "\
-"it must match ^[A-Za-z0-9._-]+\$, or be such ids joined by +, and be a valid ref"
+"it must match ^[A-Za-z0-9._-]+\$, or be ids joined by +, each with a digit or a dash, and be "\
+"a valid ref"
 JOINT_FAULT="$(joint_fault "$TASK_FILE")"
 [ -z "$JOINT_FAULT" ] || refuse "$JOINT_FAULT"
 # A task that is published goes its own way: it waits for no joint check any more.
