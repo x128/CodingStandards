@@ -20,9 +20,6 @@ hooks:
 
 # Next Skill
 
-Takes a task through the loop and shows it to the user finished, or sets the loop up in a project
-that has none.
-
 ## Instructions
 
 ### Setup: `--init`
@@ -48,11 +45,13 @@ what it says, and never do a script's work by hand.
 Tasks that wait on no other go on at once, each by an agent on its own branch in its own worktree,
 and are checked once, together, at any `LANDING`:
 
-- **Beside other tasks the work ends at step 2 with `land.sh --ready`**: no device, autotests,
-  review, `/qa` or pull request of its own. The next task starts.
+- **While another task is in work, in its check or ready, the work of this one ends at step 2 with
+  `land.sh --ready`**: no device, autotests, review, `/qa` or pull request of its own. The next task
+  starts.
 - **What is made and not checked, whoever left it, is checked together**: each is made ready,
   `joint.sh make` in a free worktree joins all that are ready, and steps 3 to 10 go once for all.
-  What gets ready meanwhile goes right after. One ready task goes on alone.
+  What gets ready meanwhile is the next check, right after, together too. Only a task that is ready
+  with no other goes on alone.
 - **What is found is sorted by task**: by the case, by the code (`scope`), or by the failed test run
   again without one of the tasks. What the review found, what shows only together, and a quick
   defect no task brought are fixed in the joint work.
@@ -91,7 +90,7 @@ The scripts are in `CodingStandards/templates/review/lib/`.
    where the user said nothing is marked there `Decided by: agent`. Before handing over, write for
    `/qa` what the change may affect anywhere in the app — every place that uses what it changed, the
    shared state it touched, what a user could now see differently — and what was checked already.
-   Beside other tasks it ends here: `land.sh --ready`.
+   With another task about it ends here: `land.sh --ready`.
 3. **Commit and publish**: `land.sh --task-file .review/current-task.json`. It checks the branch,
    the scope and the checks, commits on `task/<id>`, pushes and opens the pull request.
 4. **Autotests**: `autotests.sh --task-file .review/current-task.json`: the project's checks, where
