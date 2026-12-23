@@ -23,7 +23,8 @@ on any level from what can be known, and asks the user only what cannot be known
    - a point of a requirement that can be read two ways, or that no test could check;
    - two requirements that contradict each other;
    - a screen or a component whose look no requirement says, or that has no sample: `/ui-design`;
-   - a feature seen on a screen with no recording beside it: `/ui-design`.
+   - a feature seen on a screen with no recording beside it, or with one that shows an old look:
+     `/ui-design`.
 
    A goal or a feature that the code does not carry out yet is not a gap.
 3. **Close what can be closed from what is known.**
@@ -33,15 +34,19 @@ on any level from what can be known, and asks the user only what cannot be known
    - *Downward from a goal or a feature.* Choose the feature or the exact behaviour that meets it.
      Where the choice changes what a user gets and nothing above settles it, it is a question; so is
      the look of an element a licence or a store demands, the demand written with its source.
-   - *From the user's words.* What they want is a goal; what a user can do is a feature; exact
-     behaviour is a system requirement; what must hold whatever the features are is a policy. Write
-     what they said on the level it belongs to, and nothing they did not say.
+   - *From the user's words.* What they want to get from the product themselves is a goal; what a
+     user can do or feel is a feature; exact behaviour is a system requirement; what must hold
+     whatever the features are is a policy. Write what they said on the level it belongs to, and
+     nothing they did not say, except a goal as "Business goals" says.
 4. **Ask the user only what they alone can say**: the questions the work waits for first, a few at a
    time, in their words, each with why it is needed and the answer you would choose. What is not
    answered stays `waiting for an answer` and is written into the task that waits on it, and the
    work goes on with what does not depend on it.
 5. **Write** in the form of requirements.md, every level touched in one change. Then say in two or
    three lines what was written, what was guessed and what waits for the user.
+
+Restore as far as the work at hand needs. Offer the rest once — "the features have no goals above
+them: shall I restore them?" — and do not insist.
 
 ## Business goals
 
@@ -61,11 +66,9 @@ it.
    - Could quite another product reach it?
    - Would the owner change or stop this product if the goal fell away?
 5. **Write what is left**, seldom more than three, the strongest first, each with the decisions it
-   explains. Its measure and value are what the owner said; where they said none, that is a
-   question. A goal the owner has not said is `waiting for an answer`, never `agreed`.
-
-Restore as far as the work at hand needs. Offer the rest once — "the features have no goals above
-them: shall I restore them?" — and do not insist.
+   explains. Its measure and value are what the owner said; where they said none and it can be
+   measured, that is a question, and the goal stands without them. A goal the owner has not said is
+   `waiting for an answer`, never `agreed`.
 
 ## A requirement with no reason
 
@@ -76,12 +79,13 @@ had a reason for it, or it is not needed. Find out which:
    lose without it? "No server of our own" is there so that the product costs nothing to run.
 2. **The reason is plain** from what the owner said or decided: link to the goal, policy or feature
    that says it. Where none does, the missing one is written on its level, with its own link upward.
-3. **It is a guess**: write it the same way, `Decided by: agent`, `waiting for an answer`, and ask
-   the owner: the requirement, the reason you suppose, what goes if it is not so.
-4. **No reason is found**: ask the owner whether to drop it, and say what is lost by that. Until
-   they answer, its **Serves** is `not known`.
+3. **It is a guess**: write the reason the same way, `Decided by: agent`, `waiting for an answer`,
+   and ask the owner: the requirement, the reason you suppose, what goes if it is not so. What the
+   owner said themselves stays `agreed` meanwhile.
+4. **No reason is found**, or only one that would fit anything: ask the owner whether to drop it,
+   and say what is lost by that. Until they answer, its **Serves** is `not known`.
 
-Never write a link only so that there is one, and never drop on your own what the owner asked for.
+Never write a link only so that there is one. Drop on your own only what an agent added.
 
 ## Review of the whole chain
 
@@ -93,10 +97,11 @@ fresh agent does it, which wrote none of them; it reads every level and goes bot
   "A requirement with no reason" says: taking the link out is not the end of it.
 - **Down, each goal and each policy.** What on the lower levels makes it come true? Where nothing
   does, or only what would be there anyway, the goal is not carried, or is no goal.
-- **Each claim of an owner's decision** — `agreed`, "the owner decided", a reason — has words of the
-  owner behind it. What an agent proposed or explained is `Decided by: agent`.
-- **Each level holds its own**: no feature among the goals, no exact number among the features, no
-  look among the policies.
+- **Each claim of an owner's decision** — `agreed` with no `Decided by: agent`, "the owner decided",
+  a reason — has words of the owner behind it. What an agent proposed or explained is
+  `Decided by: agent`.
+- **Each level holds its own**: no feature among the goals, no exact behaviour among the features,
+  no look among the policies.
 - **Two that say one thing, or contradict each other.**
 
 It gives back a list: the requirement, what is wrong, the change or the question to the owner. Fix

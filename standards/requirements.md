@@ -19,7 +19,7 @@ section "How the code is made".
 | L0 | `L0-policies` | what the product must keep whatever its features are: a principle of its owner, a law, a rule of the business | `policy.` |
 | L1 | `L1-product-features` | what a user can do or get, and what changes for them | `feature.` |
 | L1 | `L1-design-system` | how everything looks: the direction, the rules of the look, the components | `design.` |
-| L2 | `L2-system-requirements` | exact behaviour and exact look: scenarios, messages, screens, components, numbers, data, contracts with other systems | `requirement.` |
+| L2 | `L2-system-requirements` | exact behaviour and exact look: scenarios, messages, screens, numbers, data, contracts with other systems | `requirement.` |
 | L3 | `src/`, `tests/` | the code | |
 
 Each step down is a choice of how to meet the level above. A project starts at any level; a level
@@ -39,6 +39,9 @@ requirements/
 
 A level is one file; when the file grows past about 400 lines it becomes a folder of the same name
 with a file per area.
+
+Files named without the L (`1-product-features.md`) are renamed with `git mv`, with every mention of
+them, in the next change of the requirements.
 
 ## The look
 
@@ -102,22 +105,26 @@ still at the door.
 ```
 
 - The line under the heading is the id: `goal.`, `policy.`, `feature.`, `design.` or `requirement.`,
-  then words. An id never changes.
+  then words. An id never changes, unless the requirement moves to another level: then every link to
+  it changes too.
 - **Status**: `agreed`, `waiting for an answer`, `wanted, not planned` or `dropped`. **Serves**: the
   id of what it carries out above it. Every requirement has one, a policy too; only a goal has
   `nothing above`. The link says why the lower one exists: were the upper one dropped, the lower one
-  would be dropped or changed. While the reason is not found it is `not known`, the requirement
-  waits for an answer, and nothing is built from it: in the end it has a reason or it is dropped.
+  would be dropped or changed. A policy that a law demands names the law instead. While the reason
+  is not found it is `not known` and the owner is asked; until they answer nothing new is built from
+  it, and a ban holds. In the end it has a reason or it is dropped. Where the level above has no
+  text yet, the link waits for that text and the work goes on.
 - What a whole section of features serves stands once, under the section's heading; a feature names
   only what it serves besides. The direction and the rules of the look serve goals and policies; a
-  component serves the features it shows.
+  component serves the features it shows, and how the owner likes it to look needs no other reason.
 - What was never a requirement is not written as a dropped one.
 - A dropped requirement stays in its file, under `## Dropped`, with one line of why.
 - A system requirement states its input and its outcomes, then numbered points of exact behaviour.
   Every point has an automated test, and a test counts only if it fails when the behaviour is
   broken. One that names another requirement whole takes on every point of it: name the points you
   mean.
-- What you decided yourself, where nobody had said, is marked in the requirement itself:
+- What you decided yourself, where nobody had said, is `agreed` and marked in the requirement
+  itself, except a goal, a guessed reason and the look, which wait for the user:
   `Decided by: agent`, or the mark the project already uses.
 - A question that cannot be asked now is written into the task that waits on it, with the answer you
   would choose; the requirement it is about has `Status: waiting for an answer`.

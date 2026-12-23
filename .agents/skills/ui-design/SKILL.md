@@ -10,7 +10,8 @@ description: >-
 # UI Design Skill
 
 Writes the requirements for the look: the direction, the components, the screens with a sample of
-every state. They stand in `requirements/`, in the form of requirements.md, "The look", so that two
+every state. They stand in `requirements/`, in the form of
+`CodingStandards/standards/requirements.md`, "The look" and "Pictures" (read it now), so that two
 developers would build the same screen. `mockups/` holds only the source the samples are made from;
 nothing is decided there, in the chat or in a mock-up. No product code is written.
 
@@ -63,9 +64,10 @@ the tokens, and the samples and the working model are both made of that.
 
 ### 5. Samples
 
-One picture for every row of a screen's states, `requirements/media/<screen>-<state>.png`, named
-in that row and made by a script from the components at a fixed size, time and content. A picture is
-never corrected by hand: the requirement is, then the source, then the picture is made again.
+One picture for every row of a screen's states, `requirements/media/<screen>-<state>.png`, placed in
+that row as an `<img>` with its `alt` and made by a script from the components at a fixed size, time
+and content. A picture is never corrected by hand: the requirement is, then the source, then the
+picture is made again.
 
 Each feature seen on a screen gets its recording the same way, `requirements/media/<feature>.gif`,
 placed as requirements.md, "Pictures", says: three to eight seconds of a user doing the thing, the

@@ -21,8 +21,9 @@ started. Say which step you are on as you go.
 Ask 10–20 questions whose answers change the plan, and stop when they are enough for the business
 goals and the policies. A block at a time, in this order, without what the user already said:
 
-- **The product**: what it does, how the user does that today, what is hardest in it; who the user
-  is. Asked as text, without options: made-up options read as already settled.
+- **The product**: what it should give the owner themselves; what it does, how the user does that
+  today, what is hardest in it; who the user is. Asked as text, without options: made-up options
+  read as already settled.
 - **The core**: platforms; online, offline or both; the things the product is about; what the user
   does again and again.
 - **The limits**: what is not in the first version, three things at least; what AI does, if

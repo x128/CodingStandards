@@ -109,9 +109,11 @@ compares two versions names `diff -ru`. Before any project sees the change:
 ### Research mode
 
 The human says that a direction is being tried out. Its changes then go on one branch, which one
-project runs, and each is one commit with its reason: no gate, comparison or release for each. What
-the project shows is brought back into the branch at once. When the human says that the trial is
-over, the whole branch passes sections 4 and 5 as one change; until then nothing of it is merged.
+project runs, and each is one commit with its reason: no gate, comparison or release for each.
+Before the first of them the issue is filed and `unseen.py --write` is run. The project has the
+branch checked out in its submodule; `update.sh` does not bring one. What the project shows is
+brought back into the branch at once. When the human says that the trial is over, the whole branch
+passes sections 4 and 5 as one change; until then nothing of it is merged.
 
 ### 5. Measure before and after
 

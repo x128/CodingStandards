@@ -41,12 +41,13 @@ def files_at(commit):
 
 
 class Requirement:
-    def __init__(self, path, section, title, lines):
-        self.path, self.section, self.title = path, section, title
+    def __init__(self, path, section, title, lines, shared):
+        self.path, self.section, self.title, self.shared = path, section, title, shared
         body = "\n".join(lines).strip()
         found = re.match(rf"`({IDENTIFIER})`\s*\n?", body)
         self.id = found[1] if found else None
         body = body[found.end():] if found else body
+        body = re.sub(r"^(- \*\*[^*]+\*\*: .*(?:\n  .*)+)$", lambda m: " ".join(m[1].split()), body, flags=re.M)
         self.fields = dict(re.findall(r"^- \*\*([^*]+)\*\*: (.*)$", body, re.M))
         self.media = [
             (posixpath.normpath(posixpath.join(posixpath.dirname(path), tag_value(tag, "src"))), tag_value(tag, "alt"))
@@ -56,10 +57,16 @@ class Requirement:
         self.text = re.sub(r"<(img|br)[^>]*>\n?", "", body).strip()
 
     def serves(self):
-        return re.findall(IDENTIFIER, self.fields.get("Serves", ""))
+        return list(dict.fromkeys(self.shared + re.findall(IDENTIFIER, self.fields.get("Serves", ""))))
+
+    def has_reason(self):
+        own = self.fields.get("Serves", "").strip("` ")
+        return own not in ("not known", "nothing above") and bool(own or self.shared)
 
     def compared(self):
-        return "\n".join([self.title, *(f"{k}: {v}" for k, v in sorted(self.fields.items())), self.text])
+        return "\n".join([self.title, *(f"{k}: {v}" for k, v in sorted(self.fields.items())),
+                          *(["Section serves: " + ", ".join(self.shared)] if self.shared else []), self.text,
+                          *(f"Picture: {alt}" for _, alt in self.media)])
 
 
 def tag_value(tag, name):
@@ -81,10 +88,13 @@ def parse(path, text):
             sections[-1][2].append(current)
         else:
             (current[1] if current else sections[-1][1]).append(line)
-    return title, [
-        (name, "\n".join(intro).strip(), [Requirement(path, name, head, body) for head, body in items])
-        for name, intro, items in sections
-    ]
+    out = []
+    for name, intro, items in sections:
+        intro = "\n".join(intro).strip()
+        group = re.search(r"^- \*\*Serves\*\*: (.*(?:\n  .*)*)$", intro, re.M)
+        shared = re.findall(IDENTIFIER, group[1]) if group else []
+        out.append((name, intro, [Requirement(path, name, head, body, shared) for head, body in items]))
+    return title, out
 
 
 def load(files):
@@ -193,18 +203,29 @@ a{color:var(--link)}.links{font-size:14px;color:var(--soft)}code{font-size:.88em
 @media(max-width:760px){article.with{grid-template-columns:minmax(0,1fr)}h2{margin-top:48px}}"""
 
 
+def check(page, blobs, pages, known):
+    levels = {name.split(".")[0] for name in known}
+    above = {"policy": {"goal"}, "feature": {"goal", "policy"}, "design": {"goal", "policy", "feature"},
+             "requirement": {"goal", "policy", "feature", "design"}}
+    for _, sections in pages.values():
+        for name, _, items in sections:
+            for r in items:
+                level = (r.id or "").split(".")[0]
+                if (level in above and levels & above[level] and name != "Dropped"
+                        and r.fields.get("Status") != "dropped" and not r.has_reason()):
+                    page.faults.append(f"no reason above it: {r.id}")
+    texts = "\n".join(b.decode() for p, b in blobs.items() if p.endswith(".md"))
+    for name in sorted(set(re.findall(rf"`({IDENTIFIER})`", texts)) - set(known)):
+        page.faults.append(f"no such requirement: {name}")
+
+
 def whole(page, blobs, pages, known):
     served, out, nav = {}, [], []
     for title, sections in pages.values():
         for name, intro, items in sections:
-            group = re.search(r"^- \*\*Serves\*\*: (.*)$", intro, re.M)
             for r in items:
-                for upper in r.serves() + (re.findall(IDENTIFIER, group[1]) if group else []):
+                for upper in r.serves():
                     served.setdefault(upper, []).append(r.id)
-            page.faults.extend(
-                f"no reason above it: {r.id}" for r in items
-                if r.id and not r.id.startswith("goal.") and r.fields.get("Status") != "dropped" and name != "Dropped"
-                and not r.serves() and not group)
     for number, (path, (title, sections)) in enumerate(pages.items()):
         level = re.search(r"/(L\d)-", path)
         label = f"{level[1]} {title}" if level else title
@@ -214,9 +235,6 @@ def whole(page, blobs, pages, known):
             out.append(f'<p class="section">{html.escape(name)}</p>' if name else "")
             out.append(blocks(intro, known))
             out.extend(page.item(r, blobs, known, served) for r in items)
-    texts = "\n".join(b.decode() for p, b in blobs.items() if p.endswith(".md"))
-    for name in sorted(set(re.findall(rf"`({IDENTIFIER})`", texts)) - set(known)):
-        page.faults.append(f"no such requirement: {name}")
     return nav, out
 
 
@@ -251,6 +269,7 @@ def main():
     if not os.path.isdir(ROOT):
         sys.exit("no requirements/ here: run it from the project's root")
     page, new = Page(options.out), load(files_now())
+    check(page, *new)
     nav, body = changes(page, load(files_at(options.since)), new) if options.since else whole(page, *new)
     title = html.escape(options.title or ("Changes in the requirements" if options.since else "Requirements"))
     with open(os.path.join(options.out, "index.html"), "w") as file:
