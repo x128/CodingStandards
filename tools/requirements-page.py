@@ -50,11 +50,16 @@ class Requirement:
         body = re.sub(r"^(- \*\*[^*]+\*\*: .*(?:\n  .*)+)$", lambda m: " ".join(m[1].split()), body, flags=re.M)
         self.fields = dict(re.findall(r"^- \*\*([^*]+)\*\*: (.*)$", body, re.M))
         self.media = [
-            (posixpath.normpath(posixpath.join(posixpath.dirname(path), tag_value(tag, "src"))), tag_value(tag, "alt"))
+            (self.place(tag_value(tag, "src")), tag_value(tag, "alt"))
             for tag in re.findall(r"<img[^>]*>", body)
         ]
         body = re.sub(r"^- \*\*(Status|Serves|Decided by)\*\*: .*\n?", "", body, flags=re.M)
-        self.text = re.sub(r"<(img|br)[^>]*>\n?", "", body).strip()
+        self.in_table = {self.place(tag_value(tag, "src")) for row in re.findall(r"^\|.*$", body, re.M)
+                         for tag in re.findall(r"<img[^>]*>", row)}
+        self.text = re.sub(r"^(\|.*)$|<(?:img|br)[^>]*>\n?", lambda m: m[1] or "", body, flags=re.M).strip()
+
+    def place(self, source):
+        return posixpath.normpath(posixpath.join(posixpath.dirname(self.path), source))
 
     def serves(self):
         return list(dict.fromkeys(self.shared + re.findall(IDENTIFIER, self.fields.get("Serves", ""))))
@@ -171,7 +176,8 @@ class Page:
     def head(self, r, label=""):
         status = r.fields.get("Status", "")
         badge = f'<span class="{STATUS.get(status, "later")}">{html.escape(status)}</span>' if status else ""
-        by = "<span>decided by agent</span>" if r.fields.get("Decided by", "").startswith("agent") else ""
+        by = r.fields.get("Decided by", "")
+        by = f"<span>decided by {html.escape(by)}</span>" if by.startswith("agent") else ""
         return f'<h3>{html.escape(r.title)}</h3><p class="marks">{label}{badge}{by}<code>{r.id or ""}</code></p>'
 
     def item(self, r, blobs, known, served):
@@ -179,9 +185,12 @@ class Page:
         down = [inline(f"`{i}`", known) for i in served.get(r.id, [])]
         links = (f"<p class=links>Serves: {', '.join(up)}</p>" if up else "") + (
             f"<p class=links>Served by: {', '.join(down)}</p>" if down else "")
-        media = "".join(self.picture(p, a, blobs) for p, a in r.media)
+        shown = {p: self.picture(p, a, blobs) for p, a in r.media}
+        media = "".join(picture for p, picture in shown.items() if p not in r.in_table)
+        text = blocks(re.sub(r"<img[^>]*>", lambda m: f"\0{r.place(tag_value(m[0], 'src'))}\0", r.text), known)
+        text = re.sub("\0(.*?)\0", lambda m: shown.get(html.unescape(m[1]), ""), text)
         return (f'<article id="{(r.id or "").replace(".", "-")}" class="{"with" if media else ""}"><div>{self.head(r)}'
-                f'{blocks(r.text, known)}{links}</div>{f"<figure>{media}</figure>" if media else ""}</article>')
+                f'{text}{links}</div>{f"<figure>{media}</figure>" if media else ""}</article>')
 
 
 STYLE = """:root{color-scheme:light dark;--bg:light-dark(#fff,#1c1d1f);--ink:light-dark(#17191c,#eceded);--soft:light-dark(#585e66,#aab0b8);--line:light-dark(#d9dce0,#3a3d42);--link:light-dark(#1a5bc4,#8ab6ff)}
@@ -198,7 +207,7 @@ article.with{grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);align-items:sta
 img{display:block;max-width:100%;height:auto;border-radius:6px}.marks{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:13px;color:var(--soft);margin:4px 0 8px!important}
 .wait{color:light-dark(#8a5300,#f0c25a);font-weight:600}.gone{color:light-dark(#b3261e,#ff9a92);font-weight:600}
 a{color:var(--link)}.links{font-size:14px;color:var(--soft)}code{font-size:.88em;overflow-wrap:anywhere}
-.wide{overflow-x:auto;margin:12px 0}table{border-collapse:collapse;font-size:14px}th,td{text-align:left;vertical-align:top;padding:6px 14px 6px 0;border-bottom:1px solid var(--line);min-width:90px}
+.wide{overflow-x:auto;margin:12px 0}table{border-collapse:collapse;font-size:14px}th,td{text-align:left;vertical-align:top;padding:6px 14px 6px 0;border-bottom:1px solid var(--line);min-width:90px}td img{width:260px;max-width:none}
 .words{white-space:pre-wrap;max-width:80ch;margin-top:8px}ins{background:light-dark(#d2f0dc,#164a2c);text-decoration:none}del{background:light-dark(#fbd9d6,#5c2320)}
 @media(max-width:760px){article.with{grid-template-columns:minmax(0,1fr)}h2{margin-top:48px}}"""
 

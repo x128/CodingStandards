@@ -21,17 +21,19 @@ The steps go in this order. Each ends with its result written into `requirements
 
 ### 1. The screens and their states
 
-Read the requirements of the feature up to the goals. Write a requirement for each screen: a row for
-each state of it — the usual one, empty, loading, each failure, the longest text, the narrowest
-window, each theme and language — with the requirement the state comes from. A state that no
-requirement names is written into the one it belongs to. What is not known yet has the status
-`waiting for an answer`.
+Read the requirements of the feature up to the goals. Each screen gets a requirement of its own
+beside those of the behaviour it shows, with a table: the state, the requirement it comes from, its
+sample. The states are those the platform has: the usual one, empty, loading, each failure, the
+longest text, the narrowest window, each theme and language. A state that no requirement names is
+written into the one it belongs to; a theme or a text size the platform brings is a rule of the
+design system. What is not known yet has the status `waiting for an answer`.
 
 ### 2. What decides the look
 
 In this order: the requirements, the product as it is, the rules of its platform. Then load a skill
-of visual design — `frontend-design`, or another the session has — and work by its process. Where
-none is found, say so and how to add one, and wait: a design made without one is not shown.
+of visual design — `frontend-design`, or another the session has, listed or in its folders of
+skills — and work by its process. Where none is found, say so and how to add one, and wait: a design
+made without one is not shown.
 
 ### 3. The direction is the user's
 
@@ -49,7 +51,8 @@ so, and is made again by the same script when they choose another.
 ### 4. Components
 
 Everything on the screens is made of components, each in
-`requirements/L1-design-system/design-system.md` with its picture:
+`requirements/L1-design-system/design-system.md` with its picture. It has an id, a status and
+**Serves** as every requirement has, and says:
 
 | What | Says |
 |---|---|
@@ -82,8 +85,8 @@ is written as a point of the requirement. What a picture settles is not put into
 
 ### 7. The check, before the user sees it
 
-- Text is readable on its real ground (4.5:1, 3:1 from 24 px); nothing is cut or overlaps, in the
-  narrowest window and the longest language.
+- Text is readable on its real ground (4.5:1; 3:1 from 24 px or points); nothing is cut or overlaps,
+  in the narrowest window and the longest language.
 - Every picture was opened and looked at in full size: a font draws the letters of each language as
   its readers write them, and no sign is broken.
 - Every state has its picture, every feature seen on a screen its recording, and the source does
@@ -91,7 +94,8 @@ is written as a point of the requirement. What a picture settles is not put into
 - A fresh agent gets `requirements/` alone, without `mockups/` and without this conversation. It
   writes how it would build each screen, and lists every place where it had to decide something
   itself. Each is settled in the requirements, and a fresh one is asked again, until the list has
-  nothing the user would notice.
+  nothing the user would notice. Where no agent can be started, its assignment is written and the
+  user told: nothing becomes `agreed` before it has run.
 
 ### 8. Agreement
 
@@ -108,9 +112,10 @@ control the platform draws itself — is a point of the screen's requirement.
 
 ## Where the user looks
 
-With the tools of Claude Design (artifacts) in the session, the components are published as a design
-system and the samples with the model as a canvas made from it. It is a copy for looking: what the
-user changes there is written into the requirements before anything else is made.
+With the tools of Claude Design (artifacts) in the session, and where the user wants to look there,
+the components are published as a design system and the samples with the model as a canvas made from
+it. It is a copy for looking: what the user changes there is written into the requirements before
+anything else is made.
 
 ## Allowed Prompts
 - Read the project and the standards; write `requirements/` and `mockups/`

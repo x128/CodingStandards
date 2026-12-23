@@ -125,7 +125,8 @@ The owner of the books records which book went to which friend while the friend 
   mean.
 - What you decided yourself, where nobody had said, is `agreed` and marked in the requirement
   itself, except a goal, a guessed reason and the look, which wait for the user:
-  `Decided by: agent`, or the mark the project already uses.
+  `Decided by: agent`, or the mark the project already uses; `Decided by: agent, points 4–9` where
+  only those are yours.
 - A question that cannot be asked now is written into the task that waits on it, with the answer you
   would choose; what waits for it has `Status: waiting for an answer`: of a requirement the user
   stated themselves, only its reason.
