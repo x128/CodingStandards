@@ -82,7 +82,7 @@ For each thing the user does, ask: from the pictures and the words, could two de
 differ in a way the user would notice? Where they could — a gesture two parts could take, a second
 tap before the first is done, what the search counts as a match, what stays in place, an order of
 events — the working model shows it, and what it settled is written as a point of the requirement.
-What a picture settles is not put into it.
+What a picture settles, or a page cannot show, is not put into it.
 
 ### 7. The check, before the user sees it
 
@@ -94,10 +94,10 @@ What a picture settles is not put into it.
   nothing that no requirement says.
 - A fresh agent gets `requirements/` alone, without `mockups/` and without this conversation. It
   writes how it would build each screen, and lists every place where it had to decide something
-  itself. What a user would notice is settled in the requirements, and a fresh one is asked again,
-  until nothing of ordinary use is left; a feature that turned out to be missing is a question to
-  the user. Where no agent can be started, its assignment is written and the user told: nothing
-  becomes `agreed` before it has run.
+  itself, each marked as ordinary use or rare. What a user would notice is settled in the
+  requirements, and a fresh one is asked again, until nothing of ordinary use is left; a feature
+  that turned out to be missing is a question to the user. Where no agent can be started, its
+  assignment is written and the user told: nothing becomes `agreed` before it has run.
 
 ### 8. Agreement
 
@@ -110,7 +110,7 @@ screen can start.
 
 The requirements. The components are built under their names there. An end-to-end test takes each
 state in the product and compares it with its sample; what may differ — the smoothing of the text, a
-control the platform draws itself — is a point of the screen's requirement.
+control the platform draws itself — is said once for all screens.
 
 ## Where the user looks
 
