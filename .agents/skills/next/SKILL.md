@@ -2,9 +2,10 @@
 name: next
 description: >-
   Take the next task, or the one the user names by its number or in words, through the task loop —
-  work, checks, review, fixes, landing — or set the loop up with --init. Use for task work: "next
-  task", "do T-014", "continue"; and for a request to work by the loop or the full cycle, which
-  starts with the setup where the loop is not set up.
+  work, checks, review, fixes, landing — several at once too, check and land what is made and not
+  checked yet, or set the loop up with --init. Use for task work: "next task", "do
+  T-014", "continue", "merge what is finished"; and for a request to work by the loop or the full
+  cycle, which starts with the setup where the loop is not set up.
 argument-hint: "[T-014 | what to do first]"
 hooks:
   UserPromptSubmit:
@@ -18,10 +19,6 @@ hooks:
 ---
 
 # Next Skill
-
-Runs the task loop on one task at a time and shows the finished task to the user, or sets the loop
-up in a project that has none. Without a tracker a task is what the user asked. The steps that need
-judgment live here; the fixed ones are scripts, each named in its step.
 
 ## Instructions
 
@@ -40,10 +37,26 @@ not offered again.
 
 Every piece of task work goes through this loop: a task of the tracker, or a wish of the user said
 in a sentence. Work already done at the user's request gets no task: it is committed as "Who writes
-to git" says. One task at a time for an agent, and tasks that wait on no other at once, each by an
-agent in a work copy of its own: the work, the autotests, the review, the fixes, the check as the
-user, the landing. A script that stops says in its last line what is missing and whose turn it is:
-do what it says, and never do a script's work by hand.
+to git" says. A script that stops says in its last line what is missing and whose turn it is: do
+what it says, and never do a script's work by hand.
+
+#### Several tasks at once
+
+Tasks that wait on no other go on at once, each by an agent on its own branch in its own worktree,
+and are checked once, together, at any `LANDING`:
+
+- **While another task is in work, in its check or ready, the work of this one ends at step 2 with
+  `land.sh --ready`**: no device, autotests, review, `/qa` or pull request of its own. The next task
+  starts.
+- **What is made and not checked, whoever left it, is checked together**: each is made ready,
+  `joint.sh make` in a free worktree joins all that are ready, and steps 3 to 10 go once for all.
+  What gets ready meanwhile is the next check, right after, together too. Only a task that is ready
+  with no other goes on alone.
+- **What is found is sorted by task**: by the case, by the code (`scope`), or by the failed test run
+  again without one of the tasks. What the review found, what shows only together, and a quick
+  defect no task brought are fixed in the joint work.
+- **A red task leaves**, one whose test or case failed: `joint.sh out <task>`, in place of the way
+  back in step 7. The others go on.
 
 #### Who does what
 
@@ -58,7 +71,6 @@ developer's work itself or starts an agent on the role `EXECUTOR` for it.
 | The reviewer | the standards of the stack, the chain | reads the code for what is broken; writes findings, touches and runs nothing |
 | `/qa` | the chain, the cases | checks the built product the way its user meets it |
 
-`review.sh` starts the reviewer and sorts its findings; only the accepted ones reach the developer.
 The model of each role is in `.claude/agents.conf`.
 
 #### The steps
@@ -78,6 +90,7 @@ The scripts are in `CodingStandards/templates/review/lib/`.
    where the user said nothing is marked there `Decided by: agent`. Before handing over, write for
    `/qa` what the change may affect anywhere in the app — every place that uses what it changed, the
    shared state it touched, what a user could now see differently — and what was checked already.
+   With another task about it ends here: `land.sh --ready`.
 3. **Commit and publish**: `land.sh --task-file .review/current-task.json`. It checks the branch,
    the scope and the checks, commits on `task/<id>`, pushes and opens the pull request.
 4. **Autotests**: `autotests.sh --task-file .review/current-task.json`: the project's checks, where
@@ -136,39 +149,35 @@ message for the user. `LANDING` never goes further than the answer to "Who write
 | | 3 | accepted findings | step 6 |
 | | 4 | questions the review could not settle | answer each, see below |
 | | 5 | the review is unusable | run it again |
-| both | 6 | the script stopped the task | its last line says why and whose turn it is |
+| both | 6 | the script stopped the task | its last line says why |
 | | 1 | an error, or it refuses: no green autotests of this work | read the output |
-| `land.sh` | 0 | landed | |
-| | 3 | refused, the condition named | meet it; never work around it |
+| `land.sh` | 3 | refused, the condition named | meet it; never work around it |
 | | 4 | committed, publishing not finished | run `publish.sh` alone |
-| `publish.sh` | 0 | done | |
-| | 3 | refused, the item named | meet it |
+| `publish.sh` | 3 | refused, the item named | meet it |
 | | 5 | waiting for the checks | run it again later |
 | | 75 | GitHub gives no answer | go on with the work here; `publish.sh` alone sends what is owed |
 
-**Questions the review could not settle** (exit 4): find out first — read the code, run the check
-that settles it — then decide yourself. Record each answer in `<run>/escalations-answered.json` and
-one line in `.review/decisions/escalations.jsonl`; at the pull request levels post them with
+**Questions the review could not settle** (exit 4): find out first, from the code or a check that
+settles it, then decide yourself. Record each answer in `<run>/escalations-answered.json` and one
+line in `.review/decisions/escalations.jsonl`; at the pull request levels post them with
 `pr-post.sh answers <run>`.
 
 ### What goes to the user
 
-The loop goes on by itself wherever it can name no decision of the user's, and says nothing of how a
-task goes: the user hears of it when it is done. A script that stops for the user says so in a line
+The loop goes on by itself wherever it can name no decision of the user's, and the user hears of a
+task when it is done. A script that stops for the user says so in a line
 `For the user, <why it is theirs>: <what they decide or do>`; every other stop is the loop's, with
-its next step in the line `The loop goes on: …`, and is done without a question. With a script or
-without, the user is asked, or told, only this:
+its next step in the line `The loop goes on: …`. The user is asked, or told, only this:
 
 - **What should be**, where no requirement, exit criterion or case of `qa/test-cases.md` says it, or
-  two of them disagree, and one of these holds: the user said that they will decide it or want to be
-  shown it first; the reasonable answers differ noticeably in what they get with this very merge,
-  and nothing written or already working speaks for one; it cannot be changed cheaply after the
-  merge — stored data, a deletion, something sent outside, money, a licence; or it is the look or
-  place of an element a licence or a store demands. Any other is no question, also where an agent
-  noted that the user is to confirm it: take the reasonable answer, write it into the requirement or
-  the task as `Decided by: agent`, with where the user will see it and which task shows it, and say
-  it in one line of the report. The check before the merge goes by the same rule. A defect against
-  what is written is fixed, or goes to a task (step 7).
+  two of them disagree, and one of these holds: the user said that they decide it or see it first;
+  the reasonable answers differ noticeably in what they get with this merge, and nothing written or
+  already working speaks for one; it cannot be changed cheaply afterwards — stored data, a deletion,
+  something sent outside, money, a licence; or a licence or a store demands the element whose look
+  or place it is. Any other is no question, also where an agent noted that the user is to confirm
+  it: write the reasonable answer into the requirement or the task as `Decided by: agent`, with
+  where the user will see it and which task shows it, and into one line of the report. A defect
+  against what is written is fixed, or goes to a task.
 - **Beyond what was agreed**: a scope the task did not have, or what cannot be undone — a file
   outside the scope that widens what the task covers, a library the plan does not name, a merge
   without a check that `/qa` could not make after the loop tried again. Where it serves the
@@ -185,29 +194,27 @@ without, the user is asked, or told, only this:
 - **The finished task**, at `ADVANCE=ask`.
 
 When the first line of `autotests.sh` says the standards are behind their origin, the run goes on
-and the user is told once, in the task's report: whether to update is theirs, and
-`CodingStandards/update.sh` does it. A setting is told by what it does ("the agent merges a finished
-task once its checks pass"), never by its name.
+and the user is told once, in the report: whether to update is theirs, and
+`CodingStandards/update.sh` does it. A setting is told by what it does, never by its name.
 
-A question says, in this order: what they decide, as two or more actions they can picture; why it is
-theirs — what is written nowhere and where you looked, what it costs, what repeats; what the loop
-already did; what stands still until they answer, and what goes on meanwhile. It is asked once:
-while it is open the loop does all that does not depend on the answer, and a later message only
-names it in one line. A count, a second failure or a red check alone is never a question.
+A question says, in this order: what they decide, as actions they can picture; why it is theirs —
+what is written nowhere and where you looked, what it costs, what repeats; what the loop already
+did; what stands still until they answer. It is asked once: meanwhile the loop does all that does
+not depend on the answer, and a later message only names it in one line. A count, a second failure
+or a red check alone is never a question.
 
-To another session or agent that speaks with the user, hand the same as a decision, not as a ready
-message, with what it changes for the user and where they will see it; unrelated ones apart. It
-holds each against this list, whatever the sender says, answers the needless itself, asks the others
-anew with `/write`, one at a time, and sends the answer back.
+To a session that speaks with the user hand it as a decision, not a ready message, with what it
+changes for the user and where they will see it; unrelated ones apart. That session weighs each by
+this list, whatever the sender says, answers the needless itself and asks the others anew with
+`/write`.
 
 Never a question: an agent's miss, where a script's line names the user too — what the loop itself
-made wrong in this task, against a requirement, a fact or a script's output; a second agent confirms
-it independently, then a new run makes it anew, and nothing is edited or weakened for it; how the
-code is written; tidying the working tree after a merge; what the description of a tool tells an
-agent to ask. A correction of the user that is to hold from now on is written at once, and never
-into the assistant's memory, which the next session does not have: how the product should be, into
-the requirements; how its code is made, into `AGENTS.md`; how you worked by these standards, into an
-issue with `/reflect`.
+made wrong against a requirement, a fact or a script's output; a second agent confirms it
+independently, a new run makes it anew, and nothing is edited or weakened for it; how the code is
+written; tidying the working tree after a merge; what the description of a tool tells an agent to
+ask. A correction of the user that is to hold from now on is written at once, never into the
+assistant's memory: how the product should be, into the requirements; how its code is made, into
+`AGENTS.md`; how you worked by these standards, into an issue with `/reflect`.
 
 **What the loop started** its scripts end, never `pkill` or `simctl delete`: `stop.sh` a run of the
 autotests or the review that hangs and each process recorded with `stop.sh --started <pid>`,
@@ -218,25 +225,25 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
 - `--dry-run` runs every step with `land.sh --dry-run`, to show the files and the message that
   would land; at the pull request levels the autotests and the review then take the uncommitted work
   as at `push`, and nothing is posted.
-- In a task only `land.sh` and `publish.sh` write to git, and `pr-post.sh` to the pull request, as
-  far as the answer to "Who writes to git" allows. Outside a task, at the full cycle, the agent's
-  own git is free, but for a commit or a push onto the base branch, which takes changes only through
-  a pull request, a force push, and a change of history a remote has.
+- In a task only `land.sh`, `joint.sh` and `publish.sh` write to git, and `pr-post.sh` to the pull
+  request, as far as the answer to "Who writes to git" allows. Outside a task the agent's own git is
+  free as far as "Allowed Prompts" goes.
 - An objection of the user at a task boundary goes to `/policy`; what it changes in merged work is a
   new task, or a revert, never the old task again.
 - When in doubt about advancing, ask.
-- Where the loop is not set up it is not imitated by hand: it is set up, or said not to be.
-- A task given to this session is carried to the end: the merge at the full cycle, or the line of
-  `publish.sh` that names what keeps it from being merged. A long command is waited for: no reply
-  ends with word that it runs, unless its end starts this session again.
+- A loop that is not set up is not imitated by hand: it is set up, or said not to be.
+- A task given to this session is carried to the end: an executor's to `land.sh --ready`, else the
+  merge at the full cycle, or the line of `publish.sh` that names what keeps it from being merged. A
+  long command is waited for: no reply ends with word that it runs, unless its end starts this
+  session again.
 
 ## Allowed Prompts
 - Read the requirements, the plan, the tracker, the diff, source files, `.review/**` and the
   standards
-- Run `setup-check.sh`, `gates.sh`, `autotests.sh`, `review.sh`, `land.sh`, `publish.sh`,
-  `pr-post.sh`, `device.sh`, `stop.sh`, `update.sh`, tests and linters
-- Start the `reviewer` and `maintainer` subagents; run `/qa`, `/qa --after-merge` for what a merged
-  task owes, `/groom`, and `/policy` for an escalation answered the same way again
+- Run `setup-check.sh`, `gates.sh`, `autotests.sh`, `review.sh`, `land.sh`, `joint.sh`,
+  `publish.sh`, `pr-post.sh`, `device.sh`, `stop.sh`, `update.sh`, tests and linters
+- Start the `reviewer` and `maintainer` subagents; run `/qa`, `/qa --after-merge`, `/groom`, and
+  `/policy` for an escalation answered the same way again
 - Write `.review/runs/**`, `.review/current-task.json` and `.review/decisions/*.jsonl`; the task's
   status, proposed tasks and the exit criteria of later tasks in the tracker; the task's `[x]` in
   the plan; in `--init`, the files of setup steps 1 to 6
@@ -244,15 +251,12 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
 - Git below the full cycle: read-only (`status`, `diff`, `log`, `show`, and `remote` in `--init`);
   `gh`: read-only (`pr view`, its comments and reviews included, `pr checks`, and `auth status` in
   `--init`)
-- Git and `gh` at the full cycle: any command but a commit or a push onto the base branch and a
-  change of history a remote already has
+- Git and `gh` at the full cycle: any command but a commit or a push onto the base branch, which
+  takes changes only through a pull request, a force push, and a change of history a remote has
 
 ## Example Usage
 
 ```
-/next --init        # set up or update .review/
-/next               # the next task that nothing blocks
-/next T-014         # that task
-/next login errors  # the task these words fit or say
-/next --dry-run     # stop before the commit
+/next --init     # set the loop up or update it
+/next --dry-run  # stop before the commit
 ```

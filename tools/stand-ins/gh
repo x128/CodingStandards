@@ -282,6 +282,9 @@ case "$1 $2" in
     flag --json "$@" >/dev/null ||
       { printf '%s' "$checks" | jq -r '.[] | "\(.name)\t\(.bucket)"'; exit 0; }
     printf '%s' "$checks" | fields "$@" ;;
+  "pr close")
+    [ -n "$(find_pr "$3")" ] || exit 1
+    set_pr "$(find_pr "$3" | jq -r .number)" '.state = "CLOSED"' ;;
   "pr merge")
     [ ! -e "$GH_STATE/refuses-merge" ] ||
       { echo "the base branch policy prohibits the merge" >&2; exit 1; }
