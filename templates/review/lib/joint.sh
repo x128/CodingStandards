@@ -80,7 +80,7 @@ undo_by_commit() {
   # What was mended on the joint branch is on no branch of a single task.
   mended="$(git log --reverse --format='%H %h %(trailers:key=Task-Id,valueonly,separator=%x2C)' \
     "$brought..HEAD" | while read -r commit short id; do
-      [ "$id" != "$JOINT" ] || [ -z "$(git diff-tree --no-commit-id --name-only -r "$commit")" ] \
+      [ "$id" != "$JOINT" ] || [ -z "$(names_of_commit "$commit")" ] \
         || printf '%s ' "$short"
     done)"
   [ -z "$mended" ] || MENDED="in the commits $mended"
@@ -277,7 +277,7 @@ for file in "$STATE"/todo/*.json; do
     continue
   }
   git merge -q --no-ff -m "$id joined" -m "Joined-Task: $id" "$head" >/dev/null 2>&1 || {
-    CONFLICT="$(git -c core.quotePath=false diff --name-only --diff-filter=U)"
+    CONFLICT="$(changed_names --diff-filter=U)"
     [ -n "$CONFLICT" ] || { echo "$id could not be merged; git merge $head says why" >&2; exit 1; }
     printf '%s\n' "$CONFLICT" | while IFS= read -r name; do
       if marked "$name"; then printf 'marks\t%s\n' "$name"; else printf 'none\t%s\n' "$name"; fi
