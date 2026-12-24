@@ -9052,6 +9052,12 @@ echo edit >>"$paths/.claude/skills/τεστ/SKILL.md"
 setup_check "an edited skill is found by its real name" 3 \
   ".claude/skills/τεστ/SKILL.md is not committed" "$paths"
 (
+  cd "$paths" && git add .claude/skills/τεστ/SKILL.md \
+    && cp .claude/skills/next/SKILL.md .claude/skills/τεστ/SKILL.md
+) || fail_setup "staged edit with a restored working copy"
+setup_check "the next commit would still change the skill" 3 \
+  ".claude/skills/τεστ/SKILL.md is not committed" "$paths"
+(
   cd "$paths" && git mv .claude/skills/next .claude/skills/moved \
     && cp -R .claude/skills/moved .claude/skills/next
 ) || fail_setup "replace a renamed skill"
