@@ -11,11 +11,15 @@ from pathlib import Path
 def renamed_task():
     """Rename only the command in the current dispatcher, independent of adjacent lines."""
     source = (Path(__file__).resolve().parents[1] / "templates/review/lib/number.sh").read_text()
-    broken, count = re.subn(r"(?m)(^[ \t]*|(?<=\|))1:task(?=[|)])", r"\g<1>1:tasks", source)
+    label = r"(?m)(^[ \t]*|\|[ \t]*)1:task(?=[ \t]*[|)])"
+    broken, count = re.subn(label, r"\g<1>1:tasks", source)
     if count != 1:
-        raise ValueError("number.sh: expected exactly one task command to rename")
-    # Keep the singular internal file kind without a literal command the checker could match.
-    return source, broken.replace("numbers_file task)", 'numbers_file "${1%s}")')
+        # broken() reports an unmatched fixture without preventing the other checks.
+        return "", ""
+    # The text checker also sees a literal helper argument as a command. Keep
+    # passing the same singular kind inside the renamed command.
+    argument = r"""(\$\([\w-]+[ \t]+)(?:task|'task'|"task")(?=[ \t]*\))"""
+    return source, re.sub(argument, r'\1"${1%s}"', broken)
 
 
 FAULTS = {
