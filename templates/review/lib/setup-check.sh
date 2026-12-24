@@ -125,7 +125,10 @@ if landing_publishes "$LEVEL"; then
     || printf '\0')
   while IFS= read -r -d '' path; do
     [ -n "$path" ] && changed+=("$path") || missing "cannot check changes to $SKILLS"
-  done < <(changed_names_z HEAD -- "$SKILLS" || printf '\0')
+  done < <(
+    # A staged edit can be hidden by restoring only the working copy.
+    changed_names_z --cached HEAD -- "$SKILLS" && changed_names_z -- "$SKILLS" || printf '\0'
+  )
 fi
 contains_path() {
   local wanted="$1" path
