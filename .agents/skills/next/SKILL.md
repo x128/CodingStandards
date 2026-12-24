@@ -57,9 +57,10 @@ The scripts are in `CodingStandards/templates/review/lib/`.
 
 1. **Take the task** by number. For a request in words, prioritize matching open tasks or use the
    request itself as task and exit criteria. Without either, take the first highest-priority
-   unblocked open task. Before an epic's first task, `/groom` it. Write `.review/current-task.json`
-   with `id`, `title`, `category`, `scope` (allowed code, test and `requirements/` paths) and
-   `exit_criteria`.
+   unblocked open task. Before an epic's first task, `/groom` it. A task that builds a screen whose
+   look is not `agreed` in `requirements/` waits: `/ui-design` first. Write
+   `.review/current-task.json` with `id`, `title`, `category`, `scope` (allowed code, test and
+   `requirements/` paths) and `exit_criteria`.
 2. **Work** within scope after reading task requirements and stack rules in
    `CodingStandards/standards/checklists/`. Ask before touching files outside scope. Update
    `requirements/` with the code, numbering and testing each point. Mark choices the user left open

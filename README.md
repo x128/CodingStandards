@@ -155,6 +155,7 @@ CodingStandards/
 │       ├── system-analyst/
 │       ├── test/
 │       ├── theory/
+│       ├── ui-design/
 │       └── write/
 ├── .claude/
 │   ├── hooks/             # what holds the sessions that change this repository
@@ -169,6 +170,7 @@ CodingStandards/
 │   └── qa/
 └── tools/
     ├── mdwrap.py
+    ├── requirements-page.py  # one page of a project's requirements, or of what changed in them
     ├── acts.sh            # whether what the standards promise acts in the projects
     ├── evals/             # what agents do with the standards, on kept cases
     └── release.sh

@@ -19,6 +19,7 @@ it.
 | [next](./next/SKILL.md) | `/next`, `/next T-014`, `/next <words>` | Take the next task, that one, or what the words say, through the task loop; or set the loop up |
 | [new-project](./new-project/SKILL.md) | `/new-project` | Plan a new project before any code: questions, requirements, plan, tracker, AGENTS.md |
 | [system-analyst](./system-analyst/SKILL.md) | `/system-analyst` | Write, restore and sort out the requirements of a project on any level |
+| [ui-design](./ui-design/SKILL.md) | `/ui-design` | Write the requirements for how the screens look, before they are built: the direction the user chooses, the components, the screens with a sample of every state |
 | [groom](./groom/SKILL.md) | `/groom` | Groom an epic before its work starts, or after a change the plan rests on: its tasks and their exit criteria, with the user |
 | [policy](./policy/SKILL.md) | `/policy` | Turn a disagreement with the task loop into a rule or setting of the project |
 | [self-improve](./self-improve/SKILL.md) | `/self-improve` | Change these standards by evidence, in their own repository: an issue, its cause asked anew, the change measured before and after |
