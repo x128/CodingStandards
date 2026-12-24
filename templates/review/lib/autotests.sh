@@ -140,8 +140,12 @@ e2e_of_work() {
   export E2E_EXTENT E2E_AFFECTS
   if [ "$(jq -r '.extent' <<<"$E2E_EXTENT")" = area ]; then
     mode=area
+    if batch_task "$TASK_FILE"; then
+      echo "── e2e: changed behaviour, full regression after merge"
+    else
     jq -r '"── e2e: the area alone — \(.lines) line(s) of the app changed since a whole set "
       + "passed, fewer than \(.after)"' <<<"$E2E_EXTENT"
+    fi
   else
     jq -r '"── e2e: the whole set — \(.why)"' <<<"$E2E_EXTENT"
   fi
@@ -169,7 +173,12 @@ case "$E2E_TRIES" in
 esac
 # The extent of the tests, for a task: {extent: area | whole, why, …} (e2e_extent, common.sh).
 E2E_EXTENT=null
-[ -z "$TASK_ID" ] || E2E_EXTENT="$(e2e_extent "$REVIEW_DIR/land.conf" "$WORK_TREE")" || exit 1
+if [ -n "$PR_URL" ] && batch_task "$TASK_FILE" && harness_takes_tests; then
+  E2E_EXTENT="$(jq -c '{extent:"area",why:"regression after merge",
+    needs_test:(.category == "feature" or ((.affects // []) | length) > 0)}' "$TASK_FILE")" || exit 1
+elif [ -n "$TASK_ID" ]; then
+  E2E_EXTENT="$(e2e_extent "$REVIEW_DIR/land.conf" "$WORK_TREE")" || exit 1
+fi
 
 # ---------------------------------------------------------------------------
 # 2. Tests that have not passed on this very work are repeated alone

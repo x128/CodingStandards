@@ -630,6 +630,10 @@ if [ "$MODE" = area ]; then
     trap 'stop_gate 143' TERM
     trap 'stop_gate 130' INT
   else
+    if jq -e '.needs_test' <<<"$EXTENT" >/dev/null; then
+      halt 1 "No end-to-end test selected for changed behaviour" loop \
+        "link a test of the changed behaviour to its case and retry"
+    fi
     echo "── e2e of the area: no test is of this work"
     MARKED="$(printf '%s\n' "$MARKS" | marks_json)" || exit 1
     jq -n --arg task "$TASK_ID" --arg fingerprint "$FINGERPRINT" --arg harness "$HARNESS_BEFORE" \

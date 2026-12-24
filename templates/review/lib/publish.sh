@@ -488,29 +488,44 @@ done
 
 # M1 to M5: the newest review run of the task made on this pull request, by the time it
 # records, posted there, of the change since the merge base as it is now, with the
-# conditions of land.sh (common.sh); /qa checked this work, one /qa the whole pull request,
-# and nothing it left open stands unanswered. A run of --dry-run, or one never posted, is
+# conditions of land.sh (common.sh). New batch tasks defer QA to the merged base.
+# Existing QA failures and unfinished reports still hold. A run of --dry-run, or one never posted, is
 # no review on the pull request.
 RUN="$(review_runs_on "$TASK_ID" "$PR_URL" | tail -1)"
 [ -n "$RUN" ] || \
   refuse M1 "no review run of $TASK_ID on $PR_URL — review.sh runs on the pull request"
 run_is_complete "$RUN"
-run_reviewed_this_tree "$RUN" "$TASK_FILE" "$FINGERPRINT"
+REPAIRED=no
+REVIEWED="$FINGERPRINT"
+if batch_repair "$RUN" "$TASK_FILE" "$FINGERPRINT" "$MERGE_BASE"; then
+  REVIEWED="$(jq -er .tree_fingerprint "$RUN/meta.json")" || fail "missing review fingerprint"
+  REPAIRED=yes
+fi
+run_reviewed_this_tree "$RUN" "$TASK_FILE" "$REVIEWED"
 [ "$(jq -r '.merge_base // ""' "$RUN/meta.json")" = "$MERGE_BASE" ] || \
   refuse M1 "$(basename "$RUN") reviewed the change from another merge base than $MERGE_BASE "\
 "— run the autotests and the review again"
 jq -e --arg url "$PR_URL" '.pr_url == $url' "$RUN/pr-review.json" >/dev/null 2>&1 || \
   refuse M1 "$(basename "$RUN") is not posted on $PR_URL — publish.sh alone sends it, with "\
 "everything owed, in order"
-run_e2e_passed "$RUN" "$FINGERPRINT"
+run_e2e_passed "$RUN" "$REVIEWED"
 TRACKER_AT_REVIEW="$(git hash-object TASK_TRACKER.md 2>/dev/null || echo missing)"
-run_has_no_findings "$RUN"
+if [ "$REPAIRED" = yes ]; then
+  transfers_still_open "$RUN" || refuse M3 "an earlier transfer changed"
+else
+  run_has_no_findings "$RUN"
+fi
 run_escalations_answered "$RUN"
 criteria_verified "$TASK_FILE"
 qa_failures_proven "$RUN" "$TASK_ID"
-qa_checked_this_work "$TASK_ID" "$FINGERPRINT" "$MERGE_BASE" "refs/remotes/$REMOTE/$BASE"
-qa_left_nothing_open "$TASK_ID" "refs/remotes/$REMOTE/$BASE"
-qa_reports_posted "$TASK_ID" "refs/remotes/$REMOTE/$BASE" "$PR_URL"
+BATCH=no
+if batch_qa_due "$RUN" "$TASK_FILE" "$TASK_ID"; then
+  BATCH=yes
+else
+  qa_checked_this_work "$TASK_ID" "$FINGERPRINT" "$MERGE_BASE" "refs/remotes/$REMOTE/$BASE"
+  qa_left_nothing_open "$TASK_ID" "refs/remotes/$REMOTE/$BASE"
+  qa_reports_posted "$TASK_ID" "refs/remotes/$REMOTE/$BASE" "$PR_URL"
+fi
 
 # M6: what the pull request changes stayed inside the task's scope, what land.sh commits
 # beside it apart (pull_request_outside_scope, common.sh).
@@ -683,7 +698,14 @@ esac
 LOOP_WANTED="$( { jq -r 'to_entries[] | select(.value.blocking != false) | "loop/\(.key)"' \
                     "$RUN/gates.json"
                   platforms | sed 's|^|loop/e2e-|'
-                  printf 'loop/review\nloop/qa\n'; } | jq -R . | jq -sc .)"
+                  printf 'loop/review\n'
+                  [ "$BATCH" = yes ] || printf 'loop/qa\n'; } | jq -R . | jq -sc .)"
+if [ "$REPAIRED" = yes ]; then
+  jq -e 'all(.[]; .bucket != "fail" and .bucket != "cancel")' <<<"$LOOP_CHECKS" >/dev/null ||
+    waiting "a check failed on the repair"
+  LOOP_WANTED='["loop/repair"]'
+  [ "$BATCH" = yes ] || LOOP_WANTED='["loop/repair","loop/qa"]'
+fi
 NOT_GREEN="$(jq -nr --argjson wanted "$LOOP_WANTED" --argjson seen "$LOOP_CHECKS" '
   [$wanted[] as $name | ([$seen[] | select(.name == $name)] | last) as $status
    | if $status == null then "\($name) is not posted"
@@ -710,6 +732,14 @@ done < <(qa_records_of "$TASK_ID" | jq -r '.[-1].run // empty | . + "/report.md"
 # nothing else to stand on.
 CHECKS_RECORD="$(mktemp)" || fail "no temporary file"
 { echo "The checks of this work, as the loop's scripts recorded them:"
+  if [ "$REPAIRED" = yes ]; then
+    echo "Required: every edit since review serves a tested finding or records the work."
+    echo "Reject unrelated edits and fixes without their own test, including escalations."
+    cat "$RUN/approved.json" "$RUN/answers.json" "$RUN"/repairs/*.json
+    [ ! -f "$RUN/escalations-answered.json" ] || cat "$RUN/escalations-answered.json"
+    git diff "$(jq -er .head "$RUN/meta.json")" HEAD || fail "could not read the repair"
+    echo "Original checks before repair (only focused tests ran afterwards):"
+  fi
   jq -r 'to_entries[] | "- \(.key): \(.value.status)"' "$RUN/gates.json"
   printf '%s' "$LOOP_CHECKS" | jq -r '.[] | "- \(.name): \(.bucket) \(.description // "")"'
 } >"$CHECKS_RECORD"
@@ -756,7 +786,12 @@ MERGE_ARGUMENTS=(--repo "$REPOSITORY" --squash --match-head-commit "$HEAD_COMMIT
                  --body "$(squash_trailers "$TASK_FILE" "$PR_URL")")
 [ "$BRANCH" != "task/$TASK_ID" ] || MERGE_ARGUMENTS+=(--delete-branch)
 
-run_has_no_findings "$RUN"
+if [ "$REPAIRED" = yes ]; then
+  batch_repair "$RUN" "$TASK_FILE" "$FINGERPRINT" "$MERGE_BASE" || refuse M3 "repair proof changed"
+  transfers_still_open "$RUN" || refuse M3 "an earlier transfer changed"
+else
+  run_has_no_findings "$RUN"
+fi
 if [ "$TRACKER_AT_REVIEW" != "$(git hash-object TASK_TRACKER.md 2>/dev/null || echo missing)" ]; then
   qa_left_nothing_open "$TASK_ID" "refs/remotes/$REMOTE/$BASE"
 fi

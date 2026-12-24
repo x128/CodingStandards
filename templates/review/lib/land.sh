@@ -631,7 +631,16 @@ else
 fi
 landing_ends unfinished
 
-if [ -n "$GREEN" ]; then
+REPAIR_RUN=""
+if landing_opens_pull_request "$LANDING" && batch_task "$TASK_FILE"; then
+  REPAIR_RUN="$(review_runs_of "$TASK_ID" | tail -1)"
+fi
+if [ -n "$REPAIR_RUN" ] && batch_repair "$REPAIR_RUN" "$TASK_FILE" "$CURRENT_FINGERPRINT" "$CHANGE_FROM"; then
+  echo "── focused test passed for the reviewed repair"
+  echo '{"repair":{"status":"pass","blocking":true}}' >"$GATES_FILE"
+  GATES_EXIT=0
+  GATES_SCRIPT=focused-repair
+elif [ -n "$GREEN" ]; then
   echo "── gates: green already on this work ($GREEN)"
   cp "$GREEN" "$GATES_FILE" || exit 1
   GATES_EXIT=0

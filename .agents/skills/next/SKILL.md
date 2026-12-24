@@ -60,39 +60,33 @@ The scripts are in `CodingStandards/templates/review/lib/`.
    unblocked open task. Before an epic's first task, `/groom` it. A task that builds a screen whose
    look is not `agreed` in `requirements/` waits: `/ui-design` first. Write
    `.review/current-task.json` with `id`, `title`, `category`, `scope` (allowed code, test and
-   `requirements/` paths) and `exit_criteria`.
-2. **Work** within scope after reading task requirements and stack rules in
-   `CodingStandards/standards/checklists/`. Ask before touching files outside scope. Update
-   `requirements/` with the code, numbering and testing each point. Mark choices the user left open
-   `Decided by: agent`. Get `.review/gates.sh` green. Before handoff, write for `/qa` every use of
-   what changed across the app, shared state touched, possible visible changes and checks already
-   made.
-3. **Commit and publish** with `land.sh --task-file .review/current-task.json`. It verifies branch,
-   scope and checks, commits on `task/<id>`, pushes and opens the pull request.
-4. **Autotests** via `autotests.sh --task-file .review/current-task.json`. Run project checks unless
-   already green on this work, and end-to-end tests for app changes (`E2E_PATHS`). Restore or
-   replace missing devices. Fix failures as in step 6.
-5. **Review** via `review.sh --task-file .review/current-task.json`. It requires green autotests on
-   this work, reads the pull request diff and posts there without running tests.
-6. **Fix until clean.** If the accepted count did not fall, diagnose first. Relay the `review.sh`
-   handoff verbatim. For each new defect have the developer record the expected result, reproduce
-   cheaply with a failing test before editing, fix, retest and check independent examples. Record
+   `requirements/` paths) and `exit_criteria`. For new PR tasks set `"regression": "after-merge"`
+   and list the changed cases in `affects`. Group ready tasks into one batch. Deliver each as soon
+   as ready.
+2. **Work** within scope. Read task requirements and stack checklists first. Ask before widening
+   scope. Update requirements and tests with the code. Number each point. Mark choices left open
+   `Decided by: agent`. Record affected uses, shared state and visible risks for the batch.
+3. **Commit and publish** with `land.sh --task-file .review/current-task.json`. It checks scope,
+   runs the build and fast gates, commits on `task/<id>`, pushes and opens the PR.
+4. **Autotests** via `autotests.sh --task-file .review/current-task.json`. Run end-to-end tests for
+   the changed behaviour on each affected platform. Restore or replace missing devices. Fix failures
+   and prove the fix. Check possible data loss independently before delivery.
+5. **Review once** with `review.sh --task-file .review/current-task.json` after green tests.
+6. **Resolve findings.** Relay the handoff verbatim. Reproduce accepted defects with a focused test,
+   fix and retest. For each accepted batch finding run
+   `batch.sh red <run> <id> '<failure text>' <test-command> [arguments...]` before editing, then
+   `batch.sh green` with the same arguments on the final fix. Check the actual diagnostic. Record
    each response in `<run>/answers.json` as `fixed`, `not-a-problem`, `other-task` or `unsettled`.
-   For `other-task` (never a blocker), name one other open task in `text` and record
-   `- Review <run name>: <finding id>` there. At pull request levels repeat step 3 and post via
-   `pr-post.sh answers <run>`. Repeat steps 4–5.
-7. **Check as the user**: `/qa`, once the review is clean or its escalations are answered or wait
-   for the user; then `pr-post.sh qa <qa-dir>`, which says what each thing `/qa` left needs and
-   whose it is. A case that fails is a defect to fix, never a question: repair as in step 6, then
-   repeat steps 3 to 7. A defect this task did not bring and that is not quick to fix goes to the
-   task of the tracker it belongs to, or a new one, numbered by `number.sh task`: the defect is
-   written into it, and its case names it, `— task: T-nnn`, until that task writes its test. If two
-   successive whole pull request checks leave the same item unproven or unchecked and both mark
-   `required: false`, transfer it only for an unavailable environment or unchanged behaviour. Record
-   `- QA <full source task id>: <item id>` in the receiving open task. Keep the verdict and reason,
-   adding its destination `task` and `cause` (`environment` or `unchanged`) to the second item. What
-   `/qa` saw that nothing describes and that has one reasonable answer, the loop decides before
-   `pr-post.sh qa`: into the case or the requirement, and into `<qa-dir>/decided.json`.
+   For `other-task` (never a blocker), name the open task in `text` and record
+   `- Review <run name>: <finding id>` there. At PR levels repeat step 3 and post
+   `pr-post.sh answers <run>`. For a proven repair post `pr-post.sh statuses` and go to step 8.
+   Separate unrelated changes. Review only new work if the change goes beyond the findings.
+7. **Earlier tasks** without the batch setting keep their existing checks. Resolve findings through
+   steps 3–5. Run `/qa` and post `pr-post.sh qa <qa-dir>` on a PR. Prove each failure fixed. Keep
+   explicit after-merge obligations and answer all existing reports before merging. For two whole PR
+   checks leaving the same optional item open, transfer only unavailable environments or unchanged
+   behaviour. Keep the verdict and reason. Add `task` and `cause` (`environment` or `unchanged`) to
+   the second item and `- QA <full source task id>: <item id>` to the receiving open task.
 8. **Evidence and records**: each exit criterion gets what proves it: a test, what `/qa` saw, or
    what was checked by hand. Mark the task done in the tracker; what it showed about a later task
    goes into that task; a change the plan rests on: `/groom --change`. Land the records (step 3).
@@ -101,7 +95,10 @@ The scripts are in `CodingStandards/templates/review/lib/`.
    merges. If it prints `OWED AFTER THE MERGE`, make those checks at once with
    `/qa --after-merge <task>` and post them with `pr-post.sh after-merge <folder>`. What people
    wrote on the pull request is read with `pr-post.sh comments`, weighed like a finding and answered
-   with `pr-post.sh reply`.
+   with `pr-post.sh reply`. **After the batch merges**, run `batch.sh regression` once on a clean
+   merged base, then `/qa --full` once there for the batch. At `pr` resume after the user merges.
+   Record the base commit, covered tasks and results. File each defect with evidence as a new task
+   for the next batch. Keep merged work closed. Resume interrupted checks from the recorded results.
 10. **Report** to the user: what was done, what showed it — the autotests, the review and the check
     each by its own name (in Russian «автотесты», «ревью», «проверка») — which of them did not run,
     what waits for them, and the version of the standards, which `review.sh` prints. Write one line
@@ -143,7 +140,7 @@ message for the user. `LANDING` never goes further than the answer to "Who write
 **On refusal**, fix defects. A script’s advice to wait for a standards fix applies only if no
 equivalent route exists. If only the procedure blocks delivery, use the cheapest equivalent route
 within both `LANDING` and project permissions. Prove every applicable landing and merge condition on
-the exact head against the current base, including scope, review, QA, human feedback and
+the exact head against the current base, including scope, review, any QA due, human feedback and
 `as-asked.py`. Preserve branch protections, evidence and follow-up checks. Record how and why. Name
 missing proof, authority or decisions and who can supply them. Continue independent work.
 
@@ -237,8 +234,8 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
 ## Allowed Prompts
 - Read the requirements, the plan, the tracker, the diff, source files, `.review/**` and the
   standards
-- Run `setup-check.sh`, `gates.sh`, `autotests.sh`, `review.sh`, `land.sh`, `publish.sh`,
-  `pr-post.sh`, `device.sh`, `stop.sh`, `update.sh`, tests and linters
+- Run `batch.sh`, `setup-check.sh`, `gates.sh`, `autotests.sh`, `review.sh`, `land.sh`,
+  `publish.sh`, `pr-post.sh`, `device.sh`, `stop.sh`, `update.sh`, tests and linters
 - Own delivery. Assign `reviewer` only review and `maintainer` only triage, even if their templates
   include delivery. Run `/qa`, `/qa --after-merge` for merged work, `/groom`, and `/policy` for an
   escalation answered the same way again

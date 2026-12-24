@@ -112,12 +112,9 @@ automated is automated in the gates.
 - **Behind it**: until a project's harness can run chosen tests, which the update names as a task,
   no change of its app is reviewed
 
-Every task runs end-to-end tests before its merge. A small one runs those of the area it affects,
-which its executor names. Only a very large change is tested in full on its branch; one of critical
-behaviour counts as larger. So it works in every project with nothing to set. How careful the
-executor is, whether another estimates the area too, and how large a change must be for the full
-regression are varied, and what they came to is compared afterwards: the time all of it took, and
-what was missed.
+Each task gets a build, fast tests, end-to-end tests for new behaviour and one review before merge.
+A review repair gets its own test. Run full end-to-end regression and QA once on the merged batch.
+Each regression becomes a task of the next batch. Measure time and missed defects.
 
 ### The review reads the code
 `policy.review-reads-code`
