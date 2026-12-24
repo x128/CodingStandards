@@ -17,7 +17,7 @@ hooks:
 
 Checks a finished change from the outside, as its user will meet it, and reports what fails with the
 evidence. It starts on green gates and repeats none: it runs no test and counts nothing by a build
-or a test (`policy.qa-from-outside`, `CodingStandards/requirements/0-policies.md`). It never fixes
+or a test (`policy.qa-from-outside`, `CodingStandards/requirements/L0-policies.md`). It never fixes
 anything: the report goes to whoever does the work. A defect that gets past it is a defect of this
 skill too, and the skill is corrected and replayed on that defect ("When a defect got past").
 

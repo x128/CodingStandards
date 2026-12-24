@@ -67,12 +67,23 @@ cat >TASK_TRACKER.md <<'MD'
 | T-004 | Search ignores letter case | E-01 | P0 | to do | |
 | T-005 | Export the notes as Markdown | E-02 | P2 | to do | T-003 |
 MD
-cat >requirements/1-product-features.md <<'MD'
+cat >requirements/L0-business-goals.md <<'MD'
+# Business goals
+
+### Nothing is asked twice
+`goal.nothing-asked-twice`
+- **Status**: agreed
+- **Serves**: nothing above
+
+The owner stops losing hours on looking for what was already written down.
+MD
+cat >requirements/L1-product-features.md <<'MD'
 # Product features
 
 ### Search
 `feature.search`
 - **Status**: agreed
+- **Serves**: `goal.nothing-asked-twice`
 
 A note is found by any word of it, in any letter case.
 MD
