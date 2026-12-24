@@ -67,6 +67,12 @@ def reserve(entries, model, runtime, minutes):
     project = str(Path(sp.check_output(["git", "rev-parse", "--git-common-dir"],
                                        text=True).strip()).resolve())
     devices = inventory()
+    # The lock directory may disappear at reboot. Persist identities, never live leases.
+    catalog = Path(project) / "review-simulators.json"
+    known = json.loads(catalog.read_text()) if catalog.exists() else {}
+    for key, entry in known.items():
+        if entry["project"] == project and matches(key, entry, devices):
+            entries.setdefault(key, entry)
     free = None
     for key, entry in entries.items():
         same = (entry["project"], entry["model"], entry["runtime"]) == (project, model, runtime)
@@ -89,6 +95,8 @@ def reserve(entries, model, runtime, minutes):
             raise ValueError("new simulator identity could not be verified")
         entries[free] = entry
     entry = entries[free]
+    known[free] = {field: entry[field] for field in ("name", "project", "model", "runtime")}
+    save(catalog, known)
     entry.setdefault("since", int(time.time()))
     entry.update(owner=root, until=int(time.time()) + minutes * 60)
     save(registry, entries)
