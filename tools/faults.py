@@ -4,17 +4,19 @@ is taken out: where the scripts were rewritten, the text here is renewed, the fa
 
 name: (the way that must see it, the script, the text as it is, the text with the fault)
 """
-# Removing the task command also removes its file selection. Leaving that unreachable
-# argument in the copy would still look like a command to the text checker.
-NUMBER_COMMANDS = '''  1:case|1:task) ;;
-  *) echo "usage: number.sh case | task" >&2; exit 1 ;;
-esac
-TOP="$(git rev-parse --show-toplevel)" && cd "$TOP" || exit 1
-if [ "$1" = case ]; then
-  exec python3 -c 'from uuid import uuid4; print("TC-u" + uuid4().hex)'
-fi
-FILE="$(numbers_file task)"
-'''
+import re
+from pathlib import Path
+
+
+def renamed_task():
+    """Rename only the command in the current dispatcher, independent of adjacent lines."""
+    source = (Path(__file__).resolve().parents[1] / "templates/review/lib/number.sh").read_text()
+    broken, count = re.subn(r"(?m)(^[ \t]*|(?<=\|))1:task(?=[|)])", r"\g<1>1:tasks", source)
+    if count != 1:
+        raise ValueError("number.sh: expected exactly one task command to rename")
+    # Keep the singular internal file kind without a literal command the checker could match.
+    return source, broken.replace("numbers_file task)", 'numbers_file "${1%s}")')
+
 
 FAULTS = {
     "the merge refuses a setting an update carried": (
@@ -120,6 +122,5 @@ FAULTS = {
         '    --check)     MODE=check; shift ;;', '    --look)      MODE=check; shift ;;'),
     "a text for agents names a command the script has no more": (
         "the texts name what is there", "number.sh",
-        NUMBER_COMMANDS, NUMBER_COMMANDS.replace("|1:task", "").replace(
-            'FILE="$(numbers_file task)"', 'exit 1')),
+        *renamed_task()),
 }
