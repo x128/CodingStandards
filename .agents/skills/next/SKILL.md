@@ -123,15 +123,15 @@ message for the user. `LANDING` never goes further than the answer to "Who write
 | Script | Exit code | Meaning | Next |
 |---|---|---|---|
 | `autotests.sh` | 0 | green | step 5 |
-| | 2 | red checks | fix; at the pull request levels land; run it again |
-| | 7 | red end-to-end tests | the same, unless its last line says to run it again |
+| | 2 | red checks | fix, land at PR levels, retry |
+| | 7 | red end-to-end tests | same unless told to retry |
 | | 75 | missing device or tool | restore it and retry, only tests repeat |
 | `review.sh` | 0 | clean | step 7 |
 | | 3 | accepted findings | step 6 |
 | | 4 | unresolved questions | answer each, see below |
 | | 5 | unusable review | retry |
-| both | 6 | stopped | read the last line, see refusal below |
-| | 1 | error or no green autotests | read why, see refusal below |
+| both | 6 | stopped | see refusal below |
+| | 1 | error or no green autotests | see refusal below |
 | `land.sh` | 0 | landed | |
 | | 3 | refused | see refusal below |
 | | 4 | committed, unpublished | run `publish.sh` alone |
@@ -140,11 +140,12 @@ message for the user. `LANDING` never goes further than the answer to "Who write
 | | 5 | checks pending | retry later |
 | | 75 | GitHub unavailable | continue locally, retry only `publish.sh` |
 
-**On refusal**, fix defects. If only the procedure blocks delivery, use the cheapest equivalent
-route within both `LANDING` and project permissions. Prove every applicable landing and merge
-condition on the exact head against the current base, including scope, review, QA, human feedback
-and `as-asked.py`. Preserve branch protections, evidence and follow-up checks. Record how and why.
-Name any missing proof, authority or decision and who can supply it. Continue independent work.
+**On refusal**, fix defects. A script’s advice to wait for a standards fix applies only if no
+equivalent route exists. If only the procedure blocks delivery, use the cheapest equivalent route
+within both `LANDING` and project permissions. Prove every applicable landing and merge condition on
+the exact head against the current base, including scope, review, QA, human feedback and
+`as-asked.py`. Preserve branch protections, evidence and follow-up checks. Record how and why. Name
+missing proof, authority or decisions and who can supply them. Continue independent work.
 
 **At a limit** (including landing, retries and QA), act now. A count alone never warrants asking,
 parking or repeating. Compare scenarios, quotes, causes, fixes and outcomes across series. Nearby
