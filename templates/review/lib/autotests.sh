@@ -173,7 +173,7 @@ case "$E2E_TRIES" in
 esac
 # The extent of the tests, for a task: {extent: area | whole, why, …} (e2e_extent, common.sh).
 E2E_EXTENT=null
-if [ -n "$PR_URL" ] && batch_task "$TASK_FILE" && harness_takes_tests; then
+if batch_task "$TASK_FILE" && harness_takes_tests; then
   E2E_EXTENT="$(jq -c '{extent:"area",why:"regression after merge",
     needs_test:(.category == "feature" or ((.affects // []) | length) > 0)}' "$TASK_FILE")" || exit 1
 elif [ -n "$TASK_ID" ]; then

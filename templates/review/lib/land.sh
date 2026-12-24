@@ -154,9 +154,16 @@ say_after_merge_unsettled "$CONFIG"
 CURRENT_FINGERPRINT="$(tree_fingerprint)"
 if [ -n "$RUN_DIR" ]; then
   run_is_complete "$RUN_DIR"
-  run_reviewed_this_tree "$RUN_DIR" "$TASK_FILE" "$CURRENT_FINGERPRINT"
-  run_e2e_passed "$RUN_DIR" "$CURRENT_FINGERPRINT"
-  run_has_no_findings "$RUN_DIR"
+  if batch_repair "$RUN_DIR" "$TASK_FILE" "$CURRENT_FINGERPRINT" "$(git rev-parse HEAD)"; then
+    REVIEWED=$(jq -er .tree_fingerprint "$RUN_DIR/meta.json") || exit 1
+    run_reviewed_this_tree "$RUN_DIR" "$TASK_FILE" "$REVIEWED"
+    run_e2e_passed "$RUN_DIR" "$REVIEWED"
+    transfers_still_open "$RUN_DIR" || refuse 4 "an earlier transfer changed"
+  else
+    run_reviewed_this_tree "$RUN_DIR" "$TASK_FILE" "$CURRENT_FINGERPRINT"
+    run_e2e_passed "$RUN_DIR" "$CURRENT_FINGERPRINT"
+    run_has_no_findings "$RUN_DIR"
+  fi
   run_escalations_answered "$RUN_DIR"
   # The threshold comes from the run that produced these verdicts, so landing can
   # never apply a different bar than the review did.
@@ -631,7 +638,7 @@ else
 fi
 landing_ends unfinished
 
-REPAIR_RUN=""
+REPAIR_RUN="$RUN_DIR"
 if landing_opens_pull_request "$LANDING" && batch_task "$TASK_FILE"; then
   REPAIR_RUN="$(review_runs_of "$TASK_ID" | tail -1)"
 fi
@@ -787,7 +794,12 @@ fi
 "before landing"
 if [ -n "$RUN_DIR" ]; then
   marks_checked_by_run "$RUN_DIR"
-  run_has_no_findings "$RUN_DIR"
+  if [ "$GATES_SCRIPT" = focused-repair ]; then
+    batch_repair "$RUN_DIR" "$TASK_FILE" "$CURRENT_FINGERPRINT" "$CHANGE_FROM" &&
+      transfers_still_open "$RUN_DIR" || refuse 4 "repair evidence changed"
+  else
+    run_has_no_findings "$RUN_DIR"
+  fi
 fi
 
 # The one branch this script may create. `git switch -c` starts from HEAD and

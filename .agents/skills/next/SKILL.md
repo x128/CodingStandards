@@ -2,9 +2,8 @@
 name: next
 description: >-
   Take the next task, or the one the user names by its number or in words, through the task loop —
-  work, review, focused repairs, landing and regression on the merged batch. Set up with --init. Use for task work: "next
-  task", "do T-014", "continue"; and for a request to work by the loop or the full cycle, which
-  starts with the setup where the loop is not set up.
+  work, review, focused repairs, landing and regression on the merged batch. Set up with --init.
+  Use for "next task", "do T-014", "continue" or full-cycle work. Set up first where needed.
 argument-hint: "[T-014 | what to do first]"
 hooks:
   UserPromptSubmit:
@@ -56,16 +55,16 @@ developer. QA reads the cases and checks the built product as a user.
 
 #### The steps
 
-The scripts are in `CodingStandards/templates/review/lib/`.
+Use scripts in `CodingStandards/templates/review/lib/`.
 
 1. **Take the task** by number. For a request in words, prioritize matching open tasks or use the
    request itself as task and exit criteria. Without either, take the first highest-priority
    unblocked open task. Before an epic's first task, `/groom` it. A task that builds a screen whose
    look is not `agreed` in `requirements/` waits: `/ui-design` first. Write
    `.review/current-task.json` with `id`, `title`, `category`, `scope` (allowed code, test and
-   `requirements/` paths) and `exit_criteria`. For PR tasks before review set
-   `"regression": "after-merge"` and list the changed cases in `affects`. Group ready tasks into one
-   batch. Deliver each as soon as ready.
+   `requirements/` paths) and `exit_criteria`. Before review set `"regression": "after-merge"` and
+   list the changed cases in `affects`. Group ready tasks into one batch. Deliver each as soon as
+   ready.
 2. **Work** within scope. Read task requirements and stack checklists first. Ask before widening
    scope. Update requirements and tests with the code. Number each point. Mark choices left open
    `Decided by: agent`. Record affected uses, shared state and visible risks for the batch.
@@ -76,13 +75,14 @@ The scripts are in `CodingStandards/templates/review/lib/`.
    and prove the fix. Check possible data loss independently before delivery.
 5. **Review once** with `review.sh --task-file .review/current-task.json` after green tests.
 6. **Resolve findings.** Relay the handoff verbatim. Reproduce accepted defects with a focused test,
-   fix and retest. Name supporting files with `--also`. For each accepted batch finding run
+   fix and retest. For a faulty test, test that test independently. Name extra files with `--also`.
+   For each accepted batch finding run
    `batch.sh red <run> <id> '<failure text>' [--also path]... <command> [args...]` before edits,
    then `batch.sh green` with the same arguments on the final fix. Check the actual diagnostic.
    Record each response in `<run>/answers.json` as `fixed`, `not-a-problem`, `other-task` or
    `unsettled`. For `other-task` (never a blocker), name the open task in `text` and record
-   `- Review <run name>: <finding id>` there. At PR levels repeat step 3 and post
-   `pr-post.sh answers <run>`. For a proven repair skip gates, autotests and review. Post
+   `- Review <run name>: <finding id>` there. On PRs repeat step 3 and post
+   `pr-post.sh answers <run>`. For a proven repair skip gates, autotests and review. On PRs post
    `pr-post.sh statuses` and go to step 8. Separate unrelated changes. Review only new work if the
    change goes beyond the findings.
 7. **Existing reviews without the batch setting only**: honour checks already owed. Run `/qa` and
@@ -91,9 +91,9 @@ The scripts are in `CodingStandards/templates/review/lib/`.
    same optional item open, transfer only unavailable environments or unchanged behaviour. Keep the
    verdict and reason. Add `task` and `cause` (`environment` or `unchanged`) to the second item and
    `- QA <full source task id>: <item id>` to the receiving open task.
-8. **Evidence and records**: each exit criterion gets what proves it: a test, what `/qa` saw, or
-   what was checked by hand. Mark the task done in the tracker; what it showed about a later task
-   goes into that task; a change the plan rests on: `/groom --change`. Land the records (step 3).
+8. **Evidence**: each exit criterion gets what proves it: a test, what `/qa` saw, or what was
+   checked by hand. Mark the task done in the tracker; what it showed about a later task goes into
+   that task; a change the plan rests on: `/groom --change`. Land the records (step 3).
 9. **Merge**: `publish.sh --task-file .review/current-task.json --merge`. It merges once everything
    holds and otherwise names what is missing. With `LANDING=pr` it is `--check`, and the user
    merges. If it prints `OWED AFTER THE MERGE`, make those checks at once with
@@ -111,11 +111,10 @@ The scripts are in `CodingStandards/templates/review/lib/`.
     in `ADVANCE_CATEGORIES`, or a question waits on it.
 
 Where `LANDING` in `.review/land.conf` is below `pr`, there is no pull request: steps 4 and 5 come
-before the commit, `land.sh` takes `--run <run>` and commits what was reviewed, and there is no step
-9. At `on` it commits on the branch the checkout is on, which may not be a protected one; at `push`
-on `task/<id>`. With `LANDING=off` the loop commits nothing: `land.sh` prints the files and the
-message for the user. `LANDING` never goes further than the answer to "Who writes to git" in
-`AGENTS.md`.
+before the commit. Pass `--run <run>` to `land.sh`. Skip PR steps. Run batch checks after
+integration. At `on` it commits on the branch the checkout is on, which may not be a protected one;
+at `push` on `task/<id>`. With `LANDING=off` `land.sh` prints the files and message. `LANDING` never
+goes further than the answer to "Who writes to git" in `AGENTS.md`.
 
 #### What the scripts answer
 
