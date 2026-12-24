@@ -4778,30 +4778,29 @@ loop_restores="restore what failed — boot or erase the simulator — and run /
 
 # Scenarios starting at an already reviewed PR share preparation, never a working copy.
 # Restore at the original path: the review names its task file by absolute path.
-ready_pr() {
-  local saved="$WORK/reviewed" used
+ready_pr() { # remote, level, then any additional landing settings
+  local remote="$1" key saved used
+  key="$(printf '%s\0' "$@" | ( . "$LIB_DIR/common.sh"; sha256_stdin ))" ||
+    fail_setup "key the reviewed project"
+  saved="$WORK/reviewed-$key"
+  shift
   if [ ! -d "$saved" ]; then
-    published_project origin
-    reviewed_pull_request merge || fail_setup "prepare a reviewed pull request"
-    initial_project=$repository
-    initial_run=$run
-    initial_qa=$qa_runs
-    initial_edits=$edits
-    mkdir "$saved" && cp -R "$repository" "$GH_STATE" "$GH_REMOTE" "$saved/" ||
+    published_project "$remote"
+    reviewed_pull_request "$@" || fail_setup "prepare a reviewed pull request"
+    mkdir "$saved" && cp -R "$repository" "$GH_STATE" "$GH_REMOTE" "$saved/" &&
+      printf '%s\n' "$repository" "$run" "$qa_runs" "$edits" >"$saved/.state" ||
       fail_setup "save a reviewed pull request"
     return
   fi
   cd "$WORK" || fail_setup "leave previous project"
-  repository=$initial_project
+  { read -r repository && read -r run && read -r qa_runs && read -r edits; } <"$saved/.state" ||
+    fail_setup "restore the review state"
   GH_STATE="$repository.gh"
   GH_REMOTE="$repository.git"
+  qa_folder=".review/runs/qa-$qa_runs"
   used=$(mktemp -d "$WORK/used.XXXXXX") || fail_setup "keep previous project"
   mv "$repository" "$GH_STATE" "$GH_REMOTE" "$used/" &&
     cp -R "$saved"/* "$WORK/" && cd "$repository" || fail_setup "restore a reviewed pull request"
-  run=$initial_run
-  qa_runs=$initial_qa
-  qa_folder=".review/runs/qa-$qa_runs"
-  edits=$initial_edits
 }
 
 # part: push
@@ -5140,7 +5139,7 @@ pr_land "work committed by hand lands with the loop's files that changed after i
 
 # A line of the loop's files committed by hand, pushed, and reverted by hand: the task
 # merges with the review and the /qa it had.
-ready_pr
+ready_pr origin merge
 printf 'line\n' >>TASK_TRACKER.md
 git add TASK_TRACKER.md && git commit -q -m "a line committed by hand"
 git push -q origin task/T-001
@@ -5152,7 +5151,7 @@ publish "and the task merges with the review and the /qa it had" 0 "merged T-001
 # A record lands only with WITH_RECORDS=yes, and no review looks at one: at merge, where
 # nobody looks either, the landing leaves a record that a commit made by hand changed out
 # of the branch and in the tree.
-ready_pr
+ready_pr origin merge
 printf '# Plan\nchanged by hand\n' >PLAN.md
 git add -f PLAN.md && git commit -q -m "a record committed by hand"
 git push -q origin task/T-001
@@ -5977,7 +5976,7 @@ holds "its marker is on the pull request once" \
 
 # An item only the product's user can check is left to regression testing: it holds no
 # merge, and nothing is owed for it after one.
-ready_pr
+ready_pr origin merge
 qa_checked '[]' "" 0 "$(with_items "$passed_case, "'{"id": "the frame rate on a phone",
   "verdict": "regression", "reason": "the phone is not one the loop has",
   "check": "scroll the list: 120 frames a second"}')"
@@ -6002,7 +6001,7 @@ holds "and names it, with its check" remote_log_has main \
 holds "as a criterion that is not verified yet" \
   remote_log_has main "Exit-Criteria: 0 verified, 1 left to regression testing"
 
-ready_pr
+ready_pr origin merge
 qa_checked '[]' "$(git rev-parse HEAD)" 0 "$put_off"
 publish "a /qa after a fix that puts an item off does not hold the merge either" 0 \
   "merged T-001" --merge
@@ -6021,7 +6020,7 @@ holds "its post is recorded beside the list" \
   jq_true '.pr_url == "https://example.test/pull/1" and (.id | tostring | length) > 0' \
   "$owed/pr-comment.json"
 
-ready_pr
+ready_pr origin merge
 qa_checked '[]' "" 0 "$put_off"
 publish "a merge whose check after it needs the user" 0 "merged T-001" --merge
 result_is '{"id": "the build of main", "verdict": "regression"}'
@@ -6038,7 +6037,7 @@ result_is '{"id": "the build of main", "verdict": "regression",
   "reason": "the build is seen only in an account of their own"}'
 publish "with its reason it holds no later merge" 0 "merged T-002" --merge
 
-ready_pr
+ready_pr origin merge
 qa_checked '[]' "" 0 "$put_off"
 publish "a merge with a check put off" 0 "merged T-001" --merge
 result_is '{"id": "the build of main", "verdict": "not_checked",
@@ -6066,7 +6065,7 @@ publish "their acceptance settles it" 0 "merged T-002" --merge
 holds "the report posted before is not posted again" \
   posted_count_is "<!-- loop:after-merge T-001 -->" 1
 
-ready_pr
+ready_pr origin merge
 qa_checked '[]' "" 0 "$put_off"
 # A lock on the index stops the checkout, and nothing before the merge writes the index.
 touch .git/index.lock
@@ -6099,8 +6098,7 @@ publish "a merge from a linked worktree lists what is owed too" 0 "$owed_block" 
 holds "that merge ends with what the loop does now" \
   test "$(tail -1 "$WORK/publish.log")" = "$owed_next"
 
-published_project origin
-reviewed_pull_request pr
+ready_pr origin pr
 qa_checked '[]' "" 0 "$put_off"
 publish "at pr --check says what is owed after the merge" 0 \
   "   after the merge /qa owes 1 check(s): the build of main" --check
@@ -6121,7 +6119,7 @@ publish "at pr --check of a later task waits for what is owed too" 3 \
 
 # What the list holds: of each item /qa put off, by its id, what the newest record of the
 # task says. A count alone is no item; an item a later /qa checked is owed no more.
-ready_pr
+ready_pr origin merge
 qa_recorded '[]' "" 0 \
   '{"counts": {"pass": 3, "fail": 0, "unproven": 0, "not_checked": 1, "after_merge": 2}}'
 publish "a /qa with counts alone holds the merge by its count of items put off" 3 \
@@ -6191,7 +6189,7 @@ never_says "an item that was checked before the merge is not owed after it" \
 # merges nothing twice. A task whose id is used again reads the records made since the
 # landing of the earlier one, and its list goes beside the earlier one's. A list that
 # cannot be read holds a later merge like a check with no result.
-ready_pr
+ready_pr origin merge
 qa_checked '[]' "" 0 "$put_off"
 printf 'a file where the folder goes\n' >"$owed"
 publish "a merge that cannot write down what is owed says so" 1 \
@@ -6242,8 +6240,7 @@ holds "nothing is merged past a list that cannot be read" gh_count_is "pr merge"
 # acceptance of the user and no record of a report that is posted. jq 1.6 ends -e with 0
 # on an input that is empty, so what a file says is printed and compared, never taken from
 # that exit code; with a newer jq these cases hold either way.
-published_project origin
-reviewed_pull_request pr
+ready_pr origin pr
 qa_checked '[]' "" 0 "$put_off"
 merged_by_a_person https://example.test/pull/1
 mkdir -p "$owed" && : >"$owed/owed.json"
@@ -6281,8 +6278,7 @@ pr_post "nor does pr-post.sh after-merge read an empty record as a report that i
 # is then written by the next review or landing that finds the squash of the task in the
 # history, its /qa records with items put off, their reports on a pull request, and no
 # list of that pull request.
-published_project origin
-reviewed_pull_request pr
+ready_pr origin pr
 qa_checked '[]' "" 0 "$put_off"
 merged_by_a_person https://example.test/pull/1
 git fetch -q origin
@@ -6322,8 +6318,7 @@ holds "and its report is on the pull request that was merged" \
 
 # A task that is not merged owes nothing yet, whatever its /qa put off; nor does a task
 # whose /qa put nothing off.
-published_project origin
-reviewed_pull_request pr
+ready_pr origin pr
 qa_checked '[]' "" 0 "$put_off"
 pr_review "a review of a task that is not merged" 0 "CLEAN — autotests green"
 never_says "says nothing owed by the task itself" "OWED" "$WORK/run.log"
@@ -6331,8 +6326,7 @@ holds "and writes no list before the merge" not test -e "$owed"
 
 # A pull request that was merged at an earlier head than HEAD: what is on the branch since
 # is new work and gets a pull request of its own, and the merged one owes its checks.
-published_project origin
-reviewed_pull_request pr
+ready_pr origin pr
 qa_checked '[]' "" 0 "$put_off"
 merged_by_a_person https://example.test/pull/1
 pr_work
@@ -6346,7 +6340,7 @@ holds "and the pull request that was merged owes its checks" \
 # the items and says whose turn it is: the loop's first — the work, or the tool or device,
 # then /qa of the whole pull request again — and the user's once a second /qa of the whole
 # pull request still leaves something open.
-ready_pr
+ready_pr origin merge
 ios_not_checked='{"id": "TC-001 on iOS", "verdict": "not_checked",
   "reason": "the simulator did not boot"}'
 qa_checked '[]' "" 0 "$(with_items "$passed_case, $ios_not_checked")"
@@ -6399,7 +6393,7 @@ never_says "a merge with nothing put off owes nothing" "OWED" "$WORK/publish.log
 # the loop's to restore and to check again, whatever else an older /qa left, and so is one
 # that the user accepted before. A record of counts alone names no item, so it is read by
 # its counts, as before.
-ready_pr
+ready_pr origin merge
 android_unproven='{"id": "TC-002 on Android", "verdict": "unproven",
   "reason": "the emulator went away"}'
 android_passed='{"id": "TC-002 on Android", "verdict": "pass"}'
@@ -6841,7 +6835,7 @@ holds "and the summary says why the stop was passed" posted \
   "The stop was passed on the loop's judgement: another way."
 
 # A failure of /qa at the pull request levels: item M5 says the same as condition 7.
-ready_pr
+ready_pr origin merge
 qa_checked '[{"case": "TC-001"}]'
 publish "at merge too a /qa failure is the loop's to fix" 3 "   The loop goes on: fix it" --merge
 holds "there it is item M5 of the merge" grep -qF \
@@ -6858,7 +6852,7 @@ holds "the status of /qa gives the reason, and not whose turn it is" \
 
 # The record of /qa at the pull request levels: one whose items do not hold stops the
 # merge where the description is written, which reads every record of the task.
-ready_pr
+ready_pr origin merge
 cp ".review/runs/qa-$qa_runs/qa.json" "$WORK/qa.json"
 jq '. + {items: [{id: "TC-001", verdict: "pass"}, {id: "the build", verdict: "pass"}]}' \
   "$WORK/qa.json" >".review/runs/qa-$qa_runs/qa.json"
@@ -6880,7 +6874,7 @@ ends_with() { tail -1 "$1" | grep -qF -- "$2"; }
 what_should_be="For the user, what should be: a double tap on a shelf opens it twice (Shelves)"
 double_tap_seen='{"behaviour_without_requirement":
   [{"what": "a double tap on a shelf opens it twice", "where": "Shelves"}]}'
-ready_pr
+ready_pr origin merge
 qa_recorded '[]' "" 0 "$double_tap_seen"
 pr_post "at the pull request levels pr-post.sh qa says what /qa left too" 0 \
   "   $what_should_be — /qa saw it" qa "$qa_folder"
@@ -6941,7 +6935,7 @@ qa_checked
 publish "the loop's own comment that quotes BUILD FAILED does not stop the merge" 0 \
   "merged T-001" --merge
 
-ready_pr
+ready_pr origin merge
 a_person_comments_on_line src/answer.kt 1 "The step fails: the log says BUILD FAILED in 6s."
 on_line="$(jq -r '[.[] | select(.body | startswith("The step fails"))][0].id' \
   "$GH_STATE/comments.json")"
@@ -6990,8 +6984,7 @@ pr_post "the word ERROR in a comment is read like any other" 0 "ERROR: the build
 # A post is the loop's own only when it starts with the marker, and a reply is read only
 # from such a post: the marker inside what a person wrote hides nothing and settles
 # nothing.
-published_project origin
-reviewed_pull_request pr
+ready_pr origin pr
 publish "before a person writes, the pull request is ready" 0 "ready to merge" --check
 a_person_comments 'The description starts with `<!-- loop:body -->`. Do not merge before I look.'
 publish "a person's comment that quotes the loop's marker still waits" 5 \
@@ -7197,7 +7190,7 @@ rm "$GH_STATE/refuses-merge"
 publish "publish.sh finishes the merge once nothing stands in the way" 0 "merged T-001" --merge
 holds "the waiting opened one pull request" gh_count_is "pr create" 1
 
-ready_pr
+ready_pr origin merge
 touch "$GH_STATE/pushes-at-view"
 publish "a pull request that is ahead of HEAD waits" 5 \
   "   For the user, only they can: bring the two together: that commit was pushed to "\
@@ -7208,7 +7201,7 @@ holds "that commit is not merged" not gh_called "pr merge"
 
 # The other way round: this copy is ahead of the pull request, by a landing of the loop's
 # files whose push failed. The work is the work the review saw.
-ready_pr
+ready_pr origin merge
 printf '#!/bin/sh\nexit 1\n' >"$GH_REMOTE/hooks/pre-receive"
 chmod +x "$GH_REMOTE/hooks/pre-receive"
 printf '# Tracker\n\n- T-001 done\n' >TASK_TRACKER.md
@@ -7223,13 +7216,13 @@ publish "publish.sh alone pushes what the landing could not" 0 \
   "pull request: https://example.test/pull/1"
 publish "and then it merges" 0 "merged T-001" --merge
 
-ready_pr
+ready_pr origin merge
 touch "$GH_STATE/pushes-at-checks"
 publish "a push during the wait for checks stops the merge: the loop never saw that head" 5 \
   "loop/build is not posted" --merge
 holds "that commit does not reach the base branch" not remote_log_has main "someone else"
 
-ready_pr
+ready_pr origin merge
 touch "$GH_STATE/pushes-at-merge"
 publish "a push just before the merge is not merged: gh is told the head checked" 5 \
   "gh did not merge" --merge
@@ -7237,7 +7230,7 @@ holds "that push does not reach the base branch" not remote_log_has main "someon
 
 # A task whose branch holds another task's commits, which land.sh refuses at these
 # levels: a squash of the earlier task never puts them on the base branch.
-ready_pr
+ready_pr origin merge
 git switch -q -c task/T-002
 git commit -q --allow-empty -m "T-002: made on top by hand" -m "Task-Id: T-002"
 task_with_id T-002
@@ -7254,7 +7247,7 @@ publish "after a squash of the earlier one it still waits: those commits never r
 holds "the base branch holds the earlier task, squashed" remote_log_has main "Task-Id: T-001"
 holds "and not the stacked one" not remote_log_has main "Task-Id: T-002"
 
-ready_pr
+ready_pr origin merge
 git switch -q main
 printf 'from main\n' >src/other.kt
 git add src/other.kt && git commit -q -m "moved on" && git push -q origin main
@@ -7283,7 +7276,7 @@ came_since() {
     && qa_came_since "$(qa_records_marked T-001 refs/remotes/origin/main)" \
          "$(git merge-base origin/main HEAD)" refs/remotes/origin/main)
 }
-ready_pr
+ready_pr origin merge
 whole_qa="qa-$qa_runs"
 qa_head="$(git rev-parse HEAD)"
 old_base="$(git merge-base origin/main HEAD)"
@@ -7316,7 +7309,7 @@ publish "a /qa of what the merge brought is enough: the one before it is of the 
   0 "merged T-001" --merge
 holds "the task reaches the base branch" remote_log_has main "Task-Id: T-001"
 
-ready_pr
+ready_pr origin merge
 qa_head="$(git rev-parse HEAD)"
 git switch -q main
 printf 'fun answer() = 0 // main\n' >src/answer.kt
@@ -7352,7 +7345,7 @@ publish "a change of the pull request that was taken back is named as its own" 3
 
 # A branch rewritten by hand, its tree as it was: the /qa of the whole pull request made on
 # the commits that are gone stays one while its since is the merge base as it is now.
-ready_pr
+ready_pr origin merge
 whole_qa="qa-$qa_runs"
 old_base="$(git merge-base origin/main HEAD)"
 holds "a /qa since the merge base of its head is of the whole pull request" \
@@ -7410,7 +7403,7 @@ publish "one made now, since the merge base as it is, is" 0 "merged T-001" --mer
 # none as when its request failed, and the description of a check may hold any words. So
 # a list of checks is read by its buckets, and anything else by a second request, which
 # says by its exit code and a field whether the pull request has none.
-ready_pr
+ready_pr origin merge
 printf 'word\n' >"$GH_STATE/checks"
 publish "a check whose description says no checks reported is still a check" 5 \
   "checks are failing on https://example.test/pull/1" --merge
@@ -7448,7 +7441,7 @@ holds "it asked until gh answered" gh_count_is "pr checks" 2
 
 # ---- the end of a merge ----------------------------------------------------
 
-ready_pr
+ready_pr origin merge
 # A lock on the index stops the checkout, and nothing before the merge writes the index.
 touch .git/index.lock
 publish "a checkout that cannot move after a merge is an error" 1 "could not move to main" --merge
@@ -7460,7 +7453,7 @@ holds "that rerun pushes nothing back" not remote_has task/T-001
 holds "that rerun merges nothing twice" gh_count_is "pr merge" 1
 holds "that rerun ends on the base branch" on_branch main
 
-ready_pr
+ready_pr origin merge
 git branch -f main \
   "$(git commit-tree "$(git rev-parse 'main^{tree}')" -p main -m "local work on main")"
 publish "a base branch that cannot fast-forward is an error" 1 "could not fast-forward" --merge

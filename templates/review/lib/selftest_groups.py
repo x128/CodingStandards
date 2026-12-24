@@ -155,7 +155,7 @@ def main():
     jobs = sections(pieces()[1])
     order = sorted(jobs, key=lambda group: (not (cache / (group + ".pending")).exists(),
                                             -len(jobs[group])))
-    workers = min(8, max(1, (os.cpu_count() or 2) - 2))
+    workers = min(8, max(3, (os.cpu_count() or 2) - 2))
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
         results = list(pool.map(lambda group: run(group, parent, cache, environment), order))
     return 0 if all(results) and not STOP.is_set() else 1
