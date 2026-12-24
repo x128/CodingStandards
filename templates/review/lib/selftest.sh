@@ -462,6 +462,67 @@ qa_says() {
 }
 
 cp qa/test-cases.md "$WORK/test-cases.md" || fail_setup "test cases"
+# The stop reads the runs. Both scripts read the runs of the task before they make a new one,
+# count the reviews among them, and stop where a finding or an end repeats. Each task
+# here is its own. `round` makes one pass, the autotests and the review: with `new` the work
+# changes first; the reviewer accepts one finding at a line of src/pickup.kt, or none with `-`;
+# ROUND_FILE names another file and ROUND_QUOTE another quote than the line. `on_the_way` is a run
+# a case needs before it, which must end as given.
+round_project() {
+  git checkout -q -b feature || fail_setup "feature branch"
+  cp .review/gates.sh "$WORK/gates.before-rounds"
+  cp .review/land.conf "$WORK/land.conf.before-rounds"
+  for line in $(seq 80); do printf 'val l%s = %s\n' "$line" "$line"; done >src/pickup.kt
+  limit_is 100
+}
+limit_is() { printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=%s\n' "$1" >.review/land.conf; }
+round_run() {
+  local task_id="$1" work="$2" at="$3"; shift 3
+  [ -f ".review/$task_id.json" ] || printf '{"id": "%s", "title": "Pickup", '\
+'"category": "bugfix", "scope": ["src/*"], "exit_criteria": []}' "$task_id" >".review/$task_id.json"
+  [ "$work" = same ] || printf '// a fix\n' >>src/fix.kt
+  if [ "$at" = - ]; then
+    printf '{"findings":[]}' >"$WORK/reviewer.json"
+    printf '{"verdicts":[]}' >"$WORK/maintainer.json"
+  else
+    printf '{"findings":[{"id":"F-001","file":"%s","line":%s,'\
+'"code_quote":"%s","category":"bug","severity":"major","confidence":"confirmed",'\
+'"evidence":"the pickup is taken twice"}]}' "${ROUND_FILE:-src/pickup.kt}" "$at" \
+      "${ROUND_QUOTE:-val l$at = $at}" >"$WORK/reviewer.json"
+    printf '%s' "$(verdict '"accept"' no-rule-fired)" >"$WORK/maintainer.json"
+  fi
+  REVIEWER_CMD="cat $WORK/reviewer.json #" MAINTAINER_CMD="cat $WORK/maintainer.json #" \
+    "$WORK/pass.sh" --task-file ".review/$task_id.json" "$@" >"$WORK/run.log" 2>&1
+}
+round() {
+  local name="$1" expected_exit="$2" expected_line="$3"; shift 3
+  round_run "$@"
+  check "$name" "$expected_exit" "$expected_line" $? "$WORK/run.log"
+}
+on_the_way() {
+  local expected_exit="$1" actual_exit; shift
+  round_run "$@"
+  actual_exit=$?
+  [ "$actual_exit" -eq "$expected_exit" ] && return 0
+  echo "FAIL  a run on the way ($*): expected exit $expected_exit, got $actual_exit — log follows"
+  sed 's/^/      /' "$WORK/run.log"
+  FAILURES=$((FAILURES + 1))
+}
+red_gates() {
+  printf '#!/usr/bin/env bash\necho %s >"$1"\nexit 1\n' \
+    "'{\"test\":{\"status\":\"fail\",\"blocking\":true,\"command\":\"false\",\"output\":\"$1\"}}'" \
+    >.review/gates.sh
+}
+green_gates() { cp "$WORK/gates.before-rounds" .review/gates.sh; }
+
+# The newest run of the autotests, where what passed a stop is recorded:
+# tests_record <name> <jq filter>.
+tests_record() {
+  local run
+  run="$(. "$LIB_DIR/common.sh"; autotests_run_of "$(jq -r '.task' "$(newest_run)/meta.json")")"
+  record_holds "$1" "$run/meta.json" "$2"
+}
+
 # part: triage
 e2e_check "with no end-to-end run recorded /qa is held back" 2 "no end-to-end run is recorded"
 e2e_check "holding /qa back, the hook says it is the /qa skill's" 2 \
@@ -1787,8 +1848,19 @@ check "a hold that never said who holds it is taken over after a minute" 0 \
   "names no holder and is over a minute old — taking over" $? "$WORK/run.log"
 rm -f "$WORK/reviewer-ran"
 : >"$WORK/stamps"
-HOLD_LEASE=3 HOLD_RENEW=1 E2E_SLEEP=30 E2E_STAMPS="$WORK/stamps" \
-  held_start "$repository" "$WORK/first.log" --again
+# Test platform ownership at the gate. The review path is exercised above.
+gate_start() {
+  local project="$1" log="$2"
+  (cd "$project" && mkdir -p .review/runs/device &&
+    E2E_AGAIN=true exec "$LIB_DIR/e2e-gate.sh" run .review/runs/device T-102) >"$log" 2>&1 &
+  held_pid=$!
+}
+gate_wait() {
+  gate_start "$@"
+  wait "$held_pid"
+}
+HOLD_LEASE=3 HOLD_RENEW=1 E2E_SLEEP=300 E2E_STAMPS="$WORK/stamps" \
+  gate_start "$repository" "$WORK/first.log"
 first_pid="$held_pid"
 stamped "android start" || fail_setup "the tests of the run to be killed did not start"
 arrives "$holds/android.lock/group" || fail_setup "the run to be killed recorded no group"
@@ -1796,7 +1868,7 @@ harness_pid="$(awk '$2 == "start" { print $3; exit }' "$WORK/stamps")"
 gate_pid="$(jq -r '.pid' "$holds/android.lock/holder" 2>/dev/null)"
 case "$gate_pid" in ''|*[!0-9]*) gate_pid="" ;; esac
 [ -z "$gate_pid" ] || kill -9 "$gate_pid"
-HOLD_LEASE=3 HOLD_RENEW=1 held_review "$copy" "$WORK/second.log" --again
+HOLD_LEASE=3 HOLD_RENEW=1 gate_wait "$copy" "$WORK/second.log"
 check "a gate killed while its tests run gives the platform back" 0 \
   "ran out — taking over" $? "$WORK/second.log"
 says "and whoever takes it over stops the tests it left running" \
@@ -3582,64 +3654,7 @@ e2e_land "a case with -manual: in a word is no manual case: a /qa pass does not 
 cp "$WORK/test-cases.md" qa/test-cases.md
 
 # part: limits
-git checkout -q -b feature || fail_setup "feature branch"
-# The stop reads the runs. Both scripts read the runs of the task before they make a new one,
-# count the reviews among them, and stop where a finding or an end repeats. Each task
-# here is its own. `round` makes one pass, the autotests and the review: with `new` the work
-# changes first; the reviewer accepts one finding at a line of src/pickup.kt, or none with `-`;
-# ROUND_FILE names another file and ROUND_QUOTE another quote than the line. `on_the_way` is a run
-# a case needs before it, which must end as given.
-cp .review/gates.sh "$WORK/gates.before-rounds"
-cp .review/land.conf "$WORK/land.conf.before-rounds"
-for line in $(seq 80); do printf 'val l%s = %s\n' "$line" "$line"; done >src/pickup.kt
-limit_is() { printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=%s\n' "$1" >.review/land.conf; }
-round_run() {
-  local task_id="$1" work="$2" at="$3"; shift 3
-  [ -f ".review/$task_id.json" ] || printf '{"id": "%s", "title": "Pickup", '\
-'"category": "bugfix", "scope": ["src/*"], "exit_criteria": []}' "$task_id" >".review/$task_id.json"
-  [ "$work" = same ] || printf '// a fix\n' >>src/fix.kt
-  if [ "$at" = - ]; then
-    printf '{"findings":[]}' >"$WORK/reviewer.json"
-    printf '{"verdicts":[]}' >"$WORK/maintainer.json"
-  else
-    printf '{"findings":[{"id":"F-001","file":"%s","line":%s,'\
-'"code_quote":"%s","category":"bug","severity":"major","confidence":"confirmed",'\
-'"evidence":"the pickup is taken twice"}]}' "${ROUND_FILE:-src/pickup.kt}" "$at" \
-      "${ROUND_QUOTE:-val l$at = $at}" >"$WORK/reviewer.json"
-    printf '%s' "$(verdict '"accept"' no-rule-fired)" >"$WORK/maintainer.json"
-  fi
-  REVIEWER_CMD="cat $WORK/reviewer.json #" MAINTAINER_CMD="cat $WORK/maintainer.json #" \
-    "$WORK/pass.sh" --task-file ".review/$task_id.json" "$@" >"$WORK/run.log" 2>&1
-}
-round() {
-  local name="$1" expected_exit="$2" expected_line="$3"; shift 3
-  round_run "$@"
-  check "$name" "$expected_exit" "$expected_line" $? "$WORK/run.log"
-}
-on_the_way() {
-  local expected_exit="$1" actual_exit; shift
-  round_run "$@"
-  actual_exit=$?
-  [ "$actual_exit" -eq "$expected_exit" ] && return 0
-  echo "FAIL  a run on the way ($*): expected exit $expected_exit, got $actual_exit — log follows"
-  sed 's/^/      /' "$WORK/run.log"
-  FAILURES=$((FAILURES + 1))
-}
-red_gates() {
-  printf '#!/usr/bin/env bash\necho %s >"$1"\nexit 1\n' \
-    "'{\"test\":{\"status\":\"fail\",\"blocking\":true,\"command\":\"false\",\"output\":\"$1\"}}'" \
-    >.review/gates.sh
-}
-green_gates() { cp "$WORK/gates.before-rounds" .review/gates.sh; }
-
-# The newest run of the autotests, where what passed a stop is recorded:
-# tests_record <name> <jq filter>.
-tests_record() {
-  local run
-  run="$(. "$LIB_DIR/common.sh"; autotests_run_of "$(jq -r '.task' "$(newest_run)/meta.json")")"
-  record_holds "$1" "$run/meta.json" "$2"
-}
-
+round_project
 # The limit counts reviews, and at the limit the script says what it read.
 limit_is 5
 on_the_way 3 T-060 new 3
@@ -3846,8 +3861,116 @@ holds "a return across series remains visible without stopping the run" jq -e \
   '.stop == null and (.prior_series | map([.before.run,.now.run])) == [["0","2"]]' \
   "$WORK/regression.json"
 
-# Runs that end the same way: the same gates red with the same output.
 limit_is 100
+# End-to-end tests that ran and failed the same way through changes are read as red gates
+# are: the script cannot tell a device that went away under them from the code, so the
+# first time the loop finds the cause, and after its reason three more call for a fresh diagnosis. A
+# harness that ran no test checked nothing: that is the loop's to restore, every time.
+green_gates
+no_device='<testsuite hostname="app"><testcase classname="AnswerE2E" name="shows42">'\
+'<failure message="no device"/></testcase><testcase classname="AnswerE2E" name="starts"/>'\
+'</testsuite>'
+for attempt in first second third; do
+  E2E_XML="$no_device" E2E_EXIT=1 on_the_way 7 T-085 new -
+done
+round "end-to-end tests that failed the same way through changes of the work stop the fourth run" \
+  6 "STOPPED — T-085 ended the same way in 3 runs in a row, each after a change" \
+  T-085 new -
+says "it names the tests that stayed red" \
+  "   end-to-end tests red: app: .review/e2e.sh exited 1; app: failed: AnswerE2E.shows42" \
+  "$WORK/run.log"
+says "tests that ran and failed are the loop's to find the cause of, the first time" \
+  "   The loop goes on: the changes between those runs did not move it" "$WORK/run.log"
+never_says "a device that went away under the tests is no question" "the user" "$WORK/run.log"
+E2E_XML="$no_device" E2E_EXIT=1 on_the_way 7 T-085 same - --past-limit \
+  --because "the emulator had gone away and is booted again"
+for attempt in first second third; do
+  E2E_XML="$no_device" E2E_EXIT=1 on_the_way 7 T-085 new -
+done
+round "the same tests red three more times after the loop's reason stop the next run" 6 \
+  "NOT CONVERGING — T-085 ended the same way in 3 more runs in a row, each after a change" \
+  T-085 new -
+says "tests that stayed red through the cause the loop found do not converge" \
+  "   The loop goes on: the same check stayed red through the cause "\
+"the loop found and 3 more fixes" "$WORK/run.log"
+for attempt in first second third; do
+  E2E_ONLY=none E2E_EXIT=1 on_the_way 1 T-086 new -
+done
+round "a harness that ran no test three times is no circle of the work, though it changed" 6 \
+  "STOPPED — T-086 ended the same way in 3 runs in a row; nothing ran." T-086 new -
+says "it says that no test ran" \
+  "   no end-to-end test ran: app: the e2e run ran no test (exit 1)" "$WORK/run.log"
+says "and that is the loop's to restore" "   The loop goes on: a retry does not mend it" \
+  "$WORK/run.log"
+never_says "a device that never ran a test is no question" "the user" "$WORK/run.log"
+# Green autotests before an unusable review say nothing of it: three such reviews in a row stop the
+# next, and the loop's reason lets one more be made.
+for attempt in first second third; do
+  ROUND_QUOTE="nowhere in the file" on_the_way 5 T-099 same 10
+done
+round "reviews that were unusable three times stop the next run" 6 \
+  "STOPPED — T-099 ended the same way in 3 runs in a row; nothing ran." T-099 same 10
+round "a reason given to the autotests lets the review after them start" 3 \
+  "accepted (>= major): 1" T-099 same 10 --past-limit --because "the quote is of the file now"
+for seconds in 6 7 9; do
+  red_gates "BUILD FAILED in ${seconds}s"
+  on_the_way 2 T-071 new -
+done
+round "numbers alone do not make another output" 6 "STOPPED — T-071 ended the same way" \
+  T-071 new -
+for output in "a is undefined" "b is undefined" "c is undefined"; do
+  red_gates "$output"
+  on_the_way 2 T-072 new -
+done
+red_gates "d is undefined"
+round "another output each time is no circle" 2 "GATES RED" T-072 new -
+limit_is 3
+for output in "a is undefined" "b is undefined" "c is undefined"; do
+  red_gates "$output"
+  on_the_way 2 T-073 new -
+done
+round "as many runs in a row with no review stop the task" 6 \
+  "LIMIT OF RUNS — the last 3 runs of T-073 made no review (ASK_AFTER_RUNS=3); nothing ran." \
+  T-073 new -
+says "it says how each ended" \
+  "   how they ended, oldest first: gates red; gates red; gates red" "$WORK/run.log"
+says "and the loop looks for what they share" \
+  "   The loop goes on: find what they share before another run" "$WORK/run.log"
+round "that stop too needs the loop's reason" 1 "--past-limit at this stop needs --because" \
+  T-073 same - --past-limit
+# A run made before the autotests were apart from the review, and before the end of a run was
+# recorded, is read from what it left.
+for meta in $(grep -l '"kind": "autotests"' .review/runs/*/meta.json); do
+  ! jq -e '.end == "passed"' "$meta" >/dev/null || rm -r "${meta%/meta.json}"
+done
+for meta in .review/runs/*/meta.json; do
+  jq 'del(.kind, .gates, .end, .exit, .stage, .past_limit_kind, .stop, .because)' "$meta" \
+    >"$meta.old" && mv "$meta.old" "$meta"
+done
+round "runs made before their end was recorded are read from what they left" 6 \
+  "   how they ended, oldest first: gates red; gates red; gates red" T-073 same -
+round "and so are their reviews" 6 "nearby findings in three reviews" T-065 same 14
+green_gates
+limit_is 100
+
+# A run folder that cannot be read is never read as no run; the flags that pass a stop go
+# with --past-limit alone.
+mkdir -p .review/runs/unreadable && printf '{' >.review/runs/unreadable/meta.json
+round "a meta.json that cannot be read stops the count" 1 \
+  ".review/runs/unreadable/meta.json is not readable — the runs of a task are read from" \
+  T-060 same -
+printf '' >.review/runs/unreadable/meta.json
+round "nor is an empty one read as no run" 1 \
+  ".review/runs/unreadable/meta.json is not readable" T-060 same -
+rm -r .review/runs/unreadable
+round "--because without --past-limit is a usage error" 1 "--because goes with --past-limit" \
+  T-060 same - --because "it moves"
+round "an empty --because without --past-limit is one too" 1 \
+  "--because goes with --past-limit" T-060 same - --because ""
+
+# part: repeated
+round_project
+# Runs that end the same way: the same gates red with the same output.
 red_gates "the pickup test fails"
 on_the_way 2 T-069 new -
 round "two runs that end the same way say so at the end of the second" 2 \
@@ -3991,112 +4114,9 @@ round "after passes on the same work the same end through changes is the loop's 
   6 "STOPPED — T-070 ended the same way in 3 runs in a row, each after a change of the work; "\
 "nothing ran." T-070 new -
 never_says "a retry passed before makes it no question" "the user" "$WORK/run.log"
-# End-to-end tests that ran and failed the same way through changes are read as red gates
-# are: the script cannot tell a device that went away under them from the code, so the
-# first time the loop finds the cause, and after its reason three more call for a fresh diagnosis. A
-# harness that ran no test checked nothing: that is the loop's to restore, every time.
-green_gates
-no_device='<testsuite hostname="app"><testcase classname="AnswerE2E" name="shows42">'\
-'<failure message="no device"/></testcase><testcase classname="AnswerE2E" name="starts"/>'\
-'</testsuite>'
-for attempt in first second third; do
-  E2E_XML="$no_device" E2E_EXIT=1 on_the_way 7 T-085 new -
-done
-round "end-to-end tests that failed the same way through changes of the work stop the fourth run" \
-  6 "STOPPED — T-085 ended the same way in 3 runs in a row, each after a change" \
-  T-085 new -
-says "it names the tests that stayed red" \
-  "   end-to-end tests red: app: .review/e2e.sh exited 1; app: failed: AnswerE2E.shows42" \
-  "$WORK/run.log"
-says "tests that ran and failed are the loop's to find the cause of, the first time" \
-  "   The loop goes on: the changes between those runs did not move it" "$WORK/run.log"
-never_says "a device that went away under the tests is no question" "the user" "$WORK/run.log"
-E2E_XML="$no_device" E2E_EXIT=1 on_the_way 7 T-085 same - --past-limit \
-  --because "the emulator had gone away and is booted again"
-for attempt in first second third; do
-  E2E_XML="$no_device" E2E_EXIT=1 on_the_way 7 T-085 new -
-done
-round "the same tests red three more times after the loop's reason stop the next run" 6 \
-  "NOT CONVERGING — T-085 ended the same way in 3 more runs in a row, each after a change" \
-  T-085 new -
-says "tests that stayed red through the cause the loop found do not converge" \
-  "   The loop goes on: the same check stayed red through the cause "\
-"the loop found and 3 more fixes" "$WORK/run.log"
-for attempt in first second third; do
-  E2E_ONLY=none E2E_EXIT=1 on_the_way 1 T-086 new -
-done
-round "a harness that ran no test three times is no circle of the work, though it changed" 6 \
-  "STOPPED — T-086 ended the same way in 3 runs in a row; nothing ran." T-086 new -
-says "it says that no test ran" \
-  "   no end-to-end test ran: app: the e2e run ran no test (exit 1)" "$WORK/run.log"
-says "and that is the loop's to restore" "   The loop goes on: a retry does not mend it" \
-  "$WORK/run.log"
-never_says "a device that never ran a test is no question" "the user" "$WORK/run.log"
-# Green autotests before an unusable review say nothing of it: three such reviews in a row stop the
-# next, and the loop's reason lets one more be made.
-for attempt in first second third; do
-  ROUND_QUOTE="nowhere in the file" on_the_way 5 T-099 same 10
-done
-round "reviews that were unusable three times stop the next run" 6 \
-  "STOPPED — T-099 ended the same way in 3 runs in a row; nothing ran." T-099 same 10
-round "a reason given to the autotests lets the review after them start" 3 \
-  "accepted (>= major): 1" T-099 same 10 --past-limit --because "the quote is of the file now"
-for seconds in 6 7 9; do
-  red_gates "BUILD FAILED in ${seconds}s"
-  on_the_way 2 T-071 new -
-done
-round "numbers alone do not make another output" 6 "STOPPED — T-071 ended the same way" \
-  T-071 new -
-for output in "a is undefined" "b is undefined" "c is undefined"; do
-  red_gates "$output"
-  on_the_way 2 T-072 new -
-done
-red_gates "d is undefined"
-round "another output each time is no circle" 2 "GATES RED" T-072 new -
-limit_is 3
-for output in "a is undefined" "b is undefined" "c is undefined"; do
-  red_gates "$output"
-  on_the_way 2 T-073 new -
-done
-round "as many runs in a row with no review stop the task" 6 \
-  "LIMIT OF RUNS — the last 3 runs of T-073 made no review (ASK_AFTER_RUNS=3); nothing ran." \
-  T-073 new -
-says "it says how each ended" \
-  "   how they ended, oldest first: gates red; gates red; gates red" "$WORK/run.log"
-says "and the loop looks for what they share" \
-  "   The loop goes on: find what they share before another run" "$WORK/run.log"
-round "that stop too needs the loop's reason" 1 "--past-limit at this stop needs --because" \
-  T-073 same - --past-limit
-# A run made before the autotests were apart from the review, and before the end of a run was
-# recorded, is read from what it left.
-for meta in $(grep -l '"kind": "autotests"' .review/runs/*/meta.json); do
-  ! jq -e '.end == "passed"' "$meta" >/dev/null || rm -r "${meta%/meta.json}"
-done
-for meta in .review/runs/*/meta.json; do
-  jq 'del(.kind, .gates, .end, .exit, .stage, .past_limit_kind, .stop, .because)' "$meta" \
-    >"$meta.old" && mv "$meta.old" "$meta"
-done
-round "runs made before their end was recorded are read from what they left" 6 \
-  "   how they ended, oldest first: gates red; gates red; gates red" T-073 same -
-round "and so are their reviews" 6 "nearby findings in three reviews" T-065 same 14
-green_gates
-limit_is 100
 
-# A run folder that cannot be read is never read as no run; the flags that pass a stop go
-# with --past-limit alone.
-mkdir -p .review/runs/unreadable && printf '{' >.review/runs/unreadable/meta.json
-round "a meta.json that cannot be read stops the count" 1 \
-  ".review/runs/unreadable/meta.json is not readable — the runs of a task are read from" \
-  T-060 same -
-printf '' >.review/runs/unreadable/meta.json
-round "nor is an empty one read as no run" 1 \
-  ".review/runs/unreadable/meta.json is not readable" T-060 same -
-rm -r .review/runs/unreadable
-round "--because without --past-limit is a usage error" 1 "--because goes with --past-limit" \
-  T-060 same - --because "it moves"
-round "an empty --because without --past-limit is one too" 1 \
-  "--because goes with --past-limit" T-060 same - --because ""
-
+# part: qaloop
+round_project
 # A case of /qa in a circle. review.sh reads the /qa records of the task too, and counts as
 # pr-post.sh qa does: a case the newest /qa failed that has failed on three works, each
 # after a fix, stops the task. The first time the stop is the loop's: one case names
@@ -4271,6 +4291,8 @@ rm -r .review/runs/0-qa-other-task
 rm -r .review/runs/0-qa-T-079-items
 round "with the record gone the review runs" 0 "CLEAN" T-079 new -
 
+# part: landed
+round_project
 # Runs of a task that landed are not read as the runs of a new task under the same id. The
 # tree records that a landing committed with its review: a commit that carries the trailer
 # Task-Id and names the review — Review-Run, which land.sh writes below the pull request
@@ -4351,6 +4373,7 @@ e2e_land "a harness committed as a link lands" 0 "For the user to commit" .revie
   "$last_run"
 
 # ---------------------------------------------------------------------------
+
 # suite: publish
 cp "$WORK/gates.green" "$WORK/gates.before-rounds" || fail_setup "green gates"
 # Publishing. Each project has a bare repository as its remote; gh is a stand-in
