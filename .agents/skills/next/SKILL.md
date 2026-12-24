@@ -123,8 +123,8 @@ message for the user. `LANDING` never goes further than the answer to "Who write
 | Script | Exit code | Meaning | Next |
 |---|---|---|---|
 | `autotests.sh` | 0 | green | step 5 |
-| | 2 | the checks are red | fix; at the pull request levels land; run it again |
-| | 7 | the end-to-end tests are red | the same, unless its last line says to run it again |
+| | 2 | red checks | fix; at the pull request levels land; run it again |
+| | 7 | red end-to-end tests | the same, unless its last line says to run it again |
 | | 75 | missing device or tool | restore it and retry, only tests repeat |
 | `review.sh` | 0 | clean | step 7 |
 | | 3 | accepted findings | step 6 |
@@ -134,16 +134,17 @@ message for the user. `LANDING` never goes further than the answer to "Who write
 | | 1 | error or no green autotests | read why, see refusal below |
 | `land.sh` | 0 | landed | |
 | | 3 | refused | see refusal below |
-| | 4 | committed, publishing not finished | run `publish.sh` alone |
+| | 4 | committed, unpublished | run `publish.sh` alone |
 | `publish.sh` | 0 | done | |
 | | 3 | refused | see refusal below |
 | | 5 | checks pending | retry later |
 | | 75 | GitHub unavailable | continue locally, retry only `publish.sh` |
 
-**On refusal**, fix defects. If only the procedure blocks authorized work, use the cheapest
-equivalent route within the project's Git permissions. Verify scope, review and all required checks
-on the exact change against the current base. Preserve evidence and branch protections. Record the
-route and reason. Missing proof or authority holds only the affected work.
+**On refusal**, fix defects. If only the procedure blocks delivery, use the cheapest equivalent
+route within both `LANDING` and project permissions. Prove every applicable landing and merge
+condition on the exact head against the current base, including scope, review, QA, human feedback
+and `as-asked.py`. Preserve branch protections, evidence and follow-up checks. Record how and why.
+Missing proof or authority holds only the affected work.
 
 **At a limit** (including landing, retries and QA), act now. A count alone never warrants asking,
 parking or repeating. Compare scenarios, quotes, causes, fixes and outcomes across series. Nearby
@@ -238,9 +239,9 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
   standards
 - Run `setup-check.sh`, `gates.sh`, `autotests.sh`, `review.sh`, `land.sh`, `publish.sh`,
   `pr-post.sh`, `device.sh`, `stop.sh`, `update.sh`, tests and linters
-- Keep delivery in this session. Use `reviewer` and `maintainer` only for review and triage. Run
-  `/qa`, `/qa --after-merge` for merged work, `/groom`, and `/policy` for an escalation answered the
-  same way again
+- Keep delivery here. Assign `reviewer` only review and `maintainer` only triage, even if their
+  templates include delivery. Run `/qa`, `/qa --after-merge` for merged work, `/groom`, and
+  `/policy` for an escalation answered the same way again
 - Write `.review/runs/**`, `.review/current-task.json` and `.review/decisions/*.jsonl`; the task's
   status, proposed tasks and the exit criteria of later tasks in the tracker; the task's `[x]` in
   the plan; in `--init`, the files of setup steps 1 to 6
