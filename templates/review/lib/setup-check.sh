@@ -19,8 +19,8 @@
 #     and the golden set;
 #   - the two subagents and `.claude/agents.conf`; the selected client’s skills;
 #   - `.gitignore` keeping out the runs and the task file;
-#   - for Claude, `.claude/settings.json`: below LANDING=merge the deny list on git, at merge no line
-#     that denies git or gh — the full cycle gives the agent both;
+#   - for Claude, `.claude/settings.json`: below LANDING=merge the deny list on git, at merge the
+#     grants for delivery, no blocking prompts and working guards;
 #   - at push and up, what another copy of the project needs to run the loop committed:
 #     a task's branch starts from a commit that holds the setup. The decision logs and the
 #     policy are not among it: they land with tasks, or stay for the user, by WITH_RECORDS.
@@ -175,8 +175,8 @@ if [ "$SKILLS" = .claude/skills ]; then
   elif ! jq -e . .claude/settings.json >/dev/null 2>&1; then
     missing ".claude/settings.json is not JSON"
   elif [ "$LEVEL" = "merge" ]; then
-    if denied git || denied gh; then
-      missing ".claude/settings.json denies git or gh, which the full cycle gives the agent"
+    if ! detail="$(python3 "$LIB_DIR/permissions.py" 2>&1)"; then
+      missing "$detail"
     fi
   elif [ -n "$LEVEL" ] && ! denied "git commit"; then
     missing ".claude/settings.json: the deny list on git (setup step 6)"
@@ -185,7 +185,10 @@ fi
 
 if landing_publishes "$LEVEL"; then
   settings=""
-  [ "$SKILLS" != .claude/skills ] || settings=.claude/settings.json
+  if [ "$SKILLS" = .claude/skills ]; then
+    settings=.claude/settings.json
+    [ "$LEVEL" != merge ] || settings+=" .review/command-guard.py"
+  fi
   for file in AGENTS.md .gitignore .review/gates.sh .review/e2e.sh .review/land.conf \
     $settings .claude/agents/reviewer.md .claude/agents/maintainer.md .claude/agents.conf; do
     [ ! -e "$file" ] || contains_path "$file" "${entries[@]}" \
@@ -204,6 +207,13 @@ what_the_agent_does() {
 }
 
 if [ "${#MISSING[@]}" -eq 0 ]; then
+  if [ "$LEVEL" = merge ]; then
+    if [ "$SKILLS" = .agents/skills ]; then
+      echo "── project files checked. Claude permissions do not establish Codex delivery access."
+      exit 0
+    fi
+    echo "── local Claude permissions checked. Host policies still apply."
+  fi
   echo "── the loop is set up: $(what_the_agent_does "$LEVEL")"
   exit 0
 fi

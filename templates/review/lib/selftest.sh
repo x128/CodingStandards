@@ -8920,6 +8920,8 @@ publish "once E2E_PATHS changed the merge waits for a review" 3 \
 cd "$WORK" || fail_setup "cd back"
 
 # suite: setup
+export CLAUDE_CONFIG_DIR="$WORK/claude-home"
+mkdir -p "$CLAUDE_CONFIG_DIR" || fail_setup "isolated Claude settings"
 cd "$WORK" || fail_setup "setup"
 rules_in_prompt="$(grep -oE '\(`[a-z-]+`\)' "$LIB_DIR/prompts/maintainer.md" \
   | tr -d '()`' | sort -u)"
@@ -9023,6 +9025,7 @@ set_up_project() {
       >AGENTS.md
     if [ "$level" = "merge" ]; then
       printf '{"permissions":{"deny":["Bash(adb kill-server:*)"]}}\n' >.claude/settings.json
+      python3 "$LIB_DIR/permissions.py" --install || exit 1
     else
       printf '{"permissions":{"deny":["Bash(git commit:*)","Bash(gh pr merge:*)"]}}\n' \
         >.claude/settings.json
@@ -9083,17 +9086,67 @@ setup_check "the whole set at merge, with no requirements, plan or tracker, is a
 never_says "and no step of the setup is printed" "**Who writes to git**" "$WORK/setup-check.log"
 never_says "it tells the level by what the agent does, never by its key" "LANDING" \
   "$WORK/setup-check.log"
+printf '{"permissions":{"ask":["Bash(git:*)"]}}\n' >"$CLAUDE_CONFIG_DIR/settings.json"
+setup_check "a global prompt interrupts full delivery" 3 "settings.json: ask blocks" "$whole"
+printf '{}\n' >"$CLAUDE_CONFIG_DIR/settings.json"
+setup_check "clearing the global prompt restores delivery" 0 "the loop is set up" "$whole"
+# Claude keeps the hook when switching back to a branch from before setup.
+guard_command="$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$whole/.claude/settings.json")"
+mv "$whole/.review/command-guard.py" "$WORK/guard.py" || fail_setup "old branch"
+tool_call() (
+  cd "$whole" || exit 1
+  jq -nc --arg command "$1" '{tool_name:"Bash",tool_input:{command:$command}}' \
+    | CLAUDE_PROJECT_DIR="$PWD" sh -c "$guard_command"
+)
+holds "allow a fast-forward merge" tool_call "git merge --ff-only origin/main"
+holds "keep direct commits off main" not tool_call "git commit -m probe"
+holds "keep policy edits with the owner" not tool_call "echo LANDING=off > .review/land.conf"
+holds "do not read credentials" not tool_call "cat .env"
+holds "inspect settings in a sequence" tool_call "git status && git diff -- .claude/settings.json"
+holds "still reject a policy write after a read" not tool_call "git status && echo off >.review/land.conf"
+# Check the grants against the actual delivery entry points, independent of the installer.
+while IFS= read -r cmd; do
+  holds "the project allows $cmd" jq -e --arg rule "Bash($cmd:*)" \
+    '.permissions.allow | index($rule) != null' "$whole/.claude/settings.json"
+done < <(grep -hEo 'gh (pr|run|issue|repo) [a-z-]+|git (add|switch|branch|fetch|commit|push|pull --ff-only)' \
+  "$LIB_DIR/land.sh" "$LIB_DIR/publish.sh" "$LIB_DIR/pr-post.sh" | sort -u)
+holds "read a project issue without a prompt" tool_call "gh issue view 2 --repo example/project"
+holds "read the configured private tracker" tool_call "git config --get standards.issues"
+holds "a branch from before setup can still fast-forward" tool_call "git pull --ff-only"
+holds "and still rejects a forced push" not tool_call "git push --force"
+holds "listing branches is routine" tool_call "git branch --list"
+holds "a forced branch move needs the owner" not tool_call "git branch -f main HEAD~3"
+holds "even with grouped flags" not tool_call "git branch -vf main HEAD"
+holds "check every command in a multiline call" not tool_call $'git status\ngit commit --amend'
+holds "a second command cannot skip the hook" not tool_call $'pwd\ngit push --no-verify origin main'
+mv "$WORK/guard.py" "$whole/.review/command-guard.py" || fail_setup "restore guard"
+(
+  cd "$whole" || exit 1
+  remote="$WORK/setup/remote.git"
+  git init -q --bare "$remote" && git remote add origin "$remote" &&
+    git push -q origin HEAD:refs/heads/task &&
+    not git push -q origin HEAD:refs/heads/main 2>"$WORK/refused" &&
+    grep -q 'Use a pull request for refs/heads/main' "$WORK/refused"
+) || fail_setup "only the task branch can be published"
+printf '{"permissions":{"ask":["Bash(gh issue view:*)"]}}\n' >"$whole/.claude/settings.local.json"
+setup_check "a local prompt can stop issue reads" 3 "settings.local.json: ask blocks" "$whole"
+rm "$whole/.claude/settings.local.json"
+printf '{"permissions":{"ask":["Bash(git add:*)","Bash(gh pr merge:*)"]}}\n' \
+  >"$whole/.claude/settings.json"
+setup_check "full delivery with Git prompts is incomplete" 3 "ask blocks Bash(git add:*)" "$whole"
+says "the missing grants are named" "missing allow" "$WORK/setup-check.log"
 printf '{"permissions":{"deny":["Bash(git fetch:*)"]}}\n' >"$whole/.claude/settings.json"
 setup_check "at the full cycle a ban on git is not a set-up loop" 3 \
-  "denies git or gh, which the full cycle gives the agent" "$whole"
+  "deny blocks Bash(git fetch:*)" "$whole"
 printf '{"permissions":{"deny":["Bash(gh pr merge:*)"]}}\n' >"$whole/.claude/settings.json"
-setup_check "nor is a ban on gh" 3 "denies git or gh" "$whole"
+setup_check "nor is a ban on gh" 3 "deny blocks" "$whole"
 printf '{"permissions":{"deny":["Bash(git:*)"]}}\n' >"$whole/.claude/settings.json"
-setup_check "nor a ban on the whole of git in one line" 3 "denies git or gh" "$whole"
+setup_check "nor a ban on the whole of git in one line" 3 "deny blocks" "$whole"
 printf '{"permissions":{"deny":["Bash(gh:*)"]}}\n' >"$whole/.claude/settings.json"
-setup_check "nor on the whole of gh" 3 "denies git or gh" "$whole"
+setup_check "nor on the whole of gh" 3 "deny blocks" "$whole"
 printf '{"permissions":{"deny":["Bash(adb kill-server:*)","Bash(github-backup:*)"]}}\n' \
   >"$whole/.claude/settings.json"
+(cd "$whole" && python3 "$LIB_DIR/permissions.py" --install) || fail_setup "permissions"
 setup_check "a ban on another command is no ban on git or gh" 0 "── the loop is set up" "$whole"
 
 set_up_project "$whole" merge
@@ -9145,6 +9198,8 @@ setup_check "a LANDING line that only looks like one is named" 3 \
   "is not LANDING=<level>" "$whole"
 
 # suite: update
+export CLAUDE_CONFIG_DIR="$WORK/claude-home"
+mkdir -p "$CLAUDE_CONFIG_DIR" || fail_setup "isolated Claude settings"
 cd "$WORK" || fail_setup "update"
 # The scripts send the user only what is theirs. A script that stops for the user says so
 # through `turn user:<kind>` (common.sh), so a line of a script that names the user or a

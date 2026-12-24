@@ -46,12 +46,10 @@ What that gets you, and what still needs your judgment:
    `EVAL_FALLBACK` to the other client only if it may read the same evidence and take over an
    unfinished call on confirmed quota exhaustion. Each review keeps attempts in `providers.jsonl`.
    `REVIEWER_CMD` and `MAINTAINER_CMD` replace their respective calls, including any fallback.
-5. **Add the permissions** of `review/project/settings.example.json` to `.claude/settings.json`: the
-   deny list of the `git` and `gh` commands that write, and the three scripts allowed to write. At
-   the full cycle, without the `git` and `gh` lines of its `deny`, and with git and `gh` allowed as
-   a whole.
-6. **Set `LANDING` in `.review/land.conf`** from the answer to "Who writes to git". `/next --init`
-   does this, and items 1 and 5.
+5. **Set `LANDING` in `.review/land.conf`** from the answer to "Who writes to git".
+6. **Install Claude permissions** with
+   `python3 CodingStandards/templates/review/lib/permissions.py --install` for full delivery. Below
+   it use `review/project/settings.example.json`. `/next --init` covers steps 1, 5 and 6.
 
 Run it from the project root. `/next` writes the task file itself; for a manual pass, start from the
 template:
