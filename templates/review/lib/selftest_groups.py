@@ -9,6 +9,7 @@ import re
 import shutil
 import signal
 import threading
+import time
 import subprocess
 import sys
 import tempfile
@@ -34,15 +35,32 @@ def pieces():
     return chunks[0], dict(zip(chunks[1::2], chunks[2::2]))
 
 
+def sections(parts):
+    """Split only at declared project boundaries. Each worker gets its own fixtures."""
+    jobs = {}
+    for group in GROUPS:
+        blocks = re.split(r"^# part: (\w+)\n", parts[group], flags=re.M)
+        if len(blocks) == 1:
+            jobs[group] = blocks[0]
+            continue
+        for name, body in zip(blocks[1::2], blocks[2::2]):
+            key = group + "-" + name
+            if key in jobs or not body.strip():
+                raise ValueError(f"duplicate or empty self-test section: {key}")
+            jobs[key] = blocks[0] + body
+    return jobs
+
+
 def prepare(group, root):
     launcher, parts = pieces()
     # Give each worker only the files under test. Setup scans the complete suite.
+    suite = group.split("-")[0]
     excluded = [] if group == "setup" else ["selftest.sh"]
-    if group in ("review", "publish"):
+    if suite in ("review", "publish"):
         excluded.extend(["setup-check.sh", "setup.md", "pre-push", "permissions.py"])
     shutil.copytree(ROOT / LIB, root / LIB, symlinks=True,
                     ignore=shutil.ignore_patterns(*excluded))
-    for name in INPUTS[group]:
+    for name in INPUTS[suite]:
         target = root / name
         target.parent.mkdir(parents=True, exist_ok=True)
         if (ROOT / name).is_dir():
@@ -50,7 +68,7 @@ def prepare(group, root):
         else:
             shutil.copy2(ROOT / name, target)
     program = ('set -uo pipefail\nLIB_DIR="$(cd "$(dirname "$0")/templates/review/lib" && pwd -P)" || exit 1\n'
-               'WORK="$1"; shift\n' + parts["fixtures"] + parts[group] + parts["finish"] +
+               'WORK="$1"; shift\n' + parts["fixtures"] + sections(parts)[group] + parts["finish"] +
                'echo passed >"$WORK/finished"\n')
     (root / "run-group").write_text(program)
     return launcher
@@ -91,6 +109,7 @@ def run(group, parent, cache, environment):
             print(f"── {group}: identical inputs passed earlier", flush=True)
             return True
         print(f"── {group}: running", flush=True)
+        started = time.monotonic()
         interrupted = cache / (group + ".pending")
         interrupted.touch()
         work.mkdir()
@@ -115,7 +134,7 @@ def run(group, parent, cache, environment):
             out.write(key.encode())
         os.replace(out.name, record)
         interrupted.unlink(missing_ok=True)
-        print(f"── {group}: passed", flush=True)
+        print(f"── {group}: passed in {time.monotonic()-started:.1f}s", flush=True)
         return True
 
 
@@ -133,10 +152,11 @@ def main():
     environment = repr((platform.platform(), sys.version, versions, [
         (key, os.getenv(key)) for key in ("PATH", "HOME", "LANG", "LC_ALL", "EVAL_PROVIDER",
                                           "EVAL_FALLBACK", "CLAUDE_CONFIG_DIR")]))
-    order = sorted(("setup", "tools", "update", "review", "publish"), key=lambda group: not (cache / (group + ".pending")).exists())
-    if set(order) != set(GROUPS):
-        raise SystemExit("incomplete self-test order")
-    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+    jobs = sections(pieces()[1])
+    order = sorted(jobs, key=lambda group: (not (cache / (group + ".pending")).exists(),
+                                            -len(jobs[group])))
+    workers = min(8, max(1, (os.cpu_count() or 2) - 2))
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
         results = list(pool.map(lambda group: run(group, parent, cache, environment), order))
     return 0 if all(results) and not STOP.is_set() else 1
 

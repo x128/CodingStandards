@@ -295,11 +295,8 @@ never_says() {
 # The newest review run, by the time each records — the names of two runs made in one
 # second do not sort by time — and what its meta.json holds: run_records <name> <jq filter>.
 newest_run() {
-  local meta
-  for meta in .review/runs/*/meta.json; do
-    [ -f "$meta" ] || continue
-    jq -c --arg run "${meta%/meta.json}" '{time: (.time // 0), run: $run}' "$meta"
-  done | jq -sr 'sort_by(.time) | last | .run'
+  jq -n -r '[inputs | {time: (.time // 0), run: (input_filename | sub("/meta.json$"; ""))}]
+    | sort_by(.time) | last | .run' .review/runs/*/meta.json
 }
 # How many runs of a review there are: the autotests are none.
 reviews_made() { grep -L '"kind": "autotests"' .review/runs/*/meta.json 2>/dev/null | grep -c .; }
@@ -392,6 +389,80 @@ not_asked_again="— /qa saw it, and pr-post.sh qa, right after that /qa, is whe
 cp .review/gates.sh "$WORK/gates.green" || fail_setup "green gates"
 
 # suite: review
+printf '{"id": "T-004", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
+'"exit_criteria": [{"text": "answer() returns 42", "verified_by": "manual: read src/answer.kt"}]}' \
+  >.review/T-004.json
+printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
+printf '{"findings":[]}' >"$WORK/reviewer.json"
+printf '{"verdicts":[]}' >"$WORK/maintainer.json"
+e2e_review() {
+  local name="$1" expected_exit="$2" expected_line="$3" task_file="$4" runs_listed
+  runs_listed="$(ls .review/runs)"
+  REVIEWER_CMD="touch $WORK/reviewer-ran; cat $WORK/reviewer.json #" \
+    MAINTAINER_CMD="cat $WORK/maintainer.json #" \
+    "$WORK/pass.sh" --task-file "$task_file" --again >"$WORK/run.log" 2>&1
+  review_exit=$?
+  check "$name" "$expected_exit" "$expected_line" "$review_exit" "$WORK/run.log"
+  last_run="$(run_made "$runs_listed")"
+}
+e2e_land() {
+  local name="$1" expected_exit="$2" expected_line="$3" task_file="$4" run="$5"
+  "$LIB_DIR/land.sh" --task-file "$task_file" --run "$run" >"$WORK/land.log" 2>&1
+  check "$name" "$expected_exit" "$expected_line" $? "$WORK/land.log"
+}
+
+printf '{"id": "T-006", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
+'"exit_criteria": []}' >.review/T-006.json
+# reviewer_ran <name> [not]: whether the reviewer of the last e2e_review ran.
+reviewer_ran() {
+  if { [ -e "$WORK/reviewer-ran" ] && [ "${2:-}" != not ]; } || \
+     { [ ! -e "$WORK/reviewer-ran" ] && [ "${2:-}" = not ]; }; then
+    echo "ok    $1"
+  else
+    echo "FAIL  $1: the reviewer $([ -e "$WORK/reviewer-ran" ] && echo ran || echo "did not run")"
+    sed 's/^/      /' "$WORK/run.log"
+    FAILURES=$((FAILURES + 1))
+  fi
+  rm -f "$WORK/reviewer-ran"
+}
+e2e_repeat() {
+  local name="$1" expected_exit="$2" expected_line="$3" task_file="$4" runs_listed
+  shift 4
+  runs_listed="$(ls .review/runs)"
+  REVIEWER_CMD="touch $WORK/reviewer-ran; cat $WORK/reviewer.json #" \
+    MAINTAINER_CMD="cat $WORK/maintainer.json #" \
+    "$WORK/pass.sh" --task-file "$task_file" "$@" >"$WORK/run.log" 2>&1
+  check "$name" "$expected_exit" "$expected_line" $? "$WORK/run.log"
+  new_runs="$(comm -13 <(printf '%s\n' "$runs_listed") <(ls .review/runs) | grep -c .)"
+}
+runs_made() {
+  if [ "$new_runs" -eq "$2" ]; then
+    echo "ok    $1"
+  else
+    echo "FAIL  $1: the run made $new_runs run folder(s), not $2"
+    FAILURES=$((FAILURES + 1))
+  fi
+}
+new_task() {
+  printf '{"id": "%s", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
+'"exit_criteria": []}' "$1" >".review/$1.json"
+  mkdir -p ".review/runs/0-qa-$1"
+  printf '{"task": "%s", "failures": %s}' "$1" "${2:-[]}" >".review/runs/0-qa-$1/qa.json"
+}
+qa_record() {
+  mkdir -p ".review/runs/0-qa-$1-$2"
+  jq -n --arg task "$1" --argjson record "$3" '$record + {task: $task, time: now}' \
+    >".review/runs/0-qa-$1-$2/qa.json"
+}
+two_passes='{"id": "TC-001", "verdict": "pass"}, {"id": "the build", "verdict": "pass"}'
+qa_says() {
+  local name="$1" expected_exit="$2" expected_line="$3" qa_dir="$4"
+  "$LIB_DIR/pr-post.sh" qa "$qa_dir" >"$WORK/post.log" 2>&1
+  check "$name" "$expected_exit" "$expected_line" $? "$WORK/post.log"
+}
+
+cp qa/test-cases.md "$WORK/test-cases.md" || fail_setup "test cases"
+# part: triage
 e2e_check "with no end-to-end run recorded /qa is held back" 2 "no end-to-end run is recorded"
 e2e_check "holding /qa back, the hook says it is the /qa skill's" 2 \
   "This is the hook of the /qa skill"
@@ -631,9 +702,6 @@ else
   FAILURES=$((FAILURES + 1))
 fi
 rm .claude/agents.conf
-printf '{"id": "T-004", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
-'"exit_criteria": [{"text": "answer() returns 42", "verified_by": "manual: read src/answer.kt"}]}' \
-  >.review/T-004.json
 runs_listed="$(ls .review/runs)"
 printf '%s' "$(finding '"bug"')" >"$WORK/reviewer.json"
 printf '%s' "$(verdict '"reject"' contradicts-green-gate)" >"$WORK/maintainer.json"
@@ -749,43 +817,12 @@ check "a commit that failed twice sends the work back to review.sh" 3 \
   "failed at or after its gates twice" $? "$WORK/land.log"
 rm .git/hooks/pre-commit
 
+# part: harness
+git checkout -q -b feature || fail_setup "feature branch"
 # The end-to-end tests. They run before the review, and there is none unless they pass. Each
 # review here has no findings, so a pass of the loop ends CLEAN unless the end-to-end tests did
 # not pass; the last run it made is $last_run. Each runs everything, though the work is the same:
 # --again (otherwise only the tests that have not passed are repeated, e2e_repeat below).
-printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
-printf '{"findings":[]}' >"$WORK/reviewer.json"
-printf '{"verdicts":[]}' >"$WORK/maintainer.json"
-e2e_review() {
-  local name="$1" expected_exit="$2" expected_line="$3" task_file="$4" runs_listed
-  runs_listed="$(ls .review/runs)"
-  REVIEWER_CMD="touch $WORK/reviewer-ran; cat $WORK/reviewer.json #" \
-    MAINTAINER_CMD="cat $WORK/maintainer.json #" \
-    "$WORK/pass.sh" --task-file "$task_file" --again >"$WORK/run.log" 2>&1
-  review_exit=$?
-  check "$name" "$expected_exit" "$expected_line" "$review_exit" "$WORK/run.log"
-  last_run="$(run_made "$runs_listed")"
-}
-e2e_land() {
-  local name="$1" expected_exit="$2" expected_line="$3" task_file="$4" run="$5"
-  "$LIB_DIR/land.sh" --task-file "$task_file" --run "$run" >"$WORK/land.log" 2>&1
-  check "$name" "$expected_exit" "$expected_line" $? "$WORK/land.log"
-}
-
-printf '{"id": "T-006", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
-'"exit_criteria": []}' >.review/T-006.json
-# reviewer_ran <name> [not]: whether the reviewer of the last e2e_review ran.
-reviewer_ran() {
-  if { [ -e "$WORK/reviewer-ran" ] && [ "${2:-}" != not ]; } || \
-     { [ ! -e "$WORK/reviewer-ran" ] && [ "${2:-}" = not ]; }; then
-    echo "ok    $1"
-  else
-    echo "FAIL  $1: the reviewer $([ -e "$WORK/reviewer-ran" ] && echo ran || echo "did not run")"
-    sed 's/^/      /' "$WORK/run.log"
-    FAILURES=$((FAILURES + 1))
-  fi
-  rm -f "$WORK/reviewer-ran"
-}
 rm -f "$WORK/reviewer-ran"
 mv .review/e2e.sh "$WORK/e2e.sh"
 e2e_review "no end-to-end harness stops the review" 1 \
@@ -877,24 +914,6 @@ rm -f "$WORK/reviewer-ran"
 # (--again), since each gives the gate another report on the same work.
 # e2e_repeat <name> <exit> <line> <task-file> [flags] makes a pass as the loop does;
 # $new_runs is how many run folders it made. record_holds <name> <file> <jq filter>.
-e2e_repeat() {
-  local name="$1" expected_exit="$2" expected_line="$3" task_file="$4" runs_listed
-  shift 4
-  runs_listed="$(ls .review/runs)"
-  REVIEWER_CMD="touch $WORK/reviewer-ran; cat $WORK/reviewer.json #" \
-    MAINTAINER_CMD="cat $WORK/maintainer.json #" \
-    "$WORK/pass.sh" --task-file "$task_file" "$@" >"$WORK/run.log" 2>&1
-  check "$name" "$expected_exit" "$expected_line" $? "$WORK/run.log"
-  new_runs="$(comm -13 <(printf '%s\n' "$runs_listed") <(ls .review/runs) | grep -c .)"
-}
-runs_made() {
-  if [ "$new_runs" -eq "$2" ]; then
-    echo "ok    $1"
-  else
-    echo "FAIL  $1: the run made $new_runs run folder(s), not $2"
-    FAILURES=$((FAILURES + 1))
-  fi
-}
 for task_id in T-100 T-101; do
   printf '{"id": "%s", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
 '"exit_criteria": []}' "$task_id" >".review/$task_id.json"
@@ -1182,6 +1201,8 @@ gated_step "a final pass from where they started goes on" 0 "CLEAN" review.sh --
 git reset -q --soft HEAD~1 || fail_setup "the commit after the autotests taken back"
 cp "$WORK/gates.plain" .review/gates.sh
 cp "$WORK/answer.kt" src/answer.kt
+# part: rerun
+git checkout -q -b feature || fail_setup "feature branch"
 # The landing's condition on a /qa failure reads every try. Its green side is the newest try
 # of the run that is landed; its red side is every try of every other run of the task, the
 # run's own and each repeat's, each with its own time and its own words of the cases. A try
@@ -1638,6 +1659,8 @@ e2e_land "the test of a failing case is not taken off by naming a task" 3 \
 cp "$WORK/test-cases.md" qa/test-cases.md
 rm -f TASK_TRACKER.md "$WORK/reviewer-ran"
 
+# part: devices
+git checkout -q -b feature || fail_setup "feature branch"
 # The hold on a platform. One run of the end-to-end tests uses android or ios at a time, in
 # every copy of every project on the machine: e2e-gate.sh holds the platform with a folder in
 # DEVICE_LOCK_DIR ($WORK/devices here) while it runs the harness, waits while another holds
@@ -2584,6 +2607,8 @@ else
 fi
 rm -rf CodingStandards
 
+# part: landing
+git checkout -q -b feature || fail_setup "feature branch"
 # Landing. The work marks a case with the test that reproduces a failure of /qa;
 # the cases are one of the loop's own files, so no task names them in its scope.
 printf '{"id": "T-007", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
@@ -2719,12 +2744,6 @@ printf '{"task": "T-004", "failures": []}' >.review/runs/0-qa-T-004/qa.json
 
 # More landings, each on a task of its own, so that no earlier run of another
 # task counts for it. new_task <id> [failures] writes the task and /qa's record.
-new_task() {
-  printf '{"id": "%s", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
-'"exit_criteria": []}' "$1" >".review/$1.json"
-  mkdir -p ".review/runs/0-qa-$1"
-  printf '{"task": "%s", "failures": %s}' "$1" "${2:-[]}" >".review/runs/0-qa-$1/qa.json"
-}
 new_task T-008
 cp .review/e2e.sh "$WORK/e2e.committed"
 cat >.review/e2e.sh <<EOF
@@ -2797,30 +2816,24 @@ rm "src/Отчёт.kt"
 # from them what the app does that nothing written describes. A record whose items do
 # not hold refuses like one that cannot be read, and the line before the refusal says
 # what does not hold. qa_record <task> <name> <json> writes one more record of the task.
-qa_record() {
-  mkdir -p ".review/runs/0-qa-$1-$2"
-  jq -n --arg task "$1" --argjson record "$3" '$record + {task: $task, time: now}' \
-    >".review/runs/0-qa-$1-$2/qa.json"
-}
 record_refuses() {
   local name="$1" fault="$2" record="$3"
   qa_record T-020 items "$record"
-  e2e_land "$name" 3 "its items do not hold" .review/T-020.json "$last_run"
-  if grep -qF -- ".review/runs/0-qa-T-020-items/qa.json: $fault" "$WORK/land.log"; then
-    echo "ok    and says what: $fault"
+  # Exercise the landing once, then the same record reader for each invalid shape.
+  if [ "${4:-}" = land ]; then
+    e2e_land "$name" 3 "its items do not hold" .review/T-020.json "$last_run"
   else
-    echo "FAIL  the refusal does not say «$fault» — log follows"
-    sed 's/^/      /' "$WORK/land.log"
-    FAILURES=$((FAILURES + 1))
+    ( . "$LIB_DIR/common.sh"; qa_records_of T-020 ) >"$WORK/land.log" 2>&1
+    check "$name" 1 ".review/runs/0-qa-T-020-items/qa.json:" $? "$WORK/land.log"
   fi
+  says "and says what: $fault" ".review/runs/0-qa-T-020-items/qa.json: $fault" "$WORK/land.log"
 }
 new_task T-020
 e2e_review "a run of a task whose /qa lists its items goes on" 0 "CLEAN — autotests green" \
   .review/T-020.json
-two_passes='{"id": "TC-001", "verdict": "pass"}, {"id": "the build", "verdict": "pass"}'
 record_refuses "items that do not match the counts refuse" \
   "2 item(s) say pass and counts.pass is 3" \
-  "{\"counts\": {\"pass\": 3}, \"failures\": [], \"items\": [$two_passes]}"
+  "{\"counts\": {\"pass\": 3}, \"failures\": [], \"items\": [$two_passes]}" land
 record_refuses "an item with a verdict and no reason refuses" \
   "item TC-001 says unproven and gives no reason" \
   '{"counts": {"unproven": 1}, "failures": [],
@@ -2902,11 +2915,6 @@ rm -rf .review/runs/0-qa-T-020-items
 # What nothing written describes is the user's: there, right after /qa, the question is
 # said and asked, and a landing names it and does not ask it again. Below the
 # pull request levels it posts nothing and says where the report stays.
-qa_says() {
-  local name="$1" expected_exit="$2" expected_line="$3" qa_dir="$4"
-  "$LIB_DIR/pr-post.sh" qa "$qa_dir" >"$WORK/post.log" 2>&1
-  check "$name" "$expected_exit" "$expected_line" $? "$WORK/post.log"
-}
 qa_record T-021 clean '{"failures": []}'
 qa_says "below the pull request levels pr-post.sh qa posts nothing and says so" 0 \
   "LANDING=off opens no pull request: the report stays in" .review/runs/0-qa-T-021-clean
@@ -3144,6 +3152,8 @@ e2e_land "the landing of a task with no such question ends as before" 0 \
   "For the user to commit" .review/T-030.json "$last_run"
 never_says "and asks nothing" "For the user, what" "$WORK/land.log"
 
+# part: evidence
+git checkout -q -b feature || fail_setup "feature branch"
 # What a fix may not bend. A failing case is proven by its test seen red, then green, and
 # between the two neither its words nor its mark may give way: a run records a digest of
 # the words of each case, and the marks it was checked against. A case that no end-to-end
@@ -3567,6 +3577,8 @@ e2e_land "a case with -manual: in a word is no manual case: a /qa pass does not 
   .review/T-046.json "$last_run"
 cp "$WORK/test-cases.md" qa/test-cases.md
 
+# part: limits
+git checkout -q -b feature || fail_setup "feature branch"
 # The stop reads the runs. Both scripts read the runs of the task before they make a new one,
 # count the reviews among them, and stop where a finding or an end repeats. Each task
 # here is its own. `round` makes one pass, the autotests and the review: with `new` the work
@@ -4371,8 +4383,6 @@ path_without() {
   done < <(printf '%s' "$PATH" | tr ':' '\n')
   printf '%s' "$path"
 }
-path_without_gh="$(path_without gh)"
-[ -n "$path_without_gh" ] || fail_setup "a PATH without gh"
 
 mkdir -p "$WORK/gh-bin"
 cp "$LIB_DIR/../../../tools/stand-ins/gh" "$WORK/gh-bin/gh" || fail_setup "stand-ins/gh"
@@ -4401,17 +4411,28 @@ published_project() {
   mkdir -p "$GH_STATE" "$repository/.review" "$repository/src" || fail_setup "published folders"
   printf 'passed\n' >"$GH_STATE/checks"
   printf '[]' >"$GH_STATE/prs.json"
-  git init -q --bare -b main "$GH_REMOTE" || fail_setup "bare remote"
-  cd "$repository" || fail_setup "cd published"
-  git init -q -b main || fail_setup "published git init"
-  git config user.email selftest@example.com && git config user.name selftest \
-    || fail_setup "published git config"
-  printf 'fun answer() = 0\n' >src/answer.kt
-  cp "$WORK/e2e.green" .review/e2e.sh
-  git add src/answer.kt .review/e2e.sh && git commit -q -m start \
-    || fail_setup "published first commit"
-  git remote add "$remote_name" "$GH_REMOTE" && git push -q "$remote_name" main \
-    || fail_setup "published first push"
+  # Freeze only the initial commit and its bare remote. Every case gets independent
+  # object stores, refs, logs, project files and its own remote URL.
+  local seed="$WORK/seed-$remote_name"
+  if [ -d "$seed" ]; then
+    cp -R "$seed/project/." "$repository" && cp -R "$seed/bare" "$GH_REMOTE" &&
+      cd "$repository" && git remote set-url "$remote_name" "$GH_REMOTE" ||
+      fail_setup "restore published project"
+  else
+    git init -q --bare -b main "$GH_REMOTE" || fail_setup "bare remote"
+    cd "$repository" || fail_setup "cd published"
+    git init -q -b main || fail_setup "published git init"
+    git config user.email selftest@example.com && git config user.name selftest \
+      || fail_setup "published git config"
+    printf 'fun answer() = 0\n' >src/answer.kt
+    cp "$WORK/e2e.green" .review/e2e.sh
+    git add src/answer.kt .review/e2e.sh && git commit -q -m start \
+      || fail_setup "published first commit"
+    git remote add "$remote_name" "$GH_REMOTE" && git push -q "$remote_name" main \
+      || fail_setup "published first push"
+    mkdir "$seed" && cp -R "$repository" "$seed/project" && cp -R "$GH_REMOTE" "$seed/bare" ||
+      fail_setup "save published project"
+  fi
   cp "$WORK/gates.green" .review/gates.sh
   printf '# Review Policy\n' >.review/review-policy.md
   task_with_id T-001
@@ -4685,6 +4706,50 @@ pull_request_exists() {
     && printf '%s' "$updated" >"$GH_STATE/prs.json"
 }
 
+# A finding of the reviewer and the maintainer's verdict on it.
+pr_finding() {
+  jq -nc --arg id "$1" --arg file "$2" --argjson line "$3" --arg quote "$4" \
+    '{id: $id, file: $file, line: $line, code_quote: $quote, category: "bug",
+      severity: "major", confidence: "confirmed", rule_violated: "REQUIREMENTS.md, Answer",
+      evidence: "answer() returns another number than 42"}'
+}
+pr_verdict() {
+  jq -nc --arg id "$1" --arg verdict "$2" --arg rule "$3" \
+    '{finding_id: $id, verdict: $verdict, severity: "major", decision_rule: $rule,
+      reason: "the number the user sees is not the one asked for"}'
+}
+on_and_off_the_diff="{\"findings\": [$(pr_finding F-001 src/answer.kt 1 'fun answer()'),
+  $(pr_finding F-002 src/util.kt 1 'fun util() = 1')]}"
+accepted_and_rejected="{\"verdicts\": [$(pr_verdict F-001 accept no-rule-fired),
+  $(pr_verdict F-002 reject out-of-task-scope)]}"
+gates_that_record() {
+  cat >.review/gates.sh <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$REVIEW_BASE" >>"$WORK/review-base"
+echo '{"build":{"status":"pass","blocking":true,"command":"true","output":"","seconds":3,'\
+'"summary":"7 tests"}}' >"\$1"
+EOF
+  chmod +x .review/gates.sh
+  : >"$WORK/review-base"
+}
+person_id() {
+  jq -r '[.[] | select(.body | startswith("Why 42"))][0].id' "$GH_STATE/comments.json"
+}
+with_items() {
+  jq -nc --argjson items "[$1]" '
+    {counts: (reduce ("pass", "fail", "unproven", "not_checked", "after_merge", "regression")
+                as $verdict
+                ({}; .[$verdict] = ([$items[] | select(.verdict == $verdict)] | length))),
+     items: $items}'
+}
+passed_case='{"id": "TC-001", "verdict": "pass"}'
+# The loop's line of M5 for what /qa did not check: it restores what failed, and it is told
+# where an item goes that can be checked only after the merge.
+loop_restores="restore what failed — boot or erase the simulator — and run /qa of the whole "\
+"pull request again; an item that can be checked only once the pull request is merged is "\
+"recorded by /qa as after_merge, with the check it will make, and does not hold the merge"
+
+# part: push
 # ---- push -----------------------------------------------------------------
 
 published_project origin
@@ -5180,6 +5245,7 @@ publish "a change to the code after the review still stales it" 3 \
   "M1: the tree changed after this review ran" --merge
 holds "work the loop has not checked shows the review pending" status_is loop/review pending
 
+# part: requests
 # ---- pull requests ---------------------------------------------------------
 
 published_project origin
@@ -5358,37 +5424,9 @@ merged_change "a branch named like a number is not that pull request" 0 \
 holds "that pull request stays open" \
   [ "$(jq -r '.[] | select(.number == 1234) | .state' "$GH_STATE/prs.json")" = "OPEN" ]
 
+# part: levels
 # ---- the pull request levels ------------------------------------------------
 
-# A finding of the reviewer and the maintainer's verdict on it.
-pr_finding() {
-  jq -nc --arg id "$1" --arg file "$2" --argjson line "$3" --arg quote "$4" \
-    '{id: $id, file: $file, line: $line, code_quote: $quote, category: "bug",
-      severity: "major", confidence: "confirmed", rule_violated: "REQUIREMENTS.md, Answer",
-      evidence: "answer() returns another number than 42"}'
-}
-pr_verdict() {
-  jq -nc --arg id "$1" --arg verdict "$2" --arg rule "$3" \
-    '{finding_id: $id, verdict: $verdict, severity: "major", decision_rule: $rule,
-      reason: "the number the user sees is not the one asked for"}'
-}
-on_and_off_the_diff="{\"findings\": [$(pr_finding F-001 src/answer.kt 1 'fun answer()'),
-  $(pr_finding F-002 src/util.kt 1 'fun util() = 1')]}"
-accepted_and_rejected="{\"verdicts\": [$(pr_verdict F-001 accept no-rule-fired),
-  $(pr_verdict F-002 reject out-of-task-scope)]}"
-gates_that_record() {
-  cat >.review/gates.sh <<EOF
-#!/usr/bin/env bash
-printf '%s\n' "\$REVIEW_BASE" >>"$WORK/review-base"
-echo '{"build":{"status":"pass","blocking":true,"command":"true","output":"","seconds":3,'\
-'"summary":"7 tests"}}' >"\$1"
-EOF
-  chmod +x .review/gates.sh
-  : >"$WORK/review-base"
-}
-person_id() {
-  jq -r '[.[] | select(.body | startswith("Why 42"))][0].id' "$GH_STATE/comments.json"
-}
 
 published_project origin
 gates_that_record
@@ -5741,6 +5779,7 @@ pr_post "the statuses again" 0 "statuses posted" statuses
 holds "the user's answer turns /qa green" status_is loop/qa success
 publish "and the task merges" 0 "merged T-001" --merge
 
+# part: deferred
 # What can be checked only after the merge. /qa records such an item as after_merge, with
 # its reason and the check it will make. It is in no count the merge reads, so the merge
 # does not wait on it: the script that merges writes down what is owed
@@ -5751,14 +5790,6 @@ publish "and the task merges" 0 "merged T-001" --merge
 # acceptance beside it — and the report is on the merged pull request. A count of items put
 # off that no item backs says no check, and stays among those not checked. with_items
 # <items> makes the <more> of qa_recorded from a list of items, the counts taken from them.
-with_items() {
-  jq -nc --argjson items "[$1]" '
-    {counts: (reduce ("pass", "fail", "unproven", "not_checked", "after_merge", "regression")
-                as $verdict
-                ({}; .[$verdict] = ([$items[] | select(.verdict == $verdict)] | length))),
-     items: $items}'
-}
-passed_case='{"id": "TC-001", "verdict": "pass"}'
 build_of_main='{"id": "the build of main", "verdict": "after_merge",
   "reason": "the workflow runs only on a push to the base branch",
   "check": "the run of the build workflow on main, at the merge commit"}'
@@ -5782,11 +5813,6 @@ tracker_lands() {
     "$LIB_DIR/land.sh" --task-file .review/task.json
 }
 result_is() { printf '[%s]' "$1" >"$owed/results.json"; }
-# The loop's line of M5 for what /qa did not check: it restores what failed, and it is told
-# where an item goes that can be checked only after the merge.
-loop_restores="restore what failed — boot or erase the simulator — and run /qa of the whole "\
-"pull request again; an item that can be checked only once the pull request is merged is "\
-"recorded by /qa as after_merge, with the check it will make, and does not hold the merge"
 
 published_project origin
 set_level merge
@@ -6269,6 +6295,7 @@ pr_land "new work on a branch whose pull request was merged gets a pull request 
 holds "and the pull request that was merged owes its checks" \
   jq_true '.pr_number == 1 and (.items | map(.id)) == ["the build of main"]' "$owed/owed.json"
 
+# part: unproven
 # What /qa could not check is not put off: it holds the merge as before. The refusal names
 # the items and says whose turn it is: the loop's first — the work, or the tool or device,
 # then /qa of the whole pull request again — and the user's once a second /qa of the whole
@@ -6853,6 +6880,7 @@ says "a landing that commits names it too, and says that it is not asked again t
   "$what_should_be $not_asked_again" "$WORK/land.log"
 never_says "and nothing there tells the loop to ask it" "ask it" "$WORK/land.log"
 
+# part: comments
 # ---- what people wrote, and a read that failed -------------------------------
 
 # A failed read of the comments is told by the exit code of each request, never by a
@@ -6997,6 +7025,7 @@ pr_post "looked for again when gh answers, it is found" 0 "no second one" \
 holds "and is still there once" \
   posted_count_is "<!-- loop:reply $asked not-a-problem -->" 1
 
+# part: merge
 # ---- merge -----------------------------------------------------------------
 
 published_project origin
@@ -7427,6 +7456,10 @@ publish "a rerun there says the same" 0 "checked out in another worktree" --merg
 holds "that rerun pushes nothing back" not remote_has task/T-001
 holds "that rerun merges nothing twice" gh_count_is "pr merge" 1
 
+# part: remote
+path_without_gh="$(path_without gh)"
+[ -n "$path_without_gh" ] || fail_setup "a PATH without gh"
+
 # ---- when the push does not go through --------------------------------------
 
 published_project origin
@@ -7587,6 +7620,7 @@ pr_work
 PATH="$path_without_gh" "$LIB_DIR/land.sh" --task-file .review/task.json >"$WORK/land.log" 2>&1
 check "merge refuses when gh is not installed" 3 "gh is not installed" $? "$WORK/land.log"
 
+# part: offline
 # ---- a remote whose host gives no answer ------------------------------------
 # An offline project is published to a remote written http://127.0.0.1:1/x/<name>.git, which
 # git reaches through a rewrite of that URL to the bare repository (url.<bare>.insteadOf), so
@@ -8252,6 +8286,7 @@ git remote set-url github git@git.example.com:acme/app.git
 holds "another host goes in front" \
   [ "$(. "$LIB_DIR/common.sh" && remote_repository github)" = "git.example.com/acme/app" ]
 
+# part: base
 # ---- the base branch --------------------------------------------------------
 
 published_project origin
@@ -8302,6 +8337,7 @@ land_change "with no main and no answer from the remote the base branch is maste
   "landed T-001 on task/T-001" pr
 holds "the pull request goes to master" gh_called "--base master --head task/T-001"
 
+# part: selection
 # Chosen tests before the whole set. A project of its own, whose harness runs the tests that
 # E2E_TESTS names, all of them when it names none, and notes in CHOSEN_CALLS what it was
 # asked for. A test fails while its file holds the word broken, and one that is not there
@@ -8653,6 +8689,7 @@ else
   FAILURES=$((FAILURES + 1))
 fi
 
+# part: category
 # The kind of work. A project of its own, whose app is src/ and whose E2E_PATHS say so: a
 # change of docs/ alone runs no end-to-end test, and the harness, which notes each run in
 # KIND_TOUCHED, is not called. A task of the category document is answer work: a finding
