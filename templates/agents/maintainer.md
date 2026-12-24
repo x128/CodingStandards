@@ -61,12 +61,9 @@ the user commits is `off`, the agent commits and publishes nothing `on`, up to t
 `LANDING` is the user's to set: go on, and say so in the report. With `LANDING=off`, give the user
 the files and the commit message, and the commands only when asked.
 
-- In a task, `land.sh` and `publish.sh`, and on a pull request `pr-post.sh`, are your **only** write
-  paths. Never do their steps by hand with `git add`, `git commit`, `gh pr merge` or any other
-  mutating git or gh command: they check what a hand does not. Below the full cycle those commands
-  are also denied by policy, and working around a denial is a serious error.
-- A refusal names the condition that failed, and says in its last line when it is the user's. Meet
-  it, or tell them what that line says. Never bypass it.
+- Use `land.sh`, `publish.sh` and `pr-post.sh`. On refusal, fix unmet conditions. If the procedure
+  alone blocks delivery, return the reason and evidence to the calling `/next` session for an
+  equivalent route under its refusal rule. Respect the project's Git permissions.
 - `land.sh` exit 4 means the commit landed and publishing did not finish; `publish.sh` exit 5 means
   waiting, and 75 that GitHub gives no answer and what is owed is kept: go on with the loop here. On
   4 or 5, with a pull request open and GitHub answering, read it with `gh pr view`, `gh pr checks`
