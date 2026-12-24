@@ -125,26 +125,25 @@ message for the user. `LANDING` never goes further than the answer to "Who write
 | `autotests.sh` | 0 | green | step 5 |
 | | 2 | the checks are red | fix; at the pull request levels land; run it again |
 | | 7 | the end-to-end tests are red | the same, unless its last line says to run it again |
-| | 75 | a device or a tool was not there | bring it back and run again: only the tests repeat |
+| | 75 | missing device or tool | restore it and retry, only tests repeat |
 | `review.sh` | 0 | clean | step 7 |
 | | 3 | accepted findings | step 6 |
-| | 4 | questions the review could not settle | answer each, see below |
-| | 5 | the review is unusable | run it again |
-| both | 6 | the script stopped the task | its last line says why and whose turn it is |
-| | 1 | an error, or it refuses: no green autotests of this work | read the output |
+| | 4 | unresolved questions | answer each, see below |
+| | 5 | unusable review | retry |
+| both | 6 | stopped | read the last line, see refusal below |
+| | 1 | error or no green autotests | read why, see refusal below |
 | `land.sh` | 0 | landed | |
-| | 3 | refused, the condition named | see refusal below |
+| | 3 | refused | see refusal below |
 | | 4 | committed, publishing not finished | run `publish.sh` alone |
 | `publish.sh` | 0 | done | |
-| | 3 | refused, the item named | see refusal below |
-| | 5 | waiting for the checks | run it again later |
-| | 75 | GitHub gives no answer | go on with the work here; `publish.sh` alone sends what is owed |
+| | 3 | refused | see refusal below |
+| | 5 | checks pending | retry later |
+| | 75 | GitHub unavailable | continue locally, retry only `publish.sh` |
 
-**On refusal**, check what failed. Fix real defects. If only the procedure blocks authorized work,
-take the cheapest equivalent route within the project's Git decision. Verify the exact change
-against the current base, its scope and all required checks. Preserve review, evidence and branch
-protections. Record what you used and why. Missing proof or authority holds only the affected work.
-Continue the rest.
+**On refusal**, fix defects. If only the procedure blocks authorized work, use the cheapest
+equivalent route within the project's Git permissions. Verify scope, review and all required checks
+on the exact change against the current base. Preserve evidence and branch protections. Record the
+route and reason. Missing proof or authority holds only the affected work.
 
 **At a limit** (including landing, retries and QA), act now. A count alone never warrants asking,
 parking or repeating. Compare scenarios, quotes, causes, fixes and outcomes across series. Nearby
@@ -239,8 +238,9 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
   standards
 - Run `setup-check.sh`, `gates.sh`, `autotests.sh`, `review.sh`, `land.sh`, `publish.sh`,
   `pr-post.sh`, `device.sh`, `stop.sh`, `update.sh`, tests and linters
-- Start the `reviewer` and `maintainer` subagents; run `/qa`, `/qa --after-merge` for what a merged
-  task owes, `/groom`, and `/policy` for an escalation answered the same way again
+- Keep delivery in this session. Use `reviewer` and `maintainer` only for review and triage. Run
+  `/qa`, `/qa --after-merge` for merged work, `/groom`, and `/policy` for an escalation answered the
+  same way again
 - Write `.review/runs/**`, `.review/current-task.json` and `.review/decisions/*.jsonl`; the task's
   status, proposed tasks and the exit criteria of later tasks in the tracker; the task's `[x]` in
   the plan; in `--init`, the files of setup steps 1 to 6
