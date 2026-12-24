@@ -607,11 +607,18 @@ def main():
     passed = pathlib.Path(ROOT / git("rev-parse", "--git-common-dir")) / "unseen"
     passed.mkdir(exist_ok=True)
     tree = git("rev-parse", "HEAD^{tree}")
+    if git("rev-parse", "HEAD") != inputs[2] or git("status", "--porcelain"):
+        overfit.no_verdict("the checkout moved during comparison")
     receipt = f"{issue}\nprovider={provider}\n"
     (passed / provider).mkdir(exist_ok=True)
     (passed / provider / tree).write_text(receipt)
     # The merge hook looks for this tree, regardless of which provider passed it.
     (passed / tree).write_text(receipt)
+    pairs = passed / "steps"
+    pairs.mkdir(exist_ok=True)
+    (pairs / tree).write_text(json.dumps(dict(base=git("rev-parse", base + "^{tree}"),
+                                              tree=tree, receipt=receipt,
+                                              task=hashlib.sha256(inputs[4].encode()).hexdigest())))
     print("PASSED — kept for this tree")
 
 

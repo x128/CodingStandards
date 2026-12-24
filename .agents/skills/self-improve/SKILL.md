@@ -155,8 +155,13 @@ finds is filed, not changed in the same run.
   files and a commit message.
 - At full cycle verify the exact pull request head, rechecking changes. Once green, immediately run
   the base branch’s `tools/merge.sh <pr> <issue> <result.md>`. It alone runs full `whole-way.py`.
-  Verify merge and issue closure. With separate release authority run `tools/release.sh <notes.md>`
-  on the updated base and verify publication. Keep private state current.
+  For two dependent changes targeting the same base branch, compare each against its predecessor.
+  From the clean base run `tools/merge.sh --check-stack SHA1 SHA2` early. After fixes update both
+  branches in order and repeat. Land both with
+  `tools/merge.sh --stack PR1 SHA1 ISSUE1 RESULT1 PR2 SHA2 ISSUE2 RESULT2` using full commit IDs. If
+  the first landed, resume only the second. Verify merge and issue closure. With separate release
+  authority run `tools/release.sh <notes.md>` on the updated base and verify publication. Keep
+  private state current.
 
 ## Corrections of the human
 
