@@ -1,9 +1,9 @@
 ---
 name: qa
 description: >-
-  Check a finished change the way its user will meet it before it is shown as done: testers use the
+  Check the merged batch once from the user’s point of view. Independent testers use the
   running product and decide themselves what to look at, each pass is challenged by another agent.
-  Use before a task is shown as done, when asked to test, check or verify a change, and when a
+  Use after batch regression, for explicit or outstanding checks, and when a
   defect got past an earlier check.
 hooks:
   PreToolUse:
@@ -42,7 +42,8 @@ test does not take a case off `/qa`; an end-to-end test does. A project without 
 with the list of this run.
 
 **Merged batch**: run `--full` once on its base commit for all merged tasks. Resume its report in
-`.review/runs/batch-<commit>/`. File defects as new tasks. Skip PR-only steps.
+`.review/runs/batch-<commit>/`. File defects for the next batch without reopening merged tasks. Skip
+PR-only steps.
 
 **The extent** is that of the task's newest end-to-end run, `.extent.extent` of its `e2e.json`:
 `area`, or none, is `reachable`, the cases the change reaches; `whole` is `full`, every case of
