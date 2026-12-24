@@ -14,6 +14,9 @@
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 stop() { echo "$1" >&2; exit 1; }
+case "${1:-}" in
+  --stack|--check-stack) exec python3 -B "$here/tools/stack.py" "$@" ;;
+esac
 [ $# -eq 3 ] && [ -s "$3" ] || stop "usage: tools/merge.sh <pull request> <issue> <result.md>"
 result="$(cd "$(dirname "$3")" && pwd)/$(basename "$3")"
 cd "$here" || exit 1
@@ -26,6 +29,16 @@ url="$(gh repo view --json url -q .url)"
 [ -n "$head" ] && [ -n "$base" ] && [ -n "$url" ] \
   && git fetch -q "$url" "$head" && git fetch -q "$url" "refs/heads/$base" \
   && base="$(git rev-parse FETCH_HEAD)" || stop "NOT MERGED — pull request $1 could not be read"
+check_step() {
+  [ -n "${STACK_HEAD:-}" ] || return 0
+  [ "$base" = "$STACK_BASE" ] && [ "$head" = "$STACK_HEAD" ] &&
+    [ "$(git rev-parse HEAD)" = "$base" ] &&
+    [ "$(git ls-remote --exit-code "$url" "refs/heads/$STACK_BRANCH" | cut -f1)" = "$base" ] &&
+    [ "$(gh pr view "$1" --json headRefOid,headRefName,baseRefName \
+      -q '[.headRefOid,.headRefName,.baseRefName] | join(" ")')" = "$head $STACK_NAME $STACK_BRANCH" ] ||
+    stop "NOT MERGED — step $1 changed. Check the remaining work against the current base."
+}
+check_step "$1"
 git diff --quiet "$base" -- tools .claude \
   || stop "NOT MERGED — the checks of this checkout, $here, are not those of the base branch: "\
 "bring it there, then run this again"
@@ -43,14 +56,23 @@ key="$(tools/scripts-key.sh "$work/change")"
 last="$(git fetch -q --tags "$url" 2>/dev/null; git tag --sort=-v:refname --list 'v*' | head -n 1)"
 [ -z "$last" ] || tools/promised.sh "$last" "$head" "$(cat "$work/change/VERSION")" \
   || stop "NOT MERGED — add to tools/acts.sh the promise this change brings, or leave VERSION"
-python3 tools/whole-way.py --gate "$work/change" --result "$result" \
+if [ -n "${STACK_HEAD:-}" ]; then
+  python3 -B tools/stack.py --gate "$head" "$result"
+else
+  python3 tools/whole-way.py --gate "$work/change" --result "$result"
+fi \
   || stop "NOT MERGED — tools/whole-way.py says above what does not hold"
 
+check_step "$1"
 gh pr merge "$1" --squash --match-head-commit "$head" \
   || stop "NOT MERGED — GitHub's reason is above"
 # The issue is closed from the merged commit: its number is the version the fix is in.
 merged="$(gh pr view "$1" --json mergeCommit -q .mergeCommit.oid)" \
   && git fetch -q "$url" "$merged" \
+  && { [ -z "${STACK_HEAD:-}" ] || {
+    [ "$(git rev-parse "$merged^")" = "$base" ] &&
+    [ "$(git rev-parse "$merged^{tree}")" = "$(git rev-parse "$head^{tree}")" ]
+  }; } \
   && git worktree add -q --detach "$work/merged" "$merged" \
   && "$work/merged/templates/review/lib/standards-issue.sh" --close "$2" "$result" \
   || stop "MERGED, and issue $2 is still open: on the merged commit, "\
