@@ -116,8 +116,8 @@ for role in "${roles[@]}"; do
 done
 
 # A directory link is itself the tracked entry. Otherwise check each link or local skill.
-entries="$(git ls-tree -r --name-only HEAD -- "$SKILLS" .review .claude AGENTS.md .gitignore 2>/dev/null)"
-changed="$(git diff --name-only HEAD -- "$SKILLS" 2>/dev/null)"
+entries="$(git ls-tree -rz --name-only HEAD -- "$SKILLS" .review .claude AGENTS.md .gitignore 2>/dev/null | tr '\0' '\n')"
+changed="$(changed_names HEAD -- "$SKILLS" 2>/dev/null)"
 check_skill() {
   local entry="$1" file="$1/SKILL.md"
   [ -f "$file" ] || { missing "$file"; return; }
