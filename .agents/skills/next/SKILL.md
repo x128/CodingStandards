@@ -216,7 +216,7 @@ issue with `/reflect`.
 
 **What the loop started** its scripts end, never `pkill` or `simctl delete`: `stop.sh` a run of the
 autotests or the review that hangs and each process recorded with `stop.sh --started <pid>`,
-`device.sh off` a device, `device.sh delete ios` the simulators the checks created.
+`device.sh release <platform>` the devices it booted. Keep simulators for reuse.
 
 ### Rules
 

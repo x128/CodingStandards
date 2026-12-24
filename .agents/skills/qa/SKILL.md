@@ -108,16 +108,21 @@ off: it is what the user sees in the app.
 Testers that build in the same tree, or drive the same simulator, emulator or device, work one after
 another, never at once; one whose time is spent says what it did not get to. A tester that changed a
 device setting — network, permissions, appearance, text size, rotation — sets it back before it
-ends. Before a tester boots, drives, erases or switches off a simulator, emulator or device, it
-takes the platform with `CodingStandards/templates/review/lib/device.sh take <platform>`, which
-waits while a run of the end-to-end tests, or a check of another copy of the project, is on it; it
-takes it again to keep it, records each device it boots with `device.sh booted <platform> <platform>
-<id>`, each simulator it creates with `device.sh created ios <udid>` and each process it leaves in
-the background with `stop.sh --started <pid>`, and the last tester switches off what the run booted
-with `device.sh off <platform>`, deletes what it created with `device.sh delete ios`, ends those
-processes with `stop.sh` and gives the platform back with `device.sh release <platform>`; where the
-copy does not hold it, that ends its own `take` that still waits. A device is switched off only with
-`device.sh off`, never another way, and one the run did not boot is left as it is.
+ends. Run `CodingStandards/templates/review/lib/device.sh` directly, one command at a time.
+For iOS, take a compatible simulator with `device.sh take ios --simulator <device-type-id>
+<runtime-id>` and drive only the returned UDID. A worktree has one such lease. Different copies
+can test on separate devices together. Repeat before expiry to extend it. Keep the same device
+for later runs. If a tool needs approval, use an authorized equivalent for the same check or
+report what remains unverified. Creating another simulator loses its permissions.
+
+For Android or a driver that cannot target a UDID, use `device.sh take <platform>` before touching
+a device. Repeat to extend exclusive use. Release a targeted lease before an untargeted run.
+Reuse existing test devices. Record a new untargeted simulator with
+`device.sh created ios <udid>`. Switch off only through the script. Record each boot with
+`device.sh booted <platform> <platform> <id>`. Leave devices you did not boot alone.
+Record background processes with `stop.sh --started <pid>` and end them with `stop.sh`.
+The last tester runs `device.sh release <platform>` to switch off owned devices and return the
+lease. Without a hold it cancels this copy's waiting platform request.
 
 **A device of the user's own**, not one the project keeps for checks, is theirs: installing,
 recording and driving each need their yes, given for a term — this once, this session, today — that

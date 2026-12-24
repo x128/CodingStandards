@@ -2166,6 +2166,11 @@ for tool in adb xcrun; do
   printf '#!/bin/sh\necho "%s $*" >>"$DEVICE_LOG"\n' "$tool" >"$WORK/device-bin/$tool" \
     && chmod +x "$WORK/device-bin/$tool" || fail_setup "a stand-in $tool"
 done
+cat >>"$WORK/device-bin/xcrun" <<'STUB'
+if [ "$*" = "simctl list devices -j" ]; then
+  jq -n '{devices:{ios:[range(3)|{udid:("00000000-0000-0000-0000-00000000000"+tostring),state:"Booted"}]}}'
+fi
+STUB
 : >"$WORK/device.log"
 device() {
   local copy="$1" log="$2"
@@ -2227,15 +2232,15 @@ check "device.sh booted records a device this copy booted" 0 \
   "── android: emulator-5558 is recorded as booted by this copy" $? "$WORK/device-booted.log"
 device "$repository" "$WORK/device-booted.log" booted android android emulator-5556
 device "$repository" "$WORK/device-booted.log" booted android android emulator-5562
-device "$repository" "$WORK/device-booted.log" booted ios ios UDID-1
+device "$repository" "$WORK/device-booted.log" booted ios ios 00000000-0000-0000-0000-000000000000
 device "$copy" "$WORK/device-booted.log" booted android android emulator-5570
 device "$repository" "$WORK/device-off.log" off android android emulator-5558
 check "device.sh off switches a device off while this copy holds its platform" 0 \
   "── android: switched off emulator-5558" $? "$WORK/device-off.log"
 says "with adb" "adb -s emulator-5558 emu kill" "$WORK/device.log"
-device "$repository" "$WORK/device-off.log" off ios ios UDID-1
-check "and a simulator" 0 "── ios: switched off UDID-1" $? "$WORK/device-off.log"
-says "with simctl" "xcrun simctl shutdown UDID-1" "$WORK/device.log"
+device "$repository" "$WORK/device-off.log" off ios ios 00000000-0000-0000-0000-000000000000
+check "and a simulator" 0 "── ios: switched off 00000000-0000-0000-0000-000000000000" $? "$WORK/device-off.log"
+says "with simctl" "xcrun simctl shutdown 00000000-0000-0000-0000-000000000000" "$WORK/device.log"
 cp "$WORK/device.log" "$WORK/device.log.before"
 for foreign in emulator-5554 emulator-5570 emulator-5558; do
   device "$repository" "$WORK/device-off.log" off android android "$foreign"
@@ -2258,19 +2263,21 @@ check "and once more there is nothing of this copy to switch off" 0 \
   "── android: this copy recorded no device as booted: nothing is switched off" $? \
   "$WORK/device-off.log"
 rm -f "$holds"/android.booted.* "$WORK/device.log.before"
+device "$repository" "$WORK/device-created.log" created ios all
+check "a group selector never names one simulator" 1 "unknown simulator" $? "$WORK/device-created.log"
 # A simulator is deleted only where this copy recorded that it created it (device.sh created).
-device "$repository" "$WORK/device-created.log" created ios UDID-MADE
+device "$repository" "$WORK/device-created.log" created ios 00000000-0000-0000-0000-000000000001
 check "device.sh created records a simulator this copy created" 0 \
-  "── ios: UDID-MADE is recorded as created by this copy" $? "$WORK/device-created.log"
-device "$copy" "$WORK/device-created.log" created ios UDID-OTHER
+  "── ios: 00000000-0000-0000-0000-000000000001 is recorded as created by this copy" $? "$WORK/device-created.log"
+device "$copy" "$WORK/device-created.log" created ios 00000000-0000-0000-0000-000000000002
 device "$copy" "$WORK/device-delete.log" delete ios
 check "delete refuses where this copy does not hold the platform" 1 \
   "nothing is deleted" $? "$WORK/device-delete.log"
 device "$repository" "$WORK/device-delete.log" delete ios
-check "device.sh delete deletes the simulators this copy created" 0 "── ios: deleted UDID-MADE" \
+check "device.sh delete deletes the simulators this copy created" 0 "── ios: deleted 00000000-0000-0000-0000-000000000001" \
   $? "$WORK/device-delete.log"
-says "with simctl" "xcrun simctl delete UDID-MADE" "$WORK/device.log"
-never_says "and never the simulator another copy created" "UDID-OTHER" "$WORK/device.log"
+says "with simctl" "xcrun simctl delete 00000000-0000-0000-0000-000000000001" "$WORK/device.log"
+never_says "and never the simulator another copy created" "00000000-0000-0000-0000-000000000002" "$WORK/device.log"
 device "$repository" "$WORK/device-delete.log" delete ios
 check "and once more there is nothing of this copy to delete" 0 \
   "── ios: this copy recorded no simulator as created: nothing is deleted" $? \

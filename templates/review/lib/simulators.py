@@ -1,0 +1,207 @@
+"""One lease per worktree. The platform lock excludes older and untargeted drivers."""
+from datetime import datetime, timezone
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import subprocess as sp
+import sys
+import time
+import uuid
+
+home = Path(sys.argv[1]).resolve()
+gate = home / "ios.lock"
+registry = home / "simulators.json"
+root = str(Path.cwd())
+
+
+def guard():
+    holder = json.loads((gate / "holder").read_text())
+    if not token or holder.get("token") != token:
+        raise OSError("iOS platform reservation changed")
+    return holder
+
+
+def sim(*args):
+    if args[0] != "list":
+        holder = guard()
+        holder["until"] = max(holder["until"], int(time.time()) + 240)
+        save(gate / "holder", holder)
+    return sp.check_output(["xcrun", "simctl", *args], text=True, timeout=45).strip()
+
+
+def inventory():
+    return {d["udid"]: (runtime, d)
+            for runtime, devices in json.loads(sim("list", "devices", "-j"))["devices"].items()
+            for d in devices if d.get("isAvailable")}
+
+
+def save(path, data):
+    tmp = path.with_suffix(".new")
+    tmp.write_text(json.dumps(data))
+    tmp.replace(path)
+
+
+def matches(key, entry, devices):
+    if not re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", key):
+        return False
+    runtime, device = devices.get(key, ("", {}))
+    return (runtime == entry["runtime"] and device.get("name") == entry["name"]
+            and device.get("deviceTypeIdentifier") == entry["model"])
+
+
+def relinquish(key, entry, devices):
+    if not matches(key, entry, devices):
+        raise ValueError(f"{key}: identity changed, left untouched")
+    if devices[key][1]["state"] != "Shutdown":
+        sim("shutdown", key)
+    entry.pop("failures", None)
+    entry.pop("error", None)
+    entry.pop("owner")
+    entry.pop("until")
+    entry.pop("since", None)
+
+
+def reserve(entries, model, runtime, minutes):
+    project = str(Path(sp.check_output(["git", "rev-parse", "--git-common-dir"],
+                                       text=True).strip()).resolve())
+    devices = inventory()
+    free = None
+    for key, entry in entries.items():
+        same = (entry["project"], entry["model"], entry["runtime"]) == (project, model, runtime)
+        if entry.get("owner") == root:
+            if entry.get("error"):
+                raise ValueError(f"{key}: previous shutdown failed, retry release")
+            if not same or not matches(key, entry, devices):
+                raise ValueError("release the current simulator before switching")
+            free = key
+            break
+        if same and "owner" not in entry and not entry.get("error") and matches(key, entry, devices):
+            if devices[key][1]["state"] == "Shutdown":
+                free = key
+    if not free:
+        name = "QA-" + uuid.uuid4().hex[:12]
+        free = sim("create", name, model, runtime)
+        entry = dict(name=name, model=model, runtime=runtime, project=project)
+        devices = inventory()
+        if not matches(free, entry, devices):
+            raise ValueError("new simulator identity could not be verified")
+        entries[free] = entry
+    entry = entries[free]
+    entry.setdefault("since", int(time.time()))
+    entry.update(owner=root, until=int(time.time()) + minutes * 60)
+    save(registry, entries)
+    publish(entries)
+    return free, devices[free][1]["state"] == "Shutdown"
+
+
+def publish(entries):
+    guard()
+    active = [e for e in entries.values() if "owner" in e]
+    if active:
+        save(gate / "holder", dict(kind="simulators", token=token, who="targeted checks", root=str(home),
+                                   since=min(e["since"] for e in active), until=max([int(time.time()), *(e["until"] for e in active)]) + 240))
+    else:
+        retired = home / ("returned-" + token)
+        gate.rename(retired)
+        (retired / "holder").unlink()
+        retired.rmdir()
+
+
+def step(action, args):
+    global token
+    entries = json.loads(registry.read_text()) if registry.exists() else {}
+    if action == "status":
+        for key, e in entries.items():
+            until = datetime.fromtimestamp(e["until"], timezone.utc).isoformat() if "until" in e else ""
+            print(key, e["model"], e["runtime"], e.get("owner", "idle"), until, e.get("error", ""))
+        return 0
+    holder = gate / "holder"
+    if gate.exists():
+        if not holder.exists() or json.loads(holder.read_text()).get("kind") != "simulators":
+            return 75 if action == "take" else 3
+        token = json.loads(holder.read_text()).get("token")
+        guard()
+    elif action != "take":
+        return 3
+    else:
+        try:
+            gate.mkdir()
+        except FileExistsError:
+            return 75
+        token = uuid.uuid4().hex
+        save(holder, dict(kind="simulators", token=token, until=int(time.time()) + 240))
+    try:
+        released = False
+        failed = False
+        for key, e in list(entries.items()):
+            if "owner" not in e:
+                continue
+            mine = action == "release" and e["owner"] == root
+            if mine or e["until"] <= time.time():
+                try:
+                    devices = inventory()
+                    if not matches(key, e, devices):
+                        print(f"{key}: no longer matches, left untouched", file=sys.stderr)
+                        del entries[key]
+                    else:
+                        relinquish(key, e, devices)
+                except (OSError, sp.SubprocessError) as error:
+                    failed |= mine
+                    e["until"] = 0
+                    e["failures"] = e.get("failures", 0) + 1
+                    if e["failures"] >= 3:
+                        e.pop("owner", None)
+                    e["error"] = str(error)
+                    save(registry, entries)
+                    continue
+                released |= mine
+                save(registry, entries)
+        if action == "release":
+            return 1 if failed else (0 if released else 3)
+        if action == "watch":
+            return 0 if any("owner" in e for e in entries.values()) else 3
+        model, runtime, minutes = args
+        if not (re.fullmatch(r"com\.apple\.CoreSimulator\.SimDeviceType\.[\w.-]+", model)
+                and re.fullmatch(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-\d+[\w.-]*", runtime)
+                and 1 <= int(minutes) <= 1440):
+            raise ValueError("expected an iOS model identifier, runtime identifier and 1–1440 minutes")
+        key, boot = reserve(entries, model, runtime, int(minutes))
+        sp.Popen([sys.executable, __file__, str(home), "watch"], cwd=home, start_new_session=True,
+                 stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+        if boot:
+            sim("boot", key)
+        print(key)
+        return 0
+    finally:
+        publish(entries)
+
+
+def main(action, *args):
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if home.stat().st_uid != os.getuid() or home.stat().st_mode & 0o022:
+        raise ValueError("device lock directory must be private")
+    if action == "watch":
+        watcher = (home / "watcher").open("a")
+        try:
+            fcntl.flock(watcher, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 0
+    while True:
+        with (home / "scheduler").open("a") as mutex:
+            fcntl.flock(mutex, fcntl.LOCK_EX)
+            code = step(action, args)
+            if action == "watch" and code:
+                watcher.close()
+        if action == "watch" and not code:
+            time.sleep(3)
+        else:
+            return code
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(*sys.argv[2:]))
+    except (ValueError, KeyError, OSError, sp.SubprocessError) as error:
+        sys.exit(f"simulator check: {error}")
