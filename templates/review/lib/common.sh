@@ -320,47 +320,38 @@ carried_settings() {
 # With --whole, the loop's and the owner's files count too: the whole tree outside
 # `.review/`. e2e-gate.sh checks with it that the end-to-end tests left the tree as
 # they found it, qa/test-cases.md included, whose marks name the tests a run must pass.
-tree_fingerprint() {
-  local scratch harness outside=("${NOT_TASK_WORK[@]}")
+# --with-tree returns both answers from the same private index. Each invocation
+# still takes a fresh snapshot so a later check sees edits made during the run.
+tree_fingerprint() (
+  local scratch harness tree outside=("${NOT_TASK_WORK[@]}")
   [ "${1:-}" != --whole ] || outside=(':(exclude).review')
   scratch="$(mktemp -d)" || return 1
-  # -p: git trusts an entry whose file is older than the index, so a copy that looks
-  # newer than the real one would hide an edit made in the second of the last `git add`.
-  cp -p "$(git rev-parse --git-path index)" "$scratch/index" 2>/dev/null
+  trap 'rm -rf "$scratch"' EXIT
+  # Preserve mtimes so an edit made during the last git add is still noticed.
+  cp -p "$(git rev-parse --git-path index)" "$scratch/index" 2>/dev/null || :
+  export GIT_INDEX_FILE="$scratch/index"
+  git add -A -- . "${outside[@]}" || return 1
+  if [ "${1:-}" != --whole ]; then
+    # Stage separately: a missing pathspec would cancel the others.
+    for harness in "${HARNESS[@]}"; do
+      git add -A -- "$harness" 2>/dev/null || :
+    done
+  fi
+  case "${1:-}" in
+    --tree) git write-tree; return ;;
+    --with-tree)
+      tree=$(git write-tree) || return 1
+      printf '%s ' "$tree" ;;
+  esac
   {
-    # `.review/` is pipeline bookkeeping and is excluded, the harness apart (below): the
-    # task file is tracked and is filled in (verified_by) after the review by design, so
-    # including it here would invalidate every run before it could land.
-    GIT_INDEX_FILE="$scratch/index" git add -A -- . "${outside[@]}" 2>/dev/null
-    GIT_INDEX_FILE="$scratch/index" git ls-files -s -- . "${outside[@]}"
+    git ls-files -s -- . "${outside[@]}" || return 1
     if [ "${1:-}" != --whole ]; then
-      # One pathspec at a time: given several, git stages nothing when one matches no file.
-      for harness in "${HARNESS[@]}"; do
-        GIT_INDEX_FILE="$scratch/index" git add -A -- "$harness" 2>/dev/null
-      done
-      GIT_INDEX_FILE="$scratch/index" git ls-files -s -- "${HARNESS[@]}"
+      git ls-files -s -- "${HARNESS[@]}"
     fi
   } | sha256_stdin
-  rm -rf "$scratch"
-}
+)
 
-# The work as a git tree, of the files tree_fingerprint reads: work_tree_id. The tree is
-# written into the object store, where nothing refers to it; review.sh reads from two of
-# them what changed between two reviews. Nothing where the tree cannot be written, or a
-# file of the work cannot be read into it.
-work_tree_id() {
-  local scratch harness tree
-  scratch="$(mktemp -d)" || return 1
-  cp -p "$(git rev-parse --git-path index)" "$scratch/index" 2>/dev/null
-  GIT_INDEX_FILE="$scratch/index" git add -A -- . "${NOT_TASK_WORK[@]}" 2>/dev/null \
-    || { rm -rf "$scratch"; return 1; }
-  for harness in "${HARNESS[@]}"; do
-    GIT_INDEX_FILE="$scratch/index" git add -A -- "$harness" 2>/dev/null
-  done
-  tree="$(GIT_INDEX_FILE="$scratch/index" git write-tree 2>/dev/null)"
-  rm -rf "$scratch"
-  [ -n "$tree" ] && printf '%s\n' "$tree"
-}
+work_tree_id() { tree_fingerprint --tree; }
 
 # task_files_between <from> <to>: the task's files that differ between two commits or
 # trees, NUL after each. lines_between <from> <to> <file>...: how many lines of those

@@ -75,9 +75,9 @@ number, and which result means the change failed.
 
 ### 3. The cost
 
-Work the human asked for runs to its end without a question about its cost, also after a usage
-limit. Choose the cheapest run that settles the question, and say in the report what it took. Never
-start agents instead of answering a question.
+Finish requested work without asking about cost. Resume after limits. Report the cheapest sufficient
+check and its cost. Answer questions directly. For speed, time a sample first, separate first and
+repeat runs, and tackle delays while checks run.
 
 ### 4. The change and its edit gates
 

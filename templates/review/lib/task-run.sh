@@ -583,8 +583,11 @@ else
   DIFF_FROM="HEAD"
 fi
 DIFF_FROM_COMMIT="$(git rev-parse --verify -q "$DIFF_FROM^{commit}")" || DIFF_FROM_COMMIT=""
-WORK_TREE="$(work_tree_id)" || WORK_TREE=""
-FINGERPRINT="$(tree_fingerprint)"
+SNAPSHOT="$(tree_fingerprint --with-tree)" || {
+  echo "Could not read the work for this run. Resolve the Git error above and retry." >&2
+  exit 1
+}
+read -r WORK_TREE FINGERPRINT <<<"$SNAPSHOT"
 # `.review/` is pipeline bookkeeping, not task code: land.sh never stages it as task
 # work, so the reviewer must not spend findings on it either. The same goes for the
 # tracker, which lands with the task but is not its code, and for the owner's files

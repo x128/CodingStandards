@@ -295,11 +295,8 @@ never_says() {
 # The newest review run, by the time each records — the names of two runs made in one
 # second do not sort by time — and what its meta.json holds: run_records <name> <jq filter>.
 newest_run() {
-  local meta
-  for meta in .review/runs/*/meta.json; do
-    [ -f "$meta" ] || continue
-    jq -c --arg run "${meta%/meta.json}" '{time: (.time // 0), run: $run}' "$meta"
-  done | jq -sr 'sort_by(.time) | last | .run'
+  jq -n -r '[inputs | {time: (.time // 0), run: (input_filename | sub("/meta.json$"; ""))}]
+    | sort_by(.time) | last | .run' .review/runs/*/meta.json
 }
 # How many runs of a review there are: the autotests are none.
 reviews_made() { grep -L '"kind": "autotests"' .review/runs/*/meta.json 2>/dev/null | grep -c .; }
@@ -392,6 +389,141 @@ not_asked_again="— /qa saw it, and pr-post.sh qa, right after that /qa, is whe
 cp .review/gates.sh "$WORK/gates.green" || fail_setup "green gates"
 
 # suite: review
+printf '{"id": "T-004", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
+'"exit_criteria": [{"text": "answer() returns 42", "verified_by": "manual: read src/answer.kt"}]}' \
+  >.review/T-004.json
+printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
+printf '{"findings":[]}' >"$WORK/reviewer.json"
+printf '{"verdicts":[]}' >"$WORK/maintainer.json"
+e2e_review() {
+  local name="$1" expected_exit="$2" expected_line="$3" task_file="$4" runs_listed
+  runs_listed="$(ls .review/runs)"
+  REVIEWER_CMD="touch $WORK/reviewer-ran; cat $WORK/reviewer.json #" \
+    MAINTAINER_CMD="cat $WORK/maintainer.json #" \
+    "$WORK/pass.sh" --task-file "$task_file" --again >"$WORK/run.log" 2>&1
+  review_exit=$?
+  check "$name" "$expected_exit" "$expected_line" "$review_exit" "$WORK/run.log"
+  last_run="$(run_made "$runs_listed")"
+}
+e2e_land() {
+  local name="$1" expected_exit="$2" expected_line="$3" task_file="$4" run="$5"
+  "$LIB_DIR/land.sh" --task-file "$task_file" --run "$run" >"$WORK/land.log" 2>&1
+  check "$name" "$expected_exit" "$expected_line" $? "$WORK/land.log"
+}
+
+printf '{"id": "T-006", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
+'"exit_criteria": []}' >.review/T-006.json
+# reviewer_ran <name> [not]: whether the reviewer of the last e2e_review ran.
+reviewer_ran() {
+  if { [ -e "$WORK/reviewer-ran" ] && [ "${2:-}" != not ]; } || \
+     { [ ! -e "$WORK/reviewer-ran" ] && [ "${2:-}" = not ]; }; then
+    echo "ok    $1"
+  else
+    echo "FAIL  $1: the reviewer $([ -e "$WORK/reviewer-ran" ] && echo ran || echo "did not run")"
+    sed 's/^/      /' "$WORK/run.log"
+    FAILURES=$((FAILURES + 1))
+  fi
+  rm -f "$WORK/reviewer-ran"
+}
+e2e_repeat() {
+  local name="$1" expected_exit="$2" expected_line="$3" task_file="$4" runs_listed
+  shift 4
+  runs_listed="$(ls .review/runs)"
+  REVIEWER_CMD="touch $WORK/reviewer-ran; cat $WORK/reviewer.json #" \
+    MAINTAINER_CMD="cat $WORK/maintainer.json #" \
+    "$WORK/pass.sh" --task-file "$task_file" "$@" >"$WORK/run.log" 2>&1
+  check "$name" "$expected_exit" "$expected_line" $? "$WORK/run.log"
+  new_runs="$(comm -13 <(printf '%s\n' "$runs_listed") <(ls .review/runs) | grep -c .)"
+}
+runs_made() {
+  if [ "$new_runs" -eq "$2" ]; then
+    echo "ok    $1"
+  else
+    echo "FAIL  $1: the run made $new_runs run folder(s), not $2"
+    FAILURES=$((FAILURES + 1))
+  fi
+}
+new_task() {
+  printf '{"id": "%s", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
+'"exit_criteria": []}' "$1" >".review/$1.json"
+  mkdir -p ".review/runs/0-qa-$1"
+  printf '{"task": "%s", "failures": %s}' "$1" "${2:-[]}" >".review/runs/0-qa-$1/qa.json"
+}
+qa_record() {
+  mkdir -p ".review/runs/0-qa-$1-$2"
+  jq -n --arg task "$1" --argjson record "$3" '$record + {task: $task, time: now}' \
+    >".review/runs/0-qa-$1-$2/qa.json"
+}
+two_passes='{"id": "TC-001", "verdict": "pass"}, {"id": "the build", "verdict": "pass"}'
+qa_says() {
+  local name="$1" expected_exit="$2" expected_line="$3" qa_dir="$4"
+  "$LIB_DIR/pr-post.sh" qa "$qa_dir" >"$WORK/post.log" 2>&1
+  check "$name" "$expected_exit" "$expected_line" $? "$WORK/post.log"
+}
+
+cp qa/test-cases.md "$WORK/test-cases.md" || fail_setup "test cases"
+# The stop reads the runs. Both scripts read the runs of the task before they make a new one,
+# count the reviews among them, and stop where a finding or an end repeats. Each task
+# here is its own. `round` makes one pass, the autotests and the review: with `new` the work
+# changes first; the reviewer accepts one finding at a line of src/pickup.kt, or none with `-`;
+# ROUND_FILE names another file and ROUND_QUOTE another quote than the line. `on_the_way` is a run
+# a case needs before it, which must end as given.
+round_project() {
+  git checkout -q -b feature || fail_setup "feature branch"
+  cp .review/gates.sh "$WORK/gates.before-rounds"
+  cp .review/land.conf "$WORK/land.conf.before-rounds"
+  for line in $(seq 80); do printf 'val l%s = %s\n' "$line" "$line"; done >src/pickup.kt
+  limit_is 100
+}
+limit_is() { printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=%s\n' "$1" >.review/land.conf; }
+round_run() {
+  local task_id="$1" work="$2" at="$3"; shift 3
+  [ -f ".review/$task_id.json" ] || printf '{"id": "%s", "title": "Pickup", '\
+'"category": "bugfix", "scope": ["src/*"], "exit_criteria": []}' "$task_id" >".review/$task_id.json"
+  [ "$work" = same ] || printf '// a fix\n' >>src/fix.kt
+  if [ "$at" = - ]; then
+    printf '{"findings":[]}' >"$WORK/reviewer.json"
+    printf '{"verdicts":[]}' >"$WORK/maintainer.json"
+  else
+    printf '{"findings":[{"id":"F-001","file":"%s","line":%s,'\
+'"code_quote":"%s","category":"bug","severity":"major","confidence":"confirmed",'\
+'"evidence":"the pickup is taken twice"}]}' "${ROUND_FILE:-src/pickup.kt}" "$at" \
+      "${ROUND_QUOTE:-val l$at = $at}" >"$WORK/reviewer.json"
+    printf '%s' "$(verdict '"accept"' no-rule-fired)" >"$WORK/maintainer.json"
+  fi
+  REVIEWER_CMD="cat $WORK/reviewer.json #" MAINTAINER_CMD="cat $WORK/maintainer.json #" \
+    "$WORK/pass.sh" --task-file ".review/$task_id.json" "$@" >"$WORK/run.log" 2>&1
+}
+round() {
+  local name="$1" expected_exit="$2" expected_line="$3"; shift 3
+  round_run "$@"
+  check "$name" "$expected_exit" "$expected_line" $? "$WORK/run.log"
+}
+on_the_way() {
+  local expected_exit="$1" actual_exit; shift
+  round_run "$@"
+  actual_exit=$?
+  [ "$actual_exit" -eq "$expected_exit" ] && return 0
+  echo "FAIL  a run on the way ($*): expected exit $expected_exit, got $actual_exit — log follows"
+  sed 's/^/      /' "$WORK/run.log"
+  FAILURES=$((FAILURES + 1))
+}
+red_gates() {
+  printf '#!/usr/bin/env bash\necho %s >"$1"\nexit 1\n' \
+    "'{\"test\":{\"status\":\"fail\",\"blocking\":true,\"command\":\"false\",\"output\":\"$1\"}}'" \
+    >.review/gates.sh
+}
+green_gates() { cp "$WORK/gates.before-rounds" .review/gates.sh; }
+
+# The newest run of the autotests, where what passed a stop is recorded:
+# tests_record <name> <jq filter>.
+tests_record() {
+  local run
+  run="$(. "$LIB_DIR/common.sh"; autotests_run_of "$(jq -r '.task' "$(newest_run)/meta.json")")"
+  record_holds "$1" "$run/meta.json" "$2"
+}
+
+# part: triage
 e2e_check "with no end-to-end run recorded /qa is held back" 2 "no end-to-end run is recorded"
 e2e_check "holding /qa back, the hook says it is the /qa skill's" 2 \
   "This is the hook of the /qa skill"
@@ -424,17 +556,27 @@ stop "with no run going on stop.sh stops nothing" 0 \
   "── no run of the autotests or the review that this copy started goes on"
 printf '{"id": "T-150", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
 '"exit_criteria": []}' >.review/T-150.json
-REVIEWER_CMD="sleep 300 #" MAINTAINER_CMD="cat $WORK/maintainer.json #" \
+# Stop the actual test reviewer. Preparation under load can take longer than a minute.
+cat >"$WORK/wait-reviewer" <<'REVIEWER'
+echo "$$" >"$1"
+exec sleep 300
+REVIEWER
+REVIEWER_CMD="bash '$WORK/wait-reviewer' '$WORK/reviewer.pid' #" \
+  MAINTAINER_CMD="cat $WORK/maintainer.json #" \
   "$WORK/pass.sh" --task-file .review/T-150.json >"$WORK/run.log" 2>&1 &
 pass_pid=$!
-tenths=0
-until grep -q "── reviewer" "$WORK/run.log" 2>/dev/null && pgrep -P "$pass_pid" >/dev/null; do
-  tenths=$((tenths + 1))
-  [ "$tenths" -lt 600 ] || fail_setup "the review that stop.sh ends did not start"
-  sleep 0.1
+start=$SECONDS
+until [ -s "$WORK/reviewer.pid" ]; do
+  if ! kill -0 "$pass_pid" 2>/dev/null || [ "$((SECONDS-start))" -ge 300 ]; then
+    cat "$WORK/run.log"
+    kill -TERM "$pass_pid" 2>/dev/null
+    fail_setup "the review that stop.sh ends did not start"
+  fi
+  sleep 1
 done
+read -r reviewer_pid <"$WORK/reviewer.pid" && kill -0 "$reviewer_pid" 2>/dev/null ||
+  fail_setup "the test reviewer exited before stop.sh"
 stopped_run="$(newest_run)"
-reviewer_pid="$(pgrep -P "$pass_pid" | head -n 1)"
 sleep 300 &
 other_pid=$!
 sleep 300 &
@@ -631,9 +773,6 @@ else
   FAILURES=$((FAILURES + 1))
 fi
 rm .claude/agents.conf
-printf '{"id": "T-004", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
-'"exit_criteria": [{"text": "answer() returns 42", "verified_by": "manual: read src/answer.kt"}]}' \
-  >.review/T-004.json
 runs_listed="$(ls .review/runs)"
 printf '%s' "$(finding '"bug"')" >"$WORK/reviewer.json"
 printf '%s' "$(verdict '"reject"' contradicts-green-gate)" >"$WORK/maintainer.json"
@@ -705,30 +844,36 @@ for attempt in first second third; do
 done
 cp "$WORK/gates.green" .review/gates.sh
 
-# The landing is killed once its gates run, and the gates say so with a file as they
-# start. How long land.sh takes to reach them differs from machine to machine, so the
-# case waits for that file and not for a second: a minute at most, and no longer than the
-# landing lives. It does not wait for the count, which is what it asks about.
-printf '#!/usr/bin/env bash\n: >"%s"\nsleep 30\n' "$WORK/gates.started" >.review/gates.sh
-"$LIB_DIR/land.sh" --task-file .review/T-004.json --run "$run_of_t004" >"$WORK/land.log" 2>&1 &
+# Interrupt this test's landing from its own gate. Check the count at entry and
+# after interruption, regardless of how long the preparation took.
+cat >.review/gates.sh <<'GATE'
+#!/usr/bin/env bash
+[ "$PPID" = "$TEST_LANDING_PID" ] || exit 1
+cat "$TEST_COUNTER" >"$TEST_GATE_MARKER"
+kill -TERM "$PPID"
+GATE
+start=$SECONDS
+TEST_GATE_MARKER="$WORK/gates.started" TEST_COUNTER="$run_of_t004/landing-reds" \
+  bash -c 'export TEST_LANDING_PID=$$; exec "$@"' _ "$LIB_DIR/land.sh" \
+    --task-file .review/T-004.json --run "$run_of_t004" >"$WORK/land.log" 2>&1 &
 landing=$!
-waited=0
-until [ -e "$WORK/gates.started" ] || [ "$waited" -ge 60 ] \
-      || ! kill -0 "$landing" 2>/dev/null; do
+while kill -0 "$landing" 2>/dev/null; do
+  if [ "$((SECONDS-start))" -ge 300 ]; then
+    pkill -TERM -P "$landing" 2>/dev/null
+    kill -KILL "$landing" 2>/dev/null
+    wait "$landing" 2>/dev/null
+    cat "$WORK/land.log"
+    fail_setup "test landing did not finish"
+  fi
   sleep 1
-  waited=$((waited + 1))
 done
-pkill -P "$landing"
-kill "$landing" 2>/dev/null
-wait "$landing" 2>/dev/null
-if [ -e "$WORK/gates.started" ] && [ "$(cat "$run_of_t004/landing-reds")" = 1 ]; then
+landing_exit=0
+wait "$landing" 2>/dev/null || landing_exit=$?
+if [ "$landing_exit" = 143 ] && [ "$(cat "$WORK/gates.started" 2>/dev/null)" = 1 ] \
+   && [ "$(cat "$run_of_t004/landing-reds")" = 1 ]; then
   echo "ok    a landing killed while the gates run is counted"
-elif [ -e "$WORK/gates.started" ]; then
-  echo "FAIL  a landing killed while the gates run is not counted"
-  FAILURES=$((FAILURES + 1))
 else
-  echo "FAIL  a landing killed while the gates run is not counted: its gates had not "\
-"started after $waited s — log follows"
+  echo "FAIL  expected one attempt before and after interruption at the gate (exit $landing_exit)"
   sed 's/^/      /' "$WORK/land.log"
   FAILURES=$((FAILURES + 1))
 fi
@@ -749,43 +894,12 @@ check "a commit that failed twice sends the work back to review.sh" 3 \
   "failed at or after its gates twice" $? "$WORK/land.log"
 rm .git/hooks/pre-commit
 
+# part: harness
+git checkout -q -b feature || fail_setup "feature branch"
 # The end-to-end tests. They run before the review, and there is none unless they pass. Each
 # review here has no findings, so a pass of the loop ends CLEAN unless the end-to-end tests did
 # not pass; the last run it made is $last_run. Each runs everything, though the work is the same:
 # --again (otherwise only the tests that have not passed are repeated, e2e_repeat below).
-printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
-printf '{"findings":[]}' >"$WORK/reviewer.json"
-printf '{"verdicts":[]}' >"$WORK/maintainer.json"
-e2e_review() {
-  local name="$1" expected_exit="$2" expected_line="$3" task_file="$4" runs_listed
-  runs_listed="$(ls .review/runs)"
-  REVIEWER_CMD="touch $WORK/reviewer-ran; cat $WORK/reviewer.json #" \
-    MAINTAINER_CMD="cat $WORK/maintainer.json #" \
-    "$WORK/pass.sh" --task-file "$task_file" --again >"$WORK/run.log" 2>&1
-  review_exit=$?
-  check "$name" "$expected_exit" "$expected_line" "$review_exit" "$WORK/run.log"
-  last_run="$(run_made "$runs_listed")"
-}
-e2e_land() {
-  local name="$1" expected_exit="$2" expected_line="$3" task_file="$4" run="$5"
-  "$LIB_DIR/land.sh" --task-file "$task_file" --run "$run" >"$WORK/land.log" 2>&1
-  check "$name" "$expected_exit" "$expected_line" $? "$WORK/land.log"
-}
-
-printf '{"id": "T-006", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
-'"exit_criteria": []}' >.review/T-006.json
-# reviewer_ran <name> [not]: whether the reviewer of the last e2e_review ran.
-reviewer_ran() {
-  if { [ -e "$WORK/reviewer-ran" ] && [ "${2:-}" != not ]; } || \
-     { [ ! -e "$WORK/reviewer-ran" ] && [ "${2:-}" = not ]; }; then
-    echo "ok    $1"
-  else
-    echo "FAIL  $1: the reviewer $([ -e "$WORK/reviewer-ran" ] && echo ran || echo "did not run")"
-    sed 's/^/      /' "$WORK/run.log"
-    FAILURES=$((FAILURES + 1))
-  fi
-  rm -f "$WORK/reviewer-ran"
-}
 rm -f "$WORK/reviewer-ran"
 mv .review/e2e.sh "$WORK/e2e.sh"
 e2e_review "no end-to-end harness stops the review" 1 \
@@ -877,24 +991,6 @@ rm -f "$WORK/reviewer-ran"
 # (--again), since each gives the gate another report on the same work.
 # e2e_repeat <name> <exit> <line> <task-file> [flags] makes a pass as the loop does;
 # $new_runs is how many run folders it made. record_holds <name> <file> <jq filter>.
-e2e_repeat() {
-  local name="$1" expected_exit="$2" expected_line="$3" task_file="$4" runs_listed
-  shift 4
-  runs_listed="$(ls .review/runs)"
-  REVIEWER_CMD="touch $WORK/reviewer-ran; cat $WORK/reviewer.json #" \
-    MAINTAINER_CMD="cat $WORK/maintainer.json #" \
-    "$WORK/pass.sh" --task-file "$task_file" "$@" >"$WORK/run.log" 2>&1
-  check "$name" "$expected_exit" "$expected_line" $? "$WORK/run.log"
-  new_runs="$(comm -13 <(printf '%s\n' "$runs_listed") <(ls .review/runs) | grep -c .)"
-}
-runs_made() {
-  if [ "$new_runs" -eq "$2" ]; then
-    echo "ok    $1"
-  else
-    echo "FAIL  $1: the run made $new_runs run folder(s), not $2"
-    FAILURES=$((FAILURES + 1))
-  fi
-}
 for task_id in T-100 T-101; do
   printf '{"id": "%s", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
 '"exit_criteria": []}' "$task_id" >".review/$task_id.json"
@@ -1182,6 +1278,8 @@ gated_step "a final pass from where they started goes on" 0 "CLEAN" review.sh --
 git reset -q --soft HEAD~1 || fail_setup "the commit after the autotests taken back"
 cp "$WORK/gates.plain" .review/gates.sh
 cp "$WORK/answer.kt" src/answer.kt
+# part: rerun
+git checkout -q -b feature || fail_setup "feature branch"
 # The landing's condition on a /qa failure reads every try. Its green side is the newest try
 # of the run that is landed; its red side is every try of every other run of the task, the
 # run's own and each repeat's, each with its own time and its own words of the cases. A try
@@ -1638,6 +1736,8 @@ e2e_land "the test of a failing case is not taken off by naming a task" 3 \
 cp "$WORK/test-cases.md" qa/test-cases.md
 rm -f TASK_TRACKER.md "$WORK/reviewer-ran"
 
+# part: devices
+git checkout -q -b feature || fail_setup "feature branch"
 # The hold on a platform. One run of the end-to-end tests uses android or ios at a time, in
 # every copy of every project on the machine: e2e-gate.sh holds the platform with a folder in
 # DEVICE_LOCK_DIR ($WORK/devices here) while it runs the harness, waits while another holds
@@ -1674,9 +1774,10 @@ hold_by_another() {
 held_start() {
   local copy="$1" log="$2"
   shift 2
+  [ -n "${E2E_WAIT_LOG:-}" ] || : >"$log"
   (cd "$copy" && REVIEWER_CMD="touch $WORK/reviewer-ran; cat $WORK/reviewer.json #" \
     MAINTAINER_CMD="cat $WORK/maintainer.json #" \
-    exec "$WORK/pass.sh" --task-file .review/T-102.json "$@") >"$log" 2>&1 &
+    exec "$WORK/pass.sh" --task-file .review/T-102.json "$@") >>"$log" 2>&1 &
   held_pid=$!
 }
 held_review() {
@@ -1700,10 +1801,13 @@ arrives() {
   done
 }
 : >"$WORK/stamps"
-E2E_WAIT_LOG="$WORK/second.log" E2E_STAMPS="$WORK/stamps" held_start "$repository" "$WORK/first.log" --again
+# Start both copies together. Whichever gets the device waits for the other to
+# report contention in their shared log. Neither has to start a whole project first.
+contention="$WORK/contention.log"
+: >"$contention"
+E2E_WAIT_LOG="$contention" E2E_STAMPS="$WORK/stamps" held_start "$repository" "$contention" --again
 first_pid="$held_pid"
-stamped "android start" || fail_setup "the first run's tests did not start"
-E2E_SLEEP=3 E2E_STAMPS="$WORK/stamps" held_review "$copy" "$WORK/second.log" --again
+E2E_WAIT_LOG="$contention" E2E_STAMPS="$WORK/stamps" held_review "$copy" "$contention" --again
 second_exit=$?
 wait "$first_pid"
 first_exit=$?
@@ -1714,12 +1818,12 @@ if [ "$first_exit" -eq 0 ] && [ "$second_exit" -eq 0 ] && [ -z "$overlap" ] \
   echo "ok    two runs of the tests on one platform never overlap"
 else
   echo "FAIL  two runs of the tests on one platform never overlap: exit $first_exit and"\
-" $second_exit; the stamps, then the two logs, follow"
-  sed 's/^/      /' "$WORK/stamps" "$WORK/first.log" "$WORK/second.log"
+" $second_exit; the stamps, then the log, follow"
+  sed 's/^/      /' "$WORK/stamps" "$contention"
   FAILURES=$((FAILURES + 1))
 fi
 says "the second says what it waits for" "── android: waiting — held by .review/runs/" \
-  "$WORK/second.log"
+  "$contention"
 if [ ! -e "$holds/android.lock" ]; then
   echo "ok    and the platform is given back after both"
 else
@@ -1760,8 +1864,19 @@ check "a hold that never said who holds it is taken over after a minute" 0 \
   "names no holder and is over a minute old — taking over" $? "$WORK/run.log"
 rm -f "$WORK/reviewer-ran"
 : >"$WORK/stamps"
-HOLD_LEASE=3 HOLD_RENEW=1 E2E_SLEEP=30 E2E_STAMPS="$WORK/stamps" \
-  held_start "$repository" "$WORK/first.log" --again
+# Test platform ownership at the gate. The review path is exercised above.
+gate_start() {
+  local project="$1" log="$2"
+  (cd "$project" && mkdir -p .review/runs/device &&
+    E2E_AGAIN=true exec "$LIB_DIR/e2e-gate.sh" run .review/runs/device T-102) >"$log" 2>&1 &
+  held_pid=$!
+}
+gate_wait() {
+  gate_start "$@"
+  wait "$held_pid"
+}
+HOLD_LEASE=3 HOLD_RENEW=1 E2E_SLEEP=300 E2E_STAMPS="$WORK/stamps" \
+  gate_start "$repository" "$WORK/first.log"
 first_pid="$held_pid"
 stamped "android start" || fail_setup "the tests of the run to be killed did not start"
 arrives "$holds/android.lock/group" || fail_setup "the run to be killed recorded no group"
@@ -1769,7 +1884,7 @@ harness_pid="$(awk '$2 == "start" { print $3; exit }' "$WORK/stamps")"
 gate_pid="$(jq -r '.pid' "$holds/android.lock/holder" 2>/dev/null)"
 case "$gate_pid" in ''|*[!0-9]*) gate_pid="" ;; esac
 [ -z "$gate_pid" ] || kill -9 "$gate_pid"
-HOLD_LEASE=3 HOLD_RENEW=1 held_review "$copy" "$WORK/second.log" --again
+HOLD_LEASE=3 HOLD_RENEW=1 gate_wait "$copy" "$WORK/second.log"
 check "a gate killed while its tests run gives the platform back" 0 \
   "ran out — taking over" $? "$WORK/second.log"
 says "and whoever takes it over stops the tests it left running" \
@@ -2584,6 +2699,8 @@ else
 fi
 rm -rf CodingStandards
 
+# part: landing
+git checkout -q -b feature || fail_setup "feature branch"
 # Landing. The work marks a case with the test that reproduces a failure of /qa;
 # the cases are one of the loop's own files, so no task names them in its scope.
 printf '{"id": "T-007", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
@@ -2719,12 +2836,6 @@ printf '{"task": "T-004", "failures": []}' >.review/runs/0-qa-T-004/qa.json
 
 # More landings, each on a task of its own, so that no earlier run of another
 # task counts for it. new_task <id> [failures] writes the task and /qa's record.
-new_task() {
-  printf '{"id": "%s", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
-'"exit_criteria": []}' "$1" >".review/$1.json"
-  mkdir -p ".review/runs/0-qa-$1"
-  printf '{"task": "%s", "failures": %s}' "$1" "${2:-[]}" >".review/runs/0-qa-$1/qa.json"
-}
 new_task T-008
 cp .review/e2e.sh "$WORK/e2e.committed"
 cat >.review/e2e.sh <<EOF
@@ -2797,30 +2908,24 @@ rm "src/Отчёт.kt"
 # from them what the app does that nothing written describes. A record whose items do
 # not hold refuses like one that cannot be read, and the line before the refusal says
 # what does not hold. qa_record <task> <name> <json> writes one more record of the task.
-qa_record() {
-  mkdir -p ".review/runs/0-qa-$1-$2"
-  jq -n --arg task "$1" --argjson record "$3" '$record + {task: $task, time: now}' \
-    >".review/runs/0-qa-$1-$2/qa.json"
-}
 record_refuses() {
   local name="$1" fault="$2" record="$3"
   qa_record T-020 items "$record"
-  e2e_land "$name" 3 "its items do not hold" .review/T-020.json "$last_run"
-  if grep -qF -- ".review/runs/0-qa-T-020-items/qa.json: $fault" "$WORK/land.log"; then
-    echo "ok    and says what: $fault"
+  # Exercise the landing once, then the same record reader for each invalid shape.
+  if [ "${4:-}" = land ]; then
+    e2e_land "$name" 3 "its items do not hold" .review/T-020.json "$last_run"
   else
-    echo "FAIL  the refusal does not say «$fault» — log follows"
-    sed 's/^/      /' "$WORK/land.log"
-    FAILURES=$((FAILURES + 1))
+    ( . "$LIB_DIR/common.sh"; qa_records_of T-020 ) >"$WORK/land.log" 2>&1
+    check "$name" 1 ".review/runs/0-qa-T-020-items/qa.json:" $? "$WORK/land.log"
   fi
+  says "and says what: $fault" ".review/runs/0-qa-T-020-items/qa.json: $fault" "$WORK/land.log"
 }
 new_task T-020
 e2e_review "a run of a task whose /qa lists its items goes on" 0 "CLEAN — autotests green" \
   .review/T-020.json
-two_passes='{"id": "TC-001", "verdict": "pass"}, {"id": "the build", "verdict": "pass"}'
 record_refuses "items that do not match the counts refuse" \
   "2 item(s) say pass and counts.pass is 3" \
-  "{\"counts\": {\"pass\": 3}, \"failures\": [], \"items\": [$two_passes]}"
+  "{\"counts\": {\"pass\": 3}, \"failures\": [], \"items\": [$two_passes]}" land
 record_refuses "an item with a verdict and no reason refuses" \
   "item TC-001 says unproven and gives no reason" \
   '{"counts": {"unproven": 1}, "failures": [],
@@ -2902,11 +3007,6 @@ rm -rf .review/runs/0-qa-T-020-items
 # What nothing written describes is the user's: there, right after /qa, the question is
 # said and asked, and a landing names it and does not ask it again. Below the
 # pull request levels it posts nothing and says where the report stays.
-qa_says() {
-  local name="$1" expected_exit="$2" expected_line="$3" qa_dir="$4"
-  "$LIB_DIR/pr-post.sh" qa "$qa_dir" >"$WORK/post.log" 2>&1
-  check "$name" "$expected_exit" "$expected_line" $? "$WORK/post.log"
-}
 qa_record T-021 clean '{"failures": []}'
 qa_says "below the pull request levels pr-post.sh qa posts nothing and says so" 0 \
   "LANDING=off opens no pull request: the report stays in" .review/runs/0-qa-T-021-clean
@@ -3144,6 +3244,8 @@ e2e_land "the landing of a task with no such question ends as before" 0 \
   "For the user to commit" .review/T-030.json "$last_run"
 never_says "and asks nothing" "For the user, what" "$WORK/land.log"
 
+# part: evidence
+git checkout -q -b feature || fail_setup "feature branch"
 # What a fix may not bend. A failing case is proven by its test seen red, then green, and
 # between the two neither its words nor its mark may give way: a run records a digest of
 # the words of each case, and the marks it was checked against. A case that no end-to-end
@@ -3567,63 +3669,8 @@ e2e_land "a case with -manual: in a word is no manual case: a /qa pass does not 
   .review/T-046.json "$last_run"
 cp "$WORK/test-cases.md" qa/test-cases.md
 
-# The stop reads the runs. Both scripts read the runs of the task before they make a new one,
-# count the reviews among them, and stop where a finding or an end repeats. Each task
-# here is its own. `round` makes one pass, the autotests and the review: with `new` the work
-# changes first; the reviewer accepts one finding at a line of src/pickup.kt, or none with `-`;
-# ROUND_FILE names another file and ROUND_QUOTE another quote than the line. `on_the_way` is a run
-# a case needs before it, which must end as given.
-cp .review/gates.sh "$WORK/gates.before-rounds"
-cp .review/land.conf "$WORK/land.conf.before-rounds"
-for line in $(seq 80); do printf 'val l%s = %s\n' "$line" "$line"; done >src/pickup.kt
-limit_is() { printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=%s\n' "$1" >.review/land.conf; }
-round_run() {
-  local task_id="$1" work="$2" at="$3"; shift 3
-  [ -f ".review/$task_id.json" ] || printf '{"id": "%s", "title": "Pickup", '\
-'"category": "bugfix", "scope": ["src/*"], "exit_criteria": []}' "$task_id" >".review/$task_id.json"
-  [ "$work" = same ] || printf '// a fix\n' >>src/fix.kt
-  if [ "$at" = - ]; then
-    printf '{"findings":[]}' >"$WORK/reviewer.json"
-    printf '{"verdicts":[]}' >"$WORK/maintainer.json"
-  else
-    printf '{"findings":[{"id":"F-001","file":"%s","line":%s,'\
-'"code_quote":"%s","category":"bug","severity":"major","confidence":"confirmed",'\
-'"evidence":"the pickup is taken twice"}]}' "${ROUND_FILE:-src/pickup.kt}" "$at" \
-      "${ROUND_QUOTE:-val l$at = $at}" >"$WORK/reviewer.json"
-    printf '%s' "$(verdict '"accept"' no-rule-fired)" >"$WORK/maintainer.json"
-  fi
-  REVIEWER_CMD="cat $WORK/reviewer.json #" MAINTAINER_CMD="cat $WORK/maintainer.json #" \
-    "$WORK/pass.sh" --task-file ".review/$task_id.json" "$@" >"$WORK/run.log" 2>&1
-}
-round() {
-  local name="$1" expected_exit="$2" expected_line="$3"; shift 3
-  round_run "$@"
-  check "$name" "$expected_exit" "$expected_line" $? "$WORK/run.log"
-}
-on_the_way() {
-  local expected_exit="$1" actual_exit; shift
-  round_run "$@"
-  actual_exit=$?
-  [ "$actual_exit" -eq "$expected_exit" ] && return 0
-  echo "FAIL  a run on the way ($*): expected exit $expected_exit, got $actual_exit — log follows"
-  sed 's/^/      /' "$WORK/run.log"
-  FAILURES=$((FAILURES + 1))
-}
-red_gates() {
-  printf '#!/usr/bin/env bash\necho %s >"$1"\nexit 1\n' \
-    "'{\"test\":{\"status\":\"fail\",\"blocking\":true,\"command\":\"false\",\"output\":\"$1\"}}'" \
-    >.review/gates.sh
-}
-green_gates() { cp "$WORK/gates.before-rounds" .review/gates.sh; }
-
-# The newest run of the autotests, where what passed a stop is recorded:
-# tests_record <name> <jq filter>.
-tests_record() {
-  local run
-  run="$(. "$LIB_DIR/common.sh"; autotests_run_of "$(jq -r '.task' "$(newest_run)/meta.json")")"
-  record_holds "$1" "$run/meta.json" "$2"
-}
-
+# part: limits
+round_project
 # The limit counts reviews, and at the limit the script says what it read.
 limit_is 5
 on_the_way 3 T-060 new 3
@@ -3830,8 +3877,116 @@ holds "a return across series remains visible without stopping the run" jq -e \
   '.stop == null and (.prior_series | map([.before.run,.now.run])) == [["0","2"]]' \
   "$WORK/regression.json"
 
-# Runs that end the same way: the same gates red with the same output.
 limit_is 100
+# End-to-end tests that ran and failed the same way through changes are read as red gates
+# are: the script cannot tell a device that went away under them from the code, so the
+# first time the loop finds the cause, and after its reason three more call for a fresh diagnosis. A
+# harness that ran no test checked nothing: that is the loop's to restore, every time.
+green_gates
+no_device='<testsuite hostname="app"><testcase classname="AnswerE2E" name="shows42">'\
+'<failure message="no device"/></testcase><testcase classname="AnswerE2E" name="starts"/>'\
+'</testsuite>'
+for attempt in first second third; do
+  E2E_XML="$no_device" E2E_EXIT=1 on_the_way 7 T-085 new -
+done
+round "end-to-end tests that failed the same way through changes of the work stop the fourth run" \
+  6 "STOPPED — T-085 ended the same way in 3 runs in a row, each after a change" \
+  T-085 new -
+says "it names the tests that stayed red" \
+  "   end-to-end tests red: app: .review/e2e.sh exited 1; app: failed: AnswerE2E.shows42" \
+  "$WORK/run.log"
+says "tests that ran and failed are the loop's to find the cause of, the first time" \
+  "   The loop goes on: the changes between those runs did not move it" "$WORK/run.log"
+never_says "a device that went away under the tests is no question" "the user" "$WORK/run.log"
+E2E_XML="$no_device" E2E_EXIT=1 on_the_way 7 T-085 same - --past-limit \
+  --because "the emulator had gone away and is booted again"
+for attempt in first second third; do
+  E2E_XML="$no_device" E2E_EXIT=1 on_the_way 7 T-085 new -
+done
+round "the same tests red three more times after the loop's reason stop the next run" 6 \
+  "NOT CONVERGING — T-085 ended the same way in 3 more runs in a row, each after a change" \
+  T-085 new -
+says "tests that stayed red through the cause the loop found do not converge" \
+  "   The loop goes on: the same check stayed red through the cause "\
+"the loop found and 3 more fixes" "$WORK/run.log"
+for attempt in first second third; do
+  E2E_ONLY=none E2E_EXIT=1 on_the_way 1 T-086 new -
+done
+round "a harness that ran no test three times is no circle of the work, though it changed" 6 \
+  "STOPPED — T-086 ended the same way in 3 runs in a row; nothing ran." T-086 new -
+says "it says that no test ran" \
+  "   no end-to-end test ran: app: the e2e run ran no test (exit 1)" "$WORK/run.log"
+says "and that is the loop's to restore" "   The loop goes on: a retry does not mend it" \
+  "$WORK/run.log"
+never_says "a device that never ran a test is no question" "the user" "$WORK/run.log"
+# Green autotests before an unusable review say nothing of it: three such reviews in a row stop the
+# next, and the loop's reason lets one more be made.
+for attempt in first second third; do
+  ROUND_QUOTE="nowhere in the file" on_the_way 5 T-099 same 10
+done
+round "reviews that were unusable three times stop the next run" 6 \
+  "STOPPED — T-099 ended the same way in 3 runs in a row; nothing ran." T-099 same 10
+round "a reason given to the autotests lets the review after them start" 3 \
+  "accepted (>= major): 1" T-099 same 10 --past-limit --because "the quote is of the file now"
+for seconds in 6 7 9; do
+  red_gates "BUILD FAILED in ${seconds}s"
+  on_the_way 2 T-071 new -
+done
+round "numbers alone do not make another output" 6 "STOPPED — T-071 ended the same way" \
+  T-071 new -
+for output in "a is undefined" "b is undefined" "c is undefined"; do
+  red_gates "$output"
+  on_the_way 2 T-072 new -
+done
+red_gates "d is undefined"
+round "another output each time is no circle" 2 "GATES RED" T-072 new -
+limit_is 3
+for output in "a is undefined" "b is undefined" "c is undefined"; do
+  red_gates "$output"
+  on_the_way 2 T-073 new -
+done
+round "as many runs in a row with no review stop the task" 6 \
+  "LIMIT OF RUNS — the last 3 runs of T-073 made no review (ASK_AFTER_RUNS=3); nothing ran." \
+  T-073 new -
+says "it says how each ended" \
+  "   how they ended, oldest first: gates red; gates red; gates red" "$WORK/run.log"
+says "and the loop looks for what they share" \
+  "   The loop goes on: find what they share before another run" "$WORK/run.log"
+round "that stop too needs the loop's reason" 1 "--past-limit at this stop needs --because" \
+  T-073 same - --past-limit
+# A run made before the autotests were apart from the review, and before the end of a run was
+# recorded, is read from what it left.
+for meta in $(grep -l '"kind": "autotests"' .review/runs/*/meta.json); do
+  ! jq -e '.end == "passed"' "$meta" >/dev/null || rm -r "${meta%/meta.json}"
+done
+for meta in .review/runs/*/meta.json; do
+  jq 'del(.kind, .gates, .end, .exit, .stage, .past_limit_kind, .stop, .because)' "$meta" \
+    >"$meta.old" && mv "$meta.old" "$meta"
+done
+round "runs made before their end was recorded are read from what they left" 6 \
+  "   how they ended, oldest first: gates red; gates red; gates red" T-073 same -
+round "and so are their reviews" 6 "nearby findings in three reviews" T-065 same 14
+green_gates
+limit_is 100
+
+# A run folder that cannot be read is never read as no run; the flags that pass a stop go
+# with --past-limit alone.
+mkdir -p .review/runs/unreadable && printf '{' >.review/runs/unreadable/meta.json
+round "a meta.json that cannot be read stops the count" 1 \
+  ".review/runs/unreadable/meta.json is not readable — the runs of a task are read from" \
+  T-060 same -
+printf '' >.review/runs/unreadable/meta.json
+round "nor is an empty one read as no run" 1 \
+  ".review/runs/unreadable/meta.json is not readable" T-060 same -
+rm -r .review/runs/unreadable
+round "--because without --past-limit is a usage error" 1 "--because goes with --past-limit" \
+  T-060 same - --because "it moves"
+round "an empty --because without --past-limit is one too" 1 \
+  "--because goes with --past-limit" T-060 same - --because ""
+
+# part: repeated
+round_project
+# Runs that end the same way: the same gates red with the same output.
 red_gates "the pickup test fails"
 on_the_way 2 T-069 new -
 round "two runs that end the same way say so at the end of the second" 2 \
@@ -3975,112 +4130,9 @@ round "after passes on the same work the same end through changes is the loop's 
   6 "STOPPED — T-070 ended the same way in 3 runs in a row, each after a change of the work; "\
 "nothing ran." T-070 new -
 never_says "a retry passed before makes it no question" "the user" "$WORK/run.log"
-# End-to-end tests that ran and failed the same way through changes are read as red gates
-# are: the script cannot tell a device that went away under them from the code, so the
-# first time the loop finds the cause, and after its reason three more call for a fresh diagnosis. A
-# harness that ran no test checked nothing: that is the loop's to restore, every time.
-green_gates
-no_device='<testsuite hostname="app"><testcase classname="AnswerE2E" name="shows42">'\
-'<failure message="no device"/></testcase><testcase classname="AnswerE2E" name="starts"/>'\
-'</testsuite>'
-for attempt in first second third; do
-  E2E_XML="$no_device" E2E_EXIT=1 on_the_way 7 T-085 new -
-done
-round "end-to-end tests that failed the same way through changes of the work stop the fourth run" \
-  6 "STOPPED — T-085 ended the same way in 3 runs in a row, each after a change" \
-  T-085 new -
-says "it names the tests that stayed red" \
-  "   end-to-end tests red: app: .review/e2e.sh exited 1; app: failed: AnswerE2E.shows42" \
-  "$WORK/run.log"
-says "tests that ran and failed are the loop's to find the cause of, the first time" \
-  "   The loop goes on: the changes between those runs did not move it" "$WORK/run.log"
-never_says "a device that went away under the tests is no question" "the user" "$WORK/run.log"
-E2E_XML="$no_device" E2E_EXIT=1 on_the_way 7 T-085 same - --past-limit \
-  --because "the emulator had gone away and is booted again"
-for attempt in first second third; do
-  E2E_XML="$no_device" E2E_EXIT=1 on_the_way 7 T-085 new -
-done
-round "the same tests red three more times after the loop's reason stop the next run" 6 \
-  "NOT CONVERGING — T-085 ended the same way in 3 more runs in a row, each after a change" \
-  T-085 new -
-says "tests that stayed red through the cause the loop found do not converge" \
-  "   The loop goes on: the same check stayed red through the cause "\
-"the loop found and 3 more fixes" "$WORK/run.log"
-for attempt in first second third; do
-  E2E_ONLY=none E2E_EXIT=1 on_the_way 1 T-086 new -
-done
-round "a harness that ran no test three times is no circle of the work, though it changed" 6 \
-  "STOPPED — T-086 ended the same way in 3 runs in a row; nothing ran." T-086 new -
-says "it says that no test ran" \
-  "   no end-to-end test ran: app: the e2e run ran no test (exit 1)" "$WORK/run.log"
-says "and that is the loop's to restore" "   The loop goes on: a retry does not mend it" \
-  "$WORK/run.log"
-never_says "a device that never ran a test is no question" "the user" "$WORK/run.log"
-# Green autotests before an unusable review say nothing of it: three such reviews in a row stop the
-# next, and the loop's reason lets one more be made.
-for attempt in first second third; do
-  ROUND_QUOTE="nowhere in the file" on_the_way 5 T-099 same 10
-done
-round "reviews that were unusable three times stop the next run" 6 \
-  "STOPPED — T-099 ended the same way in 3 runs in a row; nothing ran." T-099 same 10
-round "a reason given to the autotests lets the review after them start" 3 \
-  "accepted (>= major): 1" T-099 same 10 --past-limit --because "the quote is of the file now"
-for seconds in 6 7 9; do
-  red_gates "BUILD FAILED in ${seconds}s"
-  on_the_way 2 T-071 new -
-done
-round "numbers alone do not make another output" 6 "STOPPED — T-071 ended the same way" \
-  T-071 new -
-for output in "a is undefined" "b is undefined" "c is undefined"; do
-  red_gates "$output"
-  on_the_way 2 T-072 new -
-done
-red_gates "d is undefined"
-round "another output each time is no circle" 2 "GATES RED" T-072 new -
-limit_is 3
-for output in "a is undefined" "b is undefined" "c is undefined"; do
-  red_gates "$output"
-  on_the_way 2 T-073 new -
-done
-round "as many runs in a row with no review stop the task" 6 \
-  "LIMIT OF RUNS — the last 3 runs of T-073 made no review (ASK_AFTER_RUNS=3); nothing ran." \
-  T-073 new -
-says "it says how each ended" \
-  "   how they ended, oldest first: gates red; gates red; gates red" "$WORK/run.log"
-says "and the loop looks for what they share" \
-  "   The loop goes on: find what they share before another run" "$WORK/run.log"
-round "that stop too needs the loop's reason" 1 "--past-limit at this stop needs --because" \
-  T-073 same - --past-limit
-# A run made before the autotests were apart from the review, and before the end of a run was
-# recorded, is read from what it left.
-for meta in $(grep -l '"kind": "autotests"' .review/runs/*/meta.json); do
-  ! jq -e '.end == "passed"' "$meta" >/dev/null || rm -r "${meta%/meta.json}"
-done
-for meta in .review/runs/*/meta.json; do
-  jq 'del(.kind, .gates, .end, .exit, .stage, .past_limit_kind, .stop, .because)' "$meta" \
-    >"$meta.old" && mv "$meta.old" "$meta"
-done
-round "runs made before their end was recorded are read from what they left" 6 \
-  "   how they ended, oldest first: gates red; gates red; gates red" T-073 same -
-round "and so are their reviews" 6 "nearby findings in three reviews" T-065 same 14
-green_gates
-limit_is 100
 
-# A run folder that cannot be read is never read as no run; the flags that pass a stop go
-# with --past-limit alone.
-mkdir -p .review/runs/unreadable && printf '{' >.review/runs/unreadable/meta.json
-round "a meta.json that cannot be read stops the count" 1 \
-  ".review/runs/unreadable/meta.json is not readable — the runs of a task are read from" \
-  T-060 same -
-printf '' >.review/runs/unreadable/meta.json
-round "nor is an empty one read as no run" 1 \
-  ".review/runs/unreadable/meta.json is not readable" T-060 same -
-rm -r .review/runs/unreadable
-round "--because without --past-limit is a usage error" 1 "--because goes with --past-limit" \
-  T-060 same - --because "it moves"
-round "an empty --because without --past-limit is one too" 1 \
-  "--because goes with --past-limit" T-060 same - --because ""
-
+# part: qaloop
+round_project
 # A case of /qa in a circle. review.sh reads the /qa records of the task too, and counts as
 # pr-post.sh qa does: a case the newest /qa failed that has failed on three works, each
 # after a fix, stops the task. The first time the stop is the loop's: one case names
@@ -4255,6 +4307,8 @@ rm -r .review/runs/0-qa-other-task
 rm -r .review/runs/0-qa-T-079-items
 round "with the record gone the review runs" 0 "CLEAN" T-079 new -
 
+# part: landed
+round_project
 # Runs of a task that landed are not read as the runs of a new task under the same id. The
 # tree records that a landing committed with its review: a commit that carries the trailer
 # Task-Id and names the review — Review-Run, which land.sh writes below the pull request
@@ -4295,10 +4349,16 @@ never_says "it did not come back: what was fixed before the landing was another 
 round "the same finding after a fix of the new task came back once" 3 \
   "   a third time in a row the next run stops" \
   T-091 new 10
-for work in w1 w2 w3; do qa_record T-092 "$work" "$(failing TC-001 "$work")"; done
+failed_qa_work() {
+  local record
+  record=$(jq -nc --arg work "$2" '{failures:[{case:"TC-001"}],work:$work}') ||
+    fail_setup "prepare a QA failure"
+  qa_record T-092 "$1" "$record"
+}
+for work in w1 w2 w3; do failed_qa_work "$work" "$work"; done
 on_the_way 6 T-092 new -
 landed T-092
-qa_record T-092 new "$(failing TC-001 n1)"
+failed_qa_work new n1
 round "a case that failed in the /qa of a task that landed has failed once in the new task" \
   0 "CLEAN" T-092 new -
 qa_says "the print after /qa counts the /qa of the new task alone" 0 "   TC-001 failed" \
@@ -4335,6 +4395,7 @@ e2e_land "a harness committed as a link lands" 0 "For the user to commit" .revie
   "$last_run"
 
 # ---------------------------------------------------------------------------
+
 # suite: publish
 cp "$WORK/gates.green" "$WORK/gates.before-rounds" || fail_setup "green gates"
 # Publishing. Each project has a bare repository as its remote; gh is a stand-in
@@ -4371,8 +4432,6 @@ path_without() {
   done < <(printf '%s' "$PATH" | tr ':' '\n')
   printf '%s' "$path"
 }
-path_without_gh="$(path_without gh)"
-[ -n "$path_without_gh" ] || fail_setup "a PATH without gh"
 
 mkdir -p "$WORK/gh-bin"
 cp "$LIB_DIR/../../../tools/stand-ins/gh" "$WORK/gh-bin/gh" || fail_setup "stand-ins/gh"
@@ -4401,17 +4460,28 @@ published_project() {
   mkdir -p "$GH_STATE" "$repository/.review" "$repository/src" || fail_setup "published folders"
   printf 'passed\n' >"$GH_STATE/checks"
   printf '[]' >"$GH_STATE/prs.json"
-  git init -q --bare -b main "$GH_REMOTE" || fail_setup "bare remote"
-  cd "$repository" || fail_setup "cd published"
-  git init -q -b main || fail_setup "published git init"
-  git config user.email selftest@example.com && git config user.name selftest \
-    || fail_setup "published git config"
-  printf 'fun answer() = 0\n' >src/answer.kt
-  cp "$WORK/e2e.green" .review/e2e.sh
-  git add src/answer.kt .review/e2e.sh && git commit -q -m start \
-    || fail_setup "published first commit"
-  git remote add "$remote_name" "$GH_REMOTE" && git push -q "$remote_name" main \
-    || fail_setup "published first push"
+  # Freeze only the initial commit and its bare remote. Every case gets independent
+  # object stores, refs, logs, project files and its own remote URL.
+  local seed="$WORK/seed-$remote_name"
+  if [ -d "$seed" ]; then
+    cp -R "$seed/project/." "$repository" && cp -R "$seed/bare" "$GH_REMOTE" &&
+      cd "$repository" && git remote set-url "$remote_name" "$GH_REMOTE" ||
+      fail_setup "restore published project"
+  else
+    git init -q --bare -b main "$GH_REMOTE" || fail_setup "bare remote"
+    cd "$repository" || fail_setup "cd published"
+    git init -q -b main || fail_setup "published git init"
+    git config user.email selftest@example.com && git config user.name selftest \
+      || fail_setup "published git config"
+    printf 'fun answer() = 0\n' >src/answer.kt
+    cp "$WORK/e2e.green" .review/e2e.sh
+    git add src/answer.kt .review/e2e.sh && git commit -q -m start \
+      || fail_setup "published first commit"
+    git remote add "$remote_name" "$GH_REMOTE" && git push -q "$remote_name" main \
+      || fail_setup "published first push"
+    mkdir "$seed" && cp -R "$repository" "$seed/project" && cp -R "$GH_REMOTE" "$seed/bare" ||
+      fail_setup "save published project"
+  fi
   cp "$WORK/gates.green" .review/gates.sh
   printf '# Review Policy\n' >.review/review-policy.md
   task_with_id T-001
@@ -4685,6 +4755,77 @@ pull_request_exists() {
     && printf '%s' "$updated" >"$GH_STATE/prs.json"
 }
 
+# A finding of the reviewer and the maintainer's verdict on it.
+pr_finding() {
+  jq -nc --arg id "$1" --arg file "$2" --argjson line "$3" --arg quote "$4" \
+    '{id: $id, file: $file, line: $line, code_quote: $quote, category: "bug",
+      severity: "major", confidence: "confirmed", rule_violated: "REQUIREMENTS.md, Answer",
+      evidence: "answer() returns another number than 42"}'
+}
+pr_verdict() {
+  jq -nc --arg id "$1" --arg verdict "$2" --arg rule "$3" \
+    '{finding_id: $id, verdict: $verdict, severity: "major", decision_rule: $rule,
+      reason: "the number the user sees is not the one asked for"}'
+}
+on_and_off_the_diff="{\"findings\": [$(pr_finding F-001 src/answer.kt 1 'fun answer()'),
+  $(pr_finding F-002 src/util.kt 1 'fun util() = 1')]}"
+accepted_and_rejected="{\"verdicts\": [$(pr_verdict F-001 accept no-rule-fired),
+  $(pr_verdict F-002 reject out-of-task-scope)]}"
+gates_that_record() {
+  cat >.review/gates.sh <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$REVIEW_BASE" >>"$WORK/review-base"
+echo '{"build":{"status":"pass","blocking":true,"command":"true","output":"","seconds":3,'\
+'"summary":"7 tests"}}' >"\$1"
+EOF
+  chmod +x .review/gates.sh
+  : >"$WORK/review-base"
+}
+person_id() {
+  jq -r '[.[] | select(.body | startswith("Why 42"))][0].id' "$GH_STATE/comments.json"
+}
+with_items() {
+  jq -nc --argjson items "[$1]" '
+    {counts: (reduce ("pass", "fail", "unproven", "not_checked", "after_merge", "regression")
+                as $verdict
+                ({}; .[$verdict] = ([$items[] | select(.verdict == $verdict)] | length))),
+     items: $items}'
+}
+passed_case='{"id": "TC-001", "verdict": "pass"}'
+# The loop's line of M5 for what /qa did not check: it restores what failed, and it is told
+# where an item goes that can be checked only after the merge.
+loop_restores="restore what failed — boot or erase the simulator — and run /qa of the whole "\
+"pull request again; an item that can be checked only once the pull request is merged is "\
+"recorded by /qa as after_merge, with the check it will make, and does not hold the merge"
+
+# Scenarios starting at an already reviewed PR share preparation, never a working copy.
+# Restore at the original path: the review names its task file by absolute path.
+ready_pr() { # remote, level, then any additional landing settings
+  local remote="$1" key saved used
+  key="$(printf '%s\0' "$@" | ( . "$LIB_DIR/common.sh"; sha256_stdin ))" ||
+    fail_setup "key the reviewed project"
+  saved="$WORK/reviewed-$key"
+  shift
+  if [ ! -d "$saved" ]; then
+    published_project "$remote"
+    reviewed_pull_request "$@" || fail_setup "prepare a reviewed pull request"
+    mkdir "$saved" && cp -R "$repository" "$GH_STATE" "$GH_REMOTE" "$saved/" &&
+      printf '%s\n' "$repository" "$run" "$qa_runs" "$edits" >"$saved/.state" ||
+      fail_setup "save a reviewed pull request"
+    return
+  fi
+  cd "$WORK" || fail_setup "leave previous project"
+  { read -r repository && read -r run && read -r qa_runs && read -r edits; } <"$saved/.state" ||
+    fail_setup "restore the review state"
+  GH_STATE="$repository.gh"
+  GH_REMOTE="$repository.git"
+  qa_folder=".review/runs/qa-$qa_runs"
+  used=$(mktemp -d "$WORK/used.XXXXXX") || fail_setup "keep previous project"
+  mv "$repository" "$GH_STATE" "$GH_REMOTE" "$used/" &&
+    cp -R "$saved"/* "$WORK/" && cd "$repository" || fail_setup "restore a reviewed pull request"
+}
+
+# part: push
 # ---- push -----------------------------------------------------------------
 
 published_project origin
@@ -5020,8 +5161,7 @@ pr_land "work committed by hand lands with the loop's files that changed after i
 
 # A line of the loop's files committed by hand, pushed, and reverted by hand: the task
 # merges with the review and the /qa it had.
-published_project origin
-reviewed_pull_request merge
+ready_pr origin merge
 printf 'line\n' >>TASK_TRACKER.md
 git add TASK_TRACKER.md && git commit -q -m "a line committed by hand"
 git push -q origin task/T-001
@@ -5033,8 +5173,7 @@ publish "and the task merges with the review and the /qa it had" 0 "merged T-001
 # A record lands only with WITH_RECORDS=yes, and no review looks at one: at merge, where
 # nobody looks either, the landing leaves a record that a commit made by hand changed out
 # of the branch and in the tree.
-published_project origin
-reviewed_pull_request merge
+ready_pr origin merge
 printf '# Plan\nchanged by hand\n' >PLAN.md
 git add -f PLAN.md && git commit -q -m "a record committed by hand"
 git push -q origin task/T-001
@@ -5180,6 +5319,7 @@ publish "a change to the code after the review still stales it" 3 \
   "M1: the tree changed after this review ran" --merge
 holds "work the loop has not checked shows the review pending" status_is loop/review pending
 
+# part: requests
 # ---- pull requests ---------------------------------------------------------
 
 published_project origin
@@ -5358,37 +5498,9 @@ merged_change "a branch named like a number is not that pull request" 0 \
 holds "that pull request stays open" \
   [ "$(jq -r '.[] | select(.number == 1234) | .state' "$GH_STATE/prs.json")" = "OPEN" ]
 
+# part: levels
 # ---- the pull request levels ------------------------------------------------
 
-# A finding of the reviewer and the maintainer's verdict on it.
-pr_finding() {
-  jq -nc --arg id "$1" --arg file "$2" --argjson line "$3" --arg quote "$4" \
-    '{id: $id, file: $file, line: $line, code_quote: $quote, category: "bug",
-      severity: "major", confidence: "confirmed", rule_violated: "REQUIREMENTS.md, Answer",
-      evidence: "answer() returns another number than 42"}'
-}
-pr_verdict() {
-  jq -nc --arg id "$1" --arg verdict "$2" --arg rule "$3" \
-    '{finding_id: $id, verdict: $verdict, severity: "major", decision_rule: $rule,
-      reason: "the number the user sees is not the one asked for"}'
-}
-on_and_off_the_diff="{\"findings\": [$(pr_finding F-001 src/answer.kt 1 'fun answer()'),
-  $(pr_finding F-002 src/util.kt 1 'fun util() = 1')]}"
-accepted_and_rejected="{\"verdicts\": [$(pr_verdict F-001 accept no-rule-fired),
-  $(pr_verdict F-002 reject out-of-task-scope)]}"
-gates_that_record() {
-  cat >.review/gates.sh <<EOF
-#!/usr/bin/env bash
-printf '%s\n' "\$REVIEW_BASE" >>"$WORK/review-base"
-echo '{"build":{"status":"pass","blocking":true,"command":"true","output":"","seconds":3,'\
-'"summary":"7 tests"}}' >"\$1"
-EOF
-  chmod +x .review/gates.sh
-  : >"$WORK/review-base"
-}
-person_id() {
-  jq -r '[.[] | select(.body | startswith("Why 42"))][0].id' "$GH_STATE/comments.json"
-}
 
 published_project origin
 gates_that_record
@@ -5741,6 +5853,7 @@ pr_post "the statuses again" 0 "statuses posted" statuses
 holds "the user's answer turns /qa green" status_is loop/qa success
 publish "and the task merges" 0 "merged T-001" --merge
 
+# part: deferred
 # What can be checked only after the merge. /qa records such an item as after_merge, with
 # its reason and the check it will make. It is in no count the merge reads, so the merge
 # does not wait on it: the script that merges writes down what is owed
@@ -5751,14 +5864,6 @@ publish "and the task merges" 0 "merged T-001" --merge
 # acceptance beside it — and the report is on the merged pull request. A count of items put
 # off that no item backs says no check, and stays among those not checked. with_items
 # <items> makes the <more> of qa_recorded from a list of items, the counts taken from them.
-with_items() {
-  jq -nc --argjson items "[$1]" '
-    {counts: (reduce ("pass", "fail", "unproven", "not_checked", "after_merge", "regression")
-                as $verdict
-                ({}; .[$verdict] = ([$items[] | select(.verdict == $verdict)] | length))),
-     items: $items}'
-}
-passed_case='{"id": "TC-001", "verdict": "pass"}'
 build_of_main='{"id": "the build of main", "verdict": "after_merge",
   "reason": "the workflow runs only on a push to the base branch",
   "check": "the run of the build workflow on main, at the merge commit"}'
@@ -5782,11 +5887,6 @@ tracker_lands() {
     "$LIB_DIR/land.sh" --task-file .review/task.json
 }
 result_is() { printf '[%s]' "$1" >"$owed/results.json"; }
-# The loop's line of M5 for what /qa did not check: it restores what failed, and it is told
-# where an item goes that can be checked only after the merge.
-loop_restores="restore what failed — boot or erase the simulator — and run /qa of the whole "\
-"pull request again; an item that can be checked only once the pull request is merged is "\
-"recorded by /qa as after_merge, with the check it will make, and does not hold the merge"
 
 published_project origin
 set_level merge
@@ -5898,8 +5998,7 @@ holds "its marker is on the pull request once" \
 
 # An item only the product's user can check is left to regression testing: it holds no
 # merge, and nothing is owed for it after one.
-published_project origin
-reviewed_pull_request merge
+ready_pr origin merge
 qa_checked '[]' "" 0 "$(with_items "$passed_case, "'{"id": "the frame rate on a phone",
   "verdict": "regression", "reason": "the phone is not one the loop has",
   "check": "scroll the list: 120 frames a second"}')"
@@ -5924,8 +6023,7 @@ holds "and names it, with its check" remote_log_has main \
 holds "as a criterion that is not verified yet" \
   remote_log_has main "Exit-Criteria: 0 verified, 1 left to regression testing"
 
-published_project origin
-reviewed_pull_request merge
+ready_pr origin merge
 qa_checked '[]' "$(git rev-parse HEAD)" 0 "$put_off"
 publish "a /qa after a fix that puts an item off does not hold the merge either" 0 \
   "merged T-001" --merge
@@ -5944,8 +6042,7 @@ holds "its post is recorded beside the list" \
   jq_true '.pr_url == "https://example.test/pull/1" and (.id | tostring | length) > 0' \
   "$owed/pr-comment.json"
 
-published_project origin
-reviewed_pull_request merge
+ready_pr origin merge
 qa_checked '[]' "" 0 "$put_off"
 publish "a merge whose check after it needs the user" 0 "merged T-001" --merge
 result_is '{"id": "the build of main", "verdict": "regression"}'
@@ -5962,8 +6059,7 @@ result_is '{"id": "the build of main", "verdict": "regression",
   "reason": "the build is seen only in an account of their own"}'
 publish "with its reason it holds no later merge" 0 "merged T-002" --merge
 
-published_project origin
-reviewed_pull_request merge
+ready_pr origin merge
 qa_checked '[]' "" 0 "$put_off"
 publish "a merge with a check put off" 0 "merged T-001" --merge
 result_is '{"id": "the build of main", "verdict": "not_checked",
@@ -5991,8 +6087,7 @@ publish "their acceptance settles it" 0 "merged T-002" --merge
 holds "the report posted before is not posted again" \
   posted_count_is "<!-- loop:after-merge T-001 -->" 1
 
-published_project origin
-reviewed_pull_request merge
+ready_pr origin merge
 qa_checked '[]' "" 0 "$put_off"
 # A lock on the index stops the checkout, and nothing before the merge writes the index.
 touch .git/index.lock
@@ -6025,8 +6120,7 @@ publish "a merge from a linked worktree lists what is owed too" 0 "$owed_block" 
 holds "that merge ends with what the loop does now" \
   test "$(tail -1 "$WORK/publish.log")" = "$owed_next"
 
-published_project origin
-reviewed_pull_request pr
+ready_pr origin pr
 qa_checked '[]' "" 0 "$put_off"
 publish "at pr --check says what is owed after the merge" 0 \
   "   after the merge /qa owes 1 check(s): the build of main" --check
@@ -6047,8 +6141,7 @@ publish "at pr --check of a later task waits for what is owed too" 3 \
 
 # What the list holds: of each item /qa put off, by its id, what the newest record of the
 # task says. A count alone is no item; an item a later /qa checked is owed no more.
-published_project origin
-reviewed_pull_request merge
+ready_pr origin merge
 qa_recorded '[]' "" 0 \
   '{"counts": {"pass": 3, "fail": 0, "unproven": 0, "not_checked": 1, "after_merge": 2}}'
 publish "a /qa with counts alone holds the merge by its count of items put off" 3 \
@@ -6118,8 +6211,7 @@ never_says "an item that was checked before the merge is not owed after it" \
 # merges nothing twice. A task whose id is used again reads the records made since the
 # landing of the earlier one, and its list goes beside the earlier one's. A list that
 # cannot be read holds a later merge like a check with no result.
-published_project origin
-reviewed_pull_request merge
+ready_pr origin merge
 qa_checked '[]' "" 0 "$put_off"
 printf 'a file where the folder goes\n' >"$owed"
 publish "a merge that cannot write down what is owed says so" 1 \
@@ -6170,8 +6262,7 @@ holds "nothing is merged past a list that cannot be read" gh_count_is "pr merge"
 # acceptance of the user and no record of a report that is posted. jq 1.6 ends -e with 0
 # on an input that is empty, so what a file says is printed and compared, never taken from
 # that exit code; with a newer jq these cases hold either way.
-published_project origin
-reviewed_pull_request pr
+ready_pr origin pr
 qa_checked '[]' "" 0 "$put_off"
 merged_by_a_person https://example.test/pull/1
 mkdir -p "$owed" && : >"$owed/owed.json"
@@ -6209,8 +6300,7 @@ pr_post "nor does pr-post.sh after-merge read an empty record as a report that i
 # is then written by the next review or landing that finds the squash of the task in the
 # history, its /qa records with items put off, their reports on a pull request, and no
 # list of that pull request.
-published_project origin
-reviewed_pull_request pr
+ready_pr origin pr
 qa_checked '[]' "" 0 "$put_off"
 merged_by_a_person https://example.test/pull/1
 git fetch -q origin
@@ -6250,8 +6340,7 @@ holds "and its report is on the pull request that was merged" \
 
 # A task that is not merged owes nothing yet, whatever its /qa put off; nor does a task
 # whose /qa put nothing off.
-published_project origin
-reviewed_pull_request pr
+ready_pr origin pr
 qa_checked '[]' "" 0 "$put_off"
 pr_review "a review of a task that is not merged" 0 "CLEAN — autotests green"
 never_says "says nothing owed by the task itself" "OWED" "$WORK/run.log"
@@ -6259,8 +6348,7 @@ holds "and writes no list before the merge" not test -e "$owed"
 
 # A pull request that was merged at an earlier head than HEAD: what is on the branch since
 # is new work and gets a pull request of its own, and the merged one owes its checks.
-published_project origin
-reviewed_pull_request pr
+ready_pr origin pr
 qa_checked '[]' "" 0 "$put_off"
 merged_by_a_person https://example.test/pull/1
 pr_work
@@ -6269,12 +6357,12 @@ pr_land "new work on a branch whose pull request was merged gets a pull request 
 holds "and the pull request that was merged owes its checks" \
   jq_true '.pr_number == 1 and (.items | map(.id)) == ["the build of main"]' "$owed/owed.json"
 
+# part: unproven
 # What /qa could not check is not put off: it holds the merge as before. The refusal names
 # the items and says whose turn it is: the loop's first — the work, or the tool or device,
 # then /qa of the whole pull request again — and the user's once a second /qa of the whole
 # pull request still leaves something open.
-published_project origin
-reviewed_pull_request merge
+ready_pr origin merge
 ios_not_checked='{"id": "TC-001 on iOS", "verdict": "not_checked",
   "reason": "the simulator did not boot"}'
 qa_checked '[]' "" 0 "$(with_items "$passed_case, $ios_not_checked")"
@@ -6327,8 +6415,7 @@ never_says "a merge with nothing put off owes nothing" "OWED" "$WORK/publish.log
 # the loop's to restore and to check again, whatever else an older /qa left, and so is one
 # that the user accepted before. A record of counts alone names no item, so it is read by
 # its counts, as before.
-published_project origin
-reviewed_pull_request merge
+ready_pr origin merge
 android_unproven='{"id": "TC-002 on Android", "verdict": "unproven",
   "reason": "the emulator went away"}'
 android_passed='{"id": "TC-002 on Android", "verdict": "pass"}'
@@ -6770,8 +6857,7 @@ holds "and the summary says why the stop was passed" posted \
   "The stop was passed on the loop's judgement: another way."
 
 # A failure of /qa at the pull request levels: item M5 says the same as condition 7.
-published_project origin
-reviewed_pull_request merge
+ready_pr origin merge
 qa_checked '[{"case": "TC-001"}]'
 publish "at merge too a /qa failure is the loop's to fix" 3 "   The loop goes on: fix it" --merge
 holds "there it is item M5 of the merge" grep -qF \
@@ -6788,8 +6874,7 @@ holds "the status of /qa gives the reason, and not whose turn it is" \
 
 # The record of /qa at the pull request levels: one whose items do not hold stops the
 # merge where the description is written, which reads every record of the task.
-published_project origin
-reviewed_pull_request merge
+ready_pr origin merge
 cp ".review/runs/qa-$qa_runs/qa.json" "$WORK/qa.json"
 jq '. + {items: [{id: "TC-001", verdict: "pass"}, {id: "the build", verdict: "pass"}]}' \
   "$WORK/qa.json" >".review/runs/qa-$qa_runs/qa.json"
@@ -6811,8 +6896,7 @@ ends_with() { tail -1 "$1" | grep -qF -- "$2"; }
 what_should_be="For the user, what should be: a double tap on a shelf opens it twice (Shelves)"
 double_tap_seen='{"behaviour_without_requirement":
   [{"what": "a double tap on a shelf opens it twice", "where": "Shelves"}]}'
-published_project origin
-reviewed_pull_request merge
+ready_pr origin merge
 qa_recorded '[]' "" 0 "$double_tap_seen"
 pr_post "at the pull request levels pr-post.sh qa says what /qa left too" 0 \
   "   $what_should_be — /qa saw it" qa "$qa_folder"
@@ -6853,6 +6937,7 @@ says "a landing that commits names it too, and says that it is not asked again t
   "$what_should_be $not_asked_again" "$WORK/land.log"
 never_says "and nothing there tells the loop to ask it" "ask it" "$WORK/land.log"
 
+# part: comments
 # ---- what people wrote, and a read that failed -------------------------------
 
 # A failed read of the comments is told by the exit code of each request, never by a
@@ -6872,8 +6957,7 @@ qa_checked
 publish "the loop's own comment that quotes BUILD FAILED does not stop the merge" 0 \
   "merged T-001" --merge
 
-published_project origin
-reviewed_pull_request merge
+ready_pr origin merge
 a_person_comments_on_line src/answer.kt 1 "The step fails: the log says BUILD FAILED in 6s."
 on_line="$(jq -r '[.[] | select(.body | startswith("The step fails"))][0].id' \
   "$GH_STATE/comments.json")"
@@ -6922,8 +7006,7 @@ pr_post "the word ERROR in a comment is read like any other" 0 "ERROR: the build
 # A post is the loop's own only when it starts with the marker, and a reply is read only
 # from such a post: the marker inside what a person wrote hides nothing and settles
 # nothing.
-published_project origin
-reviewed_pull_request pr
+ready_pr origin pr
 publish "before a person writes, the pull request is ready" 0 "ready to merge" --check
 a_person_comments 'The description starts with `<!-- loop:body -->`. Do not merge before I look.'
 publish "a person's comment that quotes the loop's marker still waits" 5 \
@@ -6997,6 +7080,7 @@ pr_post "looked for again when gh answers, it is found" 0 "no second one" \
 holds "and is still there once" \
   posted_count_is "<!-- loop:reply $asked not-a-problem -->" 1
 
+# part: merge
 # ---- merge -----------------------------------------------------------------
 
 published_project origin
@@ -7128,8 +7212,7 @@ rm "$GH_STATE/refuses-merge"
 publish "publish.sh finishes the merge once nothing stands in the way" 0 "merged T-001" --merge
 holds "the waiting opened one pull request" gh_count_is "pr create" 1
 
-published_project origin
-reviewed_pull_request merge
+ready_pr origin merge
 touch "$GH_STATE/pushes-at-view"
 publish "a pull request that is ahead of HEAD waits" 5 \
   "   For the user, only they can: bring the two together: that commit was pushed to "\
@@ -7140,8 +7223,7 @@ holds "that commit is not merged" not gh_called "pr merge"
 
 # The other way round: this copy is ahead of the pull request, by a landing of the loop's
 # files whose push failed. The work is the work the review saw.
-published_project origin
-reviewed_pull_request merge
+ready_pr origin merge
 printf '#!/bin/sh\nexit 1\n' >"$GH_REMOTE/hooks/pre-receive"
 chmod +x "$GH_REMOTE/hooks/pre-receive"
 printf '# Tracker\n\n- T-001 done\n' >TASK_TRACKER.md
@@ -7156,15 +7238,13 @@ publish "publish.sh alone pushes what the landing could not" 0 \
   "pull request: https://example.test/pull/1"
 publish "and then it merges" 0 "merged T-001" --merge
 
-published_project origin
-reviewed_pull_request merge
+ready_pr origin merge
 touch "$GH_STATE/pushes-at-checks"
 publish "a push during the wait for checks stops the merge: the loop never saw that head" 5 \
   "loop/build is not posted" --merge
 holds "that commit does not reach the base branch" not remote_log_has main "someone else"
 
-published_project origin
-reviewed_pull_request merge
+ready_pr origin merge
 touch "$GH_STATE/pushes-at-merge"
 publish "a push just before the merge is not merged: gh is told the head checked" 5 \
   "gh did not merge" --merge
@@ -7172,8 +7252,7 @@ holds "that push does not reach the base branch" not remote_log_has main "someon
 
 # A task whose branch holds another task's commits, which land.sh refuses at these
 # levels: a squash of the earlier task never puts them on the base branch.
-published_project origin
-reviewed_pull_request merge
+ready_pr origin merge
 git switch -q -c task/T-002
 git commit -q --allow-empty -m "T-002: made on top by hand" -m "Task-Id: T-002"
 task_with_id T-002
@@ -7190,8 +7269,7 @@ publish "after a squash of the earlier one it still waits: those commits never r
 holds "the base branch holds the earlier task, squashed" remote_log_has main "Task-Id: T-001"
 holds "and not the stacked one" not remote_log_has main "Task-Id: T-002"
 
-published_project origin
-reviewed_pull_request merge
+ready_pr origin merge
 git switch -q main
 printf 'from main\n' >src/other.kt
 git add src/other.kt && git commit -q -m "moved on" && git push -q origin main
@@ -7220,8 +7298,7 @@ came_since() {
     && qa_came_since "$(qa_records_marked T-001 refs/remotes/origin/main)" \
          "$(git merge-base origin/main HEAD)" refs/remotes/origin/main)
 }
-published_project origin
-reviewed_pull_request merge
+ready_pr origin merge
 whole_qa="qa-$qa_runs"
 qa_head="$(git rev-parse HEAD)"
 old_base="$(git merge-base origin/main HEAD)"
@@ -7254,8 +7331,7 @@ publish "a /qa of what the merge brought is enough: the one before it is of the 
   0 "merged T-001" --merge
 holds "the task reaches the base branch" remote_log_has main "Task-Id: T-001"
 
-published_project origin
-reviewed_pull_request merge
+ready_pr origin merge
 qa_head="$(git rev-parse HEAD)"
 git switch -q main
 printf 'fun answer() = 0 // main\n' >src/answer.kt
@@ -7291,8 +7367,7 @@ publish "a change of the pull request that was taken back is named as its own" 3
 
 # A branch rewritten by hand, its tree as it was: the /qa of the whole pull request made on
 # the commits that are gone stays one while its since is the merge base as it is now.
-published_project origin
-reviewed_pull_request merge
+ready_pr origin merge
 whole_qa="qa-$qa_runs"
 old_base="$(git merge-base origin/main HEAD)"
 holds "a /qa since the merge base of its head is of the whole pull request" \
@@ -7350,8 +7425,7 @@ publish "one made now, since the merge base as it is, is" 0 "merged T-001" --mer
 # none as when its request failed, and the description of a check may hold any words. So
 # a list of checks is read by its buckets, and anything else by a second request, which
 # says by its exit code and a field whether the pull request has none.
-published_project origin
-reviewed_pull_request merge
+ready_pr origin merge
 printf 'word\n' >"$GH_STATE/checks"
 publish "a check whose description says no checks reported is still a check" 5 \
   "checks are failing on https://example.test/pull/1" --merge
@@ -7389,8 +7463,7 @@ holds "it asked until gh answered" gh_count_is "pr checks" 2
 
 # ---- the end of a merge ----------------------------------------------------
 
-published_project origin
-reviewed_pull_request merge
+ready_pr origin merge
 # A lock on the index stops the checkout, and nothing before the merge writes the index.
 touch .git/index.lock
 publish "a checkout that cannot move after a merge is an error" 1 "could not move to main" --merge
@@ -7402,8 +7475,7 @@ holds "that rerun pushes nothing back" not remote_has task/T-001
 holds "that rerun merges nothing twice" gh_count_is "pr merge" 1
 holds "that rerun ends on the base branch" on_branch main
 
-published_project origin
-reviewed_pull_request merge
+ready_pr origin merge
 git branch -f main \
   "$(git commit-tree "$(git rev-parse 'main^{tree}')" -p main -m "local work on main")"
 publish "a base branch that cannot fast-forward is an error" 1 "could not fast-forward" --merge
@@ -7426,6 +7498,10 @@ holds "that worktree stays on its branch" on_branch task/T-001
 publish "a rerun there says the same" 0 "checked out in another worktree" --merge
 holds "that rerun pushes nothing back" not remote_has task/T-001
 holds "that rerun merges nothing twice" gh_count_is "pr merge" 1
+
+# part: remote
+path_without_gh="$(path_without gh)"
+[ -n "$path_without_gh" ] || fail_setup "a PATH without gh"
 
 # ---- when the push does not go through --------------------------------------
 
@@ -7587,6 +7663,7 @@ pr_work
 PATH="$path_without_gh" "$LIB_DIR/land.sh" --task-file .review/task.json >"$WORK/land.log" 2>&1
 check "merge refuses when gh is not installed" 3 "gh is not installed" $? "$WORK/land.log"
 
+# part: offline
 # ---- a remote whose host gives no answer ------------------------------------
 # An offline project is published to a remote written http://127.0.0.1:1/x/<name>.git, which
 # git reaches through a rewrite of that URL to the bare repository (url.<bare>.insteadOf), so
@@ -8252,6 +8329,7 @@ git remote set-url github git@git.example.com:acme/app.git
 holds "another host goes in front" \
   [ "$(. "$LIB_DIR/common.sh" && remote_repository github)" = "git.example.com/acme/app" ]
 
+# part: base
 # ---- the base branch --------------------------------------------------------
 
 published_project origin
@@ -8302,6 +8380,7 @@ land_change "with no main and no answer from the remote the base branch is maste
   "landed T-001 on task/T-001" pr
 holds "the pull request goes to master" gh_called "--base master --head task/T-001"
 
+# part: selection
 # Chosen tests before the whole set. A project of its own, whose harness runs the tests that
 # E2E_TESTS names, all of them when it names none, and notes in CHOSEN_CALLS what it was
 # asked for. A test fails while its file holds the word broken, and one that is not there
@@ -8653,6 +8732,7 @@ else
   FAILURES=$((FAILURES + 1))
 fi
 
+# part: category
 # The kind of work. A project of its own, whose app is src/ and whose E2E_PATHS say so: a
 # change of docs/ alone runs no end-to-end test, and the harness, which notes each run in
 # KIND_TOUCHED, is not called. A task of the category document is answer work: a finding
