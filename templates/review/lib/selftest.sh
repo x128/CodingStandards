@@ -9036,6 +9036,25 @@ setup_check() {
   check "$name" "$expected_exit" "$expected_line" $? "$WORK/setup-check.log"
 }
 
+paths="$WORK/setup/paths"
+set_up_project "$paths" merge
+(
+  cd "$paths" && mkdir -p .claude/skills/τεστ CodingStandards/.agents/skills \
+    && cp .claude/skills/next/SKILL.md .claude/skills/τεστ/ \
+    && cp -R .claude/skills/. CodingStandards/.agents/skills/ \
+    && git add .claude/skills && git commit -qm skills
+) || fail_setup "tracked skill paths"
+setup_check "a committed non-ASCII skill is ready" 0 "the loop is set up" "$paths"
+echo edit >>"$paths/.claude/skills/τεστ/SKILL.md"
+setup_check "an edited skill is found by its real name" 3 \
+  ".claude/skills/τεστ/SKILL.md is not committed" "$paths"
+(
+  cd "$paths" && git mv .claude/skills/next .claude/skills/moved \
+    && cp -R .claude/skills/moved .claude/skills/next
+) || fail_setup "replace a renamed skill"
+setup_check "a replacement at the old name is not in the index" 3 \
+  ".claude/skills/next/SKILL.md is not committed" "$paths"
+
 bare="$WORK/setup/bare"
 mkdir -p "$bare" && git -C "$bare" init -q -b main || fail_setup "bare project"
 setup_check "a project with no .review/ has no loop" 3 "   - .review/gates.sh" "$bare"
