@@ -1,0 +1,145 @@
+"""Run independent parts of the loop self-test on private copies of their inputs."""
+import concurrent.futures
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import signal
+import threading
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[3]
+LIB = Path("templates/review/lib")
+SCRIPT = LIB / "selftest.sh"
+GROUPS = ("review", "publish", "setup", "update", "tools")
+INPUTS = {
+    "review": (),
+    "publish": ("tools/stand-ins/gh",),
+    "setup": ("templates/review/project", "templates/agents", "update.sh"),
+    "update": ("update.sh", ".githooks", "VERSION"),
+    "tools": ("tools/evals", "tools/merge.sh", "tools/scripts-key.sh", ".claude/hooks", "VERSION"),
+}
+STOP = threading.Event()
+
+
+def pieces():
+    chunks = re.split(r"^# suite: (\w+)\n", (ROOT / SCRIPT).read_text(), flags=re.M)
+    if chunks[1::2] != ["fixtures", *GROUPS, "finish"]:
+        raise ValueError("unexpected self-test sections")
+    return chunks[0], dict(zip(chunks[1::2], chunks[2::2]))
+
+
+def prepare(group, root):
+    launcher, parts = pieces()
+    # Give each worker only the files under test. Setup scans the complete suite.
+    excluded = [] if group == "setup" else ["selftest.sh"]
+    if group in ("review", "publish"):
+        excluded.extend(["setup-check.sh", "setup.md", "pre-push", "permissions.py"])
+    shutil.copytree(ROOT / LIB, root / LIB, symlinks=True,
+                    ignore=shutil.ignore_patterns(*excluded))
+    for name in INPUTS[group]:
+        target = root / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if (ROOT / name).is_dir():
+            shutil.copytree(ROOT / name, target, symlinks=True)
+        else:
+            shutil.copy2(ROOT / name, target)
+    program = ('set -uo pipefail\nLIB_DIR="$(cd "$(dirname "$0")/templates/review/lib" && pwd -P)" || exit 1\n'
+               'WORK="$1"; shift\n' + parts["fixtures"] + parts[group] + parts["finish"] +
+               'echo passed >"$WORK/finished"\n')
+    (root / "run-group").write_text(program)
+    return launcher
+
+
+def fingerprint(root, launcher, environment):
+    digest = hashlib.sha256()
+    def add(data):
+        digest.update(len(data).to_bytes(8, "big"))
+        digest.update(data)
+    add(launcher.encode())
+    add(environment.encode())
+    for path in sorted(root.rglob("*")):
+        add(os.fsencode(path.relative_to(root)))
+        add(str(path.lstat().st_mode).encode())
+        if path.is_symlink():
+            add(os.fsencode(os.readlink(path)))
+        elif path.is_file():
+            add(path.read_bytes())
+    return digest.hexdigest()
+
+
+def run(group, parent, cache, environment):
+    root, work = parent / group, parent / (group + "-work")
+    launcher = prepare(group, root)
+    key = fingerprint(root, launcher, environment)
+    record = cache / f"{group}-{key}"
+    with record.with_suffix(".lock").open("a") as lock:
+        while not STOP.is_set():
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                STOP.wait(0.2)
+        else:
+            return False
+        if record.is_file() and record.read_bytes() == key.encode():
+            print(f"── {group}: identical inputs passed earlier", flush=True)
+            return True
+        print(f"── {group}: running", flush=True)
+        interrupted = cache / (group + ".pending")
+        interrupted.touch()
+        work.mkdir()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("SELFTEST_")}
+        with subprocess.Popen(["bash", root / "run-group", work], cwd=work,
+                              env=env, start_new_session=True) as result:
+            while result.poll() is None:
+                if STOP.wait(0.2):
+                    try:
+                        os.killpg(result.pid, signal.SIGTERM)
+                        result.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(result.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    return False
+        end = work / "finished"
+        if STOP.is_set() or result.returncode or not end.is_file() or end.read_text() != "passed\n":
+            print(f"FAIL  {group}: no complete pass", flush=True)
+            return False
+        with tempfile.NamedTemporaryFile(dir=cache, delete=False) as out:
+            out.write(key.encode())
+        os.replace(out.name, record)
+        interrupted.unlink(missing_ok=True)
+        print(f"── {group}: passed", flush=True)
+        return True
+
+
+def main():
+    if ROOT != Path(os.environ["SELFTEST_COPY"]) or (ROOT / ".git").exists():
+        raise SystemExit("Run selftest.sh from the standards checkout")
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda *_: STOP.set())
+    parent = Path(sys.argv[1])
+    target = os.environ.get("SELFTEST_PASS")
+    cache = (Path(target).parent if target else parent) / "groups"
+    cache.mkdir(parents=True, exist_ok=True)
+    versions = [subprocess.check_output([tool, "--version"], text=True).splitlines()[0]
+                for tool in ("git", "bash", "jq")]
+    environment = repr((platform.platform(), sys.version, versions, [
+        (key, os.getenv(key)) for key in ("PATH", "HOME", "LANG", "LC_ALL", "EVAL_PROVIDER",
+                                          "EVAL_FALLBACK", "CLAUDE_CONFIG_DIR")]))
+    order = sorted(("setup", "tools", "update", "review", "publish"), key=lambda group: not (cache / (group + ".pending")).exists())
+    if set(order) != set(GROUPS):
+        raise SystemExit("incomplete self-test order")
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        results = list(pool.map(lambda group: run(group, parent, cache, environment), order))
+    return 0 if all(results) and not STOP.is_set() else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
