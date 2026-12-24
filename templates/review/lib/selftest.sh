@@ -76,6 +76,7 @@ unlock_selftest() {
 # strings. On macOS mktemp gives /var/folders/…, a link to /private/var/folders/….
 WORK="$(cd "$(mktemp -d)" && pwd -P)" || { echo "setup failed: no temporary folder"; exit 1; }
 trap 'rm -rf "$WORK" "$SELFTEST_COPY"; unlock_selftest' EXIT
+python3 -B "$STANDARDS/tools/preflight.py" "$STANDARDS" || exit 1
 python3 -B "$LIB_DIR/selftest_groups.py" "$WORK" &
 worker=$!
 stop_groups() {
