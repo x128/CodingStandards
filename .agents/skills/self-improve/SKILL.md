@@ -42,8 +42,9 @@ progress and name an available authorized client for `EVAL_PROVIDER`. Restart pa
 - **Trace requirements** to policy and goal in `requirements/`. At each level identify a breach,
   insufficient rule or omission. A matching "Behind it" identifies the cause. Write omissions per
   `/system-analyst`. The human confirms anything they have not said.
-- Record any difference in diagnosis in the issue. Before editing prepare section 5’s cases with
-  `tools/evals/unseen.py --write <issue.md>`.
+- Record a changed diagnosis in the issue. Before editing run `tools/evals/unseen.py --write
+  <issue.md>`. Add `--plan scripts` for scripts alone, `--plan texts` for instructions, even with
+  scripts. Unsure? Omit the plan to prepare both. The committed change decides which must pass.
 
 Copies and runs are in a work folder outside every repository: the human names it, or it is
 `$SELF_IMPROVE_WORK`; results on another machine are copied over first. The human's decisions about
@@ -109,18 +110,16 @@ compares two versions names `diff -ru`. Before any project sees the change:
 
 ### Research mode
 
-The human says that a direction is being tried out. Its changes then go on one branch, which one
-project runs, and each is one commit with its reason: no gate, comparison or release for each.
-Before the first of them the issue is filed and `unseen.py --write` is run. The project has the
-branch checked out in its submodule; `update.sh` does not bring one. What the project shows is
-brought back into the branch at once. When the human says that the trial is over, the whole branch
-passes sections 4 and 5 as one change; until then nothing of it is merged.
+When the human names a trial, file its issue and prepare cases as above. Use one branch in one
+project. Commit each change with its reason, without individual gates, comparisons or releases.
+Check out the branch in the project’s submodule. `update.sh` does not select it. Feed findings
+straight back into the branch. When the human ends the trial, apply sections 4 and 5 to the whole
+branch before merging anything.
 
 ### 5. Measure before and after
 
-Keep both revisions and judges on one client. On quota exhaustion keep records and restart the
-comparison on an authorized client. With `unseen.py --cases-from <original client>` carry over
-preparation alone, never verdicts.
+Use one client for both revisions and judges. On quota exhaustion keep records and restart on an
+authorized client with `unseen.py --cases-from <original client>`. Only inputs carry over.
 
 **Agent behaviour.** Run `tools/evals/evals.py <cases>` (see its header) on messages or steps. Keep
 actual failures verbatim and nearby controls in private `evals/*.json`. Known cases establish
@@ -129,8 +128,8 @@ revisions. Compare with `--against <before>` and read failed transcripts before 
 the entire suite once with `--record` on final text. Keep passing cases.
 
 **Generalization.** Merge waits for `tools/evals/unseen.py <issue.md>` on the committed change.
-Another model writes cases from the cause alone for both versions. Never read them. On failure
-revisit the cause. The next comparison uses fresh cases.
+Another model writes both versions’ shared cases from the cause alone. Never read them. On failure
+revisit the cause and compare on fresh cases.
 
 **What they build or refactor**, where no such case can show it: [projects.md](./projects.md).
 
