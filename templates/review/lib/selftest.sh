@@ -556,17 +556,27 @@ stop "with no run going on stop.sh stops nothing" 0 \
   "── no run of the autotests or the review that this copy started goes on"
 printf '{"id": "T-150", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
 '"exit_criteria": []}' >.review/T-150.json
-REVIEWER_CMD="sleep 300 #" MAINTAINER_CMD="cat $WORK/maintainer.json #" \
+# Stop the actual test reviewer. Preparation under load can take longer than a minute.
+cat >"$WORK/wait-reviewer" <<'REVIEWER'
+echo "$$" >"$1"
+exec sleep 300
+REVIEWER
+REVIEWER_CMD="bash '$WORK/wait-reviewer' '$WORK/reviewer.pid' #" \
+  MAINTAINER_CMD="cat $WORK/maintainer.json #" \
   "$WORK/pass.sh" --task-file .review/T-150.json >"$WORK/run.log" 2>&1 &
 pass_pid=$!
-tenths=0
-until grep -q "── reviewer" "$WORK/run.log" 2>/dev/null && pgrep -P "$pass_pid" >/dev/null; do
-  tenths=$((tenths + 1))
-  [ "$tenths" -lt 600 ] || fail_setup "the review that stop.sh ends did not start"
-  sleep 0.1
+start=$SECONDS
+until [ -s "$WORK/reviewer.pid" ]; do
+  if ! kill -0 "$pass_pid" 2>/dev/null || [ "$((SECONDS-start))" -ge 300 ]; then
+    cat "$WORK/run.log"
+    kill -TERM "$pass_pid" 2>/dev/null
+    fail_setup "the review that stop.sh ends did not start"
+  fi
+  sleep 1
 done
+read -r reviewer_pid <"$WORK/reviewer.pid" && kill -0 "$reviewer_pid" 2>/dev/null ||
+  fail_setup "the test reviewer exited before stop.sh"
 stopped_run="$(newest_run)"
-reviewer_pid="$(pgrep -P "$pass_pid" | head -n 1)"
 sleep 300 &
 other_pid=$!
 sleep 300 &
@@ -834,30 +844,36 @@ for attempt in first second third; do
 done
 cp "$WORK/gates.green" .review/gates.sh
 
-# The landing is killed once its gates run, and the gates say so with a file as they
-# start. How long land.sh takes to reach them differs from machine to machine, so the
-# case waits for that file and not for a second: a minute at most, and no longer than the
-# landing lives. It does not wait for the count, which is what it asks about.
-printf '#!/usr/bin/env bash\n: >"%s"\nsleep 30\n' "$WORK/gates.started" >.review/gates.sh
-"$LIB_DIR/land.sh" --task-file .review/T-004.json --run "$run_of_t004" >"$WORK/land.log" 2>&1 &
+# Interrupt this test's landing from its own gate. Check the count at entry and
+# after interruption, regardless of how long the preparation took.
+cat >.review/gates.sh <<'GATE'
+#!/usr/bin/env bash
+[ "$PPID" = "$TEST_LANDING_PID" ] || exit 1
+cat "$TEST_COUNTER" >"$TEST_GATE_MARKER"
+kill -TERM "$PPID"
+GATE
+start=$SECONDS
+TEST_GATE_MARKER="$WORK/gates.started" TEST_COUNTER="$run_of_t004/landing-reds" \
+  bash -c 'export TEST_LANDING_PID=$$; exec "$@"' _ "$LIB_DIR/land.sh" \
+    --task-file .review/T-004.json --run "$run_of_t004" >"$WORK/land.log" 2>&1 &
 landing=$!
-waited=0
-until [ -e "$WORK/gates.started" ] || [ "$waited" -ge 60 ] \
-      || ! kill -0 "$landing" 2>/dev/null; do
+while kill -0 "$landing" 2>/dev/null; do
+  if [ "$((SECONDS-start))" -ge 300 ]; then
+    pkill -TERM -P "$landing" 2>/dev/null
+    kill -KILL "$landing" 2>/dev/null
+    wait "$landing" 2>/dev/null
+    cat "$WORK/land.log"
+    fail_setup "test landing did not finish"
+  fi
   sleep 1
-  waited=$((waited + 1))
 done
-pkill -P "$landing"
-kill "$landing" 2>/dev/null
-wait "$landing" 2>/dev/null
-if [ -e "$WORK/gates.started" ] && [ "$(cat "$run_of_t004/landing-reds")" = 1 ]; then
+landing_exit=0
+wait "$landing" 2>/dev/null || landing_exit=$?
+if [ "$landing_exit" = 143 ] && [ "$(cat "$WORK/gates.started" 2>/dev/null)" = 1 ] \
+   && [ "$(cat "$run_of_t004/landing-reds")" = 1 ]; then
   echo "ok    a landing killed while the gates run is counted"
-elif [ -e "$WORK/gates.started" ]; then
-  echo "FAIL  a landing killed while the gates run is not counted"
-  FAILURES=$((FAILURES + 1))
 else
-  echo "FAIL  a landing killed while the gates run is not counted: its gates had not "\
-"started after $waited s — log follows"
+  echo "FAIL  expected one attempt before and after interruption at the gate (exit $landing_exit)"
   sed 's/^/      /' "$WORK/land.log"
   FAILURES=$((FAILURES + 1))
 fi
