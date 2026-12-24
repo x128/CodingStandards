@@ -19,8 +19,8 @@ hooks:
 
 # Next Skill
 
-Run one task per agent through delivery. Use the scripts for all fixed steps, never do their work by
-hand. Follow the last line of a stopped script.
+Deliver one assigned task per agent. A fault in the standards goes to `/reflect` while product work
+continues. Change shared standards or delegate that work only when asked.
 
 ## Instructions
 
@@ -133,12 +133,18 @@ message for the user. `LANDING` never goes further than the answer to "Who write
 | both | 6 | the script stopped the task | its last line says why and whose turn it is |
 | | 1 | an error, or it refuses: no green autotests of this work | read the output |
 | `land.sh` | 0 | landed | |
-| | 3 | refused, the condition named | meet it; never work around it |
+| | 3 | refused, the condition named | see refusal below |
 | | 4 | committed, publishing not finished | run `publish.sh` alone |
 | `publish.sh` | 0 | done | |
-| | 3 | refused, the item named | meet it |
+| | 3 | refused, the item named | see refusal below |
 | | 5 | waiting for the checks | run it again later |
 | | 75 | GitHub gives no answer | go on with the work here; `publish.sh` alone sends what is owed |
+
+**On refusal**, check what failed. Fix real defects. If only the procedure blocks authorized work,
+take the cheapest equivalent route within the project's Git decision. Verify the exact change
+against the current base, its scope and all required checks. Preserve review, evidence and branch
+protections. Record what you used and why. Missing proof or authority holds only the affected work.
+Continue the rest.
 
 **At a limit** (including landing, retries and QA), act now. A count alone never warrants asking,
 parking or repeating. Compare scenarios, quotes, causes, fixes and outcomes across series. Nearby
@@ -154,9 +160,7 @@ the regression test on the old revision separately and run the fixed version now
   `--because "<evidence, change and budget>"` where requested.
 - Once the required result is proved, record why any remaining risk fits the requirements. File
   follow-up where needed, show a usable example for later user testing and finish within Git
-  permissions. Never override a blocking finding, risk data loss, skip required proof or cross a
-  prohibition. Name any missing resource, authority, conflict or product choice and continue all
-  independent work.
+  permissions. Blocking findings, risk of data loss and explicit prohibitions still apply.
 - In `.review/decisions/tasks.jsonl` record the choice, evidence, budget and actual cost (time,
   tokens and money where known), next result, recurrence and feedback. Use those outcomes to adjust
   the next check and retry threshold, preserving the original success criteria.
@@ -221,17 +225,14 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
 - `--dry-run` runs every step with `land.sh --dry-run`, to show the files and the message that
   would land; at the pull request levels the autotests and the review then take the uncommitted work
   as at `push`, and nothing is posted.
-- In a task only `land.sh` and `publish.sh` write to git, and `pr-post.sh` to the pull request, as
-  far as the answer to "Who writes to git" allows. Outside a task, at the full cycle, the agent's
-  own git is free, but for a commit or a push onto the base branch, which takes changes only through
-  a pull request, a force push, and a change of history a remote has.
+- Use `land.sh`, `publish.sh` and `pr-post.sh` by default. Full delivery still requires a pull
+  request. Never commit or push directly to the base branch, force a push or rewrite published
+  history.
 - An objection of the user at a task boundary goes to `/policy`; what it changes in merged work is a
   new task, or a revert, never the old task again.
-- When in doubt about advancing, ask.
 - Where the loop is not set up it is not imitated by hand: it is set up, or said not to be.
-- A task given to this session is carried to the end: the merge at the full cycle, or the line of
-  `publish.sh` that names what keeps it from being merged. A long command is waited for: no reply
-  ends with word that it runs, unless its end starts this session again.
+- Finish the assigned work within the chosen Git level. Wait for long commands unless completion
+  resumes this session automatically.
 
 ## Allowed Prompts
 - Read the requirements, the plan, the tracker, the diff, source files, `.review/**` and the
