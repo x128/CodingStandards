@@ -4333,10 +4333,16 @@ never_says "it did not come back: what was fixed before the landing was another 
 round "the same finding after a fix of the new task came back once" 3 \
   "   a third time in a row the next run stops" \
   T-091 new 10
-for work in w1 w2 w3; do qa_record T-092 "$work" "$(failing TC-001 "$work")"; done
+failed_qa_work() {
+  local record
+  record=$(jq -nc --arg work "$2" '{failures:[{case:"TC-001"}],work:$work}') ||
+    fail_setup "prepare a QA failure"
+  qa_record T-092 "$1" "$record"
+}
+for work in w1 w2 w3; do failed_qa_work "$work" "$work"; done
 on_the_way 6 T-092 new -
 landed T-092
-qa_record T-092 new "$(failing TC-001 n1)"
+failed_qa_work new n1
 round "a case that failed in the /qa of a task that landed has failed once in the new task" \
   0 "CLEAN" T-092 new -
 qa_says "the print after /qa counts the /qa of the new task alone" 0 "   TC-001 failed" \
