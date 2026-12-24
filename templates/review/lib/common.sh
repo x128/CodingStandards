@@ -4313,7 +4313,7 @@ batch_task() {
 }
 batch_review() {
   [ -s "$1/meta.json" ] && batch_task "$2" &&
-    jq -e --slurpfile task "$2" '.batch and .pr_url and .task == $task[0].id
+    jq -e --slurpfile task "$2" '.batch and .task == $task[0].id
       and .task_scope == $task[0].scope' "$1/meta.json" >/dev/null
 }
 batch_qa_due() {
@@ -4358,7 +4358,7 @@ batch_repair() {
     jq -es --arg work "$work" --arg base "$base" --arg head "$reviewed" \
       --slurpfile review "$run/meta.json" --slurpfile answers "$run/answers.json" \
       --argjson accepted "$accepted" --argjson moved "$(review_moves "$run")" '
-      . as $records | $review[0].merge_base == $base and
+      . as $records | ($review[0].merge_base // $review[0].diff_from) == $base and
       ($accepted | length) > 0 and
       all($accepted[]; .finding_id as $id |
         [$records[] | select(.id == $id)] as $pair |

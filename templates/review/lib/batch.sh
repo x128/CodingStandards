@@ -113,7 +113,9 @@ case "$phase" in
       [$findings[].finding.file, (.[] | select(.head==$head) | .also[]?)] | unique' "$run"/repairs/*-red.json)
     [ "$before" != "$tree" ] || die "No repair" "fix the reproduced defect"
     task_files_between "$before" "$tree" | while IFS= read -r -d '' path; do
-      if test_path "$path"; then
+      # A finding on a test is reproduced by a separate check of that test.
+      if test_path "$path" && ! jq -e --arg path "$path" 'any(.[]; .finding.file==$path)' \
+          <<<"$findings" >/dev/null; then
         git cat-file -e "$before:$path" 2>/dev/null || continue
         die "Test changed: $path" "reproduce with the final test"
       fi
