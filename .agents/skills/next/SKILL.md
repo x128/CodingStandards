@@ -73,11 +73,11 @@ The scripts are in `CodingStandards/templates/review/lib/`.
    and prove the fix. Check possible data loss independently before delivery.
 5. **Review once** with `review.sh --task-file .review/current-task.json` after green tests.
 6. **Resolve findings.** Relay the handoff verbatim. Reproduce accepted defects with a focused test,
-   fix and retest. For each accepted batch finding run
-   `batch.sh red <run> <id> '<failure text>' <test-command> [arguments...]` before editing, then
-   `batch.sh green` with the same arguments on the final fix. Check the actual diagnostic. Record
-   each response in `<run>/answers.json` as `fixed`, `not-a-problem`, `other-task` or `unsettled`.
-   For `other-task` (never a blocker), name the open task in `text` and record
+   fix and retest. Name supporting files with `--also`. For each accepted batch finding run
+   `batch.sh red <run> <id> '<failure text>' [--also path]... <command> [args...]` before edits,
+   then `batch.sh green` with the same arguments on the final fix. Check the actual diagnostic.
+   Record each response in `<run>/answers.json` as `fixed`, `not-a-problem`, `other-task` or
+   `unsettled`. For `other-task` (never a blocker), name the open task in `text` and record
    `- Review <run name>: <finding id>` there. At PR levels repeat step 3 and post
    `pr-post.sh answers <run>`. For a proven repair post `pr-post.sh statuses` and go to step 8.
    Separate unrelated changes. Review only new work if the change goes beyond the findings.

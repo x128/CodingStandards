@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # batch.sh regression: one full run on the merged base, shared by its worktrees.
-# batch.sh red|green <review-dir> <finding-id> <failure-text> <test-command> [arguments...]: reproduce and
+# batch.sh red|green <review-dir> <finding-id> <failure-text> [--also path]... <test-command> [arguments...]: reproduce and
 # retest the accepted findings with the same focused test, before landing the fix.
 set -euo pipefail
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -81,17 +81,25 @@ tree=$(work_tree_id)
 reviewed=$(jq -er .work_tree "$meta")
 args=$(printf '%s\0' "$expected" "$@" | sha256_stdin)
 red=$prefix-red.json
-files=$(jq -ce 'select(length > 0) | map(.finding.file | select(type=="string")) | unique' <<<"$findings")
+also='[]'
+while [ "${1:-}" = --also ]; do
+  [ "$#" -ge 3 ] && [ -n "$2" ] || die "Missing repair file or test" "name each extra path before the command"
+  also=$(jq -c --arg path "$2" '. + [$path]' <<<"$also")
+  shift 2
+done
+test_path() {
+  case "$1" in
+    tests/*|test/*|*/tests/*|*/test/*|*/src/*Test/*|*Tests/*|test_*.*|*/test_*.*|*_test.*|*.test.*|*.spec.*|*Test.kt|*Tests.swift) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 case "$phase" in
   red)
     : >"$prefix-green.json"
     : >"$prefix-red.json"
     # Only the test can change before reproduction. The test stays fixed afterwards.
     task_files_between "$reviewed" "$tree" | while IFS= read -r -d '' path; do
-      case "$path" in
-        tests/*|test/*|*/tests/*|*/test/*|*/src/*Test/*|*Tests/*|test_*.*|*/test_*.*|*_test.*|*.test.*|*.spec.*|*Test.kt|*Tests.swift) ;;
-        *) die "Changed before reproduction: $path" "run the test on the reviewed code" ;;
-      esac
+      test_path "$path" || die "Changed before reproduction: $path" "run the test on the reviewed code"
     done
     ;;
   green)
@@ -99,10 +107,19 @@ case "$phase" in
     jq -e --arg args "$args" --arg head "$head" '.args == $args and .head == $head' "$red" >/dev/null ||
       die "No matching failure" "reproduce with the same command"
     before=$(jq -er .tree "$red")
-    changed=$(task_files_between "$before" "$tree" | jq -Rs 'split("\u0000") | map(select(length>0)) | unique')
-    jq -en --argjson changed "$changed" --argjson files "$files" \
-      '($changed|length)>0 and ($changed - $files)==[]' >/dev/null ||
-      die "Change extends beyond reviewed findings" "check the extra work separately"
+    # Declare supporting files before reproduction. Publication checks task scope
+    # and independently checks the entire repair diff against the findings.
+    files=$(jq -sc --argjson findings "$findings" --arg head "$head" '
+      [$findings[].finding.file, (.[] | select(.head==$head) | .also[]?)] | unique' "$run"/repairs/*-red.json)
+    [ "$before" != "$tree" ] || die "No repair" "fix the reproduced defect"
+    task_files_between "$before" "$tree" | while IFS= read -r -d '' path; do
+      if test_path "$path"; then
+        git cat-file -e "$before:$path" 2>/dev/null || continue
+        die "Test changed: $path" "reproduce with the final test"
+      fi
+      jq -e --arg path "$path" 'index($path) != null' <<<"$files" >/dev/null ||
+        die "Undeclared repair file: $path" "name supporting files with --also before reproduction"
+    done
     ;;
   *) die "Unknown phase" "use red before the fix and green after it" ;;
 esac
@@ -118,7 +135,7 @@ else
   [ "$status" = 0 ] || die "Repair failed" "fix the failing test case"
 fi
 jq -n --arg head "$head" --arg args "$args" --arg tree "$tree" --arg fingerprint "$(tree_fingerprint)" \
-  --arg id "$id" --arg before "$before" --argjson status "$status" \
-  '{id:$id,before:$before,head:$head,args:$args,tree:$tree,fingerprint:$fingerprint,status:$status}' \
+  --argjson also "$also" --arg id "$id" --arg before "$before" --argjson status "$status" \
+  '{id:$id,also:$also,before:$before,head:$head,args:$args,tree:$tree,fingerprint:$fingerprint,status:$status}' \
   >"$prefix-$phase.json.tmp"
 mv "$prefix-$phase.json.tmp" "$prefix-$phase.json"
