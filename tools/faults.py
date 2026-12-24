@@ -4,6 +4,24 @@ is taken out: where the scripts were rewritten, the text here is renewed, the fa
 
 name: (the way that must see it, the script, the text as it is, the text with the fault)
 """
+import re
+from pathlib import Path
+
+
+def renamed_task():
+    """Rename only the command in the current dispatcher, independent of adjacent lines."""
+    source = (Path(__file__).resolve().parents[1] / "templates/review/lib/number.sh").read_text()
+    label = r"(?m)(^[ \t]*|\|[ \t]*)1:task(?=[ \t]*[|)])"
+    broken, count = re.subn(label, r"\g<1>1:tasks", source)
+    if count != 1:
+        # broken() reports an unmatched fixture without preventing the other checks.
+        return "", ""
+    # The text checker also sees a literal helper argument as a command. Keep
+    # passing the same singular kind inside the renamed command.
+    argument = r"""(\$\([\w-]+[ \t]+)(?:task|'task'|"task")(?=[ \t]*\))"""
+    return source, re.sub(argument, r'\1"${1%s}"', broken)
+
+
 FAULTS = {
     "the merge refuses a setting an update carried": (
         "an update of the standards", "common.sh",
@@ -108,5 +126,5 @@ FAULTS = {
         '    --check)     MODE=check; shift ;;', '    --look)      MODE=check; shift ;;'),
     "a text for agents names a command the script has no more": (
         "the texts name what is there", "number.sh",
-        '  1:task) PREFIX=T ;;', '  1:tasks) PREFIX=T ;;'),
+        *renamed_task()),
 }

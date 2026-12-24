@@ -9039,6 +9039,31 @@ setup_check() {
   check "$name" "$expected_exit" "$expected_line" $? "$WORK/setup-check.log"
 }
 
+paths="$WORK/setup/paths"
+set_up_project "$paths" merge
+(
+  cd "$paths" && mkdir -p .claude/skills/τεστ CodingStandards/.agents/skills \
+    && cp .claude/skills/next/SKILL.md .claude/skills/τεστ/ \
+    && cp -R .claude/skills/. CodingStandards/.agents/skills/ \
+    && git add .claude/skills && git commit -qm skills
+) || fail_setup "tracked skill paths"
+setup_check "a committed non-ASCII skill is ready" 0 "the loop is set up" "$paths"
+echo edit >>"$paths/.claude/skills/τεστ/SKILL.md"
+setup_check "an edited skill is found by its real name" 3 \
+  ".claude/skills/τεστ/SKILL.md is not committed" "$paths"
+(
+  cd "$paths" && git add .claude/skills/τεστ/SKILL.md \
+    && cp .claude/skills/next/SKILL.md .claude/skills/τεστ/SKILL.md
+) || fail_setup "staged edit with a restored working copy"
+setup_check "the next commit would still change the skill" 3 \
+  ".claude/skills/τεστ/SKILL.md is not committed" "$paths"
+(
+  cd "$paths" && git mv .claude/skills/next .claude/skills/moved \
+    && cp -R .claude/skills/moved .claude/skills/next
+) || fail_setup "replace a renamed skill"
+setup_check "a replacement at the old name is not in the index" 3 \
+  ".claude/skills/next/SKILL.md is not committed" "$paths"
+
 bare="$WORK/setup/bare"
 mkdir -p "$bare" && git -C "$bare" init -q -b main || fail_setup "bare project"
 setup_check "a project with no .review/ has no loop" 3 "   - .review/gates.sh" "$bare"
@@ -9089,6 +9114,9 @@ holds "read a project issue without a prompt" tool_call "gh issue view 2 --repo 
 holds "read the configured private tracker" tool_call "git config --get standards.issues"
 holds "a branch from before setup can still fast-forward" tool_call "git pull --ff-only"
 holds "and still rejects a forced push" not tool_call "git push --force"
+holds "listing branches is routine" tool_call "git branch --list"
+holds "a forced branch move needs the owner" not tool_call "git branch -f main HEAD~3"
+holds "even with grouped flags" not tool_call "git branch -vf main HEAD"
 holds "check every command in a multiline call" not tool_call $'git status\ngit commit --amend'
 holds "a second command cannot skip the hook" not tool_call $'pwd\ngit push --no-verify origin main'
 mv "$WORK/guard.py" "$whole/.review/command-guard.py" || fail_setup "restore guard"

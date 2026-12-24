@@ -116,15 +116,33 @@ for role in "${roles[@]}"; do
 done
 
 # A directory link is itself the tracked entry. Otherwise check each link or local skill.
-entries="$(git ls-tree -r --name-only HEAD -- "$SKILLS" .review .claude AGENTS.md .gitignore 2>/dev/null)"
-changed="$(git diff --name-only HEAD -- "$SKILLS" 2>/dev/null)"
+# Keep paths intact even when they contain line breaks. An empty path signals a failed read.
+entries=("") changed=("")
+if landing_publishes "$LEVEL"; then
+  while IFS= read -r -d '' path; do
+    [ -n "$path" ] && entries+=("$path") || missing "cannot read tracked files at HEAD"
+  done < <(git ls-tree -rz --name-only HEAD -- "$SKILLS" .review .claude AGENTS.md .gitignore \
+    || printf '\0')
+  while IFS= read -r -d '' path; do
+    [ -n "$path" ] && changed+=("$path") || missing "cannot check changes to $SKILLS"
+  done < <(
+    # A staged edit can be hidden by restoring only the working copy.
+    changed_names_z --cached HEAD -- "$SKILLS" && changed_names_z -- "$SKILLS" || printf '\0'
+  )
+fi
+contains_path() {
+  local wanted="$1" path
+  shift
+  for path in "$@"; do [ "$path" != "$wanted" ] || return 0; done
+  return 1
+}
 check_skill() {
   local entry="$1" file="$1/SKILL.md"
   [ -f "$file" ] || { missing "$file"; return; }
   landing_publishes "$LEVEL" || return 0
   if [ -L "$SKILLS" ]; then entry="$SKILLS"
   elif [ ! -L "$entry" ]; then entry="$file"; fi
-  if ! grep -Fxq "$entry" <<<"$entries" || grep -Fxq "$entry" <<<"$changed"; then
+  if ! contains_path "$entry" "${entries[@]}" || contains_path "$entry" "${changed[@]}"; then
     missing "$entry is not committed"
   elif [ -L "$entry" ]; then
     case "$(readlink "$entry")" in /*) missing "$entry needs a relative link"; return ;; esac
@@ -173,7 +191,7 @@ if landing_publishes "$LEVEL"; then
   fi
   for file in AGENTS.md .gitignore .review/gates.sh .review/e2e.sh .review/land.conf \
     $settings .claude/agents/reviewer.md .claude/agents/maintainer.md .claude/agents.conf; do
-    [ ! -e "$file" ] || grep -Fxq "$file" <<<"$entries" \
+    [ ! -e "$file" ] || contains_path "$file" "${entries[@]}" \
       || missing "$file is not committed"
   done
 fi

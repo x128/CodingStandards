@@ -102,8 +102,11 @@ def check_command(words):
             stop("Only fast-forward the base branch")
         if any(SECRET.search(path) for path in git("diff", "--cached", "--name-only", "-z").split("\0")):
             stop("Remove staged secrets before committing")
+    if action in ("branch", "push", "checkout", "switch", "worktree", "fetch") and any(
+            re.fullmatch(r"-[a-zA-Z]*f[a-zA-Z]*", w) for w in words[2:]):
+        stop("Force requires the owner")
     if action == "push":
-        if any(w.startswith("+") or re.fullmatch(r"-[a-zA-Z]*f[a-zA-Z]*", w) or w in ("--delete", "-d", "--all", "--tags") for w in words[2:]):
+        if any(w.startswith("+") or w in ("--delete", "-d", "--all", "--tags") for w in words[2:]):
             stop("Publish one task branch without rewriting history")
         hook = Path(git("rev-parse", "--git-path", "hooks/pre-push").strip())
         if not hook.is_file() or "Use a pull request for" not in hook.read_text():
