@@ -1697,9 +1697,10 @@ hold_by_another() {
 held_start() {
   local copy="$1" log="$2"
   shift 2
+  [ -n "${E2E_WAIT_LOG:-}" ] || : >"$log"
   (cd "$copy" && REVIEWER_CMD="touch $WORK/reviewer-ran; cat $WORK/reviewer.json #" \
     MAINTAINER_CMD="cat $WORK/maintainer.json #" \
-    exec "$WORK/pass.sh" --task-file .review/T-102.json "$@") >"$log" 2>&1 &
+    exec "$WORK/pass.sh" --task-file .review/T-102.json "$@") >>"$log" 2>&1 &
   held_pid=$!
 }
 held_review() {
@@ -1723,10 +1724,13 @@ arrives() {
   done
 }
 : >"$WORK/stamps"
-E2E_WAIT_LOG="$WORK/second.log" E2E_STAMPS="$WORK/stamps" held_start "$repository" "$WORK/first.log" --again
+# Start both copies together. Whichever gets the device waits for the other to
+# report contention in their shared log. Neither has to start a whole project first.
+contention="$WORK/contention.log"
+: >"$contention"
+E2E_WAIT_LOG="$contention" E2E_STAMPS="$WORK/stamps" held_start "$repository" "$contention" --again
 first_pid="$held_pid"
-stamped "android start" || fail_setup "the first run's tests did not start"
-E2E_SLEEP=3 E2E_STAMPS="$WORK/stamps" held_review "$copy" "$WORK/second.log" --again
+E2E_WAIT_LOG="$contention" E2E_STAMPS="$WORK/stamps" held_review "$copy" "$contention" --again
 second_exit=$?
 wait "$first_pid"
 first_exit=$?
@@ -1737,12 +1741,12 @@ if [ "$first_exit" -eq 0 ] && [ "$second_exit" -eq 0 ] && [ -z "$overlap" ] \
   echo "ok    two runs of the tests on one platform never overlap"
 else
   echo "FAIL  two runs of the tests on one platform never overlap: exit $first_exit and"\
-" $second_exit; the stamps, then the two logs, follow"
-  sed 's/^/      /' "$WORK/stamps" "$WORK/first.log" "$WORK/second.log"
+" $second_exit; the stamps, then the log, follow"
+  sed 's/^/      /' "$WORK/stamps" "$contention"
   FAILURES=$((FAILURES + 1))
 fi
 says "the second says what it waits for" "── android: waiting — held by .review/runs/" \
-  "$WORK/second.log"
+  "$contention"
 if [ ! -e "$holds/android.lock" ]; then
   echo "ok    and the platform is given back after both"
 else
