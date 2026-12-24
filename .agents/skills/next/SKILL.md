@@ -144,7 +144,7 @@ message for the user. `LANDING` never goes further than the answer to "Who write
 route within both `LANDING` and project permissions. Prove every applicable landing and merge
 condition on the exact head against the current base, including scope, review, QA, human feedback
 and `as-asked.py`. Preserve branch protections, evidence and follow-up checks. Record how and why.
-Missing proof or authority holds only the affected work.
+Name any missing proof, authority or decision and who can supply it. Continue independent work.
 
 **At a limit** (including landing, retries and QA), act now. A count alone never warrants asking,
 parking or repeating. Compare scenarios, quotes, causes, fixes and outcomes across series. Nearby
@@ -225,9 +225,8 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
 - `--dry-run` runs every step with `land.sh --dry-run`, to show the files and the message that
   would land; at the pull request levels the autotests and the review then take the uncommitted work
   as at `push`, and nothing is posted.
-- Use `land.sh`, `publish.sh` and `pr-post.sh` by default. Full delivery still requires a pull
-  request. Never commit or push directly to the base branch, force a push or rewrite published
-  history.
+- Use `land.sh`, `publish.sh` and `pr-post.sh` by default. Full delivery requires a PR. Never commit
+  or push to the base branch at this level. Never force a push or rewrite published history.
 - An objection of the user at a task boundary goes to `/policy`; what it changes in merged work is a
   new task, or a revert, never the old task again.
 - Where the loop is not set up it is not imitated by hand: it is set up, or said not to be.
@@ -239,9 +238,9 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
   standards
 - Run `setup-check.sh`, `gates.sh`, `autotests.sh`, `review.sh`, `land.sh`, `publish.sh`,
   `pr-post.sh`, `device.sh`, `stop.sh`, `update.sh`, tests and linters
-- Keep delivery here. Assign `reviewer` only review and `maintainer` only triage, even if their
-  templates include delivery. Run `/qa`, `/qa --after-merge` for merged work, `/groom`, and
-  `/policy` for an escalation answered the same way again
+- Own delivery. Assign `reviewer` only review and `maintainer` only triage, even if their templates
+  include delivery. Run `/qa`, `/qa --after-merge` for merged work, `/groom`, and `/policy` for an
+  escalation answered the same way again
 - Write `.review/runs/**`, `.review/current-task.json` and `.review/decisions/*.jsonl`; the task's
   status, proposed tasks and the exit criteria of later tasks in the tracker; the task's `[x]` in
   the plan; in `--init`, the files of setup steps 1 to 6
