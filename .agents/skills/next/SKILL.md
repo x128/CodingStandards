@@ -19,8 +19,8 @@ hooks:
 
 # Next Skill
 
-Run one task per agent through delivery. Use the scripts for all fixed steps, never do their work by
-hand. Follow the last line of a stopped script.
+Deliver one assigned task per agent. A fault in the standards goes to `/reflect` while product work
+continues. Change shared standards or delegate that work only when asked.
 
 ## Instructions
 
@@ -123,22 +123,29 @@ message for the user. `LANDING` never goes further than the answer to "Who write
 | Script | Exit code | Meaning | Next |
 |---|---|---|---|
 | `autotests.sh` | 0 | green | step 5 |
-| | 2 | the checks are red | fix; at the pull request levels land; run it again |
-| | 7 | the end-to-end tests are red | the same, unless its last line says to run it again |
-| | 75 | a device or a tool was not there | bring it back and run again: only the tests repeat |
+| | 2 | red checks | fix, land at PR levels, retry |
+| | 7 | red end-to-end tests | same unless told to retry |
+| | 75 | missing device or tool | restore it and retry, only tests repeat |
 | `review.sh` | 0 | clean | step 7 |
 | | 3 | accepted findings | step 6 |
-| | 4 | questions the review could not settle | answer each, see below |
-| | 5 | the review is unusable | run it again |
-| both | 6 | the script stopped the task | its last line says why and whose turn it is |
-| | 1 | an error, or it refuses: no green autotests of this work | read the output |
+| | 4 | unresolved questions | answer each, see below |
+| | 5 | unusable review | retry |
+| both | 6 | stopped | see refusal below |
+| | 1 | error or no green autotests | see refusal below |
 | `land.sh` | 0 | landed | |
-| | 3 | refused, the condition named | meet it; never work around it |
-| | 4 | committed, publishing not finished | run `publish.sh` alone |
+| | 3 | refused | see refusal below |
+| | 4 | committed, unpublished | run `publish.sh` alone |
 | `publish.sh` | 0 | done | |
-| | 3 | refused, the item named | meet it |
-| | 5 | waiting for the checks | run it again later |
-| | 75 | GitHub gives no answer | go on with the work here; `publish.sh` alone sends what is owed |
+| | 3 | refused | see refusal below |
+| | 5 | checks pending | retry later |
+| | 75 | GitHub unavailable | continue locally, retry only `publish.sh` |
+
+**On refusal**, fix defects. A script’s advice to wait for a standards fix applies only if no
+equivalent route exists. If only the procedure blocks delivery, use the cheapest equivalent route
+within both `LANDING` and project permissions. Prove every applicable landing and merge condition on
+the exact head against the current base, including scope, review, QA, human feedback and
+`as-asked.py`. Preserve branch protections, evidence and follow-up checks. Record how and why. Name
+missing proof, authority or decisions and who can supply them. Continue independent work.
 
 **At a limit** (including landing, retries and QA), act now. A count alone never warrants asking,
 parking or repeating. Compare scenarios, quotes, causes, fixes and outcomes across series. Nearby
@@ -154,9 +161,7 @@ the regression test on the old revision separately and run the fixed version now
   `--because "<evidence, change and budget>"` where requested.
 - Once the required result is proved, record why any remaining risk fits the requirements. File
   follow-up where needed, show a usable example for later user testing and finish within Git
-  permissions. Never override a blocking finding, risk data loss, skip required proof or cross a
-  prohibition. Name any missing resource, authority, conflict or product choice and continue all
-  independent work.
+  permissions. Blocking findings, risk of data loss and explicit prohibitions still apply.
 - In `.review/decisions/tasks.jsonl` record the choice, evidence, budget and actual cost (time,
   tokens and money where known), next result, recurrence and feedback. Use those outcomes to adjust
   the next check and retry threshold, preserving the original success criteria.
@@ -221,25 +226,22 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
 - `--dry-run` runs every step with `land.sh --dry-run`, to show the files and the message that
   would land; at the pull request levels the autotests and the review then take the uncommitted work
   as at `push`, and nothing is posted.
-- In a task only `land.sh` and `publish.sh` write to git, and `pr-post.sh` to the pull request, as
-  far as the answer to "Who writes to git" allows. Outside a task, at the full cycle, the agent's
-  own git is free, but for a commit or a push onto the base branch, which takes changes only through
-  a pull request, a force push, and a change of history a remote has.
+- Use `land.sh`, `publish.sh` and `pr-post.sh` by default. Full delivery requires a PR. Never commit
+  or push to the base branch at this level. Never force a push or rewrite published history.
 - An objection of the user at a task boundary goes to `/policy`; what it changes in merged work is a
   new task, or a revert, never the old task again.
-- When in doubt about advancing, ask.
 - Where the loop is not set up it is not imitated by hand: it is set up, or said not to be.
-- A task given to this session is carried to the end: the merge at the full cycle, or the line of
-  `publish.sh` that names what keeps it from being merged. A long command is waited for: no reply
-  ends with word that it runs, unless its end starts this session again.
+- Finish the assigned work within the chosen Git level. Wait for long commands unless completion
+  resumes this session automatically.
 
 ## Allowed Prompts
 - Read the requirements, the plan, the tracker, the diff, source files, `.review/**` and the
   standards
 - Run `setup-check.sh`, `gates.sh`, `autotests.sh`, `review.sh`, `land.sh`, `publish.sh`,
   `pr-post.sh`, `device.sh`, `stop.sh`, `update.sh`, tests and linters
-- Start the `reviewer` and `maintainer` subagents; run `/qa`, `/qa --after-merge` for what a merged
-  task owes, `/groom`, and `/policy` for an escalation answered the same way again
+- Own delivery. Assign `reviewer` only review and `maintainer` only triage, even if their templates
+  include delivery. Run `/qa`, `/qa --after-merge` for merged work, `/groom`, and `/policy` for an
+  escalation answered the same way again
 - Write `.review/runs/**`, `.review/current-task.json` and `.review/decisions/*.jsonl`; the task's
   status, proposed tasks and the exit criteria of later tasks in the tracker; the task's `[x]` in
   the plan; in `--init`, the files of setup steps 1 to 6
