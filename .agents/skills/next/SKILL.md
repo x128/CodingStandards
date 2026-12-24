@@ -2,9 +2,8 @@
 name: next
 description: >-
   Take the next task, or the one the user names by its number or in words, through the task loop —
-  work, checks, review, fixes, landing — or set the loop up with --init. Use for task work: "next
-  task", "do T-014", "continue"; and for a request to work by the loop or the full cycle, which
-  starts with the setup where the loop is not set up.
+  work, review, focused repairs, landing and regression on the merged batch. Set up with --init.
+  Use for "next task", "do T-014", "continue" or full-cycle work. Set up first where needed.
 argument-hint: "[T-014 | what to do first]"
 hooks:
   UserPromptSubmit:
@@ -19,8 +18,11 @@ hooks:
 
 # Next Skill
 
-Deliver one assigned task per agent. A fault in the standards goes to `/reflect` while product work
-continues. Change shared standards or delegate that work only when asked.
+Deliver one task per agent. Build, run fast tests, test new behaviour end to end and review once.
+Check a review fix with its own test only. Merge ready tasks separately. Run full regression and
+`/qa` together once after the last merge, even for one task. File defects as new work. A fault in
+the standards goes to `/reflect` while product work continues. Change shared standards or delegate
+that work only when asked.
 
 ## Instructions
 
@@ -53,70 +55,66 @@ developer. QA reads the cases and checks the built product as a user.
 
 #### The steps
 
-The scripts are in `CodingStandards/templates/review/lib/`.
+Use scripts in `CodingStandards/templates/review/lib/`.
 
 1. **Take the task** by number. For a request in words, prioritize matching open tasks or use the
    request itself as task and exit criteria. Without either, take the first highest-priority
    unblocked open task. Before an epic's first task, `/groom` it. A task that builds a screen whose
    look is not `agreed` in `requirements/` waits: `/ui-design` first. Write
    `.review/current-task.json` with `id`, `title`, `category`, `scope` (allowed code, test and
-   `requirements/` paths) and `exit_criteria`.
-2. **Work** within scope after reading task requirements and stack rules in
-   `CodingStandards/standards/checklists/`. Ask before touching files outside scope. Update
-   `requirements/` with the code, numbering and testing each point. Mark choices the user left open
-   `Decided by: agent`. Get `.review/gates.sh` green. Before handoff, write for `/qa` every use of
-   what changed across the app, shared state touched, possible visible changes and checks already
-   made.
-3. **Commit and publish** with `land.sh --task-file .review/current-task.json`. It verifies branch,
-   scope and checks, commits on `task/<id>`, pushes and opens the pull request.
-4. **Autotests** via `autotests.sh --task-file .review/current-task.json`. Run project checks unless
-   already green on this work, and end-to-end tests for app changes (`E2E_PATHS`). Restore or
-   replace missing devices. Fix failures as in step 6.
-5. **Review** via `review.sh --task-file .review/current-task.json`. It requires green autotests on
-   this work, reads the pull request diff and posts there without running tests.
-6. **Fix until clean.** If the accepted count did not fall, diagnose first. Relay the `review.sh`
-   handoff verbatim. For each new defect have the developer record the expected result, reproduce
-   cheaply with a failing test before editing, fix, retest and check independent examples. Record
-   each response in `<run>/answers.json` as `fixed`, `not-a-problem`, `other-task` or `unsettled`.
-   For `other-task` (never a blocker), name one other open task in `text` and record
-   `- Review <run name>: <finding id>` there. At pull request levels repeat step 3 and post via
-   `pr-post.sh answers <run>`. Repeat steps 4–5.
-7. **Check as the user**: `/qa`, once the review is clean or its escalations are answered or wait
-   for the user; then `pr-post.sh qa <qa-dir>`, which says what each thing `/qa` left needs and
-   whose it is. A case that fails is a defect to fix, never a question: repair as in step 6, then
-   repeat steps 3 to 7. A defect this task did not bring and that is not quick to fix goes to the
-   task of the tracker it belongs to, or a new one, numbered by `number.sh task`: the defect is
-   written into it, and its case names it, `— task: T-nnn`, until that task writes its test. If two
-   successive whole pull request checks leave the same item unproven or unchecked and both mark
-   `required: false`, transfer it only for an unavailable environment or unchanged behaviour. Record
-   `- QA <full source task id>: <item id>` in the receiving open task. Keep the verdict and reason,
-   adding its destination `task` and `cause` (`environment` or `unchanged`) to the second item. What
-   `/qa` saw that nothing describes and that has one reasonable answer, the loop decides before
-   `pr-post.sh qa`: into the case or the requirement, and into `<qa-dir>/decided.json`.
-8. **Evidence and records**: each exit criterion gets what proves it: a test, what `/qa` saw, or
-   what was checked by hand. Mark the task done in the tracker; what it showed about a later task
-   goes into that task; a change the plan rests on: `/groom --change`. Land the records (step 3).
+   `requirements/` paths) and `exit_criteria`. Before review set `"regression": "after-merge"` and
+   list the changed cases in `affects`. Group ready tasks into one batch. Deliver each as soon as
+   ready.
+2. **Work** within scope. Read task requirements and stack checklists first. Ask before widening
+   scope. Update requirements and tests with the code. Number each point. Mark choices left open
+   `Decided by: agent`. Record affected uses, shared state and visible risks for the batch.
+3. **Commit and publish** with `land.sh --task-file .review/current-task.json`. It checks scope,
+   runs the build and fast gates, commits on `task/<id>`, pushes and opens the PR.
+4. **Autotests** via `autotests.sh --task-file .review/current-task.json`. Run end-to-end tests for
+   the changed behaviour on each affected platform. Restore or replace missing devices. Fix failures
+   and prove the fix. Check possible data loss independently before delivery.
+5. **Review once** with `review.sh --task-file .review/current-task.json` after green tests.
+6. **Resolve findings.** Relay the handoff verbatim. Reproduce accepted defects with a focused test,
+   fix and retest. For a faulty test, test that test independently. Name extra files with `--also`.
+   For each accepted batch finding run
+   `batch.sh red <run> <id> '<failure text>' [--also path]... <command> [args...]` before edits,
+   then `batch.sh green` with the same arguments on the final fix. Check the actual diagnostic.
+   Record each response in `<run>/answers.json` as `fixed`, `not-a-problem`, `other-task` or
+   `unsettled`. For `other-task` (never a blocker), name the open task in `text` and record
+   `- Review <run name>: <finding id>` there. On PRs repeat step 3 and post
+   `pr-post.sh answers <run>`. For a proven repair skip gates, autotests and review. On PRs post
+   `pr-post.sh statuses` and go to step 8. Separate unrelated changes. Review only new work if the
+   change goes beyond the findings.
+7. **Existing reviews without the batch setting only**: honour checks already owed. Run `/qa` and
+   post `pr-post.sh qa <qa-dir>` on a PR. Prove each failure fixed. Keep explicit after-merge
+   obligations and answer all existing reports before merging. For two whole PR checks leaving the
+   same optional item open, transfer only unavailable environments or unchanged behaviour. Keep the
+   verdict and reason. Add `task` and `cause` (`environment` or `unchanged`) to the second item and
+   `- QA <full source task id>: <item id>` to the receiving open task.
+8. **Evidence**: each exit criterion gets what proves it: a test, what `/qa` saw, or what was
+   checked by hand. Mark the task done in the tracker; what it showed about a later task goes into
+   that task; a change the plan rests on: `/groom --change`. Land the records (step 3).
 9. **Merge**: `publish.sh --task-file .review/current-task.json --merge`. It merges once everything
    holds and otherwise names what is missing. With `LANDING=pr` it is `--check`, and the user
    merges. If it prints `OWED AFTER THE MERGE`, make those checks at once with
    `/qa --after-merge <task>` and post them with `pr-post.sh after-merge <folder>`. What people
    wrote on the pull request is read with `pr-post.sh comments`, weighed like a finding and answered
-   with `pr-post.sh reply`.
-10. **Report** to the user: what was done, what showed it — the autotests, the review and the check
-    each by its own name (in Russian «автотесты», «ревью», «проверка») — which of them did not run,
-    what waits for them, and the version of the standards, which `review.sh` prints. Write one line
-    into `.review/decisions/tasks.jsonl` (its example is in `templates/review/project/decisions/`)
-    and, once the task is in the base branch, delete the recordings, copies and builds the checks
-    left under `.review/runs`. At `ADVANCE=ask` wait for their acceptance; at `auto` go on, unless
-    the task touched `RISK_PATHS`, its category is not in `ADVANCE_CATEGORIES`, or a question waits
-    on it.
+   with `pr-post.sh reply`. **After the batch merges**, run `batch.sh regression` once on a clean
+   merged base, then `/qa --full` once there for the batch. At `pr` resume after the user merges.
+   Record the base commit, covered tasks and results. File each defect with evidence as a new task
+   for the next batch. Keep merged work closed. Resume interrupted checks from the recorded results.
+10. **Report** work, autotests, review, QA («автотесты», «ревью», «проверка»), checks pending and
+    what needs them, and the version from `review.sh`. Write one line into
+    `.review/decisions/tasks.jsonl` (its example is in `templates/review/project/decisions/`) and
+    after batch QA delete recordings, copies and builds under `.review/runs`. At `ADVANCE=ask` wait
+    for their acceptance; at `auto` go on, unless the task touched `RISK_PATHS`, its category is not
+    in `ADVANCE_CATEGORIES`, or a question waits on it.
 
 Where `LANDING` in `.review/land.conf` is below `pr`, there is no pull request: steps 4 and 5 come
-before the commit, `land.sh` takes `--run <run>` and commits what was reviewed, and there is no step
-9. At `on` it commits on the branch the checkout is on, which may not be a protected one; at `push`
-on `task/<id>`. With `LANDING=off` the loop commits nothing: `land.sh` prints the files and the
-message for the user. `LANDING` never goes further than the answer to "Who writes to git" in
-`AGENTS.md`.
+before the commit. Pass `--run <run>` to `land.sh`. Skip PR steps. Run batch checks after
+integration. At `on` it commits on the branch the checkout is on, which may not be a protected one;
+at `push` on `task/<id>`. With `LANDING=off` `land.sh` prints the files and message. `LANDING` never
+goes further than the answer to "Who writes to git" in `AGENTS.md`.
 
 #### What the scripts answer
 
@@ -126,7 +124,7 @@ message for the user. `LANDING` never goes further than the answer to "Who write
 | | 2 | red checks | fix, land at PR levels, retry |
 | | 7 | red end-to-end tests | same unless told to retry |
 | | 75 | missing device or tool | restore it and retry, only tests repeat |
-| `review.sh` | 0 | clean | step 7 |
+| `review.sh` | 0 | clean | step 8 for batch tasks, otherwise 7 |
 | | 3 | accepted findings | step 6 |
 | | 4 | unresolved questions | answer each, see below |
 | | 5 | unusable review | retry |
@@ -143,7 +141,7 @@ message for the user. `LANDING` never goes further than the answer to "Who write
 **On refusal**, fix defects. A script’s advice to wait for a standards fix applies only if no
 equivalent route exists. If only the procedure blocks delivery, use the cheapest equivalent route
 within both `LANDING` and project permissions. Prove every applicable landing and merge condition on
-the exact head against the current base, including scope, review, QA, human feedback and
+the exact head against the current base, including scope, review, any QA due, human feedback and
 `as-asked.py`. Preserve branch protections, evidence and follow-up checks. Record how and why. Name
 missing proof, authority or decisions and who can supply them. Continue independent work.
 
@@ -156,8 +154,8 @@ the regression test on the old revision separately and run the fixed version now
 - Add and tune a regression check for each new failure as in step 6. Weigh harm (especially data
   loss), reproducibility and the last gain against time, tokens and cost. Set or raise the next
   budget yourself. Change approach when a retry teaches nothing. Run the required checks and
-  reassess after each result. A code change clears only the identical-work E2E retry limit. Run
-  normally unless another limit applies. For an active limit use `--past-limit`, adding
+  reassess after each result. Code changes reset only same-work E2E retries. Run normally unless
+  another limit applies. For an active limit use `--past-limit`, adding
   `--because "<evidence, change and budget>"` where requested.
 - Once the required result is proved, record why any remaining risk fits the requirements. File
   follow-up where needed, show a usable example for later user testing and finish within Git
@@ -184,9 +182,8 @@ Report only at completion. Handle every stop yourself (`The loop goes on: …`) 
   one answer.
 - **Beyond what was agreed**: a scope the task did not have, or what cannot be undone — a file
   outside the scope that widens what the task covers, a library the plan does not name, a merge
-  without a check still owed here after the second whole `/qa` (step 7). Where it serves the
-  product's main goal, recommend the check, not the merge. While a test that sees the defect can be
-  written, write it: a merge without the proof of a fix is no question.
+  missing an owed legacy check (step 7). Recommend checks serving the main goal. While a test that
+  sees the defect can be written, write it: a merge without the proof of a fix is no question.
 - **Only they can**: an act no agent may do or can do — the merge at `pr`, moving the checkout below
   the full cycle, reopening a pull request a person closed, their machine, their accounts, an edit
   of `land.conf` after the setup. A conflict with the base branch is theirs below the full cycle; at
@@ -237,8 +234,8 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
 ## Allowed Prompts
 - Read the requirements, the plan, the tracker, the diff, source files, `.review/**` and the
   standards
-- Run `setup-check.sh`, `gates.sh`, `autotests.sh`, `review.sh`, `land.sh`, `publish.sh`,
-  `pr-post.sh`, `device.sh`, `stop.sh`, `update.sh`, tests and linters
+- Run `batch.sh`, `setup-check.sh`, `gates.sh`, `autotests.sh`, `review.sh`, `land.sh`,
+  `publish.sh`, `pr-post.sh`, `device.sh`, `stop.sh`, `update.sh`, tests and linters
 - Own delivery. Assign `reviewer` only review and `maintainer` only triage, even if their templates
   include delivery. Run `/qa`, `/qa --after-merge` for merged work, `/groom`, and `/policy` for an
   escalation answered the same way again

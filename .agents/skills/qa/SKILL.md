@@ -1,9 +1,9 @@
 ---
 name: qa
 description: >-
-  Check a finished change the way its user will meet it before it is shown as done: testers use the
+  Check the merged batch once from the user’s point of view. Independent testers use the
   running product and decide themselves what to look at, each pass is challenged by another agent.
-  Use before a task is shown as done, when asked to test, check or verify a change, and when a
+  Use after batch regression, for explicit or outstanding checks, and when a
   defect got past an earlier check.
 hooks:
   PreToolUse:
@@ -40,6 +40,10 @@ covered — by `/qa` by hand, or by a named end-to-end test. A case that no end-
 says why, `manual: <why>`: `/qa` writes that reason, never the one who fixes. A unit or integration
 test does not take a case off `/qa`; an end-to-end test does. A project without the file starts it
 with the list of this run.
+
+**Merged batch**: run `--full` once on its base commit for all merged tasks. Resume its report in
+`.review/runs/batch-<commit>/`. File defects for the next batch without reopening merged tasks. Skip
+PR-only steps.
 
 **The extent** is that of the task's newest end-to-end run, `.extent.extent` of its `e2e.json`:
 `area`, or none, is `reachable`, the cases the change reaches; `whole` is `full`, every case of
@@ -166,7 +170,7 @@ then what waits for the merge or for the user's regression testing, each with it
 the app does that nothing written describes — a question, not a failure. Never "everything works":
 the report says what was checked.
 
-Each run, one where nothing failed too, is kept in a folder of its own, `.review/runs/qa-<time>/`:
+Each non-batch run, even a clean one, is kept in a folder of its own, `.review/runs/qa-<time>/`:
 the report as `report.md`, and its record as `qa.json` — `task`; `started` and `time`, when the
 check began and when it ended, in seconds since 1970; `head`; `work`, the fingerprint of the work
 checked; `since`, the commit the change was checked from; `extent`, `reachable` or `full`, with its

@@ -423,6 +423,11 @@ post_statuses() {
     fail "HEAD has no commit in common with $BASE of $REMOTE"
   fingerprint="$(tree_fingerprint)"
   run="$(review_runs_on "$TASK_ID" "$PR_URL" | tail -1)"
+  if [ -n "$run" ] && batch_repair "$run" "$TASK_FILE" "$fingerprint" "$merge_base"; then
+    post_status "$HEAD_COMMIT" loop/repair success "Focused tests failed before and passed after the repair" || return 1
+    post_qa_status
+    return $?
+  fi
   if [ -n "$run" ] && \
      { [ "$(jq -r '.tree_fingerprint // ""' "$run/meta.json")" != "$fingerprint" ] || \
        [ "$(jq -r '.merge_base // ""' "$run/meta.json")" != "$merge_base" ]; }; then
@@ -530,6 +535,15 @@ post_statuses() {
   fi
   post_status "$HEAD_COMMIT" loop/review "$state" "$text" || return 1
 
+  post_qa_status
+}
+
+# Uses the checked head and review of post_statuses, also after a focused repair.
+post_qa_status() {
+  if batch_task "$TASK_FILE" && { [ -z "$run" ] || batch_qa_due "$run" "$TASK_FILE" "$TASK_ID"; }; then
+    echo "Full regression and /qa follow the merged batch"
+    return 0
+  fi
   # loop/qa: the /qa part of M5. Pending until /qa checked this work and, once, the whole
   # pull request, and while what it left unproven or not checked stands, with whose turn
   # that is in the refusal the loop reads (qa_left_nothing_open); failing

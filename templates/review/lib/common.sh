@@ -3456,8 +3456,9 @@ qa_failures_proven() {
   records="$(qa_records_of "$task_id")" || \
     refuse 7 "a qa.json is unreadable or not {task, failures: [{case: TC-id}]}, or its items "\
 "do not hold — refusing to read it as no failures; the line before this one says what"
-  [ "$(printf '%s' "$records" | jq 'length')" -gt 0 ] || \
+  if [ "$records" = '[]' ] && ! batch_review "$run" "${TASK_FILE:-}"; then
     refuse 7 "no /qa record (qa.json) for $task_id — /qa has not checked this task"
+  fi
 
   tags="$(skip_tags)"
   [ $? -le 1 ] || refuse 7 "could not search the tree for skipped end-to-end tests"
@@ -3471,6 +3472,7 @@ qa_failures_proven() {
     [ -z "$still" ] || refuse 7 "the end-to-end test of $still"
   done
 
+  [ "$records" != '[]' ] || return 0
   # Every try of every run, each a record of its own: the run's e2e.json and each repeat's.
   # A try of the run that is landed, or of the autotests it stands on, is never the red side
   # (`landed`).
@@ -3868,7 +3870,14 @@ squash_trailers() {
   fi
   newest="$(printf '%s\n' "$runs" | tail -1)"
   printf 'Task-Id: %s\n' "$task_id"
-  if [ -n "$newest" ]; then
+  if batch_task "$task_file"; then
+    echo "Regression: after-merge"
+  fi
+  if [ -n "$newest" ] && [ -d "$newest/repairs" ] && batch_repair "$newest" "$task_file" "$(tree_fingerprint)" \
+       "$(jq -r .merge_base "$newest/meta.json")"; then
+    printf 'Reviewed-Head: %s\nRepair-tests: %s focused passes\n' \
+      "$(jq -r .head "$newest/meta.json")" "$(jq -s 'map(select(.status == 0)) | length' "$newest"/repairs/*.json)"
+  elif [ -n "$newest" ]; then
     [ ! -f "$newest/gates.json" ] || printf 'Gates: %s\n' \
       "$(jq -r '[to_entries[] | "\(.key)=\(.value.status)"] | join(",")' "$newest/gates.json")"
     printf 'Findings: %s reviewed, %s rejected, %s outstanding at %s+\n' \
@@ -4295,4 +4304,74 @@ hold_group() {
 hold_release() {
   hold_is_mine "$HOLD_PLACE/$1.lock" || return 1
   rm -rf "$HOLD_PLACE/$1.lock"
+}
+
+# A new task opts into post-merge regression before review. Editing the task later
+# cannot turn a missing review or an existing QA failure into a pass.
+batch_task() {
+  [ -s "${1:-}" ] && jq -e '.regression == "after-merge"' "$1" >/dev/null
+}
+batch_review() {
+  [ -s "$1/meta.json" ] && batch_task "$2" &&
+    jq -e --slurpfile task "$2" '.batch and .task == $task[0].id
+      and .task_scope == $task[0].scope' "$1/meta.json" >/dev/null
+}
+batch_qa_due() {
+  batch_review "$1" "$2" && [ "$(qa_records_of "$3")" = '[]' ]
+}
+
+# Latest known checks on the repair still apply. A focused pass cannot turn a
+# failed build or a red end-to-end run green.
+repair_checks() {
+  local record
+  for record in .review/runs/*/meta.json .review/runs/land-*/landing.json; do
+    [ -s "$record" ] || continue
+    grep -qF "$1" "$record" || continue
+    jq -ce --arg work "$1" --arg base "$2" '
+      if (.tree_fingerprint // .work) == $work and .diff_from == $base
+        and (.kind == "autotests" or (.gates != null and .gates.script != "focused-repair"))
+      then {time,kind,pass:(if .kind == "autotests" then .end=="passed" else .gates.passed end)}
+      else {} end' "$record" || return 1
+  done | jq -se 'map(select(has("time"))) | group_by(.kind) | all(.[]; max_by(.time).pass == true)' >/dev/null
+}
+
+batch_findings() {
+  local run="$1"
+  if [ ! -f "$run/escalations-answered.json" ]; then
+    jq -ce arrays "$run/approved.json"
+    return
+  fi
+  jq -ce --slurpfile answers "$run/escalations-answered.json" --slurpfile findings "$run/findings.json" '
+    . + [$answers[0][] | select(.resolution == "fixed") | .finding_id as $id |
+      {finding_id:$id, finding:($findings[0].findings | map(select(.id == $id)) | first)}]' \
+    "$run/approved.json"
+}
+
+# One failing and passing result for each repair on this base and final tree.
+# The same comparison that checks delivery also sees the patch since review.
+batch_repair() {
+  local run="$1" task="$2" work="$3" base="$4" reviewed accepted
+  [ -d "$run/repairs" ] && batch_review "$run" "$task" || return 1
+  reviewed=$(jq -er .head "$run/meta.json") || return 1
+  accepted=$(batch_findings "$run") || return 1
+  git merge-base --is-ancestor "$reviewed" HEAD && repair_checks "$work" "$base" &&
+    jq -es --arg work "$work" --arg base "$base" --arg head "$reviewed" \
+      --slurpfile review "$run/meta.json" --slurpfile answers "$run/answers.json" \
+      --argjson accepted "$accepted" --argjson moved "$(review_moves "$run")" '
+      . as $records | ($review[0].merge_base // $review[0].diff_from) == $base and
+      ($accepted | length) > 0 and
+      all($accepted[]; .finding_id as $id |
+        [$records[] | select(.id == $id)] as $pair |
+        any($moved[]; .id == $id) or
+        (($pair|length)==2 and
+         ($pair | sort_by(.status) | .[0] as $green | .[1] as $red |
+           $green.head == $head and $red.head == $head and
+           ($red.status | type == "number" and . > 0 and . < 126) and
+           $green.status == 0 and $green.fingerprint == $work and
+           $red.tree == $green.before and
+           ($red.args | length) > 0 and $red.args == $green.args) and
+         ([$answers[0][] | select(.finding_id == $id)] |
+          length == 1 and .[0].answer == "fixed" and (.[0].text | length) > 0))) and
+      any($accepted[]; .finding_id as $id | any($records[]; .id == $id and .status == 0))' \
+      "$run"/repairs/*.json >/dev/null
 }

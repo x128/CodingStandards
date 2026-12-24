@@ -82,8 +82,9 @@ A run goes the full cycle, `merge`, unless you say that you want less; `/next --
 it to `.review/land.conf`:
 
 - `merge`: the loop commits on a branch, pushes it, opens a pull request before the autotests — the
-  autotests, the review and `/qa` leave their results on it — and merges it with squash, one
-  commit per task.
+  build, fast tests, end-to-end tests for new behaviour and one review cover each task. Each review
+  fix needs only its own test. Squash each ready PR separately. After the last merge, run full
+  end-to-end regression and `/qa` once for the batch. File defects as new tasks.
 - `pr`: it stops at the pull request, and you merge.
 - `push`: it stops at the pushed branch.
 - `off`: it runs to the end and prints the commit instead of making it.

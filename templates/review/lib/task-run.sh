@@ -630,6 +630,8 @@ start_run() {
   mkdir -p "$RUN_DIR" || exit 1
   jq -n --arg kind "$1" --argjson more "$2" --arg base "${BASE:-HEAD}" \
         --arg fingerprint "$FINGERPRINT" --arg task "$TASK_FILE" \
+        --argjson delivery "$(if batch_task "$TASK_FILE"; then
+          jq -c '{batch:true, task_scope:.scope}' "$TASK_FILE"; else echo '{}'; fi)" \
         --arg task_id "$TASK_ID" --argjson past_limit "$PAST_LIMIT" \
         --argjson epoch "$EPOCH" --arg limit_kind "$PAST_LIMIT_KIND" --arg stop "$STOP" \
         --arg because "$BECAUSE" \
@@ -641,7 +643,7 @@ start_run() {
         --argjson offline "$([ -n "$OFFLINE" ] && echo true || echo false)" \
         --arg work_tree "$WORK_TREE" --arg diff_from "$DIFF_FROM_COMMIT" \
         'def or_null: if . == "" then null else . end;
-         {kind: $kind, base: $base, tree_fingerprint: $fingerprint,
+         $delivery + {kind: $kind, base: $base, tree_fingerprint: $fingerprint,
           work_tree: ($work_tree | or_null), diff_from: ($diff_from | or_null),
           task_file: ($task | or_null), task: ($task_id | or_null),
           past_limit: $past_limit, epoch: $epoch, count: null, time: now, head: $head,
