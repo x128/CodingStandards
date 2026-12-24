@@ -4,7 +4,9 @@ only the case it was made for, and is it what the issue asked for?
 
 Usage, on the committed change: tools/evals/unseen.py <issue.md> [--base <revision>]
        [--evidence <file>]...
-       tools/evals/unseen.py --write <issue.md>   before the change is begun: writes its cases
+       tools/evals/unseen.py --write <issue.md> [--plan scripts|texts]
+          Before editing, prepare both kinds unless the scope is known. A plan selects only
+          what to prepare. The committed diff still decides what must pass.
        tools/evals/unseen.py --why <issue.md>     after a run: of each case that came out wrong,
                                                   whether the agents, the case or its grade did
   0. as-asked.py looks in the change for each thing the issue asks for.
@@ -47,9 +49,10 @@ sys.path.insert(0, str(ROOT / "templates/review/lib"))
 import evals  # noqa: E402
 import overfit  # noqa: E402
 
-TEXTS = re.compile(r"^(AGENTS\.md|\.agents/|standards/|workflows/|templates/agents/"
-                   r"templates/review/((lib/prompts|project)/|lib/setup\.md))")
-SCRIPTS = re.compile(r"(\.(sh|py|awk|jq)$|^\.claude/(hooks/|settings\.json)|^\.githooks/)")
+SCRIPT_SUFFIX = r"\.(sh|py|awk|jq)$"
+SCRIPTS = re.compile(rf"({SCRIPT_SUFFIX}|^\.claude/(hooks/|settings\.json)|^\.githooks/)")
+TEXTS = re.compile(r"^(AGENTS\.md$|\.agents/|standards/|workflows/|templates/agents/|"
+                   rf"templates/review/(lib/prompts/|lib/setup\.md$|project/(?!.*{SCRIPT_SUFFIX})))")
 MET = {
     "type": "object", "additionalProperties": False, "required": ["cases"],
     "properties": {"cases": {"type": "array", "minItems": 5, "maxItems": 5, "items": {
@@ -286,6 +289,12 @@ def unseen_situations(issue, _revision):
     return cases
 
 
+def scope(folder, issue, base, scripts):
+    """Keep preparation and retries separate even when two tasks have the same file name."""
+    key = reader_key(base, issue.stem, issue.read_text())
+    return folder / "prepared" / key / ("scripts" if scripts else "texts")
+
+
 def set_of(folder, issue, of_scripts):
     """The set that waits for this issue: written before the change was begun, or after a run."""
     sets = [cases for cases in sorted(folder.glob(f"{issue.stem}.*.json"))
@@ -478,18 +487,27 @@ def main():
     options.add_argument("--cases-from", choices=("claude", "codex"),
                          help="original client after quota exhaustion; never imports a verdict")
     options.add_argument("--write", action="store_true")
+    options.add_argument("--plan", choices=("scripts", "texts"),
+                         help="prepare only this kind with --write (default: both)")
     options.add_argument("--why", action="store_true")
     options.add_argument("--evidence", action="append", default=[], type=os.path.abspath,
                          help="a record of checks made outside the code")
     options.add_argument("--base", default="@{upstream}")
     asked = options.parse_args()
+    if asked.plan and (not asked.write or asked.why):
+        options.error("--plan is for --write only")
     provider = overfit.select_provider(asked.provider, paired=False)
     print(f"Evaluation provider: {provider}", flush=True)
     issue = pathlib.Path(asked.issue).resolve()
     if asked.why:
         source = asked.cases_from or provider
         try:
-            why_wrong(unseen_folder(source), issue, resume=bool(asked.cases_from))
+            root = unseen_folder(source)
+            try:
+                folder = scope(root, issue, git("merge-base", asked.base, "HEAD"), False)
+            except subprocess.CalledProcessError:
+                folder = root  # Older records did not require an upstream.
+            why_wrong(folder if folder.exists() else root, issue, resume=bool(asked.cases_from))
         except overfit.NoVerdict:
             print(f"Resume --why with --cases-from {source} and an authorized --provider",
                   file=sys.stderr)
@@ -528,14 +546,12 @@ def main():
         # An issue can be filed past standards-issue.sh, from a project or by hand: none is begun
         # before it has passed.
         check(lib / "overfit.py", str(issue))
-        folder = unseen_folder(asked.cases_from)
-        key = reader_key(base, issue.read_text())
-        ready = folder / f"{issue.stem}.{key}.ready"
-        waiting = set_of(folder, issue, False)
-        if not waiting or not ready.exists() or ready.read_text() != waiting.name:
-            ready.write_text(write_set(folder, issue, False, base).name)
-        write_set(folder, issue, True, base)
-        ready.unlink()
+        root = unseen_folder(asked.cases_from)
+        for kind in (asked.plan,) if asked.plan else ("texts", "scripts"):
+            scripts = kind == "scripts"
+            folder = scope(root, issue, base, scripts)
+            if set_of(folder, issue, scripts) is None:
+                write_set(folder, issue, scripts, base)
         pending.unlink()
         print("WRITTEN — they are not to be read")
         return
@@ -548,20 +564,23 @@ def main():
         diff.flush()
         check(lib / "overfit.py", str(issue), diff.name)
     check(HERE / "linked.py", "--base", base)
-    changed = git("diff", "--name-only", base, "HEAD").splitlines()
+    changed = git("diff", "--no-renames", "--name-only", "-z", base, "HEAD").split("\0")
     of_texts = any(TEXTS.match(name) for name in changed)
     if of_texts or any(SCRIPTS.search(name) for name in changed):
-        folder, of_scripts = unseen_folder(), not of_texts
-        source = unseen_folder(asked.cases_from)
+        of_scripts = not of_texts
+        folder = scope(unseen_folder(), issue, base, of_scripts)
+        source = scope(unseen_folder(asked.cases_from), issue, base, of_scripts)
         kept = set_of(source, issue, of_scripts)
         begun = int(git("log", "--reverse", "--format=%at", f"{base}..HEAD").splitlines()[0])
-        ran_before = list(source.glob(f"{issue.stem}.*.spent"))
+        ran_before = any(marker.with_suffix(".json").is_file() and not marker.is_symlink()
+                         for marker in source.glob("*.spent"))
         # A base without this script is the change that brings it: nothing could write them before.
         could_be_written = git("ls-tree", base, "tools/evals/unseen.py")
         late = kept is None or kept.stat().st_mtime > begun
         if late and not ran_before and could_be_written:
-            overfit.no_verdict("no cases were written before the change was begun: unseen.py "
-                               f"--write {asked.issue}, then make the change anew from its base")
+            kind = "scripts" if of_scripts else "texts"
+            overfit.no_verdict(f"no prewritten {kind} cases for this change: unseen.py "
+                               f"--write {asked.issue} --plan {kind}, then redo it from its base")
         # A failed comparison has no verdict. Transfer only its inputs, never partial grades.
         key = hashlib.sha256((base + git("rev-parse", "HEAD") + issue.read_text()).encode()).hexdigest()
         retry = source / f"{issue.stem}.{key}.interrupted"
