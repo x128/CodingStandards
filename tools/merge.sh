@@ -48,6 +48,9 @@ git merge-base --is-ancestor "$base" "$head" \
   || stop "NOT MERGED — this change has not passed tools/evals/unseen.py <issue.md>"
 mkdir "$work/change" "$work/base" && git archive "$head" | tar -x -C "$work/change" \
   && git archive "$base" | tar -x -C "$work/base" || stop "NOT MERGED — the change was not copied"
+if [ -f tools/faults.py ]; then
+  python3 -B tools/preflight.py "$work/change" || stop "NOT MERGED — correct the source errors above"
+fi
 key="$(tools/scripts-key.sh "$work/change")"
 [ "$key" = "$(tools/scripts-key.sh "$work/base")" ] \
   || [ -f "$(cd "$(git rev-parse --git-common-dir)" && pwd)/selftest/$key" ] \
