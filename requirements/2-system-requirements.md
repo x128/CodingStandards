@@ -47,3 +47,16 @@ Outcome: a script of the loop ends it, by the record this copy of the project ma
 and touches nothing of another copy, of another process of the same name, or of the user. The
 reason: with no record the agent looked for it by its name, the protection of its program refused
 that, and the work stood.
+
+### Repeated checks
+`requirement.repeated-checks`
+- **Status**: agreed
+- **Serves**: `policy.work-runs-to-its-end`, `policy.steps-agree`
+- **Kept by**: `/next`, `task-run.sh`, `autotests.sh`, `land.sh`
+
+At a limit the loop compares the failures and the effect of each fix. Earlier series inform the
+decision without stopping a new series. The loop budgets and runs the next useful check itself. It
+finishes within its authority only with the required result proved, all mandatory checks green and
+any permitted remaining risk explained. It uses actual cost, outcomes, regressions and feedback to
+choose the next check. Only a real dependency, missing authority, conflict or product decision holds
+the work that depends on it.

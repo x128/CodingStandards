@@ -99,6 +99,7 @@ if [ "$NEW" = "$OLD" ]; then
   NEW="$(git -C "$HERE" rev-parse -q --verify origin/HEAD)" \
     || die "the origin of $HERE/ names no head"
   if [ "$NEW" = "$OLD" ]; then
+    link_skills "$HERE" || die "could not link skills"
     echo "── the standards in $HERE/ are at the head of their origin; nothing to update"
     [ -z "$LACKS" ] || printf '%s\n' "── but one task comes before any other, since until it is"\
 " done every change waits for all the end-to-end tests:" "$LACKS"
@@ -267,6 +268,7 @@ done
 # The skills: a folder of links to them in the project follows what the standards have.
 skills_at() { git -C "$HERE" ls-tree --name-only "$1:.agents/skills" 2>/dev/null | grep -v '\.md$'; }
 for folder in .agents/skills .claude/skills; do
+  [ ! -L "${folder%/*}" ] && [ ! -L "$folder" ] || continue
   links="$(find "$folder" -maxdepth 1 -type l -lname "../../$HERE/.agents/skills/*" 2>/dev/null)"
   [ -n "$links" ] || continue
   while IFS= read -r link; do
@@ -278,6 +280,7 @@ for folder in .agents/skills .claude/skills; do
         && CARRIED+=("$folder/$skill"); }
   done < <(comm -13 <(skills_at "$OLD" | sort) <(skills_at "$NEW" | sort))
 done
+link_skills "$HERE" || die "could not link skills"
 DROPPED="$(cd "$HERE" && changed_names --diff-filter=D "$OLD" "$NEW" -- \
   templates/review/project templates/agents 2>/dev/null \
   | grep -v -e '/REVIEW_POLICY\.md$' -e '^templates/review/project/agents\.conf$')"

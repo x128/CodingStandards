@@ -503,6 +503,7 @@ jq -e --arg url "$PR_URL" '.pr_url == $url' "$RUN/pr-review.json" >/dev/null 2>&
   refuse M1 "$(basename "$RUN") is not posted on $PR_URL — publish.sh alone sends it, with "\
 "everything owed, in order"
 run_e2e_passed "$RUN" "$FINGERPRINT"
+TRACKER_AT_REVIEW="$(git hash-object TASK_TRACKER.md 2>/dev/null || echo missing)"
 run_has_no_findings "$RUN"
 run_escalations_answered "$RUN"
 criteria_verified "$TASK_FILE"
@@ -522,6 +523,7 @@ OUT_OF_SCOPE="$(pull_request_outside_scope "$MERGE_BASE" "$TASK_FILE" | tr '\n' 
 # The optional ones never reach anyone, and a run that is passed over, its commit gone
 # from the branch, is not waited for.
 UNANSWERED="$(review_runs_on "$TASK_ID" "$PR_URL" | while IFS= read -r run; do
+    quota_interrupted "$run" && continue
     if ! jq -e --arg url "$PR_URL" '.pr_url == $url' "$run/pr-review.json" >/dev/null 2>&1; then
       ! run_passed_over "$run" || continue
       echo "$(basename "$run"): not posted — pr-post.sh run $run"
@@ -754,6 +756,10 @@ MERGE_ARGUMENTS=(--repo "$REPOSITORY" --squash --match-head-commit "$HEAD_COMMIT
                  --body "$(squash_trailers "$TASK_FILE" "$PR_URL")")
 [ "$BRANCH" != "task/$TASK_ID" ] || MERGE_ARGUMENTS+=(--delete-branch)
 
+run_has_no_findings "$RUN"
+if [ "$TRACKER_AT_REVIEW" != "$(git hash-object TASK_TRACKER.md 2>/dev/null || echo missing)" ]; then
+  qa_left_nothing_open "$TASK_ID" "refs/remotes/$REMOTE/$BASE"
+fi
 if ! MERGE_OUTPUT="$(gh pr merge "$PR_URL" "${MERGE_ARGUMENTS[@]}" 2>&1)"; then
   # gh tidies up after the merge, and can fail there with the pull request already
   # merged. The question is what happened to it, and, where it is not merged, whether it
