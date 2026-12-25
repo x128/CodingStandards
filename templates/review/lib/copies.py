@@ -68,10 +68,11 @@ def generated(path):
         return False
     if path.startswith(".review/runs/"):
         return True
-    if file.parts[0] in (".gradle", ".build", "DerivedData"):
+    if file.parts[0] in (".gradle", ".kotlin", ".build", "DerivedData"):
         return True
-    return any(part == "build" and child in ("outputs", "intermediates", "tmp", "generated",
-               "kotlin", "reports", "classes", "libs", "test-results", "resources")
+    return any(part == "build" and child in ("bin", "outputs", "intermediates", "tmp", "generated",
+               "kotlin", "reports", "classes", "libs", "test-results", "resources",
+               "processedResources", "kotlinMultiplatformStructure", "xcode-frameworks")
                for part, child in zip(file.parts, file.parts[1:]))
 
 

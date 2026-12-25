@@ -181,7 +181,7 @@ if [ "$COMMAND" = take ] && [ "${1:-}" = ios ] && [ "${2:-}" = --simulator ]; th
   wait_for="$(hold_seconds "$CONF" E2E_WAIT 1800)" || exit 1
   WAITING="$(record_of ios waiting "$$")"
   mkdir -p "$HOLD_PLACE" || exit 1
-  trap 'rm -f "$WAITING"' EXIT
+  trap 'code=$?; rm -f "$WAITING"; say_next_step "$code"' EXIT
   trap 'exit 143' TERM
   jq -n --argjson pid "$$" --arg started "$(process_started "$$")" --arg root "$PWD" \
     '{pid:$pid,pid_started:$started,root:$root}' >"$WAITING" || exit 1
