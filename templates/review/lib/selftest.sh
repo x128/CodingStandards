@@ -1781,6 +1781,15 @@ hold_by_another() {
       >"$holds/android.lock/holder" \
     || fail_setup "a hold of another copy"
 }
+# Hold until the test ends the process. A busy host can take minutes between checks.
+start_holder() {
+  python3 -c 'import os, time
+parent = os.getppid()
+while parent > 1 and os.getppid() == parent:
+    time.sleep(2)' &
+  holder_pid=$!
+  hold_by_another 600 "$holder_pid"
+}
 held_start() {
   local copy="$1" log="$2"
   shift 2
@@ -1841,9 +1850,7 @@ else
   FAILURES=$((FAILURES + 1))
 fi
 rm -f "$WORK/reviewer-ran"
-sleep 300 &
-holder_pid=$!
-hold_by_another 600 "$holder_pid"
+start_holder
 printf 'E2E_WAIT=1\nE2E_TRIES=1\n' >>.review/land.conf
 held_review "$repository" "$WORK/run.log" --again
 check "a platform still busy after E2E_WAIT is the environment's" 75 \
@@ -2319,9 +2326,7 @@ else
   sed 's/^/      /' "$WORK/device-release.log"
   FAILURES=$((FAILURES + 1))
 fi
-sleep 300 &
-holder_pid=$!
-hold_by_another 600 "$holder_pid"
+start_holder
 cp "$WORK/device.log" "$WORK/device.log.before"
 device "$repository" "$WORK/device-off.log" off android android emulator-5554
 check "off refuses while another holds the platform" 1 \
@@ -2368,9 +2373,7 @@ rm -rf "$holds/ios.lock" "$holds/android.lock"
 # A take that still waits is ended by a release of its own copy: the process the take recorded.
 # The take of another copy that waits for the same platform goes on, and so does the holder.
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nE2E_WAIT=120\n' >.review/land.conf
-sleep 300 &
-holder_pid=$!
-hold_by_another 600 "$holder_pid"
+start_holder
 waits_in() {
   local tenths=0
   until grep -q "android: waiting — held by" "$1" 2>/dev/null; do
@@ -2478,9 +2481,7 @@ check "and switches a device off with no hold" 0 "── android: switched off e
   "$WORK/device-off.log"
 rm -f "$WORK/device.log.before" "$WORK/reviewer-ran"
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
-sleep 300 &
-holder_pid=$!
-hold_by_another 600 "$holder_pid"
+start_holder
 rm -rf "$copy/app"
 mkdir -p "$copy/app/App.xcodeproj" && \
   printf 'SDKROOT = iphoneos;\nproductType = "com.apple.product-type.application";\n' \
