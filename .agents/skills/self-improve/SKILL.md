@@ -124,8 +124,10 @@ authorized client with `unseen.py --cases-from <original client>`. Only inputs c
 **Agent behaviour.** Run `tools/evals/evals.py <cases>` (see its header) on messages or steps. Keep
 actual failures verbatim and nearby controls in private `evals/*.json`. Known cases establish
 reproduction alone. Each new reproduction must fail before the change. Controls must pass on both
-revisions. Compare with `--against <before>` and read failed transcripts before trusting grades. Run
-the entire suite once with `--record` on final text. Keep passing cases.
+revisions. Compare with `--against <before>` and read failed transcripts before trusting grades. The
+authorized runner records the full suite on the merged commit with `--record`, adding `--resume`
+after interruption. Keep passing cases. If access is missing, leave the check pending without asking
+in chat or sending private cases.
 
 **Generalization.** Merge waits for `tools/evals/unseen.py <issue.md>` on the committed change.
 Another model writes both versions’ shared cases from the cause alone. Never read them. On failure
@@ -163,9 +165,10 @@ finds is filed, not changed in the same run.
   `tools/merge.sh --stack PR1 SHA1 ISSUE1 RESULT1 PR2 SHA2 ISSUE2 RESULT2` using full commit IDs. If
   the first landed, finish its issue, retarget the next PR to the updated base and recheck the
   remaining changes in order. Integrate the squash without rewriting history, verify the expected
-  tree and rerun checks on the new head. Verify merge and issue closure. With separate release
-  authority run `tools/release.sh <notes.md>` on the updated base and verify publication. Keep
-  private state current.
+  tree and rerun checks on the new head. Verify merge and issue closure. Regression runs in the
+  background. Continue independent work. On release request use only `tools/release.sh <notes.md>`
+  on the updated base and verify publication. Resume missing checks on that commit. Fix failures and
+  check the resulting commit. Keep private state current.
 
 ## Corrections of the human
 
