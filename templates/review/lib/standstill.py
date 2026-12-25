@@ -41,14 +41,15 @@ def configure(install, own=False):
 
 
 def records(path):
-    # Bound the cost even in sessions with months of build output.
+    # Keep earlier user decisions across compaction, without decoding old build
+    # output or treating long logs as evidence of an unfinished assignment.
     with open(path, "rb") as stream:
         start = max(0, os.fstat(stream.fileno()).st_size - 4000000)
-        stream.seek(start)
-        if start:
-            stream.readline()
-            yield {"type": "truncated"}
+        offset = 0
         for line in stream:
+            offset += len(line)
+            if offset <= start and (b'"user"' not in line or b'"tool_result"' in line):
+                continue
             try:
                 row = json.loads(line)
             except ValueError:
@@ -84,7 +85,7 @@ def check(call):
         return
     pending = None
     running = ongoing = reconcile = False
-    new_request = truncated = False
+    new_request = False
     prompt = previous = ""
     limited = told = paused = delegated = False
     background = set()
@@ -96,13 +97,10 @@ def check(call):
         payload = row.get("payload", {})
         msg = row.get("message", {})
         content = msg.get("content", [])
-        if kind == "truncated":
-            truncated = True
-            continue
         if (kind == "compacted" or row.get("isCompactSummary") or
                 (kind == "user" and isinstance(content, str) and content.startswith("This session is being"))):
             # Missing history is a reason to reconcile once, never a new mandate.
-            reconcile = reconcile or not truncated
+            reconcile = True
             continue
         if kind == "event_msg" and payload.get("type") == "user_message":
             prompt = payload.get("message", "")
@@ -129,6 +127,9 @@ def check(call):
             if isinstance(content, str) and content.startswith("<task-notification>"):
                 delegated, told = True, False
                 background.difference_update(re.findall(r"<task-id>([^<]+)", content))
+        if kind == "user" and isinstance(content, list):
+            content = " ".join(block.get("text", "") for block in content
+                               if block.get("type") == "text")
         if kind == "user" and isinstance(content, str) and REMINDER in content and row.get("isMeta"):
             told, delegated, reconcile = True, False, False
             continue
@@ -136,7 +137,7 @@ def check(call):
             args = re.search(r"<command-args>(.*?)</command-args>", content, re.S)
             if args:
                 prompt = args[1]
-            elif not content.startswith(("<", "[")):
+            elif content and not content.startswith(("<", "[")):
                 prompt = content
         if kind == "response_item" and payload.get("type") == "message":
             text = " ".join(block.get("text", "") for block in payload.get("content", []))

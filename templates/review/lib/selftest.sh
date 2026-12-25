@@ -9967,6 +9967,7 @@ with tempfile.TemporaryDirectory() as work:
         rows = [dict(type="user", message=dict(content=text)) for text in prompts]
         if padding:
             rows.append(dict(type="event", data="x"*padding))
+            rows.append(dict(type="compacted"))
         if status:
             part = dict(type="tool_use", name="TodoWrite", input=dict(todos=[dict(status=status)]))
             rows.append(dict(type="assistant", message=dict(content=[part])))
@@ -9981,6 +9982,8 @@ with tempfile.TemporaryDirectory() as work:
     check(False, ["Fix typo"], reply="Nothing is blocked by this.")
     check(False, ["Do #1, #2"], "completed")
     check(False, ["Pause"], padding=4100000)
+    check(True, ["Keep working"], padding=4100000)
+    check(True, [[dict(type="text", text="Keep improving the backlog")]])
     check(False, ["Keep working", "Stop."])
     check(True, ["Can you finish T-001 and T-002?"])
     check(True, ["Stop asking me and keep working on all tasks"])
