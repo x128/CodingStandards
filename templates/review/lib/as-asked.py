@@ -19,7 +19,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from overfit import model, no_verdict  # noqa: E402
+from overfit import NoVerdict, model, no_verdict  # noqa: E402
 
 ASK = """You are the gate before a merge. You get a task and the change made for it; the project as \
 it is after the change is the folder you run in, and you may read it. Say whether what was asked \
@@ -77,7 +77,13 @@ def ask(prompt, schema=SCHEMA):
     size = len(prompt.encode())
     if size > LIMIT:
         no_verdict(f"Review input: {size} bytes, limit {LIMIT}. Split the assignment and retry.")
-    return model(prompt, schema, "Read,Grep,Glob", report=True)
+    try:
+        return model(prompt, schema, "Read,Grep,Glob", report=True)
+    except NoVerdict:
+        print("Retry this review on the same revision after restoring the reader. "
+              "For repeated incomplete answers, split the assignment into explicit criteria.",
+              file=sys.stderr)
+        raise
 
 
 def criteria(parts):
@@ -105,21 +111,37 @@ def review(parts, diff):
     known = list(criteria(parts))
     if len(set(t.strip() for t in known)) != len(known):
         no_verdict("Repeated criterion. Distinguish the requests before retrying.")
-    try:
-        structured = isinstance(json.loads(parts[0]), dict)
-    except ValueError:
-        structured = False
-    if structured and len(known) <= BATCH and len(ASK.format(task=task, change=diff).encode()) <= LIMIT:
-        note = ""
+    if len(known) <= BATCH and len(task.encode()) + len(diff.encode()) < LIMIT - 5000:
+        prompt = ASK.format(task=task, change=diff)
         if known:
-            note = ("\nReturn each current exit criterion once, with its exact text as thing. "
-                    "List additional requests separately. Do not duplicate items.")
-        prompt = ASK.format(task=task, change=diff) + note
-        if len(prompt.encode()) <= LIMIT:
-            rows = ask(prompt)["asked"]
-            names = [row["thing"].strip() for row in rows]
-            if any(names.count(text.strip()) != 1 for text in known):
-                no_verdict("Missing or repeated exit criterion. Retry with distinct criteria.")
+            # One response with separate inventory and decisions for small structured tasks.
+            schema = dict(SCHEMA, required=["inventory", "asked"], properties={
+                "inventory": INVENTORY["properties"]["other"], **SCHEMA["properties"]})
+            result = ask(prompt + "\nFirst list every request in inventory, including purpose, "
+                         "title, constraints and criteria. Use each current criterion's exact text. "
+                         "Then return one verdict per item with its identical text as thing.", schema)
+            rows, names = result["asked"], result["inventory"]
+        else:
+            # No explicit checklist. Extract it without seeing the change, then judge it.
+            requests = ask(ASK.format(task=task, change="Withheld for inventory.") +
+                           "\nOnly do step 1. Use thing for each request, where for its source "
+                           "and unanswered as the provisional state.")["asked"]
+            names = [row["thing"] for row in requests]
+            checklist = json.dumps(names, ensure_ascii=False)
+            question = prompt + ("\nCheck these items and independently look for omissions. "
+                                 "Use each name exactly as thing, plus any missing requests. "
+                                 + checklist)
+            if len(question.encode()) <= LIMIT:
+                rows = ask(question)["asked"]
+            else:
+                rows = None
+        if rows is not None:
+            requested = [name.strip() for name in names]
+            answered = [row["thing"].strip() for row in rows]
+            if (not requested or len(set(requested)) != len(requested)
+                    or sorted(requested) != sorted(answered)
+                    or not all(text.strip() in requested for text in known)):
+                no_verdict("Incomplete inventory or verdicts. Retry with explicit criteria.")
             return rows
 
     with tempfile.TemporaryDirectory(dir=".") as folder:
