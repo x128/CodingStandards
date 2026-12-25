@@ -8,14 +8,15 @@
 # it ends (start_run and record_end, task-run.sh): <run>/running.json, with its process, when
 # that process started, and the copy of the project. This script ends the process of each such
 # record and the processes that descend from it, found from parent to child and never by a name:
-# first with INT for simctl video recorders, then TERM for other processes, so that the run ends by its own way out — it records its end, gives back the
-# platform it holds and says its next step — and after 10 seconds with KILL what is still
-# there. A record of another copy, of a process that is gone, or of a number another process
-# has now, ends nothing: it is only taken away where it is this copy's.
+# INT lets simctl io recordVideo finish writing. TERM lets the rest record the result,
+# release the platform and tell the loop what to do next. After 10 seconds, KILL ends
+# survivors except a family still saving video. Check each start time separately.
+# A wrapper can already be gone while a recorded helper remains. Never touch another copy.
 #
 # --started records a process that a check of this copy started in the background and may have
 # to end — a recorder, a server, a build: who starts one says so, with its number, and stop.sh
-# ends it like a run.
+# ends it like a run. Record the actual worker. A wrapper can only identify children already
+# present at registration or still under it at stop time.
 #
 # Usage, from the project root:
 #   stop.sh
@@ -40,6 +41,16 @@ PROJECT_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || {
 }
 cd "$PROJECT_ROOT" || exit 1
 
+# The processes that descend from <pid>, one a line, each with when it started.
+descendants() {
+  local child born
+  for child in $(pgrep -P "$1" 2>/dev/null); do
+    born="$(process_started "$child")"
+    [ -n "$born" ] && [ "$(ps -p "$child" -o ppid= | tr -d ' ')" = "$1" ] || continue
+    printf '%s\t%s\n' "$child" "$born"
+    descendants "$child"
+  done
+}
 if [ $# -eq 2 ]; then
   case "$2" in ''|*[!0-9]*) usage ;; esac
   began="$(process_started "$2")"
@@ -51,21 +62,17 @@ if [ $# -eq 2 ]; then
     [ "$(process_started "$2")" = "$began" ] ||
     halt 1 "STOP — $2 is not a child of the launching shell" loop \
       "record the background process in the same shell that started it"
+  # Once a wrapper exits, the process table loses the link to its helpers.
+  helpers="$(descendants "$2")"
+  [ "$(process_started "$2")" = "$began" ] || usage
   mkdir -p ".review/runs/started-$2" && jq -n --argjson pid "$2" --arg started "$began" \
-    --arg root "$PROJECT_ROOT" '{pid: $pid, pid_started: $started, root: $root}' \
+    --arg root "$PROJECT_ROOT" --arg helpers "$helpers" \
+    '{pid: $pid, pid_started: $started, root: $root, helpers: $helpers}' \
     >".review/runs/started-$2/running.json" || exit 1
   echo "── process $2 is recorded as started by this copy (stop.sh ends it)"
   exit 0
 fi
 
-# The processes that descend from <pid>, one a line, each with when it started.
-descendants() {
-  local child
-  for child in $(pgrep -P "$1" 2>/dev/null); do
-    printf '%s\t%s\n' "$child" "$(process_started "$child")"
-    descendants "$child"
-  done
-}
 # Whether <pid> is still the process that started at <started>.
 is_still() { [ -n "$2" ] && [ "$(process_started "$1")" = "$2" ]; }
 # signal <TERM|KILL> <lines of pid and start>: to each that is still that process.
@@ -95,13 +102,22 @@ for record in .review/runs/*/running.json; do
   pid="$(jq -r '.pid // "" | tostring' "$record" 2>/dev/null)"
   started="$(jq -r '.pid_started // ""' "$record" 2>/dev/null)"
   case "$pid" in ''|*[!0-9]*) rm -f "$record"; continue ;; esac
-  if [ "$pid" -le 1 ] || [ "$pid" = "$$" ] || ! is_still "$pid" "$started"; then
+  family="$(
+    while IFS=$'\t' read -r member born; do
+      [[ "$member" =~ ^[1-9][0-9]*$ ]] || continue
+      [ "$member" -gt 1 ] && [ "$member" != "$$" ] && is_still "$member" "$born" || continue
+      printf '%s\t%s\n' "$member" "$born"
+      descendants "$member"
+    done < <(printf '%s\t%s\n' "$pid" "$started"; jq -r '.helpers // empty' "$record") |
+      awk '!seen[$1]++'
+  )"
+  if [ -z "$family" ]; then
     rm -f "$record"
     rmdir "${record%/running.json}" 2>/dev/null
     continue
   fi
-  family="$(printf '%s\t%s\n' "$pid" "$started"; descendants "$pid")"
   # TERM may leave CoreSimulator recording, preventing every later capture.
+  videos[count]=""
   paths[count]="$record"
   families[count]="$family"
   owners[count]="$pid"
@@ -109,25 +125,28 @@ for record in .review/runs/*/running.json; do
   while IFS=$'\t' read -r member born; do
     command_line="$(ps -p "$member" -o command= 2>/dev/null)"
     if [[ "$command_line" =~ (^|/)simctl[[:space:]]+io[[:space:]]+[^[:space:]]+[[:space:]]+recordVideo([[:space:]]|$) ]]; then
+      videos[count-1]+="$member"$'\t'"$born"$'\n'
       recorders+="$member"$'\t'"$born"$'\n'
     fi
   done <<<"$family"
 done
 if [ -n "$recorders" ]; then
-  signal INT "$recorders"
+  signal INT "$(awk '!seen[$1]++' <<<"$recorders")"
   tenths=0
   while any_left "$recorders" && [ "$tenths" -lt 100 ]; do
     sleep 0.1
     tenths=$((tenths + 1))
   done
-  if any_left "$recorders"; then
-    halt 1 "Recorder still finishing" loop "wait for the recording, then run stop.sh again"
-  fi
 fi
 for ((i=0; i<count; i++)); do
   record="${paths[i]}"
   family="${families[i]}"
   pid="${owners[i]}"
+  if any_left "${videos[i]}"; then
+    echo "$record: recorder still finishing. Run stop.sh again when ready" >&2
+    left=$((left + 1))
+    continue
+  fi
   signal TERM "$family"
   tenths=0
   while any_left "$family" && [ "$tenths" -lt 100 ]; do
@@ -146,12 +165,16 @@ for ((i=0; i<count; i++)); do
   fi
   rm -f "$record"
   case "$run" in .review/runs/started-*) rmdir "$run" 2>/dev/null ;; esac
-  echo "── stopped $run: process $pid and $(( $(printf '%s\n' "$family" | wc -l) - 1 )) that"\
-" descended from it"
+  members="$(wc -l <<<"$family")"
+  if [[ "$family" == "$pid"$'\t'* ]]; then
+    echo "── stopped $run: process $pid and $((members - 1)) descendants"
+  else
+    echo "── stopped $run: process $pid had exited. Helpers stopped: $((members))"
+  fi
   stopped=$((stopped + 1))
 done
 [ "$left" -eq 0 ] || halt 1 "STOP — $left run(s) of this copy could not be ended" loop \
-  "go on: what is left is named above, and the report says so in one line"
+  "wait for any recording to finish, retry stop.sh and report what remains in one line"
 if [ "$stopped" -eq 0 ]; then
   echo "── no run of the autotests or the review that this copy started goes on: nothing is stopped"
   exit 0

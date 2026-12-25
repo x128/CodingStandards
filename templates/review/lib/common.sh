@@ -2281,6 +2281,10 @@ red_beside_list() {
 # ended it.
 run_result() {
   local run="$1" status
+  if json_holds '.end == "stopped"' "$run/meta.json"; then
+    echo "autotests stopped before verification"
+    return 0
+  fi
   status="$(jq -r '.status // ""' "$(run_e2e_record "$run")" 2>/dev/null)"
   if [ ! -f "$run/gates.json" ]; then
     echo "did not finish"
