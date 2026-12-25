@@ -547,7 +547,7 @@ def evaluate(asked, provider, issue, base, original):
     # Resume independent checks only for the identical committed change and evidence.
     inputs = [asked.write, base, git("rev-parse", "HEAD"), str(original), issue.read_text(),
               [(name, pathlib.Path(name).read_text()) for name in asked.evidence]]
-    digest = reader_key(*inputs, asked.cases_from, asked.plan, provider) if asked.write else reader_key(*inputs)
+    digest = reader_key(*inputs)
     pending = ROOT / git("rev-parse", "--git-common-dir") / f"pending-checks-{digest}"
     reports = json.loads(pending.read_text()) if pending.exists() else {}
 
@@ -580,7 +580,8 @@ def evaluate(asked, provider, issue, base, original):
             folder = scope(root, issue, base, scripts)
             if set_of(folder, issue, scripts) is None:
                 write_set(folder, issue, scripts, base)
-        pending.unlink()
+        # Another plan or reserve client can still need this exact input check.
+        # It contains no trial or approval and is keyed separately from comparisons.
         if issue.read_bytes() != original.read_bytes():
             overfit.no_verdict("the assignment changed during preparation; prepare the new version")
         print("WRITTEN — they are not to be read")
