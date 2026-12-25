@@ -40,10 +40,10 @@ the loop. Commit finished work on request per "Who writes to git" without a task
 task, tracked or stated, through the loop. Run independent tasks in parallel in separate working
 copies.
 
-Keep ongoing goals in the session plan. Use native Goal if requested and available. Read tasks and
-comments once, then only changes before assigning or stopping and during waits. Failed reads leave
-status unknown. Prioritize blockers by impact as slots free. Respect pauses and scope. Required
-acceptance holds all new work unless scoped.
+For ongoing queues, keep the outcome in the session plan. Use native Goal if requested and
+available. Read tasks and comments once, then only changes before assigning or stopping and during
+waits. Failed reads leave status unknown. Prioritize blockers by impact as slots free. Pause only
+the work covered by acceptance or a stop.
 
 #### Who does what
 
@@ -232,9 +232,8 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
 - An objection of the user at a task boundary goes to `/policy`; what it changes in merged work is a
   new task, or a revert, never the old task again.
 - Where the loop is not set up it is not imitated by hand: it is set up, or said not to be.
-- Finish the assigned work within the chosen Git level. Continue after reports and questions. While
-  commands run, do other available work. Otherwise wait unless automatically resumed. Collect
-  results.
+- Finish the assigned work within the chosen Git level. Resume after reports and questions. Do other
+  authorized work while commands run. Otherwise wait unless automatically resumed. Collect results.
 
 ## Allowed Prompts
 - Read the requirements, the plan, the tracker, the diff, source files, `.review/**` and the
