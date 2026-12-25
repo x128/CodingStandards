@@ -94,7 +94,7 @@ and needs no override.
 | `review/lib/setup-check.sh` | submodule | Whether the loop is set up, over the whole set it needs to run, naming each part that is missing; `/next` runs it before task work |
 | `review/lib/setup.md` | submodule | The steps of the setup, which `setup-check.sh` prints while a part is missing |
 | `review/lib/update.sh` | submodule | Hands over to `update.sh` at the root of the standards, for the revisions that kept the update here |
-| `review/lib/simulators.py` | submodule | Shares targeted iOS simulators across project copies and shuts them down on release or expiry |
+| `review/lib/simulators.py` | submodule | Shares iOS simulators across worktrees (two active by default, set REVIEW_IOS_SLOTS consistently on the host) and shuts them down on release or expiry |
 | `review/lib/simulator_cache.py` | submodule | Trims old caches on idle project simulators |
 | `review/lib/copies.py` | submodule | Creates and retires disposable task worktrees and build outputs |
 | `review/lib/device.sh` | submodule | The hold on a platform for a check that drives a device by hand: take, record a device as booted or a simulator as created, switch off or delete what this copy recorded, release, and who holds each platform |

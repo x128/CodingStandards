@@ -195,7 +195,11 @@ if [ "$COMMAND" = take ] && [ "${1:-}" = ios ] && [ "${2:-}" = --simulator ]; th
     simulators take "$3" "$4" "${6:-30}"
     code=$?
     [ "$code" = 75 ] || exit "$code"
-    [ "$SECONDS" -lt "$wait_for" ] || { echo "ios: busy with an exclusive check" >&2; exit 75; }
+    [ "$SECONDS" -lt "$wait_for" ] || { echo "ios: all simulator slots busy or exclusive check in progress" >&2; exit 75; }
+    if [ -z "${reported_wait:-}" ]; then
+      echo "ios: waiting for a simulator slot or exclusive check (up to $wait_for seconds)" >&2
+      reported_wait=yes
+    fi
     sleep 1
   done
 fi

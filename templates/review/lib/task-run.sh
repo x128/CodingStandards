@@ -432,12 +432,7 @@ act_on_stop() {
 
 # The disk. Builds, simulators and recordings take gigabytes, and a disk that fills
 # up stops the user's own work too, which they learn only when they come back. Below
-# MIN_FREE_GB free, nothing runs; the run is not counted. Whose turn it is is read from
-# what the loop left under runs: where that is as much as is missing, the loop deletes
-# it; where it is less, only the user can free the disk. The measure is of all that is
-# under runs, and the loop may delete only a part of it: the script
-# cannot tell that part, so the loop's line ends with whose the stop is once nothing of it
-# is left — the user's, in the words of that kind (turn_words).
+# MIN_FREE_GB free, retry cleanup of finished work and measure again before stopping.
 MIN_FREE_GB="$(read_conf "$REVIEW_DIR/land.conf" MIN_FREE_GB 15)"
 case "$MIN_FREE_GB" in
   ''|*[!0-9]*|??????*)
@@ -446,6 +441,11 @@ case "$MIN_FREE_GB" in
     exit 1 ;;
 esac
 FREE_GB=$(( $(df -Pk . | awk 'NR == 2 { print $4 }') / 1048576 ))
+if [ "$FREE_GB" -lt "$MIN_FREE_GB" ] && [ "$DRY_RUN" = false ]; then
+  python3 -B "$LIB_DIR/copies.py" "$(device_lock_dir "$REVIEW_DIR/land.conf")" retry >&2 ||
+    echo "Cleanup incomplete, checking free space again" >&2
+  FREE_GB=$(( $(df -Pk . | awk 'NR == 2 { print $4 }') / 1048576 ))
+fi
 if [ "$FREE_GB" -lt "$MIN_FREE_GB" ]; then
   echo "DISK LOW — $FREE_GB GB free, $MIN_FREE_GB needed (MIN_FREE_GB); nothing ran." >&2
   MISSING_GB=$((MIN_FREE_GB - FREE_GB))

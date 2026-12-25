@@ -175,6 +175,12 @@ def step(action, args):
                 and re.fullmatch(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-\d+[\w.-]*", runtime)
                 and 1 <= int(minutes) <= 1440):
             raise ValueError("expected an iOS model identifier, runtime identifier and 1–1440 minutes")
+        owners = [e["owner"] for e in entries.values() if "owner" in e]
+        slots = int(os.environ.get("REVIEW_IOS_SLOTS", "2"))
+        if slots < 1:
+            raise ValueError("REVIEW_IOS_SLOTS must be positive")
+        if root not in owners and len(owners) >= slots:
+            return 75
         key, boot = reserve(entries, model, runtime, int(minutes))
         sp.Popen([sys.executable, __file__, str(home), "watch"], cwd=home, start_new_session=True,
                  stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)

@@ -83,8 +83,6 @@ def check(record):
             or work.is_symlink() or directory_id(work) != record["work"]
             or common(work) != repo):
         return "copy identity changed"
-    if git("branch", "--show-current") != record["base"]:
-        return "run from the original base"
     if work == Path.cwd() or work in Path.cwd().parents:
         return "current copy"
     for name in submodules(work):
@@ -101,9 +99,11 @@ def check(record):
     if git("branch", "--show-current", cwd=work) != record["branch"]:
         return "branch changed"
     commit = git("rev-parse", "HEAD", cwd=work)
+    if commit != record.get("finished"):
+        return "head changed after QA"
     proof = Path(git("rev-parse", "--absolute-git-dir", cwd=work)) / "review-merged"
     if not (proof.is_file() and proof.read_text().strip() == commit):
-        if sp.run(["git", "merge-base", "--is-ancestor", commit, "HEAD"]).returncode:
+        if sp.run(["git", "merge-base", "--is-ancestor", commit, "refs/heads/" + record["base"]]).returncode:
             return "merge not confirmed"
     if git("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none", cwd=work):
         return "local changes"
@@ -127,14 +127,15 @@ def check(record):
     return ""
 
 
-def tidy(ticket, record):
+def tidy(ticket, record, reason=None):
     parent = Path(record["path"])
     if ticket.name != parent.name or not parent.name.startswith("review-copy-"):
         raise ValueError("unrecognized copy")
     if record.get("retired"):
         finish(parent, ticket, record)
         return
-    reason = check(record)
+    if reason is None:
+        reason = check(record)
     size = int(sp.check_output(["du", "-sk", str(parent)]).split()[0])
     if reason:
         print(f"Kept {parent} ({size} KiB): {reason}")
@@ -182,20 +183,44 @@ def finish(parent, ticket, record):
 
 def main(action, *branches):
     if action == "copy" and len(branches) == 1:
+        main("retry")
         start(branches[0])
         return
-    if action != "tidy" or not branches:
+    if not (action == "retry" and not branches or action == "tidy" and branches):
         raise ValueError("batch.sh copy <new-branch> | tidy <finished-branch>...")
+    pending = []
+    # Record the whole finished batch before reclaiming anything. A later run
+    # can retry a busy copy, never a new commit or a reused branch name.
     for ticket in index.glob("review-copy-*"):
+        if ticket.name.endswith(".tmp"):
+            continue
         try:
             record = json.loads(ticket.read_text())
-            if record["branch"] in branches:
-                tidy(ticket, record)
-            else:
+            if not record.get("retired") and record["branch"] in branches:
+                if git("branch", "--show-current") != record["base"]:
+                    print(f"Kept {ticket}: run from the original base")
+                    continue
+                work = Path(record["path"]) / "work"
+                record["finished"] = git("rev-parse", "HEAD", cwd=work)
+                reason = check(record)
+                if reason in ("", "run still active"):
+                    temp = ticket.with_suffix(".tmp")
+                    temp.write_text(json.dumps(record))
+                    temp.replace(ticket)
+                pending.append((ticket, record, reason))
+            elif record.get("finished") or record.get("retired"):
+                pending.append((ticket, record, None))
+            elif action == "tidy":
                 parent = Path(record["path"])
                 if parent.resolve() == parent and directory_id(parent) == record["parent"]:
                     size = int(sp.check_output(["du", "-sk", str(parent)]).split()[0])
                     print(f"Kept {parent} ({size} KiB): {record['branch']} outside finished batch")
+        except (ValueError, KeyError, OSError, sp.SubprocessError) as error:
+            print(f"Check {ticket}: {error}", file=sys.stderr)
+
+    for ticket, record, reason in pending:
+        try:
+            tidy(ticket, record, reason)
         except (ValueError, KeyError, OSError, sp.SubprocessError) as error:
             print(f"Check {ticket}: {error}", file=sys.stderr)
 
@@ -207,7 +232,7 @@ if __name__ == "__main__":
     with (index / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         main(*sys.argv[2:])
-        if sys.argv[2] == "tidy":
+        if sys.argv[2] in ("tidy", "retry"):
             try:
                 trim_idle(repo, Path(sys.argv[1]).resolve())
             except (OSError, KeyError, ValueError, sp.SubprocessError) as error:

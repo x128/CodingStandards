@@ -77,6 +77,16 @@ unlock_selftest() {
 WORK="$(cd "$(mktemp -d)" && pwd -P)" || { echo "setup failed: no temporary folder"; exit 1; }
 trap 'rm -rf "$WORK" "$SELFTEST_COPY"; unlock_selftest' EXIT
 python3 -B "$STANDARDS/tools/preflight.py" "$STANDARDS" || exit 1
+python3 - "$STANDARDS/.agents/skills/qa/SKILL.md" <<'PYTHON' || exit 1
+import re, sys
+pattern = re.search(r'matcher: "([^"]+)"', open(sys.argv[1]).read()).group(1)
+for name in ("Workflow", "Agent", "Task", "mcp__Claude_Code_iOS_Simulator__control"):
+    if not re.search(pattern, name):
+        sys.exit(f"QA gate missed {name}")
+for name in ("TaskList", "TaskGet", "TaskStop", "TaskUpdate", "ListAgents"):
+    if re.search(pattern, name):
+        sys.exit(f"QA gate blocks {name}")
+PYTHON
 python3 -B "$LIB_DIR/selftest_groups.py" "$WORK" &
 worker=$!
 stop_groups() {
