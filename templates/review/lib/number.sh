@@ -1,47 +1,86 @@
 #!/usr/bin/env bash
 #
-# number.sh case prints TC-u followed by a UUID, independently on every machine.
-# number.sh task reserves the next T-nnn across worktrees and known branches.
-# Run either from a project. Only tasks consult the remote and keep reservations.
-# Task numbers can still collide across machines until a branch is published.
-
+# number.sh case | task [count] prints one free identifier per line.
+# Cases are UUIDs. Tasks reserve T-nnn across worktrees and known branches.
+# Across machines tasks can still collide until a branch is published.
 set -uo pipefail
-
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$LIB_DIR/common.sh"
 names_next_step
 
+count="${2-1}"
+usage() { echo "usage: number.sh case | task [count]" >&2; exit 1; }
 case "$#:${1:-}" in
   1:case|1:task) ;;
-  *) echo "usage: number.sh case | task" >&2; exit 1 ;;
+  2:case|2:task) [[ "$count" =~ ^[1-9][0-9]*$ ]] || usage ;;
+  *) usage ;;
 esac
 TOP="$(git rev-parse --show-toplevel)" && cd "$TOP" || exit 1
 if [ "$1" = case ]; then
-  exec python3 -c 'from uuid import uuid4; print("TC-u" + uuid4().hex)'
+  exec python3 -c 'import sys, uuid
+for _ in range(int(sys.argv[1])):
+    print("TC-u" + uuid.uuid4().hex)' "$count"
 fi
-FILE="$(numbers_file task)"
-GIVEN="$(git rev-parse --git-common-dir)/loop-numbers"
-mkdir -p "$GIVEN" || exit 1
 
 if REMOTE="$(resolve_remote .review/land.conf)"; then
   git fetch -q "$REMOTE" "+refs/heads/*:refs/remotes/$REMOTE/*" 2>/dev/null || \
     echo "── $REMOTE could not be read: its branches are counted as last fetched" >&2
 fi
 
-# Count task headings, not references in the text.
-TAKEN="$({ git worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r copy; do
-             [ ! -f "$copy/$FILE" ] || cat "$copy/$FILE"
-           done
-           git for-each-ref --format='%(objectname)' refs/heads refs/remotes | sort -u \
-             | while IFS= read -r commit; do git show "$commit:$FILE" 2>/dev/null; done
-         } | sed -nE 's/^### T-([0-9]+).*/\1/p'
-         ls "$GIVEN" | sed -nE 's/^T-([0-9]+)$/\1/p')"
-NEXT="$(printf '%s\n' "$TAKEN" | awk '$1 + 0 > newest { newest = $1 + 0 } END { print newest + 1 }')"
-# mkdir makes a folder once, so of two that ask at the same moment one goes on to the next.
-while :; do
-  NUMBER="$(printf 'T-%03d' "$NEXT")"
-  if mkdir "$GIVEN/$NUMBER" 2>/dev/null; then break; fi
-  [ -d "$GIVEN/$NUMBER" ] || { echo "$GIVEN cannot be written" >&2; exit 1; }
-  NEXT=$((NEXT + 1))
-done
-printf '%s\n' "$NUMBER"
+# Read every branch through one Git process. A missing file produces a non-heading.
+python3 - "$count" "$(numbers_file task)" <<'PY'
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args])
+
+
+def headings(lines):
+    for line in lines:
+        match = re.match(rb"^### T-([0-9]+)", line)
+        if match:
+            yield int(match[1])
+
+
+def taken(tracker, reservations):
+    for item in git("worktree", "list", "--porcelain", "-z").split(b"\0"):
+        if item.startswith(b"worktree "):
+            path = Path(os.fsdecode(item[9:])) / tracker
+            if path.is_file():
+                with path.open("rb") as stream:
+                    yield from headings(stream)
+    tips = set(git("for-each-ref", "--format=%(objectname)", "refs/heads", "refs/remotes").splitlines())
+    with tempfile.TemporaryFile() as queries:
+        for tip in tips:
+            queries.write(tip + b":" + os.fsencode(tracker) + b"\n")
+        queries.seek(0)
+        with subprocess.Popen(["git", "cat-file", "--batch"], stdin=queries,
+                              stdout=subprocess.PIPE) as reader:
+            yield from headings(reader.stdout)
+            if reader.wait():
+                sys.exit("Failed to read task headings")
+    for path in reservations.iterdir():
+        if re.fullmatch(r"T-[0-9]+", path.name):
+            yield int(path.name[2:])
+
+
+folder = Path(os.fsdecode(git("rev-parse", "--git-common-dir").rstrip(b"\n"))) / "loop-numbers"
+folder.mkdir(exist_ok=True)
+number = max(taken(sys.argv[2], folder), default=0)
+left = int(sys.argv[1])
+while left:
+    number += 1
+    task = f"T-{number:03d}"
+    try:
+        (folder / task).mkdir()
+    except FileExistsError:
+        continue
+    print(task)
+    left -= 1
+PY

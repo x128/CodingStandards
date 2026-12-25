@@ -5393,6 +5393,14 @@ wait
 holds "five asked at once get five numbers" \
   [ "$(cat "$WORK"/number-[1-5].log | sort -u | grep -c '^T-00[4-8]$')" = 5 ]
 
+"$LIB_DIR/number.sh" task 7 >"$WORK/task-batch" || fail_setup "batch of task numbers"
+holds "one batch reserves seven different task numbers" \
+  [ "$(sort -u "$WORK/task-batch" | grep -c '^T-[0-9]')" = 7 ]
+"$LIB_DIR/number.sh" case 7 >"$WORK/case-batch" || fail_setup "batch of case numbers"
+holds "seven cases have seven independent names" \
+  [ "$(sort -u "$WORK/case-batch" | grep -cE '^TC-u[0-9a-f]{32}$')" = 7 ]
+holds "no empty batch" not "$LIB_DIR/number.sh" task 0
+
 pr_work
 case_is TC-007 "Deleting. It is gone."
 land_change "a case under a number of another task's branch does not land" 3 \
