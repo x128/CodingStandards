@@ -9978,7 +9978,7 @@ printf '{"hook_event_name":"Stop","transcript_path":"session.jsonl","stop_hook_a
 holds "one reminder, never a loop" [ ! -s still.log ]
 printf '### T-001: Another item\n- **Status**: to-do\n' >TASK_TRACKER.md
 : >session.jsonl
-line 60 user "Only deliver this fix"
+line 60 user "Fix the misspelled label"
 echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit"}]}}' >>session.jsonl
 still Stop "Done. Anything else?"
 holds "a backlog alone never assigns another task" [ ! -s still.log ]

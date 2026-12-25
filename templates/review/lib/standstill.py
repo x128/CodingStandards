@@ -81,9 +81,9 @@ REMINDER = "Check unfinished assignments before ending this turn."
 def check(call):
     if call.get("stop_hook_active"):
         return
-    pending = work = running = ongoing = False
+    pending = running = ongoing = False
     prompt = previous = ""
-    limited = told = False
+    limited = told = coordinating = False
     background = set()
     tasks = set()
     creates = set()
@@ -145,16 +145,14 @@ def check(call):
                 limited, ongoing = True, False
                 assignments.clear()
             elif re.search(r"(?i)\b(keep (working|improving|iterating)|until done|"
-                           r"(all|remaining) (open )?(tasks|issues|tickets)|все (открытые )?задачи|"
+                           r"backlog|(all|remaining) (open )?(tasks|issues|tickets)|все (открытые )?задачи|"
                            r"не останавлива\w*|продолжай улучш\w*|"
                            r"(many|more|много|ещ[её]) (iterations|итераци\w*))\b", prompt):
                 limited, ongoing, told = False, True, False
         if kind == "response_item" and payload.get("type") == "custom_tool_call":
-            work = True
             if payload.get("name") == "apply_patch":
                 told = False
         if kind == "response_item" and payload.get("type") == "function_call":
-            work = True
             if payload.get("name") in ("spawn_agent", "apply_patch"):
                 told = False
             if payload.get("name") == "update_plan":
@@ -164,7 +162,10 @@ def check(call):
             continue
         for part in content:
             if part.get("type") == "tool_use":
-                work = True
+                if part["name"] in ("Agent", "Task", "SendMessage"):
+                    coordinating = True
+                if part["name"] == "TaskStop":
+                    background.discard(part["input"].get("task_id"))
                 if part["name"] in ("Edit", "Write", "Agent", "Task", "TaskCreate"):
                     told = False
                 if part["name"] == "TaskCreate":
@@ -186,7 +187,7 @@ def check(call):
         return
     # Whether a slot is usable is the agent's decision. A report need not
     # contain a question or use any particular word for waiting.
-    queued = ongoing or len(assignments) > 1 or (work and available())
+    queued = ongoing or len(assignments) > 1 or (coordinating and available())
     if pending or running or background or tasks or creates or (not limited and queued):
         print(json.dumps({"decision": "block", "reason": REMINDER +
               " Check the user's actual scope, current plan, unfinished delivery and free capacity."
