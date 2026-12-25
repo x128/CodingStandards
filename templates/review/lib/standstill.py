@@ -100,6 +100,7 @@ def check(call):
                 if job:
                     background.add(job)
             if isinstance(content, str) and content.startswith("<task-notification>"):
+                told = False
                 background.difference_update(re.findall(r"<task-id>([^<]+)", content))
         if kind == "user" and REMINDER in str(content):
             told = True
@@ -112,6 +113,9 @@ def check(call):
             if payload.get("role") == "developer" and "<command_sessions>" in text:
                 running = "<command_sessions>running " in text
             if payload.get("role") == "user":
+                if REMINDER in text:
+                    told = True
+                    continue
                 prompt = text
         if prompt != previous:
             previous = prompt
@@ -126,8 +130,12 @@ def check(call):
                 limited, ongoing = False, True
         if kind == "response_item" and payload.get("type") == "custom_tool_call":
             work = True
+            if payload.get("name") == "apply_patch":
+                told = False
         if kind == "response_item" and payload.get("type") == "function_call":
             work = True
+            if payload.get("name") in ("spawn_agent", "apply_patch"):
+                told = False
             if payload.get("name") == "update_plan":
                 plan = json.loads(payload["arguments"])["plan"]
                 pending = any(step["status"] in ("pending", "in_progress") for step in plan)
@@ -138,6 +146,8 @@ def check(call):
                 last = part.get("text", "")
             if part.get("type") == "tool_use":
                 work = True
+                if part["name"] in ("Edit", "Write", "Agent", "Task", "TaskCreate"):
+                    told = False
                 if part["name"] == "mcp__ccd_turn__update_plan":
                     steps = part["input"].get("plan", [])
                     pending = any(t.get("status") in ("pending", "in_progress") for t in steps)

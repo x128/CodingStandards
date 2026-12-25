@@ -9962,6 +9962,9 @@ says "a batch does not finish continuing work without a tracker" "Check unfinish
 line 20 told "Check unfinished assignments before ending this turn."
 still Stop "Capacity is still full."
 holds "the hook already asked about the same assignment" [ ! -s still.log ]
+line 15 told "<task-notification>Worker finished</task-notification>"
+still Stop "Waiting for a device."
+says "new capacity calls for a fresh decision" "Check unfinished" still.log
 line 10 user "Pause now"
 still Stop "Paused."
 holds "the user can stop it" [ ! -s still.log ]
