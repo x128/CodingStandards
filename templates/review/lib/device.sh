@@ -294,6 +294,10 @@ if [ "$COMMAND" = booted ]; then
   booted_set "$platform" '. + [$id]' "$id" \
     || halt 1 "$platform: $id cannot be recorded at $(record_of "$platform" booted)" loop \
       "go on: device.sh off $platform will not switch it off, and it is left as it is"
+  if held_here "$platform"; then
+    nohup python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" exclusive "$platform" \
+      "$(record_of "$platform" booted)" watch </dev/null >/dev/null 2>&1 &
+  fi
   echo "── $platform: $id is recorded as booted by this copy (device.sh off $platform switches"\
 " it off)"
   exit 0
@@ -384,8 +388,10 @@ if [ "$COMMAND" = release ]; then
       simulators release
       case $? in 0) continue ;; 3) ;; *) exit 1 ;; esac
     fi
-    if held_here "$platform" && [ -n "$(booted_here "$platform")" ]; then
-      "$LIB_DIR/device.sh" off "$platform" || { refused=yes; continue; }
+    if hold_is_this_copys_check "$(hold_holder "$(lock_of "$platform")")" &&
+       [ -n "$(booted_here "$platform")" ]; then
+      simulators exclusive "$platform" "$(record_of "$platform" booted)" now ||
+        { refused=yes; continue; }
     fi
     if ! hold_is_this_copys_check "$(hold_holder "$(lock_of "$platform")")" && \
        end_waiting_takes "$platform"; then

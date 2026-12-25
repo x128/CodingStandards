@@ -38,7 +38,7 @@ def inventory():
 
 
 def save(path, data):
-    tmp = path.with_suffix(".new")
+    tmp = path.with_name(path.name + ".new")
     tmp.write_text(json.dumps(data))
     tmp.replace(path)
 
@@ -56,6 +56,7 @@ def relinquish(key, entry, devices):
         raise ValueError(f"{key}: identity changed, left untouched")
     if devices[key][1]["state"] != "Shutdown":
         sim("shutdown", key)
+    entry.pop("retry", None)
     entry.pop("failures", None)
     entry.pop("error", None)
     entry.pop("owner")
@@ -147,7 +148,7 @@ def step(action, args):
             if "owner" not in e:
                 continue
             mine = action == "release" and e["owner"] == root
-            if mine or e["until"] <= time.time():
+            if mine or max(e["until"], e.get("retry", 0)) <= time.time():
                 try:
                     devices = inventory()
                     if not matches(key, e, devices):
@@ -159,8 +160,7 @@ def step(action, args):
                     failed |= mine
                     e["until"] = 0
                     e["failures"] = e.get("failures", 0) + 1
-                    if e["failures"] >= 3:
-                        e.pop("owner", None)
+                    e["retry"] = time.time() + min(60, 2 ** min(e["failures"], 6))
                     e["error"] = str(error)
                     save(registry, entries)
                     continue
@@ -186,10 +186,65 @@ def step(action, args):
         publish(entries)
 
 
+def exclusive(platform, record, mode):
+    """Expire a legacy manual lease only while its original holder still owns the gate."""
+    path = home / (platform + ".lock") / "holder"
+    record = Path(record)
+    taking = home / (platform + ".lock.taking")
+    initial = json.loads(path.read_text())
+    if initial.get("kind") != "agent" or initial["root"] != root:
+        return 3
+
+    def current():
+        if not record.is_file() or not path.is_file():
+            return False
+        held = json.loads(path.read_text())
+        return all(held.get(k) == initial.get(k) for k in ("kind", "root", "pid", "pid_started", "since"))
+
+    if mode == "watch":
+        while current() and json.loads(path.read_text())["until"] >= time.time():
+            time.sleep(2)
+    if not current():
+        return 3
+    try:
+        taking.mkdir()
+    except FileExistsError:
+        return 1
+    try:
+        if not current():
+            return 3
+        if mode == "watch" and json.loads(path.read_text())["until"] >= time.time():
+            return 3
+        data = json.loads(record.read_text())
+        if data["root"] != root:
+            return 3
+        for key in list(data["devices"]):
+            if platform == "ios":
+                if not re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", key):
+                    return 1
+                item = inventory().get(key)
+                if not item:
+                    return 1
+                if item[1]["state"] != "Shutdown":
+                    sp.run(["xcrun", "simctl", "shutdown", key], timeout=30, check=True)
+            elif re.fullmatch(r"emulator-[0-9]+", key):
+                sp.run(["adb", "-s", key, "emu", "kill"], timeout=15, check=True)
+            else:
+                return 1
+            data["devices"].remove(key)
+            save(record, data)
+        record.unlink()
+        return 0
+    finally:
+        taking.rmdir()
+
+
 def main(action, *args):
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     if home.stat().st_uid != os.getuid() or home.stat().st_mode & 0o022:
         raise ValueError("device lock directory must be private")
+    if action == "exclusive":
+        return exclusive(*args)
     if action == "watch":
         watcher = (home / "watcher").open("a")
         try:
