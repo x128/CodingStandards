@@ -177,6 +177,20 @@ TASK_COMMIT="$(git rev-list -1 --no-merges --first-parent HEAD)"
 
 HEAD_COMMIT="$(git rev-parse HEAD)"
 
+DESTINATION="$BASE"
+DEPENDENT=no
+if landing_opens_pull_request "$LANDING"; then
+  dependency_target "$DESTINATION" "$BRANCH" "$MODE" || refuse "verify the predecessor PR"
+  BASE="$PR_TARGET"
+  if [ "$DEPENDENT" = yes ]; then
+    OTHER_TASKS="$(other_tasks_on "refs/remotes/$REMOTE/$BASE" "$TASK_ID" "$VERIFIED_PARENT")" ||
+      refuse "cannot read task history"
+    [ -z "$OTHER_TASKS" ] || refuse "unexpected tasks before publication: $OTHER_TASKS"
+    [ "$MODE" = publish ] || [ "$BASE" = "$DESTINATION" ] ||
+      waiting "merge the predecessor first, then integrate $DESTINATION and recheck this child"
+  fi
+fi
+
 # What the merge would take is measured against the base branch as it is now.
 if [ "$LANDING" = "merge" ] || [ "$MODE" != publish ]; then
   git fetch -q "$REMOTE" "+refs/heads/$BASE:refs/remotes/$REMOTE/$BASE" || remote_waits || \
@@ -285,7 +299,7 @@ finish_on_base() {
 
 if landing_opens_pull_request "$LANDING"; then
   REPOSITORY="$(remote_repository "$REMOTE")"
-  LATEST="$(pull_request_of "$REPOSITORY" "$BRANCH" "$BASE" all)" || github_waits || \
+  LATEST="$(pull_request_of "$REPOSITORY" "$BRANCH" "${RETARGET_FROM:-$BASE}" all)" || github_waits || \
     fail "gh could not say whether $BRANCH has a pull request into $BASE"
   PR_URL="$(printf '%s' "$LATEST" | jq -r '.url // ""')"
   PR_NUMBER="$(printf '%s' "$LATEST" | jq -r '.number // ""')"
@@ -357,6 +371,12 @@ if [ "$MODE" = publish ]; then
   #    that is --merge, once the review, /qa and the answers allow it.
   # -------------------------------------------------------------------------
 
+  if [ -n "$RETARGET_FROM" ]; then
+    dependency_target "$DESTINATION" "$BRANCH" pushed "$HEAD_COMMIT" ||
+      waiting "recheck the pushed child and destination before changing its target"
+    [ "$PR_TARGET" = "$BASE" ] && [ "$PR_NUMBER" = "$CHILD_NUMBER" ] ||
+      waiting "child or target changed. Recheck the PR."
+  fi
   if [ -z "$PR_URL" ]; then
     BODY_FILE="$(mktemp)" || fail "no temporary file for the description"
     "$LIB_DIR/pr-post.sh" body --to "$BODY_FILE" --task-file "$TASK_FILE" || {
@@ -370,6 +390,11 @@ if [ "$MODE" = publish ]; then
     [ "$CREATE_EXIT" -eq 0 ] || github_waits || \
       fail "gh could not open a pull request of $BRANCH into $BASE"
   fi
+  if [ "$DEPENDENT" = yes ]; then
+    dependency_target "$DESTINATION" "$BRANCH" confirm "$PR_URL" ||
+      waiting "PR published. Retry publish.sh to confirm its dependency and stack."
+    [ "$PR_TARGET" = "$BASE" ] || waiting "target changed. Refresh the PR and recheck."
+  fi
   heard pull "$BRANCH" "$PR_URL"
   echo "pull request: $PR_URL"
   # What the records show is owed to it, in order: the runs, the answers, the reports, then
@@ -380,6 +405,8 @@ if [ "$MODE" = publish ]; then
     75) waits_for_github "GitHub gives no answer" ;;
     *) fail "$PR_URL is open, but what is owed to it is not all sent; pr-post.sh says why above" ;;
   esac
+  [ "$STACK_PENDING" = false ] || waiting "$PR_URL published with reports. Native stack registration pending." \
+    loop "continue the checks and retry publication on the same PR"
   echo "published $TASK_ID: $BRANCH on $REMOTE"
   exit 0
 fi
@@ -598,7 +625,7 @@ fi
 
 # A branch stacked on an unmerged task would take that task into the base branch
 # past its own pull request, whatever review stands on it there.
-OTHER_TASKS="$(other_tasks_on "refs/remotes/$REMOTE/$BASE" "$TASK_ID")"
+OTHER_TASKS="$(other_tasks_on "refs/remotes/$REMOTE/$BASE" "$TASK_ID" "$VERIFIED_PARENT")" || refuse "cannot read task history"
 [ -z "$OTHER_TASKS" ] || \
   waiting "$PR_URL also carries ${OTHER_TASKS}which is not on $BASE yet: "\
 "that task's pull request goes first, then run publish.sh --$MODE again"
@@ -767,6 +794,12 @@ cat "$ASKED_PASSED"
 AFTER_MERGE="$(qa_after_merge_items "$TASK_ID")" || \
   fail "the /qa records of $TASK_ID could not be read; the line before this one says which"
 
+if [ "$DEPENDENT" = yes ]; then
+  dependency_target "$DESTINATION" "$BRANCH" final "$PR_URL" || waiting "refresh child PR and checks"
+  [ "$PR_TARGET" = "$DESTINATION" ] &&
+    [ "$(git rev-parse "refs/remotes/$REMOTE/$DESTINATION")" = "$MERGE_BASE" ] ||
+    waiting "destination changed. Integrate and recheck the child."
+fi
 if [ "$MODE" = check ]; then
   echo "ready to merge: $PR_URL — with squash; its description ends with the trailers"
   printf '%s' "$AFTER_MERGE" | jq -r 'select(length > 0)
