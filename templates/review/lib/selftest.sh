@@ -2196,6 +2196,7 @@ device() {
     exec "$LIB_DIR/device.sh" "$@") >"$log" 2>&1
 }
 # An interactive attachment cannot quietly leave the queue for another simulator.
+printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
 attachment() {
   printf '{"tool_input":{"action":"%s","device":"%s"}}\n' "$1" "$2" |
     (cd "$repository" && DEVICE_LOCK_DIR="$WORK/attach" "$LIB_DIR/device.sh" check-attach) \
@@ -2213,7 +2214,6 @@ for target in other expired missing; do
   check "route $target attachment to local tests" 2 "XCUITest" $? "$WORK/attach.log"
 done
 held_until() { jq -r '.until' "$holds/$1.lock/holder" 2>/dev/null; }
-printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
 rm -f "$WORK/reviewer-ran"
 : >"$WORK/stamps"
 E2E_SLEEP=3 E2E_STAMPS="$WORK/stamps" held_start "$repository" "$WORK/run.log" --again
