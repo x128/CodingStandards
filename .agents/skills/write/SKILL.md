@@ -27,16 +27,13 @@ reader decides. It leaves out how the work is organised. This skill is that meth
    are the work's words too. Say what happened in the reader's words instead. Name a file only
    where the reader must open or change it, and say there what to do with it.
 4. **One subject per paragraph.** A second subject gets its own paragraph, or waits.
-5. **Tell it in the order it happened**: what was meant to happen, what happened, what you did and
-   why, what came of it.
-   - When you went against a rule or a plan, first say what it would have had you do, as what it
-     means for the reader.
-   - The reason is the event that made you act: what was found, what it would have cost. "There
-     were still problems" is not a reason.
-   - Call only finished work done. Label plans. Beside partial results name what remains, who is
-     working on it or whether it is paused or unstarted.
-   - A rule is told as it is written. A step it does not name is yours: told as your proposal,
-     with its reason.
+5. **Keep the sequence** of intent, events, actions, reasons and results.
+   - Before explaining a departure, say what following the rule or plan meant for the reader.
+   - Give the finding or cost that prompted action. "There were still problems" explains nothing.
+   - Claim completion or act on it only when current evidence covers the requested scope. Reuse
+     valid checks. Verify gaps or name them. Label plans. For partial results name what remains and
+     who is working on it or whether it is paused or unstarted.
+   - State rules faithfully. Identify extra steps as your proposals and explain why.
 6. **Name each thing as the reader meets it**, by what it does for them, in words they use. One
    thing per sentence. A number comes with what it counts. Two numbers that count related things
    come with how they relate, or only the one the reader needs stays.
