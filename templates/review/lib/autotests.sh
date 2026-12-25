@@ -353,8 +353,13 @@ finish_retry() {
   rm -f "$retry_record/running.json"
   rmdir "$retry_record" 2>/dev/null
   if [ "$END" = stopped ]; then
-    in_meta "$REPEAT" --argjson exit "$code" '.end = "stopped" | .exit = $exit'
-    turn loop "autotests stopped before verification. Run autotests.sh again when ready"
+    # Only the retry stopped. Keep the prior failure and its exit code as the run's result.
+    if [ -f "$TRY_DIR/e2e.json" ]; then
+      mv "$TRY_DIR/e2e.json" "$TRY_DIR/interrupted-e2e.json" ||
+        echo "Cannot set aside the interrupted test report" >&2
+    fi
+    jq -n --argjson exit "$code" '{end: "stopped", exit: $exit}' >"$TRY_DIR/interrupted.json"
+    turn loop "retry stopped before verification. The previous result stands. Run autotests.sh again"
   fi
   say_next_step "$code"
   exit "$code"
@@ -390,7 +395,11 @@ if [ -n "$REPEAT" ]; then
   register_running autotests "$retry_record"
   e2e_of_work "$TRY_DIR" true
   e2e_came_to $? "$TRY_DIR"
+  # The attempt is complete. A later interruption of reporting must not undo it.
+  trap '' TERM INT
   in_meta "$REPEAT" --arg ending "$END" --argjson exit "$CODE" '.end = $ending | .exit = $exit'
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
   post_statuses "$REPEAT"
   say_flaky "$REPEAT"
   say_end "$REPEAT"

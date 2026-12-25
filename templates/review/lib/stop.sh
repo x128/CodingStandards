@@ -47,8 +47,9 @@ descendants() {
   for child in $(pgrep -P "$1" 2>/dev/null); do
     born="$(process_started "$child")"
     [ -n "$born" ] && [ "$(ps -p "$child" -o ppid= | tr -d ' ')" = "$1" ] || continue
+    [ "$(process_started "$1")" = "$2" ] || break
     printf '%s\t%s\n' "$child" "$born"
-    descendants "$child"
+    descendants "$child" "$born"
   done
 }
 if [ $# -eq 2 ]; then
@@ -63,8 +64,9 @@ if [ $# -eq 2 ]; then
     halt 1 "STOP — $2 is not a child of the launching shell" loop \
       "record the background process in the same shell that started it"
   # Once a wrapper exits, the process table loses the link to its helpers.
-  helpers="$(descendants "$2")"
-  [ "$(process_started "$2")" = "$began" ] || usage
+  helpers="$(descendants "$2" "$began")"
+  [ -n "$helpers" ] || [ "$(process_started "$2")" = "$began" ] ||
+    halt 1 "STOP — no process $2 remains to register" loop "register the worker itself at startup"
   mkdir -p ".review/runs/started-$2" && jq -n --argjson pid "$2" --arg started "$began" \
     --arg root "$PROJECT_ROOT" --arg helpers "$helpers" \
     '{pid: $pid, pid_started: $started, root: $root, helpers: $helpers}' \
@@ -107,7 +109,7 @@ for record in .review/runs/*/running.json; do
       [[ "$member" =~ ^[1-9][0-9]*$ ]] || continue
       [ "$member" -gt 1 ] && [ "$member" != "$$" ] && is_still "$member" "$born" || continue
       printf '%s\t%s\n' "$member" "$born"
-      descendants "$member"
+      descendants "$member" "$born"
     done < <(printf '%s\t%s\n' "$pid" "$started"; jq -r '.helpers // empty' "$record") |
       awk '!seen[$1]++'
   )"

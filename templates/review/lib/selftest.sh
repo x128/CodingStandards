@@ -2093,6 +2093,20 @@ record_holds "and the run recorded its end, as stopped" "$(newest_run)/meta.json
 says "with its next step" \
   "The loop goes on: autotests stopped before verification. Run autotests.sh again" "$WORK/run.log"
 holds "an interruption is not a failed check" not grep -q 'find why it is red' "$WORK/run.log"
+# Stop a retry without erasing the result that led to it.
+echo 2 >"$WORK/env-times"
+E2E_ENV_TIMES="$WORK/env-times" held_review "$repository" "$WORK/run.log" --again
+check "two unavailable attempts leave a result to retry" 75 "E2E COULD NOT RUN" $? "$WORK/run.log"
+: >"$WORK/stamps"
+E2E_SLEEP=30 E2E_STAMPS="$WORK/stamps" held_start "$repository" "$WORK/run.log"
+stamped "android start" || fail_setup "the retry did not start"
+"$LIB_DIR/stop.sh" >"$WORK/stop.log" 2>&1
+wait "$held_pid"
+check "a retry has its own stop record" 143 "retry stopped before verification" $? "$WORK/run.log"
+record_holds "the attempt records its interruption" "$(newest_run)/e2e-again/1/interrupted.json" \
+  '.end == "stopped" and .exit == 143'
+record_holds "the previous result stands" "$(newest_run)/meta.json" \
+  '.end == "environment" and .exit == 75'
 rm -f "$WORK/reviewer-ran"
 : >"$WORK/a-file"
 DEVICE_LOCK_DIR="$WORK/a-file/devices" held_review "$repository" "$WORK/run.log" --again
