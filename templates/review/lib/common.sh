@@ -3367,21 +3367,57 @@ run_escalations_answered() {
   [ -z "$unanswered" ] || refuse 5 "escalation(s) with no recorded answer: $unanswered"
 }
 
-# 7. Every exit criterion carries an explicit verification claim. Machine-checkable criteria
-#    belong in gates; the rest must at least be stated, so the claim lands in the commit and
-#    can be audited later. A task may have none: criteria are gathered before a task starts,
-#    never written at its start. A claim that starts with
-#    `after the merge:` is not made yet: what follows the colon is the id of an item /qa
-#    put off until then (qa_after_merge_items), whose result after the merge is the evidence.
-#    One that starts with `regression:` names an item /qa left to regression testing
-#    (qa_regression_items) the same way.
+# One classification for the gate, pull request and squash. A claim is still
+# subject to as-asked, which also decides whether an external check must wait.
+JQ_CRITERION='
+  def present: type == "string" and test("\\S");
+  def criterion:
+    if has("deferred") then
+      if has("verified_by") or (.text | present | not) or (.deferred | type != "object")
+         or (.deferred | [.id,.reason,.check,.when,.task] | all(.[]; present) | not)
+      then "invalid" else "deferred" end
+    elif (.verified_by | present | not) then "invalid"
+    elif (.verified_by | startswith("after the merge:")) then "after"
+    elif (.verified_by | startswith("regression:")) then "regression"
+    elif (.verified_by | test(
+      "^\\s*((after the merge|regression)(?=\\s*:)|not\\s+(yet\\s+)?(checked|tested|verified|run)|unchecked|unverified|(пока\\s+)?не\\s+(провер\\w*|удалось\\s+проверить))\\b"; "i"))
+    then "invalid" else "proof" end;
+'
+
+# Include QA only once, even when a criterion refers to it. Never let a
+# follow-up share a result with an unrelated check of the same name.
+merge_checks() {
+  local qa open
+  qa="$(qa_after_merge_items "$2")" || return 1
+  if ! jq -e 'any(.exit_criteria[]; has("deferred"))' "$1" >/dev/null; then
+    printf '%s\n' "$qa"
+    return 0
+  fi
+  open="$(tracker_tasks open)" || return 1
+  jq -ce --argjson qa "$qa" --argjson open "$open" "$JQ_CRITERION"'
+    .id as $owner
+    | reduce (.exit_criteria[] | select(has("deferred"))) as $row ($qa;
+        ($row.deferred) as $d
+        | if ($row | criterion) != "deferred" then error("incomplete or ambiguous deferral")
+          elif $d.task == $owner or ($open | index($d.task)) == null
+          then error("name a different open task for " + $d.id)
+          elif any(.[]; .id == $d.id) then error("duplicate check " + $d.id)
+          else . + [($d | {id,reason,check,when,task}) + {from:$row.text}] end)' "$1"
+}
+
 criteria_verified() {
-  local unverified later put_off waiting unnamed
-  unverified="$(jq -r '[.exit_criteria[] | select((.verified_by // "") == "")] | length' "$1")"
-  [ "$unverified" -eq 0 ] || \
-    refuse 7 "$unverified exit criterion/criteria have no verified_by claim"
-  later="$(jq -c '[.exit_criteria[] | select(.verified_by | strings
-                    | startswith("after the merge:") or startswith("regression:"))]' "$1")"
+  local unverified later put_off waiting unnamed reason
+  unverified="$(jq -er "$JQ_CRITERION"'
+    [.exit_criteria[] | select(criterion == "invalid") | (.text | if present then . else "?" end)] | join(", ")' "$1")" ||
+    refuse 7 "cannot read exit criteria"
+  [ -z "$unverified" ] || refuse 7 "missing proof or invalid deferral: $unverified" loop \
+    "record the check or name its id, reason, check, when and open task in deferred"
+  if jq -e 'any(.exit_criteria[]; has("deferred"))' "$1" >/dev/null; then
+    reason="$(merge_checks "$1" "$(jq -r .id "$1")" 2>&1 >/dev/null)" ||
+      refuse 7 "deferred checks: $reason" loop "give each check a distinct id and another open task"
+  fi
+  later="$(jq -c "$JQ_CRITERION"'[.exit_criteria[] | select(criterion == "after" or criterion == "regression")]' "$1")" ||
+    refuse 7 "cannot read QA references"
   [ "$later" != "[]" ] || return 0
   put_off="$(qa_after_merge_items "$(jq -r '.id' "$1")")" \
     && waiting="$(qa_regression_items "$(jq -r '.id' "$1")")" || \
@@ -3848,6 +3884,41 @@ qa_reports_posted() {
   done
 }
 
+# Reuse a checked trailer only for the same task and checks, at the same
+# local and remote head. A refreshed description cannot approve a new snapshot.
+checked_trailer() {
+  local key file digest expected task_hash items
+  [ -n "${PR_URL:-}" ] && [ -n "${HEAD_COMMIT:-}" ] || return 1
+  key="$(printf '%s\n' "$PR_URL" "$HEAD_COMMIT" | sha256_stdin)" || return 1
+  file=".review/runs/merge-checks/$key.json"
+  if [ -n "${CHECKED_KEY:-}" ]; then
+    [ "$key" = "$CHECKED_KEY" ] || return 1
+    expected="${CHECKED_DIGEST:-}"
+  else
+    [ -s "$file.checked" ] && read -r expected <"$file.checked" || return 1
+  fi
+  [ -s "$file" ] && [ "$(printf '%s' "${OPEN:-}" | jq -er .headRefOid)" = "$HEAD_COMMIT" ] || return 1
+  digest="$(sha256_stdin <"$file")" && [ "$digest" = "$expected" ] || return 1
+  task_hash="$(sha256_stdin <"$TASK_FILE")" || return 1
+  items="$(merge_checks "$TASK_FILE" "$TASK_ID")" || return 1
+  jq -e --arg url "$PR_URL" --arg head "$HEAD_COMMIT" --arg task "$TASK_ID" \
+    --arg hash "$task_hash" --argjson items "$items" '
+    .url == $url and .head == $head and .task == $task and .task_digest == $hash
+    and .items == $items and (.items | length > 0)' "$file" >/dev/null || return 1
+  printf 'Merge-Checks: %s %s\n' "$key" "$digest"
+}
+
+criteria_summary() {
+  printf 'Exit-Criteria: %s\n' "$(jq -r "$JQ_CRITERION"'
+    [.exit_criteria[]? | criterion | select(. != "invalid")]
+    | (map(select(. == "after" or . == "deferred")) | length) as $later
+    | (map(select(. == "regression")) | length) as $waiting
+    | "\(length - $later - $waiting) verified"
+      + (if $later > 0 then ", \($later) to check after the merge" else "" end)
+      + (if $waiting > 0 then ", \($waiting) left to regression testing" else "" end)' \
+    "$1")"
+}
+
 # The trailers of a task's squash commit at the pull request levels, which the description of
 # its pull request ends with too. Self-contained: the run folders are local and gitignored,
 # so the commit carries the audit facts themselves rather than a path to them.
@@ -3880,14 +3951,7 @@ squash_trailers() {
       "$(jq 'length' "$newest/approved.json" 2>/dev/null || echo "?")" \
       "$(jq -r '.threshold // "major"' "$newest/meta.json")"
   fi
-  printf 'Exit-Criteria: %s\n' "$(jq -r '
-    [.exit_criteria[]? | .verified_by // "" | select(. != "")]
-    | ([.[] | strings | select(startswith("after the merge:"))] | length) as $later
-    | ([.[] | strings | select(startswith("regression:"))] | length) as $waiting
-    | "\(length - $later - $waiting) verified"
-      + (if $later > 0 then ", \($later) to check after the merge" else "" end)
-      + (if $waiting > 0 then ", \($waiting) left to regression testing" else "" end)' \
-    "$task_file")"
+  criteria_summary "$task_file"
   if [ -n "$newest" ]; then
     printf 'Review-Runs: %s, last %s\n' "$(printf '%s\n' "$runs" | grep -c .)" \
       "$(basename "$newest")"
@@ -3924,7 +3988,19 @@ owe_after_merge() {
   local task_id="$1" pr_url="$2" pr_number="$3" base="$4" items="${5:-}" folder list count
   for list in .review/runs/after-merge-*/owed.json; do
     [ -f "$list" ] || continue
-    ! json_holds --arg url "$pr_url" '.pr_url == $url' "$list" || return 0
+    json_holds --arg url "$pr_url" '.pr_url == $url' "$list" || continue
+    # History may already have restored the QA part. Add only missing
+    # criterion debts. Never replace a check whose result may be recorded.
+    [ -n "$items" ] || return 0
+    if jq -e --argjson items "$items" '
+        .items as $old | all($items[]; . as $i | (has("when") | not) or
+          any($old[]; . == $i))' "$list" >/dev/null; then return 0; fi
+    jq -e --argjson items "$items" '
+      .items |= reduce ($items[] | select(has("when"))) as $i (.;
+        if any(.[]; . == $i) then .
+        elif any(.[]; .id == $i.id) then error("conflicting debt")
+        else . + [$i] end)' "$list" >"$list.new" && mv "$list.new" "$list"
+    return $?
   done
   [ -n "$items" ] || items="$(qa_after_merge_items "$task_id")" || return 1
   count="$(printf '%s' "$items" | jq 'length')" || return 1
@@ -3992,11 +4068,33 @@ after_merge_unsettled() {
       | select($open != null)
       | {task: $owed.task, id: $id, why: $open[1], kind: $open[0], folder: $folder,
          check: (.check // ""), reason: ($result.reason? // ""),
+         followup: (if has("when") and $result == null then .task else null end),
+         due: .when,
          pr_url: ($owed.pr_url // "")}' "$list" 2>/dev/null \
       || jq -nc --arg folder "$folder" '
            {task: "", id: "owed.json", why: "the list is not readable", kind: "list",
             folder: $folder, check: "", reason: "", pr_url: ""}'
   done
+}
+
+# A merge may switch to base and delete the source branch before the
+# publisher writes owed.json. Recover only locally saved checks whose
+# exact contents the squash confirms. A failed merge leaves no such trailer.
+recover_merge_checks() {
+  local ref="${1:-HEAD}" rows owner key digest file task url number base items
+  [ -d .review/runs/merge-checks ] || return 0
+  rows="$(git log --fixed-strings --grep='Merge-Checks: ' \
+    --format='%(trailers:key=Task-Id,valueonly,separator=%x2C)%x09%(trailers:key=Merge-Checks,valueonly,separator=%x2C)' "$ref")" || return 1
+  while read -r owner key digest; do
+    [[ "$key" =~ ^[0-9a-f]{64}$ && "$digest" =~ ^[0-9a-f]{64}$ ]] || continue
+    file=".review/runs/merge-checks/$key.json"
+    [ -f "$file" ] || continue
+    [ "$(sha256_stdin <"$file")" = "$digest" ] || return 1
+    task="$(jq -er .task "$file")" && [ "$task" = "$owner" ] && task_id_names_branch "$task" || return 1
+    url="$(jq -er .url "$file")" && number="$(jq -er '.number | tostring | select(test("^[0-9]+$"))' "$file")" &&
+      base="$(jq -er .base "$file")" && items="$(jq -ce '.items | arrays' "$file")" || return 1
+    owe_after_merge "$task" "$url" "$number" "$base" "$items" || return 1
+  done <<<"$rows"
 }
 
 # The lists that no run of publish.sh wrote. At pr the user merges, and publish.sh learns
@@ -4054,12 +4152,14 @@ owe_merged_unlisted() {
 # list first (owe_merged_unlisted): say_after_merge_unsettled <land.conf>.
 say_after_merge_unsettled() {
   local unsettled
+  recover_merge_checks || echo "WARNING — cannot restore the checks of a merged task" >&2
   owe_merged_unlisted "$1"
   unsettled="$(after_merge_unsettled)"
   [ -n "$unsettled" ] || return 0
   printf '%s\n' "$unsettled" | jq -r '
     if .kind == "list"
     then "OWED — \(.folder)/owed.json, the list of the checks a merged task owes, is not readable"
+    elif .followup then "OWED — \(.task): \(.id) in \(.followup) (\(.due))"
     else "OWED — \(.task): \(.id), put off until after its merge: \(.why) (\(.folder))" end' >&2
 }
 

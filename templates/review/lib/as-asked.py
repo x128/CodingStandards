@@ -6,12 +6,14 @@ for and looks for it in the change and in the code as it is now. An explanation 
 work that does something else than it was asked stays another thing however good its reason, and
 only whoever asked may change what is asked, in the task, before the merge.
 
-Usage, from the root of the project, on the committed work:
+Usage from the project root:
   as-asked.py <task.md|task.json>... --from <commit>
+  as-asked.py <task.json>... --worktree <path>...
 Several files are one task: its text, its exit criteria, what its checks came to.
 Prints each thing asked and the verdict last. Exit: 0 all of it is done; 3 something is missing,
 is done otherwise, or waits for an answer; 1 no verdict, which lets nothing through.
 """
+import json
 import pathlib
 import subprocess
 import sys
@@ -31,7 +33,13 @@ A question that the task leaves open for whoever asked is a thing too.
 2. For each, `state`:
 - "done": the change or the code does it, also in another way than the task pictured, where \
 whoever asked gets all of what they asked for. Where the thing can be seen only outside the code, a \
-record of its check among what you were given counts; a bare claim does not.
+record of its check among what you were given counts. A label, bare claim or admission that
+a check did not run in verified_by is not evidence. Inspect the cited evidence.
+- "deferred": only for the exact text of an exit criterion with a deferred record. Check
+its reason, method, timing and follow-up against the change and available evidence. The
+implementation must be complete and only the stated external check impossible now. A slower
+check, an author's preference or an available equivalent test cannot justify postponement.
+Name the unavailable prerequisite in where. If in doubt use missing.
 - "missing": it is not there, is there in part, is switched off by default, or nothing calls it.
 - "otherwise": something else is done in its place: the opposite or another \
 order, a narrower case, a weaker condition. Name what whoever asked does not get; if you cannot, \
@@ -61,23 +69,97 @@ SCHEMA = {
         "type": "object", "additionalProperties": False, "required": ["thing", "state", "where"],
         "properties": {"thing": {"type": "string"}, "where": {"type": "string"},
                        "state": {"enum": ["done", "missing", "otherwise",
-                                          "unanswered"]}}}}}}
+                                          "unanswered", "deferred"]}}}}}}
+
+
+def criteria(parts, *, deferred=False):
+    for text in parts:
+        try:
+            task = json.loads(text)
+        except ValueError:
+            continue
+        if not isinstance(task, dict):
+            continue
+        later = {entry.get("what") for entry in task.get("left") or []
+                 if isinstance(entry, dict) and entry.get("by") == "human"
+                 and entry.get("task") and entry.get("why")}
+        for item in task.get("exit_criteria") or []:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("verified_by")).startswith(("after the merge:", "regression:")):
+                continue
+            if "deferred" in item and item.get("text") in later:
+                no_verdict("A check cannot be both transferred and deferred: " + item["text"])
+            if item.get("text") and item["text"] not in later:
+                if not deferred or "deferred" in item:
+                    yield item["text"]
+
+
+def outstanding(parts, asked):
+    pending = set(criteria(parts, deferred=True))
+    for title in pending:
+        if sum(item["thing"] == title for item in asked) != 1:
+            no_verdict("Distinguish the deferred check in the task: " + title)
+    accepted = {item["thing"] for item in asked if item["state"] == "deferred"}
+    if accepted - pending:
+        no_verdict("A postponed check must match an explicit deferred criterion.")
+    failed = [item for item in asked if item["state"] not in ("done", "deferred")]
+    if pending - accepted and not failed:
+        no_verdict("Deferral not supported. Record the available proof in verified_by instead of deferred: "
+                   + ", ".join(sorted(pending - accepted))[:240])
+    return failed, len(accepted)
+
+
+def offered_change(files):
+    # The commit uses --only. Read the same paths without touching the index.
+    git = ["git", "--literal-pathspecs", "diff", "--no-ext-diff"]
+    tracked = subprocess.run(git + ["HEAD", "--", *files], capture_output=True, text=True, errors="replace")
+    if tracked.returncode:
+        no_verdict(tracked.stderr)
+    new = subprocess.run(["git", "--literal-pathspecs", "ls-files", "-z", "--others",
+                          "--exclude-standard", "--", *files], capture_output=True, text=True, errors="surrogateescape")
+    if new.returncode:
+        no_verdict(new.stderr)
+    changes = [tracked.stdout]
+    for path in new.stdout.split("\0"):
+        if path:
+            addition = subprocess.run(git + ["--no-index", "--", "/dev/null", path],
+                                      capture_output=True, text=True, errors="replace")
+            if addition.returncode not in (0, 1):
+                no_verdict(addition.stderr)
+            changes.append(addition.stdout)
+    return "".join(changes)
 
 
 def main():
     arguments = sys.argv[1:]
-    if len(arguments) < 3 or arguments[-2] != "--from":
-        no_verdict("usage: as-asked.py <task.md|task.json>... --from <commit>")
+    if "--worktree" in arguments:
+        split = arguments.index("--worktree")
+        files = arguments[split + 1:]
+        if not files:
+            no_verdict("No paths for local delivery")
+        records = arguments[:split]
+        change = offered_change(files)
+    elif len(arguments) >= 3 and arguments[-2] == "--from":
+        records = arguments[:-2]
+        diff = subprocess.run(["git", "-c", "core.quotePath=false", "diff", arguments[-1], "HEAD"],
+                              capture_output=True, text=True, errors="replace")
+        if diff.returncode:
+            no_verdict(diff.stderr)
+        change = diff.stdout
+    else:
+        no_verdict("usage: as-asked.py <task>... --from <commit> or --worktree <path>...")
     try:
-        task = "\n\n".join(pathlib.Path(name).read_text() for name in arguments[:-2])
+        parts = [pathlib.Path(name).read_text() for name in records]
     except OSError as error:
         no_verdict(str(error))
-    diff = subprocess.run(["git", "-c", "core.quotePath=false", "diff", arguments[-1], "HEAD"],
-                          capture_output=True, text=True)
-    if diff.returncode or not diff.stdout.strip() or not task.strip():
-        no_verdict(diff.stderr.strip() or "there is no task, or no change")
-    asked = model(ASK.format(task=task, change=diff.stdout), SCHEMA, "Read,Grep,Glob", report=True)["asked"]
-    left = [item for item in asked if item.get("state") != "done"]
+    if not change.strip() or not any(text.strip() for text in parts):
+        no_verdict("there is no task, or no change")
+    prompt = ASK.format(task="\n\n".join(parts), change=change)
+    asked = model(prompt, SCHEMA, "Read,Grep,Glob", report=True)["asked"]
+    if any(not item["thing"].strip() or not item["where"].strip() for item in asked):
+        no_verdict("Missing request or evidence. Retry before merging.")
+    left, pending = outstanding(parts, asked)
     if not asked:
         no_verdict("the answer names nothing that was asked")
     for item in asked:
@@ -87,7 +169,10 @@ def main():
               " now is proposed before the merge as a task of its own: what is done now, what later,"
               " and why the one does not need the other. Whoever asked decides it, not the author")
         sys.exit(3)
-    print(f"AS ASKED — all {len(asked)}")
+    if pending:
+        print(f"AS ASKED — {len(asked) - pending} done, {pending} external checks still due")
+    else:
+        print(f"AS ASKED — all {len(asked)}")
 
 
 if __name__ == "__main__":

@@ -604,11 +604,14 @@ write_body() {
   times="$(stage_times "$TASK_ID" "$(task_landed_at "$TASK_ID")")" || return 1
   times="$(times_table "$times")" || return 1
   squash_trailers "$TASK_FILE" "$PR_URL" >"$SCRATCH/trailers" || return 1
+  if ! checked_trailer >>"$SCRATCH/trailers"; then
+    [ -z "${CHECKED_KEY:-}" ] || fail "the checked pull request or task changed; run --check again"
+  fi
   jq -nr --slurpfile task "$TASK_FILE" --argjson runs "$runs" --argjson qa "$qa_records" \
          --argjson asks "$qa_asks" --arg asked "$(turn_words user:what-should-be)" \
          --arg times "$times" \
          --argjson later "$later" --argjson waiting "$waiting" \
-         --rawfile trailers "$SCRATCH/trailers" '
+         --rawfile trailers "$SCRATCH/trailers" "$JQ_CRITERION"'
     def short: if . == "" then "—" else "`\(.[0:7])`" end;
     $task[0] as $task
     | "<!-- loop:body -->",
@@ -616,8 +619,12 @@ write_body() {
       "",
       "### Exit criteria",
       (if ($task.exit_criteria // []) == [] then "None."
-       else ($task.exit_criteria[] | if (.verified_by // "") != ""
-             then "- [x] \(.text) — \(.verified_by)" else "- [ ] \(.text)" end) end),
+       else ($task.exit_criteria[] | criterion as $kind
+         | if $kind == "proof" then "- [x] \(.text) — \(.verified_by)"
+           elif $kind == "deferred" then "- [ ] \(.text) — \(.deferred | .id): "
+             + (.deferred | "\(.reason) — \(.check) — \(.when) — \(.task)")
+           elif $kind == "invalid" then "- [ ] \(.text)"
+           else "- [ ] \(.text) — \(.verified_by)" end | gsub("\\s+"; " ")) end),
       "",
       "### Scope",
       ([$task.scope[]? | "`\(.)`"] | join(", ")),
@@ -648,8 +655,15 @@ write_body() {
 
 post_body() {
   write_body >"$SCRATCH/body.md" || fail "the description of $TASK_ID could not be written"
-  jq -Rsr --arg source "pr-post.sh body --to <file>" "$JQ_CUT"'cut($source)' \
-    <"$SCRATCH/body.md" >"$SCRATCH/body.cut.md"
+  # Preserve the complete final trailer block for a manual squash. Reserve its
+  # length before shortening the prose, even when the criteria fill the page.
+  jq -Rsj --rawfile trailers "$SCRATCH/trailers" '
+    if length <= 65000 then .
+    else ("\n\n… Description shortened. Full task and review records are local.\n\n" + $trailers) as $tail
+      | if ($tail | length) > 65000 then error("squash trailers exceed the description limit")
+        else .[:65000 - ($tail | length)] + $tail end
+    end' <"$SCRATCH/body.md" >"$SCRATCH/body.cut.md" ||
+    fail "cannot fit the squash trailers in the description of $TASK_ID"
   if [ -n "$TO" ]; then
     cp "$SCRATCH/body.cut.md" "$TO" || fail "could not write $TO"
     return 0
