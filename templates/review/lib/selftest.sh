@@ -10004,6 +10004,16 @@ says "tickets from separate requests stay assigned" "Check unfinished" still.log
 line 10 user "Fix the labels and run tests"
 still Stop "Waiting for a simulator."
 says "a device wait needs a scope check even without IDs" "Check unfinished" still.log
+still Stop "CI is running."
+says "a compound assignment survives an incidental report" "Check unfinished" still.log
+: >session.jsonl
+line 10 user "<command-name>/next</command-name><command-args>T-002 T-003</command-args>"
+still Stop "CI is running."
+says "the client preserves task arguments" "Check unfinished" still.log
+: >session.jsonl
+line 10 user "This session is being continued after compaction."
+still Stop "Here is the update."
+says "reconcile once when the original request is missing" "Check unfinished" still.log
 : >session.jsonl
 line 10 user "Deliver T-002 and T-003"
 echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit"}]}}' >>session.jsonl

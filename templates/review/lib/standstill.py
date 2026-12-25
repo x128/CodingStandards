@@ -47,6 +47,7 @@ def records(path):
         stream.seek(start)
         if start:
             stream.readline()
+            yield {"type": "compacted"}
         for line in stream:
             try:
                 row = json.loads(line)
@@ -77,7 +78,7 @@ REMINDER = "Check unfinished assignments before ending this turn."
 def check(call):
     if call.get("stop_hook_active"):
         return
-    pending = running = ongoing = False
+    pending = running = ongoing = reconcile = False
     prompt = previous = ""
     limited = told = paused = delegated = False
     background = set()
@@ -89,6 +90,11 @@ def check(call):
         payload = row.get("payload", {})
         msg = row.get("message", {})
         content = msg.get("content", [])
+        if (kind == "compacted" or row.get("isCompactSummary") or
+                (kind == "user" and isinstance(content, str) and content.startswith("This session is being"))):
+            # Missing history is a reason to reconcile once, never a new mandate.
+            reconcile = True
+            continue
         if kind == "event_msg" and payload.get("type") == "user_message":
             prompt = payload.get("message", "")
         if kind == "user":
@@ -115,10 +121,13 @@ def check(call):
                 told = False
                 background.difference_update(re.findall(r"<task-id>([^<]+)", content))
         if kind == "user" and REMINDER in str(content):
-            told, delegated = True, False
+            told, delegated, reconcile = True, False, False
             continue
         if kind == "user" and isinstance(content, str) and not row.get("isMeta"):
-            if not content.startswith(("<", "[", "This session is being")):
+            args = re.search(r"<command-args>(.*?)</command-args>", content, re.S)
+            if args:
+                prompt = args[1]
+            elif not content.startswith(("<", "[")):
                 prompt = content
         if kind == "response_item" and payload.get("type") == "message":
             text = " ".join(block.get("text", "") for block in payload.get("content", []))
@@ -126,7 +135,7 @@ def check(call):
                 running = "<command_sessions>running " in text
             if payload.get("role") == "user":
                 if REMINDER in text:
-                    told, delegated = True, False
+                    told, delegated, reconcile = True, False, False
                     continue
                 prompt = text
         if prompt != previous:
@@ -146,9 +155,12 @@ def check(call):
                 limited, ongoing = True, False
                 assignments.clear()
                 continue
+            # Let the agent resolve compound requests. Do not assign the project backlog.
+            if re.search(r"\b(and|then|also|и|затем|ещ[её])\b|[;\n]", request):
+                reconcile, told = True, False
             if tickets:
                 assignments.update(tickets)
-                limited, told = False, False
+                limited, told, paused = False, False, False
             if re.search(
                     r"\b(keep (working|improving|iterating)|until done|"
                     r"(handle|work through|process|clear) (the )?(backlog|queue)|"
@@ -195,7 +207,7 @@ def check(call):
     # A reported wait can outlive the transcript window and any native task list.
     waiting = re.search(r"(?i)\b(waiting for|waiting on|blocked by|жду|жд[её]м|ожидаю)\b",
                         call.get("last_assistant_message") or "")
-    if delegated or pending or running or background or tasks or creates or (not limited and (queued or waiting)):
+    if delegated or pending or running or background or tasks or creates or (not limited and (queued or waiting or reconcile)):
         print(json.dumps({"decision": "block", "reason": REMINDER +
               " Check the user's actual scope, current plan, unfinished delivery and free capacity."
               " Resume the requested result first. If blocked, start a different authorized step"
