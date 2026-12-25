@@ -8,7 +8,7 @@
 # it ends (start_run and record_end, task-run.sh): <run>/running.json, with its process, when
 # that process started, and the copy of the project. This script ends the process of each such
 # record and the processes that descend from it, found from parent to child and never by a name:
-# first with TERM, so that the run ends by its own way out — it records its end, gives back the
+# first with INT for simctl video recorders, then TERM for other processes, so that the run ends by its own way out — it records its end, gives back the
 # platform it holds and says its next step — and after 10 seconds with KILL what is still
 # there. A record of another copy, of a process that is gone, or of a number another process
 # has now, ends nothing: it is only taken away where it is this copy's.
@@ -45,6 +45,12 @@ if [ $# -eq 2 ]; then
   began="$(process_started "$2")"
   [ -n "$began" ] || halt 1 "STOP — no process $2 goes on: nothing is recorded" loop \
     "go on: there is nothing of it to end"
+  # Record in the launching shell. A matching working directory alone is not ownership.
+  parent="$(ps -p "$2" -o ppid= | tr -d ' ')"
+  [ "$2" -gt 1 ] && [ "$parent" = "$PPID" ] && [ "$2" != "$$" ] &&
+    [ "$(process_started "$2")" = "$began" ] ||
+    halt 1 "STOP — $2 is not a child of the launching shell" loop \
+      "record the background process in the same shell that started it"
   mkdir -p ".review/runs/started-$2" && jq -n --argjson pid "$2" --arg started "$began" \
     --arg root "$PROJECT_ROOT" '{pid: $pid, pid_started: $started, root: $root}' \
     >".review/runs/started-$2/running.json" || exit 1
@@ -81,18 +87,47 @@ any_left() {
 
 stopped=0
 left=0
+recorders=""
+count=0
 for record in .review/runs/*/running.json; do
   [ -f "$record" ] && [ ! -L "$record" ] || continue
   json_holds --arg root "$PROJECT_ROOT" '.root == $root' "$record" 2>/dev/null || continue
   pid="$(jq -r '.pid // "" | tostring' "$record" 2>/dev/null)"
   started="$(jq -r '.pid_started // ""' "$record" 2>/dev/null)"
   case "$pid" in ''|*[!0-9]*) rm -f "$record"; continue ;; esac
-  if [ "$pid" = "$$" ] || ! is_still "$pid" "$started"; then
+  if [ "$pid" -le 1 ] || [ "$pid" = "$$" ] || ! is_still "$pid" "$started"; then
     rm -f "$record"
     rmdir "${record%/running.json}" 2>/dev/null
     continue
   fi
   family="$(printf '%s\t%s\n' "$pid" "$started"; descendants "$pid")"
+  # TERM may leave CoreSimulator recording, preventing every later capture.
+  paths[count]="$record"
+  families[count]="$family"
+  owners[count]="$pid"
+  count=$((count + 1))
+  while IFS=$'\t' read -r member born; do
+    command_line="$(ps -p "$member" -o command= 2>/dev/null)"
+    if [[ "$command_line" =~ (^|/)simctl[[:space:]]+io[[:space:]]+[^[:space:]]+[[:space:]]+recordVideo([[:space:]]|$) ]]; then
+      recorders+="$member"$'\t'"$born"$'\n'
+    fi
+  done <<<"$family"
+done
+if [ -n "$recorders" ]; then
+  signal INT "$recorders"
+  tenths=0
+  while any_left "$recorders" && [ "$tenths" -lt 100 ]; do
+    sleep 0.1
+    tenths=$((tenths + 1))
+  done
+  if any_left "$recorders"; then
+    halt 1 "Recorder still finishing" loop "wait for the recording, then run stop.sh again"
+  fi
+fi
+for ((i=0; i<count; i++)); do
+  record="${paths[i]}"
+  family="${families[i]}"
+  pid="${owners[i]}"
   signal TERM "$family"
   tenths=0
   while any_left "$family" && [ "$tenths" -lt 100 ]; do
