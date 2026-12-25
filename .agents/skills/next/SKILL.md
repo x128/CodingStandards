@@ -29,18 +29,17 @@ that work only when asked.
 ### Setup: `--init`
 
 In Codex, unless a client was chosen, export `EVAL_PROVIDER=codex` for setup and the loop. Before
-task work run `CodingStandards/templates/review/lib/setup-check.sh`. Complete any setup steps
-printed, then run the task. If setup needs a GitHub repository, the task waits too. Reuse this
-project’s prior answers, including its Git decision. Setup in a consuming project cannot grant
-rights in CodingStandards.
+task work run `CodingStandards/templates/review/lib/setup-check.sh`. Follow its instructions. If setup needs a
+GitHub repository, the task waits too. Reuse project answers including Git permissions. Consumer
+setup grants no rights in CodingStandards.
 
 ### The loop
 
-Answer questions, fix typos, rename and honor explicit "skip the review" requests directly. Commit
-finished work on request per "Who writes to git", without a new task. Run other tasks, tracked or
-stated, through the loop. Run independent tasks concurrently in separate copies. When allowed to
-create branches, use `batch.sh copy <new-branch>`. Build, cache and record in its output folder.
-Save defect evidence separately.
+Handle questions, typos, renames and explicit review skips directly. Commit finished work on
+request under "Who writes to git" without creating a task. Run other tasks through the loop.
+Run independent tasks in parallel in separate copies. With branch authority use
+`batch.sh copy <new-branch>`. Send builds, caches and temporary recordings to
+`REVIEW_OUTPUTS` as in `gates.sh`. Save evidence separately.
 
 #### Who does what
 

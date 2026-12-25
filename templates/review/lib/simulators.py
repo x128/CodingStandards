@@ -16,6 +16,21 @@ registry = home / "simulators.json"
 root = str(Path.cwd())
 
 
+# The gate and its harness inherit an open descriptor. No time-based renewal
+# can revive the reservation of a previous run of the same copy.
+def in_use(name):
+    if not name or not re.fullmatch(r"ios\.run\.[A-Za-z0-9]+", name):
+        return False
+    try:
+        with (home / name).open("r") as marker:
+            fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except FileNotFoundError:
+        pass
+    return False
+
+
 def guard():
     holder = json.loads((gate / "holder").read_text())
     if not token or holder.get("token") != token:
@@ -23,18 +38,18 @@ def guard():
     return holder
 
 
-def sim(*args):
+def sim(*args, timeout=45):
     if args[0] != "list":
         holder = guard()
         holder["until"] = max(holder["until"], int(time.time()) + 240)
         save(gate / "holder", holder)
-    return sp.check_output(["xcrun", "simctl", *args], text=True, timeout=45).strip()
+    return sp.check_output(["xcrun", "simctl", *args], text=True, timeout=timeout).strip()
 
 
-def inventory():
+def inventory(all_devices=False, timeout=45):
     return {d["udid"]: (runtime, d)
-            for runtime, devices in json.loads(sim("list", "devices", "-j"))["devices"].items()
-            for d in devices if d.get("isAvailable")}
+            for runtime, devices in json.loads(sim("list", "devices", "-j", timeout=timeout))["devices"].items()
+            for d in devices if all_devices or d.get("isAvailable")}
 
 
 def save(path, data):
@@ -59,15 +74,15 @@ def relinquish(key, entry, devices):
     entry.pop("retry", None)
     entry.pop("failures", None)
     entry.pop("error", None)
+    entry.pop("run", None)
     entry.pop("owner")
     entry.pop("until")
     entry.pop("since", None)
 
 
-def reserve(entries, model, runtime, minutes):
+def reserve(entries, model, runtime, minutes, devices, run):
     project = str(Path(sp.check_output(["git", "rev-parse", "--git-common-dir"],
                                        text=True).strip()).resolve())
-    devices = inventory()
     # The lock directory may disappear at reboot. Persist identities, never live leases.
     catalog = Path(project) / "review-simulators.json"
     known = json.loads(catalog.read_text()) if catalog.exists() else {}
@@ -101,6 +116,8 @@ def reserve(entries, model, runtime, minutes):
     known[free] = {field: entry[field] for field in ("name", "project", "model", "runtime", "last_copy")}
     save(catalog, known)
     entry.setdefault("since", int(time.time()))
+    if run:
+        entry["run"] = run
     entry.update(owner=root, until=int(time.time()) + minutes * 60)
     save(registry, entries)
     publish(entries)
@@ -120,13 +137,18 @@ def publish(entries):
         retired.rmdir()
 
 
-def waiting():
-    """Order live targeted requests by arrival, ignoring cancelled or reused processes."""
+def waiting(include_exclusive=False, owners=()):
+    """Order live requests by arrival, ignoring cancelled or reused processes."""
     queue = []
-    for path in home.glob("ios.waiting.*"):
+    paths = list(home.glob("ios.waiting.*"))
+    if include_exclusive:
+        paths.extend(home.glob("ios.run-waiting.*"))
+    for path in paths:
         try:
             request = json.loads(path.read_text())
-            if not request.get("simulator"):
+            if not include_exclusive and not request.get("simulator"):
+                continue
+            if request.get("simulator") and request["root"] in owners:
                 continue
             pid = int(request["pid"])
             if pid <= 0 or path.suffix != f".{pid}":
@@ -134,19 +156,29 @@ def waiting():
             started = sp.run(["ps", "-o", "lstart=", "-p", str(pid)], text=True,
                              env=dict(os.environ, LC_ALL="C"), capture_output=True).stdout.strip()
             if started and started == request["pid_started"]:
-                queue.append((path.stat().st_mtime_ns, pid, request["root"]))
+                kind = ("targeted" if request.get("simulator") else
+                        "run" if path.name.startswith("ios.run-waiting.") else "manual")
+                queue.append((path.stat().st_mtime_ns, pid, request["root"], kind))
         except (OSError, KeyError, TypeError, ValueError):
             continue
     return sorted(queue)
 
 
-def step(action, args):
+def step(action, args, cutoff=0):
     global token
+    run = os.environ.get("REVIEW_RUN_LEASE") if action in ("take", "release") else None
     entries = json.loads(registry.read_text()) if registry.exists() else {}
     if action == "status":
-        for position, (since, pid, owner) in enumerate(waiting(), 1):
+        owners = {e["owner"] for e in entries.values() if "owner" in e}
+        position = 0
+        for since, pid, owner, kind in waiting(include_exclusive=True):
+            if kind == "targeted" and owner in owners:
+                label = "renewal outside queue"
+            else:
+                position += 1
+                label = f"waiting #{position}"
             elapsed = max(0, (time.time_ns() - since) // 1_000_000_000)
-            print(f"ios: waiting #{position} {owner} ({elapsed}s, pid {pid})")
+            print(f"ios: {label} {owner} ({kind}, {elapsed}s, pid {pid})")
         for key, e in entries.items():
             until = datetime.fromtimestamp(e["until"], timezone.utc).isoformat() if "until" in e else ""
             print(key, e["model"], e["runtime"], e.get("owner", "idle"), until, e.get("error", ""))
@@ -172,8 +204,15 @@ def step(action, args):
         for key, e in list(entries.items()):
             if "owner" not in e:
                 continue
-            mine = action == "release" and e["owner"] == root
-            if mine or max(e["until"], e.get("retry", 0)) <= time.time():
+            mine = action == "release" and e["owner"] == root and e.get("run") == run
+            if action == "release" and not mine:
+                continue
+            if e.get("run") and in_use(e["run"]):
+                if mine:
+                    failed = True
+                continue
+            expiry = 0 if e.get("run") else e["until"]
+            if mine or max(expiry, e.get("retry", 0)) <= time.time():
                 try:
                     devices = inventory()
                     if not matches(key, e, devices):
@@ -195,7 +234,8 @@ def step(action, args):
             return 1 if failed else (0 if released else 3)
         if action == "watch":
             return 0 if any("owner" in e for e in entries.values()) else 3
-        model, runtime, minutes = args
+        model, runtime, minutes = args[:3]
+        ticket = Path(args[3]) if len(args) == 4 else None
         if not (re.fullmatch(r"com\.apple\.CoreSimulator\.SimDeviceType\.[\w.-]+", model)
                 and re.fullmatch(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-\d+[\w.-]*", runtime)
                 and 1 <= int(minutes) <= 1440):
@@ -204,17 +244,46 @@ def step(action, args):
         slots = int(os.environ.get("REVIEW_IOS_SLOTS", "2"))
         if slots < 1:
             raise ValueError("REVIEW_IOS_SLOTS must be positive")
+        if any(e.get("owner") == root and e.get("run") != run for e in entries.values()):
+            return 75
+        if run and not in_use(run):
+            return 143
         if root not in owners:
             if len(owners) >= slots:
                 return 75
             # A renewal never queues behind someone waiting for its own slot.
-            queue = [pid for _, pid, owner in waiting() if owner not in owners]
-            if queue and queue[0] != os.getppid():
+            # Let an older manual exclusive waiter drain the pool before a new take.
+            queue = waiting(include_exclusive=True, owners=owners)
+            if queue and queue[0][1] != os.getppid():
                 return 75
-        key, boot = reserve(entries, model, runtime, int(minutes))
-        sp.Popen([sys.executable, __file__, str(home), "watch"], cwd=home, start_new_session=True,
+        # Outside leases consume capacity but do not grant any control of a device.
+        remaining = (cutoff - time.monotonic_ns()) / 1e9 if cutoff else 45
+        if remaining <= 0:
+            return 75
+        try:
+            raw = inventory(all_devices=True, timeout=min(remaining, 45))
+        except sp.TimeoutExpired:
+            if cutoff and time.monotonic_ns() >= cutoff:
+                return 75
+            raise
+        if cutoff and time.monotonic_ns() >= cutoff:
+            return 75
+        devices = {k: v for k, v in raw.items() if v[1].get("isAvailable")}
+        running = {k for k, (rt, d) in raw.items()
+                   if rt.startswith("com.apple.CoreSimulator.SimRuntime.iOS-")
+                   and d["state"] != "Shutdown"}
+        reserved = {k for k, e in entries.items() if "owner" in e}
+        mine = next((k for k in reserved if entries[k]["owner"] == root), None)
+        if mine not in running and len(running | (reserved - {mine})) >= slots:
+            return 75
+        if ticket and not ticket.exists():
+            return 143
+        key, boot = reserve(entries, model, runtime, int(minutes), devices, run)
+        sp.Popen([sys.executable, __file__, str(home), "watch"], cwd=home, start_new_session=True, close_fds=True,
                  stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
         if boot:
+            if ticket and not ticket.exists():
+                return 143
             sim("boot", key)
         print(key)
         return 0
@@ -288,8 +357,17 @@ def main(action, *args):
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     if home.stat().st_uid != os.getuid() or home.stat().st_mode & 0o022:
         raise ValueError("device lock directory must be private")
+    if action == "turn":
+        queue = waiting(include_exclusive=True)
+        return 0 if queue and queue[0][1] == int(args[0]) else 75
     if action == "exclusive":
         return exclusive(*args)
+    if action == "take":
+        if len(args) in (4, 5):
+            deadline = int(args[3])
+            args = args[:3] + args[4:]
+        else:
+            deadline = 0
     if action == "watch":
         watcher = (home / "watcher").open("a")
         try:
@@ -298,8 +376,16 @@ def main(action, *args):
             return 0
     while True:
         with (home / "scheduler").open("a") as mutex:
-            fcntl.flock(mutex, fcntl.LOCK_EX)
-            code = step(action, args)
+            if action == "take":
+                try:
+                    fcntl.flock(mutex, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return 75
+                if deadline and time.monotonic_ns() >= deadline:
+                    return 75
+            else:
+                fcntl.flock(mutex, fcntl.LOCK_EX)
+            code = step(action, args, deadline if action == "take" else 0)
             if action == "watch" and code:
                 watcher.close()
         if action == "watch" and not code:

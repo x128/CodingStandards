@@ -62,8 +62,9 @@ if [ -f "$PROJECT_ROOT/standards/clean-code.md" ] && \
 fi
 
 cd "$PROJECT_ROOT" || exit 1
-if [[ "$PWD" == */review-copy-*/work ]] && [ -d ../outputs ]; then
-  export REVIEW_OUTPUTS="${PWD%/*}/outputs"
+if [[ "$PWD" == */review-copy-*/work ]]; then
+  REVIEW_OUTPUTS="$(python3 -B "$LIB_DIR/copies.py" scratch)" || exit 1
+  if [ -n "$REVIEW_OUTPUTS" ]; then export REVIEW_OUTPUTS; else unset REVIEW_OUTPUTS; fi
 fi
 
 # Whether the project's copy of the standards is behind their origin, so that the loop learns it

@@ -2184,7 +2184,32 @@ for tool in adb xcrun; do
     && chmod +x "$WORK/device-bin/$tool" || fail_setup "a stand-in $tool"
 done
 cat >>"$WORK/device-bin/xcrun" <<'STUB'
+if [ "${DEVICE_LOCK_DIR##*/}" = leases ]; then
+  db="$DEVICE_LOCK_DIR/devices"
+  case "$2" in
+    list) jq '{devices:{"com.apple.CoreSimulator.SimRuntime.iOS-18-0":.}}' "$db" ;;
+    create)
+      id="00000000-0000-0000-0000-00000000000$(jq length "$db")"
+      jq --arg id "$id" --arg name "$3" --arg model "$4" '. + [{udid:$id,name:$name,
+        deviceTypeIdentifier:$model,state:"Shutdown",isAvailable:true}]' "$db" >"$db.new" &&
+        mv "$db.new" "$db" && echo "$id" ;;
+    boot|shutdown)
+      state=Booted
+      if [ "$2" = shutdown ]; then
+        [ ! -e "$DEVICE_LOCK_DIR/busy" ] || exit 1
+        state=Shutdown
+      fi
+      jq --arg id "$3" --arg state "$state" '(.[]|select(.udid==$id).state)=$state' "$db" \
+        >"$db.new" && mv "$db.new" "$db" ;;
+    *) exit 1 ;;
+  esac
+  exit $?
+fi
 if [ "$*" = "simctl list devices -j" ]; then
+  if [ "${DEVICE_LOCK_DIR##*/}" = pressure ]; then
+    echo '{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-18-0":[{"udid":"outside","state":"Booted","isAvailable":true}]}}'
+    exit 0
+  fi
   jq -n '{devices:{ios:[range(3)|{udid:("00000000-0000-0000-0000-00000000000"+tostring),state:"Booted"}]}}'
 fi
 STUB
@@ -2195,6 +2220,47 @@ device() {
   (cd "$copy" && DEVICE_LOG="$WORK/device.log" PATH="$WORK/device-bin:$PATH" \
     exec "$LIB_DIR/device.sh" "$@") >"$log" 2>&1
 }
+# A simulator started outside the registry takes a slot without becoming ours.
+printf 'LANDING=off\nE2E_WAIT=0\n' >.review/land.conf
+DEVICE_LOCK_DIR="$WORK/pressure" REVIEW_IOS_SLOTS=1 device "$repository" "$WORK/pressure.log" \
+  take ios --simulator com.apple.CoreSimulator.SimDeviceType.iPhone-16 \
+  com.apple.CoreSimulator.SimRuntime.iOS-18-0
+check "a full host leaves the simulator request waiting" 75 "busy" $? "$WORK/pressure.log"
+holds "external devices are only listed" test "$(cat "$WORK/device.log")" = "xcrun simctl list devices -j"
+# Two copies share a host. A failed shutdown keeps the lease until the watcher retries.
+leases="$WORK/leases"
+mkdir -m 700 "$leases" && echo '[]' >"$leases/devices" || fail_setup "simulator inventory"
+leased() {
+  DEVICE_LOCK_DIR="$leases" REVIEW_IOS_SLOTS=2 device "$@"
+}
+take_simulator() {
+  leased "$1" "$leases/take" take ios --simulator com.apple.CoreSimulator.SimDeviceType.iPhone-16 \
+    com.apple.CoreSimulator.SimRuntime.iOS-18-0 --minutes "$2"
+}
+holds "the first copy takes a simulator" take_simulator "$repository" 5
+cp "$copy/.review/land.conf" "$leases/saved" && cp .review/land.conf "$copy/.review/land.conf" ||
+  fail_setup "no wait for the second lease"
+holds "the second copy takes another without waiting for release" take_simulator "$copy" 5
+mv "$leases/saved" "$copy/.review/land.conf" || fail_setup "restore the second copy"
+holds "both simulators are running" jq -e 'length==2 and all(.state=="Booted")' "$leases/devices"
+holds "the first copy can renew at capacity" take_simulator "$repository" 15
+holds "only its own lease grew" jq -e --arg owner "$repository" 'length==2 and
+  any(.owner==$owner and .until > now+360) and any(.owner!=$owner and .until < now+360)' "$leases/simulators.json"
+holds "the first copy releases its own simulator" leased "$repository" "$leases/release" release ios
+holds "the second simulator is still running" jq -e 'map(.state)==["Shutdown","Booted"]' "$leases/devices"
+: >"$leases/busy"
+leased "$copy" "$leases/release" release ios
+holds "a failed shutdown is reported" test "$?" -eq 1
+holds "the failed shutdown stays with its owner" jq -e --arg owner "$copy" \
+  'any(.owner==$owner and .error)' "$leases/simulators.json"
+rm -f "$leases/busy"
+for ((tick=0; tick<60; tick++)); do
+  [ -d "$leases/ios.lock" ] || break
+  sleep 1
+done
+holds "the watcher retries shutdown" jq -e 'all(.state=="Shutdown")' "$leases/devices"
+holds "the watcher returns the platform" test ! -d "$leases/ios.lock"
+: >"$WORK/device.log"
 # An interactive attachment cannot quietly leave the queue for another simulator.
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
 attachment() {
@@ -2272,7 +2338,9 @@ device "$repository" "$WORK/device-off.log" off android android emulator-5558
 check "device.sh off switches a device off while this copy holds its platform" 0 \
   "── android: switched off emulator-5558" $? "$WORK/device-off.log"
 says "with adb" "adb -s emulator-5558 emu kill" "$WORK/device.log"
-device "$repository" "$WORK/device-off.log" off ios ios 00000000-0000-0000-0000-000000000000
+device "$repository" "$WORK/device-off.log" off ios ios ""
+check "an empty simulator ID cannot select every device" 1 "needs one simulator UDID" $? "$WORK/device-off.log"
+device "$repository" "$WORK/device-off.log" off ios 00000000-0000-0000-0000-000000000000
 check "and a simulator" 0 "── ios: switched off 00000000-0000-0000-0000-000000000000" $? "$WORK/device-off.log"
 says "with simctl" "xcrun simctl shutdown 00000000-0000-0000-0000-000000000000" "$WORK/device.log"
 cp "$WORK/device.log" "$WORK/device.log.before"

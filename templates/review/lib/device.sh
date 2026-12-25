@@ -10,6 +10,7 @@
 #       them all gives back again those it took.
 #   device.sh booted <platform> android <serial> | ios <udid>
 #       records that a check of this copy booted that device: who boots one says so.
+#   device.sh off ios <udid>     same as off ios ios <udid>
 #   device.sh off <platform> [android <serial> | ios <udid>]
 #       switches off now the devices this copy recorded as booted, or the one named among
 #       them (adb -s <serial> emu kill, xcrun simctl shutdown <udid>), only while a check of
@@ -20,6 +21,7 @@
 #       deletes the simulators this copy recorded as created (xcrun simctl delete <udid>),
 #       only while a check of this copy holds the platform; never one found by a name.
 #   device.sh release <platform>...
+#       cancels pending targeted iOS takes here before returning their lease. Otherwise
 #       gives the platform back where a check of this copy holds it, and leaves every take
 #       that waits alone: the next tester gets the platform. Where this copy does not hold it
 #       and a take of this copy still waits for it, ends that take: the process the take
@@ -47,7 +49,7 @@ names_next_step
 
 usage() {
   echo "usage: device.sh take <platform>... [--minutes <n>] | booted <platform> android <serial>"\
-" | booted <platform> ios <udid> | off <platform> [android <serial> | ios <udid>]"\
+" | booted <platform> ios <udid> | off ios <udid> | off <platform> [android <serial> | ios <udid>]"\
 " | created ios <udid> | delete ios | release <platform>... | status" >&2
   exit 1
 }
@@ -155,12 +157,16 @@ end_waiting_takes() {
   local record pid started ended=1 tenths
   for record in "$(record_of "$1" waiting)".*; do
     [ -f "$record" ] || continue
-    pid=""
-    ! is_this_copys "$record" || pid="$(jq -r '.pid // "" | tostring' "$record" 2>/dev/null)"
+    is_this_copys "$record" || continue
+    if [ "${2:-}" = targeted ]; then
+      jq -e '.simulator == true' "$record" >/dev/null || continue
+    fi
+    pid="$(jq -r '.pid // "" | tostring' "$record" 2>/dev/null)"
     case "$pid" in ''|*[!0-9]*) rm -f "$record"; continue ;; esac
+    [ "$pid" -gt 1 ] && [ "$pid" != "$$" ] && [ "${record##*.}" = "$pid" ] || continue
     started="$(process_started "$pid")"
     if [ -n "$started" ] && [ "$started" = "$(jq -r '.pid_started // ""' "$record")" ] \
-       && kill -TERM "$pid" 2>/dev/null; then
+       && rm -f "$record" && kill -TERM "$pid" 2>/dev/null; then
       tenths=0
       while kill -0 "$pid" 2>/dev/null && [ "$tenths" -lt 50 ]; do
         sleep 0.1
@@ -185,7 +191,7 @@ if [ "$COMMAND" = check-attach ]; then
   if [ -f "$HOLD_PLACE/simulators.json" ] &&
      jq -e '.kind=="simulators"' "$(lock_of ios)/holder" >/dev/null 2>&1 &&
      jq -e --arg key "$id" --arg owner "$(pwd -P)" \
-       '.[$key] | .owner == $owner and .until > now and (.error | not)' \
+       '.[$key] | .owner == $owner and (.run | not) and .until > now and (.error | not)' \
        "$HOLD_PLACE/simulators.json" >/dev/null; then
     exit 0
   fi
@@ -200,12 +206,16 @@ fi
 if [ "$COMMAND" = take ] && [ "${1:-}" = ios ] && [ "${2:-}" = --simulator ]; then
   [ $# -eq 4 ] || { [ $# -eq 6 ] && [ "$5" = --minutes ]; } || usage
   wait_for="$(hold_seconds "$CONF" E2E_WAIT 1800)" || exit 1
+  # Zero allows one immediate attempt. Positive waits share one monotonic deadline.
+  deadline="$(python3 -c 'import sys,time
+wait = int(sys.argv[1])
+print(time.monotonic_ns() + wait * 10**9 if wait else 0)' "$wait_for")" || exit 1
   WAITING="$(record_of ios waiting "$$")"
+  if [ -n "${REVIEW_RUN_LEASE:-}" ]; then WAITING="$HOLD_PLACE/ios.run-waiting.$$"; fi
   mkdir -p "$HOLD_PLACE" || exit 1
   trap 'code=$?; rm -f "$WAITING"; say_next_step "$code"' EXIT
   trap 'exit 143' TERM
-  jq -n --argjson pid "$$" --arg started "$(process_started "$$")" --arg root "$PWD" \
-    '{pid:$pid,pid_started:$started,root:$root,simulator:true}' >"$WAITING" || exit 1
+  ios_ticket "$WAITING" true || exit 1
   while :; do
     lock="$(lock_of ios)"
     holder="$(hold_holder "$lock")"
@@ -213,32 +223,42 @@ if [ "$COMMAND" = take ] && [ "${1:-}" = ios ] && [ "${2:-}" = --simulator ]; th
        ! jq -e '.kind=="simulators"' <<<"$holder" >/dev/null; then
       hold_take_over ios "$lock" "$holder"
     fi
-    simulators take "$3" "$4" "${6:-30}"
+    simulators take "$3" "$4" "${6:-30}" "$deadline" "$WAITING"
     code=$?
     [ "$code" = 75 ] || exit "$code"
-    [ "$SECONDS" -lt "$wait_for" ] || { echo "ios: all simulator slots busy or exclusive check in progress" >&2; exit 75; }
+    [ "$deadline" != 0 ] || break
     if [ -z "${reported_wait:-}" ]; then
       echo "ios: waiting for a simulator slot or exclusive check (up to $wait_for seconds)" >&2
       reported_wait=yes
     fi
-    sleep 1
+    python3 -c 'import sys,time
+deadline = int(sys.argv[1])
+remaining = (deadline - time.monotonic_ns()) / 10**9
+if remaining > 0:
+    time.sleep(min(1, remaining))
+sys.exit(75 if time.monotonic_ns() >= deadline else 0)' "$deadline"
+    case $? in 0) ;; 75) break ;; *) exit 1 ;; esac
   done
+  echo "ios: scheduler, simulator slots or exclusive check busy after $wait_for seconds" >&2
+  exit 75
 fi
 
 # Check old records too. simctl accepts group selectors in the same position as a UDID.
+ios_udid() {
+  [[ "$1" =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]]
+}
 ios_state() {
-  [[ "$1" =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]] &&
-    xcrun simctl list devices -j | jq -er --arg id "$1" '.devices[][] | select(.udid==$id) | .state'
+  ios_udid "$1" && xcrun simctl list devices -j | jq -er --arg id "$1" '.devices[][] | select(.udid==$id) | .state'
 }
 
 if [ "$COMMAND" = status ]; then
   [ $# -eq 0 ] || usage
-  if [ "$E2E_LOCK" = off ] && [ ! -f "$HOLD_PLACE/simulators.json" ]; then
+  if [ -f "$HOLD_PLACE/simulators.json" ] || compgen -G "$HOLD_PLACE/ios.waiting.*" >/dev/null ||
+     compgen -G "$HOLD_PLACE/ios.run-waiting.*" >/dev/null; then
+    simulators status || exit 1
+  elif [ "$E2E_LOCK" = off ]; then
     echo "── E2E_LOCK=off in $CONF: each copy has devices of its own, and nothing is held"
     exit 0
-  fi
-  if [ -f "$HOLD_PLACE/simulators.json" ] || compgen -G "$HOLD_PLACE/ios.waiting.*" >/dev/null; then
-    simulators status || exit 1
   fi
   any=""
   for lock in "$HOLD_PLACE"/*.lock; do
@@ -258,6 +278,12 @@ if [ "$COMMAND" = status ]; then
   exit 0
 fi
 
+ios_off_refused() {
+  turn loop "leave the simulator alone. Check device.sh status and request another slot with"\
+" device.sh take ios --simulator <device-type-id> <runtime-id>. Never claim a boot by another copy"
+  exit 1
+}
+
 # held_for <platform> <what is not done without the hold>: stops where no check of this copy
 # holds the platform.
 held_for() {
@@ -272,6 +298,7 @@ held_for() {
     else
       echo "$platform is not held by this copy: nothing is $2" >&2
     fi
+    if [ "$COMMAND" = off ] && [ "$platform" = ios ]; then ios_off_refused; fi
     turn loop "take the platform first: device.sh take $platform waits while a run or a check"\
 " of another copy is on it"
     exit 1
@@ -334,14 +361,24 @@ if [ "$COMMAND" = booted ]; then
 fi
 
 if [ "$COMMAND" = off ]; then
+  if [ $# -eq 2 ] && [ "$1" = ios ]; then set -- ios ios "$2"; fi
   [ $# -eq 3 ] || [ $# -eq 1 ] || usage
   platform="$1" device="${2:-$1}" id="${3:-}"
   platforms_named "$platform"
+  if [ "$platform" = ios ] && [ $# -eq 3 ] && [ "$2" != ios ]; then
+    echo "use device.sh off ios <udid> for one iOS simulator" >&2
+    ios_off_refused
+  fi
   [ "$device" = "$platform" ] || {
     echo "device.sh off $platform switches off a device of $platform: $platform <id>, not"\
 " '$device'" >&2
     exit 1
   }
+  if [ "$platform" = ios ] && [ $# -eq 3 ] && ! ios_udid "$id"; then
+    echo "device.sh off ios <udid> needs one simulator UDID" >&2
+    ios_off_refused
+  fi
+  if [ $# -eq 3 ] && [ -z "$id" ]; then usage; fi
   held_for "$platform" "switched off"
   ids="$(booted_here "$platform")"
   if [ -z "$id" ]; then
@@ -350,6 +387,10 @@ if [ "$COMMAND" = off ]; then
   elif printf '%s\n' "$ids" | awk -v id="$id" '$0 == id { found = 1 } END { exit !found }'; then
     ids="$id"
   else
+    if [ "$platform" = ios ]; then
+      echo "ios: $id is not a device this copy recorded as booted. Nothing was switched off." >&2
+      ios_off_refused
+    fi
     halt 1 "$platform: $id is not a device this copy recorded as booted (device.sh booted): it"\
 " is not switched off" loop "go on: it is not this run's device and is left as it is — whoever"\
 " booted it switches it off"
@@ -402,11 +443,16 @@ case "$MINUTES" in
     exit 1 ;;
 esac
 
-if [ "$E2E_LOCK" = off ]; then
-  if [ "$COMMAND" = release ] && [[ " $PLATFORMS " = *" ios "* ]] && [ -f "$HOLD_PLACE/simulators.json" ]; then
+# Revoke a waiting take before synchronizing with any acquisition already in flight.
+returned_ios=no
+if [ "$COMMAND" = release ] && [[ " $PLATFORMS " = *" ios "* ]]; then
+  if end_waiting_takes ios targeted; then returned_ios=yes; fi
+  if [ "$returned_ios" = yes ] || [ -f "$HOLD_PLACE/simulators.json" ]; then
     simulators release
-    case $? in 0|3) ;; *) exit 1 ;; esac
+    case $? in 0) returned_ios=yes ;; 3) ;; *) exit 1 ;; esac
   fi
+fi
+if [ "$E2E_LOCK" = off ]; then
   if [ "$COMMAND" = release ]; then
     for platform in $PLATFORMS; do
       if [ -n "$(booted_here "$platform")" ]; then
@@ -421,10 +467,8 @@ fi
 if [ "$COMMAND" = release ]; then
   refused=""
   for platform in $PLATFORMS; do
-    if [ "$platform" = ios ] && [ -f "$HOLD_PLACE/simulators.json" ]; then
-      simulators release
-      case $? in 0) continue ;; 3) ;; *) exit 1 ;; esac
-    fi
+    if [ "$platform" = ios ] && [ "$returned_ios" = yes ] &&
+       ! hold_is_this_copys_check "$(hold_holder "$(lock_of ios)")"; then continue; fi
     if hold_is_this_copys_check "$(hold_holder "$(lock_of "$platform")")" &&
        [ -n "$(booted_here "$platform")" ]; then
       simulators exclusive "$platform" "$(record_of "$platform" booted)" now ||
@@ -463,9 +507,13 @@ for platform in $PLATFORMS; do
   held_before=no
   hold_is_this_copys_check "$(hold_holder "$(lock_of "$platform")")" && held_before=yes
   WAITING="$(record_of "$platform" waiting "$$")"
-  ! mkdir -p "$HOLD_PLACE" 2>/dev/null || \
-    jq -n --argjson pid "$$" --arg started "$PID_STARTED" --arg root "$(pwd)" \
-      '{pid: $pid, pid_started: $started, root: $root}' >"$WAITING"
+  if [ "$platform" = ios ]; then
+    ios_ticket "$WAITING" false || { for given in $taken; do give_back "$given"; done; exit 1; }
+  else
+    ! mkdir -p "$HOLD_PLACE" 2>/dev/null || \
+      jq -n --argjson pid "$$" --arg started "$PID_STARTED" --arg root "$(pwd)" \
+        '{pid: $pid, pid_started: $started, root: $root}' >"$WAITING"
+  fi
   hold_take "$platform" "$WHO" agent $((MINUTES * 60)) "$E2E_WAIT"
   code=$?
   rm -f "$WAITING" 2>/dev/null

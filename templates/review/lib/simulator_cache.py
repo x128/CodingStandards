@@ -53,6 +53,10 @@ def trim_idle(repo, locks):
             return
         try:
             known = json.loads(catalog.read_text())
+            registry = locks / "simulators.json"
+            entries = json.loads(registry.read_text()) if registry.exists() else {}
+            if not isinstance(entries, dict):
+                return
             listing = sp.check_output(["xcrun", "simctl", "list", "devices", "-j"], timeout=15)
             for runtime, devices in json.loads(listing)["devices"].items():
                 for device in devices:
@@ -60,8 +64,16 @@ def trim_idle(repo, locks):
                     entry = known.get(key)
                     if not entry or device["state"] != "Shutdown" or not device.get("isAvailable"):
                         continue
-                    if not re.fullmatch(r"[a-fA-F0-9-]{36}", key):
+                    if not re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", key):
                         continue
+                    lease = entries.get(key, {})
+                    if not isinstance(lease, dict) or "owner" in lease or "error" in lease:
+                        continue
+                    if not isinstance(entry, dict):
+                        continue
+                    # last_copy selects a preferred worktree, not a simulator identity.
+                    entry = entry.copy()
+                    entry.pop("last_copy", None)
                     data = Path.home() / "Library/Developer/CoreSimulator/Devices" / key / "data"
                     expected = dict(project=str(repo), runtime=runtime, name=device["name"],
                                     model=device["deviceTypeIdentifier"])
@@ -69,6 +81,9 @@ def trim_idle(repo, locks):
                         continue
                     latest = sp.check_output(["xcrun", "simctl", "list", "devices", "-j"], timeout=15)
                     if not any(d.get("udid") == key and d.get("state") == "Shutdown"
+                               and d.get("isAvailable") and d.get("dataPath") == str(data)
+                               and d.get("name") == expected["name"]
+                               and d.get("deviceTypeIdentifier") == expected["model"]
                                for d in json.loads(latest)["devices"].get(runtime, [])):
                         continue
                     amount = trim(data, time.time() - 7 * 86400)

@@ -105,6 +105,12 @@ def write(path, content, mode):
     tmp.replace(path)
 
 
+def ios_app():
+    return "ios" in subprocess.check_output(
+        ["bash", "-c", 'LIB_DIR="$1"; . "$1/common.sh" && platforms', "check", str(LIB)],
+        text=True).splitlines()
+
+
 def problems(data, hook):
     home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home()/".claude")
     for path in (SETTINGS, Path(".claude/settings.local.json"), home/"settings.json"):
@@ -126,7 +132,7 @@ def problems(data, hook):
         missing = [r for r in rules if r not in p.get(name, [])]
         if missing:
             yield f"{SETTINGS}: missing {name} " + ", ".join(missing[:4])
-    if SIMULATOR not in data.get("hooks", {}).get("PreToolUse", []):
+    if SIMULATOR not in data.get("hooks", {}).get("PreToolUse", []) and ios_app():
         yield f"{SETTINGS}: missing simulator lease check"
     if HOOK not in data.get("hooks", {}).get("PreToolUse", []):
         yield f"{SETTINGS}: missing PreToolUse delivery guard"
@@ -198,7 +204,7 @@ def main():
             hooks.remove(OLD_HOOK)
         if HOOK not in hooks:
             hooks.append(HOOK)
-        if SIMULATOR not in hooks:
+        if SIMULATOR not in hooks and ios_app():
             hooks.append(SIMULATOR)
         write(hook, (LIB/"pre-push").read_bytes(), 0o755)
         write(backup, (PROJECT/GUARD.name).read_bytes(), 0o600)
