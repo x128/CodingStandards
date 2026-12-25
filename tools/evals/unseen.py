@@ -32,6 +32,7 @@ kept in the git folder for this tree, where the hook by-self-improve.sh looks be
 import argparse
 import concurrent.futures
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -249,7 +250,7 @@ def fit_cases(issue, revision, need, beside=(), pending=None):
                     lacks[i] = job.result()
             if None in lacks:
                 if pending:
-                    pending.write_text(json.dumps(dict(kept=kept, cases=cases, lacks=lacks,
+                    save(pending, json.dumps(dict(kept=kept, cases=cases, lacks=lacks,
                                                        attempt=attempt, asked=asked)))
                 raise next(job.exception() for job in jobs if job.exception())
             saved = {}
@@ -261,7 +262,7 @@ def fit_cases(issue, revision, need, beside=(), pending=None):
             asked = first + ASK_AGAIN.format(lacks="\n".join(
                 f"- {case['say'][:200]} — {lack}" for case, lack in zip(cases, lacks) if lack))
             if pending:
-                pending.write_text(json.dumps(dict(kept=kept, asked=asked, attempt=attempt + 1)))
+                save(pending, json.dumps(dict(kept=kept, asked=asked, attempt=attempt + 1)))
     if pending:
         pending.unlink(missing_ok=True)
     overfit.no_verdict("the model wrote no cases that the place can show")
@@ -309,6 +310,14 @@ def reader_key(*inputs):
     return hashlib.sha256(data.encode()).hexdigest()
 
 
+def save(path, text):
+    """Readers see the last complete record even when a writer stops mid-save."""
+    with tempfile.TemporaryDirectory(dir=path.parent) as folder:
+        staged = pathlib.Path(folder) / "record"
+        staged.write_text(text)
+        os.replace(staged, path)
+
+
 def write_set(folder, issue, of_scripts, revision):
     end = ".scripts.json" if of_scripts else ".json"
     kept = folder / f"{issue.stem}.{time.strftime('%Y%m%d-%H%M%S')}{end}"
@@ -317,7 +326,7 @@ def write_set(folder, issue, of_scripts, revision):
     key = reader_key(revision, text)
     pending = folder / f"{issue.stem}.{key}.pending"
     cases = unseen_situations(text, revision) if of_scripts else unseen_cases(text, revision, pending)
-    kept.write_text(json.dumps(cases, ensure_ascii=False, indent=1) + "\n")
+    save(kept, json.dumps(cases, ensure_ascii=False, indent=1) + "\n")
     if not of_scripts:
         pending.unlink(missing_ok=True)
     return kept
@@ -400,7 +409,7 @@ def shown_on(kept, issue, base):
         waiting = [as_tried(others[name.split("-")[0]].pop(), name) for name in away]
         print(f"another case in the place of {', '.join(away)}: neither side could show it")
         cases = [case for case in cases if case["id"] not in away] + waiting
-        kept.write_text(json.dumps(cases, ensure_ascii=False, indent=1) + "\n")
+        save(kept, json.dumps(cases, ensure_ascii=False, indent=1) + "\n")
         for name in away:
             del old[name]
     overfit.no_verdict("three cases in one place could not be shown")
@@ -433,7 +442,7 @@ def why_wrong(folder, issue, resume=False):
         ran = [case for case in ran if case.with_suffix(".diagnoses").exists()] or ran
     pending = ran[-1].with_suffix(".diagnoses")
     done = json.loads(pending.read_text()) if pending.exists() else {}
-    pending.write_text(json.dumps(done))
+    save(pending, json.dumps(done))
     for case in json.loads(ran[-1].read_text()):
         records = sorted(ran[-1].with_suffix(".records").glob(f"{case['id']}.HEAD.*.jsonl"))
         wrong = [record for record in records
@@ -448,7 +457,7 @@ def why_wrong(folder, issue, resume=False):
                 client, answer = overfit.model(question, WHY, role=f"diagnosis {case['id']}",
                                                identify=True)
                 done[key] = [client, answer["why"]]
-                pending.write_text(json.dumps(done))
+                save(pending, json.dumps(done))
             else:
                 print(f"Resuming after diagnosis {case['id']} by {done[key][0]}", file=sys.stderr)
             print(f"{case['id']}: {done[key][1]}")
@@ -516,10 +525,29 @@ def main():
     if not asked.write and git("status", "--porcelain"):
         overfit.no_verdict("commit the change first: what is judged is what is merged")
     base = git("merge-base", asked.base, "HEAD")
+    if not asked.write:
+        return evaluate(asked, provider, issue, base)
+
+    # A default plan overlaps both explicit plans. Lock their common preparation directory
+    # before reading progress, including when another checkout prepares the same inputs.
+    root = unseen_folder(asked.cases_from)
+    with tempfile.TemporaryDirectory() as folder:
+        snapshot = pathlib.Path(folder) / issue.name
+        snapshot.write_bytes(issue.read_bytes())
+        shared = scope(root, snapshot, base, False).parent
+        shared.mkdir(parents=True, exist_ok=True)
+        with (shared / "prepare.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if snapshot.read_bytes() != issue.read_bytes():
+                overfit.no_verdict("the assignment changed while waiting; restart preparation")
+            evaluate(asked, provider, snapshot, base, root, issue)
+
+
+def evaluate(asked, provider, issue, base, root=None, source=None):
     # Resume independent checks only for the identical committed change and evidence.
-    inputs = [asked.write, base, git("rev-parse", "HEAD"), str(issue), issue.read_text(),
+    inputs = [asked.write, base, git("rev-parse", "HEAD"), str(source or issue), issue.read_text(),
               [(name, pathlib.Path(name).read_text()) for name in asked.evidence]]
-    digest = reader_key(*inputs)
+    digest = reader_key(*inputs, str(root), asked.plan) if asked.write else reader_key(*inputs)
     pending = ROOT / git("rev-parse", "--git-common-dir") / f"pending-checks-{digest}"
     reports = json.loads(pending.read_text()) if pending.exists() else {}
 
@@ -534,7 +562,7 @@ def main():
                 print(done.stderr, end="", file=sys.stderr)
                 sys.exit(done.returncode)
             reports[script.name] = (done.stdout, done.stderr)
-            pending.write_text(json.dumps(reports))
+            save(pending, json.dumps(reports))
         else:
             print(f"Resuming after {script.name}")
         output, diagnostics = reports[script.name]
@@ -546,13 +574,14 @@ def main():
         # An issue can be filed past standards-issue.sh, from a project or by hand: none is begun
         # before it has passed.
         check(lib / "overfit.py", str(issue))
-        root = unseen_folder(asked.cases_from)
         for kind in (asked.plan,) if asked.plan else ("texts", "scripts"):
             scripts = kind == "scripts"
             folder = scope(root, issue, base, scripts)
             if set_of(folder, issue, scripts) is None:
                 write_set(folder, issue, scripts, base)
         pending.unlink()
+        if issue.read_bytes() != source.read_bytes():
+            overfit.no_verdict("the assignment changed during preparation; prepare the new version")
         print("WRITTEN — they are not to be read")
         return
     with tempfile.NamedTemporaryFile("w", suffix=".md") as later:
