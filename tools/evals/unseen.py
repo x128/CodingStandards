@@ -290,9 +290,13 @@ def unseen_situations(issue, _revision):
     return cases
 
 
+def preparation_key(base, issue):
+    return reader_key(base, issue.stem, issue.read_text())
+
+
 def scope(folder, issue, base, scripts):
     """Keep preparation and retries separate even when two tasks have the same file name."""
-    key = reader_key(base, issue.stem, issue.read_text())
+    key = preparation_key(base, issue)
     return folder / "prepared" / key / ("scripts" if scripts else "texts")
 
 
@@ -525,29 +529,25 @@ def main():
     if not asked.write and git("status", "--porcelain"):
         overfit.no_verdict("commit the change first: what is judged is what is merged")
     base = git("merge-base", asked.base, "HEAD")
-    if not asked.write:
-        return evaluate(asked, provider, issue, base)
-
-    # A default plan overlaps both explicit plans. Lock their common preparation directory
-    # before reading progress, including when another checkout prepares the same inputs.
-    root = unseen_folder(asked.cases_from)
+    # Explicit plans, default preparation and the gate's replacement sets overlap.
+    # Worktrees share this lock even when switching providers or changing the commit.
+    common = ROOT / git("rev-parse", "--git-common-dir")
     with tempfile.TemporaryDirectory() as folder:
         snapshot = pathlib.Path(folder) / issue.name
         snapshot.write_bytes(issue.read_bytes())
-        shared = scope(root, snapshot, base, False).parent
-        shared.mkdir(parents=True, exist_ok=True)
-        with (shared / "prepare.lock").open("a") as lock:
+        key = preparation_key(base, snapshot)
+        with (common / f"preparation-{key}.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             if snapshot.read_bytes() != issue.read_bytes():
                 overfit.no_verdict("the assignment changed while waiting; restart preparation")
-            evaluate(asked, provider, snapshot, base, root, issue)
+            evaluate(asked, provider, snapshot, base, issue)
 
 
-def evaluate(asked, provider, issue, base, root=None, source=None):
+def evaluate(asked, provider, issue, base, original):
     # Resume independent checks only for the identical committed change and evidence.
-    inputs = [asked.write, base, git("rev-parse", "HEAD"), str(source or issue), issue.read_text(),
+    inputs = [asked.write, base, git("rev-parse", "HEAD"), str(original), issue.read_text(),
               [(name, pathlib.Path(name).read_text()) for name in asked.evidence]]
-    digest = reader_key(*inputs, str(root), asked.plan) if asked.write else reader_key(*inputs)
+    digest = reader_key(*inputs, asked.cases_from, asked.plan, provider) if asked.write else reader_key(*inputs)
     pending = ROOT / git("rev-parse", "--git-common-dir") / f"pending-checks-{digest}"
     reports = json.loads(pending.read_text()) if pending.exists() else {}
 
@@ -574,13 +574,14 @@ def evaluate(asked, provider, issue, base, root=None, source=None):
         # An issue can be filed past standards-issue.sh, from a project or by hand: none is begun
         # before it has passed.
         check(lib / "overfit.py", str(issue))
+        root = unseen_folder(asked.cases_from)
         for kind in (asked.plan,) if asked.plan else ("texts", "scripts"):
             scripts = kind == "scripts"
             folder = scope(root, issue, base, scripts)
             if set_of(folder, issue, scripts) is None:
                 write_set(folder, issue, scripts, base)
         pending.unlink()
-        if issue.read_bytes() != source.read_bytes():
+        if issue.read_bytes() != original.read_bytes():
             overfit.no_verdict("the assignment changed during preparation; prepare the new version")
         print("WRITTEN — they are not to be read")
         return
@@ -657,7 +658,9 @@ def evaluate(asked, provider, issue, base, root=None, source=None):
     tree = git("rev-parse", "HEAD^{tree}")
     if git("rev-parse", "HEAD") != inputs[2] or git("status", "--porcelain"):
         overfit.no_verdict("the checkout moved during comparison")
-    receipt = f"{issue}\nprovider={provider}\n"
+    if issue.read_bytes() != original.read_bytes():
+        overfit.no_verdict("the assignment changed during comparison")
+    receipt = f"{original}\nprovider={provider}\n"
     (passed / provider).mkdir(exist_ok=True)
     (passed / provider / tree).write_text(receipt)
     # The merge hook looks for this tree, regardless of which provider passed it.
