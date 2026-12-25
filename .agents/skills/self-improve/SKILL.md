@@ -126,7 +126,8 @@ actual failures verbatim and nearby controls in private `evals/*.json`. Known ca
 reproduction alone. Each new reproduction must fail before the change. Controls must pass on both
 revisions. Compare with `--against <before>` and read failed transcripts before trusting grades. The
 authorized runner records the full suite on the merged commit with `--record`, adding `--resume`
-after interruption. Leave missing access pending without asking in chat or sending private cases.
+after interruption. Keep passing cases. If access is missing, leave the check pending without asking
+in chat or sending private cases.
 
 **Generalization.** Merge waits for `tools/evals/unseen.py <issue.md>` on the committed change.
 Another model writes both versions’ shared cases from the cause alone. Never read them. On failure
@@ -161,7 +162,8 @@ finds is filed, not changed in the same run.
   `tools/merge.sh --stack PR1 SHA1 ISSUE1 RESULT1 PR2 SHA2 ISSUE2 RESULT2` on the clean base. If the
   first landed, resume only the second. Verify merge and issue closure. Regression runs in the
   background. Continue independent work. On release request use only `tools/release.sh <notes.md>`
-  on the updated base and verify publication. Report missing checks. Keep private state current.
+  on the updated base and verify publication. Resume missing checks on that commit. Fix failures and
+  check the resulting commit. Keep private state current.
 
 ## Corrections of the human
 

@@ -65,7 +65,8 @@ against the text and the issue, and fix the cause, which may be elsewhere.
 
 - Who writes to git: the agent, full cycle through merge in CodingStandards.
 - Publish only on the owner's request, through `tools/release.sh` after full regression on the
-  merged commit. These grants apply only here. Follow any narrower instruction.
+  merged commit. These grants apply only here. Check each step before taking it. Follow any narrower
+  instruction.
 
 Read `requirements/` before any change, of a document, a skill or a script: the owner's goals and
 policies for these standards. A change that contradicts one is not made; the owner alone changes a

@@ -40,6 +40,12 @@ python3 -B tools/regression.py verify "$revision" || stop "complete the pending 
 [ "$(git rev-parse HEAD)" = "$revision" ] && [ -z "$(git status --porcelain)" ] &&
   [ "$(git ls-remote --exit-code "$remote" "refs/heads/$branch" | cut -f1)" = "$revision" ] \
   || stop "the base moved during verification"
+shown=$(mktemp) || exit 1
+trap 'rm -f "$shown"' EXIT
+log="$(git rev-parse --git-common-dir)/regression/$revision/updates.log"
+[ -s "$log" ] && cat "$notes" >"$shown" && echo >>"$shown" && tail -n 1 "$log" >>"$shown" ||
+  stop "restore the verified project update summary"
+notes="$shown"
 if git show-ref --verify --quiet "refs/tags/$tag"; then
   [ "$(git rev-parse "$tag^{commit}")" = "$revision" ] || stop "$tag points elsewhere"
 else
