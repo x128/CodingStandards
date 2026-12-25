@@ -2358,17 +2358,21 @@ printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nE2E_WAIT=120\n' >.revi
 sleep 300 &
 holder_pid=$!
 hold_by_another 600 "$holder_pid"
+start_take() {
+  : >"$2" || fail_setup "the waiting log of a take"
+  device "$1" "$2" take android &
+}
 waits_in() {
   local tenths=0
-  until grep -q "android: waiting — held by" "$1" 2>/dev/null; do
+  until grep -Fq "android: waiting — held by .review/runs/elsewhere of /elsewhere/project since " "$1" 2>/dev/null; do
     tenths=$((tenths + 1))
     [ "$tenths" -lt 300 ] || return 1
     sleep 0.1
   done
 }
-device "$repository" "$WORK/device-take.log" take android &
+start_take "$repository" "$WORK/device-take.log"
 take_pid=$!
-device "$copy" "$WORK/device-take-copy.log" take android &
+start_take "$copy" "$WORK/device-take-copy.log"
 other_take_pid=$!
 waits_in "$WORK/device-take.log" && waits_in "$WORK/device-take-copy.log" \
   || fail_setup "the takes that wait for a held platform"
@@ -2395,7 +2399,7 @@ none_waits() { ! ls "$holds"/android.waiting.* >/dev/null 2>&1; }
 holds "no record of a waiting take is left" none_waits
 # Where a check of this copy holds the platform, its release gives the hold back and ends no
 # take: a take of the same copy that still waits, a tester after the first, gets the platform.
-device "$repository" "$WORK/device-take.log" take android &
+start_take "$repository" "$WORK/device-take.log"
 take_pid=$!
 waits_in "$WORK/device-take.log" || fail_setup "the take of a second tester that waits"
 jq -n --arg root "$repository" '{pid: 1, pid_started: "", root: $root, who: "a check by hand",
