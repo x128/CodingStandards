@@ -634,12 +634,13 @@ CHANGES_REQUESTED="$(printf '%s' "$REVIEWS" | jq -r '
 # that is no list of checks is "none" or a read that failed, and gh ends with 1 for both:
 # a second request says which, by its exit code and a field. No word of an answer is
 # looked for: the description of a check may hold any, and so may an error. What gh says
-# on stderr is kept apart, for the read that failed. The type and the length are
-# printed and compared: jq 1.6 ends -e with 0 on an answer that is empty.
+# on stderr is kept apart, for the read that failed. Compare printed values for the type and the
+# empty rollup test: jq 1.6 ends -e with 0 on an answer that is empty.
 CHECKS_ERROR="$(mktemp)" || fail "no temporary file for what gh says of the checks"
 trap 'CODE=$?; rm -f "$CHECKS_ERROR"; say_next_step "$CODE"' EXIT
 read_checks() {
   local rollup
+  CHECKS_STARTED=$SECONDS
   LOOP_CHECKS='[]'
   CHECKS_OUTPUT="$(gh pr checks "$PR_URL" --repo "$REPOSITORY" --json name,bucket,description \
     2>"$CHECKS_ERROR")"
@@ -661,8 +662,8 @@ read_checks() {
   fi
   if rollup="$(gh pr view "$PR_URL" --repo "$REPOSITORY" --json statusCheckRollup \
        2>>"$CHECKS_ERROR")" &&
-     [ "$(printf '%s' "$rollup" | jq -r '(.statusCheckRollup // []) | length' \
-            2>/dev/null)" = "0" ]; then
+     [ "$(printf '%s' "$rollup" | jq -r '.statusCheckRollup == []' \
+            2>/dev/null)" = "true" ]; then
     CHECKS_STATE=none
     return
   fi
@@ -684,6 +685,10 @@ while { [ "$CHECKS_STATE" = "none" ] || [ "$CHECKS_STATE" = "pending" ] \
   [ "$CHECKS_PAUSE" -ge 15 ] || CHECKS_PAUSE=$((CHECKS_PAUSE * 2))
   read_checks
 done
+# An empty reply to a request sent before the deadline can arrive after it.
+if [ "$CHECKS_STATE" = none ] && [ "$CHECKS_STARTED" -lt "$CHECKS_DEADLINE" ]; then
+  read_checks
+fi
 
 case "$CHECKS_STATE" in
   unread) github_waits

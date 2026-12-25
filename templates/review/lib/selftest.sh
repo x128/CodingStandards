@@ -7146,6 +7146,12 @@ merged_change "checks still pending after CHECKS_WAIT stop the merge" 5 \
 holds "a merge never beats the checks to it" not gh_called "pr merge"
 
 published_project origin
+printf 'slow-empty\npending\n' >"$GH_STATE/checks"
+merged_change "an empty snapshot taken before the deadline needs confirmation" 5 \
+  "checks are pending" CHECKS_WAIT=1
+holds "a late empty answer cannot authorize a merge" not gh_called "pr merge"
+
+published_project origin
 printf 'none\npending\npassed\n' >"$GH_STATE/checks"
 merged_change "checks that appear and finish within CHECKS_WAIT merge in one run" 0 \
   "merged T-001" CHECKS_WAIT=5
