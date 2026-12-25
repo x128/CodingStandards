@@ -79,8 +79,11 @@ exit 1
 #         -exec cp {} "$REPORTS" \;
 #       exit "$status" ;;
 #     ios)
-#       udid="$(xcrun simctl list devices booted -j | jq -r '[.devices[][] | .udid][0] // empty')"
-#       [ -n "$udid" ] || exit 75
+#       # Pass the reserved ID. Under an exclusive platform hold, use this project's
+#       # dedicated simulator. Never fall back to another project's running device.
+#       udid="$(xcrun simctl list devices booted -j | jq -er --arg id "${E2E_IOS_UDID:-}" \
+#         --arg name "{App} Tests" '[.devices[][] | select(if $id == "" then .name == $name
+#           else .udid == $id end) | .udid] | select(length == 1) | .[]')" || exit 75
 #       chosen=()   # E2E_TESTS as -only-testing:{App}UITests/SomeUITests/test_opens
 #       while IFS= read -r id; do
 #         [ -z "$id" ] || ! grep -rqF "func ${id##*.}(" iosApp/{App}UITests \
