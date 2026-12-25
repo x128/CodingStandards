@@ -9914,6 +9914,17 @@ update "a revision the origin does not hold is not carried" 1 "the head of its o
   echo '{"kind":"autotests","task":"A","time":1}' >.review/runs/a/meta.json
   echo '{"kind" : "autotests","task":"A","time":2}' >.review/runs/b/meta.json
   [ "$(autotests_run_of A)" = .review/runs/b ] || exit 1
+  mkdir .review/runs/qa-other
+  echo '{' >.review/runs/qa-other/meta.json
+  [ "$(autotests_run_of A)" = .review/runs/b ] || exit 1
+  echo '{"kind":"autotests","task":"A"}' >.review/runs/c/meta.json
+  if autotests_run_of A >out 2>error; then exit 1; fi
+  [ ! -s out ] && grep -q 'c/meta.json' error || exit 1
+  echo '{"kind":"autotests","time":1}' >.review/runs/c/meta.json
+  echo '{' >.review/runs/b/meta.json
+  if autotests_run_of "" >out 2>error; then exit 1; fi
+  [ ! -s out ] && grep -q 'b/meta.json' error || exit 1
+  echo '{"kind":"autotests","task":"A","time":2}' >.review/runs/b/meta.json
   echo '{"task":"B","time":' >.review/runs/a/meta.json
   echo '}' >.review/runs/c/meta.json
   if task_runs_json A 0 >out 2>error; then exit 1; fi

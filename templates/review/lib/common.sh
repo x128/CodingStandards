@@ -2056,21 +2056,33 @@ run_batch() {
   for file in "$@"; do inputs+=(--slurpfile "$file" "$file"); done
   filter="$JQ_LANDED_SINCE"'
     $ARGS.named | del(.id,.kind,.after) | to_entries[] | .key as $file |
-    if $kind == "history" then
+    if $kind == "autotests" and ((.value | length) != 1 or (.value[0] | type) != "object")
+    then error("invalid record")
+    elif $kind == "history" then
       if (.value | length) != 1 or (.value[0] | type) != "object" then error("invalid record")
       else .value[0] | select(.task == $id and landed_since($after)) | $file end
     else
       .value[] | select(if $kind == "review" then .task == $id and .kind != "autotests"
                         else .kind == "autotests" and (.task // "") == $id end)
+      | if $kind == "autotests" and (.time | type) != "number"
+        then error("missing autotest time") else . end
       | {time: (.time // 0), run: ($file | rtrimstr("/meta.json"))}
     end'
   if rows="$(jq -cnr --arg id "$id" --arg kind "$kind" --argjson after "$after"       "${inputs[@]}" "$filter" 2>/dev/null)"; then
     [ -z "$rows" ] || printf '%s\n' "$rows"
   elif [ "$#" -gt 1 ]; then
     half=$(($# / 2))
-    run_batch "$id" "$kind" "$after" "${@:1:half}" || { [ "$kind" != history ] || return 1; }
+    run_batch "$id" "$kind" "$after" "${@:1:half}" || { [ "$kind" = review ] || return 1; }
     run_batch "$id" "$kind" "$after" "${@:half+1}"
-  elif [ "$kind" = history ]; then
+  elif [ "$kind" != review ]; then
+    # QA and landing folders are outside task history unless a record identifies an autotest.
+    case "$kind:$1" in
+      autotests:.review/runs/qa-*|autotests:.review/runs/land-*)
+        rows="$(jq -r --arg id "$id" '
+          objects | select(.kind == "autotests" and (.task // "") == $id) | true
+        ' "$1" 2>/dev/null)" || :
+        [ -n "$rows" ] || return 0 ;;
+    esac
     unreadable_meta "$1"
     return 1
   else
@@ -2094,7 +2106,7 @@ selected_runs() {
       [ -f "$meta" ] || continue
       case "$meta" in .review/runs/land-*|.review/runs/qa-*) [ "$2" = autotests ] || continue ;; esac
       if [ "${#batch[@]}" -eq 128 ]; then
-        run_batch "$1" "$2" 0 "${batch[@]}" || :
+        run_batch "$1" "$2" 0 "${batch[@]}" || { [ "$2" = review ] || return 1; }
         batch=()
       fi
       last=yes
@@ -2110,7 +2122,9 @@ review_runs_of() {
 }
 
 autotests_run_of() {
-  selected_runs "$1" autotests | jq -sr 'sort_by(.time) | last | .run // empty'
+  local rows
+  rows="$(selected_runs "$1" autotests)" || return 1
+  printf '%s\n' "$rows" | jq -sr 'sort_by(.time) | last | .run // empty'
 }
 
 # Why the autotests do not stand for the work as it is, in words; nothing where they do:
