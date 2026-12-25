@@ -42,9 +42,16 @@ progress and name an available authorized client for `EVAL_PROVIDER`. Restart pa
 - **Trace requirements** to policy and goal in `requirements/`. At each level identify a breach,
   insufficient rule or omission. A matching "Behind it" identifies the cause. Write omissions per
   `/system-analyst`. The human confirms anything they have not said.
-- Record a changed diagnosis in the issue. Before editing run `tools/evals/unseen.py --write
-  <issue.md>`. Add `--plan scripts` for scripts alone, `--plan texts` for instructions, even with
-  scripts. Unsure? Omit the plan to prepare both. The committed change decides which must pass.
+- Record changed diagnoses and denied transfers in the private issue. Check that record on resume.
+  Never repeat a denied transfer or its question. Keep independent work moving. Missing required
+  checks stay incomplete until an authorized runner supplies results for this change.
+- Stage a separate `<name>.public.json` with exactly three nonempty strings, `cause`, `behaviour`
+  and `criteria`. Preserve all requirements using synthetic data. Keep reports, quotes and logs
+  local. Review the input and checkout for each recipient, including any fallback. Before editing
+  run `tools/evals/unseen.py --write <name>.public.json`. Only on an already authorized private
+  runner, replace the JSON argument with `--private-inputs <issue.md>`. This grants no permission.
+  Add `--plan scripts` for scripts alone, `--plan texts` for instructions, both by omission. The
+  committed diff decides what runs.
 
 Copies and runs are in a work folder outside every repository: the human names it, or it is
 `$SELF_IMPROVE_WORK`; results on another machine are copied over first. The human's decisions about
@@ -119,7 +126,8 @@ branch before merging anything.
 ### 5. Measure before and after
 
 Use one client for both revisions and judges. On quota exhaustion keep records and restart on an
-authorized client with `unseen.py --cases-from <original client>`. Only inputs carry over.
+authorized client with `unseen.py --cases-from <original client>`. Transfer only authorized inputs,
+never verdicts.
 
 **Agent behaviour.** Run `tools/evals/evals.py <cases>` (see its header) on messages or steps. Keep
 actual failures verbatim and nearby controls in private `evals/*.json`. Known cases establish
@@ -127,9 +135,9 @@ reproduction alone. Each new reproduction must fail before the change. Controls 
 revisions. Compare with `--against <before>` and read failed transcripts before trusting grades. Run
 the entire suite once with `--record` on final text. Keep passing cases.
 
-**Generalization.** Merge waits for `tools/evals/unseen.py <issue.md>` on the committed change.
-Another model writes both versions’ shared cases from the cause alone. Never read them. On failure
-revisit the cause and compare on fresh cases.
+**Generalization.** Compare the commit with the same inputs and mode, removing `--write` and any
+`--plan` with its value. Merge waits for a pass. Another model writes both versions’ shared cases
+from the cause alone. Never read them. On failure revisit the cause and compare on fresh cases.
 
 **What they build or refactor**, where no such case can show it: [projects.md](./projects.md).
 
