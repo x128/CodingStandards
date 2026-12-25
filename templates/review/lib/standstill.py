@@ -126,8 +126,7 @@ def check(call):
             # batch on the next prompt, not while its final report is still due.
             if re.search(r"(?i)\b(delivered|completed|all done|всё готово|завершены|выполнены)\b", last):
                 assignments.clear()
-                ongoing = False
-            work = False
+                ongoing = work = False
             tickets = set(re.findall(r"(?<!\w)(?:[A-Z]+-|#)\d+\b", prompt))
             if len(tickets) > 1 and not prompt.rstrip().endswith("?"):
                 assignments = tickets
@@ -168,11 +167,9 @@ def check(call):
     if told or REMINDER in prompt or re.search(
             r"(?i)^\s*(please |давай )?(pause|stop|hold off|пауза|остановись|стоп|подожди)\b", prompt):
         return
-    answer = call.get("last_assistant_message") or last
-    waiting = re.search(r"(?i)\b(wait\w*|pending|blocked|running|after|жд\w*|ожида\w*|"
-                        r"после|когда|пока|ид[её]т|подключ\w*|остал\w*)\b|\?", answer)
-    in_review = re.search(r"(?i)\b(review|ревью|проверке)\b", answer)
-    queued = ongoing or len(assignments) > 1 or (work and (waiting or in_review) and available())
+    # Whether a slot is usable is the agent's decision. A report need not
+    # contain a question or use any particular word for waiting.
+    queued = ongoing or len(assignments) > 1 or (work and available())
     if pending or running or background or (not limited and queued):
         print(json.dumps({"decision": "block", "reason": REMINDER +
               " Check the user's actual scope, current plan, unfinished delivery and free capacity."

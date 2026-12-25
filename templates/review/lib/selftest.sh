@@ -9989,6 +9989,12 @@ line 8 assistant "Both delivered"
 line 5 user "Explain their names"
 still Stop "Two short names."
 holds "past ticket numbers do not reopen delivered work" [ ! -s still.log ]
+: >session.jsonl
+line 6 user "Handle the backlog"
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit"}]}}' >>session.jsonl
+line 4 user "Status?"
+still Stop "First change sent."
+says "a queue survives a question without a task number" "Check unfinished" still.log
 rm session.jsonl TASK_TRACKER.md
 notice='<task-notification>an agent has finished</task-notification>'
 ask="For the CI I wait for your word: run the sixth review?"
