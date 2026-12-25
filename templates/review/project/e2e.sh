@@ -79,9 +79,19 @@ exit 1
 #         -exec cp {} "$REPORTS" \;
 #       exit "$status" ;;
 #     ios)
+#       # For XCTest text output only. Other runners need their own progress events.
+#       # For a short call use device_time.py ID xcrun simctl ... or ... ID adb -s ID ...
+#       # On 124 preserve diagnostics, check the held device and retry only after recovery.
+#       # A missing destination gives 75 (device unavailable). DEVICE_COMMAND_TIMEOUT limits one
+#       # device call (120 s). DEVICE_IDLE_TIMEOUT limits setup, gaps and teardown (240 s each).
+#       # DEVICE_CASE_TIMEOUT limits an unmatched test start (1800 s). Use positive seconds above the
+#       # slowest successful operation, gap and test under load. Keep builds separate, with no suite cap.
+#       # Existing projects port the iOS example in templates/review/project/e2e.sh into .review/e2e.sh.
+
 #       # Pass the reserved ID. Under an exclusive platform hold, use this project's
 #       # dedicated simulator. Never fall back to another project's running device.
-#       udid="$(xcrun simctl list devices booted -j | jq -er --arg id "${E2E_IOS_UDID:-}" \
+#       timer=CodingStandards/templates/review/lib/device_time.py
+#       udid="$(python3 "$timer" ios xcrun simctl list devices booted -j | jq -er --arg id "${E2E_IOS_UDID:-}" \
 #         --arg name "{App} Tests" '[.devices[][] | select(if $id == "" then .name == $name
 #           else .udid == $id end) | .udid] | select(length == 1) | .[]')" || exit 75
 #       chosen=()   # E2E_TESTS as -only-testing:{App}UITests/SomeUITests/test_opens
@@ -92,11 +102,16 @@ exit 1
 #       [ "${#chosen[@]}" -gt 0 ] || [ -z "${E2E_TESTS:-}" ] || exit 0
 #       derived=()
 #       [ -z "${REVIEW_OUTPUTS:-}" ] || derived=(-derivedDataPath "$REVIEW_OUTPUTS/DerivedData")
-#       xcodebuild test ${derived[@]+"${derived[@]}"} -project iosApp/{App}.xcodeproj -scheme {App} \
-#         -destination "id=$udid" -resultBundlePath "$REPORTS/r.xcresult" \
+#       app=(${derived[@]+"${derived[@]}"} -project iosApp/{App}.xcodeproj -scheme {App}
+#            -destination "id=$udid")
+#       xcodebuild build-for-testing "${app[@]}" || exit $?
+#       # Budget each gap separately. Set DEVICE_CASE_TIMEOUT above the slowest case.
+#       python3 "$timer" "$udid" xcodebuild test-without-building "${app[@]}" \
+#         -parallel-testing-enabled NO -resultBundlePath "$REPORTS/r.xcresult" \
 #         ${chosen[@]+"${chosen[@]}"}
 #       status=$?
-#       xcrun simctl list devices booted | grep -qF "$udid" || exit 75   # it went away
+#       [ "$status" -ne 124 ] || exit 124
+#       python3 "$timer" "$udid" xcrun simctl list devices booted | grep -qF "$udid" || exit 75   # it went away
 #       xcrun xcresulttool get test-results tests --path "$REPORTS/r.xcresult" | jq -r '
 #         def cases($suite): if .nodeType == "Test Case" then {suite: $suite, name, result}
 #           else ((if .nodeType == "Test Suite" then .name else $suite end) as $s

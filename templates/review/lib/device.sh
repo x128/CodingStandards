@@ -248,7 +248,7 @@ ios_udid() {
   [[ "$1" =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]]
 }
 ios_state() {
-  ios_udid "$1" && xcrun simctl list devices -j | jq -er --arg id "$1" '.devices[][] | select(.udid==$id) | .state'
+  ios_udid "$1" && python3 "$LIB_DIR/device_time.py" "$1" xcrun simctl list devices -j | jq -er --arg id "$1" '.devices[][] | select(.udid==$id) | .state'
 }
 
 if [ "$COMMAND" = status ]; then
@@ -329,7 +329,7 @@ if [ "$COMMAND" = delete ]; then
   }
   left=""
   while IFS= read -r id; do
-    if ios_state "$id" >/dev/null && xcrun simctl delete "$id" </dev/null; then
+    if ios_state "$id" >/dev/null && python3 "$LIB_DIR/device_time.py" "$id" xcrun simctl delete "$id" </dev/null; then
       booted_set ios '. - [$id]' "$id" created
       booted_set ios '. - [$id]' "$id"
       echo "── ios: deleted $id"
@@ -406,9 +406,9 @@ if [ "$COMMAND" = off ]; then
   left=""
   while IFS= read -r id; do
     case "$device" in
-      android) adb -s "$id" emu kill </dev/null ;;
+      android) python3 "$LIB_DIR/device_time.py" "$id" adb -s "$id" emu kill </dev/null ;;
       ios)     state="$(ios_state "$id")" && {
-                 [ "$state" = Shutdown ] || xcrun simctl shutdown "$id" </dev/null
+                 [ "$state" = Shutdown ] || python3 "$LIB_DIR/device_time.py" "$id" xcrun simctl shutdown "$id" </dev/null
                } ;;
     esac
     code=$?

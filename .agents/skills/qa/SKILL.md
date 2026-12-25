@@ -34,12 +34,10 @@ with the check that will be made then.
 
 ### 1. What this run answers for
 
-`/qa` keeps the project's test cases in `qa/test-cases.md` (format:
-`templates/qa/test-cases.example.md`): each says what the user does and sees, and how it is
-covered — by `/qa` by hand, or by a named end-to-end test. A case that no end-to-end test can see
-says why, `manual: <why>`: `/qa` writes that reason, never the one who fixes. A unit or integration
-test does not take a case off `/qa`; an end-to-end test does. A project without the file starts it
-with the list of this run.
+Keep `qa/test-cases.md` in the form of `templates/qa/test-cases.example.md`. Start a missing file
+with this run's cases. Record user actions, visible results and the covering end-to-end test.
+Otherwise check by hand, even with unit or integration coverage. Only the tester writes
+`manual: <why>` for cases beyond end-to-end tests, never the fixer.
 
 **Merged batch**: run `--full` once on its base commit for all merged tasks. Resume its report in
 `.review/runs/batch-<commit>/`. File defects for the next batch without reopening merged tasks. Skip
@@ -49,8 +47,7 @@ PR-only steps.
 `area`, or none, is `reachable`, the cases the change reaches; `whole` is `full`, every case of
 `qa/test-cases.md`, as with `--full`. Write it and its reason at the top of the list.
 
-Write the list of this run down before the testers start. It is what the report answers for, and the
-testers do not get it.
+List this run’s obligations before testing. The report covers them. Keep them from testers.
 
 1. **The change**: the uncommitted work, or `--base <ref>`; the task and its exit criteria from the
    tracker, each seen in the product, whatever tests cover it. At `LANDING=pr` and `merge`
@@ -106,13 +103,13 @@ being checked is not checked, never after the merge, and a case of `qa/test-case
 off: it is what the user sees in the app.
 
 Share one build for compatible checks. Lease only for device checks. Parallelize separate copies and
-leased devices. Serialize testers sharing
-a build tree or device. Run `CodingStandards/templates/review/lib/device.sh` directly. For iOS
-use `device.sh take ios --simulator <device-type-id> <runtime-id>` and give testers its UDID,
-one per worktree. Outside devices count toward capacity. Take any free slot. On timeout report
-the gap and continue other work. For a clean start uninstall the test app, clear its test data
-and verify the reset. Keep state for upgrades. Use local XCUITest and simctl unattended.
-Attach interactively only on request. Consent may be needed.
+leased devices. Serialize testers sharing a build tree or device. Run
+`CodingStandards/templates/review/lib/device.sh` directly. For iOS use
+`device.sh take ios --simulator <device-type-id> <runtime-id>` and give testers its UDID, one per
+worktree. Outside devices count toward capacity. Take any free slot. On timeout report the gap and
+continue other work. For a clean start uninstall the test app, clear its test data and verify the
+reset. Keep state for upgrades. Use local XCUITest and simctl unattended. Attach interactively only
+on request. Consent may be needed.
 
 Release targeted leases before exclusive `device.sh take <platform>` for Android or untargeted
 use. Record creations (`device.sh created ios <udid>`) and boots
@@ -232,7 +229,9 @@ task — is a defect of this skill as well as of the code.
 ## Allowed Prompts
 - Read code, tests, the requirements, the tracker and `.review/**`
 - Take and release a platform with `device.sh`; build, install and run the app on the simulators,
-  emulators and devices it holds, record the screen, cut frames
+  emulators and devices it holds, record the screen, cut frames. Run each short device operation
+  through `python3 CodingStandards/templates/review/lib/device_time.py ID xcrun simctl ...` or
+  `... ID adb -s ID ...`. On timeout, check the held device and continue independent work.
 - Start the testers and the agent of the challenge
 - Take another version of the code out into a folder of its own, and delete it and its builds once
   the run no longer needs them
