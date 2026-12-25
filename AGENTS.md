@@ -65,6 +65,11 @@ against the text and the issue, and fix the cause, which may be elsewhere.
 - Who writes to git: the agent, full cycle through merge in CodingStandards.
 - Release authority: publish each checked release after merge. Both grants apply only here. Run each
   step’s checks before taking it. Follow any narrower instruction.
+- Keep the private tracker and owner material out of public work. Use fictional examples. Before
+  pushing a branch run `python3 tools/public.py <target-base>` on its exact head. Before creating or
+  editing a public PR, comment or review, pass the final title and body files to
+  `python3 tools/public.py HEAD <files...>`. Publish only what passed. Fix flagged text and retry.
+  File issues in the private tracker only.
 
 Read `requirements/` before any change, of a document, a skill or a script: the owner's goals and
 policies for these standards. A change that contradicts one is not made; the owner alone changes a

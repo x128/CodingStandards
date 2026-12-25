@@ -10057,17 +10057,17 @@ if [ -x "$guard" ]; then
   holds "to read is free" [ $? -eq 0 ]
   guarded "{\"file_path\": \"$PWD/own/standards/new/x.md\"}"
   check "a file in a new folder is held too" 2 "has not been started" $? guard.log
-  guarded '{"command": "gh issue create -R x/CodingStandards-Experiments --title a"}'
+  guarded '{"command": "gh issue create -R x/CodingStandards-Sample --title a"}'
   check "an issue goes by its script alone" 2 "standards-issue.sh" $? guard.log
-  guarded '{"command": "gh issue edit 5 -R x/CodingStandards-Experiments --add-label first"}'
+  guarded '{"command": "gh issue edit 5 -R x/CodingStandards-Sample --add-label first"}'
   holds "a label is set freely" [ $? -eq 0 ]
-  guarded '{"command": "gh issue close 5 -R x/CodingStandards-Experiments"}'
+  guarded '{"command": "gh issue close 5 -R x/CodingStandards-Sample"}'
   check "nor closed past its script" 2 "standards-issue.sh" $? guard.log
-  guarded '{"command": "gh issue reopen 5 -R x/CodingStandards-Experiments"}'
+  guarded '{"command": "gh issue reopen 5 -R x/CodingStandards-Sample"}'
   check "a closed issue is not opened again" 2 "is a new one" $? guard.log
-  guarded '{"command": "gh api repos/x/CodingStandards-Experiments/issues -f title=a"}'
+  guarded '{"command": "gh api repos/x/CodingStandards-Sample/issues -f title=a"}'
   check "nor is one sent past gh issue" 2 "standards-issue.sh" $? guard.log
-  guarded '{"command": "gh api repos/x/CodingStandards-Experiments/issues"}'
+  guarded '{"command": "gh api repos/x/CodingStandards-Sample/issues"}'
   holds "issues are read freely" [ $? -eq 0 ]
   guarded '{"command": "cat ../Private/evals/unseen/107.json"}'
   check "the cases that judge a change are not read" 2 "would fit the text" $? guard.log
@@ -10097,7 +10097,7 @@ if [ -x "$guard" ]; then
     AT="$PWD/own" guarded "{\"command\": \"cd x \u0026\u0026 $copy 5 7 result.md\"}"
     check "the copy a change brings does not judge it: $copy" 2 "by no other copy" $? guard.log
   done
-  guarded '{"command": "gh issue create -R x/CodingStandards-Experiments --title a"}' agent-1
+  guarded '{"command": "gh issue create -R x/CodingStandards-Sample --title a"}' agent-1
   check "who files no issue past its script either" 2 "standards-issue.sh" $? guard.log
   AT="$PWD/own" guarded '{"command": "git push github HEAD:master"}'
   check "nor pushed to the base branch past the pull request" 2 "tools/merge.sh" $? guard.log
