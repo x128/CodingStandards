@@ -7139,11 +7139,24 @@ published_project origin
 printf 'skipped\n' >"$GH_STATE/checks"
 merged_change "skipped checks do not stop a merge" 0 "merged T-001"
 
+# The stand-in advances one reply per request. Count the requested sleeps, not the
+# time the machine takes to serve each reply. Only publish.sh uses this clock.
+cat >"$WORK/check-clock" <<'EOF'
+unset BASH_ENV
+unset SECONDS
+SECONDS=0
+sleep() {
+  SECONDS=$((SECONDS + $1))
+  [ "$SECONDS" -le 15 ] || exit 99
+}
+EOF
 published_project origin
-printf 'none\npending\n' >"$GH_STATE/checks"
-merged_change "checks still pending after CHECKS_WAIT stop the merge" 5 \
-  "checks are pending" CHECKS_WAIT=3
+printf 'none\npending\npending\npassed\n' >"$GH_STATE/checks"
+reviewed_pull_request merge CHECKS_WAIT=3
+BASH_ENV="$WORK/check-clock" publish "checks still pending after CHECKS_WAIT stop the merge" 5 \
+  "checks are pending" --merge
 holds "a merge never beats the checks to it" not gh_called "pr merge"
+holds "still pending at three seconds" gh_count_is "pr checks" 3
 
 published_project origin
 printf 'slow-empty\npending\n' >"$GH_STATE/checks"
@@ -7153,8 +7166,10 @@ holds "a late empty answer cannot authorize a merge" not gh_called "pr merge"
 
 published_project origin
 printf 'none\npending\npassed\n' >"$GH_STATE/checks"
-merged_change "checks that appear and finish within CHECKS_WAIT merge in one run" 0 \
-  "merged T-001" CHECKS_WAIT=5
+reviewed_pull_request merge CHECKS_WAIT=5
+BASH_ENV="$WORK/check-clock" publish "checks that appear and finish within CHECKS_WAIT merge in one run" 0 \
+  "merged T-001" --merge
+holds "green at three seconds" gh_count_is "pr checks" 3
 
 published_project origin
 printf 'none\nnone\npassed\n' >"$GH_STATE/checks"
@@ -7463,8 +7478,9 @@ publish "a repository with no checks is still told from one that cannot be read"
 
 published_project origin
 printf 'unread\npassed\n' >"$GH_STATE/checks"
-merged_change "checks that could not be read at first are asked for again within CHECKS_WAIT" 0 \
-  "merged T-001" CHECKS_WAIT=5
+reviewed_pull_request merge CHECKS_WAIT=5
+BASH_ENV="$WORK/check-clock" publish "checks that could not be read at first are asked for again within CHECKS_WAIT" 0 \
+  "merged T-001" --merge
 holds "it asked until gh answered" gh_count_is "pr checks" 2
 
 # ---- the end of a merge ----------------------------------------------------
