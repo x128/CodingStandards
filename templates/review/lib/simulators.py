@@ -118,10 +118,33 @@ def publish(entries):
         retired.rmdir()
 
 
+def waiting():
+    """Order live targeted requests by arrival, ignoring cancelled or reused processes."""
+    queue = []
+    for path in home.glob("ios.waiting.*"):
+        try:
+            request = json.loads(path.read_text())
+            if not request.get("simulator"):
+                continue
+            pid = int(request["pid"])
+            if pid <= 0 or path.suffix != f".{pid}":
+                continue
+            started = sp.run(["ps", "-o", "lstart=", "-p", str(pid)], text=True,
+                             env=dict(os.environ, LC_ALL="C"), capture_output=True).stdout.strip()
+            if started and started == request["pid_started"]:
+                queue.append((path.stat().st_mtime_ns, pid, request["root"]))
+        except (OSError, KeyError, TypeError, ValueError):
+            continue
+    return sorted(queue)
+
+
 def step(action, args):
     global token
     entries = json.loads(registry.read_text()) if registry.exists() else {}
     if action == "status":
+        for position, (since, pid, owner) in enumerate(waiting(), 1):
+            elapsed = max(0, (time.time_ns() - since) // 1_000_000_000)
+            print(f"ios: waiting #{position} {owner} ({elapsed}s, pid {pid})")
         for key, e in entries.items():
             until = datetime.fromtimestamp(e["until"], timezone.utc).isoformat() if "until" in e else ""
             print(key, e["model"], e["runtime"], e.get("owner", "idle"), until, e.get("error", ""))
@@ -179,8 +202,13 @@ def step(action, args):
         slots = int(os.environ.get("REVIEW_IOS_SLOTS", "2"))
         if slots < 1:
             raise ValueError("REVIEW_IOS_SLOTS must be positive")
-        if root not in owners and len(owners) >= slots:
-            return 75
+        if root not in owners:
+            if len(owners) >= slots:
+                return 75
+            # A renewal never queues behind someone waiting for its own slot.
+            queue = [pid for _, pid, owner in waiting() if owner not in owners]
+            if queue and queue[0] != os.getppid():
+                return 75
         key, boot = reserve(entries, model, runtime, int(minutes))
         sp.Popen([sys.executable, __file__, str(home), "watch"], cwd=home, start_new_session=True,
                  stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)

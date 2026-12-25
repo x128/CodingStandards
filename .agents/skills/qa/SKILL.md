@@ -109,8 +109,9 @@ Serialize testers sharing a build tree or device. Report unfinished checks and r
 settings (network, permissions, appearance, text size, rotation). Run
 `CodingStandards/templates/review/lib/device.sh` directly. For iOS use
 `device.sh take ios --simulator <device-type-id> <runtime-id>`. Drive only the returned UDID,
-one per worktree. Copies can test concurrently. Reuse it to keep permissions. If blocked, use
-an authorized equivalent or report the gap.
+one per worktree. Use local XCUITest and simctl for unattended checks. Interactive attachment can
+require consent on every device. Reserve it for explicit interactive work. Use an authorized
+equivalent or report any remaining gap.
 
 Before Android or untargeted use, release any targeted lease and take exclusive access with
 `device.sh take <platform>`. Record new simulators (`device.sh created ios <udid>`) and boots

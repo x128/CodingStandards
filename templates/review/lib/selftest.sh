@@ -2195,6 +2195,23 @@ device() {
   (cd "$copy" && DEVICE_LOG="$WORK/device.log" PATH="$WORK/device-bin:$PATH" \
     exec "$LIB_DIR/device.sh" "$@") >"$log" 2>&1
 }
+# An interactive attachment cannot quietly leave the queue for another simulator.
+attachment() {
+  printf '{"tool_input":{"action":"%s","device":"%s"}}\n' "$1" "$2" |
+    (cd "$repository" && DEVICE_LOCK_DIR="$WORK/attach" "$LIB_DIR/device.sh" check-attach) \
+      >"$WORK/attach.log" 2>&1
+}
+mkdir -p "$WORK/attach/ios.lock"
+echo '{"kind":"simulators"}' >"$WORK/attach/ios.lock/holder"
+jq -n --arg root "$(cd "$repository" && pwd -P)" \
+  '{own:{owner:$root,until:(now+90)},expired:{owner:$root,until:1},
+    other:{owner:"another",until:(now+90)}}' >"$WORK/attach/simulators.json"
+holds "interactive work keeps its leased device" attachment attach own
+holds "inspection needs no new attachment" attachment inspect own
+for target in other expired missing; do
+  attachment attach "$target"
+  check "route $target attachment to local tests" 2 "XCUITest" $? "$WORK/attach.log"
+done
 held_until() { jq -r '.until' "$holds/$1.lock/holder" 2>/dev/null; }
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
 rm -f "$WORK/reviewer-ran"

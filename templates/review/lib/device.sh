@@ -55,7 +55,7 @@ usage() {
 COMMAND="${1:-}"
 [ $# -eq 0 ] || shift
 case "$COMMAND" in
-  take|booted|off|created|delete|release|status) ;;
+  take|booted|off|created|delete|release|status|check-attach) ;;
   *) usage ;;
 esac
 
@@ -176,6 +176,27 @@ end_waiting_takes() {
 
 simulators() { python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" "$@"; }
 
+# Claude's interactive attachment can park an unattended session on a consent dialog.
+# An existing lease only selects the device. It never grants screen access.
+if [ "$COMMAND" = check-attach ]; then
+  input="$(cat)"
+  jq -e '.tool_input.action == "attach"' <<<"$input" >/dev/null || exit 0
+  id="$(jq -r '.tool_input.device // ""' <<<"$input")"
+  if [ -f "$HOLD_PLACE/simulators.json" ] &&
+     jq -e '.kind=="simulators"' "$(lock_of ios)/holder" >/dev/null 2>&1 &&
+     jq -e --arg key "$id" --arg owner "$(pwd -P)" \
+       '.[$key] | .owner == $owner and .until > now and (.error | not)' \
+       "$HOLD_PLACE/simulators.json" >/dev/null; then
+    exit 0
+  fi
+  if held_here ios && booted_here ios | grep -Fxq -- "$id"; then exit 0; fi
+  echo "No lease for that simulator here. Use CodingStandards/templates/review/lib/device.sh" \
+    "take ios --simulator <device-type-id> <runtime-id>. Use the returned UDID locally with" \
+    "xcodebuild, XCUITest and simctl. Release with device.sh release ios. Continue other work" \
+    "while busy. Do not retry interactive attachment." >&2
+  exit 2
+fi
+
 if [ "$COMMAND" = take ] && [ "${1:-}" = ios ] && [ "${2:-}" = --simulator ]; then
   [ $# -eq 4 ] || { [ $# -eq 6 ] && [ "$5" = --minutes ]; } || usage
   wait_for="$(hold_seconds "$CONF" E2E_WAIT 1800)" || exit 1
@@ -184,7 +205,7 @@ if [ "$COMMAND" = take ] && [ "${1:-}" = ios ] && [ "${2:-}" = --simulator ]; th
   trap 'code=$?; rm -f "$WAITING"; say_next_step "$code"' EXIT
   trap 'exit 143' TERM
   jq -n --argjson pid "$$" --arg started "$(process_started "$$")" --arg root "$PWD" \
-    '{pid:$pid,pid_started:$started,root:$root}' >"$WAITING" || exit 1
+    '{pid:$pid,pid_started:$started,root:$root,simulator:true}' >"$WAITING" || exit 1
   while :; do
     lock="$(lock_of ios)"
     holder="$(hold_holder "$lock")"
@@ -216,7 +237,9 @@ if [ "$COMMAND" = status ]; then
     echo "── E2E_LOCK=off in $CONF: each copy has devices of its own, and nothing is held"
     exit 0
   fi
-  if [ -f "$HOLD_PLACE/simulators.json" ]; then simulators status || exit 1; fi
+  if [ -f "$HOLD_PLACE/simulators.json" ] || compgen -G "$HOLD_PLACE/ios.waiting.*" >/dev/null; then
+    simulators status || exit 1
+  fi
   any=""
   for lock in "$HOLD_PLACE"/*.lock; do
     [ -d "$lock" ] || continue
