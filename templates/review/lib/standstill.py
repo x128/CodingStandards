@@ -111,6 +111,8 @@ def check(call):
                 prompt = content
         if kind == "response_item" and payload.get("type") == "message":
             text = " ".join(block.get("text", "") for block in payload.get("content", []))
+            if payload.get("role") == "assistant":
+                last = text
             if payload.get("role") == "developer" and "<command_sessions>" in text:
                 running = "<command_sessions>running " in text
             if payload.get("role") == "user":
@@ -120,11 +122,17 @@ def check(call):
                 prompt = text
         if prompt != previous:
             previous = prompt
-            # A new question alone is not progress. A tracked job or open plan
-            # survives it, but activity and ticket numbers from old turns do not.
+            # Keep the assignment across incidental questions. Retire a finished
+            # batch on the next prompt, not while its final report is still due.
+            if re.search(r"(?i)\b(delivered|completed|all done|всё готово|завершены|выполнены)\b", last):
+                assignments.clear()
+                ongoing = False
             work = False
-            assignments.clear()
-            assignments.update(re.findall(r"(?<!\w)(?:[A-Z]+-|#)\d+\b", prompt))
+            tickets = set(re.findall(r"(?<!\w)(?:[A-Z]+-|#)\d+\b", prompt))
+            if len(tickets) > 1 and not prompt.rstrip().endswith("?"):
+                assignments = tickets
+                limited = False
+                told = False
             if re.search(r"(?i)^(please |сделай |do )?(only|a single|just this|только|лишь)\b", prompt):
                 limited, ongoing = True, False
                 assignments.clear()
@@ -164,8 +172,8 @@ def check(call):
     waiting = re.search(r"(?i)\b(wait\w*|pending|blocked|running|after|жд\w*|ожида\w*|"
                         r"после|когда|пока|ид[её]т|подключ\w*|остал\w*)\b|\?", answer)
     in_review = re.search(r"(?i)\b(review|ревью|проверке)\b", answer)
-    queued = ongoing or len(assignments) > 1 or ((waiting or in_review) and available())
-    if pending or running or background or (work and not limited and queued):
+    queued = ongoing or len(assignments) > 1 or (work and (waiting or in_review) and available())
+    if pending or running or background or (not limited and queued):
         print(json.dumps({"decision": "block", "reason": REMINDER +
               " Check the user's actual scope, current plan, unfinished delivery and free capacity."
               " Resume the requested result first. If blocked, start a different authorized step"
