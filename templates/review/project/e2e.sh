@@ -48,20 +48,17 @@ exit 1
 # UI test target {App}UITests). Verify both report paths on the installed AGP
 # and Xcode.
 #
+# Use raw AndroidJUnitRunner or XCTest text output. Other runners need their own progress events.
+# For a short call use device_time.py ID xcrun simctl ... or ... ID adb -s ID ...
+# On 124 preserve diagnostics, check the held device and retry only after recovery.
+# A missing destination gives 75 (device unavailable). DEVICE_COMMAND_TIMEOUT limits one
+# device call (120 s). DEVICE_IDLE_TIMEOUT limits setup, gaps and teardown (240 s each).
+# DEVICE_CASE_TIMEOUT limits an unmatched test start (1800 s). Use positive seconds above the
+# slowest successful operation, gap and test under load. Keep builds separate, with no suite cap.
+# Existing projects port the platform example in templates/review/project/e2e.sh into .review/e2e.sh.
+
 #   case "$PLATFORM" in
 #     android)
-#       # A booted device is reused; otherwise one boots, for at most 240 s. With two
-#       # devices attached, the tests run on both.
-#       attached() { adb devices | awk 'NR > 1 && $2 == "device" { n++ } END { exit !n }'; }
-#       if ! attached; then
-#         emulator -avd "$E2E_AVD" -no-window -no-audio -no-boot-anim >/dev/null 2>&1 &
-#         for _ in $(seq 120); do
-#           [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break
-#           sleep 2
-#         done
-#       fi
-#       attached || exit 75
-#       rm -rf androidApp/build/outputs/androidTest-results
 #       # E2E_TESTS as com.app.SomeTest#opens,com.app.SomeTest#closes
 #       chosen="$(while IFS= read -r id; do
 #           class="${id%.*}"
@@ -71,23 +68,68 @@ exit 1
 #             || echo "$(sed -n 's/^package //p' "$file").${class##*.}#${id##*.}"
 #         done <<<"${E2E_TESTS:-}" | paste -sd, -)"
 #       [ -n "$chosen" ] || [ -z "${E2E_TESTS:-}" ] || exit 0
-#       ./gradlew --console=plain :androidApp:connectedAndroidTest \
-#         ${chosen:+"-Pandroid.testInstrumentationRunnerArguments.class=$chosen"}
-#       status=$?
-#       attached || exit 75   # it went away under the tests
-#       find androidApp/build/outputs/androidTest-results/connected -name '*.xml' \
-#         -exec cp {} "$REPORTS" \;
+#       # adb joins its arguments into a remote shell command.
+#       if [ -n "$chosen" ]; then
+#         chosen="$(python3 -c 'import shlex,sys; print(shlex.quote(sys.argv[1]))' "$chosen")" || exit 1
+#       fi
+#       # Adapt these paths and runner to your debug variant (single APK, AndroidJUnitRunner).
+#       ./gradlew --console=plain :androidApp:assembleDebug :androidApp:assembleDebugAndroidTest || exit $?
+#       apk=androidApp/build/outputs/apk
+#       runner=com.app.test/androidx.test.runner.AndroidJUnitRunner
+#       timer=CodingStandards/templates/review/lib/device_time.py
+#       # E2E_AVD lists the project's dedicated test AVDs, one name per line.
+#       # With E2E_LOCK=off give each copy its own names. For hardware target its reserved serial.
+#       [ -n "${E2E_AVD:-}" ] || exit 75
+#       on_device() { python3 "$timer" "$serial" adb -s "$serial" "$@" </dev/null; }
+#       unavailable() { [ "$1" -ne 124 ] || exit 124; exit 75; }
+#       avd_name() { on_device emu avd name | tr -d '\r' | sed -n '1p'; }
+#       locate() {
+#         local ids serial name found=""
+#         ids="$(python3 "$timer" android adb devices |
+#           awk '$1 ~ /^emulator-[0-9]+$/ && $2 == "device" {print $1}')" || unavailable "$?"
+#         for serial in $ids; do
+#           name="$(avd_name)" || unavailable "$?"
+#           [ "$name" = "$avd" ] || continue
+#           [ -z "$found" ] || exit 75
+#           found="$serial"
+#         done
+#         echo "$found"
+#       }
+#       status=0
+#       index=0
+#       while IFS= read -r avd; do
+#         [ -n "$avd" ] || exit 75
+#         serial="$(locate)" || exit $?
+#         end=$((SECONDS + 240))
+#         if [ -z "$serial" ]; then
+#           emulator -avd "$avd" -no-window -no-audio -no-boot-anim </dev/null >/dev/null 2>&1 &
+#           until [ -n "$serial" ]; do
+#             [ "$SECONDS" -lt "$end" ] || exit 75
+#             sleep 2
+#             serial="$(locate)" || exit $?
+#           done
+#         fi
+#         while :; do
+#           ready="$(on_device shell getprop sys.boot_completed | tr -d '\r')" || unavailable "$?"
+#           [ "$ready" != 1 ] || break
+#           [ "$SECONDS" -lt "$end" ] || exit 75
+#           sleep 2
+#         done
+#         name="$(avd_name)" || unavailable "$?"
+#         [ "$name" = "$avd" ] || exit 75
+#         index=$((index + 1))
+#         on_device install -t -r "$apk/debug/androidApp-debug.apk" || exit $?
+#         on_device install -t -r "$apk/androidTest/debug/androidApp-debug-androidTest.apk" || exit $?
+#         python3 "$timer" "$serial" --junit "$REPORTS/$index.xml" adb -s "$serial" \
+#           shell am instrument -w -r ${chosen:+-e class "$chosen"} "$runner" </dev/null || status=$?
+#         [ "$status" -ne 124 ] || exit 124
+#         state="$(on_device get-state)" || unavailable "$?"
+#         [ "$state" = device ] || exit 75
+#         name="$(avd_name)" || unavailable "$?"
+#         [ "$name" = "$avd" ] || exit 75
+#       done <<<"$E2E_AVD"
 #       exit "$status" ;;
 #     ios)
-#       # For XCTest text output only. Other runners need their own progress events.
-#       # For a short call use device_time.py ID xcrun simctl ... or ... ID adb -s ID ...
-#       # On 124 preserve diagnostics, check the held device and retry only after recovery.
-#       # A missing destination gives 75 (device unavailable). DEVICE_COMMAND_TIMEOUT limits one
-#       # device call (120 s). DEVICE_IDLE_TIMEOUT limits setup, gaps and teardown (240 s each).
-#       # DEVICE_CASE_TIMEOUT limits an unmatched test start (1800 s). Use positive seconds above the
-#       # slowest successful operation, gap and test under load. Keep builds separate, with no suite cap.
-#       # Existing projects port the iOS example in templates/review/project/e2e.sh into .review/e2e.sh.
-
 #       # Pass the reserved ID. Under an exclusive platform hold, use this project's
 #       # dedicated simulator. Never fall back to another project's running device.
 #       timer=CodingStandards/templates/review/lib/device_time.py

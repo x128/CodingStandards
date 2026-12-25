@@ -1,4 +1,4 @@
-"""Bound device operations and gaps in an XCTest stream, never the build or the whole suite."""
+"""Bound device operations and gaps in a device test stream, never the build or the whole suite."""
 from collections import defaultdict
 import math
 import os
@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
 
 
 def seconds(name, default):
@@ -17,18 +18,78 @@ def seconds(name, default):
     return value
 
 
+class Instrumentation:
+    """AndroidJUnitRunner raw status bundles, one per start or result."""
+    def __init__(self, device):
+        self.fields = {}
+        self.suite = ET.Element("testsuite", hostname=device)
+        self.complete = False
+        self.expected = None
+        self.failed = False
+
+    def event(self, line):
+        line = line.rstrip(b"\r")
+        if line.startswith(b"INSTRUMENTATION_CODE: "):
+            self.complete = line == b"INSTRUMENTATION_CODE: -1"
+        field = re.fullmatch(rb"INSTRUMENTATION_STATUS: (class|test|numtests)=(.+)", line)
+        if field:
+            self.fields[field[1]] = field[2]
+        if not line.startswith(b"INSTRUMENTATION_STATUS_CODE: "):
+            return
+        fields, self.fields = self.fields, {}
+        code = line.split()[-1]
+        if b"numtests" in fields:
+            self.expected = int(fields[b"numtests"])
+        if b"class" not in fields or b"test" not in fields:
+            return
+        name = fields[b"class"], fields[b"test"]
+        if code == b"1":
+            return name, b"started"
+        if code == b"2":  # in progress
+            return
+        case = ET.SubElement(self.suite, "testcase", classname=name[0].decode(errors="replace"),
+                             name=name[1].decode(errors="replace"))
+        if code in (b"-3", b"-4"):
+            ET.SubElement(case, "skipped")
+        elif code != b"0":
+            ET.SubElement(case, "failure")
+            self.failed = True
+        return name, b"finished"
+
+
 def run(device, args):
-    tests = args[0] == "xcodebuild" and "test-without-building" in args
+    report = None
+    if args[0] == "--junit":
+        report, args = args[1], args[2:]
+    inventory = args == ["adb", "devices"]
+    android = args[0] == "adb" and args[3:6] == ["shell", "am", "instrument"]
+    if report and not android:
+        raise ValueError("--junit requires adb instrumentation")
+    runner = Instrumentation(device) if android else None
+    tests = android or (args[0] == "xcodebuild" and "test-without-building" in args)
     if not tests and args[0] not in ("adb", "xcrun"):
         raise ValueError("expected adb, xcrun or xcodebuild test-without-building")
-    if args[0] == "adb" and (len(args) < 4 or args[1:3] != ["-s", device]):
+    if args[0] == "adb" and not inventory and (len(args) < 4 or args[1:3] != ["-s", device]):
         raise ValueError("use adb -s DEVICE COMMAND on the held device")
     if tests:
         limit = seconds("DEVICE_IDLE_TIMEOUT", 240)
         phase = "before first test"
     else:
         limit = seconds("DEVICE_COMMAND_TIMEOUT", 120)
-        phase = " ".join(args[:3]) if args[0] == "xcrun" else ("adb emu kill" if args[3:5] == ["emu", "kill"] else "adb " + args[3])
+        if inventory or args[0] == "xcrun":
+            phase = " ".join(args[:3])
+        else:
+            phase = "adb " + " ".join(args[3:5] if args[3] in ("shell", "emu") else args[3:4])
+
+    def finish(result):
+        if runner:
+            if report:
+                ET.ElementTree(runner.suite).write(report, encoding="utf-8")
+            count = len(runner.suite)
+            incomplete = not count or runner.expected not in (None, count) or active
+            if result == 0 and (not runner.complete or incomplete or runner.failed):
+                return 1
+        return result if result >= 0 else 128 - result
 
     cancelled = 0
     forwarding = False
@@ -59,12 +120,14 @@ def run(device, args):
                 if stream.get_map():
                     ready = stream.select(.1)
                     if not ready and child.poll() is not None:
-                        return child.returncode if child.returncode >= 0 else 128 - child.returncode
+                        return finish(child.returncode)
                     for key, _ in ready:
                         data = os.read(key.fd, 65536)
                         if not data:
                             stream.unregister(key.fileobj)
                             if active and key.fileobj is child.stdout:
+                                if android:
+                                    runner.failed = True
                                 phase = "lost test output"
                                 active.clear()
                                 until = time.monotonic() + limit
@@ -83,15 +146,18 @@ def run(device, args):
                                 forwarding = False
                             lines = (fragments[key.fd] + data).split(b"\n")
                             fragment = lines.pop()[-4096:]
-                            if re.fullmatch(rb"Test Case '.+' (passed|failed|skipped).*\.", fragment):
+                            if not android and re.fullmatch(rb"Test Case '.+' (passed|failed|skipped).*\.", fragment):
                                 lines.append(fragment)
                                 fragment = b""
                             fragments[key.fd] = fragment
                             for line in lines:
-                                event = re.search(rb"Test [Cc]ase '(.+)' (started|passed|failed|skipped)\b", line)
+                                if android:
+                                    event = runner.event(line) if key.fileobj is child.stdout else None
+                                else:
+                                    event = re.search(rb"Test [Cc]ase '(.+)' (started|passed|failed|skipped)\b", line)
                                 if not event:
                                     continue
-                                name, state = event.groups()
+                                name, state = event if android else event.groups()
                                 if state == b"started":
                                     active[name].append(time.monotonic())
                                 else:
@@ -104,7 +170,7 @@ def run(device, args):
                 else:
                     try:
                         result = child.wait(timeout=.1)
-                        return result if result >= 0 else 128 - result
+                        return finish(result)
                     except subprocess.TimeoutExpired:
                         pass
                 if active and time.monotonic() - min(t[0] for t in active.values()) >= case_limit:
