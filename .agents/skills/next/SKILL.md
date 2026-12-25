@@ -58,14 +58,14 @@ developer. QA reads the cases and checks the built product as a user.
 
 Use scripts in `CodingStandards/templates/review/lib/`.
 
-1. **Take the task** by number. For a request in words, prioritize matching open tasks or use the
-   request itself as task and exit criteria. Without either, take the first highest-priority
-   unblocked open task. Before an epic's first task, `/groom` it. A task that builds a screen whose
-   look is not `agreed` in `requirements/` waits: `/ui-design` first. Write
+1. **Take the task** by number. For verbal requests prefer matching open tasks or use the request as
+   task and exit criteria. Otherwise take the first highest-priority unblocked open task. If
+   splitting, state the first delivery and what remains, then proceed. Keep the full goal and each
+   remaining part’s status in the plan through handoffs. Before an epic's first task, `/groom` it.
+   Screens without an `agreed` look in `requirements/` wait for `/ui-design`. Write
    `.review/current-task.json` with `id`, `title`, `category`, `scope` (allowed code, test and
    `requirements/` paths) and `exit_criteria`. Before review set `"regression": "after-merge"` and
-   list the changed cases in `affects`. Group ready tasks into one batch. Deliver each as soon as
-   ready.
+   list the changed cases in `affects`. Batch ready tasks. Deliver each promptly.
 2. **Work** within scope. Read task requirements and stack checklists first. Ask before widening
    scope. Update requirements and tests with the code. Number each point. Mark choices left open
    `Decided by: agent`. Record affected uses, shared state and visible risks for the batch.
