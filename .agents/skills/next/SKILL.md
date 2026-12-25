@@ -1,8 +1,8 @@
 ---
 name: next
 description: >-
-  Deliver the next or named task through review, focused repairs, landing and batch regression.
-  For "next task", "do T-014", "continue" or full-cycle work. Run --init first if needed.
+  Review, repair, land and regression-test the next or named task.
+  For "next task", "do T-014" or "continue". Use --init for setup.
 argument-hint: "[T-014 | what to do first]"
 hooks:
   UserPromptSubmit:
@@ -17,9 +17,10 @@ hooks:
 
 # Next Skill
 
-One task per agent. Run full regression and `/qa` once after the last merge, even for one task. Send
-standards faults to `/reflect` while product work continues. Edit shared standards or delegate edits
-only on request.
+One task per agent. Build, run fast and end-to-end tests, review once. Test each review fix alone.
+Merge separately by default. Run full regression and `/qa` once after the last merge, even for one
+task. File defects. Send standards faults to `/reflect` while work continues. Edit shared standards
+or delegate edits only on request.
 
 ## Instructions
 
@@ -32,11 +33,10 @@ rights in CodingStandards.
 
 ### The loop
 
-Handle questions, typos, renames and explicit review skips directly. Commit finished work on
-request under "Who writes to git" without creating a task. Run other tasks through the loop.
-Run independent tasks in parallel in separate copies. With branch authority use
-`batch.sh copy <new-branch>`. Send builds, caches and temporary recordings to
-`REVIEW_OUTPUTS` as in `gates.sh`. Save evidence separately.
+Handle questions, typos, renames and explicit review skips directly. Commit finished work on request
+under "Who writes to git" without creating a task. Run other tasks through the loop. Run independent
+tasks in parallel in separate copies. With branch authority run `batch.sh copy <new-branch>`. Send
+builds, caches and recordings to `REVIEW_OUTPUTS` as in `gates.sh`. Save evidence separately.
 
 #### Who does what
 
@@ -54,30 +54,29 @@ developer. QA reads the cases and checks the built product as a user.
 
 Use scripts in `CodingStandards/templates/review/lib/`.
 
-1. **Take** the numbered task. Match verbal requests to open tasks first, else use the request as
-   task and exit criteria. Without a request take the first highest-priority unblocked open task.
-   When splitting, name the first delivery and remainder, then proceed. Keep the full goal and each
-   part’s status in the plan through handoffs. Run `/groom` before an epic’s first task. Screens
-   without an `agreed` look in `requirements/` wait for `/ui-design`. Write
+1. **Take the task** by number. For verbal requests prefer matching open tasks or use the request as
+   task and exit criteria. Otherwise take the first highest-priority unblocked open task. If
+   splitting, state the first delivery and what remains, then proceed. Keep the full goal and each
+   remaining part’s status in the plan through handoffs. Before an epic's first task, `/groom` it.
+   Screens without an `agreed` look in `requirements/` wait for `/ui-design`. Write
    `.review/current-task.json` with `id`, `title`, `category`, `scope` (allowed code, test and
    `requirements/` paths) and `exit_criteria`. Before review set `"regression": "after-merge"` and
-   list changed cases in `affects`. Batch without delay.
-2. **Work** in scope. Read requirements and stack checklists first. Ask before widening scope.
+   list changed cases in `affects`.
+2. **Work** within scope. Read requirements and stack checklists first. Ask before widening scope.
    Update requirements and tests with code. Number each point. Mark open choices
-   `Decided by: agent`. Record affected uses, shared state and visible risks for the batch. When
-   allowed, share a costly build or scarce device in one PR for ready independent tasks with
-   matching checks and no conflicts, even in one file. Otherwise ship separately. Stage each on
-   `task/<id>`. From their base run `batch.sh copy task/<group-id>`, then in that copy
-   `batch.sh combine <worktree> <worktree> ...`. Review and track each member. Merge only as one.
-   For build or test failures run `batch.sh route <case-id-or-path>`. Test subsets and interactions.
-   Fix at source, apply to the group branch and resume at 3. Keep step 6 fixes there in member
-   scope.
+   `Decided by: agent`. Record affected uses, shared state and visible risks. Preserve required PRs.
+   Stack dependent PRs on their parent and recheck the merged base. For joint delivery build
+   compatible ready tasks together and share the device run. Stage each independent task on
+   `task/<id>`. From their base run `batch.sh copy task/<group-id>`, then
+   `batch.sh combine <worktree> ...` there. Check and review each task. On failure run
+   `batch.sh route <case-id-or-path>`, test suspects alone and together, fix at source and rebuild.
+   Merge the tested group intact. Ship unaffected tasks separately with their own proof if blocked.
 3. **Publish** via `land.sh --task-file .review/current-task.json` (scope, build, fast gates, commit
    on `task/<id>`, push, PR).
 4. **Autotests** via `autotests.sh --task-file .review/current-task.json`. Test changes end to end
    per affected platform. Restore or replace missing devices. Fix failures and prove fixes. Check
    possible data loss independently before delivery.
-5. **Review once** after tests pass via `review.sh --task-file .review/current-task.json`.
+5. **Review** via `review.sh --task-file .review/current-task.json` after green tests.
 6. **Resolve findings.** Relay the handoff verbatim. Reproduce accepted defects with a focused test,
    fix and retest. For a faulty test, test that test independently. Name extra files with `--also`.
    For each accepted batch finding run
@@ -252,8 +251,6 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
   `--init`)
 - Git and `gh` at the full cycle: any command but a commit or a push onto the base branch and a
   change of history a remote already has
-
-## Example Usage
 
 ```
 /next --init # set up or update .review/ for this stack
