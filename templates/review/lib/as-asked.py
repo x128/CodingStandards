@@ -109,7 +109,6 @@ def criteria(parts):
 def review(parts, diff):
     task = "\n\n".join(parts)
     known = list(criteria(parts))
-    names = None
     if len(known) <= BATCH and len(task.encode()) + len(diff.encode()) < LIMIT - 5000:
         prompt = ASK.format(task=task, change=diff)
         if known:
@@ -135,22 +134,6 @@ def review(parts, diff):
                     no_verdict("Incomplete verdicts. Retry the review for: "
                                + str(set(names) ^ {r["thing"] for r in rows})[:300])
                 return [dict(r, thing=targets.get(r["thing"], r["thing"])) for r in rows]
-        else:
-            requests = ask(ASK.format(task=task, change="Withheld for inventory.") +
-                           "\nOnly do step 1. Use thing for each request, where for its source "
-                           "and unanswered as provisional state.")["asked"]
-            names = [row["thing"].strip() for row in requests]
-            question = prompt + ("\nCheck these items and independently look for omissions. "
-                                 "Use each name exactly as thing, plus any missing requests. "
-                                 + json.dumps(names, ensure_ascii=False))
-            if names and len(names) <= BATCH and len(question.encode()) <= LIMIT:
-                rows = ask(question)["asked"]
-                actual = [r["thing"].strip() for r in rows]
-                missing = [n for n in names if actual.count(n) < names.count(n)]
-                if missing:
-                    no_verdict("Incomplete verdicts. Retry the review for: " + str(missing)[:300])
-                return rows
-
     with tempfile.TemporaryDirectory(dir=".") as folder:
         # A killed reader can leave files behind. Keep them out of ordinary git add.
         (pathlib.Path(folder) / ".gitignore").write_text("*\n")
@@ -165,20 +148,28 @@ def review(parts, diff):
         task = data("task.txt", task, 18000)
         files = "\n".join(line for line in diff.splitlines() if line.startswith("diff --git "))
         change = data("change.diff", diff, 0) + "\nFiles: " + data("files.txt", files, 6000)
-        # Expanding an inline question can require batches. Preserve every request
-        # the inventory already identified, including bans outside the criteria.
-        items = names
-        if items is None:
-            inventory = ASK.format(task=task, change="Withheld for inventory.")
-            inventory += ("\nOnly do step 1. List requests in other, excluding criteria already "
-                          "listed below. Read any referenced task file before answering.\n"
-                          + data("known.json", json.dumps(known), 12000))
-            items = known + ask(inventory, INVENTORY)["other"]
+        inventory = ASK.format(task=task, change="Withheld for inventory.")
+        inventory += ("\nOnly do step 1. List requests in other, excluding criteria already "
+                      "listed below. Read any referenced task file before answering.\n"
+                      + data("known.json", json.dumps(known), 12000))
+        items = known + ask(inventory, INVENTORY)["other"]
+        # A separate reader checks the obligations without seeing the implementation.
+        # A single sentence can require several outcomes or constrain several components.
+        for index, source in enumerate(parts):
+            check = ASK.format(task=data(f"source-{index}", source, 18000),
+                               change="Withheld for inventory.")
+            check += ("\nOnly do step 1 for this source. Treat check reports as evidence, "
+                      "not new requests. Read referenced files. Compare each obligation with "
+                      "the inventory below, including constraints across components. Return "
+                      "verbatim excerpts for missing obligations in other, [] if complete.\n"
+                      + data("inventory.json", json.dumps(items, ensure_ascii=False), 14000))
+            for quote in ask(check, INVENTORY)["other"]:
+                if not quote.strip() or quote not in source:
+                    no_verdict("Cannot locate an omitted requirement. Retry with explicit criteria.")
+                if quote not in items:
+                    items.append(quote)
         if not items or any(not item.strip() for item in items):
             no_verdict("Empty inventory. Check the task and retry.")
-        # A separate reader checks the inventory during its first review, without an extra call.
-        complete = dict(SCHEMA, required=["asked", "omitted"],
-                        properties=dict(SCHEMA["properties"], omitted=INVENTORY["properties"]["other"]))
         rows = []
         for start in range(0, len(items), BATCH):
             targets = {f"R{i+1}": text for i, text in enumerate(items[start:start+BATCH], start)}
@@ -186,15 +177,7 @@ def review(parts, diff):
             prompt += ("\nEvaluate only these requests. Return each ID exactly once as thing. "
                        "Use the full change file. Requests: "
                        + data("requests.json", json.dumps(targets), 18000))
-            if start == 0:
-                prompt += ("\nCompare the full inventory with the original task independently. "
-                           "In omitted give any missing requests, even if outside this batch. "
-                           "Exclude agreed deferrals. Empty only if complete. Full inventory: "
-                           + data("inventory.json", json.dumps(items), 9000))
-            result = ask(prompt, SCHEMA if start else complete)
-            if not start and result.get("omitted") != []:
-                no_verdict("Incomplete inventory. Retry with explicit criteria for: "
-                           + str(result.get("omitted"))[:300])
+            result = ask(prompt)
             answers = result["asked"]
             if len(answers) != len(targets) or {a["thing"] for a in answers} != set(targets):
                 no_verdict(f"Incomplete verdicts from R{start+1}. Retry before merging.")

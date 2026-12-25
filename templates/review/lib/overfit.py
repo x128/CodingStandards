@@ -19,6 +19,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import tempfile
 import providers
 
 ASK = """You are the gate against overfitting of a set of working rules for coding agents: texts, \
@@ -178,9 +179,20 @@ def asked_thrice(question):
     path = None if os.environ.get("OVERFIT_CMD") else providers.checkpoint(
         "overfit", question, SCHEMA, providers.claude_model())
     answers = json.loads(path.read_text()) if path and path.exists() else {}
-    with concurrent.futures.ThreadPoolExecutor(3) as pool:
-        jobs = {i: pool.submit(model, question, SCHEMA, role=f"reader {i}", identify=True)
-                for i in ("1", "2", "3") if i not in answers}
+    # Keep the original question as the checkpoint key. All three readers can
+    # inspect the complete input, with no access to the working copy needed.
+    with tempfile.TemporaryDirectory() as folder:
+        large = len(question.encode()) > 64000
+        if large:
+            (pathlib.Path(folder) / "review.txt").write_text(question)
+            question = ("Read review.txt in sections, including the complete assignment "
+                        "and change. Perform the review it specifies.")
+        with concurrent.futures.ThreadPoolExecutor(3) as pool:
+            jobs = {i: pool.submit(model, question, SCHEMA,
+                                   tools="Read,Grep" if large else "",
+                                   folder=folder if large else None,
+                                   role=f"reader {i}", identify=True)
+                    for i in ("1", "2", "3") if i not in answers}
     for i, job in jobs.items():
         if not job.exception():
             answers[i] = job.result()

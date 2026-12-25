@@ -117,14 +117,16 @@ export E2E_REPEAT_PAUSE=0
 export ASKED_ANSWER="$WORK/asked.json"
 # The stand-in accounts for the task's current criteria as well as its prose request.
 cat >"$WORK/asked.sh" <<'EOF'
-if [ ! -f .review/task.json ]; then cat "$ASKED_ANSWER"; exit; fi
-jq --slurpfile task .review/task.json '
-  .asked += [ $task[0].exit_criteria[]?
-    | select(.text and ((.verified_by // "") | test("^(regression:|after the merge:)") | not))
-    | .text ] | .asked |= (to_entries | map(
-        if (.value | type) == "object" then .value
-        else {thing: "R\(.key)", state: "done", where: "src/answer.kt:1"} end))
-  | .inventory = [.asked[].thing]' "$ASKED_ANSWER"
+jq -Rs --slurpfile reply "$ASKED_ANSWER" '
+  if contains("Withheld for inventory.") then
+    {other: (if contains("verbatim excerpts") then [] else ["the order"] end)}
+  elif contains("Evaluate only these requests.") then
+    $reply[0] | .asked[0].thing = "R1"
+  else
+    (split("Criteria: ") | last | fromjson | keys) as $ids
+    | $reply[0] | .asked += [$ids[] | {thing: ., state: "done", where: "src/answer.kt:1"}]
+    | .inventory = [.asked[].thing]
+  end'
 EOF
 export OVERFIT_CMD='sh "$(dirname "$ASKED_ANSWER")/asked.sh"'
 asked_is() {
