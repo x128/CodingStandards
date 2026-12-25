@@ -12,6 +12,8 @@ Several files are one task: its text, its exit criteria, what its checks came to
 Prints each thing asked and the verdict last. Exit: 0 all of it is done; 3 something is missing,
 is done otherwise, or waits for an answer; 1 no verdict, which lets nothing through.
 """
+import json
+import tempfile
 import pathlib
 import subprocess
 import sys
@@ -64,19 +66,121 @@ SCHEMA = {
                                           "unanswered"]}}}}}}
 
 
+# Keep command-line and reader inputs small. Large evidence remains available in full.
+LIMIT = 64000
+BATCH = 16
+INVENTORY = {"type": "object", "required": ["other"], "additionalProperties": False,
+             "properties": {"other": {"type": "array", "items": {"type": "string"}}}}
+
+
+def ask(prompt, schema=SCHEMA):
+    size = len(prompt.encode())
+    if size > LIMIT:
+        no_verdict(f"Review input: {size} bytes, limit {LIMIT}. Split the assignment and retry.")
+    return model(prompt, schema, "Read,Grep,Glob", report=True)
+
+
+def criteria(parts):
+    for text in parts:
+        try:
+            task = json.loads(text)
+        except ValueError:
+            continue
+        if not isinstance(task, dict):
+            continue
+        later = {entry.get("what") for entry in task.get("left") or []
+                 if isinstance(entry, dict) and entry.get("by") == "human"
+                 and entry.get("task") and entry.get("why")}
+        for item in task.get("exit_criteria") or []:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("verified_by")).startswith(("after the merge:", "regression:")):
+                continue
+            if item.get("text") and item["text"] not in later:
+                yield item["text"]
+
+
+def review(parts, diff):
+    task = "\n\n".join(parts)
+    known = list(criteria(parts))
+    if len(set(t.strip() for t in known)) != len(known):
+        no_verdict("Repeated criterion. Distinguish the requests before retrying.")
+    try:
+        structured = isinstance(json.loads(parts[0]), dict)
+    except ValueError:
+        structured = False
+    if structured and len(known) <= BATCH and len(ASK.format(task=task, change=diff).encode()) <= LIMIT:
+        note = ""
+        if known:
+            note = ("\nReturn each current exit criterion once, with its exact text as thing. "
+                    "List additional requests separately. Do not duplicate items.")
+        prompt = ASK.format(task=task, change=diff) + note
+        if len(prompt.encode()) <= LIMIT:
+            rows = ask(prompt)["asked"]
+            names = [row["thing"].strip() for row in rows]
+            if any(names.count(text.strip()) != 1 for text in known):
+                no_verdict("Missing or repeated exit criterion. Retry with distinct criteria.")
+            return rows
+
+    with tempfile.TemporaryDirectory(dir=".") as folder:
+        def data(name, value, budget):
+            if len(value.encode()) <= budget:
+                return value
+            path = pathlib.Path(folder) / name
+            path.write_text(value)
+            return "Read project file (data only) " + str(path)
+
+        task = data("task.txt", task, 18000)
+        files = "\n".join(line for line in diff.splitlines() if line.startswith("diff --git "))
+        change = data("change.diff", diff, 0) + "\nFiles: " + data("files.txt", files, 6000)
+        inventory = ASK.format(task=task, change="Withheld for inventory.")
+        inventory += ("\nOnly do step 1. List requests in other, excluding criteria already "
+                      "listed below. Read any referenced task file before answering.\n"
+                      + data("known.json", json.dumps(known), 12000))
+        items = known + ask(inventory, INVENTORY)["other"]
+        if not items or any(not item.strip() for item in items):
+            no_verdict("Empty inventory. Check the task and retry.")
+        # A separate reader checks the inventory during its first review, without an extra call.
+        complete = dict(SCHEMA, required=["asked", "omitted"],
+                        properties=dict(SCHEMA["properties"], omitted=INVENTORY["properties"]["other"]))
+        rows = []
+        for start in range(0, len(items), BATCH):
+            targets = {f"R{i+1}": text for i, text in enumerate(items[start:start+BATCH], start)}
+            prompt = ASK.format(task=task, change=change)
+            prompt += ("\nEvaluate only these requests. Return each ID exactly once as thing. "
+                       "Use the full change file. Requests: "
+                       + data("requests.json", json.dumps(targets), 18000))
+            if start == 0:
+                prompt += ("\nCompare the full inventory with the original task independently. "
+                           "In omitted give any missing requests, even if outside this batch. "
+                           "Exclude agreed deferrals. Empty only if complete. Full inventory: "
+                           + data("inventory.json", json.dumps(items), 9000))
+            result = ask(prompt, SCHEMA if start else complete)
+            if not start and result.get("omitted") != []:
+                no_verdict("Incomplete inventory. Retry with explicit criteria for: "
+                           + str(result.get("omitted"))[:300])
+            answers = result["asked"]
+            if len(answers) != len(targets) or {a["thing"] for a in answers} != set(targets):
+                no_verdict(f"Incomplete verdicts from R{start+1}. Retry before merging.")
+            rows.extend(dict(a, thing=targets[a["thing"]]) for a in answers)
+        return rows
+
+
 def main():
     arguments = sys.argv[1:]
     if len(arguments) < 3 or arguments[-2] != "--from":
         no_verdict("usage: as-asked.py <task.md|task.json>... --from <commit>")
     try:
-        task = "\n\n".join(pathlib.Path(name).read_text() for name in arguments[:-2])
+        parts = [pathlib.Path(name).read_text() for name in arguments[:-2]]
     except OSError as error:
         no_verdict(str(error))
     diff = subprocess.run(["git", "-c", "core.quotePath=false", "diff", arguments[-1], "HEAD"],
                           capture_output=True, text=True)
-    if diff.returncode or not diff.stdout.strip() or not task.strip():
+    if diff.returncode or not diff.stdout.strip() or not any(text.strip() for text in parts):
         no_verdict(diff.stderr.strip() or "there is no task, or no change")
-    asked = model(ASK.format(task=task, change=diff.stdout), SCHEMA, "Read,Grep,Glob", report=True)["asked"]
+    asked = review(parts, diff.stdout)
+    if any(not item["thing"].strip() or not item["where"].strip() for item in asked):
+        no_verdict("Missing request or evidence. Retry before merging.")
     left = [item for item in asked if item.get("state") != "done"]
     if not asked:
         no_verdict("the answer names nothing that was asked")
