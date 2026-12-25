@@ -86,7 +86,9 @@ class NoVerdict(SystemExit):
 
 def no_verdict(why):
     print(f"NO VERDICT — {why}", file=sys.stderr)
-    raise NoVerdict(1)
+    error = NoVerdict(1)
+    error.quota = isinstance(why, providers.Quota)
+    raise error
 
 
 def provider():
@@ -158,7 +160,7 @@ def model(question, schema, tools="", folder=None, *, report=False, role="indepe
                                       role, report=report)
         return result if identify else result[1]
     except (OSError, ValueError, RuntimeError, TypeError, AssertionError) as error:
-        no_verdict(str(error))
+        no_verdict(error)
 
 
 def stopped_by(answer):
@@ -204,7 +206,7 @@ def main():
     try:
         issue, *diff = [pathlib.Path(name).read_text() for name in sys.argv[1:]]
     except OSError as error:
-        no_verdict(str(error))
+        no_verdict(error)
     if not issue.strip() or diff and not diff[0].strip():
         no_verdict("there is nothing to read")
     answer = asked_thrice(ASK.format(
