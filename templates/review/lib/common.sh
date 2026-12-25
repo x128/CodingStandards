@@ -2047,18 +2047,51 @@ pull_request_outside_scope() {
       done
 }
 
+# Keep each file a separate JSON stream. One unfinished record must never absorb
+# the next. Split a failed batch before emitting anything from it.
+review_batch() {
+  local id="$1" rows half file
+  local -a inputs=()
+  shift
+  local filter='select(.task == $id and .kind != "autotests")
+    | {time: (.time // 0), run: ($file | rtrimstr("/meta.json"))}'
+  if [ "$#" -eq 1 ]; then
+    jq -c --arg id "$id" --arg file "$1" "$filter" "$1" 2>/dev/null
+    return
+  fi
+  for file in "$@"; do inputs+=(--slurpfile "$file" "$file"); done
+  if rows="$(jq -cn --arg id "$id" "${inputs[@]}" '
+    $ARGS.named | del(.id) | to_entries[] | .key as $file | .value[] |
+    '"$filter" 2>/dev/null)"; then
+    [ -z "$rows" ] || printf '%s\n' "$rows"
+  else
+    half=$(($# / 2))
+    review_batch "$id" "${@:1:half}" || :
+    review_batch "$id" "${@:half+1}"
+  fi
+}
+
 # The review runs of a task, oldest first by the time each records, one folder per line. A
 # folder of a landing (land-*), of /qa (qa-*) or of the autotests is no review run. One made before
 # the autotests were apart from the review (no `kind`) is, whatever ended it.
 review_runs_of() {
-  local meta
-  for meta in .review/runs/*/meta.json; do
-    [ -f "$meta" ] || continue
-    case "$meta" in .review/runs/land-*|.review/runs/qa-*) continue ;; esac
-    jq -c --arg id "$1" --arg run "${meta%/meta.json}" \
-      'select(.task == $id and .kind != "autotests") | {time: (.time // 0), run: $run}' \
-      "$meta" 2>/dev/null
-  done | jq -sr 'sort_by(.time) | .[].run'
+  local meta last=no status=0
+  local -a batch=()
+  {
+    for meta in .review/runs/*/meta.json; do
+      last=no
+      [ -f "$meta" ] || continue
+      case "$meta" in .review/runs/land-*|.review/runs/qa-*) continue ;; esac
+      if [ "${#batch[@]}" -eq 128 ]; then
+        review_batch "$1" "${batch[@]}" || :
+        batch=()
+      fi
+      last=yes
+      batch+=("$meta")
+    done
+    if [ "${#batch[@]}" -gt 0 ]; then review_batch "$1" "${batch[@]}" || status=$?; fi
+    if [ "$last" = yes ]; then return "$status"; fi
+  } | jq -sr 'sort_by(.time) | .[].run'
 }
 
 # The newest run of the autotests of a task, or with an empty id of work with no task.
