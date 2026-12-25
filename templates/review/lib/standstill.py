@@ -83,7 +83,7 @@ def check(call):
         return
     pending = work = running = ongoing = False
     last = prompt = previous = ""
-    limited = False
+    limited = told = False
     for row in records(call["transcript_path"]):
         kind = row.get("type")
         payload = row.get("payload", {})
@@ -91,6 +91,9 @@ def check(call):
         content = msg.get("content", [])
         if kind == "event_msg" and payload.get("type") == "user_message":
             prompt = payload.get("message", "")
+        if kind == "user" and REMINDER in str(content):
+            told = True
+            continue
         if kind == "user" and isinstance(content, str) and not row.get("isMeta"):
             if not content.startswith(("<", "[", "This session is being")):
                 prompt = content
@@ -102,6 +105,7 @@ def check(call):
                 prompt = text
         if prompt != previous:
             previous = prompt
+            told = False
             if re.search(r"(?i)^(please |сделай |do )?(only|a single|just this|только|лишь)\b", prompt):
                 limited, ongoing = True, False
             elif re.search(r"(?i)\b(keep (working|improving|iterating)|until done|"
@@ -124,7 +128,7 @@ def check(call):
                 work = True
                 if part["name"] == "TodoWrite":
                     pending = any(t["status"] == "pending" for t in part["input"]["todos"])
-    if REMINDER in prompt or re.search(
+    if told or REMINDER in prompt or re.search(
             r"(?i)^\s*(please |давай )?(pause|stop|hold off|пауза|остановись|стоп|подожди)\b", prompt):
         return
     answer = call.get("last_assistant_message") or last

@@ -9959,6 +9959,9 @@ line 60 user "Keep improving the open items in parallel"
 echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit"}]}}' >>session.jsonl
 still Stop "First batch done."
 says "a batch does not finish continuing work without a tracker" "Check unfinished" still.log
+line 20 told "Check unfinished assignments before ending this turn."
+still Stop "Capacity is still full."
+holds "the hook already asked about the same assignment" [ ! -s still.log ]
 line 10 user "Pause now"
 still Stop "Paused."
 holds "the user can stop it" [ ! -s still.log ]
