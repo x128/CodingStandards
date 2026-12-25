@@ -27,11 +27,10 @@ rights in CodingStandards.
 
 ### The loop
 
-At handoff, resumption and before reporting, waiting or ending a turn, check requests, plan, tracker
-and open PRs. Record assignments, dependencies and how to resume. Fill available capacity with
-authorized independent work in separate copies. Keep requested parallelism across batches. A status
-reply or iteration count ends no assignment. Only dependent work waits. Respect pauses, scope and
-acceptance gates.
+On handoff, resumption and before reporting, waiting or stopping, reconcile requests, plan, tracker
+and PRs. Record dependencies and next steps. Refill requested parallel slots in separate copies.
+Only dependent work waits. Respect scope, pauses and acceptance gates across batches and side
+questions.
 
 Answer questions, fix typos, rename and honor explicit "skip the review" requests directly. Commit
 finished work on request per "Who writes to git", without a new task. Run other tasks through the
@@ -170,12 +169,9 @@ one line in `.review/decisions/escalations.jsonl`; at the pull request levels po
 Report only at completion. Handle every stop yourself (`The loop goes on: …`) except
 `For the user, <why>: <action>`. With or without a script, involve the user only for:
 
-- **What should be**, where it is written nowhere — no requirement, exit criterion or case of
-  `qa/test-cases.md` says it — or two of them disagree, and the reasonable answers differ noticeably
-  in what the user gets. One reasonable answer is no question: take it, write it where it belongs,
-  say it in the report. A behaviour that is written is no question: a defect against it is fixed, or
-  goes to a task (step 7). The look and place of an element a licence or a store demands is never
-  one answer.
+- **What should be**, when requirements, exit criteria and `qa/test-cases.md` conflict or leave
+  materially different answers. Take, record and report the sole reasonable answer. Fix or track
+  deviations (step 7). A licence or store mandate leaves appearance and placement open.
 - **Beyond what was agreed**: a scope the task did not have, or what cannot be undone — a file
   outside the scope that widens what the task covers, a library the plan does not name, a merge
   missing an owed legacy check (step 7). Recommend checks serving the main goal. While a test that

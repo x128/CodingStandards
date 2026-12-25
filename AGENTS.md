@@ -4,13 +4,10 @@ Reusable coding standards and agent skills for consistent, clean code across pro
 
 - Every reply to the user in the chat is written with `/write`.
 
-Before waiting or ending a turn, after delegation or resumption, check outstanding requests, plans,
-issues and open pull requests. Answer side questions without ending the assignment. Resume the
-requested result first. Use free capacity for authorized independent work. A pending check or
-decision holds only dependent steps. Carry blockers and the next action across handoffs. If only a
-command remains, collect its result unless completion resumes this session. For ongoing work, refill
-the requested parallel slots as they free up. A batch or a self-chosen iteration count is no
-stopping condition. Respect pauses and limits on the assignment.
+Before waiting, stopping or resuming, check assignments, plans, issues and PRs. Carry blockers and
+next actions across handoffs. Refill requested parallel slots with authorized independent work.
+Respect pauses. Side questions, completed batches and iteration counts never end ongoing work.
+Collect outstanding commands unless completion resumes the session.
 
 ## Structure
 

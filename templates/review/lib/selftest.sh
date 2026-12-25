@@ -9957,6 +9957,56 @@ holds "installing twice keeps user hooks" python3 "$lib/standstill.py" --install
 holds "one added hook, unchanged permissions" jq -e \
   '(.hooks.Stop|length)==2 and .permissions.allow==["Read"]' .claude/settings.json
 holds "Codex gets its own check" jq -e '.hooks.Stop|length==1' .codex/hooks.json
+(
+  cd "$lib" && python3 -B - <<'PYTHON'
+import contextlib, io, json, os, tempfile
+import standstill
+with tempfile.TemporaryDirectory() as work:
+    os.chdir(work)
+    def check(expected, prompts, status=None, reply="Done.", padding=0):
+        rows = [dict(type="user", message=dict(content=text)) for text in prompts]
+        if padding:
+            rows.append(dict(type="event", data="x"*padding))
+        if status:
+            part = dict(type="tool_use", name="TodoWrite", input=dict(todos=[dict(status=status)]))
+            rows.append(dict(type="assistant", message=dict(content=[part])))
+        with open("test.jsonl","w") as log:
+            for row in rows:
+                print(json.dumps(row), file=log)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            standstill.check(dict(transcript_path="test.jsonl", last_assistant_message=reply))
+        assert bool(out.getvalue()) == expected, prompts
+
+    check(False, ["Fix the header and footer"], "completed")
+    check(False, ["Fix typo"], reply="Nothing is blocked by this.")
+    check(False, ["Do #1, #2"], "completed")
+    check(False, ["Pause"], padding=4100000)
+    check(False, ["Keep working", "Stop."])
+    check(True, ["Can you finish T-001 and T-002?"])
+    check(True, ["Stop asking me and keep working on all tasks"])
+    check(True, ["Pause", "Implement login"], "pending")
+    check(True, ["Keep improving until done", "Status?"], "completed")
+    check(False, ["Keep working", "Pause", "Status?"], "pending")
+    with open("TASK_TRACKER.md","w") as f:
+        print("### T-001: A\n- **Status**: done\n### T-002: B\n- **Status**: to-do", file=f)
+    check(False, ["Do T-001, not T-002"], "completed")
+    check(True, ["Do T-002"])
+PYTHON
+) || fail_setup "check the scope of a stop"
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"TodoWrite","input":{"todos":[{"status":"completed"}]}}]}}' >closed-plan
+echo '{"type":"user","toolUseResult":{"queuedForAgent":true}}' >handoff
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"TodoWrite","input":{"todos":[{"status":"pending"}]}}]}}' >session.jsonl
+line 8 user "Pause"
+line 7 user "Thanks"
+still Stop "Paused."
+holds "an acknowledgement does not resume a paused plan" [ ! -s still.log ]
+cat handoff closed-plan >session.jsonl
+still Stop "Finished."
+holds "the final plan settled the handoff" [ ! -s still.log ]
+cat closed-plan handoff >session.jsonl
+still Stop "Batch finished."
+says "a prior plan cannot settle later work" "Check unfinished" still.log
+: >session.jsonl
 line 60 user "Keep improving the open items in parallel"
 echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit"}]}}' >>session.jsonl
 still Stop "First batch done."

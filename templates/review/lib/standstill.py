@@ -47,7 +47,7 @@ def records(path):
         stream.seek(start)
         if start:
             stream.readline()
-            yield {"type": "compacted"}
+            yield {"type": "truncated"}
         for line in stream:
             try:
                 row = json.loads(line)
@@ -58,18 +58,22 @@ def records(path):
 
 
 def available(assigned):
+    if not assigned:
+        return False
     file = Path("TASK_TRACKER.md")
     if not file.is_file():
-        return True
+        return len(assigned) > 1
     text = file.read_text()
-    closed = set()
+    closed, opened = set(), set()
     for section in re.split(r"(?m)^### +", text)[1:]:
         task = re.match(r"([A-Z]+-\d+):", section)
         if not task or task[1].endswith("-000"):
             continue
         if re.search(r"(?im)^- \*\*Status\*\*:.*\b(done|cancelled)\b", section):
             closed.add(task[1])
-    return bool(assigned - closed)
+        elif re.search(r"(?im)^- \*\*Status\*\*:[^\n]*(to-do|in progress)", section):
+            opened.add(task[1])
+    return bool(assigned & opened or (len(assigned) > 1 and assigned - closed))
 
 
 REMINDER = "Check unfinished assignments before ending this turn."
@@ -78,7 +82,9 @@ REMINDER = "Check unfinished assignments before ending this turn."
 def check(call):
     if call.get("stop_hook_active"):
         return
-    pending = running = ongoing = reconcile = False
+    pending = None
+    running = ongoing = reconcile = False
+    new_request = truncated = False
     prompt = previous = ""
     limited = told = paused = delegated = False
     background = set()
@@ -90,10 +96,13 @@ def check(call):
         payload = row.get("payload", {})
         msg = row.get("message", {})
         content = msg.get("content", [])
+        if kind == "truncated":
+            truncated = True
+            continue
         if (kind == "compacted" or row.get("isCompactSummary") or
                 (kind == "user" and isinstance(content, str) and content.startswith("This session is being"))):
             # Missing history is a reason to reconcile once, never a new mandate.
-            reconcile = True
+            reconcile = reconcile or not truncated
             continue
         if kind == "event_msg" and payload.get("type") == "user_message":
             prompt = payload.get("message", "")
@@ -118,9 +127,9 @@ def check(call):
                         if match and not block.get("is_error"):
                             tasks.add(match[1])
             if isinstance(content, str) and content.startswith("<task-notification>"):
-                told = False
+                delegated, told = True, False
                 background.difference_update(re.findall(r"<task-id>([^<]+)", content))
-        if kind == "user" and REMINDER in str(content):
+        if kind == "user" and isinstance(content, str) and REMINDER in content and row.get("isMeta"):
             told, delegated, reconcile = True, False, False
             continue
         if kind == "user" and isinstance(content, str) and not row.get("isMeta"):
@@ -137,19 +146,25 @@ def check(call):
                 if REMINDER in text:
                     told, delegated, reconcile = True, False, False
                     continue
-                prompt = text
+                if not text.lstrip().startswith(("# AGENTS.md instructions", "<environment_context>", "<permissions instructions>")):
+                    prompt = text
         if prompt != previous:
             previous = prompt
             # A side question preserves scope and cannot resume a paused assignment.
             request = prompt.strip().lower()
-            if re.match(r"(please |давай )?(pause|stop(?! waiting)|hold off|пауза|остановись|стоп|подожди)\b", request):
-                paused = True
+            if re.match(r"(please |давай )?(pause|stop(?! (asking|waiting)\b)|hold off|"
+                        r"пауза|остановись|стоп|подожди)\b", request):
+                paused, new_request = True, False
                 continue
             if re.match(r"(resume|continue|продолжай|возобнови)\b", request):
                 paused, told = False, False
-            if request.endswith("?") or re.match(
+            directive = re.match(r"(can|could|would) you |можешь |сможешь ", request)
+            if (request.endswith("?") and not directive) or re.match(
                     r"(status|progress|what|which|how|report|explain|статус|расскажи|объясни|сколько)\b", request):
                 continue
+            new_request = True
+            if pending is False:
+                pending = None
             tickets = set(re.findall(r"(?<!\w)(?:[A-Z]+-|#)\d+\b", prompt))
             if re.match(r"(please |сделай |do )?(only|a single|just this|только|лишь)\b", request):
                 limited, ongoing = True, False
@@ -160,7 +175,9 @@ def check(call):
                 reconcile, told = True, False
             if tickets:
                 assignments.update(tickets)
-                limited, told, paused = False, False, False
+                if available(tickets):
+                    paused = False
+                limited, told = False, False
             if re.search(
                     r"\b(keep (working|improving|iterating)|until done|"
                     r"(handle|work through|process|clear) (the )?(backlog|queue)|"
@@ -177,6 +194,8 @@ def check(call):
             if payload.get("name") == "update_plan":
                 plan = json.loads(payload["arguments"])["plan"]
                 pending = any(step["status"] in ("pending", "in_progress") for step in plan)
+                if new_request and pending:
+                    paused = False
         if kind != "assistant" or not isinstance(content, list):
             continue
         for part in content:
@@ -194,20 +213,24 @@ def check(call):
                         tasks.discard(key)
                     elif info.get("status") in ("pending", "in_progress"):
                         tasks.add(key)
-                if part["name"] == "mcp__ccd_turn__update_plan":
-                    steps = part["input"].get("plan", [])
+                if part["name"] in ("mcp__ccd_turn__update_plan", "TodoWrite"):
+                    key = "todos" if part["name"] == "TodoWrite" else "plan"
+                    steps = part["input"].get(key, [])
                     pending = any(t.get("status") in ("pending", "in_progress") for t in steps)
-                if part["name"] == "TodoWrite":
-                    pending = any(t["status"] in ("pending", "in_progress") for t in part["input"]["todos"])
+                    if new_request and pending:
+                        paused = False
+                    # A closed plan can settle earlier handoffs, never a later one.
+                    if not pending:
+                        delegated = False
     if paused or told or REMINDER in prompt:
         return
     # Whether a slot is usable is the agent's decision. A report need not
     # contain a question or use any particular word for waiting.
-    queued = ongoing or (len(assignments) > 1 and available(assignments))
-    # A reported wait can outlive the transcript window and any native task list.
-    waiting = re.search(r"(?i)\b(waiting for|waiting on|blocked by|жду|жд[её]м|ожидаю)\b",
-                        call.get("last_assistant_message") or "")
-    if delegated or pending or running or background or tasks or creates or (not limited and (queued or waiting or reconcile)):
+    # Finishing one plan cannot end an ongoing mandate. A completed plan does
+    # outweigh weak hints, such as a compound request or references to other tickets.
+    queued = ongoing or (pending is None and (reconcile or available(assignments)))
+    if (pending or running or background or tasks or creates or
+            delegated or (not limited and queued)):
         print(json.dumps({"decision": "block", "reason": REMINDER +
               " Check the user's actual scope, current plan, unfinished delivery and free capacity."
               " Resume the requested result first. If blocked, start a different authorized step"
