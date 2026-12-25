@@ -4,11 +4,11 @@ Reusable coding standards and agent skills for consistent, clean code across pro
 
 - Every reply to the user in the chat is written with `/write`.
 
-For ongoing queues, retain the outcome in the session plan. Use native Goal when requested and
-available. Read the assigned queue and comments once. Before assigning or stopping and during long
-waits, read only changes. Reassess impact even without labels. Give new blockers the next free slot.
-Keep running work. A failed read leaves the queue unknown. Continue after reports and side questions
-within scope, pauses and acceptance limits.
+Track an assigned queue’s outcome in the plan or requested native Goal. Before dispatch or
+completion and during long waits, refresh issues and comments. Read open PRs and reviews separately
+in the project repository. Retry gaps without declaring the queue empty. Rank ready work by priority
+and impact, including unlabelled blockers. Resume after reports and side questions. Pause only work
+a decision affects. Continue verified independent tasks.
 
 ## Structure
 
@@ -52,14 +52,12 @@ CodingStandards/
 Only the language standards and `gates.sh` and `e2e.sh` of `templates/review/project/` know a
 project's language.
 
-This repo is consumed as a submodule at `CodingStandards/`. Templates are split by ownership:
-`templates/review/lib/` runs from the submodule and is never copied or edited by host projects;
-`templates/review/project/` and `templates/agents/` are copied out into `.review/`, and into
-`.claude/agents/` and `.claude/` (`agents.conf`), and belong to the host project from then on, as
-does `qa/test-cases.md`, written in the form of `templates/qa/`. When adding to `templates/`, decide
-which side a file is on — shared and identical everywhere, or project-specific. A template that is
-copied out keeps its name and its place in the project: `update.sh` carries a file by its name, and
-a renamed one reaches the project as a blank copy beside the project's own file.
+Projects use this submodule at `CodingStandards/`. Run shared scripts there. Hosts never copy or
+edit anything in `templates/review/lib/`. Hosts own the copies of `templates/review/project/` in
+`.review/`, `templates/agents/` in `.claude/agents/`, `agents.conf` in `.claude/` and
+`qa/test-cases.md` following `templates/qa/`. Decide whether each addition to `templates/` is shared
+unchanged or project-specific. Keep copied templates’ names and locations stable. `update.sh` uses
+names, so renaming installs a blank copy beside the project’s own file.
 
 ## Handling Review Feedback
 

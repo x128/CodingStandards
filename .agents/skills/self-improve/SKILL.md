@@ -30,9 +30,14 @@ unfinished independent step in a fresh authorized `EVAL_FALLBACK` session. Witho
 progress and name an available authorized client for `EVAL_PROVIDER`. Restart paired trials together
 (§5).
 
-- Find the private repository and open issues with `templates/review/lib/standards-issue.sh`. On
-  failure stop and ask which repository. Change nothing without one. File any missing issue first
-  through `/reflect`.
+- Run `templates/review/lib/standards-issue.sh` for the private repository and open issues.
+  Pass a number for details. Change nothing without that repository. Ask for missing names only.
+  Retry failed reads. File missing issues through `/reflect` before editing.
+- For queues use `--changes FILE` privately outside Git. Read open PRs separately. Use `wait` for
+  hints only. Read open issues and comments, then changes including closures. Inspect pending IDs
+  in `FILE` under `rows` and `removed`. Verify authorship and timing of priority changes separately.
+  Retry `blocked` IDs while verified independent work proceeds. Finish only after a full read.
+  Pass the matching token after processing to acknowledge and refresh. Omit for replay on restart.
 - **Clean context.** Authors judge their own work too kindly. If this session did the failed work,
   give a fresh agent just the issue number to diagnose independently.
 - **Trace the facts.** From the issue, work records, run logs and available local history (Claude:
@@ -46,18 +51,16 @@ progress and name an available authorized client for `EVAL_PROVIDER`. Restart pa
   <issue.md>`. Add `--plan scripts` for scripts alone, `--plan texts` for instructions, even with
   scripts. Unsure? Omit the plan to prepare both. The committed change decides which must pass.
 
-Copies and runs are in a work folder outside every repository: the human names it, or it is
-`$SELF_IMPROVE_WORK`; results on another machine are copied over first. The human's decisions about
-the standards, the sources each part rests on, what was measured and what runs cost are kept in the
-private repository, current before every long run, so that another session can go on.
+Keep copies and runs outside all repositories in the human’s chosen folder or `$SELF_IMPROVE_WORK`.
+Copy remote results there first. Before every long run update the private repository with human
+decisions, sources for each part, measurements and costs so another session can continue.
 
 ### 2. One direction, and its hypothesis
 
-One direction per iteration: the one the human named, or the issue with the strongest evidence. What
-else is found about the rules on the way becomes an issue, or a comment on the one that is there,
-with the project and the quoted lines. Before anything runs, write down the lines that change (old
-and new), what should get better and the number that will show it, what must not get worse and its
-number, and which result means the change failed.
+Follow one direction per iteration, the human’s choice or the issue with the strongest evidence.
+File other findings about rules as issues or comments on existing issues, naming the project and
+quoting the lines. Before running anything record old and proposed lines, what should improve, what
+must not worsen, the numeric measure for each and what result means failure.
 
 - **The human decides** a new rule, a removed rule, anything against a decision of theirs, and
   anything they would want to see first. So is every name a person types or sees, new or left behind
@@ -164,12 +167,11 @@ finds is filed, not changed in the same run.
 
 ## Corrections of the human
 
-Restate the correction in one sentence with one case before and after; if it reads two ways, ask.
-Write the human's words and what is open into the state at once. Carry it out without losing
-information. Find the line that led to the mistake, and fix it where the agent has it in front of it
-when the same situation comes up again — `AGENTS.md`, the body of the skill called then, a line a
-script prints, an assignment; a file only linked to is not read — through the edit gates of section
-4 and the comparison of `AGENTS.md`, once the human agrees with its wording.
+Restate the correction in one sentence with a before-and-after case. Ask if ambiguous. Record the
+human’s words and open points in the state immediately. Apply the correction without loss. Trace the
+mistake to the line that caused it. Once the human agrees on wording, apply §4’s edit gates and the
+`AGENTS.md` comparison. Put the fix where the agent sees it next time, in `AGENTS.md`, the active
+skill’s body, script output or an assignment. A linked file alone goes unread.
 
 ## Sources
 

@@ -9,6 +9,13 @@
 # Usage, from a project or from the standards themselves:
 #   standards-issue.sh                           the repository, and its open issues by title
 #   standards-issue.sh <title> <body.md>         files a new issue
+#   standards-issue.sh --changes <file> [wait|<token>]
+#     Keep private state outside Git. Only a full read lets the queue finish. Full means
+#     two matching scans, not simultaneous reads. Changes after a stream's final fetch
+#     belong to the next refresh. Check the affected issue again before acting on it.
+#     During waits use "wait" for hints. With blocked IDs retry those issues and continue
+#     verified independent work. Check .changes against .rows and .removed.
+#     Pass the token after processing. Omit it after interruption to replay pending IDs.
 #   standards-issue.sh <number>                  the text of one
 #   standards-issue.sh --to <number> <body.md>   the same cause again: its whole text anew, with
 #                                                this case in it; no comment is added
@@ -38,6 +45,191 @@ repository="$(git config --get standards.issues)" || \
 seen="$(gh repo view "$repository" --json visibility -q .visibility 2>/dev/null)" \
   || stop "GitHub does not show $repository: is the name right, is gh signed in?"
 [ "$seen" != PUBLIC ] || stop "$repository is public, and an issue tells of the owner's projects"
+
+if [ "${1:-}" = --changes ]; then
+  [ "$#" -ge 2 ] && [ "$#" -le 3 ] && [ "$seen" = PRIVATE ] || halt 1 "Expected --changes <private-state-file>"
+  python3 - "$repository" "$2" "${3:-}" <<'PY' || halt 1 "Queue unknown. Retry the same read before selection."
+import fcntl, json, os, re, secrets, subprocess, sys, tempfile, time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+repo, path, mode = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
+folder = path.parent.resolve()
+path = folder / path.name
+
+
+def pages(endpoint, since):
+    url = f"repos/{repo}/{endpoint}{since}&per_page=100"
+    result = json.loads(subprocess.check_output(
+        ["gh", "api", url, "--method", "GET", "--paginate", "--slurp"], stderr=subprocess.DEVNULL))
+    if (not isinstance(result, list) or not result
+            or not all(isinstance(p, list) and len(p) <= 100 for p in result)
+            or any(len(p) != 100 for p in result[:-1])):
+        raise ValueError
+    # A full last page cannot prove that pagination reached the end. Reject additional
+    # records instead of extending a possibly inconsistent scan in a retry loop.
+    if len(result[-1]) == 100:
+        tail = subprocess.check_output(["gh", "api", f"{url}&page={len(result) + 1}",
+                                        "--method", "GET"], stderr=subprocess.DEVNULL)
+        if json.loads(tail) != []:
+            raise ValueError
+    return (row for page in result for row in page)
+
+
+def details(item, issue=False):
+    try:
+        row = dict(body=item["body"], updated=item["updated_at"])
+        if not isinstance(row["body"], (str, type(None))) or not isinstance(row["updated"], str):
+            raise ValueError
+        if issue:
+            if (item["state"] not in ("open", "closed") or not isinstance(item["title"], str)
+                    or not isinstance(item["labels"], list)):
+                raise ValueError
+            row.update(state=item["state"], title=item["title"],
+                       labels=sorted(label["name"] for label in item["labels"]))
+            if not all(isinstance(label, str) for label in row["labels"]):
+                raise ValueError
+        row["author"] = (item.get("user") or {}).get("login")
+        row["created"] = item.get("created_at")
+        if not all(isinstance(row[field], (str, type(None))) for field in ("author", "created")):
+            raise ValueError
+        return row
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return dict(error="Unreadable issue or comment", raw=item)
+
+
+def read(since="", confirm=False, initial=None):
+    # Confirm in reverse order so a closure during either comment fetch is visible.
+    endpoint = "issues/comments?sort=created&direction=asc"
+    comments = pages(endpoint, since) if confirm else None
+    rows, pulls, counts, found = {}, set(), {}, {}
+    for issue in pages("issues?state=all&sort=created&direction=asc", since):
+        number = issue["number"]
+        if type(number) != int or number < 1 or str(number) in rows or number in pulls:
+            raise ValueError
+        if "pull_request" in issue:
+            pulls.add(number)
+            continue
+        rows[str(number)] = details(issue, issue=True)
+        if not since:
+            counts[number] = issue.get("comments")
+    if initial is not None:
+        # Remember open IDs before the first comment fetch, even if confirmation fails.
+        opened = {k for k, row in rows.items() if row.get("state") == "open"}
+        if opened - initial:
+            initial.update(opened)
+            save(started, dict(queue_start=repo, ids=sorted(initial)))
+    for comment in comments if confirm else pages(endpoint, since):
+        number = int(comment["issue_url"].rsplit("/", 1)[1])
+        if number in pulls:
+            continue
+        key = f'{number}/{comment["id"]}'
+        if ((not since and str(number) not in rows) or key in rows
+                or type(comment["id"]) != int or comment["id"] < 1):
+            raise ValueError
+        rows[key] = details(comment)
+        found[number] = found.get(number, 0) + 1
+    for number, total in counts.items():
+        seen = found.get(number, 0)
+        if type(total) != int or total != seen:
+            row = rows[str(number)]
+            row.update(error="Check comment count", expected=total, received=seen)
+    return rows
+
+
+started = path.with_name("." + path.name + ".initial")
+
+
+def save(destination, data):
+    with tempfile.NamedTemporaryFile(dir=folder, mode="w", delete=False) as out:
+        json.dump(data, out)
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(out.name, destination)
+
+
+def refresh():
+    if (folder.stat().st_uid != os.getuid() or folder.stat().st_mode & 0o077 or path.is_symlink()
+            or any((p / ".git").exists() or (p / "HEAD").exists() and (p / "objects").is_dir()
+                   for p in (folder, *folder.parents))
+            or not re.fullmatch(r"[\w.-]+/[\w.-]+", repo)):
+        raise ValueError
+    lock = os.open(folder, os.O_RDONLY)
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    old = json.loads(path.read_text()) if path.exists() else dict(repo=repo, rows={}, changes=[])
+    before, changes = old["rows"], old["changes"]
+    if (old["repo"] != repo or not isinstance(before, dict) or not isinstance(changes, list)
+            or not all(re.fullmatch(r"[1-9][0-9]*(/[1-9][0-9]*)?", k) for k in [*before, *changes])):
+        raise ValueError
+    token = old.get("token")
+    if token is not None and not re.fullmatch("[0-9a-f]{32}", token):
+        raise ValueError
+    if mode and mode != "wait":
+        if mode != token:
+            raise ValueError
+        changes = []
+    # Only an advisory poll can skip a full scan. Overlap the last server timestamp.
+    if mode == "wait" and before and token and not old.get("blocked") and 0 <= time.time() - old["checked"] < 300:
+        latest = max(row["updated"] for row in before.values())
+        start = datetime.strptime(latest, "%Y-%m-%dT%H:%M:%SZ") - timedelta(seconds=1)
+        hints = read(start.strftime("&since=%Y-%m-%dT%H:%M:%SZ"))
+        if all(before.get(key) == row for key, row in hints.items()):
+            return dict(full=False, token=token, changes=changes, removed=old.get("removed", []))
+
+    initial = None
+    if not token:
+        if started.is_symlink():
+            raise ValueError
+        initial = set()
+        if started.exists():
+            record = json.loads(started.read_text())
+            if (record["queue_start"] != repo or not isinstance(record["ids"], list)
+                    or not all(re.fullmatch("[1-9][0-9]*", k) for k in record["ids"])):
+                raise ValueError
+            initial.update(record["ids"])
+    rows = read(initial=initial)
+    if rows != read(confirm=True, initial=initial):
+        raise ValueError
+    # Do not infer removals from a known gap. A later complete read will settle them.
+    for key in before.keys() - rows.keys():
+        if rows.get(key.partition("/")[0], {}).get("error") == "Check comment count":
+            rows[key] = before[key]
+    # Keep closed history locally. Later changes on closed issues still count.
+    blocked = [k for k, row in rows.items() if "error" in row]
+    pending = set(changes) | set(blocked)
+    for k in rows.keys() | before.keys() | (initial or set()):
+        issue = k.partition("/")[0]
+        if initial is not None and issue not in initial and rows.get(issue, {}).get("state") == "closed":
+            continue
+        if (k not in rows or rows.get(k) != before.get(k) or
+                before.get(issue, {}).get("state") == "closed" and
+                rows.get(issue, {}).get("state") == "open"):
+            pending.add(k)
+
+    def order(k):
+        number, _, comment = k.partition("/")
+        row = rows.get(k, before.get(k, {}))
+        return int(number), bool(comment), row.get("created") or "", int(comment or 0)
+
+    status = dict(full=not blocked, token=secrets.token_hex(16), changes=sorted(pending, key=order))
+    if blocked:
+        status["blocked"] = sorted(blocked, key=order)
+    removed = [k for k in status["changes"] if k not in rows]
+    if removed:
+        status["removed"] = removed
+    save(path, dict(status, repo=repo, rows=rows, checked=time.time()))
+    if initial:
+        started.unlink(missing_ok=True)
+    return status
+
+
+try:
+    print(json.dumps(refresh()), flush=True)
+except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, subprocess.CalledProcessError):
+    sys.exit(1)
+PY
+  exit 0
+fi
 
 usage="usage: standards-issue.sh [<number> | [--to <number> | --close <number> | <title>] <file.md>]"
 case "$#" in
