@@ -1,4 +1,5 @@
 """Offline regression tests. Run python3 tools/evals/test_providers.py."""
+import io
 import json
 import os
 import pathlib
@@ -11,6 +12,39 @@ from unittest.mock import patch
 import evals
 import overfit
 import codex_eval
+
+
+def attempt(root, provider, failure, *options):
+    """Run one offline comparison in a fresh process with only the files from the last."""
+    import unseen
+
+    def git(command, *args):
+        if command == "rev-parse":
+            return {"--git-common-dir": ".", "HEAD": "head", "HEAD^{tree}": "tree"}[args[0]]
+        return {"status": "", "merge-base": "base", "diff": "AGENTS.md", "log": "10",
+                "ls-tree": "AGENTS.md", "show": "unchanged"}[command]
+
+    def records(client=None):
+        return root / (client or overfit.provider())
+
+    with patch.object(unseen, "ROOT", root), patch.object(unseen, "git", git), \
+            patch.object(unseen, "unseen_folder", records), patch("sys.stderr", io.StringIO()) as errors, \
+            patch("sys.stdout", io.StringIO()), patch.object(subprocess, "Popen", side_effect=AssertionError), \
+            patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")), \
+            patch.object(unseen, "write_set", side_effect=AssertionError), \
+            patch.object(unseen, "of_texts_right") as compare:
+        reason = overfit.providers.Quota("exhausted") if failure == "quota" else failure
+        compare.side_effect = lambda *args: overfit.no_verdict(reason)
+        argv = ["unseen", str(root / "sample.public.json"), "--provider", provider, *options]
+        with patch("sys.argv", argv):
+            try:
+                unseen.main()
+            except overfit.NoVerdict:
+                if compare.called:
+                    compare.assert_called_once()
+                    return compare.call_args.args[0]
+                return errors.getvalue()
+        raise AssertionError("an incomplete comparison passed")
 
 
 class Evaluations(unittest.TestCase):
@@ -202,6 +236,53 @@ class Evaluations(unittest.TestCase):
             codex_eval.ordered_items(events)
         items = codex_eval.ordered_items(events + [event("completed", "edit")])
         self.assertEqual(["edit", "read"], [item["id"] for item in items])
+
+    def test_comparison_inputs_before_dispatch(self):
+        import unseen
+        brief = self.root / "sample.public.json"
+        with patch.object(unseen, "evaluate") as dispatch, patch("sys.stderr", io.StringIO()):
+            for contents in (None, "{}", '{"cause": "x", "behaviour": "y", "criteria": ""}'):
+                if contents is not None:
+                    brief.write_text(contents)
+                with patch("sys.argv", ["unseen", "--write", str(brief)]), self.assertRaises(SystemExit):
+                    unseen.main()
+            dispatch.assert_not_called()
+            brief.write_text(json.dumps(dict(cause="a", behaviour="b", criteria="c")))
+            with patch("sys.argv", ["unseen", "--write", str(brief)]):
+                unseen.main()
+            args, staged, original = dispatch.call_args.args
+            self.assertTrue(args.public and args.write and staged != original)
+            with patch("sys.argv", ["unseen", "--private-inputs", str(brief)]):
+                unseen.main()
+            self.assertFalse(dispatch.call_args.args[0].public)
+
+    def test_interrupted_comparison(self):
+        import unseen
+        brief = self.root / "sample.public.json"
+        brief.write_text(json.dumps(dict(cause="a", behaviour="b", criteria="c")))
+        location = unseen.scope(self.root / "claude/public", brief, "base", False)
+        location.mkdir(parents=True)
+        cases = location / "sample.public.0.json"
+        cases.write_text("[]")
+        os.utime(cases, (1, 1))
+
+        import concurrent.futures
+        import multiprocessing
+
+        def run(*args):
+            with concurrent.futures.ProcessPoolExecutor(
+                    max_workers=1, mp_context=multiprocessing.get_context("spawn")) as session:
+                return session.submit(attempt, self.root, *args).result(timeout=30)
+
+        transfer = ("codex", "ordinary failure", "--cases-from", "claude")
+        self.assertIn("trial records", run("claude", "failure", "--why"))
+        self.assertEqual(run("claude", "transfer denied"), cases)
+        self.assertIn("requires confirmed quota", run(*transfer))
+        self.assertIsInstance(run("claude", "quota"), pathlib.Path)
+        received = run(*transfer)
+        self.assertTrue(received.is_relative_to(self.root / "codex/public"))
+        self.assertEqual(received.read_text(), cases.read_text())
+        self.assertFalse(list((self.root / "unseen").rglob("tree")))
 
     def test_bad_boolean_never_counts_as_votes(self):
         import unseen
