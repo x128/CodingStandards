@@ -9996,6 +9996,15 @@ line 9 told "Check unfinished assignments before ending this turn."
 line 8 user "Status?"
 still Stop "Complete."
 holds "the delegated work was checked once" [ ! -s still.log ]
+line 10 user "Deliver T-002"
+line 9 user "Also fix T-003"
+still Stop "First one in review."
+says "tickets from separate requests stay assigned" "Check unfinished" still.log
+: >session.jsonl
+line 10 user "Fix the labels and run tests"
+still Stop "Waiting for a simulator."
+says "a device wait needs a scope check even without IDs" "Check unfinished" still.log
+: >session.jsonl
 line 10 user "Deliver T-002 and T-003"
 echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit"}]}}' >>session.jsonl
 line 10 assistant "One delivered, one pending."

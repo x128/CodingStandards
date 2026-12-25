@@ -133,7 +133,7 @@ def check(call):
             previous = prompt
             # A side question preserves scope and cannot resume a paused assignment.
             request = prompt.strip().lower()
-            if re.match(r"(please |давай )?(pause|stop|hold off|пауза|остановись|стоп|подожди)\b", request):
+            if re.match(r"(please |давай )?(pause|stop(?! waiting)|hold off|пауза|остановись|стоп|подожди)\b", request):
                 paused = True
                 continue
             if re.match(r"(resume|continue|продолжай|возобнови)\b", request):
@@ -145,14 +145,17 @@ def check(call):
             if re.match(r"(please |сделай |do )?(only|a single|just this|только|лишь)\b", request):
                 limited, ongoing = True, False
                 assignments.clear()
-            elif len(tickets) > 1 or re.search(
+                continue
+            if tickets:
+                assignments.update(tickets)
+                limited, told = False, False
+            if re.search(
                     r"\b(keep (working|improving|iterating)|until done|"
                     r"(handle|work through|process|clear) (the )?(backlog|queue)|"
                     r"(all|remaining) (open )?(tasks|issues|tickets)|все (открытые )?задачи|"
                     r"не останавлива\w*|продолжай улучш\w*|"
                     r"(many|more|много|ещ[её]) (iterations|итераци\w*))\b", request):
-                assignments = tickets
-                limited, ongoing, told, paused = False, len(tickets) < 2, False, False
+                limited, ongoing, told, paused = False, True, False, False
         if kind == "response_item" and payload.get("type") == "custom_tool_call":
             if payload.get("name") == "apply_patch":
                 told = False
@@ -189,7 +192,10 @@ def check(call):
     # Whether a slot is usable is the agent's decision. A report need not
     # contain a question or use any particular word for waiting.
     queued = ongoing or (len(assignments) > 1 and available(assignments))
-    if delegated or pending or running or background or tasks or creates or (not limited and queued):
+    # A reported wait can outlive the transcript window and any native task list.
+    waiting = re.search(r"(?i)\b(waiting for|waiting on|blocked by|жду|жд[её]м|ожидаю)\b",
+                        call.get("last_assistant_message") or "")
+    if delegated or pending or running or background or tasks or creates or (not limited and (queued or waiting)):
         print(json.dumps({"decision": "block", "reason": REMINDER +
               " Check the user's actual scope, current plan, unfinished delivery and free capacity."
               " Resume the requested result first. If blocked, start a different authorized step"
