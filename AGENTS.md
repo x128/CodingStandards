@@ -5,9 +5,9 @@ Reusable coding standards and agent skills for consistent, clean code across pro
 - Every reply to the user in the chat is written with `/write`.
 
 For ongoing work, retain the outcome in the session plan. Use native Goal when requested and
-available. Before assigning or stopping and during long waits, check for changes to assigned tasks
-and comments. Reassess impact even without labels. Give new blockers the next free slot. Keep
-running work. A failed read leaves the queue unknown. Continue after reports and side questions
+available. Read the assigned queue and comments once. Before assigning or stopping and during long
+waits, read only changes. Reassess impact even without labels. Give new blockers the next free slot.
+Keep running work. A failed read leaves the queue unknown. Continue after reports and side questions
 within scope, pauses and acceptance limits.
 
 ## Structure

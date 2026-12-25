@@ -3,7 +3,7 @@ name: next
 description: >-
   Deliver the next task or one named by number or in words through the loop —
   work, review, focused repairs, landing and regression on the merged batch. Set up with --init.
-  For "next task", "do T-014", "continue" or full-cycle work. Set up first if needed.
+  For "next task", "do T-014", "continue" or full-cycle work.
 argument-hint: "[T-014 | what to do first]"
 hooks:
   UserPromptSubmit:
@@ -40,10 +40,10 @@ the loop. Commit finished work on request per "Who writes to git" without a task
 task, tracked or stated, through the loop. Run independent tasks in parallel in separate working
 copies.
 
-Keep ongoing goals in the session plan. Use native Goal if requested and available. Check task and
-comment changes before assigning or stopping and during waits. Judge impact regardless of labels.
-Prioritize new blockers as slots free. Failed reads leave status unknown. Respect scope, pauses and
-acceptance.
+Keep ongoing goals in the session plan. Use native Goal if requested and available. Read tasks and
+comments once, then only changes before assigning or stopping and during waits. Failed reads leave
+status unknown. Prioritize blockers by impact as slots free. Respect pauses and scope. Required
+acceptance holds all new work unless scoped.
 
 #### Who does what
 
