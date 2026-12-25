@@ -28,6 +28,9 @@ OLD_HOOK = hook_rule('python3 "$CLAUDE_PROJECT_DIR/.review/command-guard.py" || 
 HOOK = hook_rule('cd "$CLAUDE_PROJECT_DIR" && guard=.review/command-guard.py && '
                  '{ test -f "$guard" || guard=$(git rev-parse --git-path hooks/delivery-guard.py); } '
                  '&& python3 "$guard" || exit 2')
+SIMULATOR = hook_rule('cd "$CLAUDE_PROJECT_DIR" && '
+                      'CodingStandards/templates/review/lib/device.sh check-attach || exit 2',
+                      "^mcp__Claude_Code_iOS_Simulator__control$")
 COMMANDS = ("git status", "git diff", "git log", "git show", "git rev-parse", "git ls-files",
             "git switch", "git checkout", "git mv", "git rm", "git add", "git commit", "git fetch", "git push",
             "git merge", "git pull --ff-only", "git branch", "git remote -v", "git remote get-url",
@@ -40,7 +43,8 @@ COMMANDS = ("git status", "git diff", "git log", "git show", "git rev-parse", "g
             "git config --get user.name", "git config --get user.email", "gh issue view", "gh issue list", "gh run view", "gh run list")
 
 SCRIPTS = ("setup-check", "autotests", "review", "land", "publish", "pr-post", "device", "stop", "number", "standards-issue")
-PATHS = (".review/gates.sh", "CodingStandards/update.sh",
+PATHS = ("CodingStandards/templates/review/lib/batch.sh copy",
+         "CodingStandards/templates/review/lib/batch.sh tidy", ".review/gates.sh", "CodingStandards/update.sh",
          *(f"CodingStandards/templates/review/lib/{name}.sh" for name in SCRIPTS))
 READS = tuple(f"git {option} {action}" for option in ("--no-pager", "-C .", "-C CodingStandards")
               for action in ("status", "diff", "log", "show", "rev-parse"))
@@ -101,6 +105,12 @@ def write(path, content, mode):
     tmp.replace(path)
 
 
+def ios_app():
+    return "ios" in subprocess.check_output(
+        ["bash", "-c", 'LIB_DIR="$1"; . "$1/common.sh" && platforms', "check", str(LIB)],
+        text=True).splitlines()
+
+
 def problems(data, hook):
     home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home()/".claude")
     for path in (SETTINGS, Path(".claude/settings.local.json"), home/"settings.json"):
@@ -122,6 +132,8 @@ def problems(data, hook):
         missing = [r for r in rules if r not in p.get(name, [])]
         if missing:
             yield f"{SETTINGS}: missing {name} " + ", ".join(missing[:4])
+    if SIMULATOR not in data.get("hooks", {}).get("PreToolUse", []) and ios_app():
+        yield f"{SETTINGS}: missing simulator lease check"
     if HOOK not in data.get("hooks", {}).get("PreToolUse", []):
         yield f"{SETTINGS}: missing PreToolUse delivery guard"
     if not GUARD.exists() or GUARD.read_bytes() != (PROJECT/GUARD.name).read_bytes():
@@ -192,6 +204,8 @@ def main():
             hooks.remove(OLD_HOOK)
         if HOOK not in hooks:
             hooks.append(HOOK)
+        if SIMULATOR not in hooks and ios_app():
+            hooks.append(SIMULATOR)
         write(hook, (LIB/"pre-push").read_bytes(), 0o755)
         write(backup, (PROJECT/GUARD.name).read_bytes(), 0o600)
         write(GUARD, (PROJECT/GUARD.name).read_bytes(), 0o644)

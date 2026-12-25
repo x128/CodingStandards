@@ -77,6 +77,16 @@ unlock_selftest() {
 WORK="$(cd "$(mktemp -d)" && pwd -P)" || { echo "setup failed: no temporary folder"; exit 1; }
 trap 'rm -rf "$WORK" "$SELFTEST_COPY"; unlock_selftest' EXIT
 python3 -B "$STANDARDS/tools/preflight.py" "$STANDARDS" || exit 1
+python3 - "$STANDARDS/.agents/skills/qa/SKILL.md" <<'PYTHON' || exit 1
+import re, sys
+pattern = re.search(r'matcher: "([^"]+)"', open(sys.argv[1]).read()).group(1)
+for name in ("Workflow", "Agent", "Task", "mcp__Claude_Code_iOS_Simulator__control"):
+    if not re.search(pattern, name):
+        sys.exit(f"QA gate missed {name}")
+for name in ("TaskList", "TaskGet", "TaskStop", "TaskUpdate", "ListAgents"):
+    if re.search(pattern, name):
+        sys.exit(f"QA gate blocks {name}")
+PYTHON
 python3 -B "$LIB_DIR/selftest_groups.py" "$WORK" &
 worker=$!
 stop_groups() {
@@ -1771,6 +1781,15 @@ hold_by_another() {
       >"$holds/android.lock/holder" \
     || fail_setup "a hold of another copy"
 }
+# Hold until the test ends the process. A busy host can take minutes between checks.
+start_holder() {
+  python3 -c 'import os, time
+parent = os.getppid()
+while parent > 1 and os.getppid() == parent:
+    time.sleep(2)' &
+  holder_pid=$!
+  hold_by_another 600 "$holder_pid"
+}
 held_start() {
   local copy="$1" log="$2"
   shift 2
@@ -1831,9 +1850,7 @@ else
   FAILURES=$((FAILURES + 1))
 fi
 rm -f "$WORK/reviewer-ran"
-sleep 300 &
-holder_pid=$!
-hold_by_another 600 "$holder_pid"
+start_holder
 printf 'E2E_WAIT=1\nE2E_TRIES=1\n' >>.review/land.conf
 held_review "$repository" "$WORK/run.log" --again
 check "a platform still busy after E2E_WAIT is the environment's" 75 \
@@ -1917,13 +1934,13 @@ exec "%s" "$@"
 rm -f "$WORK/reviewer-ran" "$WORK/recording"
 : >"$WORK/stamps"
 JQ_GROUP="" PATH="$WORK/group-jq:$PATH" HOLD_LEASE=3 HOLD_RENEW=1 E2E_SLEEP=30 \
-  E2E_STAMPS="$WORK/stamps" held_start "$repository" "$WORK/first.log" --again
+  E2E_STAMPS="$WORK/stamps" gate_start "$repository" "$WORK/first.log"
 first_pid="$held_pid"
 arrives "$WORK/recording" || fail_setup "the run to be killed did not record its group"
 gate_pid="$(jq -r '.pid' "$holds/android.lock/holder" 2>/dev/null)"
 case "$gate_pid" in ''|*[!0-9]*) gate_pid="" ;; esac
 [ -z "$gate_pid" ] || kill -9 "$gate_pid"
-HOLD_LEASE=3 HOLD_RENEW=1 E2E_STAMPS="$WORK/stamps" held_review "$copy" "$WORK/second.log" --again
+HOLD_LEASE=3 HOLD_RENEW=1 E2E_STAMPS="$WORK/stamps" gate_wait "$copy" "$WORK/second.log"
 check "a gate killed while it records the group of its harness gives the platform back" 0 \
   "ran out — taking over" $? "$WORK/second.log"
 sleep 1
@@ -1943,7 +1960,7 @@ wait "$first_pid" 2>/dev/null
 rm -f "$WORK/reviewer-ran"
 : >"$WORK/stamps"
 JQ_GROUP=5 PATH="$WORK/group-jq:$PATH" E2E_STAMPS="$WORK/stamps" \
-  held_review "$repository" "$WORK/run.log" --again
+  gate_wait "$repository" "$WORK/run.log"
 check "a harness whose group cannot be recorded with the hold is not started" 75 \
   "android: the hold cannot be made at $holds/android.lock" $? "$WORK/run.log"
 if [ ! -s "$WORK/stamps" ] && [ ! -e "$holds/android.lock" ]; then
@@ -1974,10 +1991,10 @@ hold_by_another -5 "$gone_pid"
 rm -f "$WORK/reviewer-ran" "$WORK/reading"
 : >"$WORK/stamps"
 PATH="$WORK/until-jq:$PATH" E2E_SLEEP=3 E2E_STAMPS="$WORK/stamps" \
-  held_start "$copy" "$WORK/second.log" --again
+  gate_start "$copy" "$WORK/second.log"
 second_pid="$held_pid"
 arrives "$WORK/reading" || fail_setup "the slow run did not read the hold"
-E2E_SLEEP=3 E2E_STAMPS="$WORK/stamps" held_review "$repository" "$WORK/first.log" --again
+E2E_SLEEP=3 E2E_STAMPS="$WORK/stamps" gate_wait "$repository" "$WORK/first.log"
 first_exit=$?
 wait "$second_pid"
 second_exit=$?
@@ -2166,6 +2183,36 @@ for tool in adb xcrun; do
   printf '#!/bin/sh\necho "%s $*" >>"$DEVICE_LOG"\n' "$tool" >"$WORK/device-bin/$tool" \
     && chmod +x "$WORK/device-bin/$tool" || fail_setup "a stand-in $tool"
 done
+cat >>"$WORK/device-bin/xcrun" <<'STUB'
+if [ "${DEVICE_LOCK_DIR##*/}" = leases ]; then
+  db="$DEVICE_LOCK_DIR/devices"
+  case "$2" in
+    list) jq '{devices:{"com.apple.CoreSimulator.SimRuntime.iOS-18-0":.}}' "$db" ;;
+    create)
+      id="00000000-0000-0000-0000-00000000000$(jq length "$db")"
+      jq --arg id "$id" --arg name "$3" --arg model "$4" '. + [{udid:$id,name:$name,
+        deviceTypeIdentifier:$model,state:"Shutdown",isAvailable:true}]' "$db" >"$db.new" &&
+        mv "$db.new" "$db" && echo "$id" ;;
+    boot|shutdown)
+      state=Booted
+      if [ "$2" = shutdown ]; then
+        [ ! -e "$DEVICE_LOCK_DIR/busy" ] || exit 1
+        state=Shutdown
+      fi
+      jq --arg id "$3" --arg state "$state" '(.[]|select(.udid==$id).state)=$state' "$db" \
+        >"$db.new" && mv "$db.new" "$db" ;;
+    *) exit 1 ;;
+  esac
+  exit $?
+fi
+if [ "$*" = "simctl list devices -j" ]; then
+  if [ "${DEVICE_LOCK_DIR##*/}" = pressure ]; then
+    echo '{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-18-0":[{"udid":"outside","state":"Booted","isAvailable":true}]}}'
+    exit 0
+  fi
+  jq -n '{devices:{ios:[range(3)|{udid:("00000000-0000-0000-0000-00000000000"+tostring),state:"Booted"}]}}'
+fi
+STUB
 : >"$WORK/device.log"
 device() {
   local copy="$1" log="$2"
@@ -2173,8 +2220,66 @@ device() {
   (cd "$copy" && DEVICE_LOG="$WORK/device.log" PATH="$WORK/device-bin:$PATH" \
     exec "$LIB_DIR/device.sh" "$@") >"$log" 2>&1
 }
-held_until() { jq -r '.until' "$holds/$1.lock/holder" 2>/dev/null; }
+# A simulator started outside the registry takes a slot without becoming ours.
+printf 'LANDING=off\nE2E_WAIT=0\n' >.review/land.conf
+DEVICE_LOCK_DIR="$WORK/pressure" REVIEW_IOS_SLOTS=1 device "$repository" "$WORK/pressure.log" \
+  take ios --simulator com.apple.CoreSimulator.SimDeviceType.iPhone-16 \
+  com.apple.CoreSimulator.SimRuntime.iOS-18-0
+check "a full host leaves the simulator request waiting" 75 "busy" $? "$WORK/pressure.log"
+holds "external devices are only listed" test "$(cat "$WORK/device.log")" = "xcrun simctl list devices -j"
+# Two copies share a host. A failed shutdown keeps the lease until the watcher retries.
+leases="$WORK/leases"
+mkdir -m 700 "$leases" && echo '[]' >"$leases/devices" || fail_setup "simulator inventory"
+leased() {
+  DEVICE_LOCK_DIR="$leases" REVIEW_IOS_SLOTS=2 device "$@"
+}
+take_simulator() {
+  leased "$1" "$leases/take" take ios --simulator com.apple.CoreSimulator.SimDeviceType.iPhone-16 \
+    com.apple.CoreSimulator.SimRuntime.iOS-18-0 --minutes "$2"
+}
+holds "the first copy takes a simulator" take_simulator "$repository" 5
+cp "$copy/.review/land.conf" "$leases/saved" && cp .review/land.conf "$copy/.review/land.conf" ||
+  fail_setup "no wait for the second lease"
+holds "the second copy takes another without waiting for release" take_simulator "$copy" 5
+mv "$leases/saved" "$copy/.review/land.conf" || fail_setup "restore the second copy"
+holds "both simulators are running" jq -e 'length==2 and all(.state=="Booted")' "$leases/devices"
+holds "the first copy can renew at capacity" take_simulator "$repository" 15
+holds "only its own lease grew" jq -e --arg owner "$repository" 'length==2 and
+  any(.owner==$owner and .until > now+360) and any(.owner!=$owner and .until < now+360)' "$leases/simulators.json"
+holds "the first copy releases its own simulator" leased "$repository" "$leases/release" release ios
+holds "the second simulator is still running" jq -e 'map(.state)==["Shutdown","Booted"]' "$leases/devices"
+: >"$leases/busy"
+leased "$copy" "$leases/release" release ios
+holds "a failed shutdown is reported" test "$?" -eq 1
+holds "the failed shutdown stays with its owner" jq -e --arg owner "$copy" \
+  'any(.owner==$owner and .error)' "$leases/simulators.json"
+rm -f "$leases/busy"
+for ((tick=0; tick<60; tick++)); do
+  [ -d "$leases/ios.lock" ] || break
+  sleep 1
+done
+holds "the watcher retries shutdown" jq -e 'all(.state=="Shutdown")' "$leases/devices"
+holds "the watcher returns the platform" test ! -d "$leases/ios.lock"
+: >"$WORK/device.log"
+# An interactive attachment cannot quietly leave the queue for another simulator.
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
+attachment() {
+  printf '{"tool_input":{"action":"%s","device":"%s"}}\n' "$1" "$2" |
+    (cd "$repository" && DEVICE_LOCK_DIR="$WORK/attach" "$LIB_DIR/device.sh" check-attach) \
+      >"$WORK/attach.log" 2>&1
+}
+mkdir -p "$WORK/attach/ios.lock"
+echo '{"kind":"simulators"}' >"$WORK/attach/ios.lock/holder"
+jq -n --arg root "$(cd "$repository" && pwd -P)" \
+  '{own:{owner:$root,until:(now+90)},expired:{owner:$root,until:1},
+    other:{owner:"another",until:(now+90)}}' >"$WORK/attach/simulators.json"
+holds "interactive work keeps its leased device" attachment attach own
+holds "inspection needs no new attachment" attachment inspect own
+for target in other expired missing; do
+  attachment attach "$target"
+  check "route $target attachment to local tests" 2 "XCUITest" $? "$WORK/attach.log"
+done
+held_until() { jq -r '.until' "$holds/$1.lock/holder" 2>/dev/null; }
 rm -f "$WORK/reviewer-ran"
 : >"$WORK/stamps"
 E2E_SLEEP=3 E2E_STAMPS="$WORK/stamps" held_start "$repository" "$WORK/run.log" --again
@@ -2227,15 +2332,17 @@ check "device.sh booted records a device this copy booted" 0 \
   "── android: emulator-5558 is recorded as booted by this copy" $? "$WORK/device-booted.log"
 device "$repository" "$WORK/device-booted.log" booted android android emulator-5556
 device "$repository" "$WORK/device-booted.log" booted android android emulator-5562
-device "$repository" "$WORK/device-booted.log" booted ios ios UDID-1
+device "$repository" "$WORK/device-booted.log" booted ios ios 00000000-0000-0000-0000-000000000000
 device "$copy" "$WORK/device-booted.log" booted android android emulator-5570
 device "$repository" "$WORK/device-off.log" off android android emulator-5558
 check "device.sh off switches a device off while this copy holds its platform" 0 \
   "── android: switched off emulator-5558" $? "$WORK/device-off.log"
 says "with adb" "adb -s emulator-5558 emu kill" "$WORK/device.log"
-device "$repository" "$WORK/device-off.log" off ios ios UDID-1
-check "and a simulator" 0 "── ios: switched off UDID-1" $? "$WORK/device-off.log"
-says "with simctl" "xcrun simctl shutdown UDID-1" "$WORK/device.log"
+device "$repository" "$WORK/device-off.log" off ios ios ""
+check "an empty simulator ID cannot select every device" 1 "needs one simulator UDID" $? "$WORK/device-off.log"
+device "$repository" "$WORK/device-off.log" off ios 00000000-0000-0000-0000-000000000000
+check "and a simulator" 0 "── ios: switched off 00000000-0000-0000-0000-000000000000" $? "$WORK/device-off.log"
+says "with simctl" "xcrun simctl shutdown 00000000-0000-0000-0000-000000000000" "$WORK/device.log"
 cp "$WORK/device.log" "$WORK/device.log.before"
 for foreign in emulator-5554 emulator-5570 emulator-5558; do
   device "$repository" "$WORK/device-off.log" off android android "$foreign"
@@ -2258,19 +2365,21 @@ check "and once more there is nothing of this copy to switch off" 0 \
   "── android: this copy recorded no device as booted: nothing is switched off" $? \
   "$WORK/device-off.log"
 rm -f "$holds"/android.booted.* "$WORK/device.log.before"
+device "$repository" "$WORK/device-created.log" created ios all
+check "a group selector never names one simulator" 1 "unknown simulator" $? "$WORK/device-created.log"
 # A simulator is deleted only where this copy recorded that it created it (device.sh created).
-device "$repository" "$WORK/device-created.log" created ios UDID-MADE
+device "$repository" "$WORK/device-created.log" created ios 00000000-0000-0000-0000-000000000001
 check "device.sh created records a simulator this copy created" 0 \
-  "── ios: UDID-MADE is recorded as created by this copy" $? "$WORK/device-created.log"
-device "$copy" "$WORK/device-created.log" created ios UDID-OTHER
+  "── ios: 00000000-0000-0000-0000-000000000001 is recorded as created by this copy" $? "$WORK/device-created.log"
+device "$copy" "$WORK/device-created.log" created ios 00000000-0000-0000-0000-000000000002
 device "$copy" "$WORK/device-delete.log" delete ios
 check "delete refuses where this copy does not hold the platform" 1 \
   "nothing is deleted" $? "$WORK/device-delete.log"
 device "$repository" "$WORK/device-delete.log" delete ios
-check "device.sh delete deletes the simulators this copy created" 0 "── ios: deleted UDID-MADE" \
+check "device.sh delete deletes the simulators this copy created" 0 "── ios: deleted 00000000-0000-0000-0000-000000000001" \
   $? "$WORK/device-delete.log"
-says "with simctl" "xcrun simctl delete UDID-MADE" "$WORK/device.log"
-never_says "and never the simulator another copy created" "UDID-OTHER" "$WORK/device.log"
+says "with simctl" "xcrun simctl delete 00000000-0000-0000-0000-000000000001" "$WORK/device.log"
+never_says "and never the simulator another copy created" "00000000-0000-0000-0000-000000000002" "$WORK/device.log"
 device "$repository" "$WORK/device-delete.log" delete ios
 check "and once more there is nothing of this copy to delete" 0 \
   "── ios: this copy recorded no simulator as created: nothing is deleted" $? \
@@ -2302,9 +2411,7 @@ else
   sed 's/^/      /' "$WORK/device-release.log"
   FAILURES=$((FAILURES + 1))
 fi
-sleep 300 &
-holder_pid=$!
-hold_by_another 600 "$holder_pid"
+start_holder
 cp "$WORK/device.log" "$WORK/device.log.before"
 device "$repository" "$WORK/device-off.log" off android android emulator-5554
 check "off refuses while another holds the platform" 1 \
@@ -2351,9 +2458,7 @@ rm -rf "$holds/ios.lock" "$holds/android.lock"
 # A take that still waits is ended by a release of its own copy: the process the take recorded.
 # The take of another copy that waits for the same platform goes on, and so does the holder.
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nE2E_WAIT=120\n' >.review/land.conf
-sleep 300 &
-holder_pid=$!
-hold_by_another 600 "$holder_pid"
+start_holder
 waits_in() {
   local tenths=0
   until grep -q "android: waiting — held by" "$1" 2>/dev/null; do
@@ -2461,9 +2566,7 @@ check "and switches a device off with no hold" 0 "── android: switched off e
   "$WORK/device-off.log"
 rm -f "$WORK/device.log.before" "$WORK/reviewer-ran"
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
-sleep 300 &
-holder_pid=$!
-hold_by_another 600 "$holder_pid"
+start_holder
 rm -rf "$copy/app"
 mkdir -p "$copy/app/App.xcodeproj" && \
   printf 'SDKROOT = iphoneos;\nproductType = "com.apple.product-type.application";\n' \

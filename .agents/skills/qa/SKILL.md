@@ -7,7 +7,7 @@ description: >-
   defect got past an earlier check.
 hooks:
   PreToolUse:
-    - matcher: "Workflow|Agent|Task|mcp__Claude_Code_iOS_Simulator__.*"
+    - matcher: "^(Workflow|Agent|Task|mcp__Claude_Code_iOS_Simulator__.*)$"
       hooks:
         - type: command
           command: '"$CLAUDE_PROJECT_DIR"/CodingStandards/templates/review/lib/e2e-gate.sh check'
@@ -105,19 +105,23 @@ they check: it holds no merge and proves no failure fixed. An item that a tool o
 being checked is not checked, never after the merge, and a case of `qa/test-cases.md` is never put
 off: it is what the user sees in the app.
 
-Testers that build in the same tree, or drive the same simulator, emulator or device, work one after
-another, never at once; one whose time is spent says what it did not get to. A tester that changed a
-device setting — network, permissions, appearance, text size, rotation — sets it back before it
-ends. Before a tester boots, drives, erases or switches off a simulator, emulator or device, it
-takes the platform with `CodingStandards/templates/review/lib/device.sh take <platform>`, which
-waits while a run of the end-to-end tests, or a check of another copy of the project, is on it; it
-takes it again to keep it, records each device it boots with `device.sh booted <platform> <platform>
-<id>`, each simulator it creates with `device.sh created ios <udid>` and each process it leaves in
-the background with `stop.sh --started <pid>`, and the last tester switches off what the run booted
-with `device.sh off <platform>`, deletes what it created with `device.sh delete ios`, ends those
-processes with `stop.sh` and gives the platform back with `device.sh release <platform>`; where the
-copy does not hold it, that ends its own `take` that still waits. A device is switched off only with
-`device.sh off`, never another way, and one the run did not boot is left as it is.
+Share one build for compatible checks. Lease only for device checks. Parallelize separate copies and
+leased devices. Serialize testers sharing
+a build tree or device. Run `CodingStandards/templates/review/lib/device.sh` directly. For iOS
+use `device.sh take ios --simulator <device-type-id> <runtime-id>` and give testers its UDID,
+one per worktree. Outside devices count toward capacity. Take any free slot. On timeout report
+the gap and continue other work. For a clean start uninstall the test app, clear its test data
+and verify the reset. Keep state for upgrades. Use local XCUITest and simctl unattended.
+Attach interactively only on request. Consent may be needed.
+
+Release targeted leases before exclusive `device.sh take <platform>` for Android or untargeted
+use. Record creations (`device.sh created ios <udid>`) and boots
+(`device.sh booted <platform> <platform> <id>`). Repeat either take before expiry to extend.
+Record each process in its launching shell (`stop.sh --started $!`). End it with `stop.sh`.
+The last restores settings (network, permissions, appearance, text size, rotation) and runs
+`device.sh release <platform>` to shut down owned devices or cancel this copy’s wait. Leave
+other devices alone. Record only your own boots. If ownership is unclear, check `device.sh status`
+and use another slot.
 
 **A device of the user's own**, not one the project keeps for checks, is theirs: installing,
 recording and driving each need their yes, given for a term — this once, this session, today — that
@@ -133,8 +137,8 @@ with that scenario written beside the result.
 way; a recording shows that.
 
 - iOS: `xcrun simctl io <device> recordVideo --codec=h264 <file> &`, wait for `Recording started`,
-  touch, wait until nothing moves, then `kill -INT` the recorder and `wait` for it. Touch with the
-  session's simulator control tool where there is one, or with the project's end-to-end harness.
+  touch, wait until nothing moves, then `kill -INT` the recorder and `wait` for it. Drive touches
+  with the project's end-to-end harness. Use screen control only for explicit interactive work.
   Stop a recorder only with `INT`: one whose client is killed any other way keeps recording inside
   the simulator, and every later recording fails with "Host recording is already in progress" until
   the simulator is shut down and booted again.
