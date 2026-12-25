@@ -9980,6 +9980,12 @@ line 60 user "Only deliver this fix"
 echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit"}]}}' >>session.jsonl
 still Stop "Done. Anything else?"
 holds "a backlog alone never assigns another task" [ ! -s still.log ]
+line 10 user "Deliver T-002 and T-003"
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit"}]}}' >>session.jsonl
+line 8 assistant "Both delivered"
+line 5 user "Explain their names"
+still Stop "Two short names."
+holds "past ticket numbers do not reopen delivered work" [ ! -s still.log ]
 rm session.jsonl TASK_TRACKER.md
 notice='<task-notification>an agent has finished</task-notification>'
 ask="For the CI I wait for your word: run the sixth review?"

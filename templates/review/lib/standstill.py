@@ -98,6 +98,7 @@ def check(call):
             if isinstance(result, dict):
                 job = result.get("backgroundTaskId") or result.get("backgroundJobId")
                 if job:
+                    told = False
                     background.add(job)
             if isinstance(content, str) and content.startswith("<task-notification>"):
                 told = False
@@ -119,7 +120,10 @@ def check(call):
                 prompt = text
         if prompt != previous:
             previous = prompt
-            told = False
+            # A new question alone is not progress. A tracked job or open plan
+            # survives it, but activity and ticket numbers from old turns do not.
+            work = False
+            assignments.clear()
             assignments.update(re.findall(r"(?<!\w)(?:[A-Z]+-|#)\d+\b", prompt))
             if re.search(r"(?i)^(please |сделай |do )?(only|a single|just this|только|лишь)\b", prompt):
                 limited, ongoing = True, False
@@ -127,7 +131,7 @@ def check(call):
             elif re.search(r"(?i)\b(keep (working|improving|iterating)|until done|"
                            r"не останавлива\w*|продолжай улучш\w*|"
                            r"(many|more|много|ещ[её]) (iterations|итераци\w*))\b", prompt):
-                limited, ongoing = False, True
+                limited, ongoing, told = False, True, False
         if kind == "response_item" and payload.get("type") == "custom_tool_call":
             work = True
             if payload.get("name") == "apply_patch":
