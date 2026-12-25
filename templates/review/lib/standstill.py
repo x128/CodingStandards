@@ -84,6 +84,8 @@ def check(call):
     pending = work = running = ongoing = False
     last = prompt = previous = ""
     limited = told = False
+    background = set()
+    assignments = set()
     for row in records(call["transcript_path"]):
         kind = row.get("type")
         payload = row.get("payload", {})
@@ -91,6 +93,14 @@ def check(call):
         content = msg.get("content", [])
         if kind == "event_msg" and payload.get("type") == "user_message":
             prompt = payload.get("message", "")
+        if kind == "user":
+            result = row.get("toolUseResult")
+            if isinstance(result, dict):
+                job = result.get("backgroundTaskId") or result.get("backgroundJobId")
+                if job:
+                    background.add(job)
+            if isinstance(content, str) and content.startswith("<task-notification>"):
+                background.difference_update(re.findall(r"<task-id>([^<]+)", content))
         if kind == "user" and REMINDER in str(content):
             told = True
             continue
@@ -106,8 +116,10 @@ def check(call):
         if prompt != previous:
             previous = prompt
             told = False
+            assignments.update(re.findall(r"(?<!\w)(?:[A-Z]+-|#)\d+\b", prompt))
             if re.search(r"(?i)^(please |сделай |do )?(only|a single|just this|только|лишь)\b", prompt):
                 limited, ongoing = True, False
+                assignments.clear()
             elif re.search(r"(?i)\b(keep (working|improving|iterating)|until done|"
                            r"не останавлива\w*|продолжай улучш\w*|"
                            r"(many|more|много|ещ[её]) (iterations|итераци\w*))\b", prompt):
@@ -118,7 +130,7 @@ def check(call):
             work = True
             if payload.get("name") == "update_plan":
                 plan = json.loads(payload["arguments"])["plan"]
-                pending = any(step["status"] == "pending" for step in plan)
+                pending = any(step["status"] in ("pending", "in_progress") for step in plan)
         if kind != "assistant" or not isinstance(content, list):
             continue
         for part in content:
@@ -126,15 +138,20 @@ def check(call):
                 last = part.get("text", "")
             if part.get("type") == "tool_use":
                 work = True
+                if part["name"] == "mcp__ccd_turn__update_plan":
+                    steps = part["input"].get("plan", [])
+                    pending = any(t.get("status") in ("pending", "in_progress") for t in steps)
                 if part["name"] == "TodoWrite":
-                    pending = any(t["status"] == "pending" for t in part["input"]["todos"])
+                    pending = any(t["status"] in ("pending", "in_progress") for t in part["input"]["todos"])
     if told or REMINDER in prompt or re.search(
             r"(?i)^\s*(please |давай )?(pause|stop|hold off|пауза|остановись|стоп|подожди)\b", prompt):
         return
     answer = call.get("last_assistant_message") or last
     waiting = re.search(r"(?i)\b(wait\w*|pending|blocked|running|after|жд\w*|ожида\w*|"
                         r"после|когда|пока|ид[её]т|подключ\w*|остал\w*)\b|\?", answer)
-    if pending or running or (work and not limited and (ongoing or (waiting and available()))):
+    in_review = re.search(r"(?i)\b(review|ревью|проверке)\b", answer)
+    queued = ongoing or len(assignments) > 1 or ((waiting or in_review) and available())
+    if pending or running or background or (work and not limited and queued):
         print(json.dumps({"decision": "block", "reason": REMINDER +
               " Check the user's actual scope, current plan, unfinished delivery and free capacity."
               " Resume the requested result first. If blocked, start a different authorized step"
