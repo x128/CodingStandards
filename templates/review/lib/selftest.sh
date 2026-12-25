@@ -9982,9 +9982,11 @@ still Stop "Done. Anything else?"
 holds "a backlog alone never assigns another task" [ ! -s still.log ]
 line 10 user "Deliver T-002 and T-003"
 echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit"}]}}' >>session.jsonl
+line 10 assistant "One delivered, one pending."
 line 9 user "How is it going?"
 still Stop "First one in review."
 says "a status answer needs no new tool call to retain a queue" "Check unfinished" still.log
+line 9 told "Check unfinished assignments before ending this turn."
 line 8 assistant "Both delivered"
 line 5 user "Explain their names"
 still Stop "Two short names."

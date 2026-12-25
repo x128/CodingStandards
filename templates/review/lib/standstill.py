@@ -82,7 +82,7 @@ def check(call):
     if call.get("stop_hook_active"):
         return
     pending = work = running = ongoing = False
-    last = prompt = previous = ""
+    prompt = previous = ""
     limited = told = False
     background = set()
     assignments = set()
@@ -111,8 +111,6 @@ def check(call):
                 prompt = content
         if kind == "response_item" and payload.get("type") == "message":
             text = " ".join(block.get("text", "") for block in payload.get("content", []))
-            if payload.get("role") == "assistant":
-                last = text
             if payload.get("role") == "developer" and "<command_sessions>" in text:
                 running = "<command_sessions>running " in text
             if payload.get("role") == "user":
@@ -124,7 +122,9 @@ def check(call):
             previous = prompt
             # Keep the assignment across incidental questions. Retire a finished
             # batch on the next prompt, not while its final report is still due.
-            if re.search(r"(?i)\b(delivered|completed|all done|всё готово|завершены|выполнены)\b", last):
+            # A partial delivery or a negation cannot close a queue. The client
+            # records a reminder once per stretch of work, including a final check.
+            if told and not pending and not background and not running:
                 assignments.clear()
                 ongoing = work = False
             tickets = set(re.findall(r"(?<!\w)(?:[A-Z]+-|#)\d+\b", prompt))
@@ -153,8 +153,6 @@ def check(call):
         if kind != "assistant" or not isinstance(content, list):
             continue
         for part in content:
-            if part.get("type") == "text":
-                last = part.get("text", "")
             if part.get("type") == "tool_use":
                 work = True
                 if part["name"] in ("Edit", "Write", "Agent", "Task", "TaskCreate"):
