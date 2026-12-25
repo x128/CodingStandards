@@ -2049,59 +2049,68 @@ pull_request_outside_scope() {
 
 # Keep each file a separate JSON stream. One unfinished record must never absorb
 # the next. Split a failed batch before emitting anything from it.
-review_batch() {
-  local id="$1" rows half file
+run_batch() {
+  local id="$1" kind="$2" after="$3" rows half file filter
   local -a inputs=()
-  shift
-  local filter='select(.task == $id and .kind != "autotests")
-    | {time: (.time // 0), run: ($file | rtrimstr("/meta.json"))}'
-  if [ "$#" -eq 1 ]; then
-    jq -c --arg id "$id" --arg file "$1" "$filter" "$1" 2>/dev/null
-    return
-  fi
+  shift 3
   for file in "$@"; do inputs+=(--slurpfile "$file" "$file"); done
-  if rows="$(jq -cn --arg id "$id" "${inputs[@]}" '
-    $ARGS.named | del(.id) | to_entries[] | .key as $file | .value[] |
-    '"$filter" 2>/dev/null)"; then
+  filter="$JQ_LANDED_SINCE"'
+    $ARGS.named | del(.id,.kind,.after) | to_entries[] | .key as $file |
+    if $kind == "history" then
+      if (.value | length) != 1 or (.value[0] | type) != "object" then error("invalid record")
+      else .value[0] | select(.task == $id and landed_since($after)) | $file end
+    else
+      .value[] | select(if $kind == "review" then .task == $id and .kind != "autotests"
+                        else .kind == "autotests" and (.task // "") == $id end)
+      | {time: (.time // 0), run: ($file | rtrimstr("/meta.json"))}
+    end'
+  if rows="$(jq -cnr --arg id "$id" --arg kind "$kind" --argjson after "$after"       "${inputs[@]}" "$filter" 2>/dev/null)"; then
     [ -z "$rows" ] || printf '%s\n' "$rows"
-  else
+  elif [ "$#" -gt 1 ]; then
     half=$(($# / 2))
-    review_batch "$id" "${@:1:half}" || :
-    review_batch "$id" "${@:half+1}"
+    run_batch "$id" "$kind" "$after" "${@:1:half}" || { [ "$kind" != history ] || return 1; }
+    run_batch "$id" "$kind" "$after" "${@:half+1}"
+  elif [ "$kind" = history ]; then
+    unreadable_meta "$1"
+    return 1
+  else
+    # Preserve complete documents preceding a damaged one in a legacy stream.
+    jq -c --arg id "$id" --arg kind "$kind" --arg file "$1" '
+      select(if $kind == "review" then .task == $id and .kind != "autotests"
+             else .kind == "autotests" and (.task // "") == $id end)
+      | {time: (.time // 0), run: ($file | rtrimstr("/meta.json"))}' "$1" 2>/dev/null
   fi
 }
 
 # The review runs of a task, oldest first by the time each records, one folder per line. A
 # folder of a landing (land-*), of /qa (qa-*) or of the autotests is no review run. One made before
 # the autotests were apart from the review (no `kind`) is, whatever ended it.
-review_runs_of() {
+selected_runs() {
   local meta last=no status=0
   local -a batch=()
   {
     for meta in .review/runs/*/meta.json; do
       last=no
       [ -f "$meta" ] || continue
-      case "$meta" in .review/runs/land-*|.review/runs/qa-*) continue ;; esac
+      case "$meta" in .review/runs/land-*|.review/runs/qa-*) [ "$2" = autotests ] || continue ;; esac
       if [ "${#batch[@]}" -eq 128 ]; then
-        review_batch "$1" "${batch[@]}" || :
+        run_batch "$1" "$2" 0 "${batch[@]}" || :
         batch=()
       fi
       last=yes
       batch+=("$meta")
     done
-    if [ "${#batch[@]}" -gt 0 ]; then review_batch "$1" "${batch[@]}" || status=$?; fi
+    if [ "${#batch[@]}" -gt 0 ]; then run_batch "$1" "$2" 0 "${batch[@]}" || status=$?; fi
     if [ "$last" = yes ]; then return "$status"; fi
-  } | jq -sr 'sort_by(.time) | .[].run'
+  }
 }
 
-# The newest run of the autotests of a task, or with an empty id of work with no task.
+review_runs_of() {
+  selected_runs "$1" review | jq -sr 'sort_by(.time) | .[].run'
+}
+
 autotests_run_of() {
-  grep -l '"kind": *"autotests"' .review/runs/*/meta.json 2>/dev/null \
-    | while IFS= read -r meta; do
-        jq -c --arg id "$1" --arg run "${meta%/meta.json}" \
-          'select(.kind == "autotests" and (.task // "") == $id)
-           | {time: (.time // 0), run: $run}' "$meta" 2>/dev/null
-      done | jq -sr 'sort_by(.time) | last | .run // empty'
+  selected_runs "$1" autotests | jq -sr 'sort_by(.time) | last | .run // empty'
 }
 
 # Why the autotests do not stand for the work as it is, in words; nothing where they do:
@@ -2539,7 +2548,7 @@ unreadable_meta() {
 "remove that run folder" >&2
 }
 
-# The run folders are read 500 at a time, one jq for each 500: a project keeps hundreds of
+# The run folders are read 128 at a time, one jq for each group: a project keeps hundreds of
 # them, and every run of autotests.sh and review.sh reads them all.
 task_runs_json() {
   local meta from=0 entries
@@ -2550,16 +2559,10 @@ task_runs_json() {
     [ -s "$meta" ] || { unreadable_meta "$meta"; return 1; }
     metas+=("$meta")
   done
-  entries="$(while [ "$from" -lt "${#metas[@]}" ]; do
-      jq -r --arg id "$1" --argjson after "${2:-0}" "$JQ_LANDED_SINCE"'
-        if type == "object" then select(.task == $id and landed_since($after)) | input_filename
-        else error("no object") end' "${metas[@]:from:500}" 2>/dev/null || {
-        for meta in "${metas[@]:from:500}"; do
-          jq -e 'type == "object"' "$meta" >/dev/null 2>&1 || { unreadable_meta "$meta"; break; }
-        done
-        exit 1
-      }
-      from=$((from + 500))
+  entries="$(set -o pipefail
+    while [ "$from" -lt "${#metas[@]}" ]; do
+      run_batch "$1" history "${2:-0}" "${metas[@]:from:128}" || exit 1
+      from=$((from + 128))
     done | while IFS= read -r meta; do
       task_run_json "${meta%/meta.json}" || exit 1
     done)" || return 1
