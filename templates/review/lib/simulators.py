@@ -86,7 +86,8 @@ def reserve(entries, model, runtime, minutes):
             break
         if same and "owner" not in entry and not entry.get("error") and matches(key, entry, devices):
             if devices[key][1]["state"] == "Shutdown":
-                free = key
+                if free is None or entry.get("last_copy") == root:
+                    free = key
     if not free:
         name = "QA-" + uuid.uuid4().hex[:12]
         free = sim("create", name, model, runtime)
@@ -96,7 +97,8 @@ def reserve(entries, model, runtime, minutes):
             raise ValueError("new simulator identity could not be verified")
         entries[free] = entry
     entry = entries[free]
-    known[free] = {field: entry[field] for field in ("name", "project", "model", "runtime")}
+    entry["last_copy"] = root
+    known[free] = {field: entry[field] for field in ("name", "project", "model", "runtime", "last_copy")}
     save(catalog, known)
     entry.setdefault("since", int(time.time()))
     entry.update(owner=root, until=int(time.time()) + minutes * 60)
@@ -227,7 +229,12 @@ def exclusive(platform, record, mode):
     taking = home / (platform + ".lock.taking")
     initial = json.loads(path.read_text())
     owner = initial["root"]
-    if initial.get("kind") != "agent" or (mode != "handoff" and owner != root):
+    inherited = initial.get("inherited") if initial.get("kind") == "run" else None
+    if mode == "finish" and (not inherited or initial.get("pid") != os.getppid()):
+        return 3
+    if initial.get("kind") != "agent" and not (inherited and mode in ("finish", "handoff")):
+        return 3
+    if mode != "handoff" and Path(owner).resolve() != Path(root):
         return 3
 
     def current():
@@ -251,8 +258,8 @@ def exclusive(platform, record, mode):
         if mode == "watch" and json.loads(path.read_text())["until"] >= time.time():
             return 3
         data = json.loads(record.read_text())
-        if data["root"] != owner or data.get("lease") != {
-                k: initial.get(k) for k in ("pid", "pid_started", "since")}:
+        if data["root"] != owner or data.get("lease") != (inherited or {
+                k: initial.get(k) for k in ("pid", "pid_started", "since")}):
             return 3
         if mode == "handoff" and json.loads(path.read_text())["until"] >= time.time():
             return 3

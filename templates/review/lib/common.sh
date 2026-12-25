@@ -4176,7 +4176,7 @@ hold_take_over() {
   local group stopped="" leader whose
   # A waiting taker may reach an expired agent before its watchdog wakes.
   if [ "$why" = "ran out" ] && [ -n "$holder" ] &&
-     jq -e '.kind=="agent" and (.root | type=="string")' <<<"$holder" >/dev/null; then
+     jq -e '(.kind=="agent" or .inherited) and (.root | type=="string")' <<<"$holder" >/dev/null; then
     local copy record
     copy="$(jq -r '.root' <<<"$holder")"
     record="$HOLD_PLACE/$platform.booted.$(printf '%s' "$copy" | cksum | cut -d ' ' -f 1)"
@@ -4249,6 +4249,25 @@ hold_take() {
           HOLD_SAID="$platform: the hold cannot be made at $lock"
           return 1
         fi
+        # Keep a recorded boot under continuous ownership when tests take over.
+        local record="$HOLD_PLACE/$platform.booted.$(printf '%s' "$(pwd)" | cksum | cut -d ' ' -f 1)"
+        if [ -s "$record" ] && jq -e '.lease.pid' "$record" >/dev/null; then
+          if mkdir "$lock.taking" 2>/dev/null; then
+            if [ "$(hold_holder "$lock")" = "$holder" ] &&
+               jq --argjson pid "$$" --arg started "$(process_started "$$")" --arg who "$who" \
+                 --argjson lease "$lease" '.inherited = {pid,pid_started,since} |
+                 .pid=$pid | .pid_started=$started | .kind="run" | .who=$who |
+                 .since=(now|floor) | .until=(.since+$lease)' "$lock/holder" >"$lock/holder.$$" &&
+               mv "$lock/holder.$$" "$lock/holder"; then
+              rmdir "$lock.taking"
+              echo "── $platform: the hold is this copy's own — taking over" >&2
+              return 0
+            fi
+            rmdir "$lock.taking"
+          fi
+          HOLD_SAID="$platform: the recorded device changed during transfer; retry the check"
+          return 75
+        fi
         hold_take_over "$platform" "$lock" "$holder" "is this copy's own" && continue
         holder="$(hold_holder "$lock")"
       fi
@@ -4305,6 +4324,10 @@ hold_group() {
 # hold_release <platform>: gives the platform back, only by its holder.
 hold_release() {
   hold_is_mine "$HOLD_PLACE/$1.lock" || return 1
+  if jq -e '.inherited' "$HOLD_PLACE/$1.lock/holder" >/dev/null; then
+    local record="$HOLD_PLACE/$1.booted.$(printf '%s' "$(pwd)" | cksum | cut -d ' ' -f 1)"
+    python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" exclusive "$1" "$record" finish || return 1
+  fi
   rm -rf "$HOLD_PLACE/$1.lock"
 }
 
