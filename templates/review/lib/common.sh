@@ -2113,7 +2113,7 @@ selected_runs() {
       batch+=("$meta")
     done
     if [ "${#batch[@]}" -gt 0 ]; then run_batch "$1" "$2" 0 "${batch[@]}" || status=$?; fi
-    if [ "$last" = yes ]; then return "$status"; fi
+    if [ "$2" = autotests ] || [ "$last" = yes ]; then return "$status"; fi
   }
 }
 

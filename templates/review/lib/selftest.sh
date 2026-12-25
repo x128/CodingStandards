@@ -9922,9 +9922,18 @@ update "a revision the origin does not hold is not carried" 1 "the head of its o
   [ ! -s out ] && grep -q 'c/meta.json' error || exit 1
   echo '{"kind":"autotests","time":1}' >.review/runs/c/meta.json
   echo '{' >.review/runs/b/meta.json
+  mkdir -p .review/runs/z/meta.json
   if autotests_run_of "" >out 2>error; then exit 1; fi
   [ ! -s out ] && grep -q 'b/meta.json' error || exit 1
   echo '{"kind":"autotests","task":"A","time":2}' >.review/runs/b/meta.json
+  # Equal times on either side of a batch boundary retain folder order.
+  for ((n=0; n<128; n++)); do
+    mkdir ".review/runs/m$n"
+    echo '{"kind":"autotests","task":"other","time":9}' >".review/runs/m$n/meta.json"
+  done
+  mkdir .review/runs/y
+  cp .review/runs/b/meta.json .review/runs/y/meta.json
+  [ "$(autotests_run_of A)" = .review/runs/y ] || exit 1
   echo '{"task":"B","time":' >.review/runs/a/meta.json
   echo '}' >.review/runs/c/meta.json
   if task_runs_json A 0 >out 2>error; then exit 1; fi
