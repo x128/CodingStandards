@@ -10163,6 +10163,8 @@ one = lambda *c: [(n, b == '1', a == '1') for n, (b, a) in zip(
 assert not judge(one('01', '01', '00', '11', '11')) and not judge(one('01', '11', '00', '00', '11'))
 assert judge(one('01', '00', '00', '11', '11')) and judge(one('11', '11', '00', '11', '11'))
 assert judge(one('01', '01', '01', '10', '11'))
+assert 'cause-1' in judge(one('10', '01', '11', '11', '11'), True)
+assert 'cause-2' in judge(one('01', '10', '01', '11', '11'))
 assert not judge(one('00', '11', '00', '11', '11'), True) and judge(one('10', '11', '00', '11', '11'), True)"
   holds "a case shown on the base alone is what the change broke, one shown on neither is replaced" \
     python3 -c "
