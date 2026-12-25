@@ -192,7 +192,7 @@ mkdir -p "$(dirname "$report")"
 [ -z "${E2E_TOUCH:-}" ] || printf 'touched\n' >>"$E2E_TOUCH"
 [ -z "${E2E_STAMPS:-}" ] || echo "$1 start $$" >>"$E2E_STAMPS"
 if [ -n "${E2E_WAIT_LOG:-}" ]; then
-  until grep -q 'android: waiting' "$E2E_WAIT_LOG" 2>/dev/null; do
+  until grep -Fq '── android: waiting — held by .review/runs/' "$E2E_WAIT_LOG" 2>/dev/null; do
     [ "$SECONDS" -lt 60 ] || exit 1
     sleep 0.1
   done
@@ -1973,11 +1973,13 @@ wait "$gone_pid"
 hold_by_another -5 "$gone_pid"
 rm -f "$WORK/reviewer-ran" "$WORK/reading"
 : >"$WORK/stamps"
-PATH="$WORK/until-jq:$PATH" E2E_SLEEP=3 E2E_STAMPS="$WORK/stamps" \
+: >"$WORK/first.log"
+: >"$WORK/second.log"
+PATH="$WORK/until-jq:$PATH" E2E_WAIT_LOG="$WORK/second.log" E2E_STAMPS="$WORK/stamps" \
   held_start "$copy" "$WORK/second.log" --again
 second_pid="$held_pid"
 arrives "$WORK/reading" || fail_setup "the slow run did not read the hold"
-E2E_SLEEP=3 E2E_STAMPS="$WORK/stamps" held_review "$repository" "$WORK/first.log" --again
+E2E_WAIT_LOG="$WORK/second.log" E2E_STAMPS="$WORK/stamps" held_review "$repository" "$WORK/first.log" --again
 first_exit=$?
 wait "$second_pid"
 second_exit=$?
@@ -2177,7 +2179,9 @@ held_until() { jq -r '.until' "$holds/$1.lock/holder" 2>/dev/null; }
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
 rm -f "$WORK/reviewer-ran"
 : >"$WORK/stamps"
-E2E_SLEEP=3 E2E_STAMPS="$WORK/stamps" held_start "$repository" "$WORK/run.log" --again
+: >"$WORK/device-take.log"
+: >"$WORK/run.log"
+E2E_WAIT_LOG="$WORK/device-take.log" E2E_STAMPS="$WORK/stamps" held_start "$repository" "$WORK/run.log" --again
 stamped "android start" || fail_setup "the tests of the run a check waits for did not start"
 device "$repository" "$WORK/device-take.log" take android
 take_exit=$?
