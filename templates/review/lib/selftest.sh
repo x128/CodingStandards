@@ -1771,6 +1771,15 @@ hold_by_another() {
       >"$holds/android.lock/holder" \
     || fail_setup "a hold of another copy"
 }
+# Hold until the test ends the process. A busy host can take minutes between checks.
+start_holder() {
+  python3 -c 'import os, time
+parent = os.getppid()
+while parent > 1 and os.getppid() == parent:
+    time.sleep(2)' &
+  holder_pid=$!
+  hold_by_another 600 "$holder_pid"
+}
 held_start() {
   local copy="$1" log="$2"
   shift 2
@@ -1831,9 +1840,7 @@ else
   FAILURES=$((FAILURES + 1))
 fi
 rm -f "$WORK/reviewer-ran"
-sleep 300 &
-holder_pid=$!
-hold_by_another 600 "$holder_pid"
+start_holder
 printf 'E2E_WAIT=1\nE2E_TRIES=1\n' >>.review/land.conf
 held_review "$repository" "$WORK/run.log" --again
 check "a platform still busy after E2E_WAIT is the environment's" 75 \
@@ -1973,13 +1980,11 @@ wait "$gone_pid"
 hold_by_another -5 "$gone_pid"
 rm -f "$WORK/reviewer-ran" "$WORK/reading"
 : >"$WORK/stamps"
-: >"$WORK/first.log"
-: >"$WORK/second.log"
 PATH="$WORK/until-jq:$PATH" E2E_WAIT_LOG="$WORK/second.log" E2E_STAMPS="$WORK/stamps" \
-  held_start "$copy" "$WORK/second.log" --again
+  gate_start "$copy" "$WORK/second.log"
 second_pid="$held_pid"
 arrives "$WORK/reading" || fail_setup "the slow run did not read the hold"
-E2E_WAIT_LOG="$WORK/second.log" E2E_STAMPS="$WORK/stamps" held_review "$repository" "$WORK/first.log" --again
+E2E_WAIT_LOG="$WORK/second.log" E2E_STAMPS="$WORK/stamps" gate_wait "$repository" "$WORK/first.log"
 first_exit=$?
 wait "$second_pid"
 second_exit=$?
@@ -2181,7 +2186,7 @@ rm -f "$WORK/reviewer-ran"
 : >"$WORK/stamps"
 : >"$WORK/device-take.log"
 : >"$WORK/run.log"
-E2E_WAIT_LOG="$WORK/device-take.log" E2E_STAMPS="$WORK/stamps" held_start "$repository" "$WORK/run.log" --again
+E2E_WAIT_LOG="$WORK/device-take.log" E2E_STAMPS="$WORK/stamps" gate_start "$repository" "$WORK/run.log"
 stamped "android start" || fail_setup "the tests of the run a check waits for did not start"
 device "$repository" "$WORK/device-take.log" take android
 take_exit=$?
@@ -2208,17 +2213,22 @@ held_review "$repository" "$WORK/run.log" --again
 check "while a check of another copy holds the platform a run waits" 75 \
   "android: busy — held by a check by hand of " $? "$WORK/run.log"
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nE2E_WAIT=60\n' >.review/land.conf
-held_start "$repository" "$WORK/run.log" --again
-tenths=0
-until grep -q "waiting — held by a check by hand of " "$WORK/run.log" 2>/dev/null; do
-  tenths=$((tenths + 1))
-  [ "$tenths" -lt 300 ] || break
-  sleep 0.1
-done
+waits_in() {
+  local deadline=$((SECONDS + 300))
+  until grep -Fq "android: waiting — held by ${3:-.review/runs/elsewhere of /elsewhere/project} since " "$1" 2>/dev/null; do
+    kill -0 "$2" 2>/dev/null && [ "$SECONDS" -lt "$deadline" ] || return 1
+    sleep 0.1
+  done
+}
+: >"$WORK/run.log"
+gate_start "$repository" "$WORK/run.log"
+observed=no
+waits_in "$WORK/run.log" "$held_pid" "a check by hand of $copy" && observed=yes
 device "$copy" "$WORK/device-release.log" release android
 release_exit=$?
 wait "$held_pid"
 check "its release lets the run go" 0 "── e2e: pass on android" $? "$WORK/run.log"
+holds "the contender saw the manual holder before release" test "$observed" = yes
 check "device.sh release gives the platform back" 0 "── android: given back" "$release_exit" \
   "$WORK/device-release.log"
 device "$repository" "$WORK/device-take.log" take ios android
@@ -2306,9 +2316,7 @@ else
   sed 's/^/      /' "$WORK/device-release.log"
   FAILURES=$((FAILURES + 1))
 fi
-sleep 300 &
-holder_pid=$!
-hold_by_another 600 "$holder_pid"
+start_holder
 cp "$WORK/device.log" "$WORK/device.log.before"
 device "$repository" "$WORK/device-off.log" off android android emulator-5554
 check "off refuses while another holds the platform" 1 \
@@ -2355,26 +2363,16 @@ rm -rf "$holds/ios.lock" "$holds/android.lock"
 # A take that still waits is ended by a release of its own copy: the process the take recorded.
 # The take of another copy that waits for the same platform goes on, and so does the holder.
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nE2E_WAIT=120\n' >.review/land.conf
-sleep 300 &
-holder_pid=$!
-hold_by_another 600 "$holder_pid"
+start_holder
 start_take() {
   : >"$2" || fail_setup "the waiting log of a take"
   device "$1" "$2" take android &
-}
-waits_in() {
-  local tenths=0
-  until grep -Fq "android: waiting — held by .review/runs/elsewhere of /elsewhere/project since " "$1" 2>/dev/null; do
-    tenths=$((tenths + 1))
-    [ "$tenths" -lt 300 ] || return 1
-    sleep 0.1
-  done
 }
 start_take "$repository" "$WORK/device-take.log"
 take_pid=$!
 start_take "$copy" "$WORK/device-take-copy.log"
 other_take_pid=$!
-waits_in "$WORK/device-take.log" && waits_in "$WORK/device-take-copy.log" \
+waits_in "$WORK/device-take.log" "$take_pid" && waits_in "$WORK/device-take-copy.log" "$other_take_pid" \
   || fail_setup "the takes that wait for a held platform"
 device "$repository" "$WORK/device-release.log" release android
 check "device.sh release ends the take of its copy that still waits" 0 \
@@ -2401,7 +2399,7 @@ holds "no record of a waiting take is left" none_waits
 # take: a take of the same copy that still waits, a tester after the first, gets the platform.
 start_take "$repository" "$WORK/device-take.log"
 take_pid=$!
-waits_in "$WORK/device-take.log" || fail_setup "the take of a second tester that waits"
+waits_in "$WORK/device-take.log" "$take_pid" || fail_setup "the take of a second tester that waits"
 jq -n --arg root "$repository" '{pid: 1, pid_started: "", root: $root, who: "a check by hand",
     kind: "agent", since: (now | floor), until: ((now | floor) + 600)}' \
   >"$holds/android.lock/holder.new" \
@@ -2469,9 +2467,7 @@ check "and switches a device off with no hold" 0 "── android: switched off e
   "$WORK/device-off.log"
 rm -f "$WORK/device.log.before" "$WORK/reviewer-ran"
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
-sleep 300 &
-holder_pid=$!
-hold_by_another 600 "$holder_pid"
+start_holder
 rm -rf "$copy/app"
 mkdir -p "$copy/app/App.xcodeproj" && \
   printf 'SDKROOT = iphoneos;\nproductType = "com.apple.product-type.application";\n' \
