@@ -1,5 +1,6 @@
 """Run independent parts of the loop self-test on private copies of their inputs."""
 import concurrent.futures
+from collections import deque
 import fcntl
 import hashlib
 import os
@@ -91,10 +92,11 @@ def fingerprint(root, launcher, environment):
     return digest.hexdigest()
 
 
-def run(group, parent, cache, environment):
+def run(group, parent, cache, environment, *, defer=False, key=None):
     root, work = parent / group, parent / (group + "-work")
-    launcher = prepare(group, root)
-    key = fingerprint(root, launcher, environment)
+    if key is None:
+        launcher = prepare(group, root)
+        key = fingerprint(root, launcher, environment)
     record = cache / f"{group}-{key}"
     with record.with_suffix(".lock").open("a") as lock:
         while not STOP.is_set():
@@ -102,6 +104,8 @@ def run(group, parent, cache, environment):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
+                if defer:
+                    return key
                 STOP.wait(0.2)
         else:
             return False
@@ -156,9 +160,44 @@ def main():
     order = sorted(jobs, key=lambda group: (not (cache / (group + ".pending")).exists(),
                                             -len(jobs[group])))
     workers = min(8, max(3, (os.cpu_count() or 2) - 2))
+    return 0 if schedule(order, parent, cache, environment, workers) else 1
+
+
+def schedule(order, parent, cache, environment, workers):
+    # A busy group keeps its private snapshot and rejoins the tail after a short delay.
+    # Only the coordinator waits for retries. Each group has one outstanding attempt.
+    waiting = deque((0, group, None) for group in order)
+    active = {}
+    passed = True
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
-        results = list(pool.map(lambda group: run(group, parent, cache, environment), order))
-    return 0 if all(results) and not STOP.is_set() else 1
+        while waiting or active:
+            if STOP.is_set():
+                return False
+            while waiting and len(active) < workers and waiting[0][0] <= time.monotonic():
+                _, group, key = waiting.popleft()
+                attempt = pool.submit(run, group, parent, cache, environment, defer=True, key=key)
+                active[attempt] = group
+            timeout = None
+            if waiting and len(active) < workers:
+                timeout = max(0, waiting[0][0] - time.monotonic())
+            if not active:
+                STOP.wait(timeout)
+                continue
+            done, _ = concurrent.futures.wait(active, timeout=timeout,
+                                              return_when=concurrent.futures.FIRST_COMPLETED)
+            for future in done:
+                group = active.pop(future)
+                try:
+                    result = future.result()
+                except Exception as error:
+                    print(f"FAIL  {group}: {error}", file=sys.stderr, flush=True)
+                    passed = False
+                    continue
+                if isinstance(result, str):
+                    waiting.append((time.monotonic() + 0.2, group, result))
+                elif not result:
+                    passed = False
+    return passed and not STOP.is_set()
 
 
 if __name__ == "__main__":
