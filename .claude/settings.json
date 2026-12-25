@@ -23,6 +23,26 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$CLAUDE_PROJECT_DIR/templates/review/lib/standstill.sh\"; [ ! -x \"$f\" ] || \"$f\""
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$CLAUDE_PROJECT_DIR/templates/review/lib/standstill.sh\"; [ ! -x \"$f\" ] || \"$f\""
+          }
+        ]
+      }
     ]
   }
 }

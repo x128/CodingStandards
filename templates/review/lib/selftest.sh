@@ -9111,6 +9111,7 @@ set_up_project() {
       printf '{"permissions":{"deny":["Bash(git commit:*)","Bash(gh pr merge:*)"]}}\n' \
         >.claude/settings.json
     fi
+    python3 "$LIB_DIR/standstill.py" --install || exit 1
     git add -A && git commit -q -m "the setup"
   ) || fail_setup "set-up project in $dir"
 }
@@ -9634,7 +9635,7 @@ cp "$fix_project/qa/test-cases.md" qa/ && cp "$WORK/e2e.green" .review/e2e.sh \
   && git -c advice.addEmbeddedRepo=false add -A && git commit -q -m start \
   || fail_setup "update-project files"
 printf '{"id": "T-001", "title": "The standards", "category": "chore", '\
-'"scope": ["CodingStandards", ".claude/agents/*", ".claude/agents.conf", ".claude/skills/*"], "exit_criteria": [{"text": "the standards '\
+'"scope": ["CodingStandards", ".claude/agents/*", ".claude/agents.conf", ".claude/skills/*", ".claude/settings.json"], "exit_criteria": [{"text": "the standards '\
 'are the newest", "verified_by": "manual: read the submodule"}]}' >.review/T-001.json
 printf '{"task": "T-001", "failures": []}' >.review/runs/0-qa-T-001/qa.json
 update_lib=CodingStandards/templates/review/lib
@@ -9719,7 +9720,9 @@ holds "the project's rule is in it" grep -qx 'a rule of the project' .review/rev
 holds "and what the template changed" grep -qx 'rule two, said better' .review/review-policy.md
 says "the permissions the template adds are named" "     + allow: Bash(b)" "$WORK/update.log"
 never_says "but not one the project already has" "Bash(c)" "$WORK/update.log"
-holds "and not written" cmp -s "$WORK/settings.before" .claude/settings.json
+holds "and permissions stay unchanged" jq -e --slurpfile before "$WORK/settings.before" \
+  '.permissions == $before[0].permissions' .claude/settings.json
+holds "session checks reach an existing project" python3 "$update_lib/standstill.py" --check
 says "the roles' settings of the place of before go to the new one" \
   ".review/agents.conf is .claude/agents.conf now" "$WORK/update.log"
 holds "with the value the project set" grep -qx 'REVIEWER=opus' .claude/agents.conf
@@ -9945,6 +9948,33 @@ still() { # still <event> [<last message>]
     transcript_path: "session.jsonl"} + (if $last == "" then {}
     else {last_assistant_message: $last} end)' | "$lib/standstill.sh" >still.log 2>&1
 }
+mkdir -p .claude/skills .agents/skills
+printf '{"hooks":{"Stop":[{"hooks":[]}]},"permissions":{"allow":["Read"]}}\n' >.claude/settings.json
+holds "install both end-of-turn checks" python3 "$lib/standstill.py" --install
+holds "installing twice keeps user hooks" python3 "$lib/standstill.py" --install
+holds "one added hook, unchanged permissions" jq -e \
+  '(.hooks.Stop|length)==2 and .permissions.allow==["Read"]' .claude/settings.json
+holds "Codex gets its own check" jq -e '.hooks.Stop|length==1' .codex/hooks.json
+line 60 user "Keep improving the open items in parallel"
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit"}]}}' >>session.jsonl
+still Stop "First batch done."
+says "a batch does not finish continuing work without a tracker" "Check unfinished" still.log
+line 10 user "Pause now"
+still Stop "Paused."
+holds "the user can stop it" [ ! -s still.log ]
+echo '{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"text":"<command_sessions>running 1</command_sessions>"}]}}' >session.jsonl
+still Stop "Here is the status."
+says "a side answer leaves a live command to collect" "Check unfinished" still.log
+printf '{"hook_event_name":"Stop","transcript_path":"session.jsonl","stop_hook_active":true}' \
+  | "$lib/standstill.sh" >still.log
+holds "one reminder, never a loop" [ ! -s still.log ]
+printf '### T-001: Another item\n- **Status**: to-do\n' >TASK_TRACKER.md
+: >session.jsonl
+line 60 user "Only deliver this fix"
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit"}]}}' >>session.jsonl
+still Stop "Done. Anything else?"
+holds "a backlog alone never assigns another task" [ ! -s still.log ]
+rm session.jsonl TASK_TRACKER.md
 notice='<task-notification>an agent has finished</task-notification>'
 ask="For the CI I wait for your word: run the sixth review?"
 line 18000 user "go on"; line 17900 assistant "The review runs."

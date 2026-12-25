@@ -1,0 +1,14 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$(git rev-parse --show-toplevel)/templates/review/lib/standstill.sh\"; [ ! -x \"$f\" ] || \"$f\""
+          }
+        ]
+      }
+    ]
+  }
+}

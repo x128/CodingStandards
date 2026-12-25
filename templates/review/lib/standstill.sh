@@ -1,26 +1,17 @@
 #!/usr/bin/env bash
 #
-# standstill.sh — a hook that a skill carries with it in its front matter, so a project sets up
-# nothing. It reads the end of the session's record and tells the agent what it does not see in
-# its own work:
-#
-#   Stop               it repeats: it asks the same the third time with no word of the user
-#                      between. It is told once, and goes on working
-#   UserPromptSubmit   it stood still: nothing ran for STILL_HOURS or more before this message,
-#                      no call, no agent, no review
-#
-# These were most of the cases where the owner had to step in; the scripts of the loop see
-# neither, since they look only when they are called. Whether the user had stopped the work is the
-# agent's to judge.
-#
-# Reads the hook's input as JSON on stdin. Always exits 0: what it says goes to the agent, and a
-# fault of its own stops nobody.
-
+# Project hooks check outstanding work before Stop and warn Claude of repeated questions
+# or a long silence. A failed hook must not hold up the work.
 STILL_HOURS=2
 command -v jq >/dev/null 2>&1 || exit 0
 call="$(cat)"
 record="$(jq -r '.transcript_path // ""' <<<"$call" 2>/dev/null)"
 [ -f "$record" ] || exit 0
+if [ "$(jq -r '.hook_event_name' <<<"$call")" = Stop ]; then
+  reply="$(python3 -B "$(dirname "$0")/standstill.py" <<<"$call" 2>/dev/null)"
+  if [ -n "$reply" ]; then printf '%s\n' "$reply"; exit 0; fi
+  jq -e '.turn_id or .stop_hook_active' <<<"$call" >/dev/null && exit 0
+fi
 now="${STANDSTILL_NOW:-$(date +%s)}"
 # What ran while the session was silent: its agents, its commands in the background, the review.
 session="$(basename "$record" .jsonl)"

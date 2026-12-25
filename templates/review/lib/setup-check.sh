@@ -169,6 +169,9 @@ denied() {
     '[.permissions.deny[]? | select(test("^Bash\\(" + $command + "([ :)]|$)"))] | length > 0' \
     .claude/settings.json >/dev/null 2>&1
 }
+if ! detail="$(python3 "$LIB_DIR/standstill.py" --check 2>&1)"; then
+  missing "$detail"
+fi
 if [ "$SKILLS" = .claude/skills ]; then
   if [ ! -f .claude/settings.json ]; then
     missing ".claude/settings.json"

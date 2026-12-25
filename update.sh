@@ -87,6 +87,9 @@ cmp -s .review/e2e.sh "$HERE/templates/review/project/e2e.sh" \
   || LACKS="$(area_lacks | sed 's/^/     /')"
 
 check_delivery_permissions() {
+  if [ -f "$LIB_DIR/standstill.py" ]; then
+    python3 "$LIB_DIR/standstill.py" --install || echo "── session checks need setup step 6"
+  fi
   if [ -d .claude/skills ] && [ -f .review/land.conf ] \
      && [ "$(landing_level .review/land.conf)" = merge ] && [ -f "$LIB_DIR/permissions.py" ]; then
     local committed

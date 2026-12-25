@@ -5,15 +5,6 @@ description: >-
   work, review, focused repairs, landing and regression on the merged batch. Set up with --init.
   Use for "next task", "do T-014", "continue" or full-cycle work. Set up first where needed.
 argument-hint: "[T-014 | what to do first]"
-hooks:
-  UserPromptSubmit:
-    - hooks:
-        - type: command
-          command: f="$CLAUDE_PROJECT_DIR/CodingStandards/templates/review/lib/standstill.sh"; [ ! -x "$f" ] || "$f"
-  Stop:
-    - hooks:
-        - type: command
-          command: f="$CLAUDE_PROJECT_DIR/CodingStandards/templates/review/lib/standstill.sh"; [ ! -x "$f" ] || "$f"
 ---
 
 # Next Skill
@@ -39,7 +30,13 @@ rights in CodingStandards.
 Answer questions and do typo fixes, renames and explicit "skip the review" requests directly without
 offering the loop again. Commit work already done at the user's request under "Who writes to git"
 without creating a task. Run every other task, tracked or stated, through the loop. Run independent
-tasks concurrently in separate working copies.
+tasks concurrently in separate working copies. Before waiting, reporting, ending a turn, after
+delegating or resuming, check the user's outstanding requests, plan, tracker and open pull requests.
+Start the next authorized independent task that fits available capacity. A question, device, review
+or merge holds only what needs it. Record what waits on what and how it resumes across handoffs. For
+ongoing work, refill the requested parallel slots as they free up. A batch or a self-chosen
+iteration count is no stopping condition. Respect pauses, assignment limits and acceptance gates. A
+status question leaves the work assigned.
 
 #### Who does what
 
@@ -58,10 +55,10 @@ developer. QA reads the cases and checks the built product as a user.
 Use scripts in `CodingStandards/templates/review/lib/`.
 
 1. **Take the task** by number. For a request in words, prioritize matching open tasks or use the
-   request itself as task and exit criteria. Without either, take the first highest-priority
-   unblocked open task. Before an epic's first task, `/groom` it. A task that builds a screen whose
-   look is not `agreed` in `requirements/` waits: `/ui-design` first. Write
-   `.review/current-task.json` with `id`, `title`, `category`, `scope` (allowed code, test and
+   request itself as task and exit criteria. Without either, resume unfinished work the user expects
+   before taking the highest-priority free task. Before an epic's first task, `/groom` it. A task
+   that builds a screen whose look is not `agreed` in `requirements/` waits: `/ui-design` first.
+   Write `.review/current-task.json` with `id`, `title`, `category`, `scope` (allowed code, test and
    `requirements/` paths) and `exit_criteria`. Before review set `"regression": "after-merge"` and
    list the changed cases in `affects`. Group ready tasks into one batch. Deliver each as soon as
    ready.
@@ -192,11 +189,11 @@ Report only at completion. Handle every stop yourself (`The loop goes on: …`) 
   and changes a person requested.
 - **The finished task**, at `ADVANCE=ask`.
 
-When the first line of `autotests.sh` says the standards are behind their origin, the run goes on
-and the user is told once, in the task's report: whether to update is theirs. When they say so,
-`CodingStandards/update.sh` makes the update and says what follows. A setting is told by what it
-does, never by its name: "the agent merges a finished task once its checks pass", not
-`LANDING=merge`.
+When `autotests.sh` reports newer standards, keep working. At full delivery take a compatible update
+as a separate task with `CodingStandards/update.sh` without asking. If it changes checks, apply it
+before the next full run. Respect explicit pins. Defer only a migration needing a decision. Report
+two to four practical effects after updating or, below full delivery, with the notice. Describe
+settings by their effect: "the agent merges a finished task once checks pass", not `LANDING=merge`.
 
 A question says, in this order: what they decide, as two or more actions they can picture; why it is
 theirs — what is written nowhere and where you looked, what it costs, what repeats; what the loop
@@ -228,8 +225,8 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
 - An objection of the user at a task boundary goes to `/policy`; what it changes in merged work is a
   new task, or a revert, never the old task again.
 - Where the loop is not set up it is not imitated by hand: it is set up, or said not to be.
-- Finish the assigned work within the chosen Git level. Wait for long commands unless completion
-  resumes this session automatically.
+- Finish the assigned work within the chosen Git level. Keep working during long commands. If only
+  the command remains, collect its result before ending unless it will resume this session.
 
 ## Allowed Prompts
 - Read the requirements, the plan, the tracker, the diff, source files, `.review/**` and the
