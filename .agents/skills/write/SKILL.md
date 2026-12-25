@@ -33,7 +33,8 @@ reader decides. It leaves out how the work is organised. This skill is that meth
      means for the reader.
    - The reason is the event that made you act: what was found, what it would have cost. "There
      were still problems" is not a reason.
-   - Only what was done is told as done. What you will do is told as a plan.
+   - Call only finished work done. Label plans. Beside partial results name what remains and whether
+     it is active, paused or unstarted.
    - A rule is told as it is written. A step it does not name is yours: told as your proposal,
      with its reason.
 6. **Name each thing as the reader meets it**, by what it does for them, in words they use. One
@@ -45,10 +46,9 @@ reader decides. It leaves out how the work is organised. This skill is that meth
    the reader can picture — "do A, or do B" — never between labels such as "a rule or a one-off".
    Whether to go on with work they asked for, what it takes in tokens or time, and a full way or a
    cheaper one are not theirs to decide: send no such question, do the work first.
-9. **Cut, then count.** The first version is a draft. Strike every sentence the reader can
-   understand and decide without: how the work is set up, why a rule exists, counts, durations,
-   background. Count what is left: more than six sentences for one question means strike again.
-   Do not explain what you strike; it is gone.
+9. **Cut, then count.** Draft first. Silently cut unnecessary process, rationale, counts, timing and
+   background. Keep what readers need to understand and decide, including unfinished scope and
+   status. Above six sentences per question, cut again.
 10. **Read it as the reader** before sending. After each sentence: would they ask "why?", "what
     is that?" or "what does 'it' mean?" Answer it there in a few words, or cut the sentence.
 
