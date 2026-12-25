@@ -1,0 +1,175 @@
+"""Reclaim only disposable worktrees the loop created and their private build outputs."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess as sp
+import sys
+import tempfile
+
+from simulator_cache import trim_idle
+
+
+def git(*args, cwd=None):
+    return sp.check_output(["git", *args], cwd=cwd, text=True).strip()
+
+
+def common(path):
+    return (path / git("rev-parse", "--git-common-dir", cwd=path)).resolve()
+
+
+def directory_id(path):
+    st = path.stat()
+    return [st.st_dev, st.st_ino]
+
+
+def start(branch):
+    if branch.startswith("-") or git("check-ref-format", "--branch", branch) != branch:
+        raise ValueError("use a literal branch name")
+    base = git("symbolic-ref", "--short", "HEAD")
+    storage = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "codingstandards"
+    storage.mkdir(mode=0o700, parents=True, exist_ok=True)
+    parent = Path(tempfile.mkdtemp(prefix="review-copy-", dir=storage)).resolve()
+    work = parent / "work"
+    git("worktree", "add", "-qb", branch, str(work), "HEAD")
+    output = parent / "outputs"
+    output.mkdir()
+    record = dict(base=base, branch=branch, path=str(parent), parent=directory_id(parent),
+                  work=directory_id(work), outputs=directory_id(output))
+    (index / parent.name).write_text(json.dumps(record))
+    print(f"Copy: {work}\nDisposable builds and recordings: {output}")
+
+
+def submodules(work):
+    return [row.split("\t", 1)[1] for row in git("ls-files", "-sz", cwd=work).split("\0")
+            if row.startswith("160000 ")]
+
+
+def check(record):
+    parent = Path(record["path"])
+    work = parent / "work"
+    if (parent.resolve() != parent or directory_id(parent) != record["parent"]
+            or work.is_symlink() or directory_id(work) != record["work"]
+            or common(work) != repo):
+        return "copy identity changed"
+    if git("branch", "--show-current") != record["base"]:
+        return "run from the original base"
+    if work == Path.cwd() or work in Path.cwd().parents:
+        return "current copy"
+    for name in submodules(work):
+        module = work / name
+        if not (module / ".git").exists():
+            if module.exists() and any(module.iterdir()):
+                return "unknown submodule files"
+            continue
+        if (module.is_symlink() or module.resolve() != module
+                or git("status", "--porcelain", "--ignored", cwd=module)
+                or git("rev-list", "--max-count=1", "--all", "--reflog", "--not", "--remotes", cwd=module)
+                or submodules(module)):
+            return "submodule contains local state"
+    if git("branch", "--show-current", cwd=work) != record["branch"]:
+        return "branch changed"
+    commit = git("rev-parse", "HEAD", cwd=work)
+    proof = Path(git("rev-parse", "--absolute-git-dir", cwd=work)) / "review-merged"
+    if not (proof.is_file() and proof.read_text().strip() == commit):
+        if sp.run(["git", "merge-base", "--is-ancestor", commit, "HEAD"]).returncode:
+            return "merge not confirmed"
+    if git("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none", cwd=work):
+        return "local changes"
+    if any(
+            row.startswith("S ") or row[0].islower() for row in git("ls-files", "-v", cwd=work).splitlines() if row):
+        return "unchecked files"
+    if list(work.glob(".review/runs/*/running.json")):
+        return "run still active"
+    ignored = git("ls-files", "-z", "--others", "--ignored", "--exclude-standard", cwd=work)
+    if any(not f.startswith(".review/runs/") and f != ".review/current-task.json" for f in ignored.split("\0") if f):
+        return "other ignored files"
+    if any(work.glob(".review/runs/after-merge-*/owed.json")):
+        return "check post-merge evidence"
+    output = parent / "outputs"
+    if output.is_symlink() or directory_id(output) != record["outputs"]:
+        return "output directory changed"
+    return ""
+
+
+def tidy(ticket, record):
+    parent = Path(record["path"])
+    if ticket.name != parent.name or not parent.name.startswith("review-copy-"):
+        raise ValueError("unrecognized copy")
+    if record.get("retired"):
+        finish(parent, ticket, record)
+        return
+    reason = check(record)
+    size = int(sp.check_output(["du", "-sk", str(parent)]).split()[0])
+    if reason:
+        print(f"Kept {parent} ({size} KiB): {reason}")
+        return
+    work = parent / "work"
+    # Git refuses even a pristine initialized submodule without this option. Never
+    # retry a failed remove with it. Validate the entire copy again after measurement.
+    options = ["--force"] if submodules(work) else []
+    marker = parent / "retiring"
+    marker.touch(exist_ok=True)
+    try:
+        # task-run checks the marker after publishing running.json. External
+        # writers, including a terminal in the worktree, also keep the copy.
+        if check(record) or busy(parent):
+            print(f"Kept {work}: busy or changed during measurement")
+            return
+        git("worktree", "remove", *options, str(work))
+        record.update(retired=True, size=size)
+        temp = ticket.with_suffix(".tmp")
+        temp.write_text(json.dumps(record))
+        temp.replace(ticket)
+    finally:
+        marker.unlink(missing_ok=True)
+    finish(parent, ticket, record)
+
+
+def busy(parent):
+    result = sp.run(["lsof", "-nP", "-t", "+D", str(parent)], capture_output=True, timeout=30)
+    return result.returncode != 1 or bool(result.stdout or result.stderr)
+
+
+def finish(parent, ticket, record):
+    if parent.resolve() != parent or directory_id(parent) != record["parent"] or busy(parent):
+        print(f"Kept outputs in {parent}: in use or changed")
+        return
+    output = parent / "outputs"
+    if output.exists():
+        if output.is_symlink() or directory_id(output) != record["outputs"]:
+            raise ValueError("output directory changed")
+        shutil.rmtree(output)
+    parent.rmdir()
+    ticket.unlink()
+    print(f"Retired {parent} ({record['size']} KiB)")
+
+
+def main(action, *branches):
+    if action == "copy" and len(branches) == 1:
+        start(branches[0])
+        return
+    if action != "tidy" or not branches:
+        raise ValueError("batch.sh copy <new-branch> | tidy <finished-branch>...")
+    for ticket in index.glob("review-copy-*"):
+        try:
+            record = json.loads(ticket.read_text())
+            if record["branch"] in branches:
+                tidy(ticket, record)
+        except (ValueError, KeyError, OSError, sp.SubprocessError) as error:
+            print(f"Check {ticket}: {error}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    repo = common(Path.cwd())
+    index = repo / "review-copies"
+    index.mkdir(exist_ok=True)
+    with (index / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        main(*sys.argv[2:])
+        if sys.argv[2] == "tidy":
+            try:
+                trim_idle(repo, Path(sys.argv[1]).resolve())
+            except (OSError, KeyError, ValueError, sp.SubprocessError) as error:
+                print(f"Check simulator caches: {error}", file=sys.stderr)

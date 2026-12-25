@@ -40,7 +40,8 @@ COMMANDS = ("git status", "git diff", "git log", "git show", "git rev-parse", "g
             "git config --get user.name", "git config --get user.email", "gh issue view", "gh issue list", "gh run view", "gh run list")
 
 SCRIPTS = ("setup-check", "autotests", "review", "land", "publish", "pr-post", "device", "stop", "number", "standards-issue")
-PATHS = (".review/gates.sh", "CodingStandards/update.sh",
+PATHS = ("CodingStandards/templates/review/lib/batch.sh copy",
+         "CodingStandards/templates/review/lib/batch.sh tidy", ".review/gates.sh", "CodingStandards/update.sh",
          *(f"CodingStandards/templates/review/lib/{name}.sh" for name in SCRIPTS))
 READS = tuple(f"git {option} {action}" for option in ("--no-pager", "-C .", "-C CodingStandards")
               for action in ("status", "diff", "log", "show", "rev-parse"))

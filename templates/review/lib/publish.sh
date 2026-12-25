@@ -242,6 +242,10 @@ finish_on_base() {
   local merged_note="$PR_URL is merged into $BASE on $REMOTE" switched=no
   if [ "$(current_branch)" != "$BASE" ]; then
     if git worktree list --porcelain | grep -xF "branch refs/heads/$BASE" >/dev/null; then
+      if [ "$HEAD_COMMIT" = "$PR_HEAD" ]; then
+        printf '%s\n' "$HEAD_COMMIT" >"$(git rev-parse --absolute-git-dir)/review-merged" ||
+          echo "Could not record this merge for worktree cleanup" >&2
+      fi
       echo "merged $TASK_ID: $PR_URL into $BASE, which is checked out in another worktree, "\
 "so this one stays on $BRANCH"
       qa_asks "$TASK_ID"

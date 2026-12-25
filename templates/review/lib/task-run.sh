@@ -661,6 +661,11 @@ start_run() {
   jq -n --argjson pid "$$" --arg started "$(process_started "$$")" \
     --arg root "$(git rev-parse --show-toplevel)" \
     '{pid: $pid, pid_started: $started, root: $root}' >"$RUN_DIR/running.json" || exit 1
+  if [ -f ../retiring ] && [[ "$PWD" == */review-copy-*/work ]]; then
+    rm -f "$RUN_DIR/running.json"
+    echo "This copy is retiring. Use another worktree." >&2
+    exit 1
+  fi
   # A run that is stopped ends by its own way out, as stopped: its end is recorded so.
   trap 'exit 143' TERM
 }
