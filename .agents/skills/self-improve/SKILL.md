@@ -33,6 +33,10 @@ progress and name an available authorized client for `EVAL_PROVIDER`. Restart pa
 - Find the private repository and open issues with `templates/review/lib/standards-issue.sh`. On
   failure stop and ask which repository. Change nothing without one. File any missing issue first
   through `/reflect`.
+- Before delegating or resuming, check the private issue for refusals. Record changed diagnoses and
+  refusals there. Never repeat a denied transfer or its question. Keep independent work moving.
+  Missing checks stay incomplete until an authorized runner supplies results for this change. Only
+  there may `--private-inputs --why <original file>` send trial logs for diagnosis.
 - **Clean context.** Authors judge their own work too kindly. If this session did the failed work,
   give a fresh agent just the issue number to diagnose independently.
 - **Trace the facts.** From the issue, work records, run logs and available local history (Claude:
@@ -42,9 +46,6 @@ progress and name an available authorized client for `EVAL_PROVIDER`. Restart pa
 - **Trace requirements** to policy and goal in `requirements/`. At each level identify a breach,
   insufficient rule or omission. A matching "Behind it" identifies the cause. Write omissions per
   `/system-analyst`. The human confirms anything they have not said.
-- Record changed diagnoses and denied transfers in the private issue. Check that record on resume.
-  Never repeat a denied transfer or its question. Keep independent work moving. Missing required
-  checks stay incomplete until an authorized runner supplies results for this change.
 - Stage a separate `<name>.public.json` with exactly three nonempty strings, `cause`, `behaviour`
   and `criteria`. Preserve all requirements using synthetic data. Keep reports, quotes and logs
   local. Review the input and checkout for each recipient, including any fallback. Before editing
