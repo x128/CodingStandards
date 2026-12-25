@@ -134,8 +134,8 @@ with that scenario written beside the result.
 way; a recording shows that.
 
 - iOS: `xcrun simctl io <device> recordVideo --codec=h264 <file> &`, wait for `Recording started`,
-  touch, wait until nothing moves, then `kill -INT` the recorder and `wait` for it. Touch with the
-  session's simulator control tool where there is one, or with the project's end-to-end harness.
+  touch, wait until nothing moves, then `kill -INT` the recorder and `wait` for it. Drive touches
+  with the project's end-to-end harness. Use screen control only for explicit interactive work.
   Stop a recorder only with `INT`: one whose client is killed any other way keeps recording inside
   the simulator, and every later recording fails with "Host recording is already in progress" until
   the simulator is shut down and booted again.

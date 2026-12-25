@@ -1934,13 +1934,13 @@ exec "%s" "$@"
 rm -f "$WORK/reviewer-ran" "$WORK/recording"
 : >"$WORK/stamps"
 JQ_GROUP="" PATH="$WORK/group-jq:$PATH" HOLD_LEASE=3 HOLD_RENEW=1 E2E_SLEEP=30 \
-  E2E_STAMPS="$WORK/stamps" held_start "$repository" "$WORK/first.log" --again
+  E2E_STAMPS="$WORK/stamps" gate_start "$repository" "$WORK/first.log"
 first_pid="$held_pid"
 arrives "$WORK/recording" || fail_setup "the run to be killed did not record its group"
 gate_pid="$(jq -r '.pid' "$holds/android.lock/holder" 2>/dev/null)"
 case "$gate_pid" in ''|*[!0-9]*) gate_pid="" ;; esac
 [ -z "$gate_pid" ] || kill -9 "$gate_pid"
-HOLD_LEASE=3 HOLD_RENEW=1 E2E_STAMPS="$WORK/stamps" held_review "$copy" "$WORK/second.log" --again
+HOLD_LEASE=3 HOLD_RENEW=1 E2E_STAMPS="$WORK/stamps" gate_wait "$copy" "$WORK/second.log"
 check "a gate killed while it records the group of its harness gives the platform back" 0 \
   "ran out — taking over" $? "$WORK/second.log"
 sleep 1
@@ -1960,7 +1960,7 @@ wait "$first_pid" 2>/dev/null
 rm -f "$WORK/reviewer-ran"
 : >"$WORK/stamps"
 JQ_GROUP=5 PATH="$WORK/group-jq:$PATH" E2E_STAMPS="$WORK/stamps" \
-  held_review "$repository" "$WORK/run.log" --again
+  gate_wait "$repository" "$WORK/run.log"
 check "a harness whose group cannot be recorded with the hold is not started" 75 \
   "android: the hold cannot be made at $holds/android.lock" $? "$WORK/run.log"
 if [ ! -s "$WORK/stamps" ] && [ ! -e "$holds/android.lock" ]; then
@@ -1991,10 +1991,10 @@ hold_by_another -5 "$gone_pid"
 rm -f "$WORK/reviewer-ran" "$WORK/reading"
 : >"$WORK/stamps"
 PATH="$WORK/until-jq:$PATH" E2E_SLEEP=3 E2E_STAMPS="$WORK/stamps" \
-  held_start "$copy" "$WORK/second.log" --again
+  gate_start "$copy" "$WORK/second.log"
 second_pid="$held_pid"
 arrives "$WORK/reading" || fail_setup "the slow run did not read the hold"
-E2E_SLEEP=3 E2E_STAMPS="$WORK/stamps" held_review "$repository" "$WORK/first.log" --again
+E2E_SLEEP=3 E2E_STAMPS="$WORK/stamps" gate_wait "$repository" "$WORK/first.log"
 first_exit=$?
 wait "$second_pid"
 second_exit=$?
