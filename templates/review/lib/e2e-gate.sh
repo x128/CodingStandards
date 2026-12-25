@@ -240,6 +240,10 @@ choose_tests() {
       new_names . ':(exclude).review'
     } | sed 's|.*/||; s|\..*||' | sort -u | as_json_array)" || return 1
   MARKED="$(case_marks | marks_json)" || return 1
+  local required='[]'
+  if [ "${E2E_CHOSEN:-false}" = false ] && [[ "$EXTENT" == *'"required":'* ]]; then
+    required="$(jq -c '.required // []' <<<"$EXTENT")" || return 1
+  fi
   for record in "$REVIEW_DIR"/runs/*/e2e.json "$REVIEW_DIR"/runs/*/e2e-again/*/e2e.json \
       "$REVIEW_DIR"/runs/*/chosen/e2e.json "$REVIEW_DIR"/runs/*/area/e2e.json \
       "$(shared_records)/whole-set.json"; do
@@ -248,7 +252,7 @@ choose_tests() {
       | map_values({outcome, failed, all: (.passed + .failed + .skipped)}))}' \
       "$record" 2>/dev/null
   done | jq -sc --arg task "$TASK_ID" --argjson changed "$CHANGED" --argjson marks "$MARKED" \
-    --argjson affects "$AFFECTS" \
+    --argjson affects "$AFFECTS" --argjson required "$required" \
     --argjson platforms "$(platforms | as_json_array)" "$JQ_HIT$JQ_PLAIN"'
     sort_by(.time) as $records
     | $platforms[] as $platform
@@ -261,10 +265,16 @@ choose_tests() {
     | ([$records[] | select(.chosen != true) | .results[].all[] | plain] | unique) as $ever
     | [$marks[].test | plain | select(. as $mark | any($ever[]; hit($mark)) | not)]
       as $new
-    | ([($known + $new)[] | select((split(".") | .[-2:]) as $parts
+    | def selected($changed; $affects): ([($known + $new)[] | select((split(".") | .[-2:]) as $parts
                                    | any($changed[]; . as $name | $parts | index($name)))]
        + [$marks[] | select(.case as $case | any($affects[]; . == $case)) | .test | plain
           | . as $mark | ($known + $new)[] | select(hit($mark))]
+       | unique);
+      ($required[] as $member
+       | [$member.files[] | . as $file | select($changed | index($file))] as $files
+       | select(selected($files; $member.affects) | length > 0)
+       | "covered.\($platform)\t\($member.id)"),
+      ((selected($changed; ($affects + [$required[].affects[]] | unique))
        + ([$ran[] | select(.task == $task)] | last // {}
           | [.results[$platform].failed[]? | plain]
           | map(select(. as $id | any(($known + $new)[]; . as $there | $id | hit($there)))))
@@ -272,10 +282,19 @@ choose_tests() {
     | select(length > 0)
     | "tests.\($platform)\t\(join("\t"))",
       (map(select(. as $test | any($known[]; . == $test))) | select(length > 0)
-       | "owed.\($platform)\t\(join("\t"))")' -r \
+       | "owed.\($platform)\t\(join("\t"))"))' -r \
     | while IFS=$'\t' read -r list tests; do
-        printf '%s\n' "$tests" | tr '\t' '\n' >"$CHOSEN_DIR/$list" || return 1
+        printf '%s\n' "$tests" | tr '\t' '\n' >>"$CHOSEN_DIR/$list" || return 1
       done || return 1
+  if [ "$required" != '[]' ]; then
+    local id
+    while IFS= read -r id; do
+      grep -Fxq -- "$id" "$CHOSEN_DIR"/covered.* 2>/dev/null || {
+        echo "No end-to-end test selected for $id. Link its case or deliver separately." >&2
+        return 1
+      }
+    done < <(jq -r '.[].id' <<<"$required")
+  fi
 }
 # Whether each test asked for passed: on every platform that has run it before ($owed), and a new
 # one, which is asked of all since nobody knows yet whose it is, on one of them at least.
@@ -531,6 +550,8 @@ call_harness() {
   return 0
 }
 EXTENT="${E2E_EXTENT:-null}"
+GROUP=false
+if [ "${E2E_CHOSEN:-false}" = false ] && [[ "$EXTENT" == *'"required":'* ]]; then GROUP=true; fi
 START="$(date +%s)"
 FINGERPRINT="$(tree_fingerprint)"
 # The loop's own files are outside the fingerprint, and qa/test-cases.md is one of
@@ -587,7 +608,8 @@ fi
 # only listed, so that a red one says what the estimate missed (area_noted). The record of
 # the area alone is a pass as the whole set's is, `chosen`, with every platform, since one may
 # have no test of the area.
-if [ "$E2E_CHOSEN" = false ] && [ -n "$TASK_ID" ] && [ -n "${4:-}" ] && harness_takes_tests; then
+if [ "$E2E_CHOSEN" = false ] && [ -n "$TASK_ID" ] && [ -n "${4:-}" ] \
+   && { [ "$GROUP" = true ] || harness_takes_tests; }; then
   choose_tests "$RUN_DIR/area" "$4" \
     "$(jq -nc --argjson affects "${E2E_AFFECTS:-[]}" --argjson qa "$QA_KNOWN" \
       '$affects + $qa | unique')" || exit 1
@@ -617,10 +639,11 @@ if [ "$E2E_CHOSEN" = false ] && [ -n "$TESTED" ] && [ -n "$TASK_ID" ] \
          | . + {file: $file}' "$record" 2>/dev/null
     done | jq -sc --argjson marks "$MARKED" --argjson qa "$QA_KNOWN" \
       --argjson platforms "$(printf '%s\n' "$PLATFORMS" | as_json_array)" \
+      --argjson group "$GROUP" \
       --argjson area "$AREA" --argjson owed "$OWED" "$JQ_HIT$JQ_PLAIN$JQ_AREA_PASSED"'
       sort_by(.time) | last // empty
        | select(.status == "pass" and ($platforms - .platforms) == []
-                and (.chosen != true or area_passed($area; $owed))
+                and ((.chosen != true and ($group | not)) or area_passed($area; $owed))
                 and ($marks - .marks) == [] and ($qa - .qa_failures) == [])')"
   if [ -n "$PASSED" ]; then
     printf '%s' "$PASSED" | jq --arg fingerprint "$FINGERPRINT" --argjson qa "$QA_KNOWN" \
@@ -925,6 +948,13 @@ jq -n --arg task "$TASK_ID" --arg fingerprint "$FINGERPRINT" --arg harness "$HAR
                            elif any($red[]; prefixed($platform)) then "red"
                            else "pass" end)))}' >"$RUN_DIR/e2e.json" || exit 1
 
+# A fallback full run must also include the selected tests before it can count.
+if [ "$GROUP" = true ]; then
+  jq --argjson area "$AREA" --argjson owed "$OWED" "$JQ_HIT$JQ_PLAIN$JQ_AREA_PASSED"'
+    if .status == "pass" and (area_passed($area; $owed) | not)
+    then .status="no-test" | .reasons=["Missing required group tests"] else . end' \
+    "$RUN_DIR/e2e.json" >"$RUN_DIR/covered.json" && mv "$RUN_DIR/covered.json" "$RUN_DIR/e2e.json" || exit 1
+fi
 STATUS="$(jq -r '.status' "$RUN_DIR/e2e.json")"
 
 show_failures() {

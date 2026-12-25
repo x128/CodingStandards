@@ -1,9 +1,8 @@
 ---
 name: next
 description: >-
-  Take the next task, or the one the user names by its number or in words, through the task loop —
-  work, review, focused repairs, landing and regression on the merged batch. Set up with --init.
-  Use for "next task", "do T-014", "continue" or full-cycle work. Set up first where needed.
+  Review, repair, land and regression-test the next or named task.
+  For "next task", "do T-014" or "continue". Use --init for setup.
 argument-hint: "[T-014 | what to do first]"
 hooks:
   UserPromptSubmit:
@@ -18,28 +17,26 @@ hooks:
 
 # Next Skill
 
-Deliver one task per agent. Build, run fast tests, test new behaviour end to end and review once.
-Check a review fix with its own test only. Merge ready tasks separately. Run full regression and
-`/qa` together once after the last merge, even for one task. File defects as new work. A fault in
-the standards goes to `/reflect` while product work continues. Change shared standards or delegate
-that work only when asked.
+One task per agent. Build, run fast and end-to-end tests, review once. Test each review fix alone.
+Merge separately by default. Run full regression and `/qa` once after the last merge, even for one
+task. File defects. Send standards faults to `/reflect` while work continues. Edit shared standards
+or delegate edits only on request.
 
 ## Instructions
 
 ### Setup: `--init`
 
-In Codex, unless a client was chosen, export `EVAL_PROVIDER=codex` for setup and the loop. Before
-task work run `CodingStandards/templates/review/lib/setup-check.sh`. Follow its instructions. If setup needs a
-GitHub repository, the task waits too. Reuse project answers including Git permissions. Consumer
-setup grants no rights in CodingStandards.
+In Codex export `EVAL_PROVIDER=codex` for setup and the loop unless another client was chosen. Run
+`CodingStandards/templates/review/lib/setup-check.sh` first. Follow its instructions. Wait for any
+required GitHub repo. Reuse project answers including Git permissions. Consumer setup grants no
+rights in CodingStandards.
 
 ### The loop
 
-Handle questions, typos, renames and explicit review skips directly. Commit finished work on
-request under "Who writes to git" without creating a task. Run other tasks through the loop.
-Run independent tasks in parallel in separate copies. With branch authority use
-`batch.sh copy <new-branch>`. Send builds, caches and temporary recordings to
-`REVIEW_OUTPUTS` as in `gates.sh`. Save evidence separately.
+Handle questions, typos, renames and explicit review skips directly. Commit finished work on request
+under "Who writes to git" without creating a task. Run other tasks through the loop. Run independent
+tasks in parallel in separate copies. With branch authority run `batch.sh copy <new-branch>`. Send
+builds, caches and recordings to `REVIEW_OUTPUTS` as in `gates.sh`. Save evidence separately.
 
 #### Who does what
 
@@ -64,16 +61,22 @@ Use scripts in `CodingStandards/templates/review/lib/`.
    Screens without an `agreed` look in `requirements/` wait for `/ui-design`. Write
    `.review/current-task.json` with `id`, `title`, `category`, `scope` (allowed code, test and
    `requirements/` paths) and `exit_criteria`. Before review set `"regression": "after-merge"` and
-   list the changed cases in `affects`. Batch ready tasks. Deliver each promptly.
-2. **Work** within scope. Read task requirements and stack checklists first. Ask before widening
-   scope. Update requirements and tests with the code. Number each point. Mark choices left open
-   `Decided by: agent`. Record affected uses, shared state and visible risks for the batch.
-3. **Commit and publish** with `land.sh --task-file .review/current-task.json`. It checks scope,
-   runs the build and fast gates, commits on `task/<id>`, pushes and opens the PR.
-4. **Autotests** via `autotests.sh --task-file .review/current-task.json`. Run end-to-end tests for
-   the changed behaviour on each affected platform. Restore or replace missing devices. Fix failures
-   and prove the fix. Check possible data loss independently before delivery.
-5. **Review once** with `review.sh --task-file .review/current-task.json` after green tests.
+   list changed cases in `affects`.
+2. **Work** within scope. Read requirements and stack checklists first. Ask before widening scope.
+   Update requirements and tests with code. Number each point. Mark open choices
+   `Decided by: agent`. Record affected uses, shared state and visible risks. Preserve required PRs.
+   Stack dependent PRs on their parent and recheck the merged base. For joint delivery build
+   compatible ready tasks together and share the device run. Stage each independent task on
+   `task/<id>`. From their base run `batch.sh copy task/<group-id>`, then
+   `batch.sh combine <worktree> ...` there. Check and review each task. On failure run
+   `batch.sh route <case-id-or-path>`, test suspects alone and together, fix at source and rebuild.
+   Merge the tested group intact. Ship unaffected tasks separately with their own proof if blocked.
+3. **Publish** via `land.sh --task-file .review/current-task.json` (scope, build, fast gates, commit
+   on `task/<id>`, push, PR).
+4. **Autotests** via `autotests.sh --task-file .review/current-task.json`. Test changes end to end
+   per affected platform. Restore or replace missing devices. Fix failures and prove fixes. Check
+   possible data loss independently before delivery.
+5. **Review** via `review.sh --task-file .review/current-task.json` after green tests.
 6. **Resolve findings.** Relay the handoff verbatim. Reproduce accepted defects with a focused test,
    fix and retest. For a faulty test, test that test independently. Name extra files with `--also`.
    For each accepted batch finding run
@@ -249,12 +252,10 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
 - Git and `gh` at the full cycle: any command but a commit or a push onto the base branch and a
   change of history a remote already has
 
-## Example Usage
-
 ```
-/next --init          # set up .review/ for this project's stack, or bring it up to date
-/next                 # the next task that nothing blocks
-/next T-014           # that task
-/next login errors    # the tasks these words fit first; where none does, this is the task
-/next --dry-run       # run the loop but stop before land.sh commits
+/next --init # set up or update .review/ for this stack
+/next # next unblocked task
+/next T-014
+/next login errors # matches first, else this task
+/next --dry-run # stop before land.sh commits
 ```

@@ -10006,6 +10006,70 @@ holds "and keeps what the hand changed" grep -qx THRESHOLD=nit .review/land.conf
 update "a revision the origin does not hold is not carried" 1 "the head of its origin does not hold"
 
 # suite: tools
+# A shared candidate takes only the staged work of the named branches. No source inherits a pass.
+LIB_DIR="$LIB_DIR" WORK="$WORK" bash -e <<'SHARE' || fail_setup "shared task build"
+  mkdir "$WORK/shared"
+  cd "$WORK/shared"
+  git init -q
+  mkdir .review
+  echo LANDING=merge >.review/land.conf
+  echo .review/current-task.json >.gitignore
+  git config user.name Tester
+  git config user.email test@example.org
+  printf 'one\ntwo\nthree\n' >shared
+  git add .review/land.conf .gitignore shared
+  git -c user.name=Tester -c user.email=test@example.org commit -qm base
+  for id in A B; do
+    git worktree add -q -b "task/$id" "../$id" HEAD
+    echo "$id" >"../$id/$id"
+    git -C "../$id" add "$id"
+    printf '{"id":"%s","title":"test","scope":["%s"],"category":"feature","regression":"after-merge",
+      "exit_criteria":["works"],"affects":["TC-%s","TC-common"]}\n' "$id" "$id" "$id" \
+      >"../$id/.review/current-task.json"
+  done
+  jq '.exit_criteria=[{text:"works too",verified_by:"old run"}]' ../B/.review/current-task.json >../b.json
+  cp ../b.json ../B/.review/current-task.json
+  git switch -qc task/pair
+  cp ../B/.review/current-task.json "$WORK/original.json"
+  jq '.scope=["A","B"]' "$WORK/original.json" >../B/.review/current-task.json
+  echo bad >../A/extra
+  git -C ../A add extra
+  jq '.scope+=["extra"]' ../B/.review/current-task.json >"$WORK/wider"
+  cp "$WORK/wider" ../B/.review/current-task.json
+  if "$LIB_DIR/batch.sh" combine ../A ../B; then exit 1; fi
+  test ! -e A && test ! -e B && test ! -e .review/current-task.json || exit 1
+  jq '.scope+=["extra"]' ../A/.review/current-task.json >"$WORK/wider"
+  cp "$WORK/wider" ../A/.review/current-task.json
+  cp "$WORK/original.json" ../B/.review/current-task.json
+  for id in A B; do
+    jq '.scope+=["shared"]' "../$id/.review/current-task.json" >"$WORK/wider"
+    cp "$WORK/wider" "../$id/.review/current-task.json"
+    printf '%s\ntwo\nthree\n' "$id" >"../$id/shared"
+    git -C "../$id" add shared
+  done
+  if "$LIB_DIR/batch.sh" combine ../A ../B; then exit 1; fi
+  test -z "$(git status --porcelain)" && test ! -e .review/current-task.json || exit 1
+  printf 'one\ntwo\nB\n' >../B/shared
+  git -C ../B add shared
+  jq '.category="fix"' ../B/.review/current-task.json >../b.json
+  cp ../b.json ../B/.review/current-task.json
+  "$LIB_DIR/batch.sh" combine ../A ../B
+  test "$(cat shared)" = "$(printf 'A\ntwo\nB')" || exit 1
+  test -s A && test -s B || exit 1
+  jq -e '(.exit_criteria|length)==2 and (.affects|length)==3' .review/current-task.json
+  test "$("$LIB_DIR/batch.sh" route TC-common | grep -c '^task/')" = 2
+  test "$("$LIB_DIR/batch.sh" route TC-A | grep '^task/' | cut -d' ' -f1)" = task/A
+  source "$LIB_DIR/common.sh"
+  refuse() { exit "$1"; }
+  jq -c '.exit_criteria' .review/current-task.json
+  code=0
+  (criteria_verified .review/current-task.json) || code=$?
+  test "$code" = 7
+  jq -e '[.exit_criteria[]|[.text,.verified_by]]==[["A: works",""],["B: works too",""]]' .review/current-task.json
+  jq '.exit_criteria[].verified_by="checked on combined tree"' .review/current-task.json >../checked.json
+  criteria_verified ../checked.json
+  echo 'independent proof required; new evidence accepted'
+SHARE
 # A cached pass must come from a complete worker with the same inputs.
 python3 -B - "$LIB_DIR" "$WORK" <<'CACHE' || fail_setup "self-test group recovery"
 import sys, contextlib, io

@@ -1,0 +1,192 @@
+"""Assemble ready local task snapshots for one ordinary delivery. Never transfer verdicts."""
+import json
+import os
+from pathlib import Path
+import subprocess as sp
+import sys
+
+LIB = Path(__file__).resolve().parent
+TASK = Path(".review/current-task.json")
+
+
+def require(ok, reason):
+    if not ok:
+        raise SystemExit(f"{reason}. Keep the source tasks separate or retry in a fresh copy.")
+
+
+def git(folder, *args, data=None):
+    return sp.run(["git", *args], cwd=folder, input=data, stdout=sp.PIPE,
+                  check=True).stdout
+
+
+def ref(folder, *args):
+    return os.fsdecode(git(folder, *args)).strip()
+
+
+def repository(folder):
+    return (folder / ref(folder, "rev-parse", "--git-common-dir")).resolve()
+
+
+def patch(folder, base, tree):
+    return git(folder, "diff", "--binary", "--full-index", "--no-renames",
+               "--no-ext-diff", "--no-textconv", base, tree, "--")
+
+
+def check_history(folder, task_id):
+    # A new group has no QA history. Existing failures need the original task's proof.
+    history = sp.run(["bash", "-eo", "pipefail", "-c", """
+        source "$1/common.sh"
+        qa_records_of "$2" | jq -se 'length == 1 and (.[0] | type == "array"
+            and all(.[]; .failures == []))' >/dev/null
+    """, "history", str(LIB), task_id], cwd=folder)
+    require(history.returncode == 0, f"Check QA history on task/{task_id}")
+    runs = folder / ".review/runs"
+    for pattern in ("*/e2e.json", "*/e2e-again/*/e2e.json", "*/e2e-before.json"):
+        for path in runs.glob(pattern):
+            record = json.loads(path.read_bytes())
+            require(isinstance(record, dict) and (record.get("task") != task_id
+                    or record.get("qa_failures", []) in (None, [])), f"Check QA history in {path}")
+
+
+def member(folder, base, common):
+    require(repository(folder) == common, "Different repository")
+    task = json.loads((folder / TASK).read_text())
+    branch = ref(folder, "branch", "--show-current")
+    require(branch == "task/" + task["id"] and task.get("regression") == "after-merge",
+            "Expected a ready task on its own branch")
+    for key in ("exit_criteria", "scope", "affects"):
+        require(isinstance(task.get(key), list) and (task[key] or key == "affects"), f"Check {key}")
+    require(task.get("category") and not task.get("members"), "Incomplete or nested task")
+    check_history(folder, task["id"])
+    head = ref(folder, "rev-parse", "HEAD")
+    require(ref(folder, "merge-base", base, head) == base, "Update the source branch first")
+    require(not git(folder, "diff", "--name-only") and
+            not git(folder, "ls-files", "--others", "--exclude-standard"), "Stage the finished work")
+    tree = ref(folder, "write-tree")
+    names = git(folder, "diff", "--no-renames", "--name-only", "-z", base, tree).split(b"\0")[:-1]
+    require(names and not any(b"\n" in n or n.startswith(b".review/") for n in names),
+            "Empty or incompatible change")
+    # Use exactly the scope rules of land.sh, before combining the scopes.
+    scoped = sp.run(["bash", "-c", 'source "$1/common.sh"; only_task_work',
+                     "scope", str(LIB)], input=b"\n".join(names)+b"\n", stdout=sp.PIPE, check=True).stdout
+    outside = sp.run(["bash", "-c", 'source "$1/common.sh"; outside_scope "$2"',
+                      "scope", str(LIB), str(folder / TASK)], input=scoped, stdout=sp.PIPE, check=True).stdout
+    require(scoped and not outside, f"Check scope of {branch}")
+    return dict(task=task, branch=branch, head=head, tree=tree, paths=list(map(os.fsdecode, names)))
+
+
+def combined_patch(folder, base, members):
+    names = [name for member in members for name in member["paths"]]
+    paths = set(names)
+    require(len(paths) == len({p.casefold() for p in paths}), "Case-colliding paths")
+    if len(paths) == len(names):
+        return b"".join(patch(folder, base, m["tree"]) for m in members)
+
+    # A custom or union driver can silently accept incompatible changes.
+    require(not any(Path(p).name == ".gitattributes" for p in paths), "Changed attributes")
+    default = sp.run(["git", "config", "--get", "merge.default"], cwd=folder, stdout=sp.PIPE)
+    require(default.returncode == 1, "Custom merge defaults")
+    inputs = b"".join(os.fsencode(p) + b"\0" for p in paths)
+    attrs = git(folder, "check-attr", "-z", "--stdin", "merge", data=inputs).split(b"\0")[:-1]
+    require(len(attrs) == 3 * len(paths) and all(v in (b"unspecified", b"text", b"set")
+            for v in attrs[2::3]), "Nonstandard merge attributes")
+
+    # Each staged snapshot has the same parent. No source ref or index is advanced.
+    tree = members[0]["tree"]
+    for member in members[1:]:
+        left, right = (ref(folder, "commit-tree", t, "-p", base, "-m", "Shared build snapshot")
+                       for t in (tree, member["tree"]))
+        merged = sp.run(["git", "merge-tree", "--write-tree", "--no-messages",
+                         "--merge-base=" + base, "-Xno-renames", left, right],
+                        cwd=folder, stdout=sp.PIPE)
+        require(merged.returncode == 0, "Overlapping files conflict or cannot be merged")
+        tree = merged.stdout.decode("ascii").strip()
+    changed = git(folder, "diff", "--no-renames", "--name-only", "-z", base, tree)
+    require(set(map(os.fsdecode, changed.split(b"\0")[:-1])) == paths, "Unexpected merged paths")
+    return patch(folder, base, tree)
+
+
+def group_category(tasks):
+    categories = {task["category"] for task in tasks}
+    if len(categories) == 1:
+        return tasks[0]["category"]
+    # Preserve the same reviewer, test obligation and advance decision for every member.
+    settings = sp.check_output(["bash", "-c", """
+        source "$1/common.sh" || exit 1
+        config=.review/land.conf
+        echo "answers $(read_conf "$config" ANSWER_CATEGORIES 'research document')"
+        echo "advance $(read_conf "$config" ADVANCE ask)"
+        echo "automatic $(read_conf "$config" ADVANCE_CATEGORIES '')"
+    """, "settings", str(LIB)], text=True)
+    answers, advance, automatic = [line.split()[1:] for line in settings.splitlines()]
+
+    def policy(task):
+        name = task["category"]
+        return (name in answers, name == "feature" or bool(task["affects"]),
+                advance == ["auto"] and ("all" in automatic or name in automatic))
+
+    require(len({policy(task) for task in tasks}) == 1, "Different delivery policies")
+    return "feature" if "feature" in categories else min(categories)
+
+
+def combine(folders):
+    here = Path.cwd()
+    branch = ref(here, "branch", "--show-current")
+    require(len(folders) >= 2 and branch.startswith("task/") and not TASK.exists()
+            and not TASK.is_symlink() and not git(here, "status", "--porcelain"),
+            "Use a clean new task branch with two or more ready worktrees")
+    base = ref(here, "rev-parse", "HEAD")
+    common = repository(here)
+    members = [member(Path(f).resolve(), base, common) for f in folders]
+    tasks = [m["task"] for m in members]
+    require(len({branch, *(m["branch"] for m in members)}) == len(tasks)+1,
+            "Duplicate task branch")
+    category = group_category(tasks)
+    criteria = []
+    for t in tasks:
+        for item in t["exit_criteria"]:
+            # Evidence for a source task does not verify its interaction with the group.
+            criterion = item if isinstance(item, dict) else {"text": item}
+            text = criterion["text"]
+            require(isinstance(text, str) and text.strip(), "Missing acceptance criterion")
+            criteria.append(dict(criterion, text=t["id"] + ": " + text, verified_by=""))
+    group = dict(id=branch[5:], title=" + ".join(t["id"]+" "+t["title"] for t in tasks),
+                 category=category, regression="after-merge", exit_criteria=criteria,
+                 scope=sorted({s for t in tasks for s in t["scope"]}),
+                 affects=sorted({c for t in tasks for c in t["affects"]}),
+                 base=base, members=members)
+    delta = combined_patch(here, base, members)
+    git(here, "apply", "--check", "--index", data=delta)
+    require(delta and base == ref(here, "rev-parse", "HEAD")
+            and branch == ref(here, "branch", "--show-current")
+            and not git(here, "status", "--porcelain"), "Empty or changed candidate")
+    require(not TASK.parent.is_symlink(), "Linked review directory")
+    with TASK.open("x") as out:
+        json.dump(group, out, indent=2)
+    try:
+        git(here, "apply", "--index", data=delta)
+    except sp.CalledProcessError:
+        TASK.unlink()
+        raise
+    print("Run land.sh, autotests.sh and review.sh on this candidate only. Check each member."
+          " Merge the whole PR. Keep review repairs here. Never use a group pass for a subset.")
+
+
+def route(key):
+    members = json.loads(TASK.read_text())["members"]
+    suspects = [m for m in members if key in m["paths"] or key in m["task"]["affects"]]
+    print("Candidates only. Reproduce the failure on subsets, including interactions.")
+    for m in suspects or members:
+        print(m["branch"], m["tree"])
+
+
+if __name__ == "__main__":
+    try:
+        if sys.argv[1] == "combine":
+            combine(sys.argv[2:])
+        elif len(sys.argv) == 3:
+            route(sys.argv[2])
+        else:
+            sys.exit("batch.sh route <case-id-or-path>")
+    except (OSError, ValueError, TypeError, KeyError, sp.CalledProcessError) as error:
+        sys.exit(f"Cannot prepare or map the shared build: {error}. Keep source tasks separate.")

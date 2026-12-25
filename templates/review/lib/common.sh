@@ -1921,8 +1921,13 @@ change_reaches_app() {
 " end-to-end tests until it does" >&2
     return 0
   done
-  files="$(changed_names "$2")" || return 0
-  files="$files"$'\n'"$(new_names)" || return 0
+  # A staged group member supplies its own paths on the same base.
+  if [ "$#" = 3 ]; then
+    files="$3"
+  else
+    files="$(changed_names "$2")" || return 0
+    files="$files"$'\n'"$(new_names)" || return 0
+  fi
   while IFS= read -r file; do
     [ -n "$file" ] || continue
     ! is_harness "$file" || return 0
@@ -2860,9 +2865,11 @@ qa_record_fault() {
 # fails the call for every task: the line names the file, which may be another task's.
 qa_records_of() {
   local record records fault
-  records="$(for record in .review/runs/*/qa.json; do
+  records="$(set -o pipefail
+    for record in .review/runs/*/qa.json; do
       [ -f "$record" ] || continue
-      jq -c --arg run "${record%/qa.json}" '. + {run: $run}' "$record" || {
+      jq -ecs --arg run "${record%/qa.json}" '
+        select(length == 1) | .[0] | objects | . + {run: $run}' "$record" || {
         echo "   $record is not readable — the /qa records of a task are read from these "\
 "files: repair it or remove that folder" >&2
         exit 1
@@ -3453,7 +3460,12 @@ qa_failures_proven() {
 
   tags="$(skip_tags)"
   [ $? -le 1 ] || refuse 7 "could not search the tree for skipped end-to-end tests"
-  for task in $(printf '%s' "$task_id" | tr '+' ' '); do
+  local skip_ids="$task_id"
+  if [ -n "${TASK_FILE:-}" ]; then
+    skip_ids="$(jq -er --arg id "$task_id" '[$id, .members[]?.task.id] | join("+")' "$TASK_FILE")" ||
+      refuse 7 "could not read task ids for skipped end-to-end tests"
+  fi
+  for task in $(printf '%s' "$skip_ids" | tr '+' ' '); do
     still="$(printf '%s\n' "$tags" | awk -F'\t' -v task="$task" '
       { split($1, tag, ": "); n = split(tag[1], ids, "+")
         for (i = 1; i <= n; i++)
