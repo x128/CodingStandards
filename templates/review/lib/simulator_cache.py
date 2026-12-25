@@ -72,6 +72,9 @@ def trim_idle(repo, locks):
                                for d in json.loads(latest)["devices"].get(runtime, [])):
                         continue
                     amount = trim(data, time.time() - 7 * 86400)
-                    print(f"{key}: removed {amount // 1024} KiB of old test caches")
+                    kept = sum(f.stat().st_blocks * 512 for item in candidates(data)
+                               if item.resolve() == item for f in [item, *item.rglob("*")]
+                               if not f.is_symlink())
+                    print(f"{key}: removed {amount // 1024} KiB, kept {kept // 1024} KiB of test caches")
         finally:
             gate.rmdir()

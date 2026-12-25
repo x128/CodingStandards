@@ -46,6 +46,19 @@ def submodules(work):
             if row.startswith("160000 ")]
 
 
+def module_changes(module):
+    if git("status", "--porcelain", "--untracked-files=all", cwd=module):
+        return True
+    ignored = git("ls-files", "-z", "--others", "--ignored", "--exclude-standard", cwd=module)
+    for path in ignored.split("\0"):
+        if not path:
+            continue
+        file = Path(path)
+        if file.suffix != ".pyc" or file.parent.name != "__pycache__":
+            return True
+    return False
+
+
 def check(record):
     parent = Path(record["path"])
     work = parent / "work"
@@ -64,7 +77,7 @@ def check(record):
                 return "unknown submodule files"
             continue
         if (module.is_symlink() or module.resolve() != module
-                or git("status", "--porcelain", "--ignored", cwd=module)
+                or module_changes(module)
                 or git("rev-list", "--max-count=1", "--all", "--reflog", "--not", "--remotes", cwd=module)
                 or submodules(module)):
             return "submodule contains local state"
@@ -86,7 +99,11 @@ def check(record):
     if any(not f.startswith(".review/runs/") and f != ".review/current-task.json" for f in ignored.split("\0") if f):
         return "other ignored files"
     if any(work.glob(".review/runs/after-merge-*/owed.json")):
-        return "check post-merge evidence"
+        pending = sp.check_output(
+            ["bash", "-c", 'LIB_DIR="$1"; . "$1/common.sh" && after_merge_unsettled',
+             "check", str(Path(__file__).resolve().parent)], cwd=work)
+        if pending.strip():
+            return "check post-merge evidence"
     output = parent / "outputs"
     if output.is_symlink() or directory_id(output) != record["outputs"]:
         return "output directory changed"
@@ -115,7 +132,7 @@ def tidy(ticket, record):
         # task-run checks the marker after publishing running.json. External
         # writers, including a terminal in the worktree, also keep the copy.
         if check(record) or busy(parent):
-            print(f"Kept {work}: busy or changed during measurement")
+            print(f"Kept {work} ({size} KiB): busy or changed during measurement")
             return
         git("worktree", "remove", *options, str(work))
         record.update(retired=True, size=size)
@@ -134,7 +151,7 @@ def busy(parent):
 
 def finish(parent, ticket, record):
     if parent.resolve() != parent or directory_id(parent) != record["parent"] or busy(parent):
-        print(f"Kept outputs in {parent}: in use or changed")
+        print(f"Kept outputs in {parent}: in use or changed, originally {record['size']} KiB")
         return
     output = parent / "outputs"
     if output.exists():
@@ -157,6 +174,11 @@ def main(action, *branches):
             record = json.loads(ticket.read_text())
             if record["branch"] in branches:
                 tidy(ticket, record)
+            else:
+                parent = Path(record["path"])
+                if parent.resolve() == parent and directory_id(parent) == record["parent"]:
+                    size = int(sp.check_output(["du", "-sk", str(parent)]).split()[0])
+                    print(f"Kept {parent} ({size} KiB): {record['branch']} outside finished batch")
         except (ValueError, KeyError, OSError, sp.SubprocessError) as error:
             print(f"Check {ticket}: {error}", file=sys.stderr)
 

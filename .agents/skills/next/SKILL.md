@@ -38,9 +38,9 @@ rights in CodingStandards.
 
 Answer questions, fix typos, rename and honor explicit "skip the review" requests directly. Commit
 finished work on request per "Who writes to git", without a new task. Run other tasks, tracked or
-stated, through the loop. Run independent tasks concurrently in separate copies. At `LANDING=merge`
-use `batch.sh copy <new-branch>`. Build, cache and record in its output folder. Keep defect evidence
-in the issue.
+stated, through the loop. Run independent tasks concurrently in separate copies. When allowed to
+create branches, use `batch.sh copy <new-branch>`. Build, cache and record in its output folder.
+Save defect evidence separately.
 
 #### Who does what
 
@@ -107,9 +107,9 @@ Use scripts in `CodingStandards/templates/review/lib/`.
     why, and the version from `review.sh`. Add one line to `.review/decisions/tasks.jsonl` (example
     in `templates/review/project/decisions/`) and after recording batch QA run
     `batch.sh tidy <finished-branch>...` on the merged base for idle copies with evidence saved.
-    Report retained sizes. Clear spent builds and recordings in `.review/runs`. At `ADVANCE=ask`
-    wait for their acceptance; at `auto` go on, unless the task touched `RISK_PATHS`, its category
-    is not in `ADVANCE_CATEGORIES`, or a question waits on it.
+    Report sizes. Clear spent builds and recordings in `.review/runs`. At `ADVANCE=ask` wait for
+    their acceptance; at `auto` go on, unless the task touched `RISK_PATHS`, its category is not in
+    `ADVANCE_CATEGORIES`, or a question waits on it.
 
 Where `LANDING` in `.review/land.conf` is below `pr`, there is no pull request: steps 4 and 5 come
 before the commit. Pass `--run <run>` to `land.sh`. Skip PR steps. Run batch checks after
