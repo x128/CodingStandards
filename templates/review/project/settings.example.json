@@ -46,7 +46,7 @@
       "Bash(gh run rerun:*)", "Bash(gh run cancel:*)", "Bash(gh run delete:*)",
       "Bash(gh auth login:*)", "Bash(gh auth logout:*)", "Bash(gh auth refresh:*)",
       "Bash(gh auth setup-git:*)", "Bash(gh auth switch:*)", "Bash(gh auth token:*)",
-      "Bash(adb kill-server:*)", "Bash(adb emu kill:*)", "Bash(xcrun simctl shutdown:*)"
+      "Bash(adb kill-server:*)", "Bash(adb emu kill:*)"
     ],
     "ask": [
       "Edit(.review/land.conf)", "Write(.review/land.conf)"
