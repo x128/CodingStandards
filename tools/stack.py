@@ -139,7 +139,51 @@ def land(root, base, head, branch, name, step):
                             STACK_BRANCH=branch, STACK_NAME=name))
 
 
+def link(numbers):
+    require(len(numbers) >= 2 and len(set(numbers)) == len(numbers)
+            and all(n.isascii() and n.isdecimal() and not n.startswith("0") for n in numbers),
+            "Give distinct PR numbers from bottom to top")
+    repo = output("gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner")
+
+    def get(path, *args):
+        return json.loads(output("gh", "api", f"repos/{repo}/{path}", *args))
+
+    def identity(pr):
+        return pr["number"], pr["base"]["ref"], pr["head"]["ref"], pr["head"]["sha"]
+
+    pulls = [get("pulls/" + n) for n in numbers]
+    expected = [identity(pr) for pr in pulls]
+    require(all(pr["state"] == "open" and pr["head"]["repo"]["full_name"] == repo
+                and str(pr["number"]) == n for n, pr in zip(numbers, pulls)), "Expected local open PRs")
+    branches = [expected[0][1], *(p[2] for p in expected)]
+    require(len(set(branches)) == len(branches) and branches[:-1] == [p[1] for p in expected],
+            "Each PR must target its predecessor's branch")
+
+    def membership():
+        found = [s for n in numbers for s in get("stacks?pull_request=" + n) if s["open"]]
+        if not found:
+            return None, 0
+        stack = found[0]["number"]
+        require(all(s["number"] == stack for s in found), "PRs belong to different stacks")
+        current = get(f"stacks/{stack}")
+        members = [identity(p) for p in current["pull_requests"] if p["state"] == "open"]
+        require(current["open"] and members and members == expected[:len(members)],
+                "Stack order or commits changed. Inspect the complete chain.")
+        return stack, len(members)
+
+    stack, count = membership()
+    if count < len(numbers):
+        path = f"stacks/{stack}/add" if stack else "stacks"
+        fields = [arg for n in numbers[count:] for arg in ("-F", "pull_requests[]=" + n)]
+        created = get(path, "--method", "POST", *fields)
+        stack, count = membership()
+        require(stack == created["number"] and count == len(numbers), "Stack not confirmed")
+    print(f"https://github.com/{repo}/stack/{stack}")
+
+
 def main(mode, *args):
+    if mode == "--link-stack":
+        return link(args)
     base = rev("HEAD")
     if mode == "--gate" and len(args) == 2:
         return gate(*args)
@@ -155,18 +199,32 @@ def main(mode, *args):
     branch = output("git", "symbolic-ref", "--short", "HEAD")
     url = output("gh", "repo", "view", "--json", "url", "-q", ".url")
     require(not output("git", "status", "--porcelain") and tip(url, branch) == base, "Update the base")
-    (first, _), (second, checks) = pull(p, a, branch), pull(q, b, branch)
+    first, _ = pull(p, a, branch)
+    target = output("gh", "pr", "view", q, "--json", "baseRefName", "-q", ".baseRefName")
+    require(target in (branch, first), "Unexpected parent branch")
+    second, checks = pull(q, b, target)
     require(first != second, "Expected distinct branches")
     verify(base, [a, b], True)
     gate(a, f)
     with tempfile.TemporaryDirectory() as tmp, checkout(Path(tmp), "first", a) as root:
         subprocess.run([sys.executable, "-B", root / "tools/stack.py", "--gate", b, Path(g).resolve()],
                        cwd=root, check=True)
-    require(pull(p, a, branch)[0] == first and pull(q, b, branch)[0] == second, "Branches changed")
+    name, seen = pull(q, b, target, expected_checks=checks)
+    require(pull(p, a, branch)[0] == first and name == second, "Branches changed")
+    checks = checks or seen
     land(ROOT, base, a, branch, first, (p, i, Path(f).resolve()))
     merged = output("gh", "pr", "view", p, "--json", "mergeCommit", "-q", ".mergeCommit.oid")
-    require(tip(url, branch) == merged and rev(merged + "^") == base and tree(merged) == tree(a)
-            and pull(q, b, branch)[0] == second, "First PR merged. Recheck the second against the new base")
+    require(tip(url, branch) == merged and rev(merged + "^") == base and tree(merged) == tree(a),
+            "First PR merged. Recheck the second against the new base")
+    if target == first and output("gh", "pr", "view", q, "--json", "baseRefName",
+                                  "-q", ".baseRefName") == first:
+        name, seen = pull(q, b, first, expected_checks=checks)
+        require(name == second, "Second PR changed")
+        checks = checks or seen
+        output("gh", "pr", "edit", q, "--base", branch)
+    name, base_checks = pull(q, b, branch)
+    require(name == second, "Second PR changed")
+    checks = checks or base_checks
     # Integrate the squash without rewriting the reviewed branch or accepting a different tree.
     # The first tree is exactly the squash tree, even when both changes edit one line.
     joined = output("git", "commit-tree", tree(b), "-p", b, "-p", merged, "-m", "Integrate " + branch)

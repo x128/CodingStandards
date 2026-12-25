@@ -660,6 +660,8 @@ read_checks() {
     CHECKS_STATE=unread
     return
   fi
+  # The fallback is a new snapshot, possibly already past the deadline.
+  CHECKS_STARTED=$SECONDS
   if rollup="$(gh pr view "$PR_URL" --repo "$REPOSITORY" --json statusCheckRollup \
        2>>"$CHECKS_ERROR")" &&
      [ "$(printf '%s' "$rollup" | jq -r '.statusCheckRollup == []' \
