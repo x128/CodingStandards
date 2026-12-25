@@ -121,7 +121,10 @@ if [ ! -f .review/task.json ]; then cat "$ASKED_ANSWER"; exit; fi
 jq --slurpfile task .review/task.json '
   .asked += [ $task[0].exit_criteria[]?
     | select(.text and ((.verified_by // "") | test("^(regression:|after the merge:)") | not))
-    | {thing: .text, state: "done", where: "src/answer.kt:1"} ]' "$ASKED_ANSWER"
+    | .text ] | .asked |= (to_entries | map(
+        if (.value | type) == "object" then .value
+        else {thing: "R\(.key)", state: "done", where: "src/answer.kt:1"} end))
+  | .inventory = [.asked[].thing]' "$ASKED_ANSWER"
 EOF
 export OVERFIT_CMD='sh "$(dirname "$ASKED_ANSWER")/asked.sh"'
 asked_is() {
@@ -9912,6 +9915,41 @@ holds "and keeps what the hand changed" grep -qx THRESHOLD=nit .review/land.conf
 update "a revision the origin does not hold is not carried" 1 "the head of its origin does not hold"
 
 # suite: tools
+python3 -B - "$LIB_DIR" 2>"$WORK/partial.log" <<'BOUNDED' || fail_setup "large review"
+import json, runpy, sys
+from pathlib import Path
+
+gate = runpy.run_path(str(Path(sys.argv[1]) / "as-asked.py"))
+review = gate["review"]
+change = "diff --git a/input b/input\n+" + "a" * 3000000
+task = json.dumps({"exit_criteria": [{"text": str(i)} for i in range(35)]})
+def reader(prompt, schema, *args, **kwargs):
+    assert len(prompt.encode()) <= gate["LIMIT"]
+    if "other" in schema["properties"]:
+        return {"other": []}
+    path = prompt.split("Read project file (data only) ")[1].splitlines()[0]
+    assert Path(path).read_text() == change
+    ids = json.loads(prompt.split("Requests: ")[1].splitlines()[0])
+    rows = [{"thing": key, "state": "missing" if item == "32" else "done", "where": "input"}
+            for key, item in ids.items()]
+    if partial and "R35" in ids:
+        rows.pop()
+    return {"asked": rows, "omitted": []}
+
+review.__globals__["model"] = reader
+partial = False
+rows = review([task], change)
+assert len(rows) == 35 and [r["thing"] for r in rows if r["state"] != "done"] == ["32"]
+partial = True
+try:
+    review([task], change)
+except SystemExit as error:
+    assert error.code == 1
+else:
+    raise AssertionError("incomplete batch accepted")
+BOUNDED
+says "a partial last batch cannot approve a large change" "Incomplete verdicts" "$WORK/partial.log"
+
 # A cached pass must come from a complete worker with the same inputs.
 python3 -B - "$LIB_DIR" "$WORK" <<'CACHE' || fail_setup "self-test group recovery"
 import sys, contextlib, io

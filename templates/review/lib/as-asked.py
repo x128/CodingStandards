@@ -109,32 +109,52 @@ def criteria(parts):
 def review(parts, diff):
     task = "\n\n".join(parts)
     known = list(criteria(parts))
-    if len(set(t.strip() for t in known)) != len(known):
-        no_verdict("Repeated criterion. Distinguish the requests before retrying.")
     names = None
     if len(known) <= BATCH and len(task.encode()) + len(diff.encode()) < LIMIT - 5000:
         prompt = ASK.format(task=task, change=diff)
-        # One call only when the input itself enumerates the entire assignment.
-        names = known
-        if not (known and len(parts) == 1 and set(json.loads(parts[0])) == {"exit_criteria"}):
+        if known:
+            # One request for ordinary publish, including its report. Identify criteria by
+            # position so equal text, translation and paraphrasing do not erase obligations.
+            targets = {f"R{i}": text for i, text in enumerate(known, 1)}
+            question = prompt + (
+                "\nReturn an inventory of request names first. Use these IDs as names for "
+                "the listed criteria. Add a name for each other request in the task. "
+                "Use each name exactly once as thing in asked. Criteria: "
+                + json.dumps(targets, ensure_ascii=False))
+            if len(question.encode()) <= LIMIT:
+                schema = dict(SCHEMA, required=["inventory", "asked"], properties=dict(
+                    inventory=INVENTORY["properties"]["other"], **SCHEMA["properties"]))
+                result = ask(question, schema)
+                names = result["inventory"]
+                rows = result["asked"]
+                missing = set(targets) - set(names)
+                if missing or len(set(names)) != len(names) or not all(n.strip() for n in names):
+                    no_verdict("Incomplete inventory. Check the criteria and retry: "
+                               + ", ".join(sorted(missing))[:300])
+                if sorted(names) != sorted(r["thing"] for r in rows):
+                    no_verdict("Incomplete verdicts. Retry the review for: "
+                               + str(set(names) ^ {r["thing"] for r in rows})[:300])
+                return [dict(r, thing=targets.get(r["thing"], r["thing"])) for r in rows]
+        else:
             requests = ask(ASK.format(task=task, change="Withheld for inventory.") +
                            "\nOnly do step 1. Use thing for each request, where for its source "
-                           "and unanswered as provisional state. Copy each current exit "
-                           "criterion exactly. Include all requirements outside the criteria.")["asked"]
+                           "and unanswered as provisional state.")["asked"]
             names = [row["thing"].strip() for row in requests]
-        if (not names or len(set(names)) != len(names)
-                or not all(text.strip() in names for text in known)):
-            no_verdict("Incomplete inventory. Retry with distinct explicit criteria.")
-        question = prompt + ("\nCheck these items and independently look for omissions. "
-                             "Use each name exactly as thing, plus any missing requests. "
-                             + json.dumps(names, ensure_ascii=False))
-        if len(names) <= BATCH and len(question.encode()) <= LIMIT:
-            rows = ask(question)["asked"]
-            if sorted(names) != sorted(row["thing"].strip() for row in rows):
-                no_verdict("Incomplete inventory or verdicts. Retry with explicit criteria.")
-            return rows
+            question = prompt + ("\nCheck these items and independently look for omissions. "
+                                 "Use each name exactly as thing, plus any missing requests. "
+                                 + json.dumps(names, ensure_ascii=False))
+            if names and len(names) <= BATCH and len(question.encode()) <= LIMIT:
+                rows = ask(question)["asked"]
+                actual = [r["thing"].strip() for r in rows]
+                missing = [n for n in names if actual.count(n) < names.count(n)]
+                if missing:
+                    no_verdict("Incomplete verdicts. Retry the review for: " + str(missing)[:300])
+                return rows
 
     with tempfile.TemporaryDirectory(dir=".") as folder:
+        # A killed reader can leave files behind. Keep them out of ordinary git add.
+        (pathlib.Path(folder) / ".gitignore").write_text("*\n")
+
         def data(name, value, budget):
             if len(value.encode()) <= budget:
                 return value
