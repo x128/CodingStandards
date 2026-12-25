@@ -113,34 +113,23 @@ def review(parts, diff):
         no_verdict("Repeated criterion. Distinguish the requests before retrying.")
     if len(known) <= BATCH and len(task.encode()) + len(diff.encode()) < LIMIT - 5000:
         prompt = ASK.format(task=task, change=diff)
-        if known:
-            # One response with separate inventory and decisions for small structured tasks.
-            schema = dict(SCHEMA, required=["inventory", "asked"], properties={
-                "inventory": INVENTORY["properties"]["other"], **SCHEMA["properties"]})
-            result = ask(prompt + "\nFirst list every request in inventory, including purpose, "
-                         "title, constraints and criteria. Use each current criterion's exact text. "
-                         "Then return one verdict per item with its identical text as thing.", schema)
-            rows, names = result["asked"], result["inventory"]
-        else:
-            # No explicit checklist. Extract it without seeing the change, then judge it.
+        # One call only when the input itself enumerates the entire assignment.
+        names = known
+        if not (known and len(parts) == 1 and set(json.loads(parts[0])) == {"exit_criteria"}):
             requests = ask(ASK.format(task=task, change="Withheld for inventory.") +
                            "\nOnly do step 1. Use thing for each request, where for its source "
-                           "and unanswered as the provisional state.")["asked"]
-            names = [row["thing"] for row in requests]
-            checklist = json.dumps(names, ensure_ascii=False)
-            question = prompt + ("\nCheck these items and independently look for omissions. "
-                                 "Use each name exactly as thing, plus any missing requests. "
-                                 + checklist)
-            if len(question.encode()) <= LIMIT:
-                rows = ask(question)["asked"]
-            else:
-                rows = None
-        if rows is not None:
-            requested = [name.strip() for name in names]
-            answered = [row["thing"].strip() for row in rows]
-            if (not requested or len(set(requested)) != len(requested)
-                    or sorted(requested) != sorted(answered)
-                    or not all(text.strip() in requested for text in known)):
+                           "and unanswered as provisional state. Copy each current exit "
+                           "criterion exactly. Include all requirements outside the criteria.")["asked"]
+            names = [row["thing"].strip() for row in requests]
+        if (not names or len(set(names)) != len(names)
+                or not all(text.strip() in names for text in known)):
+            no_verdict("Incomplete inventory. Retry with distinct explicit criteria.")
+        question = prompt + ("\nCheck these items and independently look for omissions. "
+                             "Use each name exactly as thing, plus any missing requests. "
+                             + json.dumps(names, ensure_ascii=False))
+        if len(question.encode()) <= LIMIT:
+            rows = ask(question)["asked"]
+            if sorted(names) != sorted(row["thing"].strip() for row in rows):
                 no_verdict("Incomplete inventory or verdicts. Retry with explicit criteria.")
             return rows
 
