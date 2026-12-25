@@ -43,9 +43,7 @@ command runs from the project's root. Never copy `review/lib/`, and never write 
    app is built from; `CHECKS_WAIT`, a little over what the project's checks take. The full cycle
    needs the repository on GitHub with its base branch, and `gh` logged in: where one is missing the
    level stays `merge`, the setup ends here, and the report says first what is missing.
-6. **Session checks.** Run `python3 CodingStandards/templates/review/lib/standstill.py --install`.
-   Include the settings it names. Review the project hooks on restart. **Claude permissions** (skip
-   for Codex). For the full cycle run
+6. **Claude permissions** (skip for Codex). For the full cycle run
    `python3 CodingStandards/templates/review/lib/permissions.py --install` in each clone. After the
    full cycle is committed, `CodingStandards/update.sh` installs them too. Commit the settings and
    `.review/command-guard.py`. Restart Claude after setup. Resolve any remaining local conflicts

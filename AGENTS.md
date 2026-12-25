@@ -4,11 +4,10 @@ Reusable coding standards and agent skills for consistent, clean code across pro
 
 - Every reply to the user in the chat is written with `/write`.
 
-Keep multipart assignments open in the plan until the requested result is complete. Before waiting,
-stopping or resuming, reconcile assignments, plans, issues and PRs. Carry blockers and next actions
-across handoffs. Refill requested parallel slots with authorized independent work. Respect pauses.
-Side questions, completed batches and iteration counts never end ongoing work. Collect outstanding
-commands unless completion resumes the session.
+For ongoing work, preserve the requested outcome in the session plan. Use native Goal when requested
+and available. Before choosing work, after checks and before stopping, refresh assigned tasks and
+comments. Weigh evidence of impact even without labels. After a report or side question, continue
+authorized work in the same turn. Respect pauses and acceptance decisions.
 
 ## Structure
 

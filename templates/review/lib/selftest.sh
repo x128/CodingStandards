@@ -9111,7 +9111,6 @@ set_up_project() {
       printf '{"permissions":{"deny":["Bash(git commit:*)","Bash(gh pr merge:*)"]}}\n' \
         >.claude/settings.json
     fi
-    python3 "$LIB_DIR/standstill.py" --install || exit 1
     git add -A && git commit -q -m "the setup"
   ) || fail_setup "set-up project in $dir"
 }
@@ -9229,8 +9228,6 @@ setup_check "nor on the whole of gh" 3 "deny blocks" "$whole"
 printf '{"permissions":{"deny":["Bash(adb kill-server:*)","Bash(github-backup:*)"]}}\n' \
   >"$whole/.claude/settings.json"
 (cd "$whole" && python3 "$LIB_DIR/permissions.py" --install) || fail_setup "permissions"
-setup_check "delivery grants alone do not install session checks" 3 "lacks the end-of-turn check" "$whole"
-(cd "$whole" && python3 "$LIB_DIR/standstill.py" --install) || fail_setup "session hooks"
 setup_check "a ban on another command is no ban on git or gh" 0 "── the loop is set up" "$whole"
 
 set_up_project "$whole" merge
@@ -9637,7 +9634,7 @@ cp "$fix_project/qa/test-cases.md" qa/ && cp "$WORK/e2e.green" .review/e2e.sh \
   && git -c advice.addEmbeddedRepo=false add -A && git commit -q -m start \
   || fail_setup "update-project files"
 printf '{"id": "T-001", "title": "The standards", "category": "chore", '\
-'"scope": ["CodingStandards", ".claude/agents/*", ".claude/agents.conf", ".claude/skills/*", ".claude/settings.json"], "exit_criteria": [{"text": "the standards '\
+'"scope": ["CodingStandards", ".claude/agents/*", ".claude/agents.conf", ".claude/skills/*"], "exit_criteria": [{"text": "the standards '\
 'are the newest", "verified_by": "manual: read the submodule"}]}' >.review/T-001.json
 printf '{"task": "T-001", "failures": []}' >.review/runs/0-qa-T-001/qa.json
 update_lib=CodingStandards/templates/review/lib
@@ -9722,9 +9719,7 @@ holds "the project's rule is in it" grep -qx 'a rule of the project' .review/rev
 holds "and what the template changed" grep -qx 'rule two, said better' .review/review-policy.md
 says "the permissions the template adds are named" "     + allow: Bash(b)" "$WORK/update.log"
 never_says "but not one the project already has" "Bash(c)" "$WORK/update.log"
-holds "and permissions stay unchanged" jq -e --slurpfile before "$WORK/settings.before" \
-  '.permissions == $before[0].permissions' .claude/settings.json
-holds "session checks reach an existing project" python3 "$update_lib/standstill.py" --check
+holds "and not written" cmp -s "$WORK/settings.before" .claude/settings.json
 says "the roles' settings of the place of before go to the new one" \
   ".review/agents.conf is .claude/agents.conf now" "$WORK/update.log"
 holds "with the value the project set" grep -qx 'REVIEWER=opus' .claude/agents.conf
@@ -9950,157 +9945,6 @@ still() { # still <event> [<last message>]
     transcript_path: "session.jsonl"} + (if $last == "" then {}
     else {last_assistant_message: $last} end)' | "$lib/standstill.sh" >still.log 2>&1
 }
-mkdir -p .claude/skills .agents/skills
-printf '{"hooks":{"Stop":[{"hooks":[]}]},"permissions":{"allow":["Read"]}}\n' >.claude/settings.json
-holds "install both end-of-turn checks" python3 "$lib/standstill.py" --install
-holds "installing twice keeps user hooks" python3 "$lib/standstill.py" --install
-holds "one added hook, unchanged permissions" jq -e \
-  '(.hooks.Stop|length)==2 and .permissions.allow==["Read"]' .claude/settings.json
-holds "Codex gets its own check" jq -e '.hooks.Stop|length==1' .codex/hooks.json
-(
-  cd "$lib" && python3 -B - <<'PYTHON'
-import contextlib, io, json, os, tempfile
-import standstill
-with tempfile.TemporaryDirectory() as work:
-    os.chdir(work)
-    def check(expected, prompts, status=None, reply="Done.", padding=0):
-        rows = [dict(type="user", message=dict(content=text)) for text in prompts]
-        if padding:
-            rows.append(dict(type="event", data="x"*padding))
-            rows.append(dict(type="compacted"))
-        if status:
-            part = dict(type="tool_use", name="TodoWrite", input=dict(todos=[dict(status=status)]))
-            rows.append(dict(type="assistant", message=dict(content=[part])))
-        with open("test.jsonl","w") as log:
-            for row in rows:
-                print(json.dumps(row), file=log)
-        with contextlib.redirect_stdout(io.StringIO()) as out:
-            standstill.check(dict(transcript_path="test.jsonl", last_assistant_message=reply))
-        assert bool(out.getvalue()) == expected, prompts
-
-    check(False, ["Fix the header and footer"], "completed")
-    check(False, ["Rename and format a label"])
-    check(True, ["Mettre à jour chaque page"], "in_progress")
-    check(False, ["Fix typo"], reply="Nothing is blocked by this.")
-    check(False, ["Do #1, #2"], "completed")
-    check(False, ["Pause"], padding=4100000)
-    check(True, ["Keep working"], padding=4100000)
-    check(True, [[dict(type="text", text="Keep improving the backlog")]])
-    check(False, ["Keep working", "Stop."])
-    check(True, ["Can you finish T-001 and T-002?"])
-    check(True, ["Stop asking me and keep working on all tasks"])
-    check(True, ["Pause", "Implement login"], "pending")
-    check(True, ["Keep improving until done", "Status?"], "completed")
-    check(False, ["Keep working", "Pause", "Status?"], "pending")
-    with open("TASK_TRACKER.md","w") as f:
-        print("### T-001: A\n- **Status**: done\n### T-002: B\n- **Status**: to-do", file=f)
-    check(False, ["Do T-001, not T-002"], "completed")
-    check(True, ["Do T-002"])
-PYTHON
-) || fail_setup "check the scope of a stop"
-echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"TodoWrite","input":{"todos":[{"status":"completed"}]}}]}}' >closed-plan
-echo '{"type":"user","toolUseResult":{"queuedForAgent":true}}' >handoff
-echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"TodoWrite","input":{"todos":[{"status":"pending"}]}}]}}' >session.jsonl
-line 8 user "Pause"
-line 7 user "Thanks"
-still Stop "Paused."
-holds "an acknowledgement does not resume a paused plan" [ ! -s still.log ]
-cat handoff closed-plan >session.jsonl
-still Stop "Finished."
-holds "the final plan settled the handoff" [ ! -s still.log ]
-cat closed-plan handoff >session.jsonl
-still Stop "Batch finished."
-says "a prior plan cannot settle later work" "Check unfinished" still.log
-: >session.jsonl
-line 60 user "Keep improving the open items in parallel"
-echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit"}]}}' >>session.jsonl
-still Stop "First batch done."
-says "a batch does not finish continuing work without a tracker" "Check unfinished" still.log
-line 20 told "Check unfinished assignments before ending this turn."
-still Stop "Capacity is still full."
-holds "the hook already asked about the same assignment" [ ! -s still.log ]
-line 15 told "<task-notification>Worker finished</task-notification>"
-still Stop "Waiting for a device."
-says "new capacity calls for a fresh decision" "Check unfinished" still.log
-line 10 user "Pause now"
-still Stop "Paused."
-holds "the user can stop it" [ ! -s still.log ]
-line 5 user "Status?"
-still Stop "Paused."
-holds "a question does not lift a pause" [ ! -s still.log ]
-echo '{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"text":"<command_sessions>running 1</command_sessions>"}]}}' >session.jsonl
-still Stop "Here is the status."
-says "a side answer leaves a live command to collect" "Check unfinished" still.log
-printf '{"hook_event_name":"Stop","transcript_path":"session.jsonl","stop_hook_active":true}' \
-  | "$lib/standstill.sh" >still.log
-holds "one reminder, never a loop" [ ! -s still.log ]
-printf '### T-001: Another item\n- **Status**: to-do\n' >TASK_TRACKER.md
-: >session.jsonl
-line 60 user "Fix the misspelled label"
-echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit"}]}}' >>session.jsonl
-still Stop "Done. Anything else?"
-holds "a backlog alone never assigns another task" [ ! -s still.log ]
-echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Agent"}]}}' >>session.jsonl
-line 15 user "What is in the backlog?"
-still Stop "One item."
-holds "delegation and a question never assign the backlog" [ ! -s still.log ]
-echo '{"type":"user","toolUseResult":{"queuedForAgent":true}}' >>session.jsonl
-still Stop "Waiting for a reply."
-says "check the delegated work before stopping" "Check unfinished" still.log
-line 9 told "Check unfinished assignments before ending this turn."
-line 8 user "Status?"
-still Stop "Complete."
-holds "the delegated work was checked once" [ ! -s still.log ]
-line 10 user "Deliver T-002"
-line 9 user "Also fix T-003"
-still Stop "First one in review."
-says "tickets from separate requests stay assigned" "Check unfinished" still.log
-: >session.jsonl
-line 10 user "Fix the labels and run tests"
-echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"TodoWrite","input":{"todos":[{"status":"completed"},{"status":"pending"}]}}]}}' >>session.jsonl
-still Stop "Waiting for a simulator."
-says "a device wait needs a scope check even without IDs" "Check unfinished" still.log
-still Stop "CI is running."
-says "a compound assignment survives an incidental report" "Check unfinished" still.log
-: >session.jsonl
-line 10 user "<command-name>/next</command-name><command-args>T-002 T-003</command-args>"
-still Stop "CI is running."
-says "the client preserves task arguments" "Check unfinished" still.log
-: >session.jsonl
-line 10 user "This session is being continued after compaction."
-still Stop "Here is the update."
-says "reconcile once when the original request is missing" "Check unfinished" still.log
-: >session.jsonl
-line 10 user "Deliver T-002 and T-003"
-echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit"}]}}' >>session.jsonl
-line 10 assistant "One delivered, one pending."
-line 9 user "How is it going?"
-still Stop "First one in review."
-says "a status answer needs no new tool call to retain a queue" "Check unfinished" still.log
-line 9 told "Check unfinished assignments before ending this turn."
-line 8 user "Status?"
-still Stop "Second item still open."
-holds "a status question alone does not repeat the reminder" [ ! -s still.log ]
-line 8 told "Check unfinished assignments before ending this turn."
-line 8 assistant "Both delivered"
-line 5 user "Explain their names"
-still Stop "Two short names."
-holds "past ticket numbers do not reopen delivered work" [ ! -s still.log ]
-: >session.jsonl
-line 6 user "Handle the backlog"
-echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit"}]}}' >>session.jsonl
-line 4 user "Status?"
-still Stop "First change sent."
-says "a queue survives a question without a task number" "Check unfinished" still.log
-rm session.jsonl TASK_TRACKER.md
-echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"TaskCreate"}]}}' >session.jsonl
-echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","content":"Task #9 created"}]}}' >>session.jsonl
-still Stop "Waiting."
-says "client tasks survive without a tracker" "Check unfinished" still.log
-echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"TaskUpdate","input":{"taskId":"9","status":"completed"}}]}}' >>session.jsonl
-still Stop "Done."
-holds "the last completed client task releases the turn" [ ! -s still.log ]
-rm session.jsonl
 notice='<task-notification>an agent has finished</task-notification>'
 ask="For the CI I wait for your word: run the sixth review?"
 line 18000 user "go on"; line 17900 assistant "The review runs."

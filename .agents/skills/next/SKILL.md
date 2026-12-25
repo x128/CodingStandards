@@ -5,6 +5,15 @@ description: >-
   work, review, focused repairs, landing and regression on the merged batch. Set up with --init.
   Use for "next task", "do T-014", "continue" or full-cycle work. Set up first where needed.
 argument-hint: "[T-014 | what to do first]"
+hooks:
+  UserPromptSubmit:
+    - hooks:
+        - type: command
+          command: f="$CLAUDE_PROJECT_DIR/CodingStandards/templates/review/lib/standstill.sh"; [ ! -x "$f" ] || "$f"
+  Stop:
+    - hooks:
+        - type: command
+          command: f="$CLAUDE_PROJECT_DIR/CodingStandards/templates/review/lib/standstill.sh"; [ ! -x "$f" ] || "$f"
 ---
 
 # Next Skill
@@ -27,14 +36,14 @@ rights in CodingStandards.
 
 ### The loop
 
-For ongoing or multipart work, keep the full assignment in the session plan. Leave unfinished parts
-open across batches and side questions. At handoff, resumption and before waiting or reporting,
-reconcile requests, plan, tracker and PRs. Record dependencies and next steps. Refill requested
-parallel slots in separate copies. Only dependent work waits. Respect scope, pauses and gates.
-
-Answer questions, fix typos, rename and honor explicit "skip the review" requests directly. Commit
-finished work on request per "Who writes to git", without a new task. Run other tasks through the
-loop.
+Answer questions and do typo fixes, renames and explicit "skip the review" requests directly without
+offering the loop again. Commit work already done at the user's request under "Who writes to git"
+without creating a task. Run every other task, tracked or stated, through the loop. Run independent
+tasks concurrently in separate working copies. For ongoing work, keep the requested outcome in the
+session plan. Use native Goal when requested and available. Before choosing work, after checks and
+before stopping, refresh assigned tasks and comments. Weigh evidence of impact even without labels.
+Fill free slots within scope. Respect pauses. Wait for required acceptance before starting the work
+it covers, or all new work if the owner gave no narrower scope.
 
 #### Who does what
 
@@ -53,10 +62,10 @@ developer. QA reads the cases and checks the built product as a user.
 Use scripts in `CodingStandards/templates/review/lib/`.
 
 1. **Take the task** by number. For a request in words, prioritize matching open tasks or use the
-   request itself as task and exit criteria. Without either, resume unfinished work the user expects
-   before taking the highest-priority free task. Before an epic's first task, `/groom` it. A task
-   that builds a screen whose look is not `agreed` in `requirements/` waits: `/ui-design` first.
-   Write `.review/current-task.json` with `id`, `title`, `category`, `scope` (allowed code, test and
+   request itself as task and exit criteria. Without either, take the first highest-priority
+   unblocked open task. Before an epic's first task, `/groom` it. A task that builds a screen whose
+   look is not `agreed` in `requirements/` waits: `/ui-design` first. Write
+   `.review/current-task.json` with `id`, `title`, `category`, `scope` (allowed code, test and
    `requirements/` paths) and `exit_criteria`. Before review set `"regression": "after-merge"` and
    list the changed cases in `affects`. Group ready tasks into one batch. Deliver each as soon as
    ready.
@@ -166,12 +175,16 @@ one line in `.review/decisions/escalations.jsonl`; at the pull request levels po
 
 ### What goes to the user
 
-Report only at completion. Handle every stop yourself (`The loop goes on: …`) except
+Report only at task completion. After a report or side question, continue authorized work in the
+same turn. Handle every stop yourself (`The loop goes on: …`) except
 `For the user, <why>: <action>`. With or without a script, involve the user only for:
 
-- **What should be**, when requirements, exit criteria and `qa/test-cases.md` conflict or leave
-  materially different answers. Take, record and report the sole reasonable answer. Fix or track
-  deviations (step 7). A licence or store mandate leaves appearance and placement open.
+- **What should be**, where it is written nowhere — no requirement, exit criterion or case of
+  `qa/test-cases.md` says it — or two of them disagree, and the reasonable answers differ noticeably
+  in what the user gets. One reasonable answer is no question: take it, write it where it belongs,
+  say it in the report. A behaviour that is written is no question: a defect against it is fixed, or
+  goes to a task (step 7). The look and place of an element a licence or a store demands is never
+  one answer.
 - **Beyond what was agreed**: a scope the task did not have, or what cannot be undone — a file
   outside the scope that widens what the task covers, a library the plan does not name, a merge
   missing an owed legacy check (step 7). Recommend checks serving the main goal. While a test that
@@ -190,9 +203,12 @@ and the user is told once, in the task's report: whether to update is theirs. Wh
 does, never by its name: "the agent merges a finished task once its checks pass", not
 `LANDING=merge`.
 
-Ask once. Give concrete options, why the choice is theirs, what is unspecified and where you looked,
-cost, recurrence, work done, what waits and what continues. Do every independent step. Refer to an
-open question in one line. Counts, retries and red checks alone never warrant asking.
+A question says, in this order: what they decide, as two or more actions they can picture; why it is
+theirs — what is written nowhere and where you looked, what it costs, what repeats; what the loop
+already did; what stands still until they answer, and what goes on meanwhile. It is asked once.
+While it is open the loop does every step and task that does not depend on the answer, and a later
+message names the question in one line instead of asking again. A count, a second failure or a red
+check alone is never a question.
 
 Never a question: an agent's miss, where a script's line names the user too — what the loop itself
 made wrong in this task, against a requirement, a fact or a script's output; a second agent confirms
@@ -209,16 +225,16 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
 
 ### Rules
 
-- `--dry-run` runs all steps with `land.sh --dry-run`, showing files and message. At PR levels test
-  and review uncommitted work as at `push`. Post nothing.
-
+- `--dry-run` runs every step with `land.sh --dry-run`, to show the files and the message that
+  would land; at the pull request levels the autotests and the review then take the uncommitted work
+  as at `push`, and nothing is posted.
 - Use `land.sh`, `publish.sh` and `pr-post.sh` by default. Full delivery requires a PR. Never commit
   or push to the base branch at this level. Never force a push or rewrite published history.
-- Take task-boundary objections to `/policy`. Change merged work by new task or revert.
-- Set up a missing loop or report the gap. Never imitate it by hand.
-
-- Finish the assigned work within the chosen Git level. Keep working during long commands. If only
-  the command remains, collect its result before ending unless it will resume this session.
+- An objection of the user at a task boundary goes to `/policy`; what it changes in merged work is a
+  new task, or a revert, never the old task again.
+- Where the loop is not set up it is not imitated by hand: it is set up, or said not to be.
+- Finish the assigned work within the chosen Git level. While long commands run, do other authorized
+  work. Otherwise wait unless completion resumes this session automatically. Collect results.
 
 ## Allowed Prompts
 - Read the requirements, the plan, the tracker, the diff, source files, `.review/**` and the
@@ -241,9 +257,9 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
 ## Example Usage
 
 ```
-/next --init          # set up or update .review/
+/next --init          # set up .review/ for this project's stack, or bring it up to date
 /next                 # the next task that nothing blocks
 /next T-014           # that task
-/next login errors    # matching tasks first, else a new task
+/next login errors    # the tasks these words fit first; where none does, this is the task
 /next --dry-run       # run the loop but stop before land.sh commits
 ```

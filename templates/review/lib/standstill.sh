@@ -1,20 +1,26 @@
 #!/usr/bin/env bash
 #
-# Project hooks check outstanding work before Stop and warn Claude of repeated questions
-# or a long silence. A failed hook must not hold up the work.
+# standstill.sh — a hook that a skill carries with it in its front matter, so a project sets up
+# nothing. It reads the end of the session's record and tells the agent what it does not see in
+# its own work:
+#
+#   Stop               it repeats: it asks the same the third time with no word of the user
+#                      between. It is told once, and goes on working
+#   UserPromptSubmit   it stood still: nothing ran for STILL_HOURS or more before this message,
+#                      no call, no agent, no review
+#
+# These were most of the cases where the owner had to step in; the scripts of the loop see
+# neither, since they look only when they are called. Whether the user had stopped the work is the
+# agent's to judge.
+#
+# Reads the hook's input as JSON on stdin. Always exits 0: what it says goes to the agent, and a
+# fault of its own stops nobody.
+
 STILL_HOURS=2
 command -v jq >/dev/null 2>&1 || exit 0
 call="$(cat)"
 record="$(jq -r '.transcript_path // ""' <<<"$call" 2>/dev/null)"
 [ -f "$record" ] || exit 0
-reply=""
-if [ "$(jq -r '.hook_event_name' <<<"$call")" = Stop ]; then
-  reply="$(python3 -B "$(dirname "$0")/standstill.py" <<<"$call" 2>/dev/null)"
-  if jq -e '.turn_id' <<<"$call" >/dev/null; then
-    [ -z "$reply" ] || printf '%s\n' "$reply"
-    exit 0
-  fi
-fi
 now="${STANDSTILL_NOW:-$(date +%s)}"
 # What ran while the session was silent: its agents, its commands in the background, the review.
 session="$(basename "$record" .jsonl)"
@@ -22,7 +28,7 @@ ran="$(find "${record%.jsonl}/subagents" "/private/tmp/claude-$(id -u)"/*/"$sess
   "/tmp/claude-$(id -u)"/*/"$session"/tasks .review/runs \
   -newermt "$STILL_HOURS hours ago" -print 2>/dev/null | head -n 1)"
 
-prior="$(tail -c 4000000 "$record" | jq -cRn --argjson call "$call" --argjson now "$now" \
+tail -c 4000000 "$record" | jq -cRn --argjson call "$call" --argjson now "$now" \
   --arg ran "$ran" --argjson still "$STILL_HOURS" '
   def words: ascii_downcase | [scan("[^\\s.,:;!?*`#|()«»\"—–-]+")] | unique;
   def same($a; $b): ($a | words) as $x | ($b | words) as $y
@@ -62,6 +68,5 @@ prior="$(tail -c 4000000 "$record" | jq -cRn --argjson call "$call" --argjson no
       | "Nothing ran for \($hours * 10 | floor / 10) hours before this message. Unless the user"
         + " had stopped the work or there was none left, the standards let it stand still: go on"
         + " with it, and start an agent that runs /reflect on why it stood."
-    end' 2>/dev/null | jq -r 'if type == "string" then . else tojson end' 2>/dev/null)"
-[ -z "$prior$reply" ] || printf '%s\n' "${prior:-$reply}"
+    end' 2>/dev/null | jq -r 'if type == "string" then . else tojson end' 2>/dev/null
 exit 0

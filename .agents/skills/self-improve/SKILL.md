@@ -4,6 +4,15 @@ description: >-
   Change these coding standards by evidence — a text, a skill or a script of the loop: an issue, its
   cause asked anew, the change measured before and after. Use in their own repository for any request
   to fix, add, shorten or finish something in them, and when asked why something in them failed.
+hooks:
+  UserPromptSubmit:
+    - hooks:
+        - type: command
+          command: f="$CLAUDE_PROJECT_DIR/templates/review/lib/standstill.sh"; [ ! -x "$f" ] || "$f"
+  Stop:
+    - hooks:
+        - type: command
+          command: f="$CLAUDE_PROJECT_DIR/templates/review/lib/standstill.sh"; [ ! -x "$f" ] || "$f"
 ---
 
 # Self-Improve Skill
