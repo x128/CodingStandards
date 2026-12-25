@@ -10004,6 +10004,14 @@ line 4 user "Status?"
 still Stop "First change sent."
 says "a queue survives a question without a task number" "Check unfinished" still.log
 rm session.jsonl TASK_TRACKER.md
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"TaskCreate"}]}}' >session.jsonl
+echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","content":"Task #9 created"}]}}' >>session.jsonl
+still Stop "Waiting."
+says "client tasks survive without a tracker" "Check unfinished" still.log
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"TaskUpdate","input":{"taskId":"9","status":"completed"}}]}}' >>session.jsonl
+still Stop "Done."
+holds "the last completed client task releases the turn" [ ! -s still.log ]
+rm session.jsonl
 notice='<task-notification>an agent has finished</task-notification>'
 ask="For the CI I wait for your word: run the sixth review?"
 line 18000 user "go on"; line 17900 assistant "The review runs."

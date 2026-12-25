@@ -85,6 +85,8 @@ def check(call):
     prompt = previous = ""
     limited = told = False
     background = set()
+    tasks = set()
+    creates = set()
     assignments = set()
     for row in records(call["transcript_path"]):
         kind = row.get("type")
@@ -96,10 +98,20 @@ def check(call):
         if kind == "user":
             result = row.get("toolUseResult")
             if isinstance(result, dict):
+                task = result.get("task")
+                if isinstance(task, dict) and task.get("id"):
+                    tasks.add(str(task["id"]))
                 job = result.get("backgroundTaskId") or result.get("backgroundJobId")
                 if job:
                     told = False
                     background.add(job)
+            if isinstance(content, list):
+                for block in content:
+                    if block.get("tool_use_id") in creates:
+                        creates.discard(block["tool_use_id"])
+                        match = re.search(r"Task #(\d+)", str(block.get("content", "")))
+                        if match and not block.get("is_error"):
+                            tasks.add(match[1])
             if isinstance(content, str) and content.startswith("<task-notification>"):
                 told = False
                 background.difference_update(re.findall(r"<task-id>([^<]+)", content))
@@ -133,6 +145,7 @@ def check(call):
                 limited, ongoing = True, False
                 assignments.clear()
             elif re.search(r"(?i)\b(keep (working|improving|iterating)|until done|"
+                           r"(all|remaining) (open )?(tasks|issues|tickets)|все (открытые )?задачи|"
                            r"не останавлива\w*|продолжай улучш\w*|"
                            r"(many|more|много|ещ[её]) (iterations|итераци\w*))\b", prompt):
                 limited, ongoing, told = False, True, False
@@ -154,6 +167,15 @@ def check(call):
                 work = True
                 if part["name"] in ("Edit", "Write", "Agent", "Task", "TaskCreate"):
                     told = False
+                if part["name"] == "TaskCreate":
+                    creates.add(part.get("id", ""))
+                if part["name"] == "TaskUpdate":
+                    info = part["input"]
+                    key = str(info.get("taskId"))
+                    if info.get("status") in ("completed", "deleted"):
+                        tasks.discard(key)
+                    elif info.get("status") in ("pending", "in_progress"):
+                        tasks.add(key)
                 if part["name"] == "mcp__ccd_turn__update_plan":
                     steps = part["input"].get("plan", [])
                     pending = any(t.get("status") in ("pending", "in_progress") for t in steps)
@@ -165,7 +187,7 @@ def check(call):
     # Whether a slot is usable is the agent's decision. A report need not
     # contain a question or use any particular word for waiting.
     queued = ongoing or len(assignments) > 1 or (work and available())
-    if pending or running or background or (not limited and queued):
+    if pending or running or background or tasks or creates or (not limited and queued):
         print(json.dumps({"decision": "block", "reason": REMINDER +
               " Check the user's actual scope, current plan, unfinished delivery and free capacity."
               " Resume the requested result first. If blocked, start a different authorized step"
