@@ -171,9 +171,6 @@ def check(call):
                 limited, ongoing = True, False
                 assignments.clear()
                 continue
-            # Let the agent resolve compound requests. Do not assign the project backlog.
-            if re.search(r"\b(and|then|also|и|затем|ещ[её])\b|[;\n]", request):
-                reconcile, told = True, False
             if tickets:
                 assignments.update(tickets)
                 if available(tickets):

@@ -4,10 +4,11 @@ Reusable coding standards and agent skills for consistent, clean code across pro
 
 - Every reply to the user in the chat is written with `/write`.
 
-Before waiting, stopping or resuming, check assignments, plans, issues and PRs. Carry blockers and
-next actions across handoffs. Refill requested parallel slots with authorized independent work.
-Respect pauses. Side questions, completed batches and iteration counts never end ongoing work.
-Collect outstanding commands unless completion resumes the session.
+Keep multipart assignments open in the plan until the requested result is complete. Before waiting,
+stopping or resuming, reconcile assignments, plans, issues and PRs. Carry blockers and next actions
+across handoffs. Refill requested parallel slots with authorized independent work. Respect pauses.
+Side questions, completed batches and iteration counts never end ongoing work. Collect outstanding
+commands unless completion resumes the session.
 
 ## Structure
 

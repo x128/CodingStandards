@@ -9979,6 +9979,8 @@ with tempfile.TemporaryDirectory() as work:
         assert bool(out.getvalue()) == expected, prompts
 
     check(False, ["Fix the header and footer"], "completed")
+    check(False, ["Rename and format a label"])
+    check(True, ["Mettre à jour chaque page"], "in_progress")
     check(False, ["Fix typo"], reply="Nothing is blocked by this.")
     check(False, ["Do #1, #2"], "completed")
     check(False, ["Pause"], padding=4100000)
@@ -10055,6 +10057,7 @@ still Stop "First one in review."
 says "tickets from separate requests stay assigned" "Check unfinished" still.log
 : >session.jsonl
 line 10 user "Fix the labels and run tests"
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"TodoWrite","input":{"todos":[{"status":"completed"},{"status":"pending"}]}}]}}' >>session.jsonl
 still Stop "Waiting for a simulator."
 says "a device wait needs a scope check even without IDs" "Check unfinished" still.log
 still Stop "CI is running."

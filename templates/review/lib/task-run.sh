@@ -84,7 +84,6 @@ say_whether_standards_behind() {
   {
     echo "   The standards in $here/ are $behind $commits behind their origin: the update is"\
 " $here/update.sh; the run goes on."
-    echo "   At full delivery handle compatible updates without asking. Keep working at every level."
     [ -z "$changed" ] || { echo "   changed there among the files copied into the project:"
       printf '%s\n' "$changed" | sed 's/^/     /'; }
   } >&2

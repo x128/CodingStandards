@@ -27,10 +27,10 @@ rights in CodingStandards.
 
 ### The loop
 
-On handoff, resumption and before reporting, waiting or stopping, reconcile requests, plan, tracker
-and PRs. Record dependencies and next steps. Refill requested parallel slots in separate copies.
-Only dependent work waits. Respect scope, pauses and acceptance gates across batches and side
-questions.
+For ongoing or multipart work, keep the full assignment in the session plan. Leave unfinished parts
+open across batches and side questions. At handoff, resumption and before waiting or reporting,
+reconcile requests, plan, tracker and PRs. Record dependencies and next steps. Refill requested
+parallel slots in separate copies. Only dependent work waits. Respect scope, pauses and gates.
 
 Answer questions, fix typos, rename and honor explicit "skip the review" requests directly. Commit
 finished work on request per "Who writes to git", without a new task. Run other tasks through the
@@ -184,11 +184,11 @@ Report only at completion. Handle every stop yourself (`The loop goes on: …`) 
   and changes a person requested.
 - **The finished task**, at `ADVANCE=ask`.
 
-When `autotests.sh` reports newer standards, keep working. At full delivery take a compatible update
-as a separate task with `CodingStandards/update.sh` without asking. If it changes checks, apply it
-before the next full run. Respect explicit pins. Defer only a migration needing a decision. Report
-two to four practical effects after updating or, below full delivery, with the notice. Describe
-settings by their effect: "the agent merges a finished task once checks pass", not `LANDING=merge`.
+When the first line of `autotests.sh` says the standards are behind their origin, the run goes on
+and the user is told once, in the task's report: whether to update is theirs. When they say so,
+`CodingStandards/update.sh` makes the update and says what follows. A setting is told by what it
+does, never by its name: "the agent merges a finished task once its checks pass", not
+`LANDING=merge`.
 
 Ask once. Give concrete options, why the choice is theirs, what is unspecified and where you looked,
 cost, recurrence, work done, what waits and what continues. Do every independent step. Refer to an
