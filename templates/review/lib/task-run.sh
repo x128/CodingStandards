@@ -82,8 +82,8 @@ say_whether_standards_behind() {
   here="${standards#"$PROJECT_ROOT"/}"
   [ "$behind" -ne 1 ] || commits="commit"
   {
-    echo "   The standards in $here/ are $behind $commits behind their origin: the update is"\
-" $here/update.sh; the run goes on."
+    echo "   The standards in $here/ are $behind $commits behind their origin. The run goes on."
+    echo "   Read $here/update.sh --check-release for the published changes and next steps."
     [ -z "$changed" ] || { echo "   changed there among the files copied into the project:"
       printf '%s\n' "$changed" | sed 's/^/     /'; }
   } >&2

@@ -14,6 +14,7 @@ if __name__ == "__main__" and sys.argv[1:2] == ["worker"]:
     ROOT = Path.cwd()
 PYTHON = [sys.executable, "-B"]
 CHECKS = {"providers": [*PYTHON, "tools/evals/test_providers.py"],
+          "notes": [*PYTHON, "tools/test_release_notes.py"],
           "loop": ["templates/review/lib/selftest.sh"],
           "delivery": [*PYTHON, "tools/whole-way.py", "--full"],
           "updates": ["tools/acts.sh"]}
