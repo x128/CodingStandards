@@ -17,12 +17,15 @@ class Notes(unittest.TestCase):
         self.body = (f"{notes.EFFECTS}\nLess waiting.\n{notes.HOW}\nCodingStandards/update.sh\n"
                      f"{notes.AFTER}\nRestart the client.")
         self.release = dict(tagName="v1.3.0", isDraft=False, isPrerelease=False, body=self.body)
+        self.prior = dict(tag_name="v1.2.1", body="Read this too.", draft=False, prerelease=False)
         self.sha = "a"*40
 
     def fake(self, *args):
         if args[:2] == ("gh", "release"):
             return json.dumps(self.release)
         if args[:2] == ("gh", "api"):
+            if "--paginate" in args:
+                return json.dumps([[], [self.prior]])
             return self.sha
         return {"remote": "git@github.com:acme/example.git", "rev-parse": "b"*40,
                 "tag": "v1.2.1\nv1.3.0", "merge-base": "", "show": self.release["tagName"][1:] if args[-1][0]=="a" else "1.2.0"}[args[3]]
@@ -54,11 +57,16 @@ class Notes(unittest.TestCase):
             self.assertNotIn("releases/tag/v1.3.0", out.getvalue())
             self.assertIn(self.body, out.getvalue())
             self.assertIn("--release "+self.sha, out.getvalue())
-            notes.select("CodingStandards", self.sha)
+            selection = out.getvalue().split("--release ")[-1].strip()
+            self.assertIn(self.prior["body"], out.getvalue())
+            notes.select("CodingStandards", selection)
+            for record in (self.prior, self.release):
+                with patch.dict(record, body=record["body"]+" changed"), self.assertRaises(ValueError):
+                    notes.select("CodingStandards", selection)
             for key, value in (("isDraft", True), ("isPrerelease", True),
                                ("tagName", "v2.0.0"), ("tagName", "v1.1.0"), ("body", "")):
                 with patch.dict(self.release, {key: value}), self.assertRaises(ValueError):
-                    notes.select("CodingStandards", self.sha)
+                    notes.select("CodingStandards", selection)
             with self.assertRaises(ValueError):
                 notes.select("CodingStandards", "c"*40)
 

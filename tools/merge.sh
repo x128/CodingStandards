@@ -74,12 +74,14 @@ gh pr merge "$1" --squash --match-head-commit "$head" \
 # The issue is closed from the merged commit: its number is the version the fix is in.
 merged="$(gh pr view "$1" --json mergeCommit -q .mergeCommit.oid)" \
   && git fetch -q "$url" "$merged" \
-  && python3 -B "$here/tools/regression.py" queue "$merged" \
   && { [ -z "${STACK_HEAD:-}" ] || {
     [ "$(git rev-parse "$merged^")" = "$base" ] &&
     [ "$(git rev-parse "$merged^{tree}")" = "$(git rev-parse "$head^{tree}")" ]
   }; } \
   && git worktree add -q --detach "$work/merged" "$merged" \
-  && "$work/merged/templates/review/lib/standards-issue.sh" --close "$2" "$result" \
+  || stop "MERGED: check the resulting commit before queuing regression or closing the issue"
+python3 -B "$work/merged/tools/regression.py" queue "$merged" ||
+  stop "MERGED: retry tools/regression.py queue $merged on the merged checkout, then close issue $2"
+"$work/merged/templates/review/lib/standards-issue.sh" --close "$2" "$result" \
   || stop "MERGED, and issue $2 is still open: on the merged commit, "\
 "templates/review/lib/standards-issue.sh --close $2 $result"

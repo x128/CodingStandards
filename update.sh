@@ -47,7 +47,7 @@
 # common.sh): one that had changes of its own, not committed, stays the user's to commit,
 # and the script names it.
 #
-# Usage: update.sh [--check-release | --release <commit>]
+# Usage: update.sh [--check-release | --release <selection>]
 # Exit:  0 — carried, or nothing to update; 1 — it could not, and says why
 #
 # Requires: git, jq >= 1.6
@@ -63,7 +63,7 @@ die() { halt 1 "update.sh: $1"; }
 
 case "$#:${1:-}" in
   0:|1:--check-release|2:--release) ;;
-  *) die "usage: update.sh [--check-release | --release <commit>]" ;;
+  *) die "usage: update.sh [--check-release | --release <selection>]" ;;
 esac
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not inside a git repository"
 cd "$ROOT" || exit 1
@@ -87,7 +87,7 @@ if [ "$#" -gt 0 ]; then
     die "automatic update needs a clean, unpinned full-delivery project"
 fi
 # From here on the commit of the standards moved by hand carries the templates too.
-if [ -x "$HERE/.githooks/post-checkout" ] \
+if [ "$#" -eq 0 ] && [ -x "$HERE/.githooks/post-checkout" ] \
    && [ -z "$(git -C "$HERE" config --local core.hooksPath 2>/dev/null)" ] \
    && [ -z "$(ls "$(git -C "$HERE" rev-parse --absolute-git-dir 2>/dev/null)/hooks" \
                 2>/dev/null | grep -v '\.sample$')" ] \

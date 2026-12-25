@@ -10107,13 +10107,16 @@ if [ -x "$guard" ]; then
   base_copy="$PWD/base-copy"
   ( git init -q --bare merged.git && git clone -q merged.git base-copy 2>/dev/null && cd base-copy \
     && git checkout -q -b master && mkdir -p tools templates/review/lib .claude \
-    && cp "$lib/../../../tools/merge.sh" "$lib/../../../tools/scripts-key.sh" tools/ \
+    && echo 1.0.0 >VERSION \
+    && cp "$lib/../../../tools/"{merge.sh,scripts-key.sh,promised.sh,release-version.py} tools/ \
     && printf 'import os, sys\nsys.exit(os.path.exists(os.environ["GH_DOES"] + "/uneven"))\n' \
       >tools/whole-way.py \
     && printf '#!/bin/sh\necho "$@" >"$GH_DOES/closed"\n' >templates/review/lib/standards-issue.sh \
     && chmod +x templates/review/lib/standards-issue.sh && touch update.sh .claude/x && git add -A \
     && git -c user.name=t -c user.email=t@t commit -qm base && git push -q origin master \
-    && git checkout -q -b change && echo 1 >templates/new && git add -A \
+    && git checkout -q -b change && echo 1 >templates/new \
+    && echo 'import os, sys; open(os.environ["GH_DOES"]+"/queued","w").write(" ".join(sys.argv[1:]))' \
+      >tools/regression.py && git add -A \
     && git -c user.name=t -c user.email=t@t commit -qm change && git push -q origin change \
     && git checkout -q master ) >/dev/null 2>&1 || fail_setup "base-copy"
   mkdir -p gh-does gh-merge; echo done >result.md
@@ -10122,6 +10125,7 @@ if [ -x "$guard" ]; then
 case "$*" in
   *headRefOid*) printf '%s\tmaster\n' "$(git rev-parse origin/change)" ;;
   "repo view"*) git remote get-url origin ;;
+  "release view"*) echo v1.0.0 ;;
   "pr merge"*) echo "$@" >"$GH_DOES/merged" ;;
   *mergeCommit*) git rev-parse origin/change ;;
 esac
@@ -10150,6 +10154,7 @@ EOF
   holds "and none of them was merged" [ ! -e gh-does/merged ]
   merges
   holds "once they did, it is" [ -e gh-does/merged ]
+  says "regression runs from the merged commit" "queue $(git -C "$base_copy" rev-parse change)" gh-does/queued
   says "and its issue is closed" "--close 7" gh-does/closed
   ( cd "$base_copy" && git checkout -q change && echo 2 >templates/new \
     && git -c user.name=t -c user.email=t@t commit -qam more && git push -q origin change \

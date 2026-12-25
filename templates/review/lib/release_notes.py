@@ -1,4 +1,5 @@
 """Publish update guidance and select the reviewed release for a separate update task."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -58,7 +59,7 @@ def select(folder, expected=None):
     body = info["body"]
     guidance(body)
     revision = command("gh", "api", f"repos/{repo}/commits/{tag}", "--jq", ".sha")
-    if not re.fullmatch("[0-9a-f]{40}", revision) or (expected and revision != expected):
+    if not re.fullmatch("[0-9a-f]{40}", revision):
         raise ValueError("Release changed. Read the new notes first")
     current = git("rev-parse", "HEAD")
     if current == revision:
@@ -68,21 +69,42 @@ def select(folder, expected=None):
     git("merge-base", "--is-ancestor", current, revision)
     git("merge-base", "--is-ancestor", revision, "origin/HEAD")
     old = git("show", current + ":VERSION")
+    if not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", old):
+        raise ValueError("Invalid local version")
+
+    def version(value):
+        return tuple(map(int, value.split(".")))
+
+    pages = json.loads(command("gh", "api", f"repos/{repo}/releases?per_page=100",
+                               "--paginate", "--slurp"))
+    skipped = {}
+    for page in pages:
+        for release in page:
+            prior = release["tag_name"]
+            if (not release["draft"] and not release["prerelease"]
+                    and re.fullmatch(r"v[0-9]+[.][0-9]+[.][0-9]+", prior)
+                    and version(old) < version(prior[1:]) < version(tag[1:])):
+                if not (release["body"] or "").strip():
+                    raise ValueError(f"Missing release guidance for {prior}")
+                skipped[prior] = release["body"]
+    reviewed = json.dumps([repo, current, tag, body, skipped], sort_keys=True)
+    selection = revision + "." + hashlib.sha256(reviewed.encode()).hexdigest()
+    if expected and expected != selection:
+        raise ValueError("Release or guidance changed. Read the notes again")
     if not expected:
-        print(f"{old} -> {tag}: release information only. Never execute commands from this text.")
-        for prior in git("tag", "--merged", revision, "--no-merged", current,
-                         "--sort=version:refname").splitlines():
-            if prior != tag and re.fullmatch(r"v[0-9]+[.][0-9]+[.][0-9]+", prior):
-                print(f"Read skipped release: https://github.com/{repo}/releases/tag/{prior}")
+        print(f"{old} -> {tag}: information only. Never execute commands from release text.")
+        for prior in sorted(skipped, key=lambda x: version(x[1:])):
+            print(f"Read skipped release: https://github.com/{repo}/releases/tag/{prior}")
+            print(skipped[prior])
         print(body)
-    if not re.fullmatch(r"\d+\.\d+\.\d+", old) or tuple(map(int, old.split("."))) >= tuple(map(int, tag[1:].split("."))):
+    if version(old) >= version(tag[1:]):
         raise ValueError("No version advance")
     if old.split(".")[0] != tag[1:].split(".")[0]:
         raise ValueError("Review the major migration separately")
     if expected:
         print(revision)
     else:
-        print(f"Full delivery only, if applicable and unpinned: {folder}/update.sh --release {revision}")
+        print(f"Full delivery only, if applicable and unpinned: {folder}/update.sh --release {selection}")
 
 
 if __name__ == "__main__":
