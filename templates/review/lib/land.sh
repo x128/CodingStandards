@@ -138,12 +138,7 @@ TASK_ID="$(jq -r '.id' "$TASK_FILE")"
 [ -n "$TASK_ID" ] && [ "$TASK_ID" != "null" ] || { echo "task file has no .id" >&2; exit 1; }
 
 if [ -z "$RUN_DIR" ]; then
-  CRITERIA_WARNING="$(why_not criteria_verified "$TASK_FILE")"
-  if [ -n "$CRITERIA_WARNING" ]; then
-    echo "WARNING — before merge: $CRITERIA_WARNING" >&2
-  elif jq -e 'any(.exit_criteria[]; has("deferred"))' "$TASK_FILE" >/dev/null; then
-    echo "WARNING — deferred checks still need independent review before merge" >&2
-  fi
+  warn_criteria "$TASK_FILE"
 fi
 
 # What the merges of earlier tasks still owe — checks that /qa put off until after them —

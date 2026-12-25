@@ -3405,6 +3405,17 @@ merge_checks() {
           else . + [($d | {id,reason,check,when,task}) + {from:$row.text}] end)' "$1"
 }
 
+# Warn on the first step of either delivery path. The delivery gate rechecks the task.
+warn_criteria() {
+  local problem
+  problem="$(why_not criteria_verified "$1")"
+  if [ -n "$problem" ]; then
+    echo "WARNING — before delivery: $problem" >&2
+  elif jq -e 'any(.exit_criteria[]; has("deferred"))' "$1" >/dev/null; then
+    echo "WARNING — deferred checks still need independent review before delivery" >&2
+  fi
+}
+
 criteria_verified() {
   local unverified later put_off waiting unnamed reason
   unverified="$(jq -er "$JQ_CRITERION"'
