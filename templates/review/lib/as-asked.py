@@ -111,6 +111,7 @@ def review(parts, diff):
     known = list(criteria(parts))
     if len(set(t.strip() for t in known)) != len(known):
         no_verdict("Repeated criterion. Distinguish the requests before retrying.")
+    names = None
     if len(known) <= BATCH and len(task.encode()) + len(diff.encode()) < LIMIT - 5000:
         prompt = ASK.format(task=task, change=diff)
         # One call only when the input itself enumerates the entire assignment.
@@ -127,7 +128,7 @@ def review(parts, diff):
         question = prompt + ("\nCheck these items and independently look for omissions. "
                              "Use each name exactly as thing, plus any missing requests. "
                              + json.dumps(names, ensure_ascii=False))
-        if len(question.encode()) <= LIMIT:
+        if len(names) <= BATCH and len(question.encode()) <= LIMIT:
             rows = ask(question)["asked"]
             if sorted(names) != sorted(row["thing"].strip() for row in rows):
                 no_verdict("Incomplete inventory or verdicts. Retry with explicit criteria.")
@@ -144,11 +145,15 @@ def review(parts, diff):
         task = data("task.txt", task, 18000)
         files = "\n".join(line for line in diff.splitlines() if line.startswith("diff --git "))
         change = data("change.diff", diff, 0) + "\nFiles: " + data("files.txt", files, 6000)
-        inventory = ASK.format(task=task, change="Withheld for inventory.")
-        inventory += ("\nOnly do step 1. List requests in other, excluding criteria already "
-                      "listed below. Read any referenced task file before answering.\n"
-                      + data("known.json", json.dumps(known), 12000))
-        items = known + ask(inventory, INVENTORY)["other"]
+        # Expanding an inline question can require batches. Preserve every request
+        # the inventory already identified, including bans outside the criteria.
+        items = names
+        if items is None:
+            inventory = ASK.format(task=task, change="Withheld for inventory.")
+            inventory += ("\nOnly do step 1. List requests in other, excluding criteria already "
+                          "listed below. Read any referenced task file before answering.\n"
+                          + data("known.json", json.dumps(known), 12000))
+            items = known + ask(inventory, INVENTORY)["other"]
         if not items or any(not item.strip() for item in items):
             no_verdict("Empty inventory. Check the task and retry.")
         # A separate reader checks the inventory during its first review, without an extra call.

@@ -114,7 +114,16 @@ export PATH="$WORK/df-bin:$PATH"
 export E2E_REPEAT_PAUSE=0
 # What as-asked.py is told by its model before a merge: all that was asked is done. A case that
 # needs another answer writes it into ASKED_ANSWER.
-export ASKED_ANSWER="$WORK/asked.json" OVERFIT_CMD='cat "$ASKED_ANSWER"'
+export ASKED_ANSWER="$WORK/asked.json"
+# The stand-in accounts for the task's current criteria as well as its prose request.
+cat >"$WORK/asked.sh" <<'EOF'
+if [ ! -f .review/task.json ]; then cat "$ASKED_ANSWER"; exit; fi
+jq --slurpfile task .review/task.json '
+  .asked += [ $task[0].exit_criteria[]?
+    | select(.text and ((.verified_by // "") | test("^(regression:|after the merge:)") | not))
+    | {thing: .text, state: "done", where: "src/answer.kt:1"} ]' "$ASKED_ANSWER"
+EOF
+export OVERFIT_CMD='sh "$(dirname "$ASKED_ANSWER")/asked.sh"'
 asked_is() {
   jq -n --arg state "$1" '{asked: [{thing: "the order", state: $state, where: "a.sh:1"}]}' \
     >"$ASKED_ANSWER"
