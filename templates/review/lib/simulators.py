@@ -192,7 +192,8 @@ def exclusive(platform, record, mode):
     record = Path(record)
     taking = home / (platform + ".lock.taking")
     initial = json.loads(path.read_text())
-    if initial.get("kind") != "agent" or initial["root"] != root:
+    owner = initial["root"]
+    if initial.get("kind") != "agent" or (mode != "handoff" and owner != root):
         return 3
 
     def current():
@@ -216,7 +217,10 @@ def exclusive(platform, record, mode):
         if mode == "watch" and json.loads(path.read_text())["until"] >= time.time():
             return 3
         data = json.loads(record.read_text())
-        if data["root"] != root:
+        if data["root"] != owner or data.get("lease") != {
+                k: initial.get(k) for k in ("pid", "pid_started", "since")}:
+            return 3
+        if mode == "handoff" and json.loads(path.read_text())["until"] >= time.time():
             return 3
         for key in list(data["devices"]):
             if platform == "ios":

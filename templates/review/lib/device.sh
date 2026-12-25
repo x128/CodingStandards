@@ -142,7 +142,10 @@ booted_set() {
     return
   fi
   mkdir -p "$HOLD_PLACE" 2>/dev/null
-  jq -n --arg root "$(pwd)" --argjson devices "$devices" '{root: $root, devices: $devices}' \
+  local owner
+  owner="$(hold_holder "$(lock_of "$1")")"
+  jq -n --arg root "$(pwd)" --argjson devices "$devices" --argjson lease "${owner:-null}" \
+    '{root: $root, devices: $devices, lease: ($lease | {pid,pid_started,since})}' \
     >"$record.$$" 2>/dev/null && mv "$record.$$" "$record" || { rm -f "$record.$$"; return 1; }
 }
 
@@ -376,6 +379,13 @@ if [ "$E2E_LOCK" = off ]; then
   if [ "$COMMAND" = release ] && [[ " $PLATFORMS " = *" ios "* ]] && [ -f "$HOLD_PLACE/simulators.json" ]; then
     simulators release
     case $? in 0|3) ;; *) exit 1 ;; esac
+  fi
+  if [ "$COMMAND" = release ]; then
+    for platform in $PLATFORMS; do
+      if [ -n "$(booted_here "$platform")" ]; then
+        "$LIB_DIR/device.sh" off "$platform" || exit 1
+      fi
+    done
   fi
   echo "── E2E_LOCK=off in $CONF: each copy has devices of its own, and nothing is held"
   exit 0

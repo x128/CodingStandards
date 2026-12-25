@@ -4174,6 +4174,17 @@ hold_ran_out() {
 hold_take_over() {
   local platform="$1" lock="$2" holder="$3" why="${4:-ran out}" aside="$2.taken.$$"
   local group stopped="" leader whose
+  # A waiting taker may reach an expired agent before its watchdog wakes.
+  if [ "$why" = "ran out" ] && [ -n "$holder" ] &&
+     jq -e '.kind=="agent" and (.root | type=="string")' <<<"$holder" >/dev/null; then
+    local copy record
+    copy="$(jq -r '.root' <<<"$holder")"
+    record="$HOLD_PLACE/$platform.booted.$(printf '%s' "$copy" | cksum | cut -d ' ' -f 1)"
+    if [ -s "$record" ] && jq -e '.lease.pid' "$record" >/dev/null; then
+      python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" exclusive "$platform" "$record" handoff
+      case $? in 0|3) ;; *) return 1 ;; esac
+    fi
+  fi
   if ! mkdir "$lock.taking" 2>/dev/null; then
     [ -z "$(find "$lock.taking" -maxdepth 0 -mmin +1 2>/dev/null)" ] || rmdir "$lock.taking"
     return 1
