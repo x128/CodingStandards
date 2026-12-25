@@ -162,8 +162,13 @@ finds is filed, not changed in the same run.
   `tools/merge.sh --stack PR1 SHA1 ISSUE1 RESULT1 PR2 SHA2 ISSUE2 RESULT2` on the clean base. If the
   first landed, resume only the second. Verify merge and issue closure. Regression runs in the
   background. Continue independent work. On release request use only `tools/release.sh <notes.md>`
-  on the updated base and verify publication. Resume missing checks on that commit. Fix failures and
-  check the resulting commit. Keep private state current.
+  on the updated base. Write three sections: `## What changes for your project` (practical effects
+  since the last release), `## How to update` (from the project root, if the project does not
+  already record this tag, fetch and check it out in the submodule, then run
+  `CodingStandards/update.sh`. At full delivery use the exact release from `--check-release` where
+  supported), `## To do after the update` (who must act, settings, restarts and checks, or
+  explicitly nothing). Verify the published guidance. Resume missing checks on that commit. Fix
+  failures and check the resulting commit. Keep private state current.
 
 ## Corrections of the human
 

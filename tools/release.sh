@@ -43,8 +43,8 @@ python3 -B tools/regression.py verify "$revision" || stop "complete the pending 
 shown=$(mktemp) || exit 1
 trap 'rm -f "$shown"' EXIT
 log="$(git rev-parse --git-common-dir)/regression/$revision/updates.log"
-[ -s "$log" ] && cat "$notes" >"$shown" && echo >>"$shown" && tail -n 1 "$log" >>"$shown" ||
-  stop "restore the verified project update summary"
+python3 -B templates/review/lib/release_notes.py publish "$notes" "$log" >"$shown" ||
+  stop "complete the release guidance before tagging"
 notes="$shown"
 if git show-ref --verify --quiet "refs/tags/$tag"; then
   [ "$(git rev-parse "$tag^{commit}")" = "$revision" ] || stop "$tag points elsewhere"
