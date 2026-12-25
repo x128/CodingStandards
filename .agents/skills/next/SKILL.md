@@ -1,8 +1,7 @@
 ---
 name: next
 description: >-
-  Take the next task, or the one the user names by its number or in words, through the task loop —
-  work, review, focused repairs, landing and regression on the merged batch. Set up with --init.
+  Run the next or named task through review, focused repairs, landing and batch regression.
   Use for "next task", "do T-014", "continue" or full-cycle work. Set up first where needed.
 argument-hint: "[T-014 | what to do first]"
 hooks:
@@ -18,28 +17,23 @@ hooks:
 
 # Next Skill
 
-Deliver one task per agent. Build, run fast tests, test new behaviour end to end and review once.
-Check a review fix with its own test only. Merge ready tasks separately. Run full regression and
-`/qa` together once after the last merge, even for one task. File defects as new work. A fault in
-the standards goes to `/reflect` while product work continues. Change shared standards or delegate
-that work only when asked.
+One task per developer. Test and review each. Share compatible builds. Run full regression and `/qa`
+once after the last merge, even for one task. File defects as new work. Send standards faults to
+`/reflect` while work continues. Change standards or delegate that only when asked.
 
 ## Instructions
 
 ### Setup: `--init`
 
-In Codex, unless a client was chosen, export `EVAL_PROVIDER=codex` for setup and the loop. Before
-task work run `CodingStandards/templates/review/lib/setup-check.sh`. Complete any setup steps
-printed, then run the task. If setup needs a GitHub repository, the task waits too. Reuse this
-project’s prior answers, including its Git decision. Setup in a consuming project cannot grant
-rights in CodingStandards.
+In Codex default to `EVAL_PROVIDER=codex`. Run `CodingStandards/templates/review/lib/setup-check.sh`
+before task work. Complete printed steps, reusing prior answers including Git access. Tasks needing
+a GitHub repository wait for it. Project setup grants no rights in CodingStandards.
 
 ### The loop
 
-Answer questions and do typo fixes, renames and explicit "skip the review" requests directly without
-offering the loop again. Commit work already done at the user's request under "Who writes to git"
-without creating a task. Run every other task, tracked or stated, through the loop. Run independent
-tasks concurrently in separate working copies.
+Answer questions and do typos, renames and explicit review skips directly. Commit work already
+requested and done per "Who writes to git" without creating a task. Run other tasks through the
+loop, independent ones concurrently in separate working copies.
 
 #### Who does what
 
@@ -63,11 +57,16 @@ Use scripts in `CodingStandards/templates/review/lib/`.
    look is not `agreed` in `requirements/` waits: `/ui-design` first. Write
    `.review/current-task.json` with `id`, `title`, `category`, `scope` (allowed code, test and
    `requirements/` paths) and `exit_criteria`. Before review set `"regression": "after-merge"` and
-   list the changed cases in `affects`. Group ready tasks into one batch. Deliver each as soon as
-   ready.
+   list the changed cases in `affects`. Group ready tasks without waiting.
 2. **Work** within scope. Read task requirements and stack checklists first. Ask before widening
    scope. Update requirements and tests with the code. Number each point. Mark choices left open
-   `Decided by: agent`. Record affected uses, shared state and visible risks for the batch.
+   `Decided by: agent`. Record affected uses, shared state and visible risks for the batch. Share a
+   device build and PR for compatible ready tasks. Stage each on `task/<id>`. In a fresh
+   `task/<group-id>` copy of their base run `batch.sh combine <worktree> <worktree> ...`. Review and
+   track each member. Merge only the whole PR. Deliver incompatible work separately. On build or
+   test failure use `batch.sh route <case-id-or-path>`. Confirm on subsets, including interactions.
+   Fix at source, apply that fix to the same group branch and repeat from step 3. Keep step 6 review
+   repairs on that branch within member scope.
 3. **Commit and publish** with `land.sh --task-file .review/current-task.json`. It checks scope,
    runs the build and fast gates, commits on `task/<id>`, pushes and opens the PR.
 4. **Autotests** via `autotests.sh --task-file .review/current-task.json`. Run end-to-end tests for
@@ -99,10 +98,11 @@ Use scripts in `CodingStandards/templates/review/lib/`.
    merges. If it prints `OWED AFTER THE MERGE`, make those checks at once with
    `/qa --after-merge <task>` and post them with `pr-post.sh after-merge <folder>`. What people
    wrote on the pull request is read with `pr-post.sh comments`, weighed like a finding and answered
-   with `pr-post.sh reply`. **After the batch merges**, run `batch.sh regression` once on a clean
-   merged base, then `/qa --full` once there for the batch. At `pr` resume after the user merges.
-   Record the base commit, covered tasks and results. File each defect with evidence as a new task
-   for the next batch. Keep merged work closed. Resume interrupted checks from the recorded results.
+   with `pr-post.sh reply`. **After the last merge across all groups**, run `batch.sh regression`
+   once on a clean merged base, then `/qa --full` once there for the batch. At `pr` resume after the
+   user merges. Record the base commit, covered tasks and results. File each defect with evidence as
+   a new task for the next batch. Keep merged work closed. Resume interrupted checks from the
+   recorded results.
 10. **Report** work, autotests, review, QA («автотесты», «ревью», «проверка»), checks pending and
     what needs them, and the version from `review.sh`. Write one line into
     `.review/decisions/tasks.jsonl` (its example is in `templates/review/project/decisions/`) and

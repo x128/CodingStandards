@@ -9903,6 +9903,42 @@ holds "and keeps what the hand changed" grep -qx THRESHOLD=nit .review/land.conf
 update "a revision the origin does not hold is not carried" 1 "the head of its origin does not hold"
 
 # suite: tools
+# A shared candidate takes only the staged work of the named branches. No source inherits a pass.
+LIB_DIR="$LIB_DIR" WORK="$WORK" bash -e <<'SHARE' || fail_setup "shared task build"
+  mkdir "$WORK/shared"
+  cd "$WORK/shared"
+  git init -q
+  mkdir .review
+  echo LANDING=merge >.review/land.conf
+  echo .review/current-task.json >.gitignore
+  git add .review/land.conf .gitignore
+  git -c user.name=Tester -c user.email=test@example.org commit -qm base
+  for id in A B; do
+    git worktree add -q -b "task/$id" "../$id" HEAD
+    echo "$id" >"../$id/$id"
+    git -C "../$id" add "$id"
+    printf '{"id":"%s","title":"test","scope":["%s"],"category":"feature","regression":"after-merge",
+      "exit_criteria":["works"],"affects":["TC-%s","TC-common"]}\n' "$id" "$id" "$id" \
+      >"../$id/.review/current-task.json"
+  done
+  git switch -qc task/pair
+  cp ../B/.review/current-task.json "$WORK/original.json"
+  jq '.scope=["A","B"]' "$WORK/original.json" >../B/.review/current-task.json
+  echo bad >../A/extra
+  git -C ../A add extra
+  jq '.scope+=["extra"]' ../B/.review/current-task.json >"$WORK/wider"
+  cp "$WORK/wider" ../B/.review/current-task.json
+  if "$LIB_DIR/batch.sh" combine ../A ../B; then exit 1; fi
+  test ! -e A && test ! -e B && test ! -e .review/current-task.json || exit 1
+  jq '.scope+=["extra"]' ../A/.review/current-task.json >"$WORK/wider"
+  cp "$WORK/wider" ../A/.review/current-task.json
+  cp "$WORK/original.json" ../B/.review/current-task.json
+  "$LIB_DIR/batch.sh" combine ../A ../B
+  test -s A && test -s B || exit 1
+  jq -e '(.exit_criteria|length)==2 and (.affects|length)==3' .review/current-task.json
+  test "$("$LIB_DIR/batch.sh" route TC-common | grep -c '^task/')" = 2
+  test "$("$LIB_DIR/batch.sh" route TC-A | grep '^task/' | cut -d' ' -f1)" = task/A
+SHARE
 # A cached pass must come from a complete worker with the same inputs.
 python3 -B - "$LIB_DIR" "$WORK" <<'CACHE' || fail_setup "self-test group recovery"
 import sys, contextlib, io
