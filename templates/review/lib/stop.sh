@@ -87,6 +87,8 @@ any_left() {
 
 stopped=0
 left=0
+recorders=""
+count=0
 for record in .review/runs/*/running.json; do
   [ -f "$record" ] && [ ! -L "$record" ] || continue
   json_holds --arg root "$PROJECT_ROOT" '.root == $root' "$record" 2>/dev/null || continue
@@ -100,26 +102,32 @@ for record in .review/runs/*/running.json; do
   fi
   family="$(printf '%s\t%s\n' "$pid" "$started"; descendants "$pid")"
   # TERM may leave CoreSimulator recording, preventing every later capture.
-  recorders=""
+  paths[count]="$record"
+  families[count]="$family"
+  owners[count]="$pid"
+  count=$((count + 1))
   while IFS=$'\t' read -r member born; do
     command_line="$(ps -p "$member" -o command= 2>/dev/null)"
     if [[ "$command_line" =~ (^|/)simctl[[:space:]]+io[[:space:]]+[^[:space:]]+[[:space:]]+recordVideo([[:space:]]|$) ]]; then
       recorders+="$member"$'\t'"$born"$'\n'
     fi
   done <<<"$family"
-  if [ -n "$recorders" ]; then
-    signal INT "$recorders"
-    tenths=0
-    while any_left "$recorders" && [ "$tenths" -lt 100 ]; do
-      sleep 0.1
-      tenths=$((tenths + 1))
-    done
-    if any_left "$recorders"; then
-      echo "Recorder still finishing: $record" >&2
-      left=$((left + 1))
-      continue
-    fi
+done
+if [ -n "$recorders" ]; then
+  signal INT "$recorders"
+  tenths=0
+  while any_left "$recorders" && [ "$tenths" -lt 100 ]; do
+    sleep 0.1
+    tenths=$((tenths + 1))
+  done
+  if any_left "$recorders"; then
+    halt 1 "Recorder still finishing" loop "wait for the recording, then run stop.sh again"
   fi
+fi
+for ((i=0; i<count; i++)); do
+  record="${paths[i]}"
+  family="${families[i]}"
+  pid="${owners[i]}"
   signal TERM "$family"
   tenths=0
   while any_left "$family" && [ "$tenths" -lt 100 ]; do
