@@ -7,7 +7,7 @@ description: >-
   defect got past an earlier check.
 hooks:
   PreToolUse:
-    - matcher: "Workflow|Agent|Task|mcp__Claude_Code_iOS_Simulator__.*"
+    - matcher: "^(Workflow|Agent|Task|mcp__Claude_Code_iOS_Simulator__.*)$"
       hooks:
         - type: command
           command: '"$CLAUDE_PROJECT_DIR"/CodingStandards/templates/review/lib/e2e-gate.sh check'
