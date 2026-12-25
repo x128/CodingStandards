@@ -15,6 +15,9 @@ config=.review/land.conf
 head=$(git rev-parse HEAD)
 die() { halt 1 "$1" loop "$2"; }
 
+case "${1:-}" in
+  copy|tidy) exec python3 -B "$LIB_DIR/copies.py" "$(device_lock_dir "$config")" "$@" ;;
+esac
 if [ "${1:-}" = regression ]; then
   run=".review/runs/batch-$head"
   shared="$(git rev-parse --git-common-dir)/batch-$head"

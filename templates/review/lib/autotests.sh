@@ -173,9 +173,35 @@ case "$E2E_TRIES" in
 esac
 # The extent of the tests, for a task: {extent: area | whole, why, …} (e2e_extent, common.sh).
 E2E_EXTENT=null
-if batch_task "$TASK_FILE" && harness_takes_tests; then
-  E2E_EXTENT="$(jq -c '{extent:"area",why:"regression after merge",
-    needs_test:(.category == "feature" or ((.affects // []) | length) > 0)}' "$TASK_FILE")" || exit 1
+if batch_task "$TASK_FILE" &&
+   { harness_takes_tests || jq -e 'has("members")' "$TASK_FILE" >/dev/null; }; then
+  E2E_EXTENT="$(jq -c '
+    def needs: .category == "feature" or ((.affects // []) | length) > 0;
+    {extent:"area",why:"regression after merge",needs_test:needs}
+    + (if .members then
+         # Two members may change the same file or different files with the same name.
+         # Only a case link can credit both for a test named after that file.
+         (.members | map(.files = ([.paths[] | split("/") | last | split(".") | first] | unique)))
+           as $members
+         | ([$members[].files[]] | group_by(.) | map(select(length > 1) | first)) as $shared
+         | {required:[$members[] | select(.task | needs)
+             | {id:.task.id, paths, files:(.files - $shared), affects:.task.affects}]}
+       else {} end)' "$TASK_FILE")" || exit 1
+  if [[ "$E2E_EXTENT" == *'"required":'* ]]; then
+    if ! harness_takes_tests; then
+      E2E_EXTENT="$(jq -c '.extent="whole" | .why="the harness cannot run chosen tests"' \
+        <<<"$E2E_EXTENT")" || exit 1
+    fi
+    # A member that would not reach the app on its own owes no device test.
+    required="$(jq -c '.required[]' <<<"$E2E_EXTENT" | while IFS= read -r member; do
+      paths="$(jq -r '.paths[]' <<<"$member")" || exit 1
+      if change_reaches_app "$REVIEW_DIR/land.conf" "$DIFF_FROM" "$paths"; then
+        printf '%s\n' "$member"
+      fi
+    done | jq -sc .)" || exit 1
+    E2E_EXTENT="$(jq -c --argjson required "$required" '
+      .required=$required | .needs_test=($required | length > 0)' <<<"$E2E_EXTENT")" || exit 1
+  fi
 elif [ -n "$TASK_ID" ]; then
   E2E_EXTENT="$(e2e_extent "$REVIEW_DIR/land.conf" "$WORK_TREE")" || exit 1
 fi

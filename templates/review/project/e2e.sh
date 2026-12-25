@@ -79,15 +79,20 @@ exit 1
 #         -exec cp {} "$REPORTS" \;
 #       exit "$status" ;;
 #     ios)
-#       udid="$(xcrun simctl list devices booted -j | jq -r '[.devices[][] | .udid][0] // empty')"
-#       [ -n "$udid" ] || exit 75
+#       # Pass the reserved ID. Under an exclusive platform hold, use this project's
+#       # dedicated simulator. Never fall back to another project's running device.
+#       udid="$(xcrun simctl list devices booted -j | jq -er --arg id "${E2E_IOS_UDID:-}" \
+#         --arg name "{App} Tests" '[.devices[][] | select(if $id == "" then .name == $name
+#           else .udid == $id end) | .udid] | select(length == 1) | .[]')" || exit 75
 #       chosen=()   # E2E_TESTS as -only-testing:{App}UITests/SomeUITests/test_opens
 #       while IFS= read -r id; do
 #         [ -z "$id" ] || ! grep -rqF "func ${id##*.}(" iosApp/{App}UITests \
 #           || chosen+=("-only-testing:{App}UITests/${id%.*}/${id##*.}")
 #       done <<<"${E2E_TESTS:-}"
 #       [ "${#chosen[@]}" -gt 0 ] || [ -z "${E2E_TESTS:-}" ] || exit 0
-#       xcodebuild test -project iosApp/{App}.xcodeproj -scheme {App} \
+#       derived=()
+#       [ -z "${REVIEW_OUTPUTS:-}" ] || derived=(-derivedDataPath "$REVIEW_OUTPUTS/DerivedData")
+#       xcodebuild test ${derived[@]+"${derived[@]}"} -project iosApp/{App}.xcodeproj -scheme {App} \
 #         -destination "id=$udid" -resultBundlePath "$REPORTS/r.xcresult" \
 #         ${chosen[@]+"${chosen[@]}"}
 #       status=$?

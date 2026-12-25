@@ -114,6 +114,19 @@ run_gate lint yes "echo 'TODO: lint command' && false"
 #    if the stack has no dedicated tool. See architecture.md.
 run_gate arch yes "echo 'TODO: architecture rule tests' && false"
 
+# In a batch copy, REVIEW_OUTPUTS points to disposable storage. Keep evidence elsewhere.
+# Redirect generated files before running tools. Leave existing files and links alone.
+#   : "${REVIEW_OUTPUTS:?use normal project paths outside a batch}"
+#   out="$(mktemp -d "$REVIEW_OUTPUTS/build.XXXXXXXX")" || exit 1
+#   cmake -S . -B "$out/build" && cmake --build "$out/build"
+#   ./gradlew --project-cache-dir "$out/.gradle" test
+# In each Gradle project's build.gradle.kts, also redirect build output by project:
+#   System.getenv("REVIEW_OUTPUTS")?.let { layout.buildDirectory.set(file("$it/gradle/${project.path}")) }
+# For Node, stage the inputs your script needs, including sources and test fixtures:
+#   mkdir "$out/js" && cp package.json package-lock.json test.js "$out/js/"
+#   (cd "$out/js" && npm ci && node test.js)
+# A project without REVIEW_OUTPUTS keeps its usual paths.
+#
 # Examples (delete the stubs above and uncomment what fits):
 #
 # Kotlin / KMP (modules composeApp and androidApp, kmp.md)

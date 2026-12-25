@@ -32,6 +32,22 @@ def patch(folder, base, tree):
                "--no-ext-diff", "--no-textconv", base, tree, "--")
 
 
+def check_history(folder, task_id):
+    # A new group has no QA history. Existing failures need the original task's proof.
+    history = sp.run(["bash", "-eo", "pipefail", "-c", """
+        source "$1/common.sh"
+        qa_records_of "$2" | jq -se 'length == 1 and (.[0] | type == "array"
+            and all(.[]; .failures == []))' >/dev/null
+    """, "history", str(LIB), task_id], cwd=folder)
+    require(history.returncode == 0, f"Check QA history on task/{task_id}")
+    runs = folder / ".review/runs"
+    for pattern in ("*/e2e.json", "*/e2e-again/*/e2e.json", "*/e2e-before.json"):
+        for path in runs.glob(pattern):
+            record = json.loads(path.read_bytes())
+            require(isinstance(record, dict) and (record.get("task") != task_id
+                    or record.get("qa_failures", []) in (None, [])), f"Check QA history in {path}")
+
+
 def member(folder, base, common):
     require(repository(folder) == common, "Different repository")
     task = json.loads((folder / TASK).read_text())
@@ -41,6 +57,7 @@ def member(folder, base, common):
     for key in ("exit_criteria", "scope", "affects"):
         require(isinstance(task.get(key), list) and (task[key] or key == "affects"), f"Check {key}")
     require(task.get("category") and not task.get("members"), "Incomplete or nested task")
+    check_history(folder, task["id"])
     head = ref(folder, "rev-parse", "HEAD")
     require(ref(folder, "merge-base", base, head) == base, "Update the source branch first")
     require(not git(folder, "diff", "--name-only") and
@@ -58,6 +75,60 @@ def member(folder, base, common):
     return dict(task=task, branch=branch, head=head, tree=tree, paths=list(map(os.fsdecode, names)))
 
 
+def combined_patch(folder, base, members):
+    names = [name for member in members for name in member["paths"]]
+    paths = set(names)
+    require(len(paths) == len({p.casefold() for p in paths}), "Case-colliding paths")
+    if len(paths) == len(names):
+        return b"".join(patch(folder, base, m["tree"]) for m in members)
+
+    # A custom or union driver can silently accept incompatible changes.
+    require(not any(Path(p).name == ".gitattributes" for p in paths), "Changed attributes")
+    default = sp.run(["git", "config", "--get", "merge.default"], cwd=folder, stdout=sp.PIPE)
+    require(default.returncode == 1, "Custom merge defaults")
+    inputs = b"".join(os.fsencode(p) + b"\0" for p in paths)
+    attrs = git(folder, "check-attr", "-z", "--stdin", "merge", data=inputs).split(b"\0")[:-1]
+    require(len(attrs) == 3 * len(paths) and all(v in (b"unspecified", b"text", b"set")
+            for v in attrs[2::3]), "Nonstandard merge attributes")
+
+    # Each staged snapshot has the same parent. No source ref or index is advanced.
+    tree = members[0]["tree"]
+    for member in members[1:]:
+        left, right = (ref(folder, "commit-tree", t, "-p", base, "-m", "Shared build snapshot")
+                       for t in (tree, member["tree"]))
+        merged = sp.run(["git", "merge-tree", "--write-tree", "--no-messages",
+                         "--merge-base=" + base, "-Xno-renames", left, right],
+                        cwd=folder, stdout=sp.PIPE)
+        require(merged.returncode == 0, "Overlapping files conflict or cannot be merged")
+        tree = merged.stdout.decode("ascii").strip()
+    changed = git(folder, "diff", "--no-renames", "--name-only", "-z", base, tree)
+    require(set(map(os.fsdecode, changed.split(b"\0")[:-1])) == paths, "Unexpected merged paths")
+    return patch(folder, base, tree)
+
+
+def group_category(tasks):
+    categories = {task["category"] for task in tasks}
+    if len(categories) == 1:
+        return tasks[0]["category"]
+    # Preserve the same reviewer, test obligation and advance decision for every member.
+    settings = sp.check_output(["bash", "-c", """
+        source "$1/common.sh" || exit 1
+        config=.review/land.conf
+        echo "answers $(read_conf "$config" ANSWER_CATEGORIES 'research document')"
+        echo "advance $(read_conf "$config" ADVANCE ask)"
+        echo "automatic $(read_conf "$config" ADVANCE_CATEGORIES '')"
+    """, "settings", str(LIB)], text=True)
+    answers, advance, automatic = [line.split()[1:] for line in settings.splitlines()]
+
+    def policy(task):
+        name = task["category"]
+        return (name in answers, name == "feature" or bool(task["affects"]),
+                advance == ["auto"] and ("all" in automatic or name in automatic))
+
+    require(len({policy(task) for task in tasks}) == 1, "Different delivery policies")
+    return "feature" if "feature" in categories else min(categories)
+
+
 def combine(folders):
     here = Path.cwd()
     branch = ref(here, "branch", "--show-current")
@@ -70,21 +141,21 @@ def combine(folders):
     tasks = [m["task"] for m in members]
     require(len({branch, *(m["branch"] for m in members)}) == len(tasks)+1,
             "Duplicate task branch")
-    require(len({t["category"] for t in tasks}) == 1, "Different review policies")
+    category = group_category(tasks)
     criteria = []
     for t in tasks:
         for item in t["exit_criteria"]:
-            prefix = t["id"] + ": "
-            criteria.append(dict(item, text=prefix+item["text"]) if isinstance(item, dict)
-                            else prefix+item)
+            # Evidence for a source task does not verify its interaction with the group.
+            criterion = item if isinstance(item, dict) else {"text": item}
+            text = criterion["text"]
+            require(isinstance(text, str) and text.strip(), "Missing acceptance criterion")
+            criteria.append(dict(criterion, text=t["id"] + ": " + text, verified_by=""))
     group = dict(id=branch[5:], title=" + ".join(t["id"]+" "+t["title"] for t in tasks),
-                 category=tasks[0]["category"], regression="after-merge", exit_criteria=criteria,
+                 category=category, regression="after-merge", exit_criteria=criteria,
                  scope=sorted({s for t in tasks for s in t["scope"]}),
                  affects=sorted({c for t in tasks for c in t["affects"]}),
                  base=base, members=members)
-    paths = [path.casefold() for m in members for path in m["paths"]]
-    require(len(paths) == len(set(paths)), "Overlapping files")
-    delta = b"".join(patch(here, base, m["tree"]) for m in members)
+    delta = combined_patch(here, base, members)
     git(here, "apply", "--check", "--index", data=delta)
     require(delta and base == ref(here, "rev-parse", "HEAD")
             and branch == ref(here, "branch", "--show-current")

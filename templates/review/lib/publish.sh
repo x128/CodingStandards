@@ -238,6 +238,13 @@ say_owed() {
 "result"
 }
 
+remember_merge() {
+  [ "$HEAD_COMMIT" = "$PR_HEAD" ] || return 0
+  [ -d "$(git rev-parse --git-common-dir)/review-copies" ] || return 0
+  printf '%s\n' "$HEAD_COMMIT" >"$(git rev-parse --absolute-git-dir)/review-merged" ||
+    echo "Could not record this merge for worktree cleanup" >&2
+}
+
 finish_on_base() {
   local merged_note="$PR_URL is merged into $BASE on $REMOTE" switched=no
   if [ "$(current_branch)" != "$BASE" ]; then
@@ -299,6 +306,7 @@ if landing_opens_pull_request "$LANDING"; then
     MERGED)
       heard pull "$BRANCH" ""
       if [ "$PR_HEAD" = "$HEAD_COMMIT" ]; then
+        remember_merge
         owe_checks
         if [ "$LANDING" = "merge" ] && [ "$MODE" != check ]; then
           finish_on_base
@@ -823,5 +831,6 @@ if ! MERGE_OUTPUT="$(gh pr merge "$PR_URL" "${MERGE_ARGUMENTS[@]}" 2>&1)"; then
 "so $BRANCH may be left on $REMOTE: $MERGE_OUTPUT"
 fi
 
+remember_merge
 owe_checks "$AFTER_MERGE"
 finish_on_base

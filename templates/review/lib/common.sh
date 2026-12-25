@@ -1921,8 +1921,13 @@ change_reaches_app() {
 " end-to-end tests until it does" >&2
     return 0
   done
-  files="$(changed_names "$2")" || return 0
-  files="$files"$'\n'"$(new_names)" || return 0
+  # A staged group member supplies its own paths on the same base.
+  if [ "$#" = 3 ]; then
+    files="$3"
+  else
+    files="$(changed_names "$2")" || return 0
+    files="$files"$'\n'"$(new_names)" || return 0
+  fi
   while IFS= read -r file; do
     [ -n "$file" ] || continue
     ! is_harness "$file" || return 0
@@ -2860,9 +2865,11 @@ qa_record_fault() {
 # fails the call for every task: the line names the file, which may be another task's.
 qa_records_of() {
   local record records fault
-  records="$(for record in .review/runs/*/qa.json; do
+  records="$(set -o pipefail
+    for record in .review/runs/*/qa.json; do
       [ -f "$record" ] || continue
-      jq -c --arg run "${record%/qa.json}" '. + {run: $run}' "$record" || {
+      jq -ecs --arg run "${record%/qa.json}" '
+        select(length == 1) | .[0] | objects | . + {run: $run}' "$record" || {
         echo "   $record is not readable — the /qa records of a task are read from these "\
 "files: repair it or remove that folder" >&2
         exit 1
@@ -3453,7 +3460,12 @@ qa_failures_proven() {
 
   tags="$(skip_tags)"
   [ $? -le 1 ] || refuse 7 "could not search the tree for skipped end-to-end tests"
-  for task in $(printf '%s' "$task_id" | tr '+' ' '); do
+  local skip_ids="$task_id"
+  if [ -n "${TASK_FILE:-}" ]; then
+    skip_ids="$(jq -er --arg id "$task_id" '[$id, .members[]?.task.id] | join("+")' "$TASK_FILE")" ||
+      refuse 7 "could not read task ids for skipped end-to-end tests"
+  fi
+  for task in $(printf '%s' "$skip_ids" | tr '+' ' '); do
     still="$(printf '%s\n' "$tags" | awk -F'\t' -v task="$task" '
       { split($1, tag, ": "); n = split(tag[1], ids, "+")
         for (i = 1; i <= n; i++)
@@ -4174,6 +4186,17 @@ hold_ran_out() {
 hold_take_over() {
   local platform="$1" lock="$2" holder="$3" why="${4:-ran out}" aside="$2.taken.$$"
   local group stopped="" leader whose
+  # A waiting taker may reach an expired agent before its watchdog wakes.
+  if [ "$why" = "ran out" ] && [ -n "$holder" ] &&
+     jq -e '(.kind=="agent" or .inherited) and (.root | type=="string")' <<<"$holder" >/dev/null; then
+    local copy record
+    copy="$(jq -r '.root' <<<"$holder")"
+    record="$HOLD_PLACE/$platform.booted.$(printf '%s' "$copy" | cksum | cut -d ' ' -f 1)"
+    if [ -s "$record" ] && jq -e '.lease.pid' "$record" >/dev/null; then
+      python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" exclusive "$platform" "$record" handoff
+      case $? in 0|3) ;; *) return 1 ;; esac
+    fi
+  fi
   if ! mkdir "$lock.taking" 2>/dev/null; then
     [ -z "$(find "$lock.taking" -maxdepth 0 -mmin +1 2>/dev/null)" ] || rmdir "$lock.taking"
     return 1
@@ -4203,6 +4226,18 @@ hold_take_over() {
   rm -rf "$aside"
 }
 
+# Publish complete tickets only. A gate uses a separate name so release cannot cancel it.
+ios_ticket() {
+  local started tmp="$HOLD_PLACE/.ticket.$$"
+  started="$(process_started "$$")"
+  [ -n "$started" ] && mkdir -p "$HOLD_PLACE" &&
+    jq -n --argjson pid "$$" --arg started "$started" --arg root "$PWD" --argjson sim "$2" \
+      '{pid:$pid,pid_started:$started,root:$root,simulator:$sim}' >"$tmp" &&
+    mv "$tmp" "$1" && return 0
+  rm -f "$tmp"
+  return 1
+}
+
 # hold_take <platform> <who> <kind> <lease> <wait>: holds the platform for <lease> seconds,
 # waiting while another holds it, up to <wait> seconds, and saying every minute whom it waits
 # for. 0, held; 75, still held by another after the wait; 1, the hold cannot be made at all.
@@ -4215,8 +4250,26 @@ hold_take() {
   HOLD_SAID=""
   HOLD_WAITED=0
   mkdir -p "$HOLD_PLACE" 2>/dev/null
+  local queued transfer=""
   while :; do
-    if mkdir "$lock" 2>/dev/null; then
+    queued=""
+    if [ "$platform" = ios ] && [ -z "$transfer" ]; then
+      if [ -d "$lock" ]; then
+        queued=held
+      else
+        python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" turn "$$"
+        case $? in
+          0) ;;
+          75) queued=yes ;;
+          *) HOLD_SAID="ios: cannot read the queue"; return 1 ;;
+        esac
+      fi
+    fi
+    if [ "$queued" = yes ]; then
+      HOLD_SAID="ios: waiting for an earlier request"
+      [ "$waited" -lt "$wait" ] || return 75
+      [ "$waited" -ne 0 ] || echo "$HOLD_SAID" >&2
+    elif [ -z "$queued" ] && mkdir "$lock" 2>/dev/null; then
       now="$(date +%s)"
       jq -n --argjson pid "$$" --arg started "$(process_started "$$")" --arg root "$(pwd)" \
         --arg who "$who" --arg kind "$kind" --argjson since "$now" \
@@ -4230,15 +4283,36 @@ hold_take() {
       HOLD_SAID="$platform: the hold cannot be made at $lock"
       return 1
     fi
+    if [ "$queued" = held ] && [ ! -d "$lock" ]; then continue; fi
     if [ -d "$lock" ]; then
       holder="$(hold_holder "$lock")"
+      transfer=""
       if hold_is_this_copys_check "$holder"; then
         if [ "$kind" = agent ]; then
           hold_extend "$lock" "$lease" && return 0
           HOLD_SAID="$platform: the hold cannot be made at $lock"
           return 1
         fi
-        hold_take_over "$platform" "$lock" "$holder" "is this copy's own" && continue
+        # Keep a recorded boot under continuous ownership when tests take over.
+        local record="$HOLD_PLACE/$platform.booted.$(printf '%s' "$(pwd)" | cksum | cut -d ' ' -f 1)"
+        if [ -s "$record" ] && jq -e '.lease.pid' "$record" >/dev/null; then
+          if mkdir "$lock.taking" 2>/dev/null; then
+            if [ "$(hold_holder "$lock")" = "$holder" ] &&
+               jq --argjson pid "$$" --arg started "$(process_started "$$")" --arg who "$who" \
+                 --argjson lease "$lease" '.inherited = {pid,pid_started,since} |
+                 .pid=$pid | .pid_started=$started | .kind="run" | .who=$who |
+                 .since=(now|floor) | .until=(.since+$lease)' "$lock/holder" >"$lock/holder.$$" &&
+               mv "$lock/holder.$$" "$lock/holder"; then
+              rmdir "$lock.taking"
+              echo "── $platform: the hold is this copy's own — taking over" >&2
+              return 0
+            fi
+            rmdir "$lock.taking"
+          fi
+          HOLD_SAID="$platform: the recorded device changed during transfer; retry the check"
+          return 75
+        fi
+        hold_take_over "$platform" "$lock" "$holder" "is this copy's own" && { transfer=yes; continue; }
         holder="$(hold_holder "$lock")"
       fi
       if hold_ran_out "$lock" "$holder"; then
@@ -4294,6 +4368,10 @@ hold_group() {
 # hold_release <platform>: gives the platform back, only by its holder.
 hold_release() {
   hold_is_mine "$HOLD_PLACE/$1.lock" || return 1
+  if jq -e '.inherited' "$HOLD_PLACE/$1.lock/holder" >/dev/null; then
+    local record="$HOLD_PLACE/$1.booted.$(printf '%s' "$(pwd)" | cksum | cut -d ' ' -f 1)"
+    python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" exclusive "$1" "$record" finish || return 1
+  fi
   rm -rf "$HOLD_PLACE/$1.lock"
 }
 
