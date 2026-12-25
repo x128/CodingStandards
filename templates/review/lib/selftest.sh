@@ -9970,6 +9970,9 @@ says "new capacity calls for a fresh decision" "Check unfinished" still.log
 line 10 user "Pause now"
 still Stop "Paused."
 holds "the user can stop it" [ ! -s still.log ]
+line 5 user "Status?"
+still Stop "Paused."
+holds "a question does not lift a pause" [ ! -s still.log ]
 echo '{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"text":"<command_sessions>running 1</command_sessions>"}]}}' >session.jsonl
 still Stop "Here is the status."
 says "a side answer leaves a live command to collect" "Check unfinished" still.log
@@ -9982,6 +9985,17 @@ line 60 user "Fix the misspelled label"
 echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit"}]}}' >>session.jsonl
 still Stop "Done. Anything else?"
 holds "a backlog alone never assigns another task" [ ! -s still.log ]
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Agent"}]}}' >>session.jsonl
+line 15 user "What is in the backlog?"
+still Stop "One item."
+holds "delegation and a question never assign the backlog" [ ! -s still.log ]
+echo '{"type":"user","toolUseResult":{"queuedForAgent":true}}' >>session.jsonl
+still Stop "Waiting for a reply."
+says "check the delegated work before stopping" "Check unfinished" still.log
+line 9 told "Check unfinished assignments before ending this turn."
+line 8 user "Status?"
+still Stop "Complete."
+holds "the delegated work was checked once" [ ! -s still.log ]
 line 10 user "Deliver T-002 and T-003"
 echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit"}]}}' >>session.jsonl
 line 10 assistant "One delivered, one pending."
@@ -9991,7 +10005,7 @@ says "a status answer needs no new tool call to retain a queue" "Check unfinishe
 line 9 told "Check unfinished assignments before ending this turn."
 line 8 user "Status?"
 still Stop "Second item still open."
-says "a prior reminder is not proof of completion" "Check unfinished" still.log
+holds "a status question alone does not repeat the reminder" [ ! -s still.log ]
 line 8 told "Check unfinished assignments before ending this turn."
 line 8 assistant "Both delivered"
 line 5 user "Explain their names"

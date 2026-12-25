@@ -56,23 +56,19 @@ def records(path):
                 yield row
 
 
-def available():
+def available(assigned):
     file = Path("TASK_TRACKER.md")
     if not file.is_file():
-        return False
+        return True
     text = file.read_text()
     closed = set()
-    waiting = []
     for section in re.split(r"(?m)^### +", text)[1:]:
         task = re.match(r"([A-Z]+-\d+):", section)
         if not task or task[1].endswith("-000"):
             continue
         if re.search(r"(?im)^- \*\*Status\*\*:.*\b(done|cancelled)\b", section):
             closed.add(task[1])
-        elif re.search(r"(?im)^- \*\*Status\*\*:.*\bto[- ]do\b", section):
-            block = re.search(r"(?im)^- \*\*Blocked by\*\*:(.*)", section)
-            waiting.append(set(re.findall(r"[A-Z]+-\d+", block[1])) if block else set())
-    return any(deps <= closed for deps in waiting)
+    return bool(assigned - closed)
 
 
 REMINDER = "Check unfinished assignments before ending this turn."
@@ -83,7 +79,7 @@ def check(call):
         return
     pending = running = ongoing = False
     prompt = previous = ""
-    limited = told = coordinating = False
+    limited = told = paused = delegated = False
     background = set()
     tasks = set()
     creates = set()
@@ -98,6 +94,9 @@ def check(call):
         if kind == "user":
             result = row.get("toolUseResult")
             if isinstance(result, dict):
+                # A queued message still needs a handoff check. It assigns no new work.
+                if result.get("queuedForAgent"):
+                    delegated, told = True, False
                 task = result.get("task")
                 if isinstance(task, dict) and task.get("id"):
                     tasks.add(str(task["id"]))
@@ -116,7 +115,7 @@ def check(call):
                 told = False
                 background.difference_update(re.findall(r"<task-id>([^<]+)", content))
         if kind == "user" and REMINDER in str(content):
-            told = True
+            told, delegated = True, False
             continue
         if kind == "user" and isinstance(content, str) and not row.get("isMeta"):
             if not content.startswith(("<", "[", "This session is being")):
@@ -127,28 +126,33 @@ def check(call):
                 running = "<command_sessions>running " in text
             if payload.get("role") == "user":
                 if REMINDER in text:
-                    told = True
+                    told, delegated = True, False
                     continue
                 prompt = text
         if prompt != previous:
             previous = prompt
-            # A reminder isn't completion. Keep the queue across side questions.
-            # A status request is a fresh check even if no tool ran in between.
-            if re.search(r"(?i)\b(status|progress|статус\w*|прогресс|как дела|как ид[её]т)\b", prompt):
-                told = False
+            # A side question preserves scope and cannot resume a paused assignment.
+            request = prompt.strip().lower()
+            if re.match(r"(please |давай )?(pause|stop|hold off|пауза|остановись|стоп|подожди)\b", request):
+                paused = True
+                continue
+            if re.match(r"(resume|continue|продолжай|возобнови)\b", request):
+                paused, told = False, False
+            if request.endswith("?") or re.match(
+                    r"(status|progress|what|which|how|report|explain|статус|расскажи|объясни|сколько)\b", request):
+                continue
             tickets = set(re.findall(r"(?<!\w)(?:[A-Z]+-|#)\d+\b", prompt))
-            if len(tickets) > 1 and not prompt.rstrip().endswith("?"):
-                assignments = tickets
-                limited = False
-                told = False
-            if re.search(r"(?i)^(please |сделай |do )?(only|a single|just this|только|лишь)\b", prompt):
+            if re.match(r"(please |сделай |do )?(only|a single|just this|только|лишь)\b", request):
                 limited, ongoing = True, False
                 assignments.clear()
-            elif re.search(r"(?i)\b(keep (working|improving|iterating)|until done|"
-                           r"backlog|(all|remaining) (open )?(tasks|issues|tickets)|все (открытые )?задачи|"
-                           r"не останавлива\w*|продолжай улучш\w*|"
-                           r"(many|more|много|ещ[её]) (iterations|итераци\w*))\b", prompt):
-                limited, ongoing, told = False, True, False
+            elif len(tickets) > 1 or re.search(
+                    r"\b(keep (working|improving|iterating)|until done|"
+                    r"(handle|work through|process|clear) (the )?(backlog|queue)|"
+                    r"(all|remaining) (open )?(tasks|issues|tickets)|все (открытые )?задачи|"
+                    r"не останавлива\w*|продолжай улучш\w*|"
+                    r"(many|more|много|ещ[её]) (iterations|итераци\w*))\b", request):
+                assignments = tickets
+                limited, ongoing, told, paused = False, len(tickets) < 2, False, False
         if kind == "response_item" and payload.get("type") == "custom_tool_call":
             if payload.get("name") == "apply_patch":
                 told = False
@@ -162,8 +166,6 @@ def check(call):
             continue
         for part in content:
             if part.get("type") == "tool_use":
-                if part["name"] in ("Agent", "Task", "SendMessage"):
-                    coordinating = True
                 if part["name"] == "TaskStop":
                     background.discard(part["input"].get("task_id"))
                 if part["name"] in ("Edit", "Write", "Agent", "Task", "TaskCreate"):
@@ -182,13 +184,12 @@ def check(call):
                     pending = any(t.get("status") in ("pending", "in_progress") for t in steps)
                 if part["name"] == "TodoWrite":
                     pending = any(t["status"] in ("pending", "in_progress") for t in part["input"]["todos"])
-    if told or REMINDER in prompt or re.search(
-            r"(?i)^\s*(please |давай )?(pause|stop|hold off|пауза|остановись|стоп|подожди)\b", prompt):
+    if paused or told or REMINDER in prompt:
         return
     # Whether a slot is usable is the agent's decision. A report need not
     # contain a question or use any particular word for waiting.
-    queued = ongoing or len(assignments) > 1 or (coordinating and available())
-    if pending or running or background or tasks or creates or (not limited and queued):
+    queued = ongoing or (len(assignments) > 1 and available(assignments))
+    if delegated or pending or running or background or tasks or creates or (not limited and queued):
         print(json.dumps({"decision": "block", "reason": REMINDER +
               " Check the user's actual scope, current plan, unfinished delivery and free capacity."
               " Resume the requested result first. If blocked, start a different authorized step"
