@@ -120,13 +120,10 @@ def check(call):
                 prompt = text
         if prompt != previous:
             previous = prompt
-            # Keep the assignment across incidental questions. Retire a finished
-            # batch on the next prompt, not while its final report is still due.
-            # A partial delivery or a negation cannot close a queue. The client
-            # records a reminder once per stretch of work, including a final check.
-            if told and not pending and not background and not running:
-                assignments.clear()
-                ongoing = work = False
+            # A reminder isn't completion. Keep the queue across side questions.
+            # A status request is a fresh check even if no tool ran in between.
+            if re.search(r"(?i)\b(status|progress|статус\w*|прогресс|как дела|как ид[её]т)\b", prompt):
+                told = False
             tickets = set(re.findall(r"(?<!\w)(?:[A-Z]+-|#)\d+\b", prompt))
             if len(tickets) > 1 and not prompt.rstrip().endswith("?"):
                 assignments = tickets

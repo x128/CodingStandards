@@ -9229,6 +9229,8 @@ setup_check "nor on the whole of gh" 3 "deny blocks" "$whole"
 printf '{"permissions":{"deny":["Bash(adb kill-server:*)","Bash(github-backup:*)"]}}\n' \
   >"$whole/.claude/settings.json"
 (cd "$whole" && python3 "$LIB_DIR/permissions.py" --install) || fail_setup "permissions"
+setup_check "delivery grants alone do not install session checks" 3 "lacks the end-of-turn check" "$whole"
+(cd "$whole" && python3 "$LIB_DIR/standstill.py" --install) || fail_setup "session hooks"
 setup_check "a ban on another command is no ban on git or gh" 0 "── the loop is set up" "$whole"
 
 set_up_project "$whole" merge
@@ -9987,6 +9989,10 @@ line 9 user "How is it going?"
 still Stop "First one in review."
 says "a status answer needs no new tool call to retain a queue" "Check unfinished" still.log
 line 9 told "Check unfinished assignments before ending this turn."
+line 8 user "Status?"
+still Stop "Second item still open."
+says "a prior reminder is not proof of completion" "Check unfinished" still.log
+line 8 told "Check unfinished assignments before ending this turn."
 line 8 assistant "Both delivered"
 line 5 user "Explain their names"
 still Stop "Two short names."
