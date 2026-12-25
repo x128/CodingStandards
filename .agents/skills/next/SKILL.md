@@ -27,16 +27,15 @@ rights in CodingStandards.
 
 ### The loop
 
-Answer questions and do typo fixes, renames and explicit "skip the review" requests directly without
-offering the loop again. Commit work already done at the user's request under "Who writes to git"
-without creating a task. Run every other task, tracked or stated, through the loop. Run independent
-tasks concurrently in separate working copies. Before waiting, reporting, ending a turn, after
-delegating or resuming, check the user's outstanding requests, plan, tracker and open pull requests.
-Start the next authorized independent task that fits available capacity. A question, device, review
-or merge holds only what needs it. Record what waits on what and how it resumes across handoffs. For
-ongoing work, refill the requested parallel slots as they free up. A batch or a self-chosen
-iteration count is no stopping condition. Respect pauses, assignment limits and acceptance gates. A
-status question leaves the work assigned.
+At handoff, resumption and before reporting, waiting or ending a turn, check requests, plan, tracker
+and open PRs. Record assignments, dependencies and how to resume. Fill available capacity with
+authorized independent work in separate copies. Keep requested parallelism across batches. A status
+reply or iteration count ends no assignment. Only dependent work waits. Respect pauses, scope and
+acceptance gates.
+
+Answer questions, fix typos, rename and honor explicit "skip the review" requests directly. Commit
+finished work on request per "Who writes to git", without a new task. Run other tasks through the
+loop.
 
 #### Who does what
 
@@ -195,12 +194,9 @@ before the next full run. Respect explicit pins. Defer only a migration needing 
 two to four practical effects after updating or, below full delivery, with the notice. Describe
 settings by their effect: "the agent merges a finished task once checks pass", not `LANDING=merge`.
 
-A question says, in this order: what they decide, as two or more actions they can picture; why it is
-theirs — what is written nowhere and where you looked, what it costs, what repeats; what the loop
-already did; what stands still until they answer, and what goes on meanwhile. It is asked once.
-While it is open the loop does every step and task that does not depend on the answer, and a later
-message names the question in one line instead of asking again. A count, a second failure or a red
-check alone is never a question.
+Ask once. Give concrete options, why the choice is theirs, what is unspecified and where you looked,
+cost, recurrence, work done, what waits and what continues. Do every independent step. Refer to an
+open question in one line. Counts, retries and red checks alone never warrant asking.
 
 Never a question: an agent's miss, where a script's line names the user too — what the loop itself
 made wrong in this task, against a requirement, a fact or a script's output; a second agent confirms
@@ -217,14 +213,14 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
 
 ### Rules
 
-- `--dry-run` runs every step with `land.sh --dry-run`, to show the files and the message that
-  would land; at the pull request levels the autotests and the review then take the uncommitted work
-  as at `push`, and nothing is posted.
+- `--dry-run` runs all steps with `land.sh --dry-run`, showing files and message. At PR levels test
+  and review uncommitted work as at `push`. Post nothing.
+
 - Use `land.sh`, `publish.sh` and `pr-post.sh` by default. Full delivery requires a PR. Never commit
   or push to the base branch at this level. Never force a push or rewrite published history.
-- An objection of the user at a task boundary goes to `/policy`; what it changes in merged work is a
-  new task, or a revert, never the old task again.
-- Where the loop is not set up it is not imitated by hand: it is set up, or said not to be.
+- Take task-boundary objections to `/policy`. Change merged work by new task or revert.
+- Set up a missing loop or report the gap. Never imitate it by hand.
+
 - Finish the assigned work within the chosen Git level. Keep working during long commands. If only
   the command remains, collect its result before ending unless it will resume this session.
 
@@ -249,9 +245,9 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
 ## Example Usage
 
 ```
-/next --init          # set up .review/ for this project's stack, or bring it up to date
+/next --init          # set up or update .review/
 /next                 # the next task that nothing blocks
 /next T-014           # that task
-/next login errors    # the tasks these words fit first; where none does, this is the task
+/next login errors    # matching tasks first, else a new task
 /next --dry-run       # run the loop but stop before land.sh commits
 ```
