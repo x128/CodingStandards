@@ -62,6 +62,9 @@ if [ -f "$PROJECT_ROOT/standards/clean-code.md" ] && \
 fi
 
 cd "$PROJECT_ROOT" || exit 1
+if [[ "$PWD" == */review-copy-*/work ]] && [ -d ../outputs ]; then
+  export REVIEW_OUTPUTS="${PWD%/*}/outputs"
+fi
 
 # Whether the project's copy of the standards is behind their origin, so that the loop learns it
 # is time for the update (/next, "What goes to the user"; update.sh). Only where

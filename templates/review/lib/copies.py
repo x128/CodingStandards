@@ -59,6 +59,22 @@ def module_changes(module):
     return False
 
 
+def generated(path):
+    if not path or path == ".review/current-task.json":
+        return True
+    file = Path(path)
+    if (file.name.startswith(".env") or file.suffix in (".key", ".pem", ".p12", ".keystore")
+            or file.name in ("credentials", "local.properties", "gradle.properties")):
+        return False
+    if path.startswith(".review/runs/"):
+        return True
+    if file.parts[0] in (".gradle", ".build", "DerivedData"):
+        return True
+    return any(part == "build" and child in ("outputs", "intermediates", "tmp", "generated",
+               "kotlin", "reports", "classes", "libs", "test-results", "resources")
+               for part, child in zip(file.parts, file.parts[1:]))
+
+
 def check(record):
     parent = Path(record["path"])
     work = parent / "work"
@@ -96,7 +112,7 @@ def check(record):
     if list(work.glob(".review/runs/*/running.json")):
         return "run still active"
     ignored = git("ls-files", "-z", "--others", "--ignored", "--exclude-standard", cwd=work)
-    if any(not f.startswith(".review/runs/") and f != ".review/current-task.json" for f in ignored.split("\0") if f):
+    if not all(map(generated, ignored.split("\0"))):
         return "other ignored files"
     if any(work.glob(".review/runs/after-merge-*/owed.json")):
         pending = sp.check_output(

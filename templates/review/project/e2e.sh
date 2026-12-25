@@ -87,7 +87,9 @@ exit 1
 #           || chosen+=("-only-testing:{App}UITests/${id%.*}/${id##*.}")
 #       done <<<"${E2E_TESTS:-}"
 #       [ "${#chosen[@]}" -gt 0 ] || [ -z "${E2E_TESTS:-}" ] || exit 0
-#       xcodebuild test -project iosApp/{App}.xcodeproj -scheme {App} \
+#       derived=()
+#       [ -z "${REVIEW_OUTPUTS:-}" ] || derived=(-derivedDataPath "$REVIEW_OUTPUTS/DerivedData")
+#       xcodebuild test ${derived[@]+"${derived[@]}"} -project iosApp/{App}.xcodeproj -scheme {App} \
 #         -destination "id=$udid" -resultBundlePath "$REPORTS/r.xcresult" \
 #         ${chosen[@]+"${chosen[@]}"}
 #       status=$?
