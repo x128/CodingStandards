@@ -56,8 +56,10 @@ key="$(tools/scripts-key.sh "$work/change")"
   || [ -f "$(cd "$(git rev-parse --git-common-dir)" && pwd)/selftest/$key" ] \
   || stop "NOT MERGED — these scripts have not passed templates/review/lib/selftest.sh"
 # What a release would refuse is refused here, while the change is still open.
-last="$(git fetch -q --tags "$url" 2>/dev/null; git tag --sort=-v:refname --list 'v*' | head -n 1)"
-[ -z "$last" ] || tools/promised.sh "$last" "$head" "$(cat "$work/change/VERSION")" \
+git fetch -q --tags "$url" || stop "Cannot check release tags"
+last="$(python3 "$here/tools/release-version.py" "$url" "$(cat "$work/change/VERSION")" \
+  "$(git show "$base:VERSION")")" || stop "Check the pending version"
+tools/promised.sh "$last" "$head" "$(cat "$work/change/VERSION")" \
   || stop "NOT MERGED — add to tools/acts.sh the promise this change brings, or leave VERSION"
 if [ -n "${STACK_HEAD:-}" ]; then
   python3 -B tools/stack.py --gate "$head" "$result"
@@ -72,6 +74,7 @@ gh pr merge "$1" --squash --match-head-commit "$head" \
 # The issue is closed from the merged commit: its number is the version the fix is in.
 merged="$(gh pr view "$1" --json mergeCommit -q .mergeCommit.oid)" \
   && git fetch -q "$url" "$merged" \
+  && python3 -B "$here/tools/regression.py" queue "$merged" \
   && { [ -z "${STACK_HEAD:-}" ] || {
     [ "$(git rev-parse "$merged^")" = "$base" ] &&
     [ "$(git rev-parse "$merged^{tree}")" = "$(git rev-parse "$head^{tree}")" ]

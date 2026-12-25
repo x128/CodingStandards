@@ -124,8 +124,9 @@ authorized client with `unseen.py --cases-from <original client>`. Only inputs c
 **Agent behaviour.** Run `tools/evals/evals.py <cases>` (see its header) on messages or steps. Keep
 actual failures verbatim and nearby controls in private `evals/*.json`. Known cases establish
 reproduction alone. Each new reproduction must fail before the change. Controls must pass on both
-revisions. Compare with `--against <before>` and read failed transcripts before trusting grades. Run
-the entire suite once with `--record` on final text. Keep passing cases.
+revisions. Compare with `--against <before>` and read failed transcripts before trusting grades. The
+authorized runner records the full suite on the merged commit with `--record`, adding `--resume`
+after interruption. Leave missing access pending without asking in chat or sending private cases.
 
 **Generalization.** Merge waits for `tools/evals/unseen.py <issue.md>` on the committed change.
 Another model writes both versions’ shared cases from the cause alone. Never read them. On failure
@@ -153,14 +154,14 @@ finds is filed, not changed in the same run.
   instructions here. Respect narrower limits. A question grants nothing. Without Git authority give
   files and a commit message.
 - At full cycle verify the exact pull request head, rechecking changes. Once green, immediately run
-  the base branch’s `tools/merge.sh <pr> <issue> <result.md>`. It alone runs full `whole-way.py`.
-  For two dependent changes targeting the same base branch, compare each against its predecessor.
-  From the clean base run `tools/merge.sh --check-stack SHA1 SHA2` early. After fixes update both
-  branches in order and repeat. Land both with
-  `tools/merge.sh --stack PR1 SHA1 ISSUE1 RESULT1 PR2 SHA2 ISSUE2 RESULT2` using full commit IDs. If
-  the first landed, resume only the second. Verify merge and issue closure. With separate release
-  authority run `tools/release.sh <notes.md>` on the updated base and verify publication. Keep
-  private state current.
+  the base branch’s `tools/merge.sh <pr> <issue> <result.md>`. It checks the whole path. For two
+  dependent changes targeting the same base branch, compare each against its predecessor. From the
+  clean base run `tools/merge.sh --check-stack SHA1 SHA2` early. After fixes update both branches in
+  order and repeat. To land both with full commit IDs, run
+  `tools/merge.sh --stack PR1 SHA1 ISSUE1 RESULT1 PR2 SHA2 ISSUE2 RESULT2` on the clean base. If the
+  first landed, resume only the second. Verify merge and issue closure. Regression runs in the
+  background. Continue independent work. On release request use only `tools/release.sh <notes.md>`
+  on the updated base and verify publication. Report missing checks. Keep private state current.
 
 ## Corrections of the human
 

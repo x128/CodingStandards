@@ -24,6 +24,7 @@ Usage: tools/evals/evals.py <cases.json, or a folder of such files> [options]
   --record <folder>        one trial of each case, two more where it fails; right in most of
                            them is right. Writes <folder>/<id of the texts>.json for Claude,
                            <folder>/codex/<id of the texts>.json for Codex
+  --resume                 reuse passed cases with --record on unchanged inputs
   --recorded <folder>      check saved results for these texts, provider and Claude model
   --show <folder>          keeps the transcript of every trial there; read those that failed
 CLAUDE names the command line where `claude` is too old for the model.
@@ -41,6 +42,7 @@ without recording a grade. Exit 0: every case right in
 every trial (with --record, in most); 1 otherwise.
 """
 import argparse
+import hashlib
 import concurrent.futures
 import json
 import os
@@ -337,7 +339,10 @@ def main():
         options.add_argument("--" + name, default=default)
     options.add_argument("--trials", type=int, default=3)
     options.add_argument("--most", type=int, default=sys.maxsize)
+    options.add_argument("--resume", action="store_true")
     asked = options.parse_args()
+    if asked.resume and (not asked.record or asked.against or asked.only or asked.recorded):
+        options.error("--resume requires a full --record run")
     provider = overfit.select_provider(asked.provider)
     if provider == "claude":
         asked.model = providers.claude_model(asked.model or "opus")
@@ -351,17 +356,39 @@ def main():
     identity = {"provider": provider, "model": asked.model}
     if provider == "claude":
         identity["reader"] = providers.claude_model()
-    if asked.recorded:
-        kept = result_file(asked.recorded, commit_of(asked.standards), provider)
-        saved = json.loads(kept.read_text()) if kept.exists() else {}
-        right = saved.get("right", {})
-        if (saved.get("provider", "claude") != provider
-                or (provider == "claude" and any(saved.get(k) != v for k, v in identity.items()))):
-            right = {}
-        missing = [case["id"] for case in cases if not right.get(case["id"])]
-        sys.exit("not shown right for these texts and model: " + ", ".join(missing) if missing else 0)
     sides = [side for side in (asked.against, asked.standards) if side]
     commits = {side: commit_of(side) for side in sides}
+    right = {}
+    kept = None
+    if asked.recorded or (asked.record and not asked.only and not asked.against):
+        revision = commits[asked.standards]
+        identity["tree"] = git("rev-parse", revision + "^{tree}")
+        identity["runner"] = hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest()
+        keys = {c["id"]: hashlib.sha256(json.dumps(c, sort_keys=True).encode()).hexdigest()
+                for c in cases}
+        if len(keys) != len(cases):
+            sys.exit("duplicate evaluation case id")
+        kept = result_file(asked.recorded or asked.record, revision, provider)
+        if (asked.recorded or asked.resume) and kept.is_file():
+            saved = json.loads(kept.read_text())
+            if all(saved.get(k) == v for k, v in identity.items()):
+                right = {key: True for key in keys if saved.get("cases", {}).get(key) == keys[key]
+                         and saved.get("right", {}).get(key) is True}
+        if asked.recorded:
+            missing = [key for key in keys if key not in right]
+            sys.exit("missing regression results: " + ", ".join(missing) if missing else 0)
+        kept.parent.mkdir(parents=True, exist_ok=True)
+
+    def checkpoint():
+        if kept is not None:
+            with tempfile.NamedTemporaryFile("w", dir=kept.parent, delete=False) as out:
+                json.dump({**identity, "cases": keys, "right": right}, out, indent=1)
+            os.replace(out.name, kept)
+
+    checkpoint()
+    if kept and len(right) == len(cases):
+        print("All recorded cases passed on the same inputs")
+        return
     spending = Spending(asked.most)
     results, spent, work = {}, 0, pathlib.Path(tempfile.mkdtemp(prefix="evals-"))
     show = pathlib.Path(asked.show or work / "transcripts")
@@ -386,14 +413,29 @@ def main():
 
             def finish():
                 tokens = 0
+                incomplete = None
                 for done in concurrent.futures.as_completed(list(running)):
-                    right, used = done.result()
-                    results.setdefault(running.pop(done), []).append(right)
+                    name, side = running.pop(done)
+                    try:
+                        verdict, used = done.result()
+                    except overfit.NoVerdict as error:
+                        incomplete = error
+                        continue
+                    trials = results.setdefault((name, side), [])
+                    trials.append(verdict)
                     tokens += used
+                    if kept and len(trials) in (1, 3) and None not in trials:
+                        right[name] = sum(v in (True, "right") for v in trials) * 2 > len(trials)
+                        checkpoint()
+                if incomplete:
+                    raise incomplete
                 return tokens
 
             for side in sides:
                 for case in cases:
+                    if right.get(case["id"]):
+                        results[case["id"], side] = [True]
+                        continue
                     for number in range(1 if asked.record else asked.trials):
                         start(case, side, number + 1)
             spent += finish()
@@ -434,11 +476,9 @@ def main():
     last = {case["id"]: results[case["id"], asked.standards] for case in cases}
     if asked.record:
         last = {name: [sum(trials) * 2 > len(trials)] for name, trials in last.items()}
-    if asked.record and not asked.only:
-        kept = result_file(asked.record, commits[asked.standards], provider)
-        kept.parent.mkdir(parents=True, exist_ok=True)
-        kept.write_text(json.dumps({**identity, "right": {
-            name: all(trials) for name, trials in last.items()}}, indent=1) + "\n")
+    if kept:
+        right.update({name: all(trials) for name, trials in last.items()})
+        checkpoint()
         print("── recorded:", kept)
     sys.exit(0 if all(map(all, last.values())) else 1)
 
