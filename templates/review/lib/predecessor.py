@@ -23,13 +23,14 @@ def ancestor(old, new):
 
 def integration(parent, head, destination, tip):
     """Exclude exactly the pinned side of a proven squash, never a matching task name."""
-    require(parent["merged"] and parent["base"]["ref"] == destination,
+    if ancestor(head, tip):
+        # The exact commits reached the destination, possibly through another PR.
+        return ""
+    require(parent["merged"] is True and parent["base"]["ref"] == destination,
             "Predecessor closed without merging into this destination")
     merged = parent["merge_commit_sha"]
     require(re.fullmatch("[0-9a-f]{40}", merged) and ancestor(merged, tip),
             "Predecessor integration missing from destination")
-    if ancestor(head, tip):
-        return ""
     previous = run("git", "show", "-s", "--format=%P", merged).split()
     require(len(previous) == 1, "Expected a squash commit")
     assembled = run("git", "merge-tree", "--write-tree", previous[0], head)

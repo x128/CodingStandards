@@ -7250,14 +7250,97 @@ publish "a push just before the merge is not merged: gh is told the head checked
   "gh did not merge" --merge
 holds "that push does not reach the base branch" not remote_log_has main "someone else"
 
+# A task introduced after landing must not be published silently, even after squash.
+published_project origin
+set_level pr
+git switch -q -c task/T-001 && pr_work && git add src/answer.kt &&
+  git commit -q -m parent -m "Task-Id: T-001" || fail_setup "parent commit"
+parent_head="$(git rev-parse HEAD)"
+git switch -q -c task/T-002 && git commit -q --allow-empty -m child -m "Task-Id: T-002" ||
+  fail_setup "child commit"
+task_with_id T-002
+publish "no undeclared parent at pr" 3 "unexpected tasks before publication: T-001"
+holds "neither task was pushed" not remote_has task/T-002
+holds "no PR was created" not gh_called 'pr create'
+git switch -q main && echo base >progress && git add progress && git commit -q -m progress &&
+  git merge -q --squash task/T-001 && git commit -q -m squash &&
+  git push -q origin main && git switch -q task/T-002 && git merge -q --no-edit main ||
+  fail_setup "integrate squash"
+set_level merge
+publish "a squash alone does not declare a parent at merge" 3 "unexpected tasks before publication: T-001"
+holds "the child stays local" not remote_has task/T-002
+holds "the child still has no PR" not gh_called 'pr create'
+
+# Exercise the shared resolver and history check together on real Git objects.
+mkdir -p "$WORK/predecessor"
+cat >"$WORK/predecessor/gh" <<'EOF'
+#!/bin/sh
+case "$2" in
+  */pulls\?head=*) if [ -f "$GH_STATE/closed-child" ]; then
+                     jq -s . "$GH_STATE/closed-child"
+                   else echo '[]'; fi ;;
+  */pulls/2) cat "$GH_STATE/closed-child" ;;
+  */pulls/1) cat "$GH_STATE/parent.json" ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$WORK/predecessor/gh"
+parent_history() (
+  . "$LIB_DIR/common.sh"
+  local TASK_FILE=.review/child.json REMOTE=origin TASK_ID=T-002
+  export PATH="$WORK/predecessor:$PATH"
+  jq -n --arg head "$parent_head" '{id:"T-002",predecessor:{task:"T-001",number:1,head:$head}}' \
+    >"$TASK_FILE" || exit 1
+  jq -n --arg repo "$(remote_repository origin)" --arg head "$parent_head" --arg base "$1" \
+    --argjson merged "$2" --arg commit "$3" '
+    {full_name:$repo} as $repo |
+    {number:1,state:"closed",merged:$merged,merge_commit_sha:$commit,
+     base:{repo:$repo,ref:$base},head:{repo:$repo,ref:"task/T-001",sha:$head}}' \
+    >"$GH_STATE/parent.json" || exit 1
+  dependency_target main task/T-002 land || exit 1
+  [ "$PR_TARGET" = main ] && [ "$VERIFIED_PARENT" = "$4" ] || exit 1
+  other_tasks_on refs/remotes/origin/main T-002 "$VERIFIED_PARENT"
+)
+squash="$(git rev-parse main)"
+holds "the verified squash releases only its parent" \
+  [ "$(parent_history main true "$squash" "$parent_head" && echo accepted)" = accepted ]
+holds "an unmerged PR cannot attest to a squash" not parent_history main false "$squash" "$parent_head"
+holds "a squash needs a reachable integration" not parent_history main true "" "$parent_head"
+holds "the same task id with a different tree is no squash" \
+  not parent_history main true "$(git rev-parse main^)" "$parent_head"
+git commit -q --allow-empty -m extra -m "Task-Id: T-003" || fail_setup "foreign commit"
+holds "another task stays visible after verified squash" \
+  [ "$(parent_history main true "$squash" "$parent_head")" = "T-003 " ]
+
+# A merge through another task branch preserves ancestry without a squash on main.
+published_project origin
+git switch -q -c task/T-001 && pr_work && git add src/answer.kt &&
+  git commit -q -m parent -m "Task-Id: T-001" || fail_setup "ordinary parent"
+parent_head="$(git rev-parse HEAD)"
+git switch -q -c task/T-002 && git commit -q --allow-empty -m child -m "Task-Id: T-002" ||
+  fail_setup "ordinary child"
+holds "a closed parent alone does not put its commits on main" not parent_history task/earlier false "" ""
+git push -q origin task/T-001:main || fail_setup "ordinary ancestry"
+holds "ordinary ancestry needs no squash on main" \
+  [ "$(parent_history task/earlier true "" "" && echo accepted)" = accepted ]
+holds "the exact parent on main releases the child even if its PR was closed" \
+  [ "$(parent_history task/earlier false "" "" && echo accepted)" = accepted ]
+jq --arg head "$(git rev-parse HEAD)" '.number=2 | .head.ref="task/T-002" | .head.sha=$head |
+  .merged=false | .html_url="https://example.test/pull/2"' "$GH_STATE/parent.json" \
+  >"$GH_STATE/closed-child" || fail_setup "closed child"
+parent_history task/earlier false "" "" >"$WORK/closed-child.log" 2>&1
+check "the child stays closed" 3 "pull/2 was closed without a merge" $? "$WORK/closed-child.log"
+holds "ancestry cannot reopen a closed unmerged PR" grep -q "Nothing was reopened" "$WORK/closed-child.log"
+
 # A task whose branch holds another task's commits, which land.sh refuses at these
 # levels: a squash of the earlier task never puts them on the base branch.
 ready_pr origin merge
 git switch -q -c task/T-002
 git commit -q --allow-empty -m "T-002: made on top by hand" -m "Task-Id: T-002"
 task_with_id T-002
-step "publish.sh alone opens the stacked pull request" "$WORK/publish.log" \
-  "$LIB_DIR/publish.sh" --task-file .review/task.json
+# An existing PR can predate the refusal to publish another task's commits.
+git push -q origin task/T-002 && pull_request_exists task/T-002 main 2 &&
+  on_pull_request 2 '.checks = "passed"' || fail_setup "existing stacked pull request"
 pr_review_quietly && qa_checked
 publish "a stacked task waits for the earlier one" 5 "also carries T-001" --merge
 holds "the earlier task does not reach the base branch through it" \
@@ -7266,6 +7349,8 @@ holds "its pull request stays open" not gh_called "pr merge"
 merged_by_a_person https://example.test/pull/1
 publish "after a squash of the earlier one it still waits: those commits never reach main" 5 \
   "also carries T-001" --merge
+says "a squash needs integration and a fresh check" \
+  "integrate main after it lands, then republish and recheck" "$WORK/publish.log"
 holds "the base branch holds the earlier task, squashed" remote_log_has main "Task-Id: T-001"
 holds "and not the stacked one" not remote_log_has main "Task-Id: T-002"
 

@@ -182,19 +182,21 @@ DEPENDENT=no
 if landing_opens_pull_request "$LANDING"; then
   dependency_target "$DESTINATION" "$BRANCH" "$MODE" || refuse "verify the predecessor PR"
   BASE="$PR_TARGET"
-  if [ "$DEPENDENT" = yes ]; then
-    OTHER_TASKS="$(other_tasks_on "refs/remotes/$REMOTE/$BASE" "$TASK_ID" "$VERIFIED_PARENT")" ||
-      refuse "cannot read task history"
-    [ -z "$OTHER_TASKS" ] || refuse "unexpected tasks before publication: $OTHER_TASKS"
-    [ "$MODE" = publish ] || [ "$BASE" = "$DESTINATION" ] ||
-      waiting "merge the predecessor first, then integrate $DESTINATION and recheck this child"
-  fi
-fi
+  [ "$MODE" = publish ] || [ "$BASE" = "$DESTINATION" ] ||
+    waiting "merge the predecessor first, then integrate $DESTINATION and recheck this child"
 
-# What the merge would take is measured against the base branch as it is now.
-if [ "$LANDING" = "merge" ] || [ "$MODE" != publish ]; then
-  git fetch -q "$REMOTE" "+refs/heads/$BASE:refs/remotes/$REMOTE/$BASE" || remote_waits || \
+  # Even after a landing, another task can enter the branch. Refuse before any push.
+  BASE_REF="refs/remotes/$REMOTE/$BASE"
+  git fetch -q "$REMOTE" "+refs/heads/$BASE:$BASE_REF" || remote_waits ||
     fail "could not read $BASE from $REMOTE; git says why above"
+  [ -z "$TARGET_TIP" ] || [ "$TARGET_TIP" = "$(git rev-parse "$BASE_REF")" ] ||
+    waiting "PR target changed during fetch. Recheck the dependency."
+  if [ "$MODE" = publish ]; then
+    OTHER_TASKS="$(other_tasks_on "$BASE_REF" "$TASK_ID" "$VERIFIED_PARENT")" ||
+      refuse "cannot read task history"
+    [ -z "$OTHER_TASKS" ] || refuse "unexpected tasks before publication: $OTHER_TASKS" \
+      user:only-theirs "decide whether to continue this undeclared work or start from the updated base"
+  fi
 fi
 
 UNLANDED="$(commits_no_landing_made "$LANDING" "$REMOTE" "$BASE")"
@@ -627,8 +629,10 @@ fi
 # past its own pull request, whatever review stands on it there.
 OTHER_TASKS="$(other_tasks_on "refs/remotes/$REMOTE/$BASE" "$TASK_ID" "$VERIFIED_PARENT")" || refuse "cannot read task history"
 [ -z "$OTHER_TASKS" ] || \
-  waiting "$PR_URL also carries ${OTHER_TASKS}which is not on $BASE yet: "\
-"that task's pull request goes first, then run publish.sh --$MODE again"
+  waiting "$PR_URL also carries ${OTHER_TASKS}outside $BASE. A squash leaves the original "\
+"commits out of $BASE." loop "Follow /next. For an approved dependency, declare the predecessor "\
+"PR and head, integrate $BASE after it lands, then republish and recheck. For undeclared work, "\
+"wait for the user's decision."
 
 PR_VIEW="$(gh pr view "$PR_URL" --repo "$REPOSITORY" --json headRefOid,reviewDecision)" || \
   github_waits || fail "gh could not read the review decision of $PR_URL"
