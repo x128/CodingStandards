@@ -7177,8 +7177,8 @@ printf 'THRESHOLD=major\nASK_AFTER_RUNS=100\nLANDING=merge\n' >.review/land.conf
 pr_work
 step "the landing of the work" "$WORK/land.log" "$LIB_DIR/land.sh" --task-file .review/task.json
 pr_review_quietly && qa_checked
-publish "a land.conf with no CHECKS_WAIT still gives checks time to appear" 0 "merged T-001" \
-  --merge
+BASH_ENV="$WORK/check-clock" publish "a land.conf with no CHECKS_WAIT still gives checks time to appear" \
+  0 "merged T-001" --merge
 holds "it asked until they did" gh_count_is "pr checks" 3
 
 published_project origin
