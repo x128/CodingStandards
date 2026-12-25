@@ -1,9 +1,9 @@
 ---
 name: next
 description: >-
-  Take the next task, or the one the user names by its number or in words, through the task loop —
+  Deliver the next task or one named by number or in words through the loop —
   work, review, focused repairs, landing and regression on the merged batch. Set up with --init.
-  Use for "next task", "do T-014", "continue" or full-cycle work. Set up first where needed.
+  For "next task", "do T-014", "continue" or full-cycle work. Set up first if needed.
 argument-hint: "[T-014 | what to do first]"
 hooks:
   UserPromptSubmit:
@@ -18,32 +18,32 @@ hooks:
 
 # Next Skill
 
-Deliver one task per agent. Build, run fast tests, test new behaviour end to end and review once.
-Check a review fix with its own test only. Merge ready tasks separately. Run full regression and
-`/qa` together once after the last merge, even for one task. File defects as new work. A fault in
-the standards goes to `/reflect` while product work continues. Change shared standards or delegate
-that work only when asked.
+One task per agent. Build, run fast tests, test new behaviour end to end and review once. Retest
+review fixes only with their own tests. Merge ready tasks separately. Run full regression with `/qa`
+once after the last merge, even for one task. File defects. Send standards faults to `/reflect`
+while product work continues. Edit shared standards or delegate edits only on request.
 
 ## Instructions
 
 ### Setup: `--init`
 
-In Codex, unless a client was chosen, export `EVAL_PROVIDER=codex` for setup and the loop. Before
-task work run `CodingStandards/templates/review/lib/setup-check.sh`. Complete any setup steps
-printed, then run the task. If setup needs a GitHub repository, the task waits too. Reuse this
-project’s prior answers, including its Git decision. Setup in a consuming project cannot grant
-rights in CodingStandards.
+In Codex export `EVAL_PROVIDER=codex` for setup and the loop unless another client was chosen.
+Before task work run `CodingStandards/templates/review/lib/setup-check.sh`. Finish printed setup
+steps before task work, including any required GitHub repository. Reuse this project’s prior
+answers, including its Git decision. Setup in a consuming project cannot grant rights in
+CodingStandards.
 
 ### The loop
 
-Answer questions and do typo fixes, renames and explicit "skip the review" requests directly without
-offering the loop again. Commit work already done at the user's request under "Who writes to git"
-without creating a task. Run every other task, tracked or stated, through the loop. Run independent
-tasks concurrently in separate working copies. For ongoing work, keep the requested outcome in the
-session plan. Use native Goal when requested and available. Before choosing work, after checks and
-before stopping, refresh assigned tasks and comments. Weigh evidence of impact even without labels.
-Fill free slots within scope. Respect pauses. Wait for required acceptance before starting the work
-it covers, or all new work if the owner gave no narrower scope.
+Handle questions, typos, renames and explicit "skip the review" requests directly without reoffering
+the loop. Commit finished work on request per "Who writes to git" without a task. Run every other
+task, tracked or stated, through the loop. Run independent tasks in parallel in separate working
+copies.
+
+Keep ongoing goals in the session plan. Use native Goal if requested and available. Check task and
+comment changes before assigning or stopping and during waits. Judge impact regardless of labels.
+Prioritize new blockers as slots free. Failed reads leave status unknown. Respect scope, pauses and
+acceptance.
 
 #### Who does what
 
@@ -175,8 +175,7 @@ one line in `.review/decisions/escalations.jsonl`; at the pull request levels po
 
 ### What goes to the user
 
-Report only at task completion. After a report or side question, continue authorized work in the
-same turn. Handle every stop yourself (`The loop goes on: …`) except
+Report only at completion. Handle every stop yourself (`The loop goes on: …`) except
 `For the user, <why>: <action>`. With or without a script, involve the user only for:
 
 - **What should be**, where it is written nowhere — no requirement, exit criterion or case of
@@ -233,8 +232,9 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
 - An objection of the user at a task boundary goes to `/policy`; what it changes in merged work is a
   new task, or a revert, never the old task again.
 - Where the loop is not set up it is not imitated by hand: it is set up, or said not to be.
-- Finish the assigned work within the chosen Git level. While long commands run, do other authorized
-  work. Otherwise wait unless completion resumes this session automatically. Collect results.
+- Finish the assigned work within the chosen Git level. Continue after reports and questions. While
+  commands run, do other available work. Otherwise wait unless automatically resumed. Collect
+  results.
 
 ## Allowed Prompts
 - Read the requirements, the plan, the tracker, the diff, source files, `.review/**` and the
@@ -257,9 +257,9 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
 ## Example Usage
 
 ```
-/next --init          # set up .review/ for this project's stack, or bring it up to date
-/next                 # the next task that nothing blocks
-/next T-014           # that task
-/next login errors    # the tasks these words fit first; where none does, this is the task
-/next --dry-run       # run the loop but stop before land.sh commits
+/next --init # set up or update .review/ for this stack
+/next     # next unblocked task
+/next T-014
+/next login errors # matches first, else this task
+/next --dry-run    # stop before land.sh commits
 ```
