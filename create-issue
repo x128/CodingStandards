@@ -68,7 +68,14 @@ def submit(path, draft, retry):
         return False
     if not url:
         body = path.with_suffix(".md")
-        body.write_text(draft["body"] + "\n\n" + marker + "\n")
+        markers = {marker}
+        if number:
+            markers.update(re.findall(r"<!-- standards-report [a-f0-9]{64} -->",
+                                      issue.get("body") or ""))
+            if draft.get("source"):
+                markers.add(f"<!-- standards-report {draft['source']} -->")
+        extra = sorted(item for item in markers if item not in draft["body"])
+        body.write_text(draft["body"] + "\n\n" + "\n".join(extra) + "\n")
         draft.update(repo=repo, sending=True)
         save(path, draft)
         try:
@@ -110,7 +117,7 @@ def submit(path, draft, retry):
     return True
 
 
-def main(args):
+def main(args, source_id=None):
     os.umask(0o077)
     directory = Path(read("git", "rev-parse", "--git-common-dir")) / "standards-reports"
     directory.mkdir(mode=0o700, exist_ok=True)
@@ -125,9 +132,10 @@ def main(args):
             fcntl.flock(lock, fcntl.LOCK_EX)
             pending = json.loads(old.read_text())
             if ("number" in pending or pending.get("url") or pending.get("sending")
-                    or pending.get("repo") != read("git", "config", "--get", "standards.issues")):
+                    or (pending.get("repo") and pending["repo"] != read(
+                        "git", "config", "--get", "standards.issues"))):
                 raise ValueError("expected an unsent new report for this tracker")
-            result = main(args[:3])
+            result = main(args[:3], source_id=old.stem)
             if result == 0:
                 old.with_suffix(".log").unlink(missing_ok=True)
                 old.unlink(missing_ok=True)
@@ -158,6 +166,8 @@ def main(args):
         if not body:
             raise ValueError("empty report")
         draft = dict(number=args[1], body=body) if args[0] == "--to" else dict(title=args[0], body=body)
+        if source_id:
+            draft["source"] = source_id
         key = hashlib.sha256(json.dumps(draft).encode()).hexdigest()
         path = directory / (key + ".json")
         initial = draft
