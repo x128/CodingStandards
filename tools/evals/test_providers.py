@@ -47,6 +47,27 @@ def attempt(root, provider, failure, *options):
         raise AssertionError("an incomplete comparison passed")
 
 
+def diagnosis_session(folder, model, stop=False, local=False):
+    """A fresh offline process sees only the files saved by its predecessor."""
+    import unseen
+    calls = []
+
+    def answer(question, *args, **kwargs):
+        calls.append(kwargs["codex_model"])
+        if stop and len(calls) == 2:
+            overfit.no_verdict("interrupted")
+        return "codex", {"why": "the grade"}
+
+    with patch.dict(os.environ, EVAL_MODEL=model, EVAL_PROVIDER="codex"), \
+            patch.object(overfit, "model", side_effect=answer), \
+            patch("sys.stdout", io.StringIO()) as out, patch("sys.stderr", io.StringIO()):
+        try:
+            unseen.why_wrong(folder, folder / "brief.md", local=local)
+        except overfit.NoVerdict:
+            return calls, None
+        return calls, out.getvalue()
+
+
 class Evaluations(unittest.TestCase):
     def setUp(self):
         env = patch.dict(os.environ, {}, clear=False)
@@ -255,6 +276,120 @@ class Evaluations(unittest.TestCase):
             with patch("sys.argv", ["unseen", "--private-inputs", str(brief)]):
                 unseen.main()
             self.assertFalse(dispatch.call_args.args[0].public)
+
+    def test_diagnosis_reuse_and_local_inspection(self):
+        import unseen
+        issue = self.root / "sample.public.json"
+        issue.write_text(json.dumps(dict(cause="a", behaviour="b", criteria="c")))
+        folder = unseen.scope(self.root / "public", issue, "base", False)
+        folder.mkdir(parents=True)
+        cases = folder / "sample.public.01.json"
+        cases.write_text('[{"id":"one","say":"fixture"}]')
+        records = cases.with_suffix(".records")
+        records.mkdir()
+        record = records / "one.HEAD.1.jsonl"
+        def write(text):
+            event = dict(type="assistant", message=dict(content=[dict(type="text", text=text)]))
+            record.write_text(json.dumps(event) + '\n{"type":"verdict","verdict":"wrong"}\n')
+            for n in (2, 3):
+                (records / f"one.HEAD.{n}.jsonl").write_text(record.read_text())
+
+        def run(*options):
+            with patch("sys.argv", ["unseen", "--why", str(issue), "--provider", "claude", *options]):
+                unseen.main()
+
+        write("private marker")
+        os.environ["EVAL_FALLBACK"] = "codex"
+        with patch.object(unseen, "unseen_folder", return_value=self.root), \
+                patch.object(unseen, "git", return_value="base"), \
+                patch.object(overfit, "model", return_value=("claude", {"why": "the case"})) as model, \
+                patch("sys.stdout", io.StringIO()) as output, patch("sys.stderr", io.StringIO()):
+            with self.assertRaises(overfit.NoVerdict):
+                run()
+            model.assert_not_called()
+            run("--private-inputs")
+            self.assertNotIn("EVAL_FALLBACK", os.environ)
+            run()
+            run("--private-inputs")
+            self.assertEqual(model.call_count, 1)
+            self.assertEqual(output.getvalue().count("one: the case"), 3)
+            self.assertNotIn("private marker", cases.with_suffix(".diagnoses").read_text())
+            self.assertNotIn("private marker", output.getvalue())
+            with self.assertRaises(overfit.NoVerdict):
+                run("--provider", "codex")
+            write("different")
+            with self.assertRaises(overfit.NoVerdict):
+                run()
+            self.assertEqual(model.call_count, 1)
+            run("--private-inputs")
+            self.assertEqual(model.call_count, 2)
+            newer = folder / "sample.public.02.json"
+            newer.write_text(cases.read_text())
+            newer.with_suffix(".records").mkdir()
+            for f in records.iterdir():
+                (newer.with_suffix(".records") / f.name).write_text(f.read_text())
+            with self.assertRaises(overfit.NoVerdict):
+                run("--cases-from", "claude")
+            self.assertEqual(model.call_count, 2)
+
+            for bad in ("", "{}", '{"type":"verdict","verdict":"no majority"}'):
+                (newer.with_suffix(".records") / record.name).write_text(bad)
+                with self.assertRaises(overfit.NoVerdict):
+                    run("--private-inputs")
+            self.assertEqual(model.call_count, 2)
+
+    def test_private_inspection_never_contacts_a_client(self):
+        import unseen
+        issue = self.root / "brief.md"
+        issue.write_text("synthetic")
+        folder = unseen.scope(self.root, issue, "base", False)
+        folder.mkdir(parents=True)
+        (folder / "brief.run.json").write_text('[{"id":"a"},{"id":"b"}]')
+        records = folder / "brief.run.records"
+        records.mkdir()
+        for case in ("a", "b"):
+            for n in range(1, 4):
+                (records / f"{case}.HEAD.{n}.jsonl").write_text('{"type":"verdict","verdict":"wrong"}')
+        argv = ["unseen", "--private-inputs", "--why", "--provider", "claude", str(issue)]
+        with patch.object(unseen, "unseen_folder", return_value=self.root), \
+                patch.object(unseen, "git", return_value="base"), \
+                patch.object(overfit, "model") as model, patch("sys.stderr", io.StringIO()), \
+                patch("sys.stdout", io.StringIO()) as output:
+            model.side_effect = [("claude", {"why": "the case"}), RuntimeError("offline")]
+            with patch("sys.argv", argv), self.assertRaises(RuntimeError):
+                unseen.main()
+            model.reset_mock()
+            model.side_effect = AssertionError("unexpected client invocation")
+            with patch("sys.argv", argv + ["--recorded"]), self.assertRaises(overfit.NoVerdict):
+                unseen.main()
+            model.assert_not_called()
+            self.assertEqual(output.getvalue().count("a: the case"), 2)
+            self.assertNotIn("b: the case", output.getvalue())
+
+    def test_diagnosis_after_restart(self):
+        from concurrent.futures import ProcessPoolExecutor
+        import multiprocessing
+
+        def session(*args):
+            with ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn")) as pool:
+                return pool.submit(diagnosis_session, self.root, *args).result(timeout=30)
+
+        (self.root / "brief.md").write_text("fixture")
+        (self.root / "brief.run.json").write_text('[{"id":"a"},{"id":"b"}]')
+        folder = self.root / "brief.run.records"
+        folder.mkdir()
+        for case in ("a", "b"):
+            for n in range(1, 4):
+                (folder / f"{case}.HEAD.{n}.jsonl").write_text('{"type":"verdict","verdict":"wrong"}')
+        expected = "a: the grade\nb: the grade\n"
+        self.assertEqual(session("first", True), (["first", "first"], None))
+        self.assertEqual(session("first"), (["first"], expected))
+        self.assertEqual(session("first", False, True), ([], expected))
+        self.assertEqual(session("second", False, True), ([], None))
+        self.assertEqual(session("second"), (["second", "second"], expected))
+        self.assertEqual(session(""), ([None, None], expected))
+        self.assertEqual(session("", False, True), ([], None))
+        self.assertEqual(session(""), ([], None))
 
     def test_interrupted_comparison(self):
         import unseen
