@@ -154,7 +154,8 @@ def reserve(entries, model, runtime, minutes, devices, run):
     entry.setdefault("since", now)
     if run:
         entry["run"] = run
-    entry.update(owner=root, checkout=checkout, gate_token=token, until=now + minutes * 60)
+    until = max(entry.get("until", 0), now + minutes * 60)
+    entry.update(owner=root, checkout=checkout, gate_token=token, until=until)
     save(registry, entries)
     publish(entries)
     return free, devices[free][1]["state"] == "Shutdown"
@@ -203,6 +204,9 @@ def waiting(include_exclusive=False, owners=()):
 def step(action, args, cutoff=0):
     global token
     run = os.environ.get("REVIEW_RUN_LEASE") if action in ("take", "release") else None
+    # Even a failed request can reap expired devices. Authenticate before cleanup.
+    if run and not owns_run(run):
+        return 143
     entries = json.loads(registry.read_text()) if registry.exists() else {}
     if action == "status":
         owners = {e["owner"] for e in entries.values() if "owner" in e}

@@ -185,7 +185,7 @@ def refresh(data, hook, revision):
     if revision != "HEAD" and not re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", revision):
         raise ValueError("expected a full merged commit ID")
     committed = json.loads(subprocess.check_output(["git", "show", f"{revision}:{SETTINGS}"]))
-    if any(problems(committed, hook)):
+    if any(problems(committed, hook, revoked_grants(committed))):
         raise ValueError("the committed delivery profile needs an ordinary standards update")
     revoked = revoked_grants(data, committed)
     p = data.setdefault("permissions", {})

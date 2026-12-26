@@ -2315,6 +2315,9 @@ mkdir -p "$ended/ios.lock" && cp "$leases/ios.lock/holder" "$ended/ios.lock/" &&
   jq --arg id "$own" '.[$id].run="ios.run.ended"' "$leases/simulators.json" >"$ended/simulators.json" ||
   fail_setup "snapshot of ended test"
 touch "$ended/ios.run.ended"
+(leases="$ended"; export REVIEW_RUN_LEASE=ios.run.ended; take_simulator "$repository" 5 9>&-)
+holds "an ended test cannot take again" test "$?" -eq 143
+holds "refusal precedes cleanup" cmp "$leases/devices" "$ended/devices"
 DEVICE_LOCK_DIR="$ended" REVIEW_RUN_LEASE=ios.run.ended device "$repository" "$ended/off" off ios "$own"
 holds "an ended test cannot use an unlocked marker" test "$?" -ne 0
 REVIEW_RUN_LEASE=ios.run.ended python3 "$LIB_DIR/simulators.py" "$ended" release
@@ -2352,6 +2355,7 @@ holds "only that device stopped" jq -e 'map(.state)==["Shutdown","Booted"]' "$le
 holds "renewal restarts the same simulator" take_simulator "$repository" 5
 holds "both are running again" jq -e 'map(.state)==["Booted","Booted"]' "$leases/devices"
 holds "the first copy can renew at capacity" take_simulator "$repository" 15
+holds "a shorter renewal succeeds" take_simulator "$repository" 5
 holds "only its own lease grew" jq -e --arg owner "$repository" 'length==2 and
   any(.owner==$owner and .until > now+360) and any(.owner!=$owner and .until < now+360)' "$leases/simulators.json"
 holds "the first copy releases its own simulator" leased "$repository" "$leases/release" release ios
@@ -9480,6 +9484,12 @@ holds "missing settings recover the entire profile" cmp "$WORK/delivery-away.jso
   cp "$s" "$WORK/revoked.json"
   if python3 "$LIB_DIR/permissions.py" --refresh; then exit 1; fi
   cmp "$s" "$WORK/revoked.json" || exit 1
+  git commit -qm "Keep a project-specific revocation" -- "$s" || exit 1
+  jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/revoked.json" >"$s"
+  if python3 "$LIB_DIR/permissions.py" --refresh; then exit 1; fi
+  jq -e '(.permissions.allow | index("Bash(git push:*)") == null) and
+    (.permissions.allow | map(select(contains("device.sh"))) | length == 2)' "$s" || exit 1
+  cp "$WORK/delivery-first.json" "$s" && git commit -qm "Restore delivery" -- "$s" || exit 1
   jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/delivery-first.json" >"$s"
   for operation in --install --refresh; do
     jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/revoked.json" >"$s"
