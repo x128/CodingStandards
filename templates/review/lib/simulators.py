@@ -463,7 +463,8 @@ def manual(action, platform, filename, key, avd, locking, *args):
         entry = entries.get(key, {})
         if entry.get("owner"):
             if (not same_checkout(entry) or entry["until"] <= time.time() or entry.get("error")
-                    or entry.get("run") != os.environ.get("REVIEW_RUN_LEASE") or action == "boot"):
+                    or entry.get("run") != os.environ.get("REVIEW_RUN_LEASE") or action == "boot"
+                    or (entry.get("run") and not in_use(entry["run"]))):
                 raise ValueError("simulator belongs to another lease")
             global token
             holder = json.loads((gate / "holder").read_text())
@@ -473,6 +474,8 @@ def manual(action, platform, filename, key, avd, locking, *args):
                     or not entry.get("boot") or entry["boot"] != ios_identity(item)):
                 raise ValueError("simulator launch not verified")
             if action == "off":
+                if entry.get("run") and not in_use(entry["run"]):
+                    raise ValueError("the test ended during launch verification")
                 sim("shutdown", key)
                 entry.pop("boot")
                 save(registry, entries)

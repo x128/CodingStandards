@@ -2276,6 +2276,16 @@ mv "$leases/saved" "$copy/.review/land.conf" || fail_setup "restore the second c
 holds "both simulators are running" jq -e 'length==2 and all(.state=="Booted")' "$leases/devices"
 own="$(jq -r '.[0].udid' "$leases/devices")"
 other="$(jq -r '.[1].udid' "$leases/devices")"
+# Snapshot the gap between a test exiting and the watcher releasing its device.
+ended="$WORK/ended/leases"
+mkdir -p "$ended/ios.lock" && cp "$leases/ios.lock/holder" "$ended/ios.lock/" &&
+  cp "$leases/devices" "$ended/" &&
+  jq --arg id "$own" '.[$id].run="ios.run.ended"' "$leases/simulators.json" >"$ended/simulators.json" ||
+  fail_setup "snapshot of ended test"
+touch "$ended/ios.run.ended"
+DEVICE_LOCK_DIR="$ended" REVIEW_RUN_LEASE=ios.run.ended device "$repository" "$ended/off" off ios "$own"
+holds "an ended test cannot use an unlocked marker" test "$?" -ne 0
+holds "the watcher alone owns cleanup" cmp "$leases/devices" "$ended/devices"
 leased "$repository" "$leases/off" booted ios ios "$other"
 holds "the other lease cannot be claimed" test "$?" -ne 0
 leased "$repository" "$leases/off" off ios "$other"
