@@ -2102,6 +2102,14 @@ while kill -0 "$timed_pid" 2>/dev/null || [ -e "$holds/android.lock" ]; do
   sleep 0.1
 done
 occupied=$((SECONDS - started_at))
+# The whole run must still beat the harness's normal 60-second completion.
+while kill -0 "$held_pid" 2>/dev/null; do
+  if [ "$((SECONDS - started_at))" -ge 60 ]; then
+    kill -TERM "$held_pid" 2>/dev/null || :
+    fail_setup "the timed run did not finish its report"
+  fi
+  sleep 0.1
+done
 wait "$held_pid"
 check "a harness that does not end is stopped" 75 \
   "android: .review/e2e.sh did not end in 2 s (E2E_TIMEOUT) and was stopped" $? "$WORK/run.log"
