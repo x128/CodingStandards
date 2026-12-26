@@ -4144,6 +4144,9 @@ hold_holder() {
   jq -c 'select(type == "object")' "$1/holder" 2>/dev/null
 }
 
+# The registering shell keeps its own verified start time through renewal and release.
+# Never reuse this value when inspecting a different process or sending a signal.
+HOLD_PROCESS_START=""
 # Whether this process holds <lock>: its record names this process and when it started.
 hold_is_mine() {
   local holder
@@ -4151,7 +4154,8 @@ hold_is_mine() {
   holder_is_mine "$holder"
 }
 holder_is_mine() {
-  [ -n "$1" ] && json_holds --arg pid "$$" --arg started "$(process_started "$$")" \
+  local started="${2-${HOLD_PROCESS_START:-$(process_started "$$")}}"
+  [ -n "$started" ] && [ -n "$1" ] && json_holds --arg pid "$$" --arg started "$started" \
     '(.pid | tostring) == $pid and (.pid_started // "") == $started' <<<"$1"
 }
 
@@ -4262,11 +4266,15 @@ hold_take_over() {
 # Publish complete tickets only. A gate uses a separate name so release cannot cancel it.
 ios_ticket() {
   local started tmp="$HOLD_PLACE/.ticket.$$"
-  started="$(process_started "$$")"
-  [ -n "$started" ] && mkdir -p "$HOLD_PLACE" &&
+  started="${HOLD_PROCESS_START:-$(process_started "$$")}"
+  if [ -z "$started" ]; then
+    HOLD_SAID="cannot verify the requesting process start time with ps"
+    return 75
+  fi
+  mkdir -p "$HOLD_PLACE" &&
     jq -n --argjson pid "$$" --arg started "$started" --arg root "$PWD" --argjson sim "$2" --argjson checkout "${3:-null}" \
       '{pid:$pid,pid_started:$started,root:$root,simulator:$sim,checkout:$checkout}' >"$tmp" &&
-    mv "$tmp" "$1" && return 0
+    mv "$tmp" "$1" && { HOLD_PROCESS_START="$started"; return 0; }
   rm -f "$tmp" 2>/dev/null
   return 1
 }
@@ -4314,7 +4322,7 @@ hold_take() {
         return 143
       fi
       now="$(date +%s)"
-      jq -n --argjson pid "$$" --arg started "$(process_started "$$")" --arg root "$(pwd)" \
+      jq -n --argjson pid "$$" --arg started "$HOLD_PROCESS_START" --arg root "$(pwd)" \
         --argjson checkout "$checkout" --arg who "$who" --arg kind "$kind" --argjson since "$now" \
         --argjson until "$((now + lease))" \
         '{pid: $pid, pid_started: $started, root: $root, checkout: $checkout, who: $who, kind: $kind,
@@ -4345,7 +4353,7 @@ hold_take() {
         if [ -s "$record" ] && jq -e '.lease.pid' "$record" >/dev/null; then
           if mkdir "$lock.taking" 2>/dev/null; then
             if [ "$(hold_holder "$lock")" = "$holder" ] &&
-               jq -e --argjson pid "$$" --arg started "$(process_started "$$")" --arg who "$who" \
+               jq -e --argjson pid "$$" --arg started "$HOLD_PROCESS_START" --arg who "$who" \
                  --argjson lease "$lease" 'now as $at | select(.until > $at) |
                  .inherited = {pid,pid_started,since} |
                  .pid=$pid | .pid_started=$started | .kind="run" | .who=$who |
@@ -4396,8 +4404,11 @@ turn_unmade() {
 
 # hold_renew <platform> <lease>: holds it <lease> seconds more from now, only by its holder.
 hold_renew() {
-  local lock="$HOLD_PLACE/$1.lock" holder
-  holder="$(hold_holder "$lock")" && holder_is_mine "$holder" &&
+  local lock="$HOLD_PLACE/$1.lock" holder started
+  # The background child must still see the original gate, even if its PID was reused.
+  started="$(process_started "$$")"
+  if [ -n "$HOLD_PROCESS_START" ] && [ "$started" != "$HOLD_PROCESS_START" ]; then return 1; fi
+  holder="$(hold_holder "$lock")" && holder_is_mine "$holder" "$started" &&
     hold_extend "$lock" "$2" "$holder"
 }
 # hold_extend <lock> <lease>: a check's hold, taken again, holds <lease> seconds from now,

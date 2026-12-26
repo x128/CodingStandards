@@ -2305,6 +2305,43 @@ check_timed_refusal "one emulator command" emulator-5554 adb -s emulator-5554 em
 holds "no direct shutdown or deletion reached a device" test ! -s "$WORK/device.log"
 # A simulator started outside the registry takes a slot without becoming ours.
 printf 'LANDING=off\nE2E_WAIT=0\n' >.review/land.conf
+# A missing process identity is not a request for the owner to change the lock directory.
+mkdir "$WORK/no-ps" && printf '#!/bin/sh\nexit 126\n' >"$WORK/no-ps/ps" &&
+  chmod +x "$WORK/no-ps/ps" || fail_setup "unavailable process inspection"
+for request in manual targeted gate; do
+  log="$WORK/no-ps/$request.log"
+  (
+    export PATH="$WORK/no-ps:$PATH" DEVICE_LOCK_DIR="$WORK/no-ps/holds"
+    case "$request" in
+      manual) device "$repository" "$log" take android ;;
+      targeted) device "$repository" "$log" take ios --simulator model runtime ;;
+      gate) gate_wait "$repository" "$log" ;;
+    esac
+  )
+  check "$request reports missing process identity" 75 "process start time" "$?" "$log"
+  says "$request leaves retry with the loop" "The loop goes on" "$log"
+  never_says "$request needs no owner edit" "For the user" "$log"
+done
+(
+  . "$LIB_DIR/common.sh"
+  HOLD_PLACE="$WORK/intermittent"
+  ticket="$HOLD_PLACE/android.run-waiting.$$"
+  identity=$(python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" request-id) || exit 1
+  ps() { echo known; }
+  ios_ticket "$ticket" false "$identity" || exit 1
+  ps() { return 126; }
+  hold_take android test run 60 0 "$ticket" || exit 1
+  jq -e '.pid_started=="known"' "$HOLD_PLACE/android.lock/holder" || exit 1
+  if holder_is_mine "{\"pid\":$$,\"pid_started\":\"\"}"; then exit 1; fi
+  if hold_renew android 120; then exit 1; fi
+  ps() { echo replacement; }
+  if hold_renew android 120; then exit 1; fi
+  ps() { echo known; }
+  hold_renew android 120 || exit 1
+  ps() { return 126; }
+  hold_release android
+)
+holds "only a verified gate renews and its owner can release after losing ps" test "$?" -eq 0
 DEVICE_LOCK_DIR="$WORK/pressure" REVIEW_IOS_SLOTS=1 device "$repository" "$WORK/pressure.log" \
   take ios --simulator com.apple.CoreSimulator.SimDeviceType.iPhone-16 \
   com.apple.CoreSimulator.SimRuntime.iOS-18-0
