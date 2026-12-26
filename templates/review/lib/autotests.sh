@@ -204,7 +204,7 @@ GATES_SCRIPT="$(git hash-object "$REVIEW_DIR/gates.sh")" || exit 1
 PATHS="$(read_conf "$REVIEW_DIR/land.conf" E2E_PATHS "")"
 REPEAT=""
 if [ -n "$TASK_ID" ] && [ "$AGAIN" = false ]; then
-  REPEAT="$(autotests_run_of "$TASK_ID")"
+  REPEAT="$(autotests_run_of "$TASK_ID")" || exit 1
   [ "$REPEAT" = "$(jq -r '.[-1].run // ""' <<<"$RUNS")" ] || REPEAT=""
 fi
 if [ -n "$REPEAT" ]; then
