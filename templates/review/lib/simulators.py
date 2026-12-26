@@ -346,11 +346,17 @@ def launch(platform, key, avd):
     if not devices or not devices[0].startswith("List of devices attached") or any(
             row.split() and row.split()[0] == key for row in devices[1:]):
         raise ValueError("emulator port unavailable")
-    process = sp.Popen(["emulator", "-avd", avd, "-port", port], start_new_session=True,
+    nonce = uuid.uuid4().hex
+    process = sp.Popen(["emulator", "-avd", avd, "-port", port, "-prop", "qemu.review=" + nonce],
+                       start_new_session=True,
                        stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
     try:
         sp.run(["adb", "-s", key, "wait-for-device"], timeout=90, check=True)
         identity = android_id(key)
+        tag = sp.check_output(["adb", "-s", key, "shell", "getprop", "qemu.review"],
+                              text=True, timeout=10).strip()
+        if tag != nonce or android_id(key) != identity:
+            raise ValueError("the device on this port is not the emulator just launched")
         if process.poll() is not None:
             raise ValueError("the new emulator exited")
         return identity

@@ -248,13 +248,17 @@ remember_merge() {
 # Claude reads its starting checkout even when the update lands in a task worktree.
 refresh_delivery_base() (
   local common session state target
-  [ -d .claude/skills ] || return 0
   common="$(cd "$(git rev-parse --git-common-dir)" && pwd -P)" || return 1
   session="${CLAUDE_PROJECT_DIR:-${common%/.git}}"
   cd "$session" && [ "$(git rev-parse --show-toplevel)" = "$(pwd -P)" ] &&
     [ "$(cd "$(git rev-parse --git-common-dir)" && pwd -P)" = "$common" ] &&
     [ "$(current_branch)" = "$BASE" ] || return 1
-  git diff --quiet HEAD "$HEAD_COMMIT" -- .claude/settings.json CodingStandards && return 0
+  [ -d .claude/skills ] || [ -f .claude/settings.json ] || return 0
+  if git diff --quiet HEAD "$HEAD_COMMIT" -- .claude/settings.json CodingStandards; then
+    git diff --quiet HEAD -- CodingStandards &&
+      python3 CodingStandards/templates/review/lib/permissions.py
+    return $?
+  fi
   state="$(git status --porcelain --ignore-submodules=none)" && [ -z "$state" ] &&
     git fetch -q --no-recurse-submodules "$REMOTE" "refs/heads/$BASE" &&
     target="$(git rev-parse FETCH_HEAD)" &&

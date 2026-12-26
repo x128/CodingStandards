@@ -2186,10 +2186,17 @@ done
 cat >>"$WORK/device-bin/adb" <<'STUB'
 case "$*" in
   devices) printf 'List of devices attached\nemulator-5554\tdevice\n' ;;
+  *emulator-5564*getprop*) echo foreign ;;
+  *getprop*) cat "$DEVICE_LOG.$2" ;;
+  *wait-for-device) for i in 1 2 3 4 5; do [ ! -s "$DEVICE_LOG.$2" ] || break; sleep 1; done ;;
   *boot_id) echo 00000000-0000-0000-0000-000000000001 ;;
 esac
 STUB
-printf '#!/bin/sh\nexec sleep 30\n' >"$WORK/device-bin/emulator"
+cat >"$WORK/device-bin/emulator" <<'STUB'
+#!/bin/sh
+echo "${6#qemu.review=}" >"$DEVICE_LOG.emulator-$4"
+exec sleep 60
+STUB
 chmod +x "$WORK/device-bin/emulator"
 cat >>"$WORK/device-bin/xcrun" <<'STUB'
 if [ "${DEVICE_LOCK_DIR##*/}" = leases ]; then
@@ -2356,6 +2363,8 @@ device "$repository" "$WORK/device-booted.log" booted android android emulator-5
 holds "an existing emulator cannot be claimed" test "$?" -ne 0
 device "$repository" "$WORK/device-booted.log" boot android Test 5554
 holds "a running port stays untouched" test "$?" -ne 0
+device "$repository" "$WORK/device-booted.log" boot android Test 5564
+holds "a competing emulator on the port is refused" test "$?" -ne 0
 device "$repository" "$WORK/device-booted.log" boot android Test 5558
 device "$repository" "$WORK/device-booted.log" booted android android emulator-5558
 check "device.sh booted records a device this copy booted" 0 \
@@ -9367,6 +9376,10 @@ setup_check "nor on the whole of gh" 3 "deny blocks" "$whole"
 printf '{"permissions":{"deny":["Bash(adb kill-server:*)","Bash(github-backup:*)"]}}\n' \
   >"$whole/.claude/settings.json"
 (cd "$whole" && python3 "$LIB_DIR/permissions.py" --install) || fail_setup "permissions"
+holds "an unrelated denial survives installation" jq -e '.permissions.deny | index("Bash(adb kill-server:*)") != null' "$whole/.claude/settings.json"
+cp "$whole/.claude/settings.json" "$WORK/delivery-first.json"
+(cd "$whole" && python3 "$LIB_DIR/permissions.py" --install) || fail_setup "repeat installation"
+holds "installing permissions twice changes nothing" cmp "$WORK/delivery-first.json" "$whole/.claude/settings.json"
 setup_check "a ban on another command is no ban on git or gh" 0 "── the loop is set up" "$whole"
 
 set_up_project "$whole" merge

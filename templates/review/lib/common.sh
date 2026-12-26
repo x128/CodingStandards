@@ -4275,9 +4275,9 @@ hold_take() {
     if [ -d "$lock" ]; then
       holder="$(hold_holder "$lock")"
       transfer=""
-      if hold_is_this_copys_check "$holder"; then
+      if hold_is_this_copys_check "$holder" && json_holds '(.until // 0) > now' <<<"$holder"; then
         if [ "$kind" = agent ]; then
-          hold_extend "$lock" "$lease" && return 0
+          hold_extend "$lock" "$lease" "$holder" && return 0
           HOLD_SAID="$platform: the hold cannot be made at $lock"
           return 1
         fi
@@ -4341,9 +4341,16 @@ hold_renew() {
 # hold_extend <lock> <lease>: a check's hold, taken again, holds <lease> seconds from now,
 # or as long as it held already when that is longer.
 hold_extend() {
-  jq --argjson lease "$2" '.until = ([(.until // 0), ((now | floor) + $lease)] | max)' \
-    "$1/holder" >"$1/holder.$$" 2>/dev/null && mv "$1/holder.$$" "$1/holder" \
-    || { rm -f "$1/holder.$$"; return 1; }
+  local result=1
+  mkdir "$1.taking" 2>/dev/null || return 1
+  if [ "$(hold_holder "$1")" = "$3" ] &&
+     jq -e --argjson lease "$2" 'select(.until > now) | .until = ([.until, ((now | floor) + $lease)] | max)' \
+       "$1/holder" >"$1/holder.$$" && mv "$1/holder.$$" "$1/holder"; then
+    result=0
+  fi
+  rm -f "$1/holder.$$"
+  rmdir "$1.taking"
+  return "$result"
 }
 # hold_group <platform> <pgid>: the process group of the harness, which a taker stops.
 hold_group() {
