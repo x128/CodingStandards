@@ -4133,7 +4133,10 @@ hold_is_mine() {
 
 # Whether the record <holder> is the hold of a check by hand of this copy of the project.
 hold_is_this_copys_check() {
-  [ -n "$1" ] && json_holds --arg root "$(pwd)" '.kind == "agent" and .root == $root' <<<"$1"
+  local checkout
+  [ -n "$1" ] && json_holds --arg root "$(pwd)" '.kind == "agent" and .root == $root' <<<"$1" &&
+    checkout="$(python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" checkout)" &&
+    json_holds --argjson checkout "$checkout" '.checkout == $checkout' <<<"$1"
 }
 
 # Who holds, in words: `<who> of <root> since <time>`.
@@ -4238,7 +4241,11 @@ hold_take() {
   HOLD_SAID=""
   HOLD_WAITED=0
   mkdir -p "$HOLD_PLACE" 2>/dev/null
-  local queued transfer=""
+  local queued transfer="" checkout=null
+  if [ "$kind" = agent ]; then
+    checkout="$(python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" checkout)" ||
+      { HOLD_SAID="cannot identify the current checkout"; return 1; }
+  fi
   while :; do
     queued=""
     if [ "$platform" = ios ] && [ -z "$transfer" ]; then
@@ -4260,9 +4267,9 @@ hold_take() {
     elif [ -z "$queued" ] && mkdir "$lock" 2>/dev/null; then
       now="$(date +%s)"
       jq -n --argjson pid "$$" --arg started "$(process_started "$$")" --arg root "$(pwd)" \
-        --arg who "$who" --arg kind "$kind" --argjson since "$now" \
+        --argjson checkout "$checkout" --arg who "$who" --arg kind "$kind" --argjson since "$now" \
         --argjson until "$((now + lease))" \
-        '{pid: $pid, pid_started: $started, root: $root, who: $who, kind: $kind,
+        '{pid: $pid, pid_started: $started, root: $root, checkout: $checkout, who: $who, kind: $kind,
           since: $since, until: $until}' \
         >"$lock/holder" 2>/dev/null && return 0
       rm -rf "$lock"

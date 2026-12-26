@@ -97,6 +97,8 @@ def reserve(entries, model, runtime, minutes, devices, run):
     for key, entry in entries.items():
         same = (entry["project"], entry["model"], entry["runtime"]) == (project, model, runtime)
         if entry.get("owner") == root:
+            if not same_checkout(entry):
+                raise ValueError("the lease belongs to a previous checkout at this path")
             if entry.get("error"):
                 raise ValueError(f"{key}: previous shutdown failed, retry release")
             if not same or not matches(key, entry, devices):
@@ -125,7 +127,7 @@ def reserve(entries, model, runtime, minutes, devices, run):
     entry.setdefault("since", int(time.time()))
     if run:
         entry["run"] = run
-    entry.update(owner=root, until=int(time.time()) + minutes * 60)
+    entry.update(owner=root, checkout=checkout_identity(), until=int(time.time()) + minutes * 60)
     save(registry, entries)
     publish(entries)
     return free, devices[free][1]["state"] == "Shutdown"
@@ -211,7 +213,7 @@ def step(action, args, cutoff=0):
         for key, e in list(entries.items()):
             if "owner" not in e:
                 continue
-            mine = action == "release" and e["owner"] == root and e.get("run") == run
+            mine = action == "release" and same_checkout(e) and e.get("run") == run
             if action == "release" and not mine:
                 continue
             if e.get("run") and in_use(e["run"]):
@@ -382,7 +384,73 @@ def shutdown(platform, key, proof):
         raise ValueError("emulator boot changed")
 
 
-def manual(action, platform, filename, key, avd, locking):
+def checkout_identity():
+    directory = Path(sp.check_output(["git", "rev-parse", "--absolute-git-dir"], text=True).strip())
+    info = directory.stat()
+    return [str(directory), info.st_dev, info.st_ino]
+
+
+def same_checkout(entry):
+    return entry.get("owner") == root and entry.get("checkout") == checkout_identity()
+
+
+def verified_creation(key, name, item):
+    return (isinstance(name, str) and re.fullmatch(r"Review-[0-9a-f]{32}", name)
+            and str(uuid.UUID(key)) == key.lower() and item and item[1].get("name") == name)
+
+
+def temporary(action, record, entries, args):
+    checkout = checkout_identity()
+    data = json.loads(record.read_text()) if record.exists() else dict(root=root, checkout=checkout, creations={})
+    if data.get("root") != root or data.get("checkout") != checkout or "creations" not in data:
+        raise ValueError("unverified creation record, no simulator deleted")
+    owned = data["creations"]
+    if action == "create":
+        model, runtime = args
+        if not all(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]*", v) for v in args):
+            raise ValueError("expected device type and runtime identifiers")
+        before = inventory(True)
+        name = "Review-" + uuid.uuid4().hex
+        key = sp.check_output(["xcrun", "simctl", "create", name, model, runtime],
+                              text=True, timeout=45).strip()
+        item = inventory().get(key)
+        if (key in before or not item or str(uuid.UUID(key)) != key.lower()
+                or item[0] != runtime or item[1].get("deviceTypeIdentifier") != model
+                or item[1].get("name") != name):
+            raise ValueError("cannot verify the newly created simulator")
+        owned[key] = name
+        save(record, data)
+        print(key)
+        return
+    if action == "created":
+        key, = args
+        if key not in owned or not verified_creation(key, owned[key], inventory(True).get(key)):
+            raise ValueError("unknown simulator: not created by this copy")
+        print(f"── ios: {key} is recorded as created by this copy")
+        return
+    if not owned:
+        print("── ios: this copy recorded no simulator as created: nothing is deleted")
+        return
+    for key, name in list(owned.items()):
+        try:
+            item = inventory(True).get(key)
+            if (not verified_creation(key, name, item)
+                    or item[1]["state"] != "Shutdown" or key in entries
+                    or any(key in json.loads(p.read_text())["devices"] for p in home.glob("ios.booted.*"))):
+                raise ValueError(f"{key}: cannot verify idle ownership, left untouched")
+            sp.run(["xcrun", "simctl", "delete", key], timeout=45, check=True)
+        except (ValueError, KeyError, OSError, sp.SubprocessError) as error:
+            print(f"{key}: {error}", file=sys.stderr)
+            continue
+        del owned[key]
+        save(record, data)
+        print(f"── ios: deleted {key}")
+    if owned:
+        raise ValueError("some simulators were retained, retry once idle")
+    record.unlink()
+
+
+def manual(action, platform, filename, key, avd, locking, *args):
     record = Path(filename)
     if platform == "ios" and key and not re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", key):
         raise ValueError("expected one simulator UDID")
@@ -394,7 +462,7 @@ def manual(action, platform, filename, key, avd, locking):
         entries = json.loads(registry.read_text()) if platform == "ios" and registry.exists() else {}
         entry = entries.get(key, {})
         if entry.get("owner"):
-            if (entry["owner"] != root or entry["until"] <= time.time() or entry.get("error")
+            if (not same_checkout(entry) or entry["until"] <= time.time() or entry.get("error")
                     or entry.get("run") != os.environ.get("REVIEW_RUN_LEASE") or action == "boot"):
                 raise ValueError("simulator belongs to another lease")
             global token
@@ -413,20 +481,28 @@ def manual(action, platform, filename, key, avd, locking):
         taking = home / (platform + ".lock.taking")
         taking.mkdir()
         try:
-            lease = {}
             if locking == "platform":
                 held = json.loads((home / (platform + ".lock/holder")).read_text())
-                if (held.get("kind") != "agent" or Path(held["root"]).resolve() != Path(root)
+                if (held.get("kind") != "agent" or held.get("checkout") != checkout_identity()
+                        or Path(held["root"]).resolve() != Path(root)
                         or held["until"] <= time.time()):
                     raise ValueError("a current platform hold is required")
                 lease = {k: held.get(k) for k in ("pid", "pid_started", "since")}
-            data = dict(root=root, lease=lease, devices=[], proof={})
+            elif locking == "off":
+                # Dedicated devices need no platform hold. Ownership lasts for one
+                # verified boot in this worktree, never a new checkout at its path.
+                lease = dict(checkout=checkout_identity(), run=os.environ.get("REVIEW_RUN_LEASE"))
+            else:
+                raise ValueError("unknown device locking mode")
+            if action in ("create", "created", "delete"):
+                return temporary(action, record, entries, args)
+            data = dict(root=root, checkout=checkout_identity(), lease=lease, devices=[], proof={})
             foreign = set()
             for path in home.glob(platform + ".booted.*"):
                 previous = json.loads(path.read_text())
                 if path == record:
                     if (Path(previous["root"]).resolve() != Path(root) or previous.get("lease") != lease
-                            or "proof" not in previous):
+                            or previous.get("checkout") != data["checkout"] or "proof" not in previous):
                         raise ValueError("stale launch record")
                     data = previous
                 else:
@@ -495,6 +571,8 @@ def exclusive(platform, record, mode):
         if mode == "watch" and json.loads(path.read_text())["until"] >= time.time():
             return 3
         data = json.loads(record.read_text())
+        if mode not in ("watch", "handoff") and data.get("checkout") != checkout_identity():
+            raise ValueError("this launch belongs to another checkout")
         if data["root"] != owner or data.get("lease") != (inherited or {
                 k: initial.get(k) for k in ("pid", "pid_started", "since")}):
             return 3
@@ -517,6 +595,9 @@ def main(action, *args):
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     if home.stat().st_uid != os.getuid() or home.stat().st_mode & 0o022:
         raise ValueError("device lock directory must be private")
+    if action == "checkout":
+        print(json.dumps(checkout_identity()))
+        return 0
     if action == "manual":
         return manual(*args)
     if action == "turn":

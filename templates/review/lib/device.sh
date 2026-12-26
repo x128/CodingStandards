@@ -17,8 +17,10 @@
 #       switches off now the devices this copy recorded as booted, or the one named among
 #       them (adb -s <serial> emu kill, xcrun simctl shutdown <udid>), only while a check of
 #       this copy holds the platform. A device this copy did not record is left as it is.
+#   device.sh create ios <model> <runtime>
+#       creates a temporary simulator and prints its UDID.
 #   device.sh created ios <udid>
-#       records that a check of this copy created that simulator.
+#       checks creation by this copy without granting deletion rights.
 #   device.sh delete ios
 #       deletes the simulators this copy recorded as created (xcrun simctl delete <udid>),
 #       only while a check of this copy holds the platform; never one found by a name.
@@ -53,14 +55,14 @@ usage() {
   echo "usage: device.sh take <platform>... [--minutes <n>] | boot ios <udid>"\
 " | boot android <avd> <port> | booted <platform> android <serial>"\
 " | booted <platform> ios <udid> | off ios <udid> | off <platform> [android <serial> | ios <udid>]"\
-" | created ios <udid> | delete ios | release <platform>... | status" >&2
+" | create ios <model> <runtime> | created ios <udid> | delete ios | release <platform>... | status" >&2
   exit 1
 }
 
 COMMAND="${1:-}"
 [ $# -eq 0 ] || shift
 case "$COMMAND" in
-  take|boot|booted|off|created|delete|release|status|check-attach) ;;
+  take|boot|booted|off|create|created|delete|release|status|check-attach) ;;
   *) usage ;;
 esac
 
@@ -136,24 +138,6 @@ booted_here() {
   is_this_copys "$record" || return 0
   jq -r '.devices[]? | strings' "$record"
 }
-# booted_set <platform> <jq filter of .devices, with $id> <id> [created]: changes the record
-# of the devices booted, or of the simulators created.
-booted_set() {
-  local record devices
-  record="$(record_of "$1" "${4:-booted}")"
-  devices="$(booted_here "$1" "${4:-booted}" | jq -Rn --arg id "$3" "[inputs] | $2 | unique")" || return 1
-  if [ "$devices" = "[]" ]; then
-    rm -f "$record"
-    return
-  fi
-  mkdir -p "$HOLD_PLACE" 2>/dev/null
-  local owner
-  owner="$(hold_holder "$(lock_of "$1")")"
-  jq -n --arg root "$(pwd)" --argjson devices "$devices" --argjson lease "${owner:-null}" \
-    '{root: $root, devices: $devices, lease: ($lease | {pid,pid_started,since})}' \
-    >"$record.$$" 2>/dev/null && mv "$record.$$" "$record" || { rm -f "$record.$$"; return 1; }
-}
-
 # Ends each take of this copy that still waits for <platform>: the process the take recorded,
 # while it is still that process. 1, none waited.
 end_waiting_takes() {
@@ -246,14 +230,6 @@ sys.exit(75 if time.monotonic_ns() >= deadline else 0)' "$deadline"
   exit 75
 fi
 
-# Check old records too. simctl accepts group selectors in the same position as a UDID.
-ios_udid() {
-  [[ "$1" =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]]
-}
-ios_state() {
-  ios_udid "$1" && xcrun simctl list devices -j | jq -er --arg id "$1" '.devices[][] | select(.udid==$id) | .state'
-}
-
 if [ "$COMMAND" = status ]; then
   [ $# -eq 0 ] || usage
   if [ -f "$HOLD_PLACE/simulators.json" ] || compgen -G "$HOLD_PLACE/ios.waiting.*" >/dev/null ||
@@ -308,42 +284,18 @@ held_for() {
   fi
 }
 
-if [ "$COMMAND" = created ]; then
-  [ $# -eq 2 ] && [ "$1" = ios ] || usage
-  platforms_named ios
-  ios_state "$2" >/dev/null || { echo "unknown simulator: $2" >&2; exit 1; }
-  booted_set ios '. + [$id]' "$2" created \
-    || halt 1 "ios: $2 cannot be recorded at $(record_of ios created)" loop \
-      "go on: device.sh delete ios will not delete it, and it is left as it is"
-  echo "── ios: $2 is recorded as created by this copy (device.sh delete ios deletes it)"
-  exit 0
-fi
-
-if [ "$COMMAND" = delete ]; then
-  [ $# -eq 1 ] && [ "$1" = ios ] || usage
-  platforms_named ios
-  held_for ios deleted
-  ids="$(booted_here ios created)"
-  [ -n "$ids" ] || { echo "── ios: this copy recorded no simulator as created: nothing is"\
-" deleted"; exit 0; }
-  command -v xcrun >/dev/null 2>&1 || {
-    echo "xcrun is not on PATH: ${ids//$'\n'/, } is not deleted" >&2
-    exit 1
-  }
-  left=""
-  while IFS= read -r id; do
-    if ios_state "$id" >/dev/null && xcrun simctl delete "$id" </dev/null; then
-      booted_set ios '. - [$id]' "$id" created
-      booted_set ios '. - [$id]' "$id"
-      echo "── ios: deleted $id"
-    else
-      echo "ios: $id was not deleted" >&2
-      left=yes
-    fi
-  done <<<"$ids"
-  [ -z "$left" ] || exit 1
-  exit 0
-fi
+case "$COMMAND" in
+  create|created|delete)
+    case "$COMMAND:$#:${1:-}" in
+      create:3:ios|created:2:ios|delete:1:ios) ;;
+      *) usage ;;
+    esac
+    platforms_named ios
+    held_for ios deleted
+    simulators manual "$COMMAND" ios "$(record_of ios created)" "" "" "$E2E_LOCK" "${@:2}"
+    exit $?
+    ;;
+esac
 
 if [ "$COMMAND" = boot ] || [ "$COMMAND" = booted ] || [ "$COMMAND" = off ]; then
   platform="${1:-}"

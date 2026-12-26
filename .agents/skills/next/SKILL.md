@@ -214,26 +214,22 @@ into the assistant's memory, which the next session does not have: how the produ
 the requirements; how its code is made, into `AGENTS.md`; how you worked by these standards, into an
 issue with `/reflect`.
 
-**What the loop started** its scripts end, never `pkill` or `simctl delete`: `stop.sh` a run of the
-autotests or the review that hangs and each process recorded with `stop.sh --started <pid>`,
-`device.sh release <platform>` the devices it booted. Keep simulators for reuse. Direct shutdown
-stays denied. Restart an owned simulator with
-`CodingStandards/templates/review/lib/device.sh off ios <udid>` alone, then repeat its take or boot.
-Keep the full-cycle permissions installed by `update.sh` in the update. Verify them in the session’s
-checkout. Restore missing grants through the installer without asking again.
+Use `stop.sh` for hung tests, reviews and processes registered by `stop.sh --started <pid>`. Release
+with `device.sh release <platform>`. Reuse simulators. Never use `pkill`, direct shutdown or
+`simctl delete`. To restart yours, run
+`CodingStandards/templates/review/lib/device.sh off ios <udid>` alone, then repeat take or boot.
+Keep and verify full-cycle grants from `update.sh` in the session checkout. Reinstall missing grants
+without asking.
 
 ### Rules
 
-- `--dry-run` runs every step with `land.sh --dry-run`, to show the files and the message that
-  would land; at the pull request levels the autotests and the review then take the uncommitted work
-  as at `push`, and nothing is posted.
-- Use `land.sh`, `publish.sh` and `pr-post.sh` by default. Full delivery requires a PR. Never commit
-  or push to the base branch at this level. Never force a push or rewrite published history.
-- An objection of the user at a task boundary goes to `/policy`; what it changes in merged work is a
-  new task, or a revert, never the old task again.
-- Where the loop is not set up it is not imitated by hand: it is set up, or said not to be.
-- Finish the assigned work within the chosen Git level. Wait for long commands unless completion
-  resumes this session automatically.
+- `--dry-run` uses `land.sh --dry-run` to preview files and message. At PR levels tests and review
+  use uncommitted changes as at `push`. Post nothing.
+- Default to `land.sh`, `publish.sh` and `pr-post.sh`. Full delivery requires a PR. Never commit or
+  push to base there. Never force push or rewrite published history.
+- Route user objections at task boundaries to `/policy`. Change merged work by new task or revert.
+- Set up a missing loop or report it. Never imitate it manually.
+- Finish within the chosen Git level. Wait for long commands unless completion resumes the session.
 
 ## Allowed Prompts
 - Read the requirements, the plan, the tracker, the diff, source files, `.review/**` and the

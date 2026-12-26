@@ -2227,8 +2227,17 @@ if [ "$*" = "simctl list devices -j" ]; then
   fi
   state=Shutdown
   [ ! -e "$DEVICE_LOG.booted" ] || state=Booted
-  jq -n --arg state "$state" '{devices:{ios:[range(3)|{udid:("00000000-0000-0000-0000-00000000000"+tostring),isAvailable:true,
-    lastBootedAt:"fixture",state:(if .==0 then $state else "Booted" end)}]}}'
+  name=$(cat "$DEVICE_LOG.created" 2>/dev/null || :)
+  jq -n --arg state "$state" --arg name "$name" '{devices:{ios:([range(3)|{udid:("00000000-0000-0000-0000-00000000000"+tostring),isAvailable:true,
+    lastBootedAt:"fixture",state:(if .==0 then $state else "Booted" end)}] +
+    (if $name=="" then [] else [{udid:"00000000-0000-0000-0000-000000000003",isAvailable:true,
+      name:$name,deviceTypeIdentifier:"phone",state:"Shutdown"}] end))}}'
+elif [ "$2" = create ]; then
+  echo "$3" >"$DEVICE_LOG.created"
+  echo 00000000-0000-0000-0000-000000000003
+elif [ "$2" = delete ]; then
+  [ ! -f "$DEVICE_LOG.fail-delete" ] || exit 1
+  rm -f "$DEVICE_LOG.created"
 elif [ "$2" = boot ]; then
   touch "$DEVICE_LOG.booted"
 elif [ "$2" = shutdown ]; then
@@ -2412,19 +2421,24 @@ check "and once more there is nothing of this copy to switch off" 0 \
 rm -f "$holds"/android.booted.* "$WORK/device.log.before"
 device "$repository" "$WORK/device-created.log" created ios all
 check "a group selector never names one simulator" 1 "unknown simulator" $? "$WORK/device-created.log"
-# A simulator is deleted only where this copy recorded that it created it (device.sh created).
-device "$repository" "$WORK/device-created.log" created ios 00000000-0000-0000-0000-000000000001
-check "device.sh created records a simulator this copy created" 0 \
-  "── ios: 00000000-0000-0000-0000-000000000001 is recorded as created by this copy" $? "$WORK/device-created.log"
-device "$copy" "$WORK/device-created.log" created ios 00000000-0000-0000-0000-000000000002
+device "$repository" "$WORK/device-created.log" created ios 00000000-0000-0000-0000-000000000002
+holds "an existing simulator cannot be registered for deletion" test "$?" -ne 0
+device "$repository" "$WORK/device-created.log" create ios phone ios
+check "a new temporary simulator has a verified ID" 0 "00000000-0000-0000-0000-000000000003" $? "$WORK/device-created.log"
+device "$repository" "$WORK/device-created.log" created ios 00000000-0000-0000-0000-000000000003
+check "created verifies creation by this copy" 0 "is recorded as created" $? "$WORK/device-created.log"
 device "$copy" "$WORK/device-delete.log" delete ios
 check "delete refuses where this copy does not hold the platform" 1 \
   "nothing is deleted" $? "$WORK/device-delete.log"
+touch "$WORK/device.log.fail-delete"
 device "$repository" "$WORK/device-delete.log" delete ios
-check "device.sh delete deletes the simulators this copy created" 0 "── ios: deleted 00000000-0000-0000-0000-000000000001" \
+holds "a failed deletion is reported" test "$?" -ne 0
+rm -f "$WORK/device.log.fail-delete"
+device "$repository" "$WORK/device-delete.log" delete ios
+check "device.sh delete deletes the simulators this copy created" 0 "── ios: deleted 00000000-0000-0000-0000-000000000003" \
   $? "$WORK/device-delete.log"
-says "with simctl" "xcrun simctl delete 00000000-0000-0000-0000-000000000001" "$WORK/device.log"
-never_says "and never the simulator another copy created" "00000000-0000-0000-0000-000000000002" "$WORK/device.log"
+says "with simctl" "xcrun simctl delete 00000000-0000-0000-0000-000000000003" "$WORK/device.log"
+never_says "and never the simulator another copy created" "xcrun simctl delete 00000000-0000-0000-0000-000000000002" "$WORK/device.log"
 device "$repository" "$WORK/device-delete.log" delete ios
 check "and once more there is nothing of this copy to delete" 0 \
   "── ios: this copy recorded no simulator as created: nothing is deleted" $? \
@@ -2544,7 +2558,8 @@ holds "no record of a waiting take is left" none_waits
 device "$repository" "$WORK/device-take.log" take android &
 take_pid=$!
 waits_in "$WORK/device-take.log" || fail_setup "the take of a second tester that waits"
-jq -n --arg root "$repository" '{pid: 1, pid_started: "", root: $root, who: "a check by hand",
+checkout="$(cd "$repository" && python3 "$LIB_DIR/simulators.py" "$holds" checkout)" || fail_setup "checkout identity"
+jq -n --argjson checkout "$checkout" --arg root "$repository" '{pid: 1, pid_started: "", root: $root, checkout: $checkout, who: "a check by hand",
     kind: "agent", since: (now | floor), until: ((now | floor) + 600)}' \
   >"$holds/android.lock/holder.new" \
   && mv "$holds/android.lock/holder.new" "$holds/android.lock/holder" \
