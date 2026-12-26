@@ -2323,6 +2323,11 @@ if os.environ["STREAM"] == "child":
     os.close(1)
     os.waitpid(pid, 0)
     sys.exit(65)
+if os.environ["STREAM"] == "decorated":
+    print("Test Case 'Demo.active' started.")
+    print("Test Case 'Demo.active' passed (0.25 seconds). [retry 1].", end="", flush=True)
+    time.sleep(3.5)
+    sys.exit(65)
 if os.environ["STREAM"] == "lost":
     print("Test Case 'Demo.active' started.", flush=True)
     os.close(1)
@@ -2436,6 +2441,8 @@ test_stream() {
   STREAM="$1" PATH="$WORK/device-bin:$PATH" E2E_LAUNCH_FAILURE="$WORK/launch-$1" \
     python3 "$LIB_DIR/device_time.py" DEMO xcodebuild test-without-building >"$WORK/stream" 2>&1
 }
+DEVICE_IDLE_TIMEOUT=2 DEVICE_CASE_TIMEOUT=6 test_stream decorated
+check "decorated final output starts the idle timeout" 124 "between tests" $? "$WORK/stream"
 DEVICE_IDLE_TIMEOUT=1 DEVICE_CASE_TIMEOUT=5 test_stream lost
 check "lost stdout retains its shorter timeout with stderr open" 124 "lost test output" $? "$WORK/stream"
 DEVICE_IDLE_TIMEOUT=1 DEVICE_CASE_TIMEOUT=5 test_stream duplicate
@@ -2629,6 +2636,7 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
       grep -q 'Example t5' "$base.launch-failure" || exit 1
     fi
     if [ "$mode" = last ] || [ "$mode" = all ] || [ "$mode" = single ]; then expected=B; fi
+    if [ "$mode" = foreign ]; then expected=C; fi
     if [ "$mode" = named ] || [ "$mode" = rotating ]; then expected="Demo Phone"; fi
     if [ "$mode" = anonymous ]; then expected="iOS (unknown device, configure E2E_IOS_TARGETED)"; fi
     grep -q "^$expected: device unavailable" "$base.launch-failure" || exit 1

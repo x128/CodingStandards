@@ -97,7 +97,6 @@ class LaunchFailures:
         self.streak = 0
         self.counts = {}
         self.destination = None
-        self.named_results = set()
         self.device_labels = {}
 
     def active(self, worker, device, name):
@@ -175,17 +174,13 @@ class LaunchFailures:
             self.destination = destination
             identity = destination.casefold() if destination else None
             if not failed:
-                self.named_results.discard(identity)
                 if destination:
                     self.counts.pop(identity, None)
                     self.counts.pop(None, None)
                 else:
                     self.counts.clear()
-                    self.named_results.clear()
                 self.streak = 0
             else:
-                if result and destination:
-                    self.named_results.add(identity)
                 self.streak = self.counts.get(identity, 0) + 1
                 self.counts[identity] = self.streak
             if self.completed is not None:
@@ -390,9 +385,10 @@ def run_command(device, args, resources):
                                 forwarding = False
                             lines = (fragments[key.fd] + data).split(b"\n")
                             fragment = lines.pop()[-4096:]
+                            # A decorated result still ends the case timeout. Only observe()
+                            # decides whether the result confirms a launch failure.
                             if not android and re.search(
-                                    rb"Test [Cc]ase '.+' (passed|failed|skipped)(?: on '.+')?"
-                                    rb"(?: \([0-9.]+ seconds?\))?\.$", fragment):
+                                    rb"Test [Cc]ase '.+' (passed|failed|skipped)\b.*\.$", fragment):
                                 lines.append(fragment)
                                 fragment = b""
                             fragments[key.fd] = fragment

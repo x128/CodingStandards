@@ -45,22 +45,6 @@ def device_name(spec):
     return fields.get("id") or fields.get("name")
 
 
-def failure_device(device, target, cases):
-    observed = cases.destination
-    if device:
-        return observed or device
-    if observed and not (target or "").startswith("iOS candidates: "):
-        return observed
-    if observed and target.startswith("iOS candidates: "):
-        options = target.partition(": ")[2].split(", ")
-        matches = [item for item in options if item.casefold() == observed.casefold()]
-        if len(matches) == 1:
-            return matches[0]
-        if not matches and observed.casefold() in cases.named_results:
-            return observed
-    return target or "iOS (unknown device, configure E2E_IOS_TARGETED)"
-
-
 def watch(parent, pid, base, device, timeout):
     deadline = time.monotonic() + timeout if timeout else None
     marker = base.with_suffix(".launch-failure")
@@ -98,13 +82,12 @@ def watch(parent, pid, base, device, timeout):
                         cases.kinds.clear()
                         cases.streak = 0
                         cases.counts.clear()
-                        cases.named_results.clear()
                     target = selected
                 cases.observe(line, held=device or single)
                 if cases.streak >= cases.limit:
                     try:
-                        source = candidates or (single if cases.destination else target)
-                        label = failure_device(device, source, cases)
+                        label = (cases.destination or candidates or target
+                                 or "iOS (unknown device, configure E2E_IOS_TARGETED)")
                         if len(banners) > 1 and not (cases.destination or candidates):
                             label = "iOS candidates: " + ", ".join(banners.values())
                         if (not device and single and len(banners) == 1 and target
