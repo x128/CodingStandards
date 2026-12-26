@@ -1,9 +1,9 @@
 ---
 name: next
 description: >-
-  Take the next task, or the one the user names by its number or in words, through the task loop —
-  work, review, focused repairs, landing and regression on the merged batch. Set up with --init.
-  Use for "next task", "do T-014", "continue" or full-cycle work. Set up first where needed.
+  Take the next or named task through the loop —
+  work, review, focused repairs, landing and regression on the merged batch.
+  Use for "next task", "do T-014", "continue" or full-cycle work. Set up with --init.
 argument-hint: "[T-014 | what to do first]"
 hooks:
   UserPromptSubmit:
@@ -70,30 +70,11 @@ Use scripts in `CodingStandards/templates/review/lib/`.
    `Decided by: agent`. Record affected uses, shared state and visible risks for the batch.
 3. **Commit and publish** with `land.sh --task-file .review/current-task.json`. It checks scope,
    runs the build and fast gates, commits on `task/<id>`, pushes and opens the PR.
-4. **Autotests** via `autotests.sh --task-file .review/current-task.json`. Check the changed
-   behaviour on every affected platform. Restore or replace missing devices. Check for possible
-   data loss independently before delivery. Fix failures and prove repairs unless transferred.
-   After joint checks run `batch.sh decide <joint-report.json>`. Keep every observed failure.
-   Supply `tasks` by ID with head, tested commit, checked flag, dependencies (`depends`) and PR
-   links (`links`, task IDs). Supply `failures` with task, head, test, critical, reason, fix and
-   followup. For unknown ownership list possible tasks in `candidates`. Supply `followups` by ID
-   with open flag and acceptance test IDs. Use the result to route work to individual PRs.
-   Use full commit IDs. The decision follows each task across worktrees. After a repair or changed
-   evidence rerun the decision for affected tasks. For each shared failure record the test ID as
-   `- Acceptance: <test>` in the open follow-up. Publication checks it and the PR reference.
-   Review still requires current evidence for that task. Record the
-   agreed severity and reason. Return only the task with a critical failure for repair. For a
-   confirmed noncritical failure with a known fix, open a small follow-up before merging. Include
-   the failing test in its acceptance criteria and link the issue from the PR. Related fixes may
-   share one issue. Verify the open issue and links again at merge. Never report a failure as green.
-   Keep missing checks, stale evidence, unresolved decisions or dependencies pending only where
-   affected. Recheck affected work after removing a task. Merge independent verified work promptly.
-   For a completed end-to-end run in a PR project with a file tracker, record each transferred
-   failure in the run's `e2e-transfers.json` array. Use the run's `task`, `fingerprint`, `platform`
-   and failed `test`, the confirmed `"critical": false`, its `reason`, known `fix` and open task ID
-   in `followup`. Record `- Acceptance: <platform> <test>` there. The PR lists those transfers.
-5. **Review once** with `review.sh --task-file .review/current-task.json` after checks and any
-   required transfers. Respect the project's merge controls and existing branch policy.
+4. Run `autotests.sh --task-file .review/current-task.json` on all affected platforms. Restore or
+   replace missing devices. Check data loss independently. Fix and retest failures. For joint
+   checks or known noncritical fixes follow `batch.sh decide --help` first. Only critical failures
+   return their task. Merge independent checked tasks.
+5. Run `review.sh --task-file .review/current-task.json` once after checks and transfers.
 6. **Resolve findings.** Relay the handoff verbatim. Reproduce accepted defects with a focused test,
    fix and retest. For a faulty test, test that test independently. Name extra files with `--also`.
    For each accepted batch finding run

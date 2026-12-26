@@ -65,10 +65,30 @@ def receipt(root, task):
 
 
 def record(root, report):
-    result = decisions(report["tasks"], report["failures"], report["followups"])
+    tasks = report["tasks"]
+    failures = report["failures"]
     root.mkdir(exist_ok=True)
+    by_task = {}
+    for task, details in tasks.items():
+        rows = [row for row in failures
+                if row.get("task") == task or (row.get("task") not in tasks and
+                    (not row.get("candidates") or task in row["candidates"]
+                     or not set(row["candidates"]) <= tasks.keys()))]
+        by_task[task] = rows
+        path = receipt(root, task)
+        if path.exists():
+            previous = json.loads(path.read_text())
+            for row in previous["failures"]:
+                test = row.get("test")
+                if named(test) and (test in details.get("rechecked", [])
+                                    or any(item.get("test") == test for item in rows)):
+                    continue
+                if row not in rows:
+                    rows.append(row)
+                    details["checked"] = False
+    result = decisions(tasks, failures, report["followups"])
     for task, decision in result.items():
-        rows = [row for row in report["failures"] if row.get("task") == task]
+        rows = by_task[task]
         data = dict(task=task, head=report["tasks"][task]["head"], failures=rows, **decision)
         with tempfile.NamedTemporaryFile(mode="w", dir=root, delete=False) as out:
             json.dump(data, out)

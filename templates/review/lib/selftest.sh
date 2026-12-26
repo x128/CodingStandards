@@ -950,7 +950,8 @@ cat >"$dir/report" <<'JSON'
 "followups":{"D":{"open":true,"acceptance":["two","three"]}}}
 JSON
 decide() {
- jq "$1" "$dir/report" >"$dir/input"
+ jq '.tasks[].rechecked=["one","two","three"]' "$dir/report" >"$dir/fresh"
+ jq "$1" "$dir/fresh" >"$dir/input"
  bash "$LIB_DIR/batch.sh" decide "$dir/input" >"$dir/output"
  jq -e --slurpfile src "$dir/input" --arg want "$2" '.failures==$src[0].failures and ([.decisions[].action]|join(" "))==$want' "$dir/output" >/dev/null || exit 1
  echo "PASS $1 -> $2"
@@ -963,6 +964,8 @@ decide '.followups.D.open=false' 'repair hold review hold'
 decide '.followups.D.acceptance=["two"]' 'repair hold review hold'
 decide '.tasks.B.links=[]' 'repair hold review hold'
 decide '.tasks.C.tested="old"' 'repair review hold hold'
+decide '.tasks.A.rechecked=[] | .failures=[]' 'hold review review hold'
+decide '.failures=[]' 'review review review review'
 ) >"$WORK/joint.log" 2>&1
 check "joint decisions isolate critical failures and retain shared fixes" 0 \
   "repair review review hold" $? "$WORK/joint.log"
