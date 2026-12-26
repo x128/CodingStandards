@@ -31,6 +31,17 @@ def in_use(name):
     return False
 
 
+def owns_run(name):
+    """The gate passes its locked open file on fd 9. A path or a separate open is not ownership."""
+    try:
+        if not in_use(name) or not os.path.samestat(os.fstat(9), (home / name).stat()):
+            return False
+        fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
 def guard():
     holder = json.loads((gate / "holder").read_text())
     if not token or holder.get("token") != token:
@@ -43,7 +54,7 @@ class LeaseEnded(ValueError):
 
 
 def require_current(until, run):
-    active = not run or in_use(run)
+    active = not run or owns_run(run)
     now = time.time()
     if not active or (until is not None and now >= until):
         raise LeaseEnded("the lease ended during device verification")
@@ -240,7 +251,7 @@ def step(action, args, cutoff=0):
             if action == "release" and not mine:
                 continue
             if mine and run:
-                if not in_use(run) or not os.path.samestat(os.fstat(9), (home / run).stat()):
+                if not owns_run(run):
                     raise LeaseEnded("only the gate holding the test marker may release it")
             elif e.get("run") and in_use(e["run"]):
                 continue
@@ -279,7 +290,7 @@ def step(action, args, cutoff=0):
             raise ValueError("REVIEW_IOS_SLOTS must be positive")
         if any(e.get("owner") == root and e.get("run") != run for e in entries.values()):
             return 75
-        if run and not in_use(run):
+        if run and not owns_run(run):
             return 143
         if root not in owners:
             if len(owners) >= slots:
@@ -506,7 +517,7 @@ def record_path(filename):
 def manual(action, platform, filename, key, avd, locking, *args):
     record = record_path(filename)
     run = os.environ.get("REVIEW_RUN_LEASE")
-    if run and not in_use(run):
+    if run and not owns_run(run):
         raise ValueError("the calling test no longer holds the run lock")
     if platform == "ios" and key and not re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", key):
         raise ValueError("expected one simulator UDID")
@@ -520,7 +531,7 @@ def manual(action, platform, filename, key, avd, locking, *args):
         if entry.get("owner"):
             if (not same_checkout(entry) or entry["until"] <= time.time() or entry.get("error")
                     or entry.get("run") != os.environ.get("REVIEW_RUN_LEASE") or action == "boot"
-                    or (entry.get("run") and not in_use(entry["run"]))):
+                    or (entry.get("run") and not owns_run(entry["run"]))):
                 raise ValueError("simulator belongs to another lease")
             global token
             holder = json.loads((gate / "holder").read_text())
