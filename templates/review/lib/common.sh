@@ -2720,12 +2720,61 @@ task_reading() {
     | jq -c "$JQ_WORKS_FAILED$JQ_READING"
 }
 
+# A declared dependency changes only the PR target. Keep the final destination protected.
+dependency_target() {
+  local data repo code closed mode="$3"
+  PR_TARGET="$1"
+  VERIFIED_PARENT=""
+  CHILD_NUMBER=""
+  DEPENDENT=no
+  TARGET_TIP=""
+  RETARGET_FROM=""
+  STACK_PENDING=false
+  task_id_names_branch "$TASK_ID" || return 0
+  if [ ! -f ".review/runs/.dependencies/$TASK_ID.json" ]; then
+    [ -n "$TASK_FILE" ] && jq -e 'has("predecessor")' "$TASK_FILE" >/dev/null || return 0
+  fi
+  repo="$(remote_repository "$REMOTE")" || return 1
+  local resolver=(python3 "$LIB_DIR/predecessor.py" "$repo" "$REMOTE" "$1" "$2" "$TASK_ID" "$TASK_FILE")
+  case "$mode" in
+    land|review|work|reply|run|answers|qa|statuses|body|comments|owed) [ -z "${OFFLINE:-}" ] || mode=offline ;;
+  esac
+  if data="$("${resolver[@]}" "$mode" "${4:-}")"; then :
+  else
+    [ "$?" = 75 ] || return 1
+    case "$mode" in
+      land|review|work|reply|run|answers|qa|statuses|body|comments|owed)
+        github_lost "$repo" || connection_lost "$REMOTE" || return 1
+        data="$("${resolver[@]}" offline)" || return 1
+        OFFLINE=GitHub ;;
+      *) return 1 ;;
+    esac
+  fi
+  closed="$(jq -r '.closed // empty' <<<"$data")"
+  if [ -n "$closed" ]; then
+    code=3
+    case "$mode" in publish|check|merge) code=5 ;; review) code=1 ;; esac
+    halt "$code" "$closed was closed without a merge. Nothing was reopened." \
+      user:only-theirs "reopen it, or say that the task ends here"
+  fi
+  if jq -e '.independent' <<<"$data" >/dev/null; then return 0; fi
+  DEPENDENT=yes
+  PR_TARGET="$(jq -er .target <<<"$data")" || return 1
+  TARGET_TIP="$(jq -er .tip <<<"$data")" || return 1
+  VERIFIED_PARENT="$(jq -r .exempt <<<"$data")" || return 1
+  RETARGET_FROM="$(jq -r '.retarget // empty' <<<"$data")"
+  STACK_PENDING="$(jq -r '.pending // false' <<<"$data")"
+  CHILD_NUMBER="$(jq -r '.number // empty' <<<"$data")"
+}
+
 # The tasks other than <task-id> whose commits are between <base-ref> and HEAD, one line,
 # each followed by a space. A commit with no Task-Id trailer is none: commits_no_landing_made
 # judges those.
 other_tasks_on() {
   local commit commit_task
-  git rev-list --no-merges "$1..HEAD" | while IFS= read -r commit; do
+  local range="$1..HEAD"
+  [ -z "${3:-}" ] || range="$3..HEAD"
+  git rev-list --no-merges "$range" "^$1" | while IFS= read -r commit; do
     commit_task="$(task_id_of "$commit")"
     [ -z "$commit_task" ] || [ "$commit_task" = "$2" ] || printf '%s\n' "$commit_task"
   done | sort -u | tr '\n' ' '
@@ -2738,8 +2787,10 @@ pull_request_of() {
   local found
   found="$(gh pr list --repo "$1" --head "$2" --base "$3" --state "${4:-open}" \
     --json url,number,state,headRefOid,isCrossRepository)" || return 1
-  printf '%s' "$found" | jq -c '[.[] | select(.isCrossRepository | not)][0] // {}
-    | del(.isCrossRepository)'
+  printf '%s' "$found" | jq -c --arg pinned "${CHILD_NUMBER:-}" '
+    [.[] | select(.isCrossRepository | not)][0] // {}
+    | if $pinned != "" and (.number | tostring) != $pinned then error("Child PR changed")
+      else del(.isCrossRepository) end'
 }
 
 # What people wrote on pull request <number> of <repository> that the loop has not settled, as

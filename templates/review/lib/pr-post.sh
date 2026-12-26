@@ -273,6 +273,8 @@ if [ "$COMMAND" != after-merge ]; then
       refuse "$TASK_FILE is not the task HEAD was committed for, $TASK_ID"
   fi
 
+  dependency_target "$BASE" "$BRANCH" "$COMMAND" || refuse "verify the predecessor PR"
+  BASE="$PR_TARGET"
   if [ -z "$TO" ] && [ "$COMMAND" != work ] && [ -z "$OFFLINE" ]; then
     if OPEN="$(pull_request_of "$REPOSITORY" "$BRANCH" "$BASE")"; then
       PR_URL="$(printf '%s' "$OPEN" | jq -r '.url // ""')"
@@ -1234,8 +1236,10 @@ case "$COMMAND" in
               }
               echo "── $OFFLINE gives no answer: the merge base is of $BASE as last fetched" >&2
             fi
+            [ -z "$TARGET_TIP" ] || [ "$TARGET_TIP" = "$(git rev-parse "refs/remotes/$REMOTE/$BASE")" ] ||
+              refuse "PR target changed during fetch. Recheck the dependency."
             jq -n --arg work "$(tree_fingerprint)" --arg head "$HEAD_COMMIT" \
-              --arg merge_base "$(git merge-base "refs/remotes/$REMOTE/$BASE" HEAD)" \
+              --arg merge_base "$(git merge-base "${TARGET_TIP:-refs/remotes/$REMOTE/$BASE}" HEAD)" \
               '{work: $work, head: $head, merge_base: $merge_base}' ;;
   answers)  post_answers "$ARGUMENT"
             post_statuses || fail "the statuses could not be posted on $PR_URL"
