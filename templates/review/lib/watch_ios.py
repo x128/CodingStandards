@@ -12,6 +12,8 @@ from device_time import LaunchFailures, save_interruption
 
 def destination(line):
     """Read the destination from xcodebuild's echoed invocation in an older harness."""
+    if line.startswith(b"E2E iOS destination: "):
+        return line.split(b": ", 1)[1].decode(errors="replace")
     started = re.fullmatch(rb"Testing started on '(.+)'", line.strip())
     if started:
         return started[1].decode(errors="replace")
@@ -21,7 +23,13 @@ def destination(line):
         args = shlex.split(line.decode(errors="replace"))
     except ValueError:
         return None
-    if Path(args[0]).name != "xcodebuild" or args.count("-destination") != 1:
+    if not args or Path(args[0]).name != "xcodebuild":
+        return None
+    return selected_device(args)
+
+
+def selected_device(args):
+    if args.count("-destination") != 1:
         return None
     index = args.index("-destination") + 1
     if index >= len(args):
@@ -48,9 +56,10 @@ def watch(parent, pid, base, device, timeout):
             lines = (incomplete + data).split(b"\n")
             incomplete = lines.pop()[-4096:]
             for line in lines:
-                if b"-destination" in line or b"Testing started on" in line:
+                if (b"-destination" in line or b"Testing started on" in line
+                        or line.startswith(b"E2E iOS destination: ")):
                     selected = destination(line)
-                    if selected and selected != target:
+                    if selected is not None and (not selected or selected != target):
                         target = selected
                         cases.kinds.clear()
                         cases.streak = 0
@@ -58,7 +67,7 @@ def watch(parent, pid, base, device, timeout):
                 cases.observe(line)
                 if cases.streak >= cases.limit:
                     try:
-                        label = target or device or "iOS (unknown device, configure E2E_IOS_TARGETED)"
+                        label = device or target or "iOS (unknown device, configure E2E_IOS_TARGETED)"
                         save_interruption(marker, label, cases.reason(), cases.completed)
                     except FileExistsError:
                         pass  # The timed runner supplied its own device ID and results.

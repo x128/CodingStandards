@@ -2382,6 +2382,35 @@ for stream in DDD III AAA NNANN NNTNN NNMNN XXX BBB WWW QQQ NNPN NFNN; do
   test_stream "$stream"
   check "ordinary failures interrupt the streak ($stream)" 65 "suite finished" $? "$WORK/stream"
 done
+# A project can consume both output streams and omit the destination from its own log.
+(
+  set -e
+  mkdir "$WORK/legacy-bin"
+  cat >"$WORK/legacy-bin/xcodebuild" <<'STUB'
+#!/bin/bash
+echo "$1"
+echo "diagnostic" >&2
+exit 65
+STUB
+  chmod +x "$WORK/legacy-bin/xcodebuild"
+  export PATH="$LIB_DIR/ios-bin:$WORK/legacy-bin:$PATH"
+  export E2E_LAUNCH_FAILURE="$WORK/legacy.launch-failure"
+  : >"$WORK/legacy.log"
+  captured="$(xcodebuild test -destination id=SIM42 PRIVATE=value 2>&1)" || code=$?
+  [ "$code" = 65 ] && [ "$captured" = $'test\ndiagnostic' ] || exit 1
+  xcodebuild test-without-building -destination 'platform=iOS Simulator,name=Demo Phone' \
+    >/dev/null 2>&1 || [ $? = 65 ]
+  xcodebuild test -destination id=A -destination id=B >/dev/null 2>&1 || [ $? = 65 ]
+  [ "$(cat "$WORK/legacy.log")" = $'E2E iOS destination: SIM42\nE2E iOS destination: Demo Phone\nE2E iOS destination: ' ] || exit 1
+  export E2E_LAUNCH_FAILURE="$WORK/absent/ios.launch-failure"
+  xcodebuild test -destination id=SIM42 >/dev/null 2>&1 || [ $? = 65 ]
+  ln -sf /usr/bin/yes "$WORK/legacy-bin/xcodebuild"
+  set +e
+  xcodebuild probe 2>"$WORK/pipe.log" | head -n 1 >/dev/null
+  [ "${PIPESTATUS[0]}" = 141 ] && [ ! -s "$WORK/pipe.log" ] || exit 1
+  echo preserved
+) >"$WORK/legacy-check.log" 2>&1
+check "hidden destinations preserve status and both output streams" 0 "preserved" $? "$WORK/legacy-check.log"
 # An installed harness can call xcodebuild directly, then block reading the result bundle.
 (
   base="$WORK/direct"

@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+"""Record a legacy test destination without changing the project's command output."""
+import os
+from pathlib import Path
+import signal
+import sys
+
+here = Path(__file__).resolve().parent
+os.environ["PATH"] = os.pathsep.join(
+    part for part in os.environ["PATH"].split(os.pathsep) if Path(part).resolve() != here)
+args = sys.argv[1:]
+if "test" in args or "test-without-building" in args:
+    try:
+        sys.dont_write_bytecode = True
+        sys.path.insert(0, str(here.parent))
+        from watch_ios import selected_device
+
+        device = selected_device(args)
+        log = Path(os.environ["E2E_LAUNCH_FAILURE"]).with_suffix(".log")
+        if not device or not device.isprintable():
+            device = ""
+        if log.is_file():
+            with open(log, "ab") as output:
+                output.write(("E2E iOS destination: " + device + "\n").encode())
+    except (ImportError, KeyError, OSError, ValueError):
+        pass
+# Restore the normal pipeline behaviour Python changes at startup.
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+os.execvp("xcodebuild", ["xcodebuild", *args])

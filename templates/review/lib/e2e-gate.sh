@@ -499,9 +499,12 @@ call_harness() {
       export E2E_TESTS
     fi
     if [ "$platform" = ios ] && [ -n "$IOS_UDID" ]; then export E2E_IOS_UDID="$IOS_UDID"; fi
+    if [ "$platform" = ios ] && [ -z "$IOS_UDID" ] && type -P xcodebuild >/dev/null; then
+      export PATH="$LIB_DIR/ios-bin:$PATH"
+    fi
     export E2E_LAUNCH_FAILURE="$RUN_DIR/e2e/$platform.launch-failure"
     exec "$HARNESS" "$platform" "$directory"
-  ) </dev/null >"$RUN_DIR/e2e/$platform.log" 2>&1 &
+  ) </dev/null >>"$RUN_DIR/e2e/$platform.log" 2>&1 &
   HARNESS_PID=$!
   set +m
   if [ -n "$HELD" ] && ! hold_group "$HELD" "$HARNESS_PID"; then
