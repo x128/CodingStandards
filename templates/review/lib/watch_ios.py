@@ -77,19 +77,23 @@ def watch(parent, pid, base, device, timeout):
             lines = (incomplete + data).split(b"\n")
             incomplete = lines.pop()[-4096:]
             for line in lines:
-                if (b"-destination" in line or b"Testing started on" in line
-                        or line.startswith(b"E2E iOS destination: ")):
-                    selected = destination(line)
-                    if selected is not None and not line.strip().startswith(b"Testing started on "):
+                selected = destination(line)
+                if selected is not None:
+                    if line.strip().startswith(b"Testing started on "):
+                        # Another worker can start while a test is in flight. Only
+                        # unattributed failures cannot be carried across that boundary.
+                        if selected != target and not (device or single):
+                            cases.counts.pop(None, None)
+                            cases.kinds = {key: value for key, value in cases.kinds.items()
+                                           if key[1] or value is None}
+                    else:
                         candidates = selected if selected.startswith("iOS candidates: ") else None
                         single = None if candidates else selected
-                    if selected is not None and (not selected or selected != target
-                                                 or selected.startswith("iOS candidates: ")):
-                        target = selected
                         cases.kinds.clear()
                         cases.streak = 0
                         cases.counts.clear()
                         cases.named_results.clear()
+                    target = selected
                 cases.observe(line, held=device or single)
                 if cases.streak >= cases.limit:
                     try:

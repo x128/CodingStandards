@@ -2513,7 +2513,7 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
 # A worker number is not a device, and a single label cannot identify an entire streak.
 (
   base="$WORK/multi"
-  for mode in all partial worker named mixed missing conflict disagree anonymous rotating sparse interleaved foreign reset combined swapped unrelated single banner repeated; do
+  for mode in all partial worker named mixed missing conflict disagree anonymous rotating sparse interleaved foreign reset combined swapped unrelated single banner repeated switching; do
     rm -f "$base.launch-failure"
     {
       if [ "$mode" = banner ] || [ "$mode" = repeated ]; then
@@ -2526,7 +2526,7 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
         echo "Testing started on 'A'"
       fi
       steps="1 2 3"
-      if [ "$mode" = interleaved ] || [ "$mode" = repeated ]; then steps="1 2 3 4 5"; fi
+      if [ "$mode" = interleaved ] || [ "$mode" = repeated ] || [ "$mode" = switching ]; then steps="1 2 3 4 5"; fi
       for n in $steps; do
         suffix=""
         prefix="[device B] "
@@ -2545,7 +2545,7 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
             if [ "$n" = 2 ]; then
               echo "[device b] Test Case 'other' failed (0.03 seconds)."
             fi ;;
-          interleaved|repeated)
+          interleaved|repeated|switching)
             prefix="[worker $n] "
             suffix=" on 'A'"
             if [ $((n%2)) = 0 ]; then suffix=" on 'B'"; fi ;;
@@ -2561,6 +2561,7 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
         if [ "$mode" = worker ]; then prefix="[worker B] "; fi
         if { [ "$mode" = partial ] || [ "$mode" = single ]; } && [ "$n" = 2 ]; then prefix=""; fi
         echo "${prefix}Test Case '-[Example t$n]' started."
+        if [ "$mode" = switching ]; then echo "Testing started${suffix}"; fi
         report="$prefix"
         if [ "$mode" = unrelated ]; then report="[device B] [worker 1] "; fi
         echo "${report}error: -[Example t$n] : Failed to launch application"
@@ -2574,7 +2575,7 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
         continue ;;
     esac
     expected="iOS candidates: A, B"
-    if [ "$mode" = interleaved ] || [ "$mode" = repeated ]; then
+    if [ "$mode" = interleaved ] || [ "$mode" = repeated ] || [ "$mode" = switching ]; then
       expected=A
       grep -q 'Example t5' "$base.launch-failure" || exit 1
     fi
@@ -2582,6 +2583,20 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
     if [ "$mode" = named ] || [ "$mode" = rotating ]; then expected="Demo Phone"; fi
     if [ "$mode" = anonymous ]; then expected="iOS (unknown device, configure E2E_IOS_TARGETED)"; fi
     grep -q "^$expected: device unavailable" "$base.launch-failure" || exit 1
+  done
+  # An anonymous result cannot carry a previous device's diagnosis across a start.
+  for prefix in "" "[worker 1] "; do
+    rm -f "$base.launch-failure"
+    {
+      echo "Testing started on 'First Phone'"
+      echo "${prefix}Test Case 'old' started."
+      echo "${prefix}error: old : Failed to launch application"
+      echo "Testing started on 'Second Phone'"
+      echo "${prefix}Test Case 'old' failed (0.03 seconds)."
+      STREAM=EE "$WORK/device-bin/xcodebuild"
+    } >"$base.log" 2>&1
+    python3 -B "$LIB_DIR/watch_ios.py" 0 "$base" "" 0 || exit 1
+    [ ! -f "$base.launch-failure" ] || exit 1
   done
   echo "checked all, partial and worker labels"
 ) >"$WORK/multi-check.log" 2>&1
@@ -2682,13 +2697,44 @@ STALL_INVENTORY=yes DEVICE_COMMAND_TIMEOUT=0.5 DEVICE_LOCK_DIR="$WORK/pressure" 
     com.apple.CoreSimulator.SimDeviceType.iPhone-16 com.apple.CoreSimulator.SimRuntime.iOS-18-0
 check "a stalled device command observes the configured limit" 1 "timed out" $? "$WORK/stalled.log"
 holds "inventory timeout leaves no platform hold" test ! -e "$WORK/pressure/ios.lock"
-DEVICE_COMMAND_TIMEOUT=0.5 holds "Android recovery honors the device command timeout" \
+DEVICE_COMMAND_TIMEOUT=0.5 holds "recovery and release report command timeouts without losing ownership" \
   python3 -B - "$WORK/pressure" "$LIB_DIR" <<'PY'
 import sys
 from unittest.mock import patch
 
 sys.path.insert(0, sys.argv[2])
 from simulators import stopped_launches
+import subprocess
+import contextlib, io, json, os, tempfile
+import simulators as sim
+from pathlib import Path
+
+with tempfile.TemporaryDirectory() as work, patch.dict(os.environ, CODEX_SESSION_ID="demo"):
+    os.environ.pop("REVIEW_RUN_LEASE", None)
+    sim.home = Path(work)
+    sim.gate = sim.home / "ios.lock"
+    sim.registry = sim.home / "simulators.json"
+    sim.gate.mkdir()
+    sim.save(sim.gate / "holder", dict(kind="simulators", token="demo"))
+    sim.save(sim.registry, {"target": dict(gate_token="demo", owner=sim.root, since=1,
+                                          until=2, session=sim.manual_session(), checkout="copy")})
+    output = io.StringIO()
+    with patch.object(sim, "checkout_identity", return_value="copy"), contextlib.redirect_stderr(output):
+        with patch.object(sim, "inventory", side_effect=subprocess.TimeoutExpired(["xcrun","simctl","list"], 0.5)):
+            assert sim.step("release", []) == 1
+    assert "target: simctl list timed out after 0.5s" in output.getvalue()
+    record = json.loads(sim.registry.read_text())["target"]
+    assert record["owner"] == sim.root and record["retry"] > 0
+
+for platform, operation in (("android", "adb devices"), ("ios", "simctl list devices")):
+    with patch("subprocess.check_output", side_effect=subprocess.TimeoutExpired("list", 0.5)):
+        try:
+            stopped_launches(platform, ["first", "second"])
+        except subprocess.TimeoutExpired as error:
+            assert error.timeout == 0.5 and operation in error.cmd
+            assert "first" in error.cmd and "second" in error.cmd
+        else:
+            raise AssertionError("a timed out discovery cannot prove that a device stopped")
 
 with patch("subprocess.check_output", return_value="List of devices attached\\n") as adb:
     assert stopped_launches("android", ["emulator-5554"])
