@@ -130,16 +130,23 @@ def deliver(path, draft, retry, locks, markers):
                 url = ""
         if result.returncode == 1 and "SUBMITTING REPORT" not in output:
             draft["sending"] = False
-            draft["rejected"] = "it answers one case" in output
+            reason = next((line for line in reversed(output.splitlines())
+                           if line.startswith("NOT FILED — ")), "")
+            draft["rejected"] = reason.startswith("NOT FILED — it answers one case:")
             save(path, draft)
             log = path.with_suffix(".log")
             log.write_text(output)
-            print("Details:", log, file=sys.stderr)
             if draft["rejected"]:
-                print("Not filed. Agent: revisit the cause, then submit a corrected report.",
+                print("Not filed. The proposed fix covers only one case.", file=sys.stderr)
+                print("Agent: revisit the cause, then use --revise", path.stem, "corrected.md",
+                      file=sys.stderr)
+                print("Draft saved:", path, file=sys.stderr)
+            elif reason.endswith("gave no verdict"):
+                print("Not filed. The check gave no verdict. Agent: run --resume when available.",
                       file=sys.stderr)
             else:
-                print("Not filed. Agent: resume when the check is available.", file=sys.stderr)
+                print("Not filed. Agent: check the log before retrying.", file=sys.stderr)
+            print("Details:", log, file=sys.stderr)
             return False
     if not re.fullmatch(pattern, url, re.I):
         print("Delivery uncertain. Agent: verify in the private tracker before retrying.", file=sys.stderr)
