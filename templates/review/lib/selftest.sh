@@ -1761,6 +1761,28 @@ git checkout -q -b feature || fail_setup "feature branch"
 printf '{"id": "T-102", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
 '"exit_criteria": []}' >.review/T-102.json
 holds="$DEVICE_LOCK_DIR"
+(
+  . "$LIB_DIR/common.sh"
+  HOLD_PLACE="$WORK/renewal"
+  lock="$HOLD_PLACE/android.lock"
+  mkdir -p "$lock"
+  fixture() {
+    jq -n --argjson until "$1" --argjson pid "$2" --arg started "$(process_started "$$")" \
+      '{kind:"run",pid:$pid,pid_started:$started,until:$until,inherited:{pid:2}}' >"$lock/holder"
+  }
+  fixture 1 "$$"
+  cp "$lock/holder" "$lock/old"
+  if hold_renew android 60;then echo FAIL renewed-expired;exit 1;fi
+  cmp "$lock/old" "$lock/holder" || exit 1
+  fixture "$(($(date +%s)+20))" "$$"
+  hold_renew android 120 || exit 1
+  jq -e '.until > now+80 and .inherited.pid==2' "$lock/holder" || exit 1
+  old=$(hold_holder "$lock")
+  fixture "$(($(date +%s)+10))" 1
+  cp "$lock/holder" "$lock/new"
+  if hold_renew android 120 || hold_extend "$lock" 120 "$old";then exit 1;fi
+  cmp "$lock/holder" "$lock/new" || exit 1
+) || fail_setup "renew only the live gate, never its expired or replaced lease"
 copy="$WORK/copy"
 git clone -q "$repository" "$copy" || fail_setup "the second copy"
 cp .review/gates.sh .review/review-policy.md .review/land.conf .review/T-102.json \

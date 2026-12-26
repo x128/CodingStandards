@@ -4132,9 +4132,12 @@ hold_holder() {
 # Whether this process holds <lock>: its record names this process and when it started.
 hold_is_mine() {
   local holder
-  holder="$(hold_holder "$1")"
-  [ -n "$holder" ] && json_holds --arg pid "$$" --arg started "$(process_started "$$")" \
-    '(.pid | tostring) == $pid and (.pid_started // "") == $started' <<<"$holder"
+  holder="$(hold_holder "$1")" || return 1
+  holder_is_mine "$holder"
+}
+holder_is_mine() {
+  [ -n "$1" ] && json_holds --arg pid "$$" --arg started "$(process_started "$$")" \
+    '(.pid | tostring) == $pid and (.pid_started // "") == $started' <<<"$1"
 }
 
 # Whether the record <holder> is the hold of a check by hand of this copy of the project.
@@ -4350,11 +4353,9 @@ turn_unmade() {
 
 # hold_renew <platform> <lease>: holds it <lease> seconds more from now, only by its holder.
 hold_renew() {
-  local lock="$HOLD_PLACE/$1.lock"
-  hold_is_mine "$lock" || return 1
-  jq --argjson lease "$2" '.until = (now | floor) + $lease' "$lock/holder" \
-    >"$lock/holder.$$" 2>/dev/null && mv "$lock/holder.$$" "$lock/holder" \
-    || { rm -f "$lock/holder.$$"; return 1; }
+  local lock="$HOLD_PLACE/$1.lock" holder
+  holder="$(hold_holder "$lock")" && holder_is_mine "$holder" &&
+    hold_extend "$lock" "$2" "$holder"
 }
 # hold_extend <lock> <lease>: a check's hold, taken again, holds <lease> seconds from now,
 # or as long as it held already when that is longer.
@@ -4362,7 +4363,7 @@ hold_extend() {
   local result=1
   mkdir "$1.taking" 2>/dev/null || return 1
   if [ "$(hold_holder "$1")" = "$3" ] &&
-     jq -e --argjson lease "$2" 'select(.until > now) | .until = ([.until, ((now | floor) + $lease)] | max)' \
+     jq -e --argjson lease "$2" 'now as $at | select(.until > $at) | .until = ([.until, (($at | floor) + $lease)] | max)' \
        "$1/holder" >"$1/holder.$$" && mv "$1/holder.$$" "$1/holder"; then
     result=0
   fi
