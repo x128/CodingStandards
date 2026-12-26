@@ -803,6 +803,8 @@ def texts_name_what_is_there(world):
                     os.path.join(standards, place) for place in (
                         "templates/review/lib", "tools", "tools/evals", "", ".claude/hooks",
                         "templates/self-improve", "templates/self-improve/tools")] + [os.path.dirname(text)]
+            if before == "CodingStandards/":
+                places = [standards]
             script = next((os.path.join(place, name) for place in places
                            if os.path.isfile(os.path.join(place, name))), None)
             where = f"{os.path.relpath(text, standards)} names `{span}`"
