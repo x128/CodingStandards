@@ -2315,6 +2315,8 @@ for i, kind in enumerate(os.environ["STREAM"]):
         reason = "Failed to launch app extension"
     if kind == "L":
         reason = "Failed to launch application 'example.demo'"
+    if kind == "C":
+        reason = "Could not launch application 'org.test.demo'"
     if kind == "Y":
         reason = "Timed out waiting for application 'org.test.demo' to launch"
     if kind == "V":
@@ -2355,7 +2357,7 @@ test_stream NLNN
 check "three failed launches stop the runner" 75 "DEMO: device unavailable" $? "$WORK/stream"
 says "the caller receives the device and cause" "app launch failures" "$WORK/launch-NLNN"
 never_says "a fourth test is not counted" "test3" "$WORK/launch-NLNN"
-test_stream ROR
+test_stream ROC
 check "quoted results cannot mask launch failures" 75 "DEMO: device unavailable" $? "$WORK/stream"
 test_stream UVY
 check "worker launch diagnostics count once per test" 75 "DEMO: device unavailable" $? "$WORK/stream"

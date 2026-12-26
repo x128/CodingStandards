@@ -64,7 +64,7 @@ class LaunchFailures:
     app = rb"""(?:'[^']+'|"[^"]+"|[\w-]+(?:\.[\w-]+)+)"""
     problem = re.compile(
         rb"(?:Application " + app + rb" does not have a process ID|"
-        rb"(?:Failed|Unable) to launch (?:the )?app(?:lication)?(?: " + app + rb")?|"
+        rb"(?:(?:Failed|Unable) to|Could not) launch (?:the )?app(?:lication)?(?: " + app + rb")?|"
         rb"Timed out waiting for (?:the )?application(?: " + app + rb")? to launch)"
         rb"(?:[.:] .*|[.:])?", re.I)
 
