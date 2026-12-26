@@ -67,28 +67,31 @@ class LaunchFailures:
         rb"Timed out waiting for (?:the )?application to launch)"
         rb"(?:[.:] .*|[.:])?", re.I)
 
+    timestamp = re.compile(rb"\s*(?:\d{4}-\d{2}-\d{2}[T ])?\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\s+")
+
     def __init__(self):
         self.kinds = {}
         self.completed = []
         self.streak = 0
 
-    def observe(self, line, event, active):
+    def observe(self, line, event):
         if not event:
             _, error, detail = line.partition(b"error: ")
             if not error:
                 return False
-            for name in active:
+            for name in self.kinds:
                 prefix = name + b" : "
                 if detail.startswith(prefix):
                     launch = bool(self.problem.fullmatch(detail[len(prefix):].strip()))
-                    self.kinds[name] = self.kinds.get(name, True) and launch
+                    self.kinds[name] = self.kinds[name] is not False and launch
                     break
             return False
         name, state = event.groups()
         if state == b"started":
-            self.kinds.pop(name, None)
-        elif name in active:
-            failed = state == b"failed" and self.kinds.pop(name, False)
+            self.kinds[name] = None
+        elif name in self.kinds:
+            launch = self.kinds.pop(name)
+            failed = state == b"failed" and launch is True
             self.completed.append((name.decode(errors="replace"), state.decode(), failed))
             self.streak = self.streak + 1 if failed else 0
         return self.streak >= self.limit
@@ -228,8 +231,14 @@ def run(device, args):
                                 if android:
                                     event = runner.event(line) if key.fileobj is child.stdout else None
                                 else:
-                                    event = None if b"error: " in line else re.search(rb"Test [Cc]ase '(.+)' (started|passed|failed|skipped)\b", line)
-                                    if launches.observe(line, event, active):
+                                    event = re.search(rb"Test [Cc]ase '(.+)' (started|passed|failed|skipped)\b", line)
+                                    # The idle timer tolerates runner prefixes. Only a result line
+                                    # can classify a launch, never quoted output in a diagnostic.
+                                    trusted = event
+                                    if event and line[:event.start()].strip() and not launches.timestamp.fullmatch(
+                                            line[:event.start()]):
+                                        trusted = None
+                                    if launches.observe(line, trusted):
                                         reason = (f"device unavailable after {launches.limit} consecutive "
                                                   "app launch failures; tests incomplete")
                                         diagnostic(reason)
