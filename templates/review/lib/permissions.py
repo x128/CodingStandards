@@ -120,7 +120,7 @@ def ios_app():
         text=True).splitlines()
 
 
-def problems(data, hook):
+def problems(data, hook, revoked=()):
     home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home()/".claude")
     for path in (SETTINGS, Path(".claude/settings.local.json"), home/"settings.json"):
         cfg = data if path == SETTINGS else load(path)
@@ -138,7 +138,7 @@ def problems(data, hook):
                 yield f"{path}: {key} blocks " + ", ".join(blocked[:4]) + more
     p = data.get("permissions", {})
     for name, rules in (("allow", GRANTS), ("ask", PROTECT), ("deny", DENIED)):
-        missing = [r for r in rules if r not in p.get(name, [])]
+        missing = [r for r in rules if r not in p.get(name, []) and r not in revoked]
         if missing:
             yield f"{SETTINGS}: missing {name} " + ", ".join(missing[:4])
     if SIMULATOR not in data.get("hooks", {}).get("PreToolUse", []) and ios_app():
@@ -164,6 +164,13 @@ def problems(data, hook):
         yield f"check Git protection at {hook}"
 
 
+def revoked_grants(data, committed):
+    """Never infer consent to restore other grants from a device update."""
+    allowed = data.get("permissions", {}).get("allow", [])
+    prior = committed.get("permissions", {}).get("allow", [])
+    return {r for r in GRANTS if r in prior and r not in allowed and not r.endswith("/device.sh:*)")}
+
+
 def refresh(data, hook):
     """Repair only device rules in a locally changed profile. Never undo staged edits."""
     if subprocess.run(["git", "diff", "--cached", "--quiet", "--", str(SETTINGS)]).returncode:
@@ -175,7 +182,9 @@ def refresh(data, hook):
     committed = json.loads(subprocess.check_output(["git", "show", f"HEAD:{SETTINGS}"]))
     if any(problems(committed, hook)):
         raise ValueError("the committed delivery profile needs an ordinary standards update")
+    revoked = revoked_grants(data, committed)
     p = data.setdefault("permissions", {})
+    before = json.dumps(data)
     for key, rules in (("allow", GRANTS), ("deny", DENIED)):
         items = p.setdefault(key, [])
         for rule in rules:
@@ -187,7 +196,7 @@ def refresh(data, hook):
         if SIMULATOR not in hooks:
             hooks.append(SIMULATOR)
     issues = list(problems(data, hook))
-    if not issues:
+    if json.dumps(data) != before and not list(problems(data, hook, revoked)):
         write(SETTINGS, (json.dumps(data, ensure_ascii=False, indent=2)+"\n").encode(), 0o600)
     return issues
 
@@ -205,6 +214,8 @@ def main():
                                         text=True).strip())
     data = load(SETTINGS, restore=args.install)
     if args.install:
+        prior = subprocess.run(["git", "show", f"HEAD:{SETTINGS}"], capture_output=True)
+        revoked = revoked_grants(data, json.loads(prior.stdout) if not prior.returncode else {})
         backup = hook.with_name("delivery-guard.py")
         if backup.exists() and not backup.read_bytes().startswith(b'"""Protect delivery settings,'):
             raise ValueError(f"preserve existing {backup} and review the difference")
@@ -238,7 +249,7 @@ def main():
         p["allow"] = [r for r in p.get("allow", []) if r not in BROAD]
         for key, rules in (("allow", GRANTS), ("ask", PROTECT), ("deny", DENIED)):
             items = p.setdefault(key, [])
-            items.extend(r for r in rules if r not in items)
+            items.extend(r for r in rules if r not in items and r not in revoked)
         if OLD_HOOK in hooks:
             hooks.remove(OLD_HOOK)
         if HOOK not in hooks:
@@ -252,9 +263,12 @@ def main():
     issues = refresh(data, hook) if args.refresh else list(problems(data, hook))
     if issues:
         print("\n".join(issues))
-        print("Run python3 CodingStandards/templates/review/lib/permissions.py --install "
-              "to repair the stock profile. Move any remaining routine commands out of "
-              "ask or deny in the named file, keep protected rules and restart Claude.")
+        if args.install or args.refresh:
+            print("Delivery incomplete. Preserve local restrictions. Repeating installation "
+                  "will not restore a locally revoked grant.")
+        else:
+            print("Run python3 CodingStandards/templates/review/lib/permissions.py --install "
+                  "to repair the stock profile. Preserve local restrictions and protected rules.")
         return 3
     return 0
 

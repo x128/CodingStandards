@@ -9475,6 +9475,13 @@ holds "missing settings recover the entire profile" cmp "$WORK/delivery-away.jso
   if python3 "$LIB_DIR/permissions.py" --refresh; then exit 1; fi
   cmp "$s" "$WORK/revoked.json" || exit 1
   jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/delivery-first.json" >"$s"
+  for operation in --install --refresh; do
+    jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/revoked.json" >"$s"
+    if python3 "$LIB_DIR/permissions.py" "$operation"; then exit 1; fi
+    jq -e '(.permissions.allow | index("Bash(git push:*)") == null) and
+      (.permissions.allow | map(select(contains("device.sh"))) | length == 2)' "$s" || exit 1
+  done
+  jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/delivery-first.json" >"$s"
   git add -f "$s" && cp "$WORK/delivery-first.json" "$s" || exit 1
   if python3 "$LIB_DIR/permissions.py" --refresh; then exit 1; fi
   git restore --staged -- "$s" || exit 1
