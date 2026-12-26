@@ -68,7 +68,10 @@ def deliver(path, draft, retry, locks, markers):
     if alias.exists():
         lookup.add(json.loads(alias.read_text()))
     number = draft.get("number")
-    if number:
+    # While this draft was offline another checkout may have filed it elsewhere
+    # in the same tracker. Check before replacing the selected issue's body.
+    url = verify(repo, lookup) if not number or draft.get("transferred") else ""
+    if number and not url:
         issue = json.loads(read("gh", "api", f"repos/{repo}/issues/{number}"))
         if "pull_request" in issue:
             raise ValueError("expected an issue, not a pull request")
@@ -78,8 +81,6 @@ def deliver(path, draft, retry, locks, markers):
             print("Issue changed. Agent: reread and reconcile before submitting a fresh update.")
             return False
         draft["previous"] = previous
-    else:
-        url = verify(repo, lookup)
     if url and len(markers) > 1:
         save(alias, next(iter(markers - {marker})))
     if not url and draft.get("sending") and not retry:
@@ -175,6 +176,12 @@ def main(args):
         with path.with_suffix(".lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             if initial is not None and not path.exists():
+                # Bind to the configured destination even while GitHub is offline.
+                try:
+                    initial["repo"] = read("git", "config", "--get", "standards.issues")
+                except subprocess.CalledProcessError as error:
+                    if error.returncode != 1:
+                        raise
                 save(path, initial)
             draft = json.loads(path.read_text())
             if save_only:
@@ -200,7 +207,7 @@ def main(args):
                     raise ValueError("provide a corrected report")
                 if transfer:
                     draft.pop("title")
-                    draft["number"] = args[1]
+                    draft.update(number=args[1], transferred=True)
                 draft.update(body=body, repo=repo, rejected=False)
                 save(path, draft)
             if draft.get("rejected"):
