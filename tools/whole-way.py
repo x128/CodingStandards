@@ -668,6 +668,8 @@ SETTINGS = {
     "CHECKS_WAIT": "1", "ASK_AFTER_RUNS": "50", "FULL_REVIEW_AFTER": "1", "MIN_FREE_GB": "1",
     "E2E_PATHS": '"src/*"', "WHOLE_SET_AFTER": "1", "AREA_ESTIMATE": "careful", "AREA_SECOND": "yes",
     "E2E_LOCK": "off", "E2E_WAIT": "60", "E2E_TIMEOUT": "60", "E2E_TRIES": "1",
+    "E2E_IOS_TARGETED": "yes", "E2E_IOS_MODEL": '"com.apple.CoreSimulator.SimDeviceType.iPhone-15"',
+    "E2E_IOS_RUNTIME": '"com.apple.CoreSimulator.SimRuntime.iOS-17-0"',
     "DEVICE_LOCK_DIR": "", "ADVANCE": "auto", "ADVANCE_CATEGORIES": '"feature"',
     "RISK_PATHS": '"src/*"', "CONFIRM_AFTER": "1", "LANDING": "merge",
 }
