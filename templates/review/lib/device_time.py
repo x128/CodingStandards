@@ -70,7 +70,7 @@ class LaunchFailures:
 
     timestamp = re.compile(
         rb"^\s*(?:\d{4}-\d{2}-\d{2}[T ])?\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\s+")
-    worker = re.compile(rb"^\[(?:worker|runner|device)[- :#]*[\w.-]+\]\s+", re.I)
+    worker = re.compile(rb"^\[[^\]\r\n]+\]\s+")
     diagnostic = re.compile(rb"^(?:[^:]+:\d+(?::\d+)?: )?error: (.+)$")
     outcome = re.compile(rb"^Test [Cc]ase '(.+)' (started|passed|failed|skipped)\b")
 
@@ -108,7 +108,6 @@ class LaunchFailures:
             failed = state == b"failed" and launch is True
             self.completed.append((name.decode(errors="replace"), state.decode(), failed))
             self.streak = self.streak + 1 if failed else 0
-        return event
 
 
 def run(device, args):
@@ -245,8 +244,9 @@ def run(device, args):
                                 if android:
                                     event = runner.event(line) if key.fileobj is child.stdout else None
                                 else:
-                                    # Only a runner event advances the timer or the streak.
-                                    event = launches.observe(line)
+                                    # Keep the existing timeout semantics for decorated runner output.
+                                    event = re.search(rb"Test [Cc]ase '(.+)' (started|passed|failed|skipped)\b", line)
+                                    launches.observe(line)
                                     if launches.streak >= launches.limit:
                                         reason = (f"device unavailable after {launches.limit} consecutive "
                                                   "app launch failures; tests incomplete")

@@ -2303,7 +2303,7 @@ for i, kind in enumerate(os.environ["STREAM"]):
         state = "passed" if kind == "P" else "failed"
         print(f"Test Case '{name}' {state} (0.03 seconds).", flush=True)
         continue
-    print(f"12:34:56 Test Case '{name}' started.", flush=True)
+    print(f"[1/2] 12:34:56 Test Case '{name}' started.", flush=True)
     reason = "Application 'example.demo' does not have a process ID"
     if kind == "A":
         reason = "XCTAssertTrue failed - " + reason
@@ -2317,7 +2317,7 @@ for i, kind in enumerate(os.environ["STREAM"]):
         reason = "Failed to launch application 'example.demo'"
     if kind == "V":
         print(f"[worker 3] 12:34:56 error: {name} : Failed to launch application org.test.demo")
-        print(f"[worker 3] 12:34:56 Test Case '{name}' failed (0.03 seconds).", flush=True)
+        print(f"[worker 3] [1/2] 12:34:56 Test Case '{name}' failed (0.03 seconds).", flush=True)
         continue
     if kind == "U":
         reason = "Unable to launch application 'example.demo'"
