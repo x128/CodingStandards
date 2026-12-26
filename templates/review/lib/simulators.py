@@ -43,8 +43,11 @@ class LeaseEnded(ValueError):
 
 
 def require_current(until, run):
-    if (run and not in_use(run)) or (until is not None and time.time() >= until):
+    active = not run or in_use(run)
+    now = time.time()
+    if not active or (until is not None and now >= until):
         raise LeaseEnded("the lease ended during device verification")
+    return now
 
 
 def sim(*args, timeout=45, until=None, run=None):
@@ -134,10 +137,12 @@ def reserve(entries, model, runtime, minutes, devices, run):
     entry["last_copy"] = root
     known[free] = {field: entry[field] for field in ("name", "project", "model", "runtime", "last_copy")}
     save(catalog, known)
-    entry.setdefault("since", int(time.time()))
+    checkout = checkout_identity()
+    now = int(require_current(entry.get("until") if "owner" in entry else None, run))
+    entry.setdefault("since", now)
     if run:
         entry["run"] = run
-    entry.update(owner=root, checkout=checkout_identity(), until=int(time.time()) + minutes * 60)
+    entry.update(owner=root, checkout=checkout, until=now + minutes * 60)
     save(registry, entries)
     publish(entries)
     return free, devices[free][1]["state"] == "Shutdown"
