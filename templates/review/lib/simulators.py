@@ -258,6 +258,102 @@ def admission_timeout(device, error):
     return 75
 
 
+def occupancy(raw, entries):
+    running = {k for k, (rt, d) in raw.items()
+               if rt.startswith("com.apple.CoreSimulator.SimRuntime.iOS-")
+               and d["state"] != "Shutdown"}
+    return running, {k for k, e in entries.items() if "owner" in e}
+
+
+def read_snapshot(path):
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+
+
+def reservations():
+    # Exclusive holders can be midway through writing their record.
+    try:
+        holder = read_snapshot(gate / "holder")
+        entries = read_snapshot(registry)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(holder, dict) or not isinstance(entries, dict):
+        return None
+    current = holder.get("token") if holder.get("kind") == "simulators" else None
+    return {k: e for k, e in entries.items()
+            if "owner" not in e or (current and e.get("gate_token") == current)}
+
+
+def registry_generation():
+    try:
+        info = registry.stat()
+        return info.st_ino, info.st_mtime_ns
+    except FileNotFoundError:
+        return ()
+    except OSError:
+        return None
+
+
+def status(cutoff):
+    # The registry is replaced atomically. Do not hold admission during discovery
+    # or queue a read behind a boot. Discard counts if reservations changed.
+    generation = registry_generation()
+    before = reservations()
+    try:
+        # Reserve half the observation budget for identifying live waiters.
+        raw = inventory(all_devices=True, timeout=admission_limit(cutoff) / 2)
+        running, reserved = occupancy(raw, before or {})
+        slots = int(os.environ.get("REVIEW_IOS_SLOTS", "2"))
+        known = slots > 0
+    except (AttributeError, ValueError, KeyError, TypeError, OSError, sp.SubprocessError):
+        known = False
+    try:
+        queue = waiting(include_exclusive=True, cutoff=cutoff)
+    except sp.TimeoutExpired:
+        print("ios: queue positions unavailable")
+        queue = []
+    snapshot = reservations()
+    stable = generation is not None and generation == registry_generation() and before == snapshot
+    entries = snapshot or {}
+    owners = {e["owner"] for e in entries.values() if "owner" in e}
+    slot = 0
+    for position, (since, pid, owner, kind) in enumerate(queue, 1):
+        label = f"waiting #{position} by arrival, not a grant"
+        if not stable or snapshot is None:
+            label += "; slot order unknown"
+        elif kind == "targeted" and owner in owners:
+            label += "; path matches a reservation, checkout and run unverified"
+        else:
+            slot += 1
+            if kind == "targeted":
+                label += f"; new-slot position #{slot}"
+        elapsed = max(0, (time.time_ns() - since) // 1_000_000_000)
+        print(f"ios: {label} {owner} ({kind}, {elapsed}s, pid {pid})")
+    for key, e in entries.items():
+        until = datetime.fromtimestamp(e["until"], timezone.utc).isoformat() if "until" in e else ""
+        if until and e["until"] <= time.time():
+            until += " (deadline passed, still reserved pending cleanup)"
+        print(key, e["model"], e["runtime"], e.get("owner", "no targeted lease"),
+              until, e.get("error", ""))
+    if snapshot is None or before is None:
+        print("ios: reservation data incomplete. Capacity unknown; continue independent work.")
+        return
+    if not stable:
+        print("ios: reservations changed. Capacity unknown; continue independent work.")
+        return
+    if not known:
+        print("ios: capacity unknown; check simctl and REVIEW_IOS_SLOTS. Continue independent work.")
+        return
+    used = len(running | reserved)
+    print(f"ios: {used} occupied, limit {slots}; {len(reserved)} reserved, "
+          f"{len(running - reserved)} running outside this queue’s reserved IDs")
+    print("ios: reservations do not prove control of a launch. Leave uncertain devices running.")
+    if used >= slots:
+        print("ios: no new slot. Leave other devices alone; continue independent work.")
+
+
 def step(action, args, cutoff=0):
     global token
     run = os.environ.get("REVIEW_RUN_LEASE") if action in ("take", "release") else None
@@ -265,21 +361,6 @@ def step(action, args, cutoff=0):
     if run and not owns_run(run):
         return 143
     entries = json.loads(registry.read_text()) if registry.exists() else {}
-    if action == "status":
-        owners = {e["owner"] for e in entries.values() if "owner" in e}
-        position = 0
-        for since, pid, owner, kind in waiting(include_exclusive=True):
-            if kind == "targeted" and owner in owners:
-                label = "renewal outside queue"
-            else:
-                position += 1
-                label = f"waiting #{position}"
-            elapsed = max(0, (time.time_ns() - since) // 1_000_000_000)
-            print(f"ios: {label} {owner} ({kind}, {elapsed}s, pid {pid})")
-        for key, e in entries.items():
-            until = datetime.fromtimestamp(e["until"], timezone.utc).isoformat() if "until" in e else ""
-            print(key, e["model"], e["runtime"], e.get("owner", "idle"), until, e.get("error", ""))
-        return 0
     holder = gate / "holder"
     if gate.exists():
         if not holder.exists() or json.loads(holder.read_text()).get("kind") != "simulators":
@@ -383,10 +464,7 @@ def step(action, args, cutoff=0):
         if cutoff and time.monotonic_ns() >= cutoff:
             return 75
         devices = {k: v for k, v in raw.items() if v[1].get("isAvailable")}
-        running = {k for k, (rt, d) in raw.items()
-                   if rt.startswith("com.apple.CoreSimulator.SimRuntime.iOS-")
-                   and d["state"] != "Shutdown"}
-        reserved = {k for k, e in entries.items() if "owner" in e}
+        running, reserved = occupancy(raw, entries)
         mine = next((k for k in reserved if entries[k]["owner"] == root), None)
         if mine not in running and len(running | (reserved - {mine})) >= slots:
             return 75
@@ -817,9 +895,13 @@ def exclusive(platform, record, mode):
 
 
 def main(action, *args):
-    home.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if home.stat().st_uid != os.getuid() or home.stat().st_mode & 0o022:
+    if action != "status":
+        home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if home.exists() and (home.stat().st_uid != os.getuid() or home.stat().st_mode & 0o022):
         raise ValueError("device lock directory must be private")
+    if action == "status":
+        status(time.monotonic_ns() + 2_000_000_000)
+        return 0
     if action == "request-id":
         work = Path.cwd().stat()
         print(json.dumps(checkout_identity() + [work.st_dev, work.st_ino]))

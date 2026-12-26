@@ -2230,6 +2230,7 @@ exec sleep 60
 STUB
 chmod +x "$WORK/device-bin/emulator"
 cat >>"$WORK/device-bin/xcrun" <<'STUB'
+if [ "${NULL_INVENTORY:-}" = yes ] && [ "$2" = list ]; then echo '{"devices":null}'; exit 0; fi
 if [ "${STALL_INVENTORY:-}" = yes ] && [ "$2" = list ]; then exec sleep 3; fi
 if [ "${DEVICE_LOCK_DIR##*/}" = leases ]; then
   db="$DEVICE_LOCK_DIR/devices"
@@ -2261,6 +2262,13 @@ if [ "${DEVICE_LOCK_DIR##*/}" = leases ]; then
 fi
 if [ "$*" = "simctl list devices -j" ]; then
   if [ "${DEVICE_LOCK_DIR##*/}" = pressure ]; then
+    if [ "${CHANGE_LEASE:-}" = yes ]; then
+      mkdir -p "$DEVICE_LOCK_DIR/ios.lock"
+      echo '{"kind":"simulators","token":"new","until":2147483647,"root":"test","who":"test","since":1}' \
+        >"$DEVICE_LOCK_DIR/ios.lock/holder"
+      echo '{"outside":{"owner":"elsewhere","gate_token":"new","model":"test","runtime":"ios"}}' \
+        >"$DEVICE_LOCK_DIR/simulators.json"
+    fi
     echo '{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-18-0":[{"udid":"outside","state":"Booted","isAvailable":true}]}}'
     exit 0
   fi
@@ -2347,11 +2355,59 @@ DEVICE_LOCK_DIR="$WORK/pressure" REVIEW_IOS_SLOTS=1 device "$repository" "$WORK/
   com.apple.CoreSimulator.SimRuntime.iOS-18-0
 check "a full host leaves the simulator request waiting" 75 "busy" $? "$WORK/pressure.log"
 holds "external devices are only listed" test "$(cat "$WORK/device.log")" = "xcrun simctl list devices -j"
+# Status must work even with no registry and during another checkout's admission.
+DEVICE_LOCK_DIR="$WORK/pressure" REVIEW_IOS_SLOTS=1 device "$repository" "$WORK/capacity.log" status
+check "status explains outside load without assuming ownership" 0 \
+  "1 occupied, limit 1; 0 reserved, 1 running outside" $? "$WORK/capacity.log"
+says "the agent continues without disturbing other sessions" "continue independent work" \
+  "$WORK/capacity.log"
+DEVICE_LOCK_DIR="$WORK/empty-status" device "$repository" "$WORK/empty-status.log" status
+holds "status creates no queue" test ! -e "$WORK/empty-status"
+STALL_INVENTORY=yes DEVICE_COMMAND_TIMEOUT=0.5 DEVICE_LOCK_DIR="$WORK/pressure" \
+  device "$repository" "$WORK/capacity.log" status
+check "an inventory timeout does not mean a free slot" 0 "capacity unknown" $? "$WORK/capacity.log"
+NULL_INVENTORY=yes DEVICE_LOCK_DIR="$WORK/pressure" device "$repository" "$WORK/null.log" status
+check "invalid discovery keeps queue diagnostics available" 0 "capacity unknown" $? "$WORK/null.log"
+holds "observation never controls outside devices" \
+  test -z "$(grep -vFx 'xcrun simctl list devices -j' "$WORK/device.log")"
+holds "a slow writer does not hold a reader" python3 -B - "$WORK/pressure" "$LIB_DIR" \
+  "$WORK/device-bin" "$WORK/device.log" <<'PYTHON'
+import fcntl, os, subprocess, sys
+from pathlib import Path
+
+home, lib, tools, log = sys.argv[1:]
+with (Path(home) / "scheduler").open("a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    result = subprocess.run([sys.executable, "-B", lib + "/simulators.py", home, "status"],
+                            capture_output=True, text=True, timeout=5, check=True,
+                            env=dict(os.environ, PATH=tools + ":" + os.environ["PATH"],
+                                     DEVICE_LOCK_DIR=home, DEVICE_LOG=log, REVIEW_IOS_SLOTS="1"))
+    assert "1 occupied, limit 1" in result.stdout, result
+PYTHON
 STALL_INVENTORY=yes DEVICE_COMMAND_TIMEOUT=0.5 DEVICE_LOCK_DIR="$WORK/pressure" \
   device "$repository" "$WORK/stalled.log" take ios --simulator \
     com.apple.CoreSimulator.SimDeviceType.iPhone-16 com.apple.CoreSimulator.SimRuntime.iOS-18-0
 check "a stalled device command observes the configured limit" 1 "timed out" $? "$WORK/stalled.log"
 holds "inventory timeout leaves no platform hold" test ! -e "$WORK/pressure/ios.lock"
+CHANGE_LEASE=yes DEVICE_LOCK_DIR="$WORK/pressure" \
+  device "$repository" "$WORK/changed.log" status
+check "a changed registry invalidates the capacity snapshot" 0 "reservations changed" $? \
+  "$WORK/changed.log"
+says "fresh reservations remain visible" "elsewhere" "$WORK/changed.log"
+never_says "a stale count cannot send the agent to an outside device" "running outside" \
+  "$WORK/changed.log"
+echo '{"kind":"simulators","token":"replaced","until":2147483647,"root":"test","who":"test","since":1}' \
+  >"$WORK/pressure/ios.lock/holder"
+DEVICE_LOCK_DIR="$WORK/pressure" device "$repository" "$WORK/replaced.log" status
+check "a previous gate owns no slot" 0 "0 reserved, 1 running outside" $? "$WORK/replaced.log"
+never_says "a previous owner has no current lease" "elsewhere" "$WORK/replaced.log"
+printf '{' >"$WORK/pressure/ios.lock/holder"
+DEVICE_LOCK_DIR="$WORK/pressure" device "$repository" "$WORK/partial.log" status
+check "a partial platform record leaves other status available" 0 "reservation data incomplete" \
+  $? "$WORK/partial.log"
+never_says "a partial record proves no free slot" "occupied, limit" "$WORK/partial.log"
+rm -f "$WORK/pressure/simulators.json" "$WORK/pressure/ios.lock/holder"
+rmdir "$WORK/pressure/ios.lock"
 DEVICE_COMMAND_TIMEOUT=0.5 holds "Android recovery honors the device command timeout" \
   python3 -B - "$WORK/pressure" "$LIB_DIR" <<'PY'
 import sys

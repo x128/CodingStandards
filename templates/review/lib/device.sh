@@ -32,6 +32,7 @@
 #       recorded, never one found by a name.
 #   device.sh status
 #       one line for each platform that is held: who, of which copy, since when, until when.
+#       show queue positions, platform locks and iOS occupancy; outside use grants no control.
 # With E2E_LOCK=off in .review/land.conf each copy has devices of its own: nothing is
 # held, and off asks no hold.
 #
@@ -100,8 +101,10 @@ lock_of() { printf '%s/%s.lock' "$HOLD_PLACE" "$1"; }
 
 # Until when the hold on <platform> holds, as a time.
 held_until() {
+  local holder="${2:-}"
+  [ "$#" -gt 1 ] || holder="$(hold_holder "$(lock_of "$1")")"
   jq -r 'if (.until | type) == "number" then .until | floor | todate else "?" end' \
-    "$(lock_of "$1")/holder" 2>/dev/null
+    <<<"$holder" 2>/dev/null
 }
 
 # Whether a check of this copy holds <platform>, and its lease has not run out.
@@ -246,7 +249,8 @@ print(time.monotonic_ns() + wait * 10**9 if wait else 0)' "$wait_for")" || exit 
     [ "$code" = 75 ] || exit "$code"
     [ "$deadline" != 0 ] || break
     if [ -z "${reported_wait:-}" ]; then
-      echo "ios: waiting for a simulator slot or exclusive check (up to $wait_for seconds)" >&2
+      echo "ios: waiting for a simulator slot or exclusive check (up to $wait_for seconds)." \
+        "See device.sh status. Continue independent work." >&2
       reported_wait=yes
     fi
     python3 -c 'import sys,time
@@ -257,15 +261,17 @@ if remaining > 0:
 sys.exit(75 if time.monotonic_ns() >= deadline else 0)' "$deadline"
     case $? in 0) ;; 75) break ;; *) exit 1 ;; esac
   done
-  echo "ios: scheduler, simulator slots or exclusive check busy after $wait_for seconds" >&2
+  echo "ios: scheduler, simulator slots or exclusive check busy after $wait_for seconds." \
+    "See device.sh status. Continue independent work." >&2
   exit 75
 fi
 
 if [ "$COMMAND" = status ]; then
   [ $# -eq 0 ] || usage
   if [ -f "$HOLD_PLACE/simulators.json" ] || compgen -G "$HOLD_PLACE/ios.waiting.*" >/dev/null ||
-     compgen -G "$HOLD_PLACE/ios.run-waiting.*" >/dev/null; then
-    simulators status || exit 1
+     compgen -G "$HOLD_PLACE/ios.run-waiting.*" >/dev/null ||
+     { [ "$E2E_LOCK" != off ] && command -v xcrun >/dev/null; }; then
+    PYTHONDONTWRITEBYTECODE=1 simulators status || exit 1
   elif [ "$E2E_LOCK" = off ]; then
     echo "── E2E_LOCK=off in $CONF: each copy has devices of its own, and nothing is held"
     exit 0
@@ -276,7 +282,7 @@ if [ "$COMMAND" = status ]; then
     platform="$(basename "$lock" .lock)"
     holder="$(hold_holder "$lock")"
     line="$platform: held by $(hold_named "$holder")"
-    [ -z "$holder" ] || line="$line, until $(held_until "$platform")"
+    [ -z "$holder" ] || line="$line, until $(held_until "$platform" "$holder")"
     if [ -n "$holder" ] && \
        json_holds --argjson now "$(date +%s)" '(.until // 0) < $now' <<<"$holder"; then
       line="$line — its lease has run out"
@@ -284,7 +290,7 @@ if [ "$COMMAND" = status ]; then
     echo "$line"
     any=yes
   done
-  [ -n "$any" ] || echo "no platform is held (at $HOLD_PLACE)"
+  [ -n "$any" ] || echo "no platform lock recorded at $HOLD_PLACE; this does not imply free devices"
   exit 0
 fi
 
