@@ -106,6 +106,11 @@ class LaunchFailures:
         rb"Timed out waiting for (?:the )?application(?: " + app + rb")? to launch)"
         rb"(?:[.:] .*|[.:]| because .+)?", re.I)
 
+    @classmethod
+    def confirmed(cls, message):
+        return bool(cls.problem.fullmatch(message.strip())
+                    and not re.search(rb"\bXCT(?:Assert\w*|Fail)\b", message))
+
     timestamp = re.compile(
         rb"^\s*(?:\d{4}-\d{2}-\d{2}[T ])?\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\s+")
     worker = re.compile(
@@ -248,8 +253,7 @@ class LaunchFailures:
             key = self.active(worker, device, name) if sep else None
             if not sep or not name or not self.source_path(path):
                 return None
-            launch = bool(self.problem.fullmatch(message.strip())
-                          and not re.search(rb"\bXCT(?:Assert\w*|Fail)\b", message))
+            launch = self.confirmed(message)
             if key:
                 prior = self.kinds.pop(key)
                 self.kinds[worker or key[0], device or key[1], name] = prior is not False and launch
@@ -437,7 +441,20 @@ def run_command(device, args, resources):
         diagnostic(f"{reason} after {seconds:g}s")
         return 124
 
+    def unavailable(target, cases):
+        reason = launches.reason()
+        diagnostic(reason, target)
+        marker = os.environ.get("E2E_LAUNCH_FAILURE")
+        if marker:
+            try:
+                save_interruption(marker, target, reason, cases)
+            except OSError as error:
+                diagnostic(f"could not save launch failure: {error}")
+        return 75
+
     def finish(result):
+        if events and events.poll(final=True):
+            return unavailable(target_hint or device, events.results)
         if runner:
             if report:
                 ET.ElementTree(runner.suite).write(report, encoding="utf-8")
@@ -460,7 +477,12 @@ def run_command(device, args, resources):
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGALRM):
         signal.signal(sig, stop)
 
+    events = None
     if tests and not android:
+        from xctest_events import attach
+
+        args = list(args)
+        events = attach(args, resources, LaunchFailures)
         child, lost_stdout = start_xctest(args, resources)
     else:
         errors = subprocess.PIPE
@@ -489,6 +511,8 @@ def run_command(device, args, resources):
                     if pipe is not None:
                         stream.register(pipe, selectors.EVENT_READ)
             while not cancelled:
+                if events and events.poll():
+                    return unavailable(target_hint or device, events.results)
                 if stream.get_map():
                     ready = stream.select(.1)
                     if not ready and child.poll() is not None:
@@ -553,19 +577,11 @@ def run_command(device, args, resources):
                                 else:
                                     # Keep the existing timeout semantics for decorated runner output.
                                     event = re.search(rb"Test [Cc]ase '(.+)' (started|passed|failed|skipped)\b", line)
-                                    if index < end:
+                                    if index < end and events is None:
                                         launches.observe(line, held=target_hint)
                                     if launches.streak >= launches.limit:
-                                        reason = launches.reason()
                                         target = launches.affected_device(target_hint, candidates)
-                                        diagnostic(reason, target)
-                                        marker = os.environ.get("E2E_LAUNCH_FAILURE")
-                                        if marker:
-                                            try:
-                                                save_interruption(marker, target, reason, launches.completed)
-                                            except OSError as error:
-                                                diagnostic(f"could not save launch failure: {error}")
-                                        return 75
+                                        return unavailable(target, launches.completed)
                                 if already_timed or not event:
                                     continue
                                 name, state = event if android else event.groups()

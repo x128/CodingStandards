@@ -2306,6 +2306,52 @@ cat >"$WORK/device-bin/xcodebuild" <<'STUB'
 #!/usr/bin/env python3
 import os, sys, time
 
+if os.environ["STREAM"].startswith("events-"):
+    import json
+
+    assert sys.argv.count("-resultStreamPath") == 1
+    path = sys.argv[sys.argv.index("-resultStreamPath") + 1]
+    mode = os.environ["STREAM"][7:]
+
+    def value(text):
+        return {"_value": str(text)}
+
+    def event(name, **fields):
+        info = dict(actionIndex=value(0), resultIndex=value(1))
+        return json.dumps(dict(name=value(name), structuredPayload=dict(resultInfo=info, **fields)))
+
+    def end(key, status="Failure", count=1):
+        case = dict(identifier=value(key), testStatus=value(status), failureSummariesCount=value(count))
+        return event("testFinished", test=case)
+
+    def issue(key, launch=True):
+        message = "Failed to launch application" if launch else "XCTAssert failed"
+        if mode == "assertion":
+            message += ": XCTAssertNotNil failed"
+        details = dict(testCaseName=value(key), message=value(message))
+        return event("issueEmitted", severity=value("testFailure"), issue=details)
+
+    with open(path, "w") as stream:
+        if mode == "tail":
+            stream.write("{}\n" * 360000)
+        names = "AAA" if mode == "retry" else "ABC"
+        results = [end(key) for key in names]
+        issues = [issue(key) for key in reversed(names)]
+        if mode == "gap":
+            results.insert(2, end("D", "Success", 0))
+        if mode == "lost":
+            results.insert(0, end("Z"))
+        if mode == "mixed":
+            results[1] = end("B", count=2)
+            issues.append(issue("B", False))
+        if mode == "retry":
+            issues[1] = issue("A", False)
+        stream.write("\n".join(issues + results if mode == "early" else results + issues))
+    for key in names:
+        print(f"error: Demo.{key} : Failed to launch application")
+        print(f"Test Case 'Demo.{key}' failed (0.03 seconds).")
+    raise SystemExit(65)
+
 if os.environ["STREAM"] == "duplicate":
     print("Test Case 'Demo.active' started.", flush=True)
     copy = os.dup(1)
@@ -2535,6 +2581,16 @@ says "earlier assertion remains a failed check" '"outcome": "failed", "launch": 
 for stream in stale burst-stale DDD AAA NNANN NNTNN NNMNN XXX BBB WWW NNPN NFNN NNHN GGG; do
   test_stream "$stream"
   check "ordinary failures interrupt the streak ($stream)" 65 "suite finished" $? "$WORK/stream"
+done
+serial=(-parallel-testing-enabled NO -resultBundlePath "$WORK/results.xcresult")
+for mode in early lost tail; do
+  test_stream "events-$mode" "${serial[@]}" -destination id=ACTUAL
+  check "serial launch failures use completed XCTest results ($mode)" 75 "ACTUAL: device unavailable" $? "$WORK/stream"
+done
+for mode in gap mixed retry assertion; do
+  : >"$WORK/events"
+  test_stream "events-$mode" "${serial[@]}" -resultStreamPath "$WORK/events"
+  check "printed errors cannot override XCTest outcomes ($mode)" 65 "Demo.A" $? "$WORK/stream"
 done
 # A failed assertion before an interruption survives without granting partial coverage.
 (

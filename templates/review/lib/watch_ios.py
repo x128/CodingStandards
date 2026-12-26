@@ -38,6 +38,8 @@ def watch(parent, pid, base, device, timeout):
     cases = LaunchFailures(record=True)
     candidates = None
     single = None
+    token = os.environ.get("E2E_IOS_LOG_TOKEN", "").encode()
+    managed = False
     incomplete = b""
     last_output = time.monotonic()
     with base.with_suffix(".log").open("rb") as stream:
@@ -54,6 +56,13 @@ def watch(parent, pid, base, device, timeout):
                 lines.append(incomplete)
                 incomplete = b""
             for line in lines:
+                if token and line in (token + b" begin", token + b" end"):
+                    managed = line.endswith(b" begin")
+                    candidates = single = None
+                    cases.reset()
+                    continue
+                if managed:
+                    continue
                 parsed = cases.parse_prefix(line)
                 selected = destination(parsed[0])
                 if selected is not None:
