@@ -29,9 +29,9 @@ that work only when asked.
 ### Setup: `--init`
 
 In Codex, unless a client was chosen, export `EVAL_PROVIDER=codex` for setup and the loop. Before
-task work run `CodingStandards/templates/review/lib/setup-check.sh`. Follow its instructions. If setup needs a
-GitHub repository, the task waits too. Reuse project answers including Git permissions. Consumer
-setup grants no rights in CodingStandards.
+task work run `CodingStandards/templates/review/lib/setup-check.sh`. Follow its instructions. If
+setup needs a GitHub repository, the task waits too. Reuse project answers including Git
+permissions. Consumer setup grants no rights in CodingStandards.
 
 ### The loop
 
@@ -216,7 +216,11 @@ issue with `/reflect`.
 
 **What the loop started** its scripts end, never `pkill` or `simctl delete`: `stop.sh` a run of the
 autotests or the review that hangs and each process recorded with `stop.sh --started <pid>`,
-`device.sh release <platform>` the devices it booted. Keep simulators for reuse.
+`device.sh release <platform>` the devices it booted. Keep simulators for reuse. Direct shutdown
+stays denied. Restart an owned simulator with
+`CodingStandards/templates/review/lib/device.sh off ios <udid>` alone, then repeat its take or boot.
+Keep the full-cycle permissions installed by `update.sh` in the update. Verify them in the session’s
+checkout. Restore missing grants through the installer without asking again.
 
 ### Rules
 

@@ -58,8 +58,9 @@ BROAD.update({"Bash(git -C:*)", "Bash(git --no-pager:*)", "Bash(git --literal-pa
 PRIVILEGED = ("git push --force-with-lease", "git push --force", "git push -f", "git push --mirror", "git push --no-verify",
               "git commit --amend", "git commit --no-verify", "gh pr merge --admin",
               "gh auth status -t", "gh auth status --show-token")
-SECRETS = ["Read(**/.env)", "Read(**/.env.local)", "Read(**/*.pem)", "Read(**/*.key)",
-           "Read(~/.ssh/**)", "Read(~/.aws/**)", "Read(**/credentials.json)"]
+DENIED = ["Bash(adb emu kill:*)", "Bash(adb * emu kill*)", "Bash(xcrun simctl shutdown:*)",
+          "Read(**/.env)", "Read(**/.env.local)", "Read(**/*.pem)", "Read(**/*.key)",
+          "Read(~/.ssh/**)", "Read(~/.aws/**)", "Read(**/credentials.json)"]
 
 
 def conflicts(rule):
@@ -128,7 +129,7 @@ def problems(data, hook):
                 more = f" (+{len(blocked) - 4} more)" if len(blocked) > 4 else ""
                 yield f"{path}: {key} blocks " + ", ".join(blocked[:4]) + more
     p = data.get("permissions", {})
-    for name, rules in (("allow", GRANTS), ("ask", PROTECT), ("deny", SECRETS)):
+    for name, rules in (("allow", GRANTS), ("ask", PROTECT), ("deny", DENIED)):
         missing = [r for r in rules if r not in p.get(name, [])]
         if missing:
             yield f"{SETTINGS}: missing {name} " + ", ".join(missing[:4])
@@ -197,7 +198,7 @@ def main():
         if BROAD.intersection(p.get("allow", [])):
             print("Replacing blanket Git and GitHub grants with the commands for delivery.")
         p["allow"] = [r for r in p.get("allow", []) if r not in BROAD]
-        for key, rules in (("allow", GRANTS), ("ask", PROTECT), ("deny", SECRETS)):
+        for key, rules in (("allow", GRANTS), ("ask", PROTECT), ("deny", DENIED)):
             items = p.setdefault(key, [])
             items.extend(r for r in rules if r not in items)
         if OLD_HOOK in hooks:
