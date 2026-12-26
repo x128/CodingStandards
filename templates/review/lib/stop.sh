@@ -69,7 +69,8 @@ if [ $# -eq 2 ]; then
     halt 1 "STOP — no process $2 remains to register" loop "register the worker itself at startup"
   mkdir -p ".review/runs/started-$2" && jq -n --argjson pid "$2" --arg started "$began" \
     --arg root "$PROJECT_ROOT" --arg helpers "$helpers" \
-    '{pid: $pid, pid_started: $started, root: $root, helpers: $helpers}' \
+    '{pid: $pid, pid_started: $started, root: $root,
+      helpers: ($helpers | split("\n") | map(split("\t") | {pid: .[0], pid_started: .[1]}))}' \
     >".review/runs/started-$2/running.json" || exit 1
   echo "── process $2 is recorded as started by this copy (stop.sh ends it)"
   exit 0
@@ -94,6 +95,21 @@ any_left() {
   return 1
 }
 
+# Match the command, never an example embedded in a shell command or log argument.
+is_recorder() {
+  local -a words
+  local index=0
+  read -r -a words <<<"$1"
+  local program="${words[0]-}"
+  case "${program##*/}" in
+    [Pp]ython|[Pp]ython[0-9]*|bash|sh) index=1 ;;
+  esac
+  case "${words[index]-}" in xcrun|*/xcrun) index=$((index + 1)) ;; esac
+  case "${words[index]-}" in simctl|*/simctl) ;; *) return 1 ;; esac
+  [ "${words[index+1]-}" = io ] && [ -n "${words[index+2]-}" ] &&
+    [ "${words[index+3]-}" = recordVideo ]
+}
+
 stopped=0
 left=0
 recorders=""
@@ -102,7 +118,6 @@ for record in .review/runs/*/running.json; do
   [ -f "$record" ] && [ ! -L "$record" ] || continue
   json_holds --arg root "$PROJECT_ROOT" '.root == $root' "$record" 2>/dev/null || continue
   pid="$(jq -r '.pid // "" | tostring' "$record" 2>/dev/null)"
-  started="$(jq -r '.pid_started // ""' "$record" 2>/dev/null)"
   case "$pid" in ''|*[!0-9]*) rm -f "$record"; continue ;; esac
   family="$(
     while IFS=$'\t' read -r member born; do
@@ -110,7 +125,10 @@ for record in .review/runs/*/running.json; do
       [ "$member" -gt 1 ] && [ "$member" != "$$" ] && is_still "$member" "$born" || continue
       printf '%s\t%s\n' "$member" "$born"
       descendants "$member" "$born"
-    done < <(printf '%s\t%s\n' "$pid" "$started"; jq -r '.helpers // empty' "$record") |
+    done < <(jq -r --arg dir "${record%/running.json}" '
+      (., (select($dir == (".review/runs/started-" + (.pid | tostring)))
+           | .helpers | arrays | .[] | objects))
+      | [.pid, .pid_started] | @tsv' "$record") |
       awk '!seen[$1]++'
   )"
   if [ -z "$family" ]; then
@@ -125,8 +143,8 @@ for record in .review/runs/*/running.json; do
   owners[count]="$pid"
   count=$((count + 1))
   while IFS=$'\t' read -r member born; do
-    command_line="$(ps -p "$member" -o command= 2>/dev/null)"
-    if [[ "$command_line" =~ (^|/)simctl[[:space:]]+io[[:space:]]+[^[:space:]]+[[:space:]]+recordVideo([[:space:]]|$) ]]; then
+    command_line="$(ps -ww -p "$member" -o command= 2>/dev/null)"
+    if is_recorder "$command_line"; then
       videos[count-1]+="$member"$'\t'"$born"$'\n'
       recorders+="$member"$'\t'"$born"$'\n'
     fi

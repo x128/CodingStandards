@@ -701,8 +701,9 @@ owed_replies() {
 # there yet. publish.sh alone sends it, in the order owed_to_github lists it (pr-post.sh
 # owed), and lists it when it cannot.
 #
-# A quota stop has no verdict to post. It remains a failed run for the latest-review gate.
-quota_interrupted() {
+# Interrupted reviews have no verdict to post and cannot supply a passing review.
+review_interrupted() {
+  json_holds '.end == "stopped"' "$1/meta.json" && return 0
   [ -f "$1/quota" ] && [ ! -f "$1/approved.json" ] && [ ! -f "$1/escalated.json" ] \
     && json_holds '.end == "error" and .exit == 1 and
         (.stage == "reviewer" or .stage == "maintainer")' "$1/meta.json"
@@ -718,7 +719,7 @@ owed_runs() {
   local task_id="$1" pr_url="$2" run landed_at
   landed_at="$(task_landed_at "$task_id")"
   review_runs_of "$task_id" | while IFS= read -r run; do
-    quota_interrupted "$run" && continue
+    review_interrupted "$run" && continue
     [ ! -f "$run/pr-review.json" ] || continue
     if [ -n "$pr_url" ] && json_holds --arg url "$pr_url" '.pr_url == $url' "$run/meta.json"
     then
@@ -2412,7 +2413,7 @@ def parsed: if . == "" then null else (try fromjson catch null) end;
 | ($e2e | parsed | if type == "object" then . else {} end) as $e2e
 | ($findings | parsed) as $findings
 | ($quote_lines | parsed | if type == "object" then . else {} end) as $quote_lines
-| (($approved | type) == "array") as $reviewed
+| (.end != "stopped" and ($approved | type) == "array") as $reviewed
 | ($gates | red_gates) as $red_gates
 | (.end
    // (if $reviewed then
@@ -2427,7 +2428,8 @@ def parsed: if . == "" then null else (try fromjson catch null) end;
        elif $e2e.status == "no-harness" then "no-harness"
        elif (($findings | objects | .findings | arrays | length) // -1) == 0 then "unusable"
        else "error" end)) as $ending
-| (if ($red_gates | length) > 0 then "gates"
+| (if $ending == "stopped" then null
+   elif ($red_gates | length) > 0 then "gates"
    elif $e2e.status == "red" then "e2e"
    elif $e2e.status == "no-harness" or $e2e.status == "no-test" then "harness"
    elif $ending == "unusable" then "unusable"
@@ -2508,6 +2510,14 @@ task_run_json() {
     *) same="$(printf '%s' "$entry" | jq -r '.same' | sha256_stdin)" || return 1
        entry="$(printf '%s' "$entry" | jq -c --arg same "$same" '.same = $same')" || return 1 ;;
   esac
+  # Keep the attempt history separate from the outcome and failure digest of the run.
+  local -a interrupted=("$run"/e2e-again/[0-9]*/interrupted.json)
+  if [ -f "${interrupted[0]:-}" ]; then
+    jq -cn --argjson entry "$entry" '$entry + {interrupted_retries:
+      ([inputs | {attempt: (input_filename | split("/")[-2] | tonumber), end, exit}]
+       | sort_by(.attempt))}' "${interrupted[@]}"
+    return
+  fi
   printf '%s\n' "$entry"
 }
 
@@ -3241,6 +3251,9 @@ qa_asks() {
 #    are run_review_is_complete: the review's status on the pull request asks for those alone.
 run_review_is_complete() {
   local run="$1" artifact
+  if [ -f "$run/meta.json" ] && review_interrupted "$run"; then
+    refuse 1 "$run was interrupted — run review.sh again"
+  fi
   for artifact in meta.json verdicts.json approved.json escalated.json; do
     [ -f "$run/$artifact" ] || \
       refuse 1 "$run has no $artifact — this is not a completed review run"
@@ -4238,7 +4251,7 @@ ios_ticket() {
     jq -n --argjson pid "$$" --arg started "$started" --arg root "$PWD" --argjson sim "$2" \
       '{pid:$pid,pid_started:$started,root:$root,simulator:$sim}' >"$tmp" &&
     mv "$tmp" "$1" && return 0
-  rm -f "$tmp"
+  rm -f "$tmp" 2>/dev/null
   return 1
 }
 
@@ -4253,7 +4266,8 @@ hold_take() {
   local lock="$HOLD_PLACE/$1.lock" waited=0 holder held_by now announced=""
   HOLD_SAID=""
   HOLD_WAITED=0
-  mkdir -p "$HOLD_PLACE" 2>/dev/null
+  mkdir -p "$HOLD_PLACE" 2>/dev/null ||
+    { HOLD_SAID="$platform: the hold cannot be made at $lock"; return 1; }
   local queued transfer="" checkout=null
   if [ "$kind" = agent ]; then
     checkout="$(python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" checkout)" ||

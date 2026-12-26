@@ -599,17 +599,21 @@ reused_pid=$!
  jq -n --argjson pid "$reused_pid" --arg root "$repository" \
    '{pid: $pid, pid_started: "Mon Jan  1 00:00:00 2001", root: $root}' \
    >.review/runs/reused/running.json
- jq -n --arg root "$repository" '{pid: 99999999, pid_started: "Mon Jan  1 00:00:00 2001",
-   root: $root}' >.review/runs/gone/running.json) || fail_setup "the records stop.sh must pass"
+ # An invalid start time must never introduce a second process.
+ jq -n --arg root "$repository" --arg pid "$other_pid" --arg born "$(process_started "$other_pid")" \
+   '{pid: 99999999, pid_started: ("stale\n" + $pid + "\t" + $born), root: $root}' >.review/runs/gone/running.json) || fail_setup "the records stop.sh must pass"
 stop "stop.sh ends the review that this copy started" 0 "── stopped $stopped_run: process $pass_pid"
 says "and what follows is the loop's" "   The loop goes on: go on: a run of the autotests or the" \
   "$WORK/stop.log"
 wait "$pass_pid"
 holds "the run is ended, and the agent it had started with it" eval \
   '! kill -0 "$pass_pid" 2>/dev/null && ! kill -0 "$reviewer_pid" 2>/dev/null'
-record_ended() { [ "$(jq -r '.exit' "$stopped_run/meta.json")" = 143 ]; }
+record_ended() {
+  jq -e '.end == "stopped" and .exit == 143' "$stopped_run/meta.json" &&
+    ( . "$LIB_DIR/common.sh"; review_interrupted "$stopped_run" )
+}
 holds "it went out by its own way: its end is recorded, as stopped" record_ended
-says "and its next step said" "   The loop goes on: " "$WORK/run.log"
+says "and its next step said" "review stopped before verification" "$WORK/run.log"
 holds "its record of a run that goes on is taken away" test ! -e "$stopped_run/running.json"
 holds "the process in the record of another copy goes on, and the record stays" eval \
   'kill -0 "$other_pid" && [ -f .review/runs/of-another/running.json ]'
@@ -641,6 +645,34 @@ wait "$recorder_pid" 2>/dev/null
 holds "it is ended, and one that nobody recorded goes on" eval \
   '! kill -0 "$recorder_pid" 2>/dev/null && kill -0 "$unrecorded_pid"'
 holds "and its record is gone with its folder" test ! -e ".review/runs/started-$recorder_pid"
+# A recording needs INT to finish the file. A command quoting it needs normal termination.
+cat >"$WORK/xcrun" <<'PY'
+import pathlib, signal, sys, time
+out = pathlib.Path(sys.argv[-1])
+def finish(sig, frame):
+    out.write_text(signal.Signals(sig).name)
+    sys.exit(0)
+signal.signal(signal.SIGINT, finish)
+signal.signal(signal.SIGTERM, finish)
+out.touch()
+time.sleep(60)
+PY
+for kind in recording argument; do
+  args=(simctl)
+  [ "$kind" = recording ] || args=(--note ./simctl)
+  python3 "$WORK/xcrun" "${args[@]}" io lab recordVideo "$WORK/$kind.signal" &
+  helper=$!
+  for ((i=0; i<100; i++)); do
+    [ ! -f "$WORK/$kind.signal" ] || break
+    sleep 0.1
+  done
+  holds "$kind is ready" test -f "$WORK/$kind.signal"
+  "$LIB_DIR/stop.sh" --started "$helper" >"$WORK/stop.log" 2>&1 || fail_setup "register $kind"
+  stop "stop the $kind" 0 "── stopped .review/runs/started-$helper"
+  wait "$helper" 2>/dev/null
+done
+holds "the recorder can finish writing" grep -qx SIGINT "$WORK/recording.signal"
+holds "an argument does not identify a recorder" grep -qx SIGTERM "$WORK/argument.signal"
 # The wrapper exits before stop. The child cannot be found by walking its parent then.
 (
   sleep 120 &
@@ -2104,6 +2136,8 @@ fi
 E2E_SLEEP=30 E2E_STAMPS="$WORK/stamps" held_start "$repository" "$WORK/run.log" --again
 stamped "android start" || fail_setup "the tests of the run stop.sh ends did not start"
 harness_pid="$(awk '$2 == "start" { print $3; exit }' "$WORK/stamps")"
+# Simulate a stop after the harness wrote its result but before the run finished.
+echo '{"status":"passed"}' >"$(newest_run)/e2e.json"
 "$LIB_DIR/stop.sh" >"$WORK/stop.log" 2>&1
 check "stop.sh ends a run of the autotests while its tests go on" 0 "── stopped .review/runs/" $? \
   "$WORK/stop.log"
@@ -2112,9 +2146,18 @@ holds "the platform is given back" test ! -e "$holds/android.lock"
 holds "its tests are stopped" eval '! runs_still "$harness_pid"'
 record_holds "and the run recorded its end, as stopped" "$(newest_run)/meta.json" \
   '.exit == 143 and .end == "stopped"'
+holds "a stopped run cannot lend its report to another run" test ! -f "$(newest_run)/e2e.json"
 says "with its next step" \
   "The loop goes on: autotests stopped before verification. Run autotests.sh again" "$WORK/run.log"
 holds "an interruption is not a failed check" not grep -q 'find why it is red' "$WORK/run.log"
+(
+  . "$LIB_DIR/common.sh"
+  sample="$WORK/partial-stop"
+  mkdir -p "$sample" || exit 1
+  echo '{"end":"stopped","exit":143}' >"$sample/meta.json"
+  echo '{"lint":{"status":"fail"}}' >"$sample/gates.json"
+  task_run_json "$sample" | jq -e '.end == "stopped" and .failed == null and .same == null'
+) || fail_setup "a partial result from a stopped run must not count as a repeated failure"
 # Stop a retry without erasing the result that led to it.
 echo 2 >"$WORK/env-times"
 E2E_ENV_TIMES="$WORK/env-times" held_review "$repository" "$WORK/run.log" --again
@@ -2129,6 +2172,14 @@ record_holds "the attempt records its interruption" "$(newest_run)/e2e-again/1/i
   '.end == "stopped" and .exit == 143'
 record_holds "the previous result stands" "$(newest_run)/meta.json" \
   '.end == "environment" and .exit == 75'
+retry_run="$(newest_run)"
+( . "$LIB_DIR/common.sh" && task_runs_json "$(jq -r .task "$retry_run/meta.json")" ) | jq -e '
+  last | .end == "environment" and .failed == null and
+  .interrupted_retries == [{attempt: 1, end: "stopped", exit: 143}]' ||
+  fail_setup "the history must show the interruption without replacing the prior outcome"
+retry_lack="$(. "$LIB_DIR/common.sh" && autotests_lack "$retry_run" "$(jq -r .task_file "$retry_run/meta.json")" \
+  "$(jq -r .diff_from "$retry_run/meta.json")")"
+holds "an interrupted retry gives no delivery pass" test -n "$retry_lack"
 rm -f "$WORK/reviewer-ran"
 : >"$WORK/a-file"
 DEVICE_LOCK_DIR="$WORK/a-file/devices" held_review "$repository" "$WORK/run.log" --again
@@ -9503,6 +9554,12 @@ holds "missing settings recover the entire profile" cmp "$WORK/delivery-away.jso
 (
   cd "$whole" || exit 1
   s=.claude/settings.json
+  jq '.permissions.allow |= map(select(contains("device.sh") or . == "Bash(git push:*)" | not))' \
+    "$WORK/delivery-first.json" >"$s"
+  if python3 "$LIB_DIR/permissions.py" --install; then exit 1; fi
+  jq -e '(.permissions.allow | index("Bash(git push:*)") == null) and
+    (.permissions.allow | map(select(contains("device.sh"))) | length == 2)' "$s" || exit 1
+  cp "$WORK/delivery-first.json" "$s" || exit 1
   git commit -qm "Verify the delivery settings" -- "$s" || exit 1
   jq '.permissions.allow -= ["Bash(git push:*)"]' "$WORK/delivery-first.json" >"$s"
   cp "$s" "$WORK/revoked.json"
@@ -9515,6 +9572,12 @@ holds "missing settings recover the entire profile" cmp "$WORK/delivery-away.jso
     jq -e '(.permissions.allow | index("Bash(git push:*)") == null) and
       (.permissions.allow | map(select(contains("device.sh"))) | length == 2)' "$s" || exit 1
   done
+  jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/revoked.json" >"$s"
+  git commit -qm "Remove a delivery grant" -- "$s" || exit 1
+  if python3 "$LIB_DIR/permissions.py" --install; then exit 1; fi
+  jq -e '(.permissions.allow | index("Bash(git push:*)") == null) and
+    (.permissions.allow | map(select(contains("device.sh"))) | length == 2)' "$s" || exit 1
+  cp "$WORK/delivery-first.json" "$s" && git commit -qm "Restore test profile" -- "$s" || exit 1
   jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/delivery-first.json" >"$s"
   git add -f "$s" && cp "$WORK/delivery-first.json" "$s" || exit 1
   if python3 "$LIB_DIR/permissions.py" --refresh; then exit 1; fi

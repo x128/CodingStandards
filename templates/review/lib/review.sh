@@ -591,6 +591,12 @@ record_review() {
 end_run() {
   local code=$? posted
   trap - EXIT
+  if [ "$END" = stopped ]; then
+    record_end "$code"
+    turn loop "review stopped before verification. Run review.sh again when ready"
+    say_next_step "$code"
+    exit "$code"
+  fi
   record_review "$code"
   say_what_repeats
   if [ -f "$RUN_DIR/quota" ]; then

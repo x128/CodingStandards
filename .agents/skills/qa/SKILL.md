@@ -105,14 +105,13 @@ they check: it holds no merge and proves no failure fixed. An item that a tool o
 being checked is not checked, never after the merge, and a case of `qa/test-cases.md` is never put
 off: it is what the user sees in the app.
 
-Share compatible builds. Lease only for device checks. Parallelize separate copies and devices,
-serialize shared build trees or devices. Run `CodingStandards/templates/review/lib/device.sh`
-directly. Give testers one UDID per worktree from
-`device.sh take ios --simulator <device-type-id> <runtime-id>`. Use the same `REVIEW_IOS_SLOTS`
-across the host (default 2). Count outside devices. Take any free slot. On timeout report the gap
-and continue other work. For clean starts uninstall the app, clear test data and verify. Preserve
-upgrade state. Use XCUITest and simctl unattended. Interactive attachment requires a request and may
-need consent.
+Share compatible builds. Run checks in parallel on separate copies and devices. Serialize access
+to shared build trees and devices. Lease only during device checks. Run
+`CodingStandards/templates/review/lib/device.sh` directly. Give each worktree one UDID via
+`device.sh take ios --simulator <device-type-id> <runtime-id>`. Host-wide `REVIEW_IOS_SLOTS`
+(default 2) includes outside devices. Use any free slot. On timeout report the gap and move on.
+For clean starts uninstall, clear test data and verify. Preserve upgrade state. Use XCUITest and
+simctl unattended. Attach interactively only on request, with consent if needed.
 
 For exclusive use release targeted leases, then `device.sh take <platform>` and
 `device.sh boot ios <udid>` or `device.sh boot android <avd> <port>`. Renew before expiry. Reuse
@@ -121,12 +120,14 @@ simulators. Only the creating checkout can delete stopped temporary simulators f
 Leave unverified legacy records untouched.
 
 Never shut down directly. Restart your own launch with `device.sh off ios <udid>` or
-`device.sh off android android <serial>` alone, then repeat take or boot. If unsure, check
-`device.sh status` and take another slot.
+`device.sh off android android <serial>` alone, then repeat take or boot. Unsure whose launch?
+Check `device.sh status` and leave it running.
 
-Record each process in its launching shell (`stop.sh --started $!`). End it with `stop.sh`. The last
-tester restores settings (network, permissions, appearance, text size, rotation) and runs
-`device.sh release <platform>` to shut down owned devices or cancel this copy’s wait.
+Register processes in the launching shell (`stop.sh --started $!`). End them with `stop.sh`.
+Before handoff restore settings you changed (network, permissions, appearance, text size, rotation).
+After the last check use `device.sh release <platform>` to stop owned devices or cancel this copy’s
+wait. After an outside restart release the stale lease before taking another slot. Leave the new
+launch running.
 
 **A device of the user's own**, not one the project keeps for checks, is theirs: installing,
 recording and driving each need their yes, given for a term — this once, this session, today — that

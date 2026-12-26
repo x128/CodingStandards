@@ -347,6 +347,13 @@ say_tries_stop() {
   esac
 }
 
+set_aside_report() {
+  if [ -f "$1/e2e.json" ]; then
+    mv "$1/e2e.json" "$1/interrupted-e2e.json" ||
+      echo "Cannot set aside the interrupted test report" >&2
+  fi
+}
+
 finish_retry() {
   local code=$?
   trap - EXIT
@@ -354,10 +361,7 @@ finish_retry() {
   rmdir "$retry_record" 2>/dev/null
   if [ "$END" = stopped ]; then
     # Only the retry stopped. Keep the prior failure and its exit code as the run's result.
-    if [ -f "$TRY_DIR/e2e.json" ]; then
-      mv "$TRY_DIR/e2e.json" "$TRY_DIR/interrupted-e2e.json" ||
-        echo "Cannot set aside the interrupted test report" >&2
-    fi
+    set_aside_report "$TRY_DIR"
     jq -n --argjson exit "$code" '{end: "stopped", exit: $exit}' >"$TRY_DIR/interrupted.json"
     turn loop "retry stopped before verification. The previous result stands. Run autotests.sh again"
   fi
@@ -380,8 +384,13 @@ if [ -n "$REPEAT" ]; then
     }
   fi
   TRY=$(( $(ls "$REPEAT/e2e-again" 2>/dev/null | grep -E '^[0-9]+$' | sort -n | tail -1) + 1 ))
-  TRY_DIR="$REPEAT/e2e-again/$TRY"
-  mkdir -p "$TRY_DIR" || exit 1
+  mkdir -p "$REPEAT/e2e-again" || exit 1
+  while :; do
+    TRY_DIR="$REPEAT/e2e-again/$TRY"
+    mkdir "$TRY_DIR" 2>/dev/null && break
+    [ -d "$TRY_DIR" ] || { echo "Cannot reserve $TRY_DIR" >&2; exit 1; }
+    TRY=$((TRY + 1))
+  done
   if [ "$PAST_LIMIT" = true ]; then
     jq -n --arg stop "$TRIES_STOP" --arg whose "$TRIES_WHOSE" --arg because "$BECAUSE" \
       '{time: now, stop: $stop, whose: $whose,
@@ -434,6 +443,7 @@ start_run autotests "$(jq -n --arg paths "$PATHS" '{paths: $paths, gates: null}'
 end_run() {
   CODE=$?
   trap - EXIT
+  if [ "$END" = stopped ]; then set_aside_report "$RUN_DIR"; fi
   record_end "$CODE"
   if [ "$END" = stopped ]; then
     turn loop "autotests stopped before verification. Run autotests.sh again when ready"

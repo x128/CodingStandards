@@ -679,12 +679,8 @@ register_running() {
     exit 1
   fi
   # A run that is stopped ends by its own way out, as stopped: its end is recorded so.
-  if [ "$1" = autotests ]; then
-    trap 'END=stopped; exit 143' TERM
-    trap 'END=stopped; exit 130' INT
-  else
-    trap 'exit 143' TERM
-  fi
+  trap 'END=stopped; exit 143' TERM
+  trap 'END=stopped; exit 130' INT
 }
 
 # in_meta <run> <options of jq> <filter>: changes the record of a run.
