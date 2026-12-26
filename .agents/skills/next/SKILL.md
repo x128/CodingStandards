@@ -78,6 +78,9 @@ Use scripts in `CodingStandards/templates/review/lib/`.
    links (`links`, task IDs). Supply `failures` with task, head, test, critical, reason, fix and
    followup. For unknown ownership list possible tasks in `candidates`. Supply `followups` by ID
    with open flag and acceptance test IDs. Use the result to route work to individual PRs.
+   Use full commit IDs. The decision follows each task across worktrees. After a repair or changed
+   evidence rerun the decision for affected tasks. For each shared failure record the test ID as
+   `- Acceptance: <test>` in the open follow-up. Publication checks it and the PR reference.
    Review still requires current evidence for that task. Record the
    agreed severity and reason. Return only the task with a critical failure for repair. For a
    confirmed noncritical failure with a known fix, open a small follow-up before merging. Include

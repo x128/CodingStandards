@@ -604,7 +604,23 @@ OTHER_TASKS="$(other_tasks_on "refs/remotes/$REMOTE/$BASE" "$TASK_ID")"
 "that task's pull request goes first, then run publish.sh --$MODE again"
 
 check_test_transfers() {
-  local body
+  local body joint
+  joint="$(joint_result "$TASK_ID")" || waiting "cannot read joint test decisions"
+  if [ "$joint" != null ]; then
+    jq -e --arg task "$TASK_ID" --arg head "$HEAD_COMMIT" \
+      '.task==$task and .head==$head and .action=="review"' <<<"$joint" >/dev/null ||
+      waiting "joint checks require repair or updated evidence for $TASK_ID"
+    if jq -e '.failures|length>0' <<<"$joint" >/dev/null; then
+      body="$(gh pr view "$PR_URL" --repo "$REPOSITORY" --json body --jq .body)" ||
+        waiting "cannot read joint follow-ups"
+      jq -e --arg body "$body" --argjson receipts "$(tracker_tasks receipts)" '
+        all(.failures[]; . as $row |
+          $row.critical==false and
+          ($receipts|index($row.followup+" - Acceptance: "+$row.test))!=null and
+          ($body|split("\n")|index("- Follow-up: "+$row.followup+" "+$row.test))!=null)
+        ' <<<"$joint" >/dev/null || waiting "missing open joint follow-up or PR reference"
+    fi
+  fi
   if json_holds '.status=="red"' "$(run_e2e_record "$RUN")"; then
     body="$(gh pr view "$PR_URL" --repo "$REPOSITORY" --json body --jq .body)" ||
       waiting "could not verify the follow-up in the pull request"

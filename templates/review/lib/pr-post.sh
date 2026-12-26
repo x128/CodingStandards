@@ -595,7 +595,9 @@ post_qa_status() {
 # ---------------------------------------------------------------------------
 
 write_body() {
-  local runs qa_records qa_asks later waiting times run moves='[]'
+  local joint links runs qa_records qa_asks later waiting times run moves='[]'
+  joint="$(joint_result "$TASK_ID")" || return 1
+  links="$(joint_links "$joint")" || return 1
   if [ -n "$PR_URL" ]; then
     run="$(review_runs_on "$TASK_ID" "$PR_URL" | tail -1)"
     if [ -n "$run" ] && e2e_transfers "$run" >/dev/null; then
@@ -623,7 +625,7 @@ write_body() {
   times="$(stage_times "$TASK_ID" "$(task_landed_at "$TASK_ID")")" || return 1
   times="$(times_table "$times")" || return 1
   squash_trailers "$TASK_FILE" "$PR_URL" >"$SCRATCH/trailers" || return 1
-  jq -nr --slurpfile task "$TASK_FILE" --argjson moves "$moves" \
+  jq -nr --slurpfile task "$TASK_FILE" --arg links "$links" --argjson moves "$moves" \
          --argjson runs "$runs" --argjson qa "$qa_records" \
          --argjson asks "$qa_asks" --arg asked "$(turn_words user:what-should-be)" \
          --arg times "$times" \
@@ -642,6 +644,7 @@ write_body() {
       "### Scope",
       ([$task.scope[]? | "`\(.)`"] | join(", ")),
       "",
+      (if $links!="" then $links else empty end),
       ($moves[] | "- Follow-up: \(.followup) \(.platform) \(.test)"),
       "### Review runs",
       (if $runs == [] then "None yet."

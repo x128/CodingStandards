@@ -3273,6 +3273,19 @@ run_reviewed_this_tree() {
 #    A change that reached none of E2E_PATHS ran no test (e2e-gate.sh unreached): its record
 #    holds while the tree and E2E_PATHS are as the review found them. So does the record of a
 #    pass that was kept, since only documents had changed after it (`kept`, e2e-gate.sh).
+# Shared across the worktrees of this repository, scoped to one task and tested head.
+joint_result() {
+  local root
+  root="$(git rev-parse --git-common-dir)" || return 1
+  if [ ! -d "$root/joint-results" ]; then echo null; return; fi
+  python3 "$LIB_DIR/batch_decisions.py" read "$root/joint-results" "$1"
+}
+
+joint_links() {
+  jq -r '.failures[]? | select(.critical==false and .followup!=null)
+    | "- Follow-up: \(.followup) \(.test)"' <<<"$1"
+}
+
 # Verify each failed test separately. This does not change the recorded result.
 # A caller checking publication supplies the actual PR body as the second argument.
 e2e_transfers() {

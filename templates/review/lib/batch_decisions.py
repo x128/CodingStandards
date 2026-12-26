@@ -1,5 +1,9 @@
 """Route joint test results to task worktrees. Never authorize publication."""
+import hashlib
 import json
+import os
+from pathlib import Path
+import tempfile
 import sys
 
 
@@ -31,12 +35,13 @@ def decisions(tasks, failures, followups):
         task = tasks[owner]
         target = failure.get("followup")
         if (owner not in ready or failure.get("head") != task["head"]
-                or not named(test) or not named(failure.get("reason"))):
+                or not named(test)):
             reasons[owner].append(f"unverified: {test}")
         elif failure.get("critical") is True:
             repair.add(owner)
             reasons[owner].append(f"critical: {test}")
-        elif not (failure.get("critical") is False and named(failure.get("fix"))
+        elif not (failure.get("critical") is False and named(failure.get("reason"))
+                  and named(failure.get("fix"))
                   and named(target) and target not in tasks
                   and target in task.get("links", [])
                   and followups.get(target, {}).get("open") is True
@@ -55,8 +60,30 @@ def decisions(tasks, failures, followups):
                       reasons=reasons[key]) for key in tasks}
 
 
-if __name__ == "__main__":
-    with open(sys.argv[1]) as source:
-        report = json.load(source)
+def receipt(root, task):
+    return root / hashlib.sha256(task.encode()).hexdigest()
+
+
+def record(root, report):
     result = decisions(report["tasks"], report["failures"], report["followups"])
+    root.mkdir(exist_ok=True)
+    for task, decision in result.items():
+        rows = [row for row in report["failures"] if row.get("task") == task]
+        data = dict(task=task, head=report["tasks"][task]["head"], failures=rows, **decision)
+        with tempfile.NamedTemporaryFile(mode="w", dir=root, delete=False) as out:
+            json.dump(data, out)
+        os.replace(out.name, receipt(root, task))
     print(json.dumps(dict(decisions=result, failures=report["failures"]), indent=2))
+
+
+if __name__ == "__main__":
+    command, folder, key = sys.argv[1:]
+    root = Path(folder)
+    if command == "decide":
+        with open(key) as source:
+            record(root, json.load(source))
+    elif command == "read":
+        path = receipt(root, key)
+        print(path.read_text() if path.exists() else "null")
+    else:
+        sys.exit("unknown batch command")

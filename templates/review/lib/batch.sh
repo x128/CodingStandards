@@ -9,7 +9,8 @@ names_next_step
 
 # batch.sh decide <joint-report.json> routes work only. Every PR keeps its own checks.
 if [ "${1:-}" = decide ]; then
-  exec python3 "$LIB_DIR/batch_decisions.py" "${2:?provide the joint report}"
+  exec python3 "$LIB_DIR/batch_decisions.py" decide \
+    "$(git rev-parse --git-common-dir)/joint-results" "${2:?provide the joint report}"
 fi
 
 config=.review/land.conf
