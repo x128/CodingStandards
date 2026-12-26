@@ -11,6 +11,18 @@ def named(value):
     return isinstance(value, str) and bool(value.strip())
 
 
+def affected(tasks, failure):
+    owner = failure.get("task")
+    if owner in tasks:
+        return {owner}
+    candidates = failure.get("candidates")
+    if isinstance(candidates, list) and all(named(key) for key in candidates):
+        overlap = tasks.keys() & set(candidates)
+        if overlap:
+            return overlap
+    return tasks.keys()
+
+
 def decisions(tasks, failures, followups):
     ready = set()
     repair = set()
@@ -26,10 +38,7 @@ def decisions(tasks, failures, followups):
         owner = failure.get("task")
         test = failure.get("test")
         if owner not in tasks:
-            candidates = failure.get("candidates")
-            if not candidates or not set(candidates) <= tasks.keys():
-                candidates = tasks
-            for key in candidates:
+            for key in affected(tasks, failure):
                 reasons[key].append(f"unattributed: {test}")
             continue
         task = tasks[owner]
@@ -112,10 +121,7 @@ def record(root, report):
     pending = {}
     heads = {key: value["head"] for key, value in tasks.items()}
     for task, details in tasks.items():
-        rows = [row for row in failures
-                if row.get("task") == task or (row.get("task") not in tasks and
-                    (not row.get("candidates") or task in row["candidates"]
-                     or not set(row["candidates"]) <= tasks.keys()))]
+        rows = [row for row in failures if task in affected(tasks, row)]
         by_task[task] = rows
         pending[task] = {row["test"]: heads for row in rows
                          if row.get("task") not in tasks and named(row.get("test"))}

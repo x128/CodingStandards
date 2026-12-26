@@ -957,6 +957,8 @@ decide() {
  echo "PASS $1 -> $2"
 }
 decide . 'repair review review hold'
+decide '.failures[0]={test:"one",candidates:["A","omitted"]}' 'hold review review hold'
+decide '.failures[0]={test:"one",candidates:["unknown"]}' 'hold hold hold hold'
 decide '.failures[0]={test:"one",candidates:["A","B"]}' 'hold hold review hold'
 decide '.tasks.B.rechecked=[]' 'repair review review hold'
 decide '.failures[0]={test:"one",candidates:["A","B"]}' 'hold hold review hold'
