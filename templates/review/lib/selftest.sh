@@ -2325,10 +2325,12 @@ for i, kind in enumerate(os.environ["STREAM"]):
         continue
     if kind == "U":
         reason = "Unable to launch application 'example.demo'"
-        print(f"[worker 3] Demo.swift:20:4: error: {name} : {reason}")
+        print(f"[worker 3] /tmp/Test Suite/Demo.swift:20:4: error: {name} : {reason}")
         print(f"[worker 3] Test Case '{name}' failed (0.03 seconds).", flush=True)
         continue
     if kind == "Q":
+        print(f"[previous run] Demo.swift:12: error: {name} : {reason}")
+        print(f"archived /tmp/Test.swift:10: error: {name} : {reason}")
         print(f"[previous run] error: {name} : {reason}")
         print(f"warning: previous run: error: {name} : {reason}")
         print(f"Test Case '{name}' failed (0.03 seconds).", flush=True)

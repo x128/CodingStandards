@@ -72,7 +72,9 @@ class LaunchFailures:
         rb"^\s*(?:\d{4}-\d{2}-\d{2}[T ])?\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\s+")
     worker = re.compile(
         rb"^\[(?:\d+(?:/\d+)?|(?:worker|runner|device)[- :#]+[\w.-]+)\]\s+", re.I)
-    diagnostic = re.compile(rb"^(?:[^:]+:\d+(?::\d+)?: )?error: (.+)$")
+    # A location is a source path, not arbitrary text in front of an error.
+    diagnostic = re.compile(
+        rb"^(?:(?:/[^:]+|(?:\.{1,2}/)?[\w.-][^:\s]*):\d+(?::\d+)?: )?error: (.+)$")
     outcome = re.compile(rb"^Test [Cc]ase '(.+)' (started|passed|failed|skipped)\b")
 
     def __init__(self):
