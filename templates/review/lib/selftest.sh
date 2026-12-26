@@ -10208,17 +10208,23 @@ for case in ("success", "failed", "lost", "below", "changed"):
                 assert case in ("success", "lost") and pr["merged"]
             assert len(writes) == int(case not in ("below", "changed"))
 
-with patch.object(stack, "output", return_value='{"headRefOid":"new","baseRefName":"main"}'), \
-        patch.object(subprocess, "run"), patch.object(stack, "rev", return_value="merged"), \
+def rebased(*args):
+    if args[0] == "gh":
+        return '{"headRefOid":"new","baseRefName":"main"}'
+    assert args == ("git", "merge-base", "merged", "new")
+    return ancestor
+
+with patch.object(stack, "output", rebased), \
+        patch.object(subprocess, "run"), patch.object(stack, "rev", return_value="middle"), \
         patch.object(stack, "pull", return_value=("branch", True)), patch.object(stack, "tree") as tree:
-    for same in (True, False):
+    for ancestor, same in (("merged", True), ("merged", False), ("unrelated", True)):
         tree.side_effect = ["reviewed", "reviewed" if same else "other"]
         try:
             new = stack.retargeted("remote", "6", "main", "branch", "old", "merged", True)
         except SystemExit:
-            assert not same
+            assert not same or ancestor != "merged"
         else:
-            assert same and new == "new"
+            assert same and ancestor == "merged" and new == "new"
 PYTHON
   holds "cases that stay wrong, a gain of none and a broken neighbour fail" python3 -c "
 import sys; sys.path.insert(0, '$lib/../../../tools/evals'); from unseen import judge

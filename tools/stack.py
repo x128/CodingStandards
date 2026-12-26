@@ -224,7 +224,7 @@ def retargeted(url, number, branch, name, old, merged, checks):
         new = info["headRefOid"]
         if new != old and info["baseRefName"] == branch:
             subprocess.run(["git", "fetch", "-q", url, new], cwd=ROOT, check=True)
-            require(rev(new + "^") == merged and tree(new) == tree(old),
+            require(output("git", "merge-base", merged, new) == merged and tree(new) == tree(old),
                     "The retargeted PR does not match the reviewed change")
             require(pull(number, new, branch, expected_checks=checks)[0] == name, "Branch changed")
             return new
