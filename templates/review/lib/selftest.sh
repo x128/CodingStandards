@@ -2266,17 +2266,28 @@ if [ "$*" = "simctl list devices -j" ]; then
   fi
   state=Shutdown
   [ ! -e "$DEVICE_LOG.booted" ] || state=Booted
-  name=$(cat "$DEVICE_LOG.created" 2>/dev/null || :)
-  jq -n --arg state "$state" --arg name "$name" '{devices:{ios:([range(3)|{udid:("00000000-0000-0000-0000-00000000000"+tostring),isAvailable:true,
+  jq -n --arg state "$state" --arg first "$(cat "$DEVICE_LOG.created" 2>/dev/null || :)" \
+    --arg second "$(cat "$DEVICE_LOG.second" 2>/dev/null || :)" \
+    '{devices:{ios:([range(3)|{udid:("00000000-0000-0000-0000-00000000000"+tostring),isAvailable:true,
     lastBootedAt:"fixture",state:(if .==0 then $state else "Booted" end)}] +
-    (if $name=="" then [] else [{udid:"00000000-0000-0000-0000-000000000003",isAvailable:true,
-      name:$name,deviceTypeIdentifier:"phone",state:"Shutdown"}] end))}}'
+    [[$first,$second]|to_entries[]|select(.value!="")|
+      {udid:("00000000-0000-0000-0000-00000000000"+((.key+3)|tostring)),isAvailable:true,
+       name:.value,deviceTypeIdentifier:"phone",state:"Shutdown"}])}}'
 elif [ "$2" = create ]; then
-  echo "$3" >"$DEVICE_LOG.created"
-  echo 00000000-0000-0000-0000-000000000003
+  if [ -f "$DEVICE_LOG.created" ]; then
+    echo "$3" >"$DEVICE_LOG.second"
+    echo 00000000-0000-0000-0000-000000000004
+  else
+    echo "$3" >"$DEVICE_LOG.created"
+    echo 00000000-0000-0000-0000-000000000003
+  fi
 elif [ "$2" = delete ]; then
   [ ! -f "$DEVICE_LOG.fail-delete" ] || exit 1
-  rm -f "$DEVICE_LOG.created"
+  case "$3" in
+    *003) rm -f "$DEVICE_LOG.created" ;;
+    *004) rm -f "$DEVICE_LOG.second" ;;
+    *) exit 1 ;;
+  esac
 elif [ "$2" = boot ]; then
   touch "$DEVICE_LOG.booted"
 elif [ "$2" = shutdown ]; then
@@ -2629,6 +2640,7 @@ mkdir "$WORK/no-ps" && printf '#!/bin/sh\nexit 126\n' >"$WORK/no-ps/ps" &&
 for request in manual targeted gate; do
   log="$WORK/no-ps/$request.log"
   (
+    unset CODEX_SESSION_ID CODEX_THREAD_ID CLAUDE_CODE_SESSION_ID
     export PATH="$WORK/no-ps:$PATH" DEVICE_LOCK_DIR="$WORK/no-ps/holds"
     case "$request" in
       manual) device "$repository" "$log" take android ;;
@@ -2748,12 +2760,25 @@ holds "an ended test cannot use an unlocked marker" test "$?" -ne 0
 REVIEW_RUN_LEASE=ios.run.ended python3 "$LIB_DIR/simulators.py" "$ended" release
 holds "an ended test cannot explicitly release the lease" test "$?" -ne 0
 (
-  exec 9>"$ended/ios.run.ended"
-  python3 -c 'import fcntl; fcntl.flock(9,fcntl.LOCK_EX)' || exit 1
-  export REVIEW_RUN_LEASE=ios.run.ended DEVICE_LOCK_DIR="$ended"
+  marker=ios.run.ended
+  exec 9<"$ended/$marker"
+  python3 -c 'import fcntl, hashlib, os
+fcntl.flock(9, fcntl.LOCK_EX)
+os.lseek(9, 123, os.SEEK_SET)
+print(hashlib.sha256(b"123").hexdigest())' >"$ended/identity" || exit 1
+  jq --arg id "$own" --arg digest "$(cat "$ended/identity")" '.[$id].descriptor=$digest' \
+    "$ended/simulators.json" >"$ended/new" && mv "$ended/new" "$ended/simulators.json" || exit 1
+  export REVIEW_RUN_LEASE="$marker" DEVICE_LOCK_DIR="$ended"
   device "$repository" "$ended/valid" booted ios ios "$own" || exit 1
-  if device "$repository" "$ended/reopened" off ios "$own" 9<"$ended/ios.run.ended"; then exit 1; fi
+  if device "$repository" "$ended/reopened" off ios "$own" 9<"$ended/$marker"; then exit 1; fi
   if device "$repository" "$ended/no-fd" off ios "$own" 9>&-; then exit 1; fi
+  exec 9>&-
+  exec 9<>"$ended/$marker"
+  python3 -c 'import fcntl; fcntl.flock(9,fcntl.LOCK_EX)' || exit 1
+  if device "$repository" "$ended/relocked" off ios "$own"; then exit 1; fi
+  python3 -c 'import os; os.lseek(9, 456, os.SEEK_SET)' || exit 1
+  if device "$repository" "$ended/foreign" release ios; then exit 1; fi
+  if device "$repository" "$ended/changed" off ios "$own"; then exit 1; fi
   cmp "$leases/devices" "$ended/devices"
 ) || fail_setup "only the gate inherits the locked marker"
 holds "the watcher alone owns cleanup" cmp "$leases/devices" "$ended/devices"
@@ -2792,8 +2817,16 @@ for action in booted off; do
 done
 holds "the replacement stays running" jq -e '.[0].state=="Booted"' "$leases/devices"
 mv "$leases/original" "$leases/devices" || fail_setup "restore simulator launch"
+CODEX_SESSION_ID=other take_simulator "$repository" 45
+holds "a second session cannot extend this copy's lease" test "$?" -eq 75
+CODEX_SESSION_ID=other leased "$repository" "$leases/off" off ios "$own"
+holds "a second session cannot stop this copy's simulator" test "$?" -eq 1
+CODEX_SESSION_ID=other leased "$repository" "$leases/release" release ios
+holds "a second session cannot release this copy's simulator" test "$?" -eq 1
 holds "the owner can stop its leased simulator" leased "$repository" "$leases/off" off ios "$own"
 holds "only that device stopped" jq -e 'map(.state)==["Shutdown","Booted"]' "$leases/devices"
+CODEX_SESSION_ID=other take_simulator "$repository" 5
+holds "a second session cannot restart it" test "$?" -eq 75
 holds "renewal restarts the same simulator" take_simulator "$repository" 5
 holds "both are running again" jq -e 'map(.state)==["Booted","Booted"]' "$leases/devices"
 holds "the first copy can renew at capacity" take_simulator "$repository" 15
@@ -2890,6 +2923,13 @@ device "$repository" "$WORK/device-booted.log" boot android Test 5558
 device "$repository" "$WORK/device-booted.log" booted android android emulator-5558
 check "device.sh booted records a device this copy booted" 0 \
   "── android: emulator-5558 is recorded as booted by this copy" $? "$WORK/device-booted.log"
+for action in booted off; do
+  CODEX_SESSION_ID=other device "$repository" "$WORK/foreign.log" "$action" android android emulator-5558
+  holds "a second session cannot use $action on this platform hold" test "$?" -ne 0
+done
+CODEX_SESSION_ID=other device "$repository" "$WORK/foreign.log" release android
+holds "a second session cannot release this platform" test "$?" -ne 0
+holds "the first session still has its device" test -s "$WORK/device.log.emulator-5558"
 cp "$WORK/device.log.emulator-5558" "$WORK/first-tag"
 echo 00000000000000000000000000000000 >"$WORK/device.log.emulator-5558"
 device "$repository" "$WORK/device-off.log" off android android emulator-5558
@@ -3047,6 +3087,9 @@ start_take "$copy" "$WORK/device-take-copy.log"
 other_take_pid=$!
 waits_in "$WORK/device-take.log" "$take_pid" && waits_in "$WORK/device-take-copy.log" "$other_take_pid" \
   || fail_setup "the takes that wait for a held platform"
+CODEX_SESSION_ID=other device "$repository" "$WORK/foreign.log" release android
+holds "a second session cannot cancel a queued request" test "$?" -ne 0
+holds "the first session still waits" kill -0 "$take_pid"
 device "$repository" "$WORK/device-release.log" release android
 check "device.sh release ends the take of its copy that still waits" 0 \
   "── android: the take of this copy that waited for it is ended (process " $? \
@@ -3074,7 +3117,9 @@ start_take "$repository" "$WORK/device-take.log"
 take_pid=$!
 waits_in "$WORK/device-take.log" "$take_pid" || fail_setup "the take of a second tester that waits"
 checkout="$(cd "$repository" && python3 "$LIB_DIR/simulators.py" "$holds" checkout)" || fail_setup "checkout identity"
-jq -n --argjson checkout "$checkout" --arg root "$repository" '{pid: 1, pid_started: "", root: $root, checkout: $checkout, who: "a check by hand",
+session="$(jq -ce '.session' "$holds"/android.waiting.*)" || fail_setup "waiting session"
+jq -n --argjson checkout "$checkout" --argjson session "$session" --arg root "$repository" \
+  '{pid: 1, pid_started: "", root: $root, checkout: $checkout, session: $session, who: "a check by hand",
     kind: "agent", since: (now | floor), until: ((now | floor) + 600)}' \
   >"$holds/android.lock/holder.new" \
   && mv "$holds/android.lock/holder.new" "$holds/android.lock/holder" \
@@ -3135,9 +3180,30 @@ else
   echo "FAIL  and makes no hold: $holds/android.lock is there"
   FAILURES=$((FAILURES + 1))
 fi
-device "$repository" "$WORK/device-booted.log" boot android Test 5560
-device "$repository" "$WORK/device-off.log" off android android emulator-5560
-check "and switches a device off with no hold" 0 "── android: switched off emulator-5560" $? \
+CODEX_SESSION_ID=owner device "$repository" "$WORK/creator.log" create ios phone ios
+holds "a session creates its temporary simulator without a platform hold" test "$?" -eq 0
+CODEX_SESSION_ID=other device "$repository" "$WORK/foreign.log" boot ios 00000000-0000-0000-0000-000000000003
+check "a second session cannot boot the temporary device" 1 "belongs to another session" $? "$WORK/foreign.log"
+CODEX_SESSION_ID=other device "$repository" "$WORK/foreign.log" delete ios
+holds "a second session cannot delete that simulator" test "$?" -ne 0
+CODEX_SESSION_ID=other device "$repository" "$WORK/foreign.log" create ios phone ios
+holds "a second session can create its own simulator" test "$?" -eq 0
+CODEX_SESSION_ID=owner device "$repository" "$WORK/creator.log" delete ios
+check "the creating session can still delete it" 0 "── ios: deleted" $? "$WORK/creator.log"
+CODEX_SESSION_ID=other device "$repository" "$WORK/foreign.log" created ios 00000000-0000-0000-0000-000000000004
+holds "the second session retains its creation record" test "$?" -eq 0
+CODEX_SESSION_ID=owner device "$repository" "$WORK/foreign.log" boot ios 00000000-0000-0000-0000-000000000004
+check "deleting one device does not grant access to the other" 1 "belongs to another session" $? "$WORK/foreign.log"
+CODEX_SESSION_ID=other device "$repository" "$WORK/foreign.log" delete ios
+check "the second session deletes its own simulator" 0 "── ios: deleted" $? "$WORK/foreign.log"
+CODEX_SESSION_ID=owner device "$repository" "$WORK/device-booted.log" boot android Test 5560
+CODEX_SESSION_ID=other device "$repository" "$WORK/device-off.log" off android android emulator-5560
+check "another session in this copy cannot switch it off" 1 "stale launch record" $? \
+  "$WORK/device-off.log"
+CODEX_SESSION_ID=other device "$repository" "$WORK/device-off.log" release android
+check "nor can another session release it" 1 "stale launch record" $? "$WORK/device-off.log"
+CODEX_SESSION_ID=owner device "$repository" "$WORK/device-off.log" off android android emulator-5560
+check "and the launching session switches a device off with no hold" 0 "── android: switched off emulator-5560" $? \
   "$WORK/device-off.log"
 rm -f "$WORK/device.log.before" "$WORK/reviewer-ran"
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
