@@ -7,7 +7,7 @@ import signal
 import sys
 import time
 
-from device_time import LaunchFailures, save_interruption
+from device_time import LaunchFailures, final_result, save_interruption, selected_device
 
 
 def destination(line):
@@ -31,23 +31,6 @@ def destination(line):
     return selected_device(args) or ""
 
 
-def selected_device(args):
-    targets = [device_name(args[i+1]) if i+1 < len(args) else None
-               for i, flag in enumerate(args) if flag == "-destination"]
-    targets = list(dict.fromkeys(targets))
-    if len(targets) > 1:
-        return "iOS candidates: " + ", ".join(t or "unknown" for t in targets)
-    return targets[0] if targets else None
-
-
-def device_name(spec):
-    fields = {}
-    for part in spec.split(","):
-        key, _, value = part.partition("=")
-        fields[key.strip()] = value.strip()
-    return fields.get("id") or fields.get("name")
-
-
 def watch(parent, pid, base, device, timeout):
     deadline = time.monotonic() + timeout if timeout else None
     marker = base.with_suffix(".launch-failure")
@@ -56,6 +39,7 @@ def watch(parent, pid, base, device, timeout):
     candidates = None
     single = None
     incomplete = b""
+    last_output = time.monotonic()
     with base.with_suffix(".log").open("rb") as stream:
         while os.getppid() == parent and parent != 1:
             # The parent removes .go after wait. Drain final output before returning.
@@ -63,8 +47,12 @@ def watch(parent, pid, base, device, timeout):
             data = stream.read(65536)
             lines = (incomplete + data).split(b"\n")
             incomplete = lines.pop()[-4096:]
-            if finished and not data and incomplete:
+            if data:
+                last_output = time.monotonic()
+            elif incomplete and (finished or (final_result.search(incomplete)
+                                 and time.monotonic() - last_output >= min(.5, timeout / 2 if timeout else .5))):
                 lines.append(incomplete)
+                incomplete = b""
             for line in lines:
                 parsed = cases.parse_prefix(line)
                 selected = destination(parsed[0])
@@ -72,10 +60,11 @@ def watch(parent, pid, base, device, timeout):
                     candidates = selected if selected.startswith("iOS candidates: ") else None
                     single = None if candidates else selected
                     cases.reset()
-                cases.observe(line, held=device or single, parsed=parsed)
+                hint = None if candidates else single or device
+                cases.observe(line, held=hint, parsed=parsed)
                 if cases.streak >= cases.limit:
                     try:
-                        label = cases.affected_device(device or single, candidates)
+                        label = cases.affected_device(hint, candidates)
                         save_interruption(marker, label, cases.reason(), cases.completed)
                     except FileExistsError:
                         pass  # The timed runner supplied its own device ID and results.

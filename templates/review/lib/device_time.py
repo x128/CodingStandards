@@ -71,6 +71,31 @@ def save_interruption(marker, device, reason, cases):
         os.link(record.name, marker)
 
 
+# Wait for the rest of a split write before accepting an outcome without a newline.
+# A decimal point inside a duration is not a terminator. Decorations still end a
+# case timeout, but only LaunchFailures can confirm a launch failure.
+final_result = re.compile(
+    rb"Test [Cc]ase '.+' (?:passed|failed|skipped)(?: on '.+')?"
+    rb"(?: \([0-9]+(?:\.[0-9]+)? seconds?\))?(?:\.? (?!\([0-9]+\.\s*$).+)?\.\s*$")
+
+
+def selected_device(args):
+    targets = [device_name(args[i+1]) if i+1 < len(args) else None
+               for i, flag in enumerate(args) if flag == "-destination"]
+    targets = list(dict.fromkeys(targets))
+    if len(targets) > 1:
+        return "iOS candidates: " + ", ".join(t or "unknown" for t in targets)
+    return targets[0] if targets else None
+
+
+def device_name(spec):
+    fields = {}
+    for part in spec.split(","):
+        key, _, value = part.partition("=")
+        fields[key.strip()] = value.strip()
+    return fields.get("id") or fields.get("name")
+
+
 class LaunchFailures:
     """Count failed XCTest cases, never log lines or generic test timeouts."""
     limit = 3
@@ -85,10 +110,32 @@ class LaunchFailures:
         rb"^\s*(?:\d{4}-\d{2}-\d{2}[T ])?\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\s+")
     worker = re.compile(
         rb"^\[(?:\d+(?:/\d+)?|(?:worker|runner|device)[- :#]+[\w.-]+)\]\s+", re.I)
-    # A location is a source path, not arbitrary text in front of an error.
+    # XCTest can report a path relative to the build machine, outside this checkout.
     diagnostic = re.compile(
-        rb"^(?:(?:/[^:]+|[\w.-][^:\s]*|(?P<folder>[\w.-][^:/\s]*(?: +[^:/\s]+)+)/[^:]+)"
-        rb":\d+(?::\d+)?: )?error: (.+)$")
+        rb"^(?:(?P<path>/[^:]+|[\w.-][^:\s]*|[\w.-][^:/]*(?:/[^:/]+)+)"
+        rb":\d+(?::\d+)?: )?error: (?P<detail>.+)$")
+
+    # Reporters can quote old failures in a line that ends in a valid XCTest
+    # diagnostic. Only inspect the leading prose, never the test's own message.
+    provenance = re.compile(
+        rb"\b(?:(?:prior|earlier|previous|last|old)\s+(?:run|log|report|result|output)\b|"
+        rb"(?:archive|copy|excerpt|quote)\s+of|^(?:from|according to)\s+|"
+        rb"(?:failure|error|message|output|result|diagnostic|log|report)\s+from\s+|"
+        rb"(?:archived|copied|quoted|replayed|recorded)\s+)", re.I)
+
+    @classmethod
+    def source_path(cls, path):
+        if not path:
+            return True
+        if b"\0" in path or b" /" in path:
+            return False
+        first = path.partition(b"/")[0]
+        if b" " not in first:
+            return True
+        # The observer's checkout may differ from the build directory. A relative
+        # source location needs a file extension, not a local directory lookup.
+        return not cls.provenance.search(first) and bool(re.search(rb"/[^/]+\.\w+$", path))
+
     outcome = re.compile(rb"^Test [Cc]ase '(.+)' (started|passed|failed|skipped)\b")
 
     def __init__(self, record=False):
@@ -103,6 +150,7 @@ class LaunchFailures:
         self.device_labels = {}
         self.banner = None
         self.banners = {}
+        self.assigned = {}
         self.fresh_start = False
         self.observed = 0
 
@@ -156,13 +204,18 @@ class LaunchFailures:
         started = re.fullmatch(rb"Testing started on '(.+)'", line)
         if started:
             current = started[1].decode(errors="replace")
+            if worker:
+                if worker in self.assigned and self.assigned[worker] != current:
+                    self.kinds = {k: v for k, v in self.kinds.items() if k[0] != worker}
+                self.assigned[worker] = current
             if not self.banner or current.casefold() != self.banner.casefold():
                 self.banners.setdefault(current.casefold(), current)
                 # A request can spawn multiple workers. Never transfer an anonymous
                 # diagnosis to another worker, even with one requested destination.
                 self.counts.pop(None, None)
                 self.kinds = {key: value for key, value in self.kinds.items()
-                              if key[1] or value is None}
+                              if key[1] or key[0] in self.assigned or value is None
+                              or (worker and key[0] and worker != key[0])}
                 self.banner = current
                 self.observed = 0
             self.fresh_start = True
@@ -173,16 +226,13 @@ class LaunchFailures:
             diagnostic = self.diagnostic.fullmatch(line)
             if not diagnostic:
                 return None
-            # A leading phrase can be a quotation rather than a relative directory.
-            folder = diagnostic["folder"]
-            if folder and (b"\0" in folder or not os.path.isdir(folder)):
-                return None
-            detail = diagnostic[2]
+            path = diagnostic["path"]
+            detail = diagnostic["detail"]
             name, sep, message = detail.partition(b" : ")
             key = self.active(worker, device, name) if sep else None
             if not sep or not name:
                 return None
-            launch = bool(self.problem.fullmatch(message.strip())
+            launch = bool(self.source_path(path) and self.problem.fullmatch(message.strip())
                           and not re.search(rb"\bXCT(?:Assert\w*|Fail)\b", message))
             if key:
                 prior = self.kinds.pop(key)
@@ -208,12 +258,13 @@ class LaunchFailures:
                 rb"(?: on '.+')?(?: \([0-9.]+ seconds?\))?\.?", line[event.end():])))
             device = device or (key and key[1])
             marked = self.device_labels.get(device)
-            destination = result or marked
-            if marked and result and marked.casefold() != result.casefold():
-                # Even a reservation cannot attribute one device's error to another's result.
+            reporter = worker or (key and key[0])
+            labels = [label for label in (result, marked, self.assigned.get(reporter)) if label]
+            destination = labels[0] if labels else None
+            if len({label.casefold() for label in labels}) > 1:
+                # Conflicting assignments cannot confirm a failure on either device.
                 failed = False
                 destination = None
-            # A reservation supplies missing labels, never overrides an observed device.
             self.destination = destination
             if failed and held and len(self.banners) <= 1:
                 destination = destination or self.banner or held
@@ -230,7 +281,6 @@ class LaunchFailures:
                 self.counts[identity] = self.streak
             # Multiple workers can start before any results. Only name a single
             # one if each anonymous failure followed its own matching start.
-            reporter = worker or (key and key[0])
             matching = self.fresh_start and (not reporter or not self.started_by or reporter == self.started_by)
             self.observed = self.observed + 1 if failed and matching and not self.destination else 0
             self.fresh_start = False
@@ -395,7 +445,12 @@ def run_command(device, args, resources):
         active = defaultdict(list)
         case_limit = seconds("DEVICE_CASE_TIMEOUT", 1800) if tests else None
         launches = LaunchFailures(bool(os.environ.get("E2E_LAUNCH_FAILURE")))
+        requested = selected_device(args) if tests and not android else None
+        candidates = requested if requested and requested.startswith("iOS candidates: ") else None
+        target_hint = None if candidates else requested or device
         fragments = defaultdict(bytes)
+        last_output = time.monotonic()
+        draining = False
         with selectors.DefaultSelector() as stream:
             if tests:
                 for pipe in (child.stdout, child.stderr):
@@ -407,11 +462,18 @@ def run_command(device, args, resources):
                     if not ready and child.poll() is not None:
                         # The runner can write and exit between select and poll.
                         ready = stream.select(0)
-                        if not ready:
+                        if not ready and (android or not any(final_result.search(f) for f in fragments.values())):
                             return finish(child.returncode)
                     chunks = [(key, os.read(key.fd, 65536)) for key, _ in ready]
+                    deadline = min(t[0] for t in active.values()) + case_limit if active else until
+                    if not android and tests and not ready and (
+                            child.returncode is not None or time.monotonic() >= min(last_output + .5, deadline)):
+                        chunks = [(key, None) for key in stream.get_map().values()
+                                  if final_result.search(fragments[key.fd])]
                     for key, data in chunks:
-                        if not data:
+                        if data == b"" and not android and final_result.search(fragments[key.fd]):
+                            data = None  # drain before unregistering the pipe on the next EOF
+                        if data == b"":
                             stream.unregister(key.fileobj)
                             if active and key.fileobj is child.stdout:
                                 if android:
@@ -420,28 +482,24 @@ def run_command(device, args, resources):
                                 active.clear()
                                 until = time.monotonic() + limit
                         else:
-                            output = sys.stdout if key.fileobj is child.stdout else sys.stderr
-                            try:
-                                forwarding = True
-                                signal.setitimer(signal.ITIMER_REAL, limit)
-                                pending = memoryview(data)
-                                while pending:
-                                    pending = pending[os.write(output.fileno(), pending):]
-                            except TimeoutError:
-                                if cancelled:
-                                    return 128 + cancelled
-                                return timeout(f"{args[0]} test output stalled", limit)
-                            finally:
-                                signal.setitimer(signal.ITIMER_REAL, 0)
-                                forwarding = False
-                            lines = (fragments[key.fd] + data).split(b"\n")
+                            if data is not None:
+                                last_output = time.monotonic()
+                                output = sys.stdout if key.fileobj is child.stdout else sys.stderr
+                                try:
+                                    forwarding = True
+                                    signal.setitimer(signal.ITIMER_REAL, limit)
+                                    pending = memoryview(data)
+                                    while pending:
+                                        pending = pending[os.write(output.fileno(), pending):]
+                                except TimeoutError:
+                                    if cancelled:
+                                        return 128 + cancelled
+                                    return timeout(f"{args[0]} test output stalled", limit)
+                                finally:
+                                    signal.setitimer(signal.ITIMER_REAL, 0)
+                                    forwarding = False
+                            lines = (fragments[key.fd] + (data or b"\n")).split(b"\n")
                             fragment = lines.pop()[-4096:]
-                            # A decorated result still ends the case timeout. Only observe()
-                            # decides whether the result confirms a launch failure.
-                            if not android and re.search(
-                                    rb"Test [Cc]ase '.+' (passed|failed|skipped)\b.*\.$", fragment):
-                                lines.append(fragment)
-                                fragment = b""
                             fragments[key.fd] = fragment
                             for line in lines:
                                 if android:
@@ -449,10 +507,10 @@ def run_command(device, args, resources):
                                 else:
                                     # Keep the existing timeout semantics for decorated runner output.
                                     event = re.search(rb"Test [Cc]ase '(.+)' (started|passed|failed|skipped)\b", line)
-                                    launches.observe(line, held=device)
+                                    launches.observe(line, held=target_hint)
                                     if launches.streak >= launches.limit:
                                         reason = launches.reason()
-                                        target = launches.affected_device(device)
+                                        target = launches.affected_device(target_hint, candidates)
                                         diagnostic(reason, target)
                                         marker = os.environ.get("E2E_LAUNCH_FAILURE")
                                         if marker:
@@ -471,7 +529,7 @@ def run_command(device, args, resources):
                                         active[name].pop(0)
                                         if not active[name]:
                                             del active[name]
-                                    until = time.monotonic() + limit
+                                    until = (last_output if data is None else time.monotonic()) + limit
                                     phase = "between tests or after the last result"
                 else:
                     try:
@@ -479,6 +537,13 @@ def run_command(device, args, resources):
                         return finish(result)
                     except subprocess.TimeoutExpired:
                         pass
+                # Give a complete buffered outcome one drain before declaring it missing.
+                if (not draining and stream.get_map() and not android and tests and ready
+                        and time.monotonic() >= deadline
+                        and any(final_result.search(f) for f in fragments.values())):
+                    draining = True
+                    continue
+                draining = False
                 if active and not android and lost_stdout():
                     phase = "lost test output"
                     active.clear()
