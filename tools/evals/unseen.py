@@ -472,11 +472,18 @@ def diagnosis_trials(current):
 
 def why_wrong(folder, issue, *, local=False):
     """Reuse only matching categories for the latest run, never an older interrupted set."""
-    runs = [p for p in folder.glob(f"{issue.stem}.*.json")
-            if p.with_suffix(".records").is_dir()]
+    # The attempt marker survives lost records. Older runs can lack a marker.
+    runs = []
+    for path in folder.glob(f"{issue.stem}.*.json"):
+        marker = path.with_suffix(".spent")
+        stamp = marker if marker.is_file() else path.with_suffix(".records")
+        if stamp.exists():
+            runs.append((stamp.stat().st_mtime_ns, path))
     if not runs:
         overfit.no_verdict("no trial records for this issue")
-    current = max(runs, key=lambda p: (p.with_suffix(".records").stat().st_mtime_ns, p.name))
+    current = max(runs)[1]
+    if not current.with_suffix(".records").is_dir():
+        overfit.no_verdict("missing trial records for the latest run")
     saved = current.with_suffix(".diagnoses")
     try:
         done = json.loads(saved.read_text()) if saved.is_file() else {}

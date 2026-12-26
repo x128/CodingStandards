@@ -338,6 +338,12 @@ class Evaluations(unittest.TestCase):
                     run("--private-inputs")
             self.assertEqual(model.call_count, 2)
 
+            newer.with_suffix(".spent").touch()
+            newer.with_suffix(".records").rename(folder / "lost")
+            with self.assertRaises(overfit.NoVerdict):
+                run("--private-inputs")
+            self.assertEqual(model.call_count, 2)
+
     def test_private_inspection_never_contacts_a_client(self):
         import unseen
         issue = self.root / "brief.md"
