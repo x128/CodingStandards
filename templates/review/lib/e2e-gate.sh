@@ -717,6 +717,7 @@ else
     rm -rf "$directory" && mkdir -p "$directory" || exit 1
     rm -f "$RUN_DIR/e2e/$platform.log"
     absent=""
+    interruption=/dev/null
     if [ "$E2E_LOCK" = platform ] && [ "$platform" = ios ] &&
        [ "$(read_conf "$CONF" E2E_IOS_TARGETED no)" = yes ] &&
        [ -n "$(read_conf "$CONF" E2E_IOS_MODEL "")" ] &&
@@ -769,7 +770,8 @@ else
         }
         if [ "$platform" = ios ] && [ -s "$RUN_DIR/e2e/$platform.launch-failure" ]; then
           exit_code=75
-          absent="$(head -1 "$RUN_DIR/e2e/$platform.launch-failure")"
+          interruption="$RUN_DIR/e2e/$platform.launch-failure"
+          absent="$(head -1 "$interruption")"
           break
         fi
         [ "$exit_code" -eq 75 ] && [ "$try" = first ] || break
@@ -800,10 +802,14 @@ else
     digests="$(for report in ${reports[@]+"${reports[@]}"}; do sha256_stdin <"$report"; done \
       | as_json_array)"
     RESULTS="$(jq -Rn --argjson results "$RESULTS" --arg platform "$platform" \
-        --argjson exit "$exit_code" --argjson reports "$digests" '
+        --rawfile interrupted "$interruption" --argjson exit "$exit_code" --argjson reports "$digests" '
       [inputs | split("\t") | {id: .[0], status: .[1]}] as $rows
       | $results + {($platform): ({exit: $exit, reports: $reports,
           timestamps: [$rows[] | select(.id == "#timestamp") | .status]}
+          # Keep observations separate from complete reports and never grant coverage for them.
+          + (if $interrupted == "" then {} else
+               {interrupted: [$interrupted | split("\n")[1:][] | fromjson?
+                 | select(type == "object" and (.test | type == "string"))]} end)
           + ([ "passed", "failed", "skipped" ]
              | map({key: .,
                     value: (. as $status | [$rows[] | select(.status == $status) | .id] | unique)})
@@ -956,6 +962,8 @@ STATUS="$(jq -r '.status' "$RUN_DIR/e2e.json")"
 show_failures() {
   local platform
   jq -r '.reasons[] | "  \(.)"' "$RUN_DIR/e2e.json"
+  jq -r '.results[]?.interrupted[]? | select(.outcome == "failed" and .launch == false)
+         | "  Failed before interruption: \(.test)"' "$RUN_DIR/e2e.json"
   for platform in $(jq -r '.results | to_entries[]
       | select(.value.exit != 0 or (.value.failed | length) > 0 or (.value.passed | length) == 0)
       | .key' "$RUN_DIR/e2e.json"); do

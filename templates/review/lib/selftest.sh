@@ -2382,6 +2382,27 @@ for stream in DDD III AAA NNANN NNTNN NNMNN XXX BBB WWW QQQ NNPN NFNN; do
   test_stream "$stream"
   check "ordinary failures interrupt the streak ($stream)" 65 "suite finished" $? "$WORK/stream"
 done
+# A failed assertion before an interruption survives without granting partial coverage.
+(
+  set -e
+  git clone -q "$repository" "$WORK/launch-gate"
+  cp .review/land.conf .review/T-102.json "$WORK/launch-gate/.review/"
+  cd "$WORK/launch-gate"
+  printf 'SDKROOT = iphoneos;\nproductType = "com.apple.product-type.application";\n' >Demo.pbxproj
+  printf '#!/bin/bash\nexec xcodebuild test -destination id=SIM42\n' >.review/e2e.sh
+  chmod +x .review/e2e.sh
+  export PATH="$WORK/device-bin:$PATH" STREAM=ANNN
+  run=.review/runs/launch
+  "$LIB_DIR/e2e-gate.sh" run "$run" T-102 || code=$?
+  [ "${code:-0}" = 75 ] || exit 1
+  jq -e '.status == "environment" and .results.ios.exit == 75
+         and .results.ios.passed == [] and (.results.ios.interrupted | length) == 4
+         and .results.ios.interrupted[0] == {test:"-[Demo test0]",outcome:"failed",launch:false}
+         and ([.results.ios.interrupted[] | select(.launch)] | length) == 3
+         and (.reasons[0] | contains("SIM42"))' "$run/e2e.json"
+) >"$WORK/launch-gate.log" 2>&1
+check "interruption preserves earlier failures in the gate report" 0 \
+  "Failed before interruption: -[Demo test0]" $? "$WORK/launch-gate.log"
 # A project can consume both output streams and omit the destination from its own log.
 (
   set -e
