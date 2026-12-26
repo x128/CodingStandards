@@ -2390,9 +2390,14 @@ done
   set -m
   (
     set +m
-    trap '' TERM
+    (trap '' TERM; sleep 6; echo survived >"$base.stray") &
+    echo '/usr/bin/xcodebuild test -destination id=FIRST'
+    STREAM=EE "$WORK/device-bin/xcodebuild"
     echo '/usr/bin/xcodebuild test -destination "platform=iOS Simulator,name=Demo Phone"'
     echo 'note: xcodebuild diagnostics'
+    STREAM=E "$WORK/device-bin/xcodebuild"
+    sleep .4
+    echo continued
     STREAM=EEE "$WORK/device-bin/xcodebuild"
     sleep 12
     echo expired
@@ -2401,7 +2406,8 @@ done
   set +m
   python3 -B "$LIB_DIR/watch_ios.py" "$pid" "$base" "" 5 || exit 1
   wait "$pid" 2>/dev/null || :
-  ! grep -q expired "$base.log" && grep -q "Demo Phone: device unavailable" "$base.launch-failure"
+  grep -q continued "$base.log" && ! kill -0 -- "-$pid" 2>/dev/null &&
+    ! grep -q expired "$base.log" && grep -q "Demo Phone: device unavailable" "$base.launch-failure"
 ) >"$WORK/direct-check" 2>&1
 check "a legacy runner stops before result extraction stalls" 0 "" $? "$WORK/direct-check"
 # Timed calls cannot replace the ownership checks in device.sh.

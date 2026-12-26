@@ -44,12 +44,17 @@ def watch(parent, pid, base, device, timeout):
             lines = (incomplete + data).split(b"\n")
             incomplete = lines.pop()[-4096:]
             for line in lines:
-                if not device and b"xcodebuild" in line:
-                    target = destination(line) or target
+                if b"xcodebuild" in line and b"-destination" in line:
+                    selected = destination(line)
+                    if selected and selected != target:
+                        target = selected
+                        cases.kinds.clear()
+                        cases.streak = 0
+                        cases.last_worker = None
                 cases.observe(line)
                 if cases.streak >= cases.limit:
                     try:
-                        label = device or target or "iOS (unknown device, configure E2E_IOS_TARGETED)"
+                        label = target or device or "iOS (unknown device, configure E2E_IOS_TARGETED)"
                         save_interruption(marker, label, cases.reason(), cases.completed)
                     except FileExistsError:
                         pass  # The timed runner supplied its own device ID and results.
@@ -69,8 +74,16 @@ def watch(parent, pid, base, device, timeout):
                 os.killpg(pid, signal.SIGTERM)
                 for _ in range(10):
                     time.sleep(.1)
-                    if os.getppid() != parent or not running.exists() or os.getpgid(pid) != pid:
+                    if os.getppid() != parent:
                         return
+                    # A child can outlive the group leader. A live group retains its ID.
+                    os.killpg(pid, 0)
+                    if not running.exists():
+                        try:
+                            os.getpgid(pid)
+                        except ProcessLookupError:
+                            continue
+                        return  # The reaped leader's PID has been reused.
                 os.killpg(pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
