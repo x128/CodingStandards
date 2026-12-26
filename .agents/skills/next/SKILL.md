@@ -1,9 +1,8 @@
 ---
 name: next
 description: >-
-  Take the next task, or the one the user names by its number or in words, through the task loop —
-  work, review, focused repairs, landing and regression on the merged batch. Set up with --init.
-  Use for "next task", "do T-014", "continue" or full-cycle work. Set up first where needed.
+  Deliver the next or named task through review, repair, merge and batch regression. Use for
+  "next task", "do T-014", "continue" or full-cycle work. Set up first with --init if needed.
 argument-hint: "[T-014 | what to do first]"
 hooks:
   UserPromptSubmit:
@@ -18,20 +17,19 @@ hooks:
 
 # Next Skill
 
-Deliver one task per agent. Build, run fast tests, test new behaviour end to end and review once.
-Check a review fix with its own test only. Merge ready tasks separately. Run full regression and
-`/qa` together once after the last merge, even for one task. File defects as new work. A fault in
-the standards goes to `/reflect` while product work continues. Change shared standards or delegate
-that work only when asked.
+One task per agent. Build, run fast tests, test new behaviour end to end and review once. Retest
+each review fix alone. Merge ready tasks separately. Run full regression and `/qa` together once
+after the last merge, even for one task. File defects. Route standards faults to `/reflect` while
+work continues. Change standards or delegate changes only on request.
 
 ## Instructions
 
 ### Setup: `--init`
 
-In Codex, unless a client was chosen, export `EVAL_PROVIDER=codex` for setup and the loop. Before
-task work run `CodingStandards/templates/review/lib/setup-check.sh`. Follow its instructions. If
-setup needs a GitHub repository, the task waits too. Reuse project answers including Git
-permissions. Consumer setup grants no rights in CodingStandards.
+In Codex default to `export EVAL_PROVIDER=codex` for setup and work. First run
+`CodingStandards/templates/review/lib/setup-check.sh` and follow its steps. If setup needs a GitHub
+repository, the task waits too. Reuse project answers including Git permissions. Consumer setup
+grants no rights in CodingStandards.
 
 ### The loop
 
@@ -212,17 +210,15 @@ into the assistant's memory, which the next session does not have: how the produ
 the requirements; how its code is made, into `AGENTS.md`; how you worked by these standards, into an
 issue with `/reflect`.
 
-Use `stop.sh` for hung tests, reviews and processes registered with `stop.sh --started <pid>`. Never
-use `pkill`, direct shutdown or `simctl delete`. Use
-`CodingStandards/templates/review/lib/device.sh`. A name, ID, earlier lease or running device proves
-no ownership. Use `take` for a new lease. Only `take ios --simulator` starts a targeted device.
-Under an exclusive hold use `boot ios <udid>` or `boot android <avd> <port>` on a stopped device.
-`booted` only verifies. To restart a launch verified under this lease, run `off ios <udid>` or
-`off android android <serial>` alone, then repeat the original take or boot. If refused leave it
-alone. Use `release <platform>` after use. Keep the device grants installed by `update.sh`. In the
-active full-cycle checkout restore local loss with
-`python3 CodingStandards/templates/review/lib/permissions.py --refresh`. Preserve staged changes and
-unrelated restrictions. Report a pending repair and continue other work if blocked.
+Use `stop.sh` for hung tests, reviews and jobs registered by `stop.sh --started <pid>`. Never use
+`pkill`, direct shutdown or `simctl delete`. Use `CodingStandards/templates/review/lib/device.sh`.
+Names, IDs and past leases prove nothing. Use `take ios --simulator` or, under an exclusive hold,
+`boot ios <udid>` or `boot android <avd> <port>` on stopped devices. `booted` only verifies. Restart
+only this lease’s launch. Run `off ios <udid>` or `off android android <serial>` alone, then repeat
+take or boot. Leave refused devices alone. Finish with `release <platform>`. Keep `update.sh`
+grants. Repair local loss in the active full-cycle checkout with
+`python3 CodingStandards/templates/review/lib/permissions.py --refresh`. Preserve staged edits and
+unrelated restrictions. Report pending repairs and continue other work.
 
 ### Rules
 

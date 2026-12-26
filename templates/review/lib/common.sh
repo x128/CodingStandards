@@ -4193,8 +4193,9 @@ hold_take_over() {
     copy="$(jq -r '.root' <<<"$holder")"
     record="$HOLD_PLACE/$platform.booted.$(printf '%s' "$copy" | cksum | cut -d ' ' -f 1)"
     if [ -s "$record" ] && jq -e '.lease.pid' "$record" >/dev/null; then
-      python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" exclusive "$platform" "$record" handoff
-      case $? in 0|3) ;; *) return 1 ;; esac
+      # Allow the original watcher one wake-up. A waiter never shuts down its
+      # predecessor's device, even when the watcher disappeared.
+      jq -e '(.until // 0) + 3 > now' <<<"$holder" >/dev/null && return 1
     fi
   fi
   if ! mkdir "$lock.taking" 2>/dev/null; then

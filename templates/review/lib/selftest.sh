@@ -2335,6 +2335,13 @@ holds "the watcher alone owns cleanup" cmp "$leases/devices" "$ended/devices"
 jq --arg id "$own" '.[$id].until=1' "$leases/simulators.json" >"$ended/simulators.json"
 attachment attach "$own" "$ended"
 check "route expired attachment to local tests" 2 "XCUITest" $? "$WORK/attach.log"
+# Hold the watcher's lock to separate expiry cleanup from the requesting agent.
+(
+  exec 9>"$ended/watcher"
+  python3 -c 'import fcntl; fcntl.flock(9,fcntl.LOCK_EX)' || exit 1
+  leases="$ended"
+  take_simulator "$copy" 10 && cmp "$leases/devices" "$WORK/leases/devices"
+) || fail_setup "renewal must leave another checkout's expired simulator to its watcher"
 # Snapshot the lease and replace its platform gate without changing the boot.
 cp "$leases/simulators.json" "$ended/simulators.json"
 jq '.token="replacement"' "$leases/ios.lock/holder" >"$ended/ios.lock/holder"

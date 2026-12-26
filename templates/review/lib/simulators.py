@@ -204,7 +204,7 @@ def waiting(include_exclusive=False, owners=()):
 def step(action, args, cutoff=0):
     global token
     run = os.environ.get("REVIEW_RUN_LEASE") if action in ("take", "release") else None
-    # Even a failed request can reap expired devices. Authenticate before cleanup.
+    # Reject an ended run before touching the registry.
     if run and not owns_run(run):
         return 143
     entries = json.loads(registry.read_text()) if registry.exists() else {}
@@ -252,7 +252,9 @@ def step(action, args, cutoff=0):
             if "owner" not in e:
                 continue
             mine = action == "release" and same_checkout(e) and e.get("run") == run
-            if action == "release" and not mine:
+            # A new request never inherits power over the previous launch.
+            # Only the queue watcher expires reservations.
+            if not mine and action != "watch":
                 continue
             if mine and run:
                 if not owns_run(run):
@@ -622,9 +624,11 @@ def exclusive(platform, record, mode):
     inherited = initial.get("inherited") if initial.get("kind") == "run" else None
     if mode == "finish" and (not inherited or initial.get("pid") != os.getppid()):
         return 3
-    if initial.get("kind") != "agent" and not (inherited and mode in ("finish", "handoff")):
+    if mode not in ("now", "finish", "watch"):
         return 3
-    if mode != "handoff" and Path(owner).resolve() != Path(root):
+    if initial.get("kind") != "agent" and not (inherited and mode == "finish"):
+        return 3
+    if Path(owner).resolve() != Path(root):
         return 3
 
     def current():
@@ -650,13 +654,11 @@ def exclusive(platform, record, mode):
         data = json.loads(record.read_text())
         if (data.get("checkout") != initial.get("checkout")
                 or not original_checkout(owner, data.get("checkout"))):
-            if mode in ("watch", "handoff"):
+            if mode == "watch":
                 return 3
             raise ValueError("this launch belongs to another checkout")
         if data["root"] != owner or data.get("lease") != (inherited or {
                 k: initial.get(k) for k in ("pid", "pid_started", "since")}):
-            return 3
-        if mode == "handoff" and json.loads(path.read_text())["until"] >= time.time():
             return 3
         explicit = mode in ("now", "finish")
         until = json.loads(path.read_text())["until"] if explicit else None
