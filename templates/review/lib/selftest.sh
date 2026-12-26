@@ -2293,7 +2293,7 @@ device() {
 # A simulator can keep producing test results without launching the application.
 cat >"$WORK/device-bin/xcodebuild" <<'STUB'
 #!/usr/bin/env python3
-import os, time
+import os, sys, time
 
 for i, kind in enumerate(os.environ["STREAM"]):
     name = f"-[Demo test{i}]"
@@ -2315,6 +2315,10 @@ for i, kind in enumerate(os.environ["STREAM"]):
         reason = "Failed to launch app extension"
     if kind == "L":
         reason = "Failed to launch application 'example.demo'"
+    if kind == "E":
+        print(f"Demo.swift:1: error: {name} : {reason}", file=sys.stderr, flush=True)
+        print(f"Test Case '{name}' failed (0.03 seconds).", flush=True)
+        continue
     if kind == "C":
         reason = "Could not launch application 'org.test.demo'"
     if kind == "Y":
@@ -2359,6 +2363,8 @@ test_stream NLNN
 check "three failed launches stop the runner" 75 "DEMO: device unavailable" $? "$WORK/stream"
 says "the caller receives the device and cause" "app launch failures" "$WORK/launch-NLNN"
 never_says "a fourth test is not counted" "test3" "$WORK/launch-NLNN"
+test_stream EEE
+check "rapid stderr errors follow their starts" 75 "DEMO: device unavailable" $? "$WORK/stream"
 test_stream ROC
 check "quoted results cannot mask launch failures" 75 "DEMO: device unavailable" $? "$WORK/stream"
 test_stream UVY

@@ -512,13 +512,18 @@ call_harness() {
     return 1
   fi
   : >"$go"
-  if [ "$E2E_TIMEOUT" -gt 0 ]; then
+  if [ "$E2E_TIMEOUT" -gt 0 ] || [ "$platform" = ios ]; then
     (
       elapsed=0
-      while [ "$elapsed" -lt "$E2E_TIMEOUT" ]; do
+      while [ "$E2E_TIMEOUT" -eq 0 ] || [ "$elapsed" -lt "$E2E_TIMEOUT" ]; do
         sleep 1
         elapsed=$((elapsed + 1))
         kill -0 "$HARNESS_PID" 2>/dev/null || exit 0
+        # Older project harnesses may still be reading an incomplete result bundle.
+        if [ "$platform" = ios ] && [ -s "$RUN_DIR/e2e/$platform.launch-failure" ]; then
+          kill -TERM -- "-$HARNESS_PID" 2>/dev/null
+          exit 0
+        fi
       done
       : >"$RUN_DIR/e2e/$platform.timed-out"
       kill -TERM -- "-$HARNESS_PID" 2>/dev/null

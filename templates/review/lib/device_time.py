@@ -8,6 +8,7 @@ import selectors
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import xml.etree.ElementTree as ET
 
@@ -56,6 +57,17 @@ class Instrumentation:
             ET.SubElement(case, "failure")
             self.failed = True
         return name, b"finished"
+
+
+def save_interruption(marker, device, reason, cases):
+    # A project harness can be stopped as soon as the complete evidence is visible.
+    with tempfile.NamedTemporaryFile(mode="w", dir=os.path.dirname(marker) or ".") as record:
+        record.write(f"{device}: {reason}\n")
+        for case, outcome, launch in cases:
+            row = dict(test=case, outcome=outcome, launch=launch)
+            record.write(json.dumps(row) + "\n")
+        record.flush()
+        os.link(record.name, marker)
 
 
 class LaunchFailures:
@@ -195,9 +207,12 @@ def run(device, args):
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGALRM):
         signal.signal(sig, stop)
 
+    # Apple reports diagnostics and case boundaries on different descriptors. Preserve
+    # their write order even when a whole suite is ready before the reader is scheduled.
+    errors = subprocess.PIPE if android else subprocess.STDOUT
     child = subprocess.Popen(args, start_new_session=True,
                              stdout=subprocess.PIPE if tests else None,
-                             stderr=subprocess.PIPE if tests else None)
+                             stderr=errors if tests else None)
     try:
         until = time.monotonic() + limit
         active = defaultdict(list)
@@ -207,7 +222,8 @@ def run(device, args):
         with selectors.DefaultSelector() as stream:
             if tests:
                 for pipe in (child.stdout, child.stderr):
-                    stream.register(pipe, selectors.EVENT_READ)
+                    if pipe is not None:
+                        stream.register(pipe, selectors.EVENT_READ)
             while not cancelled:
                 if stream.get_map():
                     ready = stream.select(.1)
@@ -258,12 +274,7 @@ def run(device, args):
                                         marker = os.environ.get("E2E_LAUNCH_FAILURE")
                                         if marker:
                                             try:
-                                                with open(marker, "x") as record:
-                                                    record.write(f"{device}: {reason}\n")
-                                                    # Partial observations never certify a complete run.
-                                                    for case, outcome, launch in launches.completed:
-                                                        row = dict(test=case, outcome=outcome, launch=launch)
-                                                        record.write(json.dumps(row) + "\n")
+                                                save_interruption(marker, device, reason, launches.completed)
                                             except OSError as error:
                                                 diagnostic(f"could not save launch failure: {error}")
                                         return 75
@@ -298,9 +309,12 @@ def run(device, args):
                     os.killpg(child.pid, sig)
                 except ProcessLookupError:
                     break
-                except PermissionError:
-                    if child.poll() is None:
-                        raise
+                except PermissionError as error:
+                    # Darwin can deny a signal while the last child is already exiting.
+                    try:
+                        child.wait(timeout=.2)
+                    except subprocess.TimeoutExpired:
+                        raise error
                     break
                 if sig == signal.SIGTERM:
                     time.sleep(.2)
