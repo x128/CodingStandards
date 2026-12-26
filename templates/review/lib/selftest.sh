@@ -2298,6 +2298,16 @@ mv "$leases/saved" "$copy/.review/land.conf" || fail_setup "restore the second c
 holds "both simulators are running" jq -e 'length==2 and all(.state=="Booted")' "$leases/devices"
 own="$(jq -r '.[0].udid' "$leases/devices")"
 other="$(jq -r '.[1].udid' "$leases/devices")"
+attachment() {
+  printf '{"tool_input":{"action":"%s","device":"%s"}}\n' "$1" "$2" |
+    DEVICE_LOCK_DIR="${3:-$leases}" device "$repository" "$WORK/attach.log" check-attach
+}
+holds "interactive work keeps its leased device" attachment attach "$own"
+holds "inspection needs no new attachment" attachment inspect "$other"
+for target in "$other" missing; do
+  attachment attach "$target"
+  check "route $target attachment to local tests" 2 "XCUITest" $? "$WORK/attach.log"
+done
 # Snapshot the gap between a test exiting and the watcher releasing its device.
 ended="$WORK/ended/leases"
 mkdir -p "$ended/ios.lock" && cp "$leases/ios.lock/holder" "$ended/ios.lock/" &&
@@ -2308,6 +2318,20 @@ touch "$ended/ios.run.ended"
 DEVICE_LOCK_DIR="$ended" REVIEW_RUN_LEASE=ios.run.ended device "$repository" "$ended/off" off ios "$own"
 holds "an ended test cannot use an unlocked marker" test "$?" -ne 0
 holds "the watcher alone owns cleanup" cmp "$leases/devices" "$ended/devices"
+jq --arg id "$own" '.[$id].until=1' "$leases/simulators.json" >"$ended/simulators.json"
+attachment attach "$own" "$ended"
+check "route expired attachment to local tests" 2 "XCUITest" $? "$WORK/attach.log"
+# Snapshot the lease and replace its platform gate without changing the boot.
+cp "$leases/simulators.json" "$ended/simulators.json"
+jq '.token="replacement"' "$leases/ios.lock/holder" >"$ended/ios.lock/holder"
+DEVICE_LOCK_DIR="$ended" device "$repository" "$ended/off" off ios "$own"
+holds "a replacement gate cannot stop an earlier launch" test "$?" -ne 0
+holds "the earlier launch is left untouched" cmp "$leases/devices" "$ended/devices"
+attachment attach "$own" "$ended"
+check "a new gate cannot claim a prior attachment" 2 "XCUITest" $? "$WORK/attach.log"
+(leases="$ended"; take_simulator "$repository" 5)
+holds "a replacement gate cannot renew an earlier lease at capacity" test "$?" -eq 75
+holds "replacement leaves both running devices alone" cmp "$leases/devices" "$ended/devices"
 leased "$repository" "$leases/off" booted ios ios "$other"
 holds "the other lease cannot be claimed" test "$?" -ne 0
 leased "$repository" "$leases/off" off ios "$other"
@@ -2334,24 +2358,7 @@ done
 holds "the watcher retries shutdown" jq -e 'all(.state=="Shutdown")' "$leases/devices"
 holds "the watcher returns the platform" test ! -d "$leases/ios.lock"
 : >"$WORK/device.log"
-# An interactive attachment cannot quietly leave the queue for another simulator.
-printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
-attachment() {
-  printf '{"tool_input":{"action":"%s","device":"%s"}}\n' "$1" "$2" |
-    (cd "$repository" && DEVICE_LOCK_DIR="$WORK/attach" "$LIB_DIR/device.sh" check-attach) \
-      >"$WORK/attach.log" 2>&1
-}
-mkdir -p "$WORK/attach/ios.lock"
-echo '{"kind":"simulators"}' >"$WORK/attach/ios.lock/holder"
-jq -n --arg root "$(cd "$repository" && pwd -P)" \
-  '{own:{owner:$root,until:(now+90)},expired:{owner:$root,until:1},
-    other:{owner:"another",until:(now+90)}}' >"$WORK/attach/simulators.json"
-holds "interactive work keeps its leased device" attachment attach own
-holds "inspection needs no new attachment" attachment inspect own
-for target in other expired missing; do
-  attachment attach "$target"
-  check "route $target attachment to local tests" 2 "XCUITest" $? "$WORK/attach.log"
-done
+# An interactive attachment is checked alongside its live lease above.
 held_until() { jq -r '.until' "$holds/$1.lock/holder" 2>/dev/null; }
 rm -f "$WORK/reviewer-ran"
 : >"$WORK/stamps"
