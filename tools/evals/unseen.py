@@ -473,16 +473,14 @@ def diagnosis_trials(current):
 def why_wrong(folder, issue, *, local=False):
     """Reuse only matching categories for the latest run, never an older interrupted set."""
     # The attempt marker survives lost records. Older runs can lack a marker.
-    runs = []
-    for path in folder.glob(f"{issue.stem}.*.json"):
-        marker = path.with_suffix(".spent")
-        stamp = marker if marker.is_file() else path.with_suffix(".records")
-        if stamp.exists():
-            runs.append((stamp.stat().st_mtime_ns, path))
-    if not runs:
+    markers = {p.with_suffix(".json"): p for p in folder.glob("*.records")
+               if p.name.startswith(issue.stem + ".") and p.is_dir()}
+    markers.update({p.with_suffix(".json"): p for p in folder.glob("*.spent")
+                    if p.name.startswith(issue.stem + ".") and p.is_file()})
+    if not markers:
         overfit.no_verdict("no trial records for this issue")
-    current = max(runs)[1]
-    if not current.with_suffix(".records").is_dir():
+    current = max(markers, key=lambda p: (markers[p].stat().st_mtime_ns, p.name))
+    if not current.is_file() or not current.with_suffix(".records").is_dir():
         overfit.no_verdict("missing trial records for the latest run")
     saved = current.with_suffix(".diagnoses")
     try:
@@ -641,11 +639,8 @@ def evaluate(asked, issue, original):
             try:
                 folder = scope(root, issue, git("merge-base", asked.base, "HEAD"), False)
             except subprocess.CalledProcessError:
-                if public_records:
-                    overfit.no_verdict("provide the original base")
-                folder = root  # Older records did not require an upstream.
-            records = folder if public_records or folder.exists() else root
-            why_wrong(records, issue, local=local)
+                overfit.no_verdict("provide the original base")
+            why_wrong(folder, issue, local=local)
         except overfit.NoVerdict as error:
             if not error.quota:
                 raise

@@ -344,6 +344,11 @@ class Evaluations(unittest.TestCase):
                 run("--private-inputs")
             self.assertEqual(model.call_count, 2)
 
+            newer.unlink()
+            with self.assertRaises(overfit.NoVerdict):
+                run("--private-inputs")
+            self.assertEqual(model.call_count, 2)
+
     def test_private_inspection_never_contacts_a_client(self):
         import unseen
         issue = self.root / "brief.md"
@@ -371,6 +376,14 @@ class Evaluations(unittest.TestCase):
             model.assert_not_called()
             self.assertEqual(output.getvalue().count("a: the case"), 2)
             self.assertNotIn("b: the case", output.getvalue())
+
+            for item in folder.glob("brief.run.*"):
+                item.rename(self.root / item.name)
+            folder.rmdir()
+            with patch("sys.argv", argv), self.assertRaises(overfit.NoVerdict):
+                unseen.main()
+            model.assert_not_called()
+            self.assertEqual(output.getvalue().count("a: the case"), 2)
 
     def test_diagnosis_after_restart(self):
         from concurrent.futures import ProcessPoolExecutor
