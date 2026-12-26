@@ -4,6 +4,7 @@ import json
 import math
 import os
 import re
+import select
 import selectors
 import signal
 import subprocess
@@ -91,6 +92,7 @@ class LaunchFailures:
 
     def __init__(self, record=False):
         self.kinds = {}
+        self.early = {}
         self.completed = [] if record else None
         self.streak = 0
         self.last_worker = None
@@ -105,7 +107,7 @@ class LaunchFailures:
     def reason(self):
         return f"device unavailable after {self.limit} consecutive app launch failures; tests incomplete"
 
-    def observe(self, line):
+    def observe(self, line, separate_error=False):
         worker = None
         line = line.strip()
         while True:
@@ -123,14 +125,18 @@ class LaunchFailures:
             detail = diagnostic[1]
             name, sep, message = detail.partition(b" : ")
             key = self.active(worker, name) if sep else None
+            launch = bool(self.problem.fullmatch(message.strip()))
+            if separate_error and sep and not key:
+                # A diagnostic can be read before the matching start from the other pipe.
+                prior = self.early.get((worker, name))
+                self.early[worker, name] = prior is not False and launch
             if key:
-                launch = bool(self.problem.fullmatch(message.strip()))
                 prior = self.kinds.pop(key)
                 self.kinds[worker or key[0], name] = prior is not False and launch
             return None
         name, state = event.groups()
         if state == b"started":
-            self.kinds[worker, name] = None
+            self.kinds[worker, name] = self.early.pop((worker, name), None)
         else:
             key = self.active(worker, name)
             launch = self.kinds.pop(key, None)
@@ -225,9 +231,8 @@ def run(device, args):
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGALRM):
         signal.signal(sig, stop)
 
-    # Apple reports diagnostics and case boundaries on different descriptors. Preserve
-    # their write order even when a whole suite is ready before the reader is scheduled.
-    errors = subprocess.PIPE if android else subprocess.STDOUT
+    # Keep EOF on stdout observable even if the build leaves stderr open.
+    errors = subprocess.PIPE
     child = subprocess.Popen(args, start_new_session=True,
                              stdout=subprocess.PIPE if tests else None,
                              stderr=errors if tests else None)
@@ -247,8 +252,15 @@ def run(device, args):
                     ready = stream.select(.1)
                     if not ready and child.poll() is not None:
                         return finish(child.returncode)
-                    for key, _ in ready:
-                        data = os.read(key.fd, 65536)
+                    chunks = [(key, os.read(key.fd, 65536)) for key, _ in ready]
+                    if not android and chunks:
+                        # Diagnostics written before an outcome are readable by now.
+                        if (child.stderr in stream.get_map()
+                                and not any(k.fileobj is child.stderr for k, _ in chunks)
+                                and select.select([child.stderr], [], [], 0)[0]):
+                            chunks.append((stream.get_key(child.stderr), os.read(child.stderr.fileno(), 65536)))
+                        chunks.sort(key=lambda item: item[0].fileobj is child.stdout)
+                    for key, data in chunks:
                         if not data:
                             stream.unregister(key.fileobj)
                             if active and key.fileobj is child.stdout:
@@ -284,7 +296,7 @@ def run(device, args):
                                 else:
                                     # Keep the existing timeout semantics for decorated runner output.
                                     event = re.search(rb"Test [Cc]ase '(.+)' (started|passed|failed|skipped)\b", line)
-                                    launches.observe(line)
+                                    launches.observe(line, key.fileobj is child.stderr)
                                     if launches.streak >= launches.limit:
                                         reason = launches.reason()
                                         diagnostic(reason)

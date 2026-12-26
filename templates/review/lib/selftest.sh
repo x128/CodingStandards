@@ -2295,6 +2295,11 @@ cat >"$WORK/device-bin/xcodebuild" <<'STUB'
 #!/usr/bin/env python3
 import os, sys, time
 
+if os.environ["STREAM"] == "lost":
+    print("Test Case 'Demo.active' started.", flush=True)
+    os.close(1)
+    time.sleep(8)
+    sys.exit(65)
 for i, kind in enumerate(os.environ["STREAM"]):
     name = f"-[Demo test{i}]"
     if kind == "O":
@@ -2365,6 +2370,8 @@ test_stream() {
   STREAM="$1" PATH="$WORK/device-bin:$PATH" E2E_LAUNCH_FAILURE="$WORK/launch-$1" \
     python3 "$LIB_DIR/device_time.py" DEMO xcodebuild test-without-building >"$WORK/stream" 2>&1
 }
+DEVICE_IDLE_TIMEOUT=1 DEVICE_CASE_TIMEOUT=5 test_stream lost
+check "lost stdout retains its shorter timeout with stderr open" 124 "lost test output" $? "$WORK/stream"
 test_stream NLNN
 check "three failed launches stop the runner" 75 "DEMO: device unavailable" $? "$WORK/stream"
 says "the caller receives the device and cause" "app launch failures" "$WORK/launch-NLNN"
