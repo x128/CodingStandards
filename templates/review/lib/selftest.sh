@@ -937,6 +937,35 @@ run_records "a red run is a run of the autotests and counts no review" \
   '.kind == "autotests" and .count == null and .end == "e2e-red" and .exit == 7'
 says "its last line says that there is no review" "NOT GREEN — end-to-end tests red. There is "\
 "no review until they are green." "$WORK/run.log"
+# Route each failure without making a joint result a merge authorization.
+(
+  set -e
+dir="$WORK/joint"
+mkdir "$dir" || exit 1
+cat >"$dir/report" <<'JSON'
+{"tasks":{"A":{"checked":true,"head":"a","tested":"a"},"B":{"checked":true,"head":"b","tested":"b","links":["D"]},"C":{"checked":true,"head":"c","tested":"c"},"X":{"checked":true,"head":"x","tested":"x","depends":["A"]}},
+"failures":[{"task":"A","head":"a","test":"one","critical":true,"reason":"supplied"},
+{"task":"B","head":"b","test":"two","critical":false,"reason":"supplied","fix":"correct badge","followup":"D"},
+{"task":"B","head":"b","test":"three","critical":false,"reason":"supplied","fix":"correct title","followup":"D"}],
+"followups":{"D":{"open":true,"acceptance":["two","three"]}}}
+JSON
+decide() {
+ jq "$1" "$dir/report" >"$dir/input"
+ bash "$LIB_DIR/batch.sh" decide "$dir/input" >"$dir/output"
+ jq -e --slurpfile src "$dir/input" --arg want "$2" '.failures==$src[0].failures and ([.decisions[].action]|join(" "))==$want' "$dir/output" >/dev/null || exit 1
+ echo "PASS $1 -> $2"
+}
+decide . 'repair review review hold'
+decide '.failures[0]={test:"one",candidates:["A","B"]}' 'hold hold review hold'
+decide '.tasks.B.checked=false' 'repair hold review hold'
+decide '.failures[0].critical=null' 'hold review review hold'
+decide '.followups.D.open=false' 'repair hold review hold'
+decide '.followups.D.acceptance=["two"]' 'repair hold review hold'
+decide '.tasks.B.links=[]' 'repair hold review hold'
+decide '.tasks.C.tested="old"' 'repair review hold hold'
+) >"$WORK/joint.log" 2>&1
+check "joint decisions isolate critical failures and retain shared fixes" 0 \
+  "repair review review hold" $? "$WORK/joint.log"
 # Exercise the transfer decision on a real failed test record without altering the project.
 (
   record="$(cd "$last_run" && pwd)"

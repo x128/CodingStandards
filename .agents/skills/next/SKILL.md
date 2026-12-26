@@ -73,7 +73,12 @@ Use scripts in `CodingStandards/templates/review/lib/`.
 4. **Autotests** via `autotests.sh --task-file .review/current-task.json`. Check the changed
    behaviour on every affected platform. Restore or replace missing devices. Check for possible
    data loss independently before delivery. Fix failures and prove repairs unless transferred.
-   For joint checks keep the actual outcomes and attribute each failure to its task. Record the
+   After joint checks run `batch.sh decide <joint-report.json>`. Keep every observed failure.
+   Supply `tasks` by ID with head, tested commit, checked flag, dependencies (`depends`) and PR
+   links (`links`, task IDs). Supply `failures` with task, head, test, critical, reason, fix and
+   followup. For unknown ownership list possible tasks in `candidates`. Supply `followups` by ID
+   with open flag and acceptance test IDs. Use the result to route work to individual PRs.
+   Review still requires current evidence for that task. Record the
    agreed severity and reason. Return only the task with a critical failure for repair. For a
    confirmed noncritical failure with a known fix, open a small follow-up before merging. Include
    the failing test in its acceptance criteria and link the issue from the PR. Related fixes may

@@ -7,6 +7,11 @@ LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 . "$LIB_DIR/common.sh"
 names_next_step
 
+# batch.sh decide <joint-report.json> routes work only. Every PR keeps its own checks.
+if [ "${1:-}" = decide ]; then
+  exec python3 "$LIB_DIR/batch_decisions.py" "${2:?provide the joint report}"
+fi
+
 config=.review/land.conf
 head=$(git rev-parse HEAD)
 die() { halt 1 "$1" loop "$2"; }
