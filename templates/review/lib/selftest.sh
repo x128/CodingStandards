@@ -9481,6 +9481,12 @@ holds "missing settings recover the entire profile" cmp "$WORK/delivery-away.jso
     jq -e '(.permissions.allow | index("Bash(git push:*)") == null) and
       (.permissions.allow | map(select(contains("device.sh"))) | length == 2)' "$s" || exit 1
   done
+  jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/revoked.json" >"$s"
+  git commit -qm "Remove a delivery grant" -- "$s" || exit 1
+  if python3 "$LIB_DIR/permissions.py" --install; then exit 1; fi
+  jq -e '(.permissions.allow | index("Bash(git push:*)") == null) and
+    (.permissions.allow | map(select(contains("device.sh"))) | length == 2)' "$s" || exit 1
+  cp "$WORK/delivery-first.json" "$s" && git commit -qm "Restore test profile" -- "$s" || exit 1
   jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/delivery-first.json" >"$s"
   git add -f "$s" && cp "$WORK/delivery-first.json" "$s" || exit 1
   if python3 "$LIB_DIR/permissions.py" --refresh; then exit 1; fi

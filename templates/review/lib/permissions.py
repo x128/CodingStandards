@@ -167,7 +167,10 @@ def revoked_grants(data, committed):
     """Never infer consent to restore other grants from a device update."""
     allowed = data.get("permissions", {}).get("allow", [])
     prior = committed.get("permissions", {}).get("allow", [])
-    return {r for r in GRANTS if r in prior and r not in allowed and not r.endswith("/device.sh:*)")}
+    # In an installed profile a missing permission may already have been removed in Git.
+    installed = HOOK in committed.get("hooks", {}).get("PreToolUse", [])
+    return {r for r in GRANTS if (installed or r in prior) and r not in allowed
+            and not r.endswith("/device.sh:*)")}
 
 
 def refresh(data, hook):
