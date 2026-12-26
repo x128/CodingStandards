@@ -470,6 +470,13 @@ post_statuses() {
         >/dev/null 2>&1; then
       reason="the paths the tests depend on have changed since — run the autotests again"
     fi
+    local moved="" body=""
+    if [ -z "$reason" ] && [ -f "$checked/e2e-transfers.json" ] &&
+       [ -n "$run" ] && [ "$run" = "$checked" ] &&
+       [ -z "$(why_not run_e2e_passed "$checked" "$fingerprint")" ]; then
+      body="$(gh pr view "$PR_URL" --repo "$REPOSITORY" --json body --jq .body)" || return 1
+      moved="$(e2e_transfers "$checked" "$body" | jq -er 'join(", ")')" || moved=""
+    fi
     for platform in $(platforms); do
       result="$(jq -r --arg platform "$platform" --arg stale "$reason" '
         .results[$platform] as $tests | (.kept != null) as $kept
@@ -501,6 +508,12 @@ post_statuses() {
                  elif $kept then " — only documents have changed since"
                  elif .chosen == true then ", the area of this work"
                  else "" end) end end' "$(run_e2e_record "$checked")")" || return 1
+      if [ -n "$moved" ] && jq -e --arg p "$platform" '.results[$p].outcome=="red"' \
+          "$(run_e2e_record "$checked")" >/dev/null; then
+        post_status "$HEAD_COMMIT" "loop/transfer-$platform" success \
+          "Failed tests tracked in $moved" || return 1
+        continue
+      fi
       post_status "$HEAD_COMMIT" "loop/e2e-$platform" "${result%%$'\t'*}" "${result#*$'\t'}" \
         || return 1
     done
@@ -582,7 +595,13 @@ post_qa_status() {
 # ---------------------------------------------------------------------------
 
 write_body() {
-  local runs qa_records qa_asks later waiting times
+  local runs qa_records qa_asks later waiting times run moves='[]'
+  if [ -n "$PR_URL" ]; then
+    run="$(review_runs_on "$TASK_ID" "$PR_URL" | tail -1)"
+    if [ -n "$run" ] && e2e_transfers "$run" >/dev/null; then
+      moves="$(cat "$run/e2e-transfers.json")" || return 1
+    fi
+  fi
   runs="$( { if [ -n "$PR_URL" ]; then review_runs_on "$TASK_ID" "$PR_URL"
              else review_runs_of "$TASK_ID"; fi; } | while IFS= read -r run; do
       jq -c --arg run "$(basename "$run")" --arg result "$(run_result "$run")" \
@@ -604,7 +623,8 @@ write_body() {
   times="$(stage_times "$TASK_ID" "$(task_landed_at "$TASK_ID")")" || return 1
   times="$(times_table "$times")" || return 1
   squash_trailers "$TASK_FILE" "$PR_URL" >"$SCRATCH/trailers" || return 1
-  jq -nr --slurpfile task "$TASK_FILE" --argjson runs "$runs" --argjson qa "$qa_records" \
+  jq -nr --slurpfile task "$TASK_FILE" --argjson moves "$moves" \
+         --argjson runs "$runs" --argjson qa "$qa_records" \
          --argjson asks "$qa_asks" --arg asked "$(turn_words user:what-should-be)" \
          --arg times "$times" \
          --argjson later "$later" --argjson waiting "$waiting" \
@@ -622,6 +642,7 @@ write_body() {
       "### Scope",
       ([$task.scope[]? | "`\(.)`"] | join(", ")),
       "",
+      ($moves[] | "- Follow-up: \(.followup) \(.platform) \(.test)"),
       "### Review runs",
       (if $runs == [] then "None yet."
        else "| Run | Head | Result | Verified | Accepted | Escalated | Rejected |",

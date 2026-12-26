@@ -70,10 +70,22 @@ Use scripts in `CodingStandards/templates/review/lib/`.
    `Decided by: agent`. Record affected uses, shared state and visible risks for the batch.
 3. **Commit and publish** with `land.sh --task-file .review/current-task.json`. It checks scope,
    runs the build and fast gates, commits on `task/<id>`, pushes and opens the PR.
-4. **Autotests** via `autotests.sh --task-file .review/current-task.json`. Run end-to-end tests for
-   the changed behaviour on each affected platform. Restore or replace missing devices. Fix failures
-   and prove the fix. Check possible data loss independently before delivery.
-5. **Review once** with `review.sh --task-file .review/current-task.json` after green tests.
+4. **Autotests** via `autotests.sh --task-file .review/current-task.json`. Check the changed
+   behaviour on every affected platform. Restore or replace missing devices. Check for possible
+   data loss independently before delivery. Fix failures and prove repairs unless transferred.
+   For joint checks keep the actual outcomes and attribute each failure to its task. Record the
+   agreed severity and reason. Return only the task with a critical failure for repair. For a
+   confirmed noncritical failure with a known fix, open a small follow-up before merging. Include
+   the failing test in its acceptance criteria and link the issue from the PR. Related fixes may
+   share one issue. Verify the open issue and links again at merge. Never report a failure as green.
+   Keep missing checks, stale evidence, unresolved decisions or dependencies pending only where
+   affected. Recheck affected work after removing a task. Merge independent verified work promptly.
+   For a completed end-to-end run in a PR project with a file tracker, record each transferred
+   failure in the run's `e2e-transfers.json` array. Use the run's `task`, `fingerprint`, `platform`
+   and failed `test`, the confirmed `"critical": false`, its `reason`, known `fix` and open task ID
+   in `followup`. Record `- Acceptance: <platform> <test>` there. The PR lists those transfers.
+5. **Review once** with `review.sh --task-file .review/current-task.json` after checks and any
+   required transfers. Respect the project's merge controls and existing branch policy.
 6. **Resolve findings.** Relay the handoff verbatim. Reproduce accepted defects with a focused test,
    fix and retest. For a faulty test, test that test independently. Name extra files with `--also`.
    For each accepted batch finding run

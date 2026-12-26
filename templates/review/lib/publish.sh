@@ -603,6 +603,15 @@ OTHER_TASKS="$(other_tasks_on "refs/remotes/$REMOTE/$BASE" "$TASK_ID")"
   waiting "$PR_URL also carries ${OTHER_TASKS}which is not on $BASE yet: "\
 "that task's pull request goes first, then run publish.sh --$MODE again"
 
+check_test_transfers() {
+  local body
+  if json_holds '.status=="red"' "$(run_e2e_record "$RUN")"; then
+    body="$(gh pr view "$PR_URL" --repo "$REPOSITORY" --json body --jq .body)" ||
+      waiting "could not verify the follow-up in the pull request"
+    e2e_transfers "$RUN" "$body" >/dev/null || waiting "missing follow-up for a failed test"
+  fi
+}
+check_test_transfers
 PR_VIEW="$(gh pr view "$PR_URL" --repo "$REPOSITORY" --json headRefOid,reviewDecision)" || \
   github_waits || fail "gh could not read the review decision of $PR_URL"
 PR_HEAD="$(printf '%s' "$PR_VIEW" | jq -r '.headRefOid')" || \
@@ -697,7 +706,14 @@ esac
 # The merge does not take its own word for them: what the people saw is what merges.
 LOOP_WANTED="$( { jq -r 'to_entries[] | select(.value.blocking != false) | "loop/\(.key)"' \
                     "$RUN/gates.json"
-                  platforms | sed 's|^|loop/e2e-|'
+                  for platform in $(platforms); do
+                    if jq -e --arg p "$platform" '.status=="red" and .results[$p].outcome=="red"' \
+                        "$(run_e2e_record "$RUN")" >/dev/null; then
+                      echo "loop/transfer-$platform"
+                    else
+                      echo "loop/e2e-$platform"
+                    fi
+                  done
                   printf 'loop/review\n'
                   [ "$BATCH" = yes ] || printf 'loop/qa\n'; } | jq -R . | jq -sc .)"
 if [ "$REPAIRED" = yes ]; then
@@ -792,6 +808,7 @@ if [ "$REPAIRED" = yes ]; then
 else
   run_has_no_findings "$RUN"
 fi
+check_test_transfers
 if [ "$TRACKER_AT_REVIEW" != "$(git hash-object TASK_TRACKER.md 2>/dev/null || echo missing)" ]; then
   qa_left_nothing_open "$TASK_ID" "refs/remotes/$REMOTE/$BASE"
 fi
