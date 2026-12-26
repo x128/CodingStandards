@@ -2319,6 +2319,15 @@ DEVICE_LOCK_DIR="$ended" REVIEW_RUN_LEASE=ios.run.ended device "$repository" "$e
 holds "an ended test cannot use an unlocked marker" test "$?" -ne 0
 REVIEW_RUN_LEASE=ios.run.ended python3 "$LIB_DIR/simulators.py" "$ended" release
 holds "an ended test cannot explicitly release the lease" test "$?" -ne 0
+(
+  exec 9>"$ended/ios.run.ended"
+  python3 -c 'import fcntl; fcntl.flock(9,fcntl.LOCK_EX)' || exit 1
+  export REVIEW_RUN_LEASE=ios.run.ended DEVICE_LOCK_DIR="$ended"
+  device "$repository" "$ended/valid" booted ios ios "$own" || exit 1
+  if device "$repository" "$ended/reopened" off ios "$own" 9<"$ended/ios.run.ended"; then exit 1; fi
+  if device "$repository" "$ended/no-fd" off ios "$own" 9>&-; then exit 1; fi
+  cmp "$leases/devices" "$ended/devices"
+) || fail_setup "only the gate inherits the locked marker"
 holds "the watcher alone owns cleanup" cmp "$leases/devices" "$ended/devices"
 jq --arg id "$own" '.[$id].until=1' "$leases/simulators.json" >"$ended/simulators.json"
 attachment attach "$own" "$ended"
