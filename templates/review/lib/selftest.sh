@@ -940,6 +940,7 @@ says "its last line says that there is no review" "NOT GREEN — end-to-end test
 # Route each failure without making a joint result a merge authorization.
 (
   set -e
+  source "$LIB_DIR/common.sh"
   wanted='["loop/transfer-ios"]'
   for time in 01 02 03 ""; do
     seen="$(jq -nc --arg at "$time" '[{name:"loop/transfer-ios",bucket:"pass",completedAt:"02"},
