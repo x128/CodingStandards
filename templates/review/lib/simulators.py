@@ -207,7 +207,7 @@ def publish(entries):
         retired.rmdir()
 
 
-def waiting(include_exclusive=False, owners=(), cutoff=0):
+def waiting(include_exclusive=False, owners=(), cutoff=0, uncertain=None):
     """Order live requests by arrival, ignoring cancelled or reused processes."""
     queue = []
     paths = list(home.glob("ios.waiting.*"))
@@ -230,7 +230,12 @@ def waiting(include_exclusive=False, owners=(), cutoff=0):
                 kind = ("targeted" if request.get("simulator") else
                         "run" if path.name.startswith("ios.run-waiting.") else "manual")
                 queue.append((path.stat().st_mtime_ns, pid, request["root"], kind))
-        except (OSError, KeyError, TypeError, ValueError):
+        except (sp.TimeoutExpired, OSError) as error:
+            if uncertain is not None:
+                uncertain.append(path.name)
+            elif isinstance(error, sp.TimeoutExpired):
+                raise
+        except (KeyError, TypeError, ValueError):
             continue
     return sorted(queue)
 
@@ -302,18 +307,20 @@ def status(cutoff):
     generation = registry_generation()
     before = reservations()
     try:
+        slots = int(os.environ.get("REVIEW_IOS_SLOTS", "2"))
+    except ValueError:
+        slots = 0
+    try:
         # Reserve half the observation budget for identifying live waiters.
         raw = inventory(all_devices=True, timeout=admission_limit(cutoff) / 2)
         running, reserved = occupancy(raw, before or {})
-        slots = int(os.environ.get("REVIEW_IOS_SLOTS", "2"))
         known = slots > 0
     except (AttributeError, ValueError, KeyError, TypeError, OSError, sp.SubprocessError):
         known = False
-    try:
-        queue = waiting(include_exclusive=True, cutoff=cutoff)
-    except sp.TimeoutExpired:
-        print("ios: queue positions unavailable")
-        queue = []
+    uncertain = []
+    queue = waiting(include_exclusive=True, cutoff=cutoff, uncertain=uncertain)
+    if uncertain:
+        print(f"ios: queue positions unavailable; unverified requests: {len(uncertain)}")
     snapshot = reservations()
     stable = generation is not None and generation == registry_generation() and before == snapshot
     entries = snapshot or {}
@@ -321,7 +328,9 @@ def status(cutoff):
     slot = 0
     for position, (since, pid, owner, kind) in enumerate(queue, 1):
         label = f"waiting #{position} by arrival, not a grant"
-        if not stable or snapshot is None:
+        if uncertain:
+            label = "waiting, position unknown"
+        elif not stable or snapshot is None:
             label += "; slot order unknown"
         elif kind == "targeted" and owner in owners:
             label += "; path matches a reservation, checkout and run unverified"
@@ -337,6 +346,8 @@ def status(cutoff):
             until += " (deadline passed, still reserved pending cleanup)"
         print(key, e["model"], e["runtime"], e.get("owner", "no targeted lease"),
               until, e.get("error", ""))
+    if slots > 0 and (not known or not stable or snapshot is None):
+        print(f"ios: configured limit {slots}")
     if snapshot is None or before is None:
         print("ios: reservation data incomplete. Capacity unknown; continue independent work.")
         return

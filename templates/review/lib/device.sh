@@ -268,13 +268,9 @@ fi
 
 if [ "$COMMAND" = status ]; then
   [ $# -eq 0 ] || usage
-  if [ -f "$HOLD_PLACE/simulators.json" ] || compgen -G "$HOLD_PLACE/ios.waiting.*" >/dev/null ||
-     compgen -G "$HOLD_PLACE/ios.run-waiting.*" >/dev/null ||
-     [ "$E2E_LOCK" != off ]; then
-    PYTHONDONTWRITEBYTECODE=1 simulators status || exit 1
-  elif [ "$E2E_LOCK" = off ]; then
-    echo "── E2E_LOCK=off in $CONF: each copy has devices of its own, and nothing is held"
-    exit 0
+  PYTHONDONTWRITEBYTECODE=1 simulators status || exit 1
+  if [ "$E2E_LOCK" = off ]; then
+    echo "── E2E_LOCK=off in $CONF: each copy has devices of its own for exclusive checks"
   fi
   any=""
   for lock in "$HOLD_PLACE"/*.lock; do

@@ -2385,6 +2385,9 @@ for i, pid in enumerate((os.getpid(), os.getppid()), 1):
     os.utime(path, (i, i))
 result = observe()
 assert result.stdout.index("position #1 1 ") < result.stdout.index("position #2 2 "), result
+(home / "ps").unlink()
+result = observe()
+assert "unverified requests: 2" in result.stdout and "configured limit" in result.stdout, result
 home.chmod(0o777)
 result = observe()
 assert result.returncode and "must be private" in result.stderr and not result.stdout, result
