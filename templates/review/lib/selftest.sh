@@ -2290,6 +2290,46 @@ device() {
   (cd "$copy" && DEVICE_LOG="$WORK/device.log" PATH="$WORK/device-bin:$PATH" \
     exec "$LIB_DIR/device.sh" "$@") >"$log" 2>&1
 }
+# A simulator can keep producing test results without launching the application.
+cat >"$WORK/device-bin/xcodebuild" <<'STUB'
+#!/usr/bin/env python3
+import os, time
+
+for i, kind in enumerate(os.environ["STREAM"]):
+    name = f"-[Demo test{i}]"
+    print(f"Test Case '{name}' started.", flush=True)
+    reason = "Application 'example.demo' does not have a process ID"
+    if kind == "A":
+        reason = "XCTAssertTrue failed - " + reason
+    if kind == "T":
+        reason = "Exceeded execution time allowance"
+    if kind == "L":
+        reason = "Failed to launch application 'example.demo'"
+    for _ in range(2):
+        print(f"Demo.swift:1: error: {name} : {reason}", flush=True)
+    if kind == "M":
+        print(f"Demo.swift:2: error: {name} : XCTAssert failed - Test Case '{name}' failed")
+    print(f"Test Case '{name}' failed (0.03 seconds).", flush=True)
+    time.sleep(.03)
+print("suite finished")
+raise SystemExit(65)
+STUB
+chmod +x "$WORK/device-bin/xcodebuild"
+test_stream() {
+  STREAM="$1" PATH="$WORK/device-bin:$PATH" E2E_LAUNCH_FAILURE="$WORK/launch-$1" \
+    python3 "$LIB_DIR/device_time.py" DEMO xcodebuild test-without-building >"$WORK/stream" 2>&1
+}
+test_stream NLNN
+check "three failed launches stop the runner" 75 "DEMO: device unavailable" $? "$WORK/stream"
+says "the caller receives the device and cause" "app launch failures" "$WORK/launch-NLNN"
+never_says "a fourth test did not start" "test3" "$WORK/stream"
+test_stream ANNN
+check "keep earlier test failures on device interruption" 75 "DEMO: device unavailable" $? "$WORK/stream"
+says "earlier assertion remains a failed check" '"outcome": "failed", "launch": false' "$WORK/launch-ANNN"
+for stream in AAA NNANN NNTNN NNMNN; do
+  test_stream "$stream"
+  check "ordinary failures interrupt the streak ($stream)" 65 "suite finished" $? "$WORK/stream"
+done
 # Timed calls cannot replace the ownership checks in device.sh.
 check_timed_refusal() {
   local expected="$1" id="$2"

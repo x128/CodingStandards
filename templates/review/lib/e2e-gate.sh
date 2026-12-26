@@ -486,7 +486,7 @@ trap 'CODE=$?; release_platform; say_next_step "$CODE"' EXIT
 # 1, the group could not be recorded, and no harness ran.
 call_harness() {
   local platform="$1" directory="$2" watcher="" go="$RUN_DIR/e2e/$platform.go"
-  rm -f "$RUN_DIR/e2e/$platform.timed-out" "$go"
+  rm -f "$RUN_DIR/e2e/$platform.timed-out" "$RUN_DIR/e2e/$platform.launch-failure" "$go"
   set -m
   (
     set +m
@@ -499,6 +499,7 @@ call_harness() {
       export E2E_TESTS
     fi
     if [ "$platform" = ios ] && [ -n "$IOS_UDID" ]; then export E2E_IOS_UDID="$IOS_UDID"; fi
+    export E2E_LAUNCH_FAILURE="$RUN_DIR/e2e/$platform.launch-failure"
     exec "$HARNESS" "$platform" "$directory"
   ) </dev/null >"$RUN_DIR/e2e/$platform.log" 2>&1 &
   HARNESS_PID=$!
@@ -755,13 +756,18 @@ else
           UNMADE="$(add_platform "$UNMADE")" || exit 1
           break
         }
+        if [ "$platform" = ios ] && [ -s "$RUN_DIR/e2e/$platform.launch-failure" ]; then
+          exit_code=75
+          absent="$(head -1 "$RUN_DIR/e2e/$platform.launch-failure")"
+          break
+        fi
         [ "$exit_code" -eq 75 ] && [ "$try" = first ] || break
         echo "   .review/e2e.sh says the device or a tool was not there (exit 75): "\
 "$platform runs once more in $REPEAT_PAUSE s" >&2
         sleep "$REPEAT_PAUSE"
       done
       release_platform || absent="ios: simulator release pending"
-      [ "$exit_code" -ne 75 ] || \
+      [ -n "$absent" ] || [ "$exit_code" -ne 75 ] || \
         absent="$platform: .review/e2e.sh says the device or a tool was not there (exit 75), twice"
       if [ -f "$RUN_DIR/e2e/$platform.timed-out" ]; then
         TIMED_OUT="$(jq -c --arg platform "$platform" --arg reason "$platform: .review/e2e.sh "\

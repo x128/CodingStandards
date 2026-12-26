@@ -1,5 +1,6 @@
 """Bound device operations and gaps in a device test stream, never the build or the whole suite."""
 from collections import defaultdict
+import json
 import math
 import os
 import re
@@ -57,6 +58,41 @@ class Instrumentation:
         return name, b"finished"
 
 
+class LaunchFailures:
+    """Count failed XCTest cases, never log lines or generic test timeouts."""
+    limit = 3
+    problem = re.compile(
+        rb"(?:Application ['\"][^'\"]+['\"] does not have a process ID|"
+        rb"Failed to launch (?:the )?app(?:lication)?\b|"
+        rb"Timed out waiting for (?:the )?application to launch\b)", re.I)
+
+    def __init__(self):
+        self.kinds = {}
+        self.completed = []
+        self.streak = 0
+
+    def observe(self, line, event, active):
+        if not event:
+            _, error, detail = line.partition(b"error: ")
+            if not error:
+                return False
+            for name in active:
+                prefix = name + b" : "
+                if detail.startswith(prefix):
+                    launch = bool(self.problem.match(detail[len(prefix):]))
+                    self.kinds[name] = self.kinds.get(name, True) and launch
+                    break
+            return False
+        name, state = event.groups()
+        if state == b"started":
+            self.kinds.pop(name, None)
+        elif name in active:
+            failed = state == b"failed" and self.kinds.pop(name, False)
+            self.completed.append((name.decode(errors="replace"), state.decode(), failed))
+            self.streak = self.streak + 1 if failed else 0
+        return self.streak >= self.limit
+
+
 def run(device, args):
     report = None
     if args[0] == "--junit":
@@ -99,17 +135,20 @@ def run(device, args):
         else:
             phase = "adb " + " ".join(args[3:5] if args[3] in ("shell", "emu") else args[3:4])
 
-    def timeout(reason, seconds):
+    def diagnostic(message):
         # A stalled log reader must not also block the timeout diagnostic.
         try:
             blocking = os.get_blocking(2)
             os.set_blocking(2, False)
             try:
-                os.write(2, f"{device}: {reason} after {seconds:g}s\n".encode())
+                os.write(2, f"{device}: {message}\n".encode())
             finally:
                 os.set_blocking(2, blocking)
         except OSError:
             pass
+
+    def timeout(reason, seconds):
+        diagnostic(f"{reason} after {seconds:g}s")
         return 124
 
     def finish(result):
@@ -142,6 +181,7 @@ def run(device, args):
         until = time.monotonic() + limit
         active = defaultdict(list)
         case_limit = seconds("DEVICE_CASE_TIMEOUT", 1800) if tests else None
+        launches = LaunchFailures()
         fragments = defaultdict(bytes)
         with selectors.DefaultSelector() as stream:
             if tests:
@@ -187,7 +227,23 @@ def run(device, args):
                                 if android:
                                     event = runner.event(line) if key.fileobj is child.stdout else None
                                 else:
-                                    event = re.search(rb"Test [Cc]ase '(.+)' (started|passed|failed|skipped)\b", line)
+                                    event = re.match(rb"^\s*Test [Cc]ase '(.+)' (started|passed|failed|skipped)\b", line)
+                                    if launches.observe(line, event, active):
+                                        reason = (f"device unavailable after {launches.limit} consecutive "
+                                                  "app launch failures; tests incomplete")
+                                        diagnostic(reason)
+                                        marker = os.environ.get("E2E_LAUNCH_FAILURE")
+                                        if marker:
+                                            try:
+                                                with open(marker, "x") as record:
+                                                    record.write(f"{device}: {reason}\n")
+                                                    # Partial observations never certify a complete run.
+                                                    for case, outcome, launch in launches.completed:
+                                                        row = dict(test=case, outcome=outcome, launch=launch)
+                                                        record.write(json.dumps(row) + "\n")
+                                            except OSError as error:
+                                                diagnostic(f"could not save launch failure: {error}")
+                                        return 75
                                 if not event:
                                     continue
                                 name, state = event if android else event.groups()

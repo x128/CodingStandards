@@ -172,7 +172,7 @@ case "$PLATFORM" in
       -parallel-testing-enabled NO -resultBundlePath "$REPORTS/r.xcresult" \
       ${chosen[@]+"${chosen[@]}"}
     status=$?
-    [ "$status" -ne 124 ] || exit 124
+    case "$status" in 75|124) exit "$status" ;; esac
     python3 "$timer" "$udid" xcrun simctl list devices booted | grep -qF "$udid" || exit 75   # it went away
     xcrun xcresulttool get test-results tests --path "$REPORTS/r.xcresult" | jq -r '
       def cases($suite): if .nodeType == "Test Case" then {suite: $suite, name, result}
