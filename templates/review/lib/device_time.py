@@ -162,17 +162,17 @@ class LaunchFailures:
             result = where[1].decode(errors="replace") if where else None
             marked = self.device_labels.get(device)
             destination = result or marked
-            if (not destination or not destination.isprintable() or destination.casefold() == "unknown"
-                    or (marked and result and marked.casefold() != result.casefold())):
+            if marked and result and marked.casefold() != result.casefold():
+                # Even a reservation cannot attribute one device's error to another's result.
+                failed = False
+                destination = None
+            if destination and (not destination.isprintable() or destination.casefold() == "unknown"):
                 destination = None
             # A single reserved target covers results with and without a display name.
             if held:
                 destination = held
             self.destination = destination
             identity = destination.casefold() if destination else None
-            if not held and marked and result and marked.casefold() != result.casefold():
-                # Keep a stable pair together without guessing which label is correct.
-                identity = (marked.casefold(), result.casefold())
             if not failed:
                 self.named_results.discard(identity)
                 if destination:

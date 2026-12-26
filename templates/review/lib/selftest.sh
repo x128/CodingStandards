@@ -2343,6 +2343,11 @@ for i, kind in enumerate(os.environ["STREAM"]):
     name = f"-[Demo test{i}]"
     if kind == "O":
         name = f"Demo.test user's settings {i}"
+    if kind == "G":
+        print(f"Test Case '{name}' started.")
+        print(f"[device B] error: {name} : Failed to launch application")
+        print(f"Test Case '{name}' failed on 'A' (0.03 seconds).", flush=True)
+        continue
     if kind == "H":
         print(f"Test Case '{name}' passed (0.03 seconds). [retry 1]", flush=True)
         continue
@@ -2479,7 +2484,7 @@ check "changing workers on a held device does not restart the count" 75 "DEMO: d
 test_stream ANNN
 check "keep earlier test failures on device interruption" 75 "DEMO: device unavailable" $? "$WORK/stream"
 says "earlier assertion remains a failed check" '"outcome": "failed", "launch": false' "$WORK/launch-ANNN"
-for stream in stale burst-stale DDD AAA NNANN NNTNN NNMNN XXX BBB WWW QQQ NNPN NFNN NNHN; do
+for stream in stale burst-stale DDD AAA NNANN NNTNN NNMNN XXX BBB WWW QQQ NNPN NFNN NNHN GGG; do
   test_stream "$stream"
   check "ordinary failures interrupt the streak ($stream)" 65 "suite finished" $? "$WORK/stream"
 done
@@ -2536,7 +2541,7 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
 # A worker number is not a device, and a single label cannot identify an entire streak.
 (
   base="$WORK/multi"
-  for mode in all partial worker named mixed missing conflict disagree anonymous rotating sparse interleaved foreign reset combined swapped unrelated single banner repeated switching flipped last banners; do
+  for mode in all partial worker named mixed missing conflict disagree anonymous rotating sparse interleaved foreign reset combined swapped unrelated single banner repeated switching flipped last banners unbound; do
     rm -f "$base.launch-failure"
     {
       if [ "$mode" = banner ] || [ "$mode" = repeated ]; then
@@ -2546,7 +2551,7 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
       elif [ "$mode" = banners ]; then
         echo "Testing started on 'A'"
         echo "Testing started on 'B'"
-      elif [ "$mode" != anonymous ]; then
+      elif [ "$mode" != anonymous ] && [ "$mode" != unbound ]; then
         echo "E2E iOS destination: iOS candidates: A, B"
         echo "Testing started on 'B'"
         echo "Testing started on 'A'"
@@ -2557,11 +2562,12 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
         suffix=""
         prefix="[device B] "
         case "$mode" in
+          anonymous) prefix="" ;;
           banners) prefix=""; suffix=" on 'A'" ;;
           flipped)
             suffix=" on 'A'"
             if [ "$n" = 2 ]; then prefix="[device A] "; suffix=" on 'B'"; fi ;;
-          conflict|disagree|anonymous|sparse)
+          unbound|conflict|disagree|sparse)
             if [ "$mode" = sparse ] && [ "$n" = 2 ]; then prefix=""; fi
             suffix=" on 'A'"
             if [ "$mode" = disagree ] && [ "$n" = 3 ]; then suffix=" on 'B'"; fi ;;
@@ -2601,7 +2607,7 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
     } >"$base.log"
     python3 -B "$LIB_DIR/watch_ios.py" 0 "$base" "" 0 || exit 1
     case "$mode" in
-      flipped|mixed|missing|partial|sparse|disagree|reset|combined|swapped|unrelated|banner)
+      unbound|conflict|flipped|mixed|missing|partial|sparse|disagree|reset|combined|swapped|unrelated|banner)
         [ ! -f "$base.launch-failure" ] || exit 1
         continue ;;
     esac
