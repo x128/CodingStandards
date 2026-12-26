@@ -958,6 +958,10 @@ decide() {
 }
 decide . 'repair review review hold'
 decide '.failures[0]={test:"one",candidates:["A","B"]}' 'hold hold review hold'
+decide '.tasks.B.rechecked=[]' 'repair review review hold'
+decide '.failures[0]={test:"one",candidates:["A","B"]}' 'hold hold review hold'
+decide '.tasks.B.rechecked=[] | .tasks.A.head="new" | .tasks.A.tested="new" | .failures[0].head="new"' 'repair hold review hold'
+decide '.tasks.B.rechecked=[] | .tasks.A.head="new" | .tasks.A.tested="new" | .failures[0].head="new"' 'repair hold review hold'
 decide '.tasks.B.checked=false' 'repair hold review hold'
 decide '.failures[0].critical=null' 'hold review review hold'
 decide '.followups.D.open=false' 'repair hold review hold'

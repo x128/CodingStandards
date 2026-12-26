@@ -88,17 +88,37 @@ def current(root, task):
     return result
 
 
+def attributed(row, previous, tasks, failures):
+    """Only resolve a pending shared observation on the same tested revisions."""
+    if not named(row.get("test")):
+        return False
+    observed = previous.get("unassigned", {}).get(row["test"], {})
+    matches = [item for item in failures if item.get("test") == row["test"]]
+    if len(matches) != 1:
+        return False
+    owner = matches[0].get("task")
+    head = matches[0].get("head")
+    return (owner in tasks and (not row.get("candidates") or owner in row["candidates"])
+            and named(head) and observed.get(owner) == head
+            and tasks[owner].get("head") == head == tasks[owner].get("tested")
+            and tasks[owner].get("checked") is True)
+
+
 def record(root, report):
     tasks = report["tasks"]
     failures = report["failures"]
     root.mkdir(exist_ok=True)
     by_task = {}
+    pending = {}
+    heads = {key: value["head"] for key, value in tasks.items()}
     for task, details in tasks.items():
         rows = [row for row in failures
                 if row.get("task") == task or (row.get("task") not in tasks and
                     (not row.get("candidates") or task in row["candidates"]
                      or not set(row["candidates"]) <= tasks.keys()))]
         by_task[task] = rows
+        pending[task] = {row["test"]: heads for row in rows
+                         if row.get("task") not in tasks and named(row.get("test"))}
         path = receipt(root, task)
         if path.exists():
             previous = json.loads(path.read_text())
@@ -108,7 +128,12 @@ def record(root, report):
                 if named(test) and (test in details.get("rechecked", [])
                                     or any(item.get("test") == test for item in rows)):
                     continue
+                if attributed(row, previous, tasks, failures) and (
+                        previous["unassigned"][test].get(task) == details["head"]):
+                    continue
                 if row not in rows:
+                    if test in previous.get("unassigned", {}):
+                        pending[task][test] = previous["unassigned"][test]
                     rows.append(row)
                     details["checked"] = False
     result = decisions(tasks, failures, report["followups"])
@@ -117,6 +142,7 @@ def record(root, report):
         dependencies = {key: tasks.get(key, {}).get("head")
                         for key in tasks[task].get("depends", [])}
         data = dict(task=task, head=tasks[task]["head"], depends=dependencies,
+                    unassigned=pending[task],
                     failures=rows, **decision)
         with tempfile.NamedTemporaryFile(mode="w", dir=root, delete=False) as out:
             json.dump(data, out)
