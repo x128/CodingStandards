@@ -2364,13 +2364,44 @@ STALL_INVENTORY=yes DEVICE_COMMAND_TIMEOUT=0.5 DEVICE_LOCK_DIR="$WORK/pressure" 
     com.apple.CoreSimulator.SimDeviceType.iPhone-16 com.apple.CoreSimulator.SimRuntime.iOS-18-0
 check "a stalled device command observes the configured limit" 1 "timed out" $? "$WORK/stalled.log"
 holds "inventory timeout leaves no platform hold" test ! -e "$WORK/pressure/ios.lock"
-DEVICE_COMMAND_TIMEOUT=0.5 holds "Android recovery honors the device command timeout" \
+DEVICE_COMMAND_TIMEOUT=0.5 holds "recovery and release report command timeouts without losing ownership" \
   python3 -B - "$WORK/pressure" "$LIB_DIR" <<'PY'
 import sys
 from unittest.mock import patch
 
 sys.path.insert(0, sys.argv[2])
 from simulators import stopped_launches
+import subprocess
+import contextlib, io, json, os, tempfile
+import simulators as sim
+from pathlib import Path
+
+with tempfile.TemporaryDirectory() as work, patch.dict(os.environ, CODEX_SESSION_ID="demo"):
+    os.environ.pop("REVIEW_RUN_LEASE", None)
+    sim.home = Path(work)
+    sim.gate = sim.home / "ios.lock"
+    sim.registry = sim.home / "simulators.json"
+    sim.gate.mkdir()
+    sim.save(sim.gate / "holder", dict(kind="simulators", token="demo"))
+    sim.save(sim.registry, {"target": dict(gate_token="demo", owner=sim.root, since=1,
+                                          until=2, session=sim.manual_session(), checkout="copy")})
+    output = io.StringIO()
+    with patch.object(sim, "checkout_identity", return_value="copy"), contextlib.redirect_stderr(output):
+        with patch.object(sim, "inventory", side_effect=subprocess.TimeoutExpired(["xcrun","simctl","list"], 0.5)):
+            assert sim.step("release", []) == 1
+    assert "target: simctl list timed out after 0.5s" in output.getvalue()
+    record = json.loads(sim.registry.read_text())["target"]
+    assert record["owner"] == sim.root and record["retry"] > 0
+
+for platform, operation in (("android", "adb devices"), ("ios", "simctl list devices")):
+    with patch("subprocess.check_output", side_effect=subprocess.TimeoutExpired("list", 0.5)):
+        try:
+            stopped_launches(platform, ["first", "second"])
+        except subprocess.TimeoutExpired as error:
+            assert error.timeout == 0.5 and operation in error.cmd
+            assert "first" in error.cmd and "second" in error.cmd
+        else:
+            raise AssertionError("a timed out discovery cannot prove that a device stopped")
 
 with patch("subprocess.check_output", return_value="List of devices attached\\n") as adb:
     assert stopped_launches("android", ["emulator-5554"])

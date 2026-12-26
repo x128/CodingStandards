@@ -260,7 +260,7 @@ def ensure_watcher():
              close_fds=True, stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
 
 
-def admission_timeout(device, error):
+def report_timeout(device, error):
     command = error.cmd
     if isinstance(command, str):
         operation = command
@@ -269,6 +269,10 @@ def admission_timeout(device, error):
     else:
         operation = command[0]
     print(f"ios {device}: {operation} timed out after {error.timeout:g}s", file=sys.stderr)
+
+
+def admission_timeout(device, error):
+    report_timeout(device, error)
     return 75
 
 
@@ -355,6 +359,8 @@ def step(action, args, cutoff=0):
                         if isinstance(error, sp.TimeoutExpired):
                             return admission_timeout(key, error)
                         return 75
+                    if mine and isinstance(error, sp.TimeoutExpired):
+                        report_timeout(key, error)
                     failed |= mine
                     e["until"] = 0
                     e["failures"] = e.get("failures", 0) + 1
@@ -678,9 +684,10 @@ def record_path(filename):
 
 def stopped_launches(platform, devices):
     if platform == "ios":
-        current = inventory()
+        current = device_inventory(", ".join(devices))
         return all(k in current and current[k][1]["state"] == "Shutdown" for k in devices)
-    rows = sp.check_output(["adb", "devices"], text=True, timeout=command_limit(10)).splitlines()
+    with inspecting(", ".join(devices), "adb devices"):
+        rows = sp.check_output(["adb", "devices"], text=True, timeout=command_limit(10)).splitlines()
     return (rows and rows[0].startswith("List of devices attached")
             and not any(row.split() and row.split()[0] in devices for row in rows[1:]))
 
