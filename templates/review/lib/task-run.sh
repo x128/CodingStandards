@@ -669,18 +669,19 @@ start_run() {
   register_running "$1" "$RUN_DIR"
 }
 register_running() {
+  RUN_REGISTRATION="$2"
+  # A run that is stopped ends by its own way out, as stopped: its end is recorded so.
+  trap 'END=stopped; exit 143' TERM
+  trap 'END=stopped; exit 130' INT
   # While the run goes on, which process it is, of which copy: stop.sh ends that one alone.
   jq -n --argjson pid "$$" --arg started "$(process_started "$$")" \
     --arg root "$(git rev-parse --show-toplevel)" \
-    '{pid: $pid, pid_started: $started, root: $root}' >"$2/running.json" || exit 1
+    --arg kind "$1" '{pid: $pid, pid_started: $started, root: $root, kind: $kind}' >"$2/running.json" || exit 1
   if [ -f ../retiring ] && [[ "$PWD" == */review-copy-*/work ]]; then
     rm -f "$2/running.json"
     echo "This copy is retiring. Use another worktree." >&2
     exit 1
   fi
-  # A run that is stopped ends by its own way out, as stopped: its end is recorded so.
-  trap 'END=stopped; exit 143' TERM
-  trap 'END=stopped; exit 130' INT
 }
 
 # in_meta <run> <options of jq> <filter>: changes the record of a run.
@@ -704,7 +705,7 @@ STAGE=""
 END=""
 record_end() {
   local more="${2:-}"
-  rm -f "$RUN_DIR/running.json"
+  rm -f "$RUN_DIR/running.json" "$RUN_DIR/stop-requested"
   in_meta "$RUN_DIR" --arg ending "${END:-error}" --argjson exit "$1" --arg stage "$STAGE" \
     --argjson more "${more:-null}" \
     '.end = $ending | .exit = $exit | .stage = (if $stage == "" then null else $stage end) | . + $more'

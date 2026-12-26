@@ -536,24 +536,6 @@ review_kind() {
 }
 review_kind
 
-# `autotests` is the run of the autotests this review stands on, whose `gates`, `gates.json` and
-# `e2e.json` the run takes. `review_kind` is full or fix, a review after fixes; `changed_lines`,
-# `since_full_lines` and `whole_lines` are the lines changed since the review before, since the
-# last full review, and in the whole change — null where there was nothing to compare with.
-start_run review "$(jq -n --arg threshold "$THRESHOLD" --arg models "$MODELS" \
-  --arg reviewer "$REVIEWER_CMD" --arg maintainer "$MAINTAINER_CMD" \
-  --arg review_kind "$REVIEW_KIND" --argjson changed "$CHANGED_LINES" \
-  --argjson since_full "$SINCE_FULL_LINES" --argjson whole "$WHOLE_LINES" \
-  --argjson transfers "$(jq -c '[.[] | select(.moves | length > 0) | {run,moves}]' <<<"${RUNS:-[]}")" \
-  --arg autotests "$(basename "$AUTOTESTS")" \
-  --argjson gates "$(jq -c '.gates' "$AUTOTESTS/meta.json")" \
-  '{threshold: $threshold, transfers: $transfers, review_kind: $review_kind, changed_lines: $changed,
-    since_full_lines: $since_full, whole_lines: $whole, models: $models, reviewer: $reviewer,
-    maintainer: $maintainer, autotests: $autotests, gates: $gates}')"
-cp "$AUTOTESTS/gates.json" "$RUN_DIR/gates.json" \
-  && cp "$(run_e2e_record "$AUTOTESTS")" "$RUN_DIR/e2e.json" \
-  && the_change >"$RUN_DIR/diff.patch" || exit 1
-
 # REVIEW_END is the review's own end once it is made: every run that made a review has its count.
 # `minor_only`: the review of answer work accepted findings, and none an error in an answer;
 # `recorded`: how many of them the second such review in a row recorded, holding nothing.
@@ -590,13 +572,25 @@ record_review() {
 # end, and says what it owes.
 end_run() {
   local code=$? posted
+  trap '' TERM INT
   trap - EXIT
+  if [ "$END" != stopped ] && stop_requested "${RUN_DIR:-}"; then
+    END=stopped
+    code=143
+  fi
   if [ "$END" = stopped ]; then
     record_end "$code"
     turn loop "review stopped before verification. Run review.sh again when ready"
     say_next_step "$code"
     exit "$code"
   fi
+  # A partial report cannot be posted as a review.
+  if [ "$PREPARING" = true ]; then
+    if [ -n "${RUN_DIR:-}" ] && [ -s "$RUN_DIR/meta.json" ]; then record_end "$code"; fi
+    say_next_step "$code"
+    exit "$code"
+  fi
+  trap - TERM INT
   record_review "$code"
   say_what_repeats
   if [ -f "$RUN_DIR/quota" ]; then
@@ -624,7 +618,27 @@ end_run() {
   say_next_step "$code"
   exit "$code"
 }
+PREPARING=true
 trap end_run EXIT
+
+# `autotests` is the run of the autotests this review stands on, whose `gates`, `gates.json` and
+# `e2e.json` the run takes. `review_kind` is full or fix, a review after fixes; `changed_lines`,
+# `since_full_lines` and `whole_lines` are the lines changed since the review before, since the
+# last full review, and in the whole change — null where there was nothing to compare with.
+start_run review "$(jq -n --arg threshold "$THRESHOLD" --arg models "$MODELS" \
+  --arg reviewer "$REVIEWER_CMD" --arg maintainer "$MAINTAINER_CMD" \
+  --arg review_kind "$REVIEW_KIND" --argjson changed "$CHANGED_LINES" \
+  --argjson since_full "$SINCE_FULL_LINES" --argjson whole "$WHOLE_LINES" \
+  --argjson transfers "$(jq -c '[.[] | select(.moves | length > 0) | {run,moves}]' <<<"${RUNS:-[]}")" \
+  --arg autotests "$(basename "$AUTOTESTS")" \
+  --argjson gates "$(jq -c '.gates' "$AUTOTESTS/meta.json")" \
+  '{threshold: $threshold, transfers: $transfers, review_kind: $review_kind, changed_lines: $changed,
+    since_full_lines: $since_full, whole_lines: $whole, models: $models, reviewer: $reviewer,
+    maintainer: $maintainer, autotests: $autotests, gates: $gates}')"
+cp "$AUTOTESTS/gates.json" "$RUN_DIR/gates.json" \
+  && cp "$(run_e2e_record "$AUTOTESTS")" "$RUN_DIR/e2e.json" \
+  && the_change >"$RUN_DIR/diff.patch" || exit 1
+PREPARING=false
 
 # The owner's files (common.sh) and the loop's records are not reviewed. With
 # WITH_RECORDS=yes they land in the task's commit all the same, and a review that

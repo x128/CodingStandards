@@ -113,7 +113,8 @@ say_red_again() {
 }
 e2e_gate() {
   E2E_STARTED=("$1" "${3:-run}" "$(date +%s)")
-  E2E_AGAIN="${2:-$AGAIN}" "$LIB_DIR/e2e-gate.sh" "${3:-run}" "$1" "$TASK_ID" ${4:+"$4"} &
+  if stop_requested "$RUN_REGISTRATION"; then END=stopped; exit 143; fi
+  E2E_RUN_OWNER="$RUN_REGISTRATION" E2E_AGAIN="${2:-$AGAIN}" "$LIB_DIR/e2e-gate.sh" "${3:-run}" "$1" "$TASK_ID" ${4:+"$4"} &
   GATE_PID=$!
   trap 'stop_e2e_gate 143' TERM
   trap 'stop_e2e_gate 130' INT
@@ -121,6 +122,7 @@ e2e_gate() {
   set -- $?
   trap 'END=stopped; exit 143' TERM
   trap 'END=stopped; exit 130' INT
+  if stop_requested "$RUN_REGISTRATION"; then END=stopped; exit 143; fi
   e2e_took "${E2E_STARTED[@]}" "$1"
   return "$1"
 }
@@ -356,8 +358,9 @@ set_aside_report() {
 
 finish_retry() {
   local code=$?
+  trap '' TERM INT
   trap - EXIT
-  rm -f "$retry_record/running.json"
+  rm -f "$retry_record/running.json" "$retry_record/stop-requested"
   rmdir "$retry_record" 2>/dev/null
   if [ "$END" = stopped ]; then
     # Only the retry stopped. Keep the prior failure and its exit code as the run's result.
@@ -403,7 +406,9 @@ if [ -n "$REPEAT" ]; then
   trap finish_retry EXIT
   register_running autotests "$retry_record"
   e2e_of_work "$TRY_DIR" true
-  e2e_came_to $? "$TRY_DIR"
+  result=$?
+  if stop_requested "$retry_record"; then END=stopped; exit 143; fi
+  e2e_came_to "$result" "$TRY_DIR"
   # The attempt is complete. A later interruption of reporting must not undo it.
   trap '' TERM INT
   in_meta "$REPEAT" --arg ending "$END" --argjson exit "$CODE" '.end = $ending | .exit = $exit'
@@ -436,20 +441,24 @@ if [ "$E2E_REACHED" = true ] && [ -n "$TASK_ID" ]; then
   ! harness_takes_tests || affects_named "$REVIEW_DIR/land.conf" "$TASK_FILE" || exit 1
 fi
 
-# `paths` is E2E_PATHS the run was read against. `gates` is written when the checks end:
-# {script, passed}, the gates.sh that ran, as git stores it (gates_passed_on, common.sh).
-start_run autotests "$(jq -n --arg paths "$PATHS" '{paths: $paths, gates: null}')"
-
 end_run() {
   CODE=$?
+  trap '' TERM INT
   trap - EXIT
+  if [ "$END" != stopped ] && stop_requested "${RUN_DIR:-}"; then
+    END=stopped
+    CODE=143
+  fi
   if [ "$END" = stopped ]; then set_aside_report "$RUN_DIR"; fi
-  record_end "$CODE"
+  if [ -n "${RUN_DIR:-}" ] && [ -s "$RUN_DIR/meta.json" ]; then record_end "$CODE"; fi
   if [ "$END" = stopped ]; then
     turn loop "autotests stopped before verification. Run autotests.sh again when ready"
+  fi
+  if [ "$END" = stopped ] || [ -z "$STAGE" ]; then
     say_next_step "$CODE"
     exit "$CODE"
   fi
+  trap - TERM INT
   say_flaky "$RUN_DIR"
   say_what_repeats
   post_statuses "$RUN_DIR"
@@ -460,6 +469,10 @@ end_run() {
   exit "$CODE"
 }
 trap end_run EXIT
+
+# `paths` is E2E_PATHS the run was read against. `gates` is written when the checks end:
+# {script, passed}, the gates.sh that ran, as git stores it (gates_passed_on, common.sh).
+start_run autotests "$(jq -n --arg paths "$PATHS" '{paths: $paths, gates: null}')"
 
 # The checks. Ground truth, and a hard stop. Those that were green on this very work, in a run
 # of the autotests or at the landing that committed it, are taken as they were.

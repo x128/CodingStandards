@@ -422,8 +422,12 @@ take_target() {
   local model="$1" runtime="$2" code
   mkdir -p "$HOLD_PLACE" || return 1
   IOS_RUN="$(mktemp "$HOLD_PLACE/ios.run.XXXXXXXX")" || return 1
-  exec 9>"$IOS_RUN"
-  python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)' || return 1
+  # A fresh open can relock the marker after a crash. Only inherited descriptors
+  # share this position. Write the UDID through a separate open, never through fd 9.
+  exec 9<"$IOS_RUN" || return 1
+  python3 -c 'import fcntl, os, secrets
+fcntl.flock(9, fcntl.LOCK_EX)
+os.lseek(9, secrets.randbits(61) + 1, os.SEEK_SET)' || return 1
   REVIEW_RUN_LEASE="${IOS_RUN##*/}" "$LIB_DIR/device.sh" take ios --simulator "$model" "$runtime" >"$IOS_RUN"
   code=$?
   if [ "$code" = 75 ]; then
@@ -519,6 +523,8 @@ call_harness() {
         elapsed=$((elapsed + 1))
         kill -0 "$HARNESS_PID" 2>/dev/null || exit 0
       done
+      # stop.sh owns the recorder's grace period during a deliberate stop.
+      stop_requested "${E2E_RUN_OWNER:-}" && exit 0
       : >"$RUN_DIR/e2e/$platform.timed-out"
       kill -TERM -- "-$HARNESS_PID" 2>/dev/null
     ) </dev/null >/dev/null 2>&1 &

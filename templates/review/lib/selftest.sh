@@ -566,12 +566,73 @@ stop "with no run going on stop.sh stops nothing" 0 \
   "── no run of the autotests or the review that this copy started goes on"
 printf '{"id": "T-150", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
 '"exit_criteria": []}' >.review/T-150.json
+# Interrupt the first report copy only after this review has published its own PID.
+mkdir "$WORK/stop-setup" || fail_setup "review setup"
+cat >"$WORK/stop-setup/cp" <<'STUB'
+#!/usr/bin/env bash
+case "${2:-}" in
+  */gates.json)
+    if jq -e --argjson pid "$PPID" '.pid == $pid' "${2%/*}/running.json" >/dev/null 2>&1 &&
+       jq -e '.kind == "review"' "${2%/*}/meta.json" >/dev/null; then
+      kill -TERM "$PPID"
+      exit 1
+    fi ;;
+esac
+exec "$REAL_CP" "$@"
+STUB
+chmod +x "$WORK/stop-setup/cp" || fail_setup "review copy stub"
+REAL_CP="$(type -P cp)" PATH="$WORK/stop-setup:$PATH" REVIEWER_CMD=false MAINTAINER_CMD=false \
+  "$WORK/pass.sh" --task-file .review/T-150.json >"$WORK/setup.log" 2>&1
+check "a stop during review setup says how to retry" 143 "Run review.sh again" $? "$WORK/setup.log"
+setup_run="$(newest_run)"
+holds "an interrupted setup never counts as a review" jq -e \
+  '.kind == "review" and .end == "stopped" and .exit == 143 and .count == null' "$setup_run/meta.json"
+holds "the stopped setup is no longer running" test ! -e "$setup_run/running.json"
+# Stop the autotests as soon as the registration writer publishes the PID.
+mkdir "$WORK/stop-register" || fail_setup "autotests registration"
+cat >"$WORK/stop-register/jq" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  "-n --argjson pid $PPID --arg started "*)
+    "$REAL_JQ" "$@" || exit 1
+    for record in .review/runs/*-"$PPID"/running.json; do
+      if [ -f "$record" ] && "$REAL_JQ" -e --argjson pid "$PPID" '.pid == $pid' "$record" >/dev/null; then
+        kill -TERM "$PPID"
+        break
+      fi
+    done ;;
+  *) exec "$REAL_JQ" "$@" ;;
+esac
+STUB
+chmod +x "$WORK/stop-register/jq" || fail_setup "registration stub"
+REAL_JQ="$(type -P jq)" PATH="$WORK/stop-register:$PATH" \
+  "$LIB_DIR/autotests.sh" --again --task-file .review/T-150.json >"$WORK/register.log" 2>&1
+check "a stop at registration says how to retry" 143 "Run autotests.sh again" $? "$WORK/register.log"
+registered="$(newest_run)"
+holds "registration already records interruptions" jq -e \
+  '.kind == "autotests" and .end == "stopped" and .exit == 143 and .stage == null' "$registered/meta.json"
+holds "the stopped autotests are no longer running" test ! -e "$registered/running.json"
 # Stop the actual test reviewer. Preparation under load can take longer than a minute.
-cat >"$WORK/wait-reviewer" <<'REVIEWER'
-echo "$$" >"$1"
-exec sleep 300
+mkdir "$WORK/video" || fail_setup "test recording folder"
+cat >"$WORK/video/simctl" <<'REVIEWER'
+import os
+import pathlib
+import signal
+import sys
+import time
+
+ready = pathlib.Path(sys.argv[-1])
+def finish(sig, frame):
+    run = pathlib.Path(ready.with_suffix(".run").read_text().strip())
+    if (run / "running.json").samefile(run / "stop-requested"):
+        ready.with_suffix(".closed").write_text(signal.Signals(sig).name)
+    sys.exit(0)
+
+signal.signal(signal.SIGINT, finish)
+ready.write_text(str(os.getpid()) + "\n")
+time.sleep(300)
 REVIEWER
-REVIEWER_CMD="bash '$WORK/wait-reviewer' '$WORK/reviewer.pid' #" \
+REVIEWER_CMD="python3 '$WORK/video/simctl' io lab recordVideo '$WORK/reviewer.pid' #" \
   MAINTAINER_CMD="cat $WORK/maintainer.json #" \
   "$WORK/pass.sh" --task-file .review/T-150.json >"$WORK/run.log" 2>&1 &
 pass_pid=$!
@@ -587,6 +648,7 @@ done
 read -r reviewer_pid <"$WORK/reviewer.pid" && kill -0 "$reviewer_pid" 2>/dev/null ||
   fail_setup "the test reviewer exited before stop.sh"
 stopped_run="$(newest_run)"
+printf '%s\n' "$PWD/$stopped_run" >"$WORK/reviewer.run"
 sleep 300 &
 other_pid=$!
 sleep 300 &
@@ -606,12 +668,25 @@ stop "stop.sh ends the review that this copy started" 0 "── stopped $stopped
 says "and what follows is the loop's" "   The loop goes on: go on: a run of the autotests or the" \
   "$WORK/stop.log"
 wait "$pass_pid"
+holds "the review knows it was stopped before video finalization" \
+  grep -qx SIGINT "$WORK/reviewer.closed"
 holds "the run is ended, and the agent it had started with it" eval \
   '! kill -0 "$pass_pid" 2>/dev/null && ! kill -0 "$reviewer_pid" 2>/dev/null'
 record_ended() {
   jq -e '.end == "stopped" and .exit == 143' "$stopped_run/meta.json" &&
     ( . "$LIB_DIR/common.sh"; review_interrupted "$stopped_run" )
 }
+interruption_limit() (
+  . "$LIB_DIR/common.sh"
+  local stopped red='{"end":"gates-red","same":"gate","failed":"gates"}'
+  stopped=$(task_run_json "$stopped_run") || exit 1
+  task_reading "[$stopped]" '[]' 1 | jq -e '.runs_in_all == 1 and .ends == [] and .stop == null' &&
+  task_reading "[$red,$stopped,$red]" '[]' 2 |
+    jq -e '.runs_in_all == 3 and .ends == ["gates-red","gates-red"] and .stop == "runs"' &&
+  task_reading "[$red,$red,$stopped,$red]" '[]' 5 |
+    jq -e '.runs_in_all == 4 and .same_end_row == 3 and .stop == "same-end"'
+)
+holds "a stopped run counts in history without consuming or resetting the failure limit" interruption_limit
 holds "it went out by its own way: its end is recorded, as stopped" record_ended
 says "and its next step said" "review stopped before verification" "$WORK/run.log"
 holds "its record of a run that goes on is taken away" test ! -e "$stopped_run/running.json"
@@ -657,10 +732,29 @@ signal.signal(signal.SIGTERM, finish)
 out.touch()
 time.sleep(60)
 PY
-for kind in recording argument; do
-  args=(simctl)
-  [ "$kind" = recording ] || args=(--note ./simctl)
-  python3 "$WORK/xcrun" "${args[@]}" io lab recordVideo "$WORK/$kind.signal" &
+mkdir "$WORK/Xcode Beta.app" || fail_setup "recorder folder"
+cp "$WORK/xcrun" "$WORK/Xcode Beta.app/simctl" || fail_setup "recorder path"
+cp "$WORK/xcrun" "$WORK/unrelated" || fail_setup "unrelated command"
+cat >"$WORK/simctl" <<'STUB'
+trap 'echo SIGTERM > "$4"; exit 0' TERM
+trap 'echo SIGINT > "$4"; exit 0' INT
+touch "$4"
+for ((i=0;i<200;i++)); do sleep 0.1; done
+STUB
+for kind in recording spaced sdk argument unrelated empty; do
+  program="$WORK/xcrun"
+  args=(simctl io lab recordVideo)
+  case "$kind" in
+    spaced) program="$WORK/Xcode Beta.app/simctl"; args=(io lab recordVideo) ;;
+    sdk) args=(--sdk iphonesimulator simctl io lab recordVideo) ;;
+    argument) args=(--note ./simctl io lab recordVideo) ;;
+    unrelated) program="$WORK/unrelated" ;;
+  esac
+  if [ "$kind" = empty ]; then
+    (exec -a '' /bin/bash "$WORK/simctl" io lab recordVideo "$WORK/$kind.signal") &
+  else
+    python3 "$program" "${args[@]}" "$WORK/$kind.signal" &
+  fi
   helper=$!
   for ((i=0; i<100; i++)); do
     [ ! -f "$WORK/$kind.signal" ] || break
@@ -672,7 +766,27 @@ for kind in recording argument; do
   wait "$helper" 2>/dev/null
 done
 holds "the recorder can finish writing" grep -qx SIGINT "$WORK/recording.signal"
+holds "a recorder path can contain spaces" grep -qx SIGINT "$WORK/spaced.signal"
+holds "xcrun accepts an explicit SDK" grep -qx SIGINT "$WORK/sdk.signal"
+holds "an empty program name cannot promote an argument" grep -qx SIGTERM "$WORK/empty.signal"
+holds "another program mentioning simctl gets TERM" grep -qx SIGTERM "$WORK/unrelated.signal"
 holds "an argument does not identify a recorder" grep -qx SIGTERM "$WORK/argument.signal"
+# Register the recorder itself in the launching shell before that shell exits.
+bash -c '
+  python3 "$1/Xcode Beta.app/simctl" io lab recordVideo --codec=h264 "$1/direct.signal" &
+  recorder=$!
+  "$2/stop.sh" --started "$!" || exit 1
+  echo "$recorder" >"$1/direct.pid"
+' bash "$WORK" "$LIB_DIR" >"$WORK/direct.log" 2>&1 || fail_setup "register the direct recorder"
+direct_pid="$(cat "$WORK/direct.pid")"
+for ((i=0; i<100; i++)); do
+  [ ! -f "$WORK/direct.signal" ] || break
+  sleep 0.1
+done
+holds "the recorder outlives its launching shell" test -f "$WORK/direct.signal"
+stop "the recorder keeps its own registration" 0 "── stopped .review/runs/started-$direct_pid"
+holds "the orphaned recorder can finish writing" grep -qx SIGINT "$WORK/direct.signal"
+holds "only the registered recorder ends" kill -0 "$unrecorded_pid"
 # The wrapper exits before stop. The child cannot be found by walking its parent then.
 (
   sleep 120 &
@@ -2350,17 +2464,28 @@ if [ "$*" = "simctl list devices -j" ]; then
   fi
   state=Shutdown
   [ ! -e "$DEVICE_LOG.booted" ] || state=Booted
-  name=$(cat "$DEVICE_LOG.created" 2>/dev/null || :)
-  jq -n --arg state "$state" --arg name "$name" '{devices:{ios:([range(3)|{udid:("00000000-0000-0000-0000-00000000000"+tostring),isAvailable:true,
+  jq -n --arg state "$state" --arg first "$(cat "$DEVICE_LOG.created" 2>/dev/null || :)" \
+    --arg second "$(cat "$DEVICE_LOG.second" 2>/dev/null || :)" \
+    '{devices:{ios:([range(3)|{udid:("00000000-0000-0000-0000-00000000000"+tostring),isAvailable:true,
     lastBootedAt:"fixture",state:(if .==0 then $state else "Booted" end)}] +
-    (if $name=="" then [] else [{udid:"00000000-0000-0000-0000-000000000003",isAvailable:true,
-      name:$name,deviceTypeIdentifier:"phone",state:"Shutdown"}] end))}}'
+    [[$first,$second]|to_entries[]|select(.value!="")|
+      {udid:("00000000-0000-0000-0000-00000000000"+((.key+3)|tostring)),isAvailable:true,
+       name:.value,deviceTypeIdentifier:"phone",state:"Shutdown"}])}}'
 elif [ "$2" = create ]; then
-  echo "$3" >"$DEVICE_LOG.created"
-  echo 00000000-0000-0000-0000-000000000003
+  if [ -f "$DEVICE_LOG.created" ]; then
+    echo "$3" >"$DEVICE_LOG.second"
+    echo 00000000-0000-0000-0000-000000000004
+  else
+    echo "$3" >"$DEVICE_LOG.created"
+    echo 00000000-0000-0000-0000-000000000003
+  fi
 elif [ "$2" = delete ]; then
   [ ! -f "$DEVICE_LOG.fail-delete" ] || exit 1
-  rm -f "$DEVICE_LOG.created"
+  case "$3" in
+    *003) rm -f "$DEVICE_LOG.created" ;;
+    *004) rm -f "$DEVICE_LOG.second" ;;
+    *) exit 1 ;;
+  esac
 elif [ "$2" = boot ]; then
   touch "$DEVICE_LOG.booted"
 elif [ "$2" = shutdown ]; then
@@ -2382,6 +2507,7 @@ mkdir "$WORK/no-ps" && printf '#!/bin/sh\nexit 126\n' >"$WORK/no-ps/ps" &&
 for request in manual targeted gate; do
   log="$WORK/no-ps/$request.log"
   (
+    unset CODEX_SESSION_ID CODEX_THREAD_ID CLAUDE_CODE_SESSION_ID
     export PATH="$WORK/no-ps:$PATH" DEVICE_LOCK_DIR="$WORK/no-ps/holds"
     case "$request" in
       manual) device "$repository" "$log" take android ;;
@@ -2484,12 +2610,25 @@ holds "an ended test cannot use an unlocked marker" test "$?" -ne 0
 REVIEW_RUN_LEASE=ios.run.ended python3 "$LIB_DIR/simulators.py" "$ended" release
 holds "an ended test cannot explicitly release the lease" test "$?" -ne 0
 (
-  exec 9>"$ended/ios.run.ended"
-  python3 -c 'import fcntl; fcntl.flock(9,fcntl.LOCK_EX)' || exit 1
-  export REVIEW_RUN_LEASE=ios.run.ended DEVICE_LOCK_DIR="$ended"
+  marker=ios.run.ended
+  exec 9<"$ended/$marker"
+  python3 -c 'import fcntl, hashlib, os
+fcntl.flock(9, fcntl.LOCK_EX)
+os.lseek(9, 123, os.SEEK_SET)
+print(hashlib.sha256(b"123").hexdigest())' >"$ended/identity" || exit 1
+  jq --arg id "$own" --arg digest "$(cat "$ended/identity")" '.[$id].descriptor=$digest' \
+    "$ended/simulators.json" >"$ended/new" && mv "$ended/new" "$ended/simulators.json" || exit 1
+  export REVIEW_RUN_LEASE="$marker" DEVICE_LOCK_DIR="$ended"
   device "$repository" "$ended/valid" booted ios ios "$own" || exit 1
-  if device "$repository" "$ended/reopened" off ios "$own" 9<"$ended/ios.run.ended"; then exit 1; fi
+  if device "$repository" "$ended/reopened" off ios "$own" 9<"$ended/$marker"; then exit 1; fi
   if device "$repository" "$ended/no-fd" off ios "$own" 9>&-; then exit 1; fi
+  exec 9>&-
+  exec 9<>"$ended/$marker"
+  python3 -c 'import fcntl; fcntl.flock(9,fcntl.LOCK_EX)' || exit 1
+  if device "$repository" "$ended/relocked" off ios "$own"; then exit 1; fi
+  python3 -c 'import os; os.lseek(9, 456, os.SEEK_SET)' || exit 1
+  if device "$repository" "$ended/foreign" release ios; then exit 1; fi
+  if device "$repository" "$ended/changed" off ios "$own"; then exit 1; fi
   cmp "$leases/devices" "$ended/devices"
 ) || fail_setup "only the gate inherits the locked marker"
 holds "the watcher alone owns cleanup" cmp "$leases/devices" "$ended/devices"
@@ -2528,8 +2667,16 @@ for action in booted off; do
 done
 holds "the replacement stays running" jq -e '.[0].state=="Booted"' "$leases/devices"
 mv "$leases/original" "$leases/devices" || fail_setup "restore simulator launch"
+CODEX_SESSION_ID=other take_simulator "$repository" 45
+holds "a second session cannot extend this copy's lease" test "$?" -eq 75
+CODEX_SESSION_ID=other leased "$repository" "$leases/off" off ios "$own"
+holds "a second session cannot stop this copy's simulator" test "$?" -eq 1
+CODEX_SESSION_ID=other leased "$repository" "$leases/release" release ios
+holds "a second session cannot release this copy's simulator" test "$?" -eq 1
 holds "the owner can stop its leased simulator" leased "$repository" "$leases/off" off ios "$own"
 holds "only that device stopped" jq -e 'map(.state)==["Shutdown","Booted"]' "$leases/devices"
+CODEX_SESSION_ID=other take_simulator "$repository" 5
+holds "a second session cannot restart it" test "$?" -eq 75
 holds "renewal restarts the same simulator" take_simulator "$repository" 5
 holds "both are running again" jq -e 'map(.state)==["Booted","Booted"]' "$leases/devices"
 holds "the first copy can renew at capacity" take_simulator "$repository" 15
@@ -2626,6 +2773,13 @@ device "$repository" "$WORK/device-booted.log" boot android Test 5558
 device "$repository" "$WORK/device-booted.log" booted android android emulator-5558
 check "device.sh booted records a device this copy booted" 0 \
   "── android: emulator-5558 is recorded as booted by this copy" $? "$WORK/device-booted.log"
+for action in booted off; do
+  CODEX_SESSION_ID=other device "$repository" "$WORK/foreign.log" "$action" android android emulator-5558
+  holds "a second session cannot use $action on this platform hold" test "$?" -ne 0
+done
+CODEX_SESSION_ID=other device "$repository" "$WORK/foreign.log" release android
+holds "a second session cannot release this platform" test "$?" -ne 0
+holds "the first session still has its device" test -s "$WORK/device.log.emulator-5558"
 cp "$WORK/device.log.emulator-5558" "$WORK/first-tag"
 echo 00000000000000000000000000000000 >"$WORK/device.log.emulator-5558"
 device "$repository" "$WORK/device-off.log" off android android emulator-5558
@@ -2783,6 +2937,9 @@ start_take "$copy" "$WORK/device-take-copy.log"
 other_take_pid=$!
 waits_in "$WORK/device-take.log" "$take_pid" && waits_in "$WORK/device-take-copy.log" "$other_take_pid" \
   || fail_setup "the takes that wait for a held platform"
+CODEX_SESSION_ID=other device "$repository" "$WORK/foreign.log" release android
+holds "a second session cannot cancel a queued request" test "$?" -ne 0
+holds "the first session still waits" kill -0 "$take_pid"
 device "$repository" "$WORK/device-release.log" release android
 check "device.sh release ends the take of its copy that still waits" 0 \
   "── android: the take of this copy that waited for it is ended (process " $? \
@@ -2810,7 +2967,9 @@ start_take "$repository" "$WORK/device-take.log"
 take_pid=$!
 waits_in "$WORK/device-take.log" "$take_pid" || fail_setup "the take of a second tester that waits"
 checkout="$(cd "$repository" && python3 "$LIB_DIR/simulators.py" "$holds" checkout)" || fail_setup "checkout identity"
-jq -n --argjson checkout "$checkout" --arg root "$repository" '{pid: 1, pid_started: "", root: $root, checkout: $checkout, who: "a check by hand",
+session="$(jq -ce '.session' "$holds"/android.waiting.*)" || fail_setup "waiting session"
+jq -n --argjson checkout "$checkout" --argjson session "$session" --arg root "$repository" \
+  '{pid: 1, pid_started: "", root: $root, checkout: $checkout, session: $session, who: "a check by hand",
     kind: "agent", since: (now | floor), until: ((now | floor) + 600)}' \
   >"$holds/android.lock/holder.new" \
   && mv "$holds/android.lock/holder.new" "$holds/android.lock/holder" \
@@ -2871,9 +3030,30 @@ else
   echo "FAIL  and makes no hold: $holds/android.lock is there"
   FAILURES=$((FAILURES + 1))
 fi
-device "$repository" "$WORK/device-booted.log" boot android Test 5560
-device "$repository" "$WORK/device-off.log" off android android emulator-5560
-check "and switches a device off with no hold" 0 "── android: switched off emulator-5560" $? \
+CODEX_SESSION_ID=owner device "$repository" "$WORK/creator.log" create ios phone ios
+holds "a session creates its temporary simulator without a platform hold" test "$?" -eq 0
+CODEX_SESSION_ID=other device "$repository" "$WORK/foreign.log" boot ios 00000000-0000-0000-0000-000000000003
+check "a second session cannot boot the temporary device" 1 "belongs to another session" $? "$WORK/foreign.log"
+CODEX_SESSION_ID=other device "$repository" "$WORK/foreign.log" delete ios
+holds "a second session cannot delete that simulator" test "$?" -ne 0
+CODEX_SESSION_ID=other device "$repository" "$WORK/foreign.log" create ios phone ios
+holds "a second session can create its own simulator" test "$?" -eq 0
+CODEX_SESSION_ID=owner device "$repository" "$WORK/creator.log" delete ios
+check "the creating session can still delete it" 0 "── ios: deleted" $? "$WORK/creator.log"
+CODEX_SESSION_ID=other device "$repository" "$WORK/foreign.log" created ios 00000000-0000-0000-0000-000000000004
+holds "the second session retains its creation record" test "$?" -eq 0
+CODEX_SESSION_ID=owner device "$repository" "$WORK/foreign.log" boot ios 00000000-0000-0000-0000-000000000004
+check "deleting one device does not grant access to the other" 1 "belongs to another session" $? "$WORK/foreign.log"
+CODEX_SESSION_ID=other device "$repository" "$WORK/foreign.log" delete ios
+check "the second session deletes its own simulator" 0 "── ios: deleted" $? "$WORK/foreign.log"
+CODEX_SESSION_ID=owner device "$repository" "$WORK/device-booted.log" boot android Test 5560
+CODEX_SESSION_ID=other device "$repository" "$WORK/device-off.log" off android android emulator-5560
+check "another session in this copy cannot switch it off" 1 "stale launch record" $? \
+  "$WORK/device-off.log"
+CODEX_SESSION_ID=other device "$repository" "$WORK/device-off.log" release android
+check "nor can another session release it" 1 "stale launch record" $? "$WORK/device-off.log"
+CODEX_SESSION_ID=owner device "$repository" "$WORK/device-off.log" off android android emulator-5560
+check "and the launching session switches a device off with no hold" 0 "── android: switched off emulator-5560" $? \
   "$WORK/device-off.log"
 rm -f "$WORK/device.log.before" "$WORK/reviewer-ran"
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf

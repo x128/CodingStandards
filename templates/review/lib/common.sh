@@ -5,6 +5,9 @@
 #
 # Runs from the submodule; not overridable. Sourced, never executed.
 
+# Keep the original invoking shell across review, autotests and the device gate.
+export REVIEW_DEVICE_CALLER="${REVIEW_DEVICE_CALLER:-$PPID}"
+
 # The files the loop itself keeps as it goes: the tracker at the root
 # and the test cases of /qa. They are in no task's scope and are written after the
 # review, so neither the reviewer, nor the scope check, nor the fingerprint looks at
@@ -2661,9 +2664,11 @@ def same_place($a; $b):
    | select(($earlier.epoch // 0) < $latest.history[-1].epoch)
    | $earlier.accepted[] | select(same_place(.; $latest))
    | {before: (. + {run:$earlier.run}), now: $latest.history[-1]}] as $prior_series
-| ([$runs | reverse | .[] | .reviewed or .green] | (index(true) // length)) as $no_review_row
-| ($runs | reverse) as $newest_first
-| (reduce $runs[] as $entry ([];
+# A deliberate interruption is history, not another attempt at getting a review.
+| ($runs | map(select(.end != "stopped"))) as $attempts
+| ($attempts | reverse) as $newest_first
+| ($newest_first | map(.reviewed or .green) | (index(true) // length)) as $no_review_row
+| (reduce $attempts[] as $entry ([];
      if $entry.green and .[-1].failed == "unusable" then . else . + [$entry] end)
    | reverse) as $told
 | (if ($told | length) == 0 or $told[0].same == null then 0
@@ -4152,6 +4157,12 @@ sys.exit(1)' "$1"
 }
 
 # When process <pid> started, or nothing if the process is absent or unreadable.
+# A recorder can finish before TERM reaches the parent. Only a request
+# linked to this registration counts, even when a retry reuses a PID.
+stop_requested() {
+  [ -n "${1:-}" ] && [ "$1/running.json" -ef "$1/stop-requested" ]
+}
+
 process_started() {
   LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
 }
@@ -4176,12 +4187,16 @@ holder_is_mine() {
     '(.pid | tostring) == $pid and (.pid_started // "") == $started' <<<"$1"
 }
 
-# Whether the record <holder> is the hold of a check by hand of this copy of the project.
+# A check belongs to its session and checkout. A new copy at the same path cannot inherit it.
+manual_owner() {
+  python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" manual-owner
+}
+
 hold_is_this_copys_check() {
-  local checkout
+  local owner
   [ -n "$1" ] && json_holds --arg root "$(pwd)" '.kind == "agent" and .root == $root' <<<"$1" &&
-    checkout="$(python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" checkout)" &&
-    json_holds --argjson checkout "$checkout" '.checkout == $checkout' <<<"$1"
+    owner="$(manual_owner)" &&
+    json_holds --argjson owner "$owner" '.checkout == $owner.checkout and .session == $owner.session' <<<"$1"
 }
 
 # Who holds, in words: `<who> of <root> since <time>`.
@@ -4290,7 +4305,8 @@ ios_ticket() {
   fi
   mkdir -p "$HOLD_PLACE" &&
     jq -n --argjson pid "$$" --arg started "$started" --arg root "$PWD" --argjson sim "$2" --argjson checkout "${3:-null}" \
-      '{pid:$pid,pid_started:$started,root:$root,simulator:$sim,checkout:$checkout}' >"$tmp" &&
+      --argjson session "${4:-null}" \
+      '{pid:$pid,pid_started:$started,root:$root,simulator:$sim,checkout:$checkout,session:$session}' >"$tmp" &&
     mv "$tmp" "$1" && { HOLD_PROCESS_START="$started"; return 0; }
   rm -f "$tmp" 2>/dev/null
   return 1
@@ -4309,9 +4325,9 @@ hold_take() {
   HOLD_WAITED=0
   mkdir -p "$HOLD_PLACE" 2>/dev/null ||
     { HOLD_SAID="$platform: the hold cannot be made at $lock"; return 1; }
-  local queued transfer="" checkout=null
+  local queued transfer="" owner=null
   if [ "$kind" = agent ]; then
-    checkout="$(python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" checkout)" ||
+    owner="$(manual_owner)" ||
       { HOLD_SAID="cannot identify the current checkout"; return 1; }
   fi
   while :; do
@@ -4340,9 +4356,9 @@ hold_take() {
       fi
       now="$(date +%s)"
       jq -n --argjson pid "$$" --arg started "$HOLD_PROCESS_START" --arg root "$(pwd)" \
-        --argjson checkout "$checkout" --arg who "$who" --arg kind "$kind" --argjson since "$now" \
+        --argjson owner "$owner" --arg who "$who" --arg kind "$kind" --argjson since "$now" \
         --argjson until "$((now + lease))" \
-        '{pid: $pid, pid_started: $started, root: $root, checkout: $checkout, who: $who, kind: $kind,
+        '{pid: $pid, pid_started: $started, root: $root, checkout: $owner.checkout, session: $owner.session, who: $who, kind: $kind,
           since: $since, until: $until}' \
         >"$lock/holder" 2>/dev/null && return 0
       rm -rf "$lock"

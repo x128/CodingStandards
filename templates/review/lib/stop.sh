@@ -97,17 +97,51 @@ any_left() {
 
 # Match the command, never an example embedded in a shell command or log argument.
 is_recorder() {
-  local -a words
-  local index=0
-  read -r -a words <<<"$1"
-  local program="${words[0]-}"
-  case "${program##*/}" in
-    [Pp]ython|[Pp]ython[0-9]*|bash|sh) index=1 ;;
-  esac
-  case "${words[index]-}" in xcrun|*/xcrun) index=$((index + 1)) ;; esac
-  case "${words[index]-}" in simctl|*/simctl) ;; *) return 1 ;; esac
-  [ "${words[index+1]-}" = io ] && [ -n "${words[index+2]-}" ] &&
-    [ "${words[index+3]-}" = recordVideo ]
+  # ps joins arguments with spaces. A path with spaces and a quoted example need real argv.
+  [[ "$2" == *recordVideo* ]] || return 1
+  python3 - "$1" <<'PYTHON'
+import os
+import re
+import sys
+
+pid = int(sys.argv[1])
+if sys.platform == "darwin":
+    import ctypes
+    # Darwin sys/sysctl.h: CTL_KERN, KERN_PROCARGS2. argc, executable, padding, argv.
+    query = (ctypes.c_int * 3)(1, 49, pid)
+    data = ctypes.create_string_buffer(os.sysconf("SC_ARG_MAX"))
+    size = ctypes.c_size_t(len(data))
+    if ctypes.CDLL(None).sysctl(query, 3, data, ctypes.byref(size), None, 0):
+        sys.exit(1)
+    raw = data[:size.value]
+    argc = int.from_bytes(raw[:4], sys.byteorder)
+    program, _, payload = raw[4:].partition(b"\0")
+    args = payload.lstrip(b"\0").split(b"\0", argc)[:argc]
+    # Padding can hide an empty argv[0]. Never promote a different program in argv[1].
+    if not args or os.path.basename(program) != os.path.basename(args[0]):
+        sys.exit(1)
+else:
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as source:
+            args = source.read().split(b"\0")
+    except OSError:
+        sys.exit(1)
+
+if args and re.fullmatch(rb"[Pp]ython[0-9.]*|bash|sh", os.path.basename(args[0])):
+    args.pop(0)
+if args and os.path.basename(args[0]) == b"xcrun":
+    args.pop(0)
+    if len(args) >= 2 and args[0] in (b"--sdk", b"-sdk") and args[1] and not args[1].startswith(b"-"):
+        del args[:2]
+sys.exit(not (len(args) >= 4 and os.path.basename(args[0]) == b"simctl"
+              and args[1] == b"io" and args[2] and args[3] == b"recordVideo"))
+PYTHON
+}
+
+forget_record() {
+  local request="${1%/*}/stop-requested"
+  if [ "$1" -ef "$request" ]; then rm -f "$request"; fi
+  rm -f "$1"
 }
 
 stopped=0
@@ -118,7 +152,7 @@ for record in .review/runs/*/running.json; do
   [ -f "$record" ] && [ ! -L "$record" ] || continue
   json_holds --arg root "$PROJECT_ROOT" '.root == $root' "$record" 2>/dev/null || continue
   pid="$(jq -r '.pid // "" | tostring' "$record" 2>/dev/null)"
-  case "$pid" in ''|*[!0-9]*) rm -f "$record"; continue ;; esac
+  case "$pid" in ''|*[!0-9]*) forget_record "$record"; continue ;; esac
   family="$(
     while IFS=$'\t' read -r member born; do
       [[ "$member" =~ ^[1-9][0-9]*$ ]] || continue
@@ -132,7 +166,7 @@ for record in .review/runs/*/running.json; do
       awk '!seen[$1]++'
   )"
   if [ -z "$family" ]; then
-    rm -f "$record"
+    forget_record "$record"
     rmdir "${record%/running.json}" 2>/dev/null
     continue
   fi
@@ -144,13 +178,23 @@ for record in .review/runs/*/running.json; do
   count=$((count + 1))
   while IFS=$'\t' read -r member born; do
     command_line="$(ps -ww -p "$member" -o command= 2>/dev/null)"
-    if is_recorder "$command_line"; then
+    if is_recorder "$member" "$command_line"; then
       videos[count-1]+="$member"$'\t'"$born"$'\n'
       recorders+="$member"$'\t'"$born"$'\n'
     fi
   done <<<"$family"
 done
 if [ -n "$recorders" ]; then
+  # Mark all live run owners before releasing any wait on a video writer.
+  for record in "${paths[@]}"; do
+    jq -e '.kind == "review" or .kind == "autotests"' "$record" >/dev/null 2>&1 || continue
+    request="${record%/*}/stop-requested"
+    [ "$record" -ef "$request" ] && continue
+    ln "$record" "$request" 2>/dev/null || [ ! -f "$record" ] || {
+      echo "Could not mark $record interrupted. Retry stop.sh." >&2
+      exit 1
+    }
+  done
   signal INT "$(awk '!seen[$1]++' <<<"$recorders")"
   tenths=0
   while any_left "$recorders" && [ "$tenths" -lt 100 ]; do
@@ -183,7 +227,7 @@ for ((i=0; i<count; i++)); do
     left=$((left + 1))
     continue
   fi
-  rm -f "$record"
+  forget_record "$record"
   case "$run" in .review/runs/started-*) rmdir "$run" 2>/dev/null ;; esac
   members="$(wc -l <<<"$family")"
   if [[ "$family" == "$pid"$'\t'* ]]; then

@@ -137,10 +137,12 @@ required scenario and worst load (cold cache, unseen data, fastest gestures) wit
 
 **Recording.** Record transitions. A final screenshot misses what happens along the way.
 
-- iOS: `xcrun simctl io <device> recordVideo --codec=h264 <file> &`, wait for `Recording started`,
-  touch, wait until nothing moves, then `kill -INT` the recorder and `wait` for it. Drive touches
-  with the project's end-to-end harness. Use screen control only for explicit interactive work.
-  Only `INT` lets the recorder finish. Other signals may block recording until simulator restart.
+- iOS: find the recorder with `simctl="$(xcrun --find simctl)"`. Start it directly with
+  `"$simctl" io <device> recordVideo --codec=h264 <file> &` and register it in that shell
+  with `stop.sh --started "$!"`. Wait for `Recording started`, touch, wait
+  until nothing moves, then `kill -INT` the recorder and `wait` for it. Drive touches with the
+  project's end-to-end harness. Use screen control only for explicit interactive work. Only `INT`
+  lets the recorder finish. Other signals may block recording until simulator restart.
 - Android: target the leased serial with `adb -s <serial>` throughout. Save the original
   `show_touches` value (including absence) and enable it for the recording. Run
   `shell screenrecord --time-limit <seconds> /sdcard/<unique>.mp4` in the background, tap with
