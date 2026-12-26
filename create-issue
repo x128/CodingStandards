@@ -80,7 +80,9 @@ def deliver(path, draft, retry, locks, markers):
         url = issue["html_url"] if any(m in (issue.get("body") or "") for m in lookup) else ""
         previous = hashlib.sha256((issue.get("body") or "").encode()).hexdigest()
         if not url and draft.get("previous", previous) != previous:
-            print("Issue changed. Agent: reread and reconcile before submitting a fresh update.")
+            draft["conflict"] = previous
+            save(path, draft)
+            print("Issue changed. Agent: reread and reconcile with --revise", path.stem, "merged.md")
             return False
         draft["previous"] = previous
     if url and len(markers) > 1:
@@ -198,11 +200,12 @@ def main(args):
                     print("Saved locally. Not filed. Draft", path.stem)
                 continue
             if transfer or revise:
-                if draft.get("url") or draft.get("sending"):
+                merging = revise and "conflict" in draft
+                if draft.get("url") or (draft.get("sending") and not merging):
                     raise ValueError("verify the earlier delivery before replacing a draft")
                 if transfer and "number" in draft:
                     raise ValueError("expected an unsent new report")
-                if revise and not draft.get("rejected"):
+                if revise and not merging and not draft.get("rejected"):
                     raise ValueError("expected a rejected draft")
                 repo = read("git", "config", "--get", "standards.issues")
                 if repo != draft.get("repo", repo):
@@ -213,6 +216,10 @@ def main(args):
                 if transfer:
                     draft.pop("title")
                     draft.update(number=args[1], transferred=True)
+                if merging:
+                    # Recheck the version the agent reconciled before replacing it.
+                    draft["previous"] = draft.pop("conflict")
+                    draft["sending"] = False
                 draft.update(body=body, repo=repo, rejected=False)
                 save(path, draft)
             if draft.get("rejected"):

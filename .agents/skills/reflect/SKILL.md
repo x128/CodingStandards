@@ -49,7 +49,8 @@ to go on with.
    Keep the ID. Use `--list` and `--view NUMBER` to check for the cause. For a match reread and
    combine the cases in `--to NUMBER combined.md --from ID`. Otherwise use `--retry ID`. Verify the
    case at the returned link. On rejection read the log, revisit step 2 and use
-   `--revise ID corrected.md`. On uncertain delivery check the tracker before retrying. If blocked
+   `--revise ID corrected.md`. If the issue changed, reread it and combine both edits with
+   `--revise ID merged.md`. On uncertain delivery check the tracker before retrying. If blocked
    report the reason and draft privately, continue other work and resume here when access returns.
    Drafts stay local. Never relay through a public branch. A cause in the project itself goes into
    its requirements or, on how its code is made, into its `AGENTS.md`.
