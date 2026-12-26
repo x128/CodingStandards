@@ -1,6 +1,7 @@
 """Observe legacy project harnesses which call xcodebuild directly."""
 import os
 from pathlib import Path
+import re
 import shlex
 import signal
 import sys
@@ -11,6 +12,9 @@ from device_time import LaunchFailures, save_interruption
 
 def destination(line):
     """Read the destination from xcodebuild's echoed invocation in an older harness."""
+    started = re.fullmatch(rb"Testing started on '(.+)'", line.strip())
+    if started:
+        return started[1].decode(errors="replace")
     if b"-destination" not in line or b"xcodebuild" not in line:
         return None
     try:
@@ -44,7 +48,7 @@ def watch(parent, pid, base, device, timeout):
             lines = (incomplete + data).split(b"\n")
             incomplete = lines.pop()[-4096:]
             for line in lines:
-                if b"xcodebuild" in line and b"-destination" in line:
+                if b"-destination" in line or b"Testing started on" in line:
                     selected = destination(line)
                     if selected and selected != target:
                         target = selected
