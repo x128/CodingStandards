@@ -163,13 +163,14 @@ def problems(data, hook, revoked=()):
         yield f"check Git protection at {hook}"
 
 
-def revoked_grants(data, committed):
-    """Never infer consent to restore other grants from a device update."""
+def revoked_grants(data, *prior):
+    """The first installation sets up delivery. Later repairs restore only device grants."""
     allowed = data.get("permissions", {}).get("allow", [])
-    prior = committed.get("permissions", {}).get("allow", [])
-    # In an installed profile a missing permission may already have been removed in Git.
-    installed = HOOK in committed.get("hooks", {}).get("PreToolUse", [])
-    return {r for r in GRANTS if (installed or r in prior) and r not in allowed
+    installed = any(HOOK in profile.get("hooks", {}).get("PreToolUse", [])
+                    for profile in (data, *prior))
+    previous = {rule for profile in prior
+                for rule in profile.get("permissions", {}).get("allow", [])}
+    return {r for r in GRANTS if (installed or r in previous) and r not in allowed
             and not r.endswith("/device.sh:*)")}
 
 
@@ -216,8 +217,12 @@ def main():
                                         text=True).strip())
     data = load(SETTINGS, restore=args.install)
     if args.install:
-        prior = subprocess.run(["git", "show", f"HEAD:{SETTINGS}"], capture_output=True)
-        revoked = revoked_grants(data, json.loads(prior.stdout) if not prior.returncode else {})
+        profiles = []
+        for revision in ("HEAD", ""):
+            saved = subprocess.run(["git", "show", f"{revision}:{SETTINGS}"], capture_output=True)
+            if not saved.returncode:
+                profiles.append(json.loads(saved.stdout))
+        revoked = revoked_grants(data, *profiles)
         backup = hook.with_name("delivery-guard.py")
         if backup.exists() and not backup.read_bytes().startswith(b'"""Protect delivery settings,'):
             raise ValueError(f"preserve existing {backup} and review the difference")

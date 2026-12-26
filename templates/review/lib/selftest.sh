@@ -9469,6 +9469,12 @@ holds "missing settings recover the entire profile" cmp "$WORK/delivery-away.jso
 (
   cd "$whole" || exit 1
   s=.claude/settings.json
+  jq '.permissions.allow |= map(select(contains("device.sh") or . == "Bash(git push:*)" | not))' \
+    "$WORK/delivery-first.json" >"$s"
+  if python3 "$LIB_DIR/permissions.py" --install; then exit 1; fi
+  jq -e '(.permissions.allow | index("Bash(git push:*)") == null) and
+    (.permissions.allow | map(select(contains("device.sh"))) | length == 2)' "$s" || exit 1
+  cp "$WORK/delivery-first.json" "$s" || exit 1
   git commit -qm "Verify the delivery settings" -- "$s" || exit 1
   jq '.permissions.allow -= ["Bash(git push:*)"]' "$WORK/delivery-first.json" >"$s"
   cp "$s" "$WORK/revoked.json"
