@@ -4431,33 +4431,44 @@ hold_renew() {
 # A repeated check holds <lease> seconds from now,
 # or as long as it held already when that is longer.
 hold_extend() {
-  local result=1
-  # Inspect the mkdir error itself. Another process can already have released the guard.
-  python3 - "$1.taking" <<'PYTHON' || return $?
-import os, sys
+  python3 - "$1.taking" "$1/holder" "$3" "$2" "$1/holder.$$" <<'PYTHON'
+import json
+import os
+import sys
+import time
+
+guard, path, expected, lease, temporary = sys.argv[1:]
 try:
-    os.mkdir(sys.argv[1])
+    os.mkdir(guard)
 except FileExistsError:
-    sys.exit(75)
+    sys.exit(1 if os.path.isfile(guard) else 75)
 except OSError:
     sys.exit(1)
+
+try:
+    try:
+        with open(path) as source:
+            raw = source.read()
+    except FileNotFoundError:
+        sys.exit(75)
+    if not raw:
+        sys.exit(75)  # A previous version may still be installing the record.
+    record = json.loads(raw)
+    if not isinstance(record, dict):
+        sys.exit(1)
+    now = time.time()
+    if record != json.loads(expected) or record["until"] <= now:
+        sys.exit(75)
+    record["until"] = max(record["until"], int(now) + int(lease))
+    with open(temporary, "x") as output:
+        json.dump(record, output)
+        output.write("\n")
+    os.replace(temporary, path)
+except (OSError, KeyError, TypeError, ValueError):
+    sys.exit(1)
+finally:
+    os.rmdir(guard)
 PYTHON
-  local current
-  current="$(hold_holder "$1")"
-  if [ "$current" != "$3" ]; then
-    if [ -n "$current" ] || [ ! -s "$1/holder" ]; then result=75; fi
-    rmdir "$1.taking"
-    return "$result"
-  fi
-  if jq -e --argjson lease "$2" 'now as $at | if .until <= $at then false else
-       .until = ([.until, (($at | floor) + $lease)] | max) end' "$1/holder" >"$1/holder.$$"; then
-    if mv "$1/holder.$$" "$1/holder"; then result=0; fi
-  elif [ "$(cat "$1/holder.$$" 2>/dev/null)" = false ]; then
-    result=75
-  fi
-  rm -f "$1/holder.$$"
-  rmdir "$1.taking"
-  return "$result"
 }
 # hold_group <platform> <pgid>: the process group of the harness, which a taker stops.
 hold_group() {
