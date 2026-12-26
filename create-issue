@@ -42,10 +42,10 @@ def submit(path, draft, retry, locks):
         for key in sorted(keys):
             lock = stack.enter_context((locks / key).open("a"))
             fcntl.flock(lock, fcntl.LOCK_EX)
-        return deliver(path, draft, retry, {f"<!-- standards-report {k} -->" for k in keys})
+        return deliver(path, draft, retry, locks, {f"<!-- standards-report {k} -->" for k in keys})
 
 
-def deliver(path, draft, retry, markers):
+def deliver(path, draft, retry, locks, markers):
     if draft.get("url"):
         if read("git", "config", "--get", "standards.issues") != draft["repo"]:
             raise ValueError("destination changed")
@@ -61,20 +61,27 @@ def deliver(path, draft, retry, markers):
         raise ValueError("destination is not private")
     marker = f"<!-- standards-report {path.stem} -->"
     pattern = r"https://github\.com/" + re.escape(repo) + r"/issues/([1-9]\d*)"
-    # A host project and its submodule can have separate local receipts.
+    # The correction may already exist under its own marker elsewhere. Remember
+    # only a hash association locally, and confirm the marker on GitHub every time.
+    alias = locks / (hashlib.sha256((repo.lower() + path.stem).encode()).hexdigest() + ".alias")
+    lookup = markers.copy()
+    if alias.exists():
+        lookup.add(json.loads(alias.read_text()))
     number = draft.get("number")
     if number:
         issue = json.loads(read("gh", "api", f"repos/{repo}/issues/{number}"))
         if "pull_request" in issue:
             raise ValueError("expected an issue, not a pull request")
-        url = issue["html_url"] if any(m in (issue.get("body") or "") for m in markers) else ""
+        url = issue["html_url"] if any(m in (issue.get("body") or "") for m in lookup) else ""
         previous = hashlib.sha256((issue.get("body") or "").encode()).hexdigest()
         if not url and draft.get("previous", previous) != previous:
             print("Issue changed. Agent: reread and reconcile before submitting a fresh update.")
             return False
         draft["previous"] = previous
     else:
-        url = verify(repo, markers)
+        url = verify(repo, lookup)
+    if url and len(markers) > 1:
+        save(alias, next(iter(markers - {marker})))
     if not url and draft.get("sending") and not retry:
         print("Delivery uncertain. Agent: confirm non-delivery before --retry", path.stem)
         return False
@@ -130,8 +137,7 @@ def main(args):
     os.umask(0o077)
     directory = Path(read("git", "rev-parse", "--git-common-dir")) / "standards-reports"
     directory.mkdir(mode=0o700, exist_ok=True)
-    # A host checkout and a submodule do not share Git metadata. Only the lock
-    # is shared by this account. Never put report contents in the cache.
+    # Share locks and hashes across checkouts, never the report contents.
     locks = Path.home() / ".cache" / "coding-standards" / "report-locks"
     locks.mkdir(mode=0o700, parents=True, exist_ok=True)
     initial = None
