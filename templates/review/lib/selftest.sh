@@ -2297,6 +2297,10 @@ import os, time
 
 for i, kind in enumerate(os.environ["STREAM"]):
     name = f"-[Demo test{i}]"
+    if kind in ("P", "F"):
+        state = "passed" if kind == "P" else "failed"
+        print(f"Test Case '{name}' {state} (0.03 seconds).", flush=True)
+        continue
     print(f"12:34:56 Test Case '{name}' started.", flush=True)
     reason = "Application 'example.demo' does not have a process ID"
     if kind == "A":
@@ -2339,13 +2343,13 @@ test_stream() {
 test_stream NLNN
 check "three failed launches stop the runner" 75 "DEMO: device unavailable" $? "$WORK/stream"
 says "the caller receives the device and cause" "app launch failures" "$WORK/launch-NLNN"
-never_says "a fourth test did not start" "test3" "$WORK/stream"
+never_says "a fourth test is not counted" "test3" "$WORK/launch-NLNN"
 test_stream UUU
 check "worker launch diagnostics count once per test" 75 "DEMO: device unavailable" $? "$WORK/stream"
 test_stream ANNN
 check "keep earlier test failures on device interruption" 75 "DEMO: device unavailable" $? "$WORK/stream"
 says "earlier assertion remains a failed check" '"outcome": "failed", "launch": false' "$WORK/launch-ANNN"
-for stream in AAA NNANN NNTNN NNMNN XXX BBB WWW QQQ; do
+for stream in AAA NNANN NNTNN NNMNN XXX BBB WWW QQQ NNPN NFNN; do
   test_stream "$stream"
   check "ordinary failures interrupt the streak ($stream)" 65 "suite finished" $? "$WORK/stream"
 done

@@ -97,8 +97,9 @@ class LaunchFailures:
         name, state = event.groups()
         if state == b"started":
             self.kinds[name] = None
-        elif name in self.kinds:
-            launch = self.kinds.pop(name)
+        else:
+            # Even without a start event, a completion breaks an unproven streak.
+            launch = self.kinds.pop(name, None)
             failed = state == b"failed" and launch is True
             self.completed.append((name.decode(errors="replace"), state.decode(), failed))
             self.streak = self.streak + 1 if failed else 0
