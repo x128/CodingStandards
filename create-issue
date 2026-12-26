@@ -68,12 +68,14 @@ def submit(path, draft, retry):
         return False
     if not url:
         body = path.with_suffix(".md")
-        markers = {marker}
+        # Keep the draft ID across corrections and transfers. A fresh checkout
+        # can also recognize the final text, even without the original draft.
+        identity = {k: draft[k] for k in ("title", "number", "body") if k in draft}
+        digest = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+        markers = {marker, f"<!-- standards-report {digest} -->"}
         if number:
             markers.update(re.findall(r"<!-- standards-report [a-f0-9]{64} -->",
                                       issue.get("body") or ""))
-            if draft.get("source"):
-                markers.add(f"<!-- standards-report {draft['source']} -->")
         extra = sorted(item for item in markers if item not in draft["body"])
         body.write_text(draft["body"] + "\n\n" + "\n".join(extra) + "\n")
         draft.update(repo=repo, sending=True)
@@ -117,7 +119,7 @@ def submit(path, draft, retry):
     return True
 
 
-def main(args, source_id=None):
+def main(args):
     os.umask(0o077)
     directory = Path(read("git", "rev-parse", "--git-common-dir")) / "standards-reports"
     directory.mkdir(mode=0o700, exist_ok=True)
@@ -125,49 +127,23 @@ def main(args, source_id=None):
     # is shared by this account. Never put report contents in the cache.
     locks = Path.home() / ".cache" / "coding-standards" / "report-locks"
     locks.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if (len(args) == 5 and args[0] == "--to" and args[3] == "--from"
-            and re.fullmatch("[a-f0-9]{64}", args[4])):
-        old = directory / (args[4] + ".json")
-        with (locks / old.stem).open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            pending = json.loads(old.read_text())
-            if ("number" in pending or pending.get("url") or pending.get("sending")
-                    or (pending.get("repo") and pending["repo"] != read(
-                        "git", "config", "--get", "standards.issues"))):
-                raise ValueError("expected an unsent new report for this tracker")
-            result = main(args[:3], source_id=old.stem)
-            if result == 0:
-                old.with_suffix(".log").unlink(missing_ok=True)
-                old.unlink(missing_ok=True)
-            return result
-    if len(args) == 3 and args[0] == "--revise" and re.fullmatch("[a-f0-9]{64}", args[1]):
-        old = directory / (args[1] + ".json")
-        rejected = json.loads(old.read_text())
-        if not rejected.get("rejected") or rejected["repo"] != read(
-                "git", "config", "--get", "standards.issues"):
-            raise ValueError("expected a rejected draft for this tracker")
-        if Path(args[2]).read_text().strip() == rejected["body"]:
-            raise ValueError("revise the cause before resubmitting")
-        command = ["--to", rejected["number"]] if "number" in rejected else [rejected["title"]]
-        result = main([*command, args[2]])
-        if result == 0:
-            old.with_suffix(".log").unlink(missing_ok=True)
-            old.unlink(missing_ok=True)
-        return result
-
     initial = None
+    transfer = (len(args) == 5 and args[0] == "--to" and args[3] == "--from"
+                and re.fullmatch(r"[1-9]\d*", args[1]))
+    revise = len(args) == 3 and args[0] == "--revise"
     if args == ["--resume"]:
         paths = sorted(directory.glob("*.json"))
-    elif len(args) == 2 and args[0] == "--retry" and re.fullmatch("[a-f0-9]{64}", args[1]):
-        paths = [directory / (args[1] + ".json")]
+    elif transfer or revise or (len(args) == 2 and args[0] == "--retry"):
+        key = args[4] if transfer else args[1]
+        if not re.fullmatch("[a-f0-9]{64}", key):
+            raise ValueError("invalid draft ID")
+        paths = [directory / (key + ".json")]
     elif ((len(args) == 2 and args[0].strip() and not args[0].startswith("-"))
           or (len(args) == 3 and args[0] == "--to" and re.fullmatch(r"[1-9]\d*", args[1]))):
         body = Path(args[-1]).read_text().strip()
         if not body:
             raise ValueError("empty report")
         draft = dict(number=args[1], body=body) if args[0] == "--to" else dict(title=args[0], body=body)
-        if source_id:
-            draft["source"] = source_id
         key = hashlib.sha256(json.dumps(draft).encode()).hexdigest()
         path = directory / (key + ".json")
         initial = draft
@@ -181,6 +157,24 @@ def main(args, source_id=None):
             if initial is not None and not path.exists():
                 save(path, initial)
             draft = json.loads(path.read_text())
+            if transfer or revise:
+                if draft.get("url") or draft.get("sending"):
+                    raise ValueError("verify the earlier delivery before replacing a draft")
+                if transfer and "number" in draft:
+                    raise ValueError("expected an unsent new report")
+                if revise and not draft.get("rejected"):
+                    raise ValueError("expected a rejected draft")
+                repo = read("git", "config", "--get", "standards.issues")
+                if repo != draft.get("repo", repo):
+                    raise ValueError("destination changed")
+                body = Path(args[2]).read_text().strip()
+                if not body or (revise and body == draft["body"]):
+                    raise ValueError("provide a corrected report")
+                if transfer:
+                    draft.pop("title")
+                    draft["number"] = args[1]
+                draft.update(body=body, repo=repo, rejected=False)
+                save(path, draft)
             if draft.get("rejected"):
                 print("Rejected:", path, "Review:", path.with_suffix(".log"))
                 print("Agent: reconsider the cause, then use --revise", path.stem, "corrected.md")
