@@ -446,6 +446,30 @@ class Evaluations(unittest.TestCase):
                 result = pool.submit(diagnosis_session, self.root, name, False, True)
                 self.assertEqual(result.result(timeout=30), ([], f"a: {why}\n"))
 
+    def test_current_run_is_selected_by_revision_not_directory_time(self):
+        import unseen
+        brief = self.root / "brief.md"
+        brief.write_text("fixture")
+        for revision in ("first", "second"):
+            cases = self.root / f"brief.{revision}.json"
+            cases.write_text(json.dumps([{"id": revision}]))
+            folder = cases.with_suffix(".records")
+            folder.mkdir()
+            for n in range(1, 4):
+                (folder / f"{revision}.HEAD.{n}.jsonl").write_text(
+                    '{"type":"verdict","verdict":"wrong"}')
+            cases.with_suffix(".spent").touch()
+            (self.root / f"{revision}.current").write_text(cases.name)
+        os.utime(self.root / "brief.first.spent", (2000000000, 2000000000))
+        with patch.object(unseen, "git", return_value="second"), \
+                patch.object(overfit, "model", return_value=("claude", {"why": "the case"})), \
+                patch.dict(os.environ, EVAL_PROVIDER="claude"), patch("sys.stdout", io.StringIO()) as out:
+            unseen.why_wrong(self.root, brief)
+            self.assertEqual(out.getvalue(), "second: the case\n")
+            (self.root / "brief.second.json").unlink()
+            with self.assertRaises(overfit.NoVerdict):
+                unseen.why_wrong(self.root, brief)
+
     def test_overlapping_preparations(self):
         import fcntl
         import unseen

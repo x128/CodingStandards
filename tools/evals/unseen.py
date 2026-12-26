@@ -482,14 +482,26 @@ def saved_categories(saved):
 
 def why_wrong(folder, issue, *, local=False):
     """Reuse only matching categories for the latest run, never an older interrupted set."""
-    # The attempt marker survives lost records. Older runs can lack a marker.
-    markers = {p.with_suffix(".json"): p for p in folder.glob("*.records")
-               if p.name.startswith(issue.stem + ".") and p.is_dir()}
-    markers.update({p.with_suffix(".json"): p for p in folder.glob("*.spent")
-                    if p.name.startswith(issue.stem + ".") and p.is_file()})
-    if not markers:
-        overfit.no_verdict("no trial records for this issue")
-    current = max(markers, key=lambda p: (markers[p].stat().st_mtime_ns, p.name))
+    # Preparation folders already separate the brief, base, provider and type of run.
+    # A different worktree may have started or resumed a different revision more recently.
+    if any(folder.glob("*.current")):
+        pointer = folder / (git("rev-parse", "HEAD") + ".current")
+        if not pointer.is_file():
+            overfit.no_verdict("no trial records for this revision")
+        name = pointer.read_text()
+        if name == "scripts":
+            overfit.no_verdict("script comparisons have no trial records to diagnose")
+        if (pathlib.Path(name).name != name or not name.startswith(issue.stem + ".")
+                or not name.endswith(".json")):
+            overfit.no_verdict("invalid current run")
+        current = folder / name
+    else:
+        # A single older set has no competing attempt. Never guess between older runs.
+        runs = {p.with_suffix(".json") for suffix in ("*.records", "*.spent")
+                for p in folder.glob(suffix) if p.name.startswith(issue.stem + ".")}
+        if len(runs) != 1:
+            overfit.no_verdict("no unique trial records for this issue")
+        current, = runs
     if not current.is_file() or not current.with_suffix(".records").is_dir():
         overfit.no_verdict("missing trial records for the latest run")
     saved = current.with_suffix(".diagnoses")
@@ -784,6 +796,10 @@ def evaluate_locked(asked, provider, issue, base, original, case_root):
         # Allow a reserve while preparing cases. Pin both trials and judges before comparing.
         overfit.select_provider(provider)
         kept.with_suffix(".spent").touch()
+        diagnostics = scope(case_root(), issue, base, False)
+        diagnostics.mkdir(parents=True, exist_ok=True)
+        save(diagnostics / (git("rev-parse", "HEAD") + ".current"),
+             kept.name if of_texts else "scripts")
         shorter = of_texts and is_shorter(base)
         try:
             old, new = of_scripts_right(kept, base) if of_scripts \
