@@ -2396,6 +2396,7 @@ for i, kind in enumerate(os.environ["STREAM"]):
         continue
     if kind == "Q":
         print(f"[previous run] Demo.swift:12: error: {name} : {reason}")
+        print(f"previous run Demo/Test.swift:18: error: {name} : {reason}")
         print(f"previous run Demo.swift:12: error: {name} : {reason}")
         print(f"archived Demo.swift:12: error: {name} : {reason}")
         print(f"failed on line:42: error: {name} : {reason}")
@@ -2430,10 +2431,11 @@ DEVICE_IDLE_TIMEOUT=1 DEVICE_CASE_TIMEOUT=5 test_stream duplicate
 check "a duplicate writer keeps the case timeout" 65 "Demo.active' failed" $? "$WORK/stream"
 DEVICE_IDLE_TIMEOUT=1 DEVICE_CASE_TIMEOUT=5 test_stream child
 check "a child still owns test output after its parent closes stdout" 65 "Demo.active' failed" $? "$WORK/stream"
-test_stream JJJ
+mkdir -p "$WORK/Demo Tests" || fail_setup "relative source path"
+(cd "$WORK" && test_stream JJJ)
 check "a final worker result needs no newline" 75 "DEMO: device unavailable" $? "$WORK/stream"
 for stream in KKK ZZZ; do
-  test_stream "$stream"
+  (cd "$WORK" && test_stream "$stream")
   check "ordinary text cannot confirm a launch failure ($stream)" 65 "Demo test2" $? "$WORK/stream"
 done
 test_stream NLNN
@@ -2534,13 +2536,16 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
 # A worker number is not a device, and a single label cannot identify an entire streak.
 (
   base="$WORK/multi"
-  for mode in all partial worker named mixed missing conflict disagree anonymous rotating sparse interleaved foreign reset combined swapped unrelated single banner repeated switching flipped last; do
+  for mode in all partial worker named mixed missing conflict disagree anonymous rotating sparse interleaved foreign reset combined swapped unrelated single banner repeated switching flipped last banners; do
     rm -f "$base.launch-failure"
     {
       if [ "$mode" = banner ] || [ "$mode" = repeated ]; then
         echo "Testing started on 'First Phone'"
       elif [ "$mode" = single ]; then
         echo "E2E iOS destination: B"
+      elif [ "$mode" = banners ]; then
+        echo "Testing started on 'A'"
+        echo "Testing started on 'B'"
       elif [ "$mode" != anonymous ]; then
         echo "E2E iOS destination: iOS candidates: A, B"
         echo "Testing started on 'B'"
@@ -2552,6 +2557,7 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
         suffix=""
         prefix="[device B] "
         case "$mode" in
+          banners) prefix=""; suffix=" on 'A'" ;;
           flipped)
             suffix=" on 'A'"
             if [ "$n" = 2 ]; then prefix="[device A] "; suffix=" on 'B'"; fi ;;
@@ -2600,6 +2606,7 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
         continue ;;
     esac
     expected="iOS candidates: A, B"
+    if [ "$mode" = banners ]; then expected=A; fi
     if [ "$mode" = interleaved ] || [ "$mode" = repeated ] || [ "$mode" = switching ]; then
       expected=A
       grep -q 'Example t5' "$base.launch-failure" || exit 1

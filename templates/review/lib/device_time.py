@@ -87,7 +87,7 @@ class LaunchFailures:
         rb"^\[(?:\d+(?:/\d+)?|(?:worker|runner|device)[- :#]+[\w.-]+)\]\s+", re.I)
     # A location is a source path, not arbitrary text in front of an error.
     diagnostic = re.compile(
-        rb"^(?:(?:/[^:]+|[\w.-][^:\s]*|[\w.-][^:/\s]*(?: +[^:/\s]+)*/[^:]+)"
+        rb"^(?:(?:/[^:]+|[\w.-][^:\s]*|(?P<folder>[\w.-][^:/\s]*(?: +[^:/\s]+)+)/[^:]+)"
         rb":\d+(?::\d+)?: )?error: (.+)$")
     outcome = re.compile(rb"^Test [Cc]ase '(.+)' (started|passed|failed|skipped)\b")
 
@@ -133,7 +133,11 @@ class LaunchFailures:
             diagnostic = self.diagnostic.fullmatch(line)
             if not diagnostic:
                 return None
-            detail = diagnostic[1]
+            # A leading phrase can be a quotation rather than a relative directory.
+            folder = diagnostic["folder"]
+            if folder and (b"\0" in folder or not os.path.isdir(folder)):
+                return None
+            detail = diagnostic[2]
             name, sep, message = detail.partition(b" : ")
             key = self.active(worker, device, name) if sep else None
             if not sep or not name:
