@@ -11,6 +11,15 @@ def named(value):
     return isinstance(value, str) and bool(value.strip())
 
 
+def dependencies(task):
+    keys = task.get("depends", [])
+    return keys if isinstance(keys, list) and all(named(key) for key in keys) else None
+
+
+def listed(value, entries):
+    return isinstance(entries, list) and value in entries
+
+
 def affected(tasks, failure):
     owner = failure.get("task")
     if owner in tasks:
@@ -28,7 +37,9 @@ def decisions(tasks, failures, followups):
     repair = set()
     reasons = {key: [] for key in tasks}
     for key, task in tasks.items():
-        if (task.get("checked") is True and named(task.get("head"))
+        if dependencies(task) is None:
+            reasons[key].append("invalid dependencies")
+        elif (task.get("checked") is True and named(task.get("head"))
                 and task["head"] == task.get("tested")):
             ready.add(key)
         else:
@@ -52,15 +63,15 @@ def decisions(tasks, failures, followups):
         elif not (failure.get("critical") is False and named(failure.get("reason"))
                   and named(failure.get("fix"))
                   and named(target) and target not in tasks
-                  and target in task.get("links", [])
+                  and listed(target, task.get("links", []))
                   and followups.get(target, {}).get("open") is True
-                  and test in followups[target].get("acceptance", [])):
+                  and listed(test, followups[target].get("acceptance", []))):
             reasons[owner].append(f"unresolved: {test}")
 
     pending = {key for key in ready if not reasons[key]}
     ready = set()
     while pending:
-        available = {key for key in pending if set(tasks[key].get("depends", [])) <= ready}
+        available = {key for key in pending if set(dependencies(tasks[key])) <= ready}
         if not available:
             for key in pending:
                 reasons[key].append("dependency not ready")
@@ -107,7 +118,7 @@ def attributed(row, previous, tasks, failures):
         return False
     owner = matches[0].get("task")
     head = matches[0].get("head")
-    return (owner in tasks and (not row.get("candidates") or owner in row["candidates"])
+    return (owner in tasks and (row.get("candidates", []) == [] or listed(owner, row["candidates"]))
             and named(head) and observed.get(owner) == head
             and tasks[owner].get("head") == head == tasks[owner].get("tested")
             and tasks[owner].get("checked") is True)
@@ -128,10 +139,11 @@ def record(root, report):
         path = receipt(root, task)
         if path.exists():
             previous = json.loads(path.read_text())
-            details.setdefault("depends", list(previous.get("depends", {})))
+            prior = previous.get("depends", {})
+            details.setdefault("depends", list(prior) if prior is not None else None)
             for row in previous["failures"]:
                 test = row.get("test")
-                if named(test) and (test in details.get("rechecked", [])
+                if named(test) and (listed(test, details.get("rechecked", []))
                                     or any(item.get("test") == test for item in rows)):
                     continue
                 if attributed(row, previous, tasks, failures) and (
@@ -145,9 +157,9 @@ def record(root, report):
     result = decisions(tasks, failures, report["followups"])
     for task, decision in result.items():
         rows = by_task[task]
-        dependencies = {key: tasks.get(key, {}).get("head")
-                        for key in tasks[task].get("depends", [])}
-        data = dict(task=task, head=tasks[task]["head"], depends=dependencies,
+        keys = dependencies(tasks[task])
+        parents = None if keys is None else {key: tasks.get(key, {}).get("head") for key in keys}
+        data = dict(task=task, head=tasks[task]["head"], depends=parents,
                     unassigned=pending[task],
                     failures=rows, **decision)
         with tempfile.NamedTemporaryFile(mode="w", dir=root, delete=False) as out:
