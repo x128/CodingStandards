@@ -175,14 +175,10 @@ if [ "$COMMAND" = check-attach ]; then
   input="$(cat)"
   jq -e '.tool_input.action == "attach"' <<<"$input" >/dev/null || exit 0
   id="$(jq -r '.tool_input.device // ""' <<<"$input")"
-  if [ -f "$HOLD_PLACE/simulators.json" ] &&
-     jq -e '.kind=="simulators"' "$(lock_of ios)/holder" >/dev/null 2>&1 &&
-     jq -e --arg key "$id" --arg owner "$(pwd -P)" \
-       '.[$key] | .owner == $owner and (.run | not) and .until > now and (.error | not)' \
-       "$HOLD_PLACE/simulators.json" >/dev/null; then
+  if [ -n "$id" ] && [ -z "${REVIEW_RUN_LEASE:-}" ] &&
+     simulators manual booted ios "$(record_of ios booted)" "$id" "" "$E2E_LOCK" >/dev/null 2>&1; then
     exit 0
   fi
-  if held_here ios && booted_here ios | grep -Fxq -- "$id"; then exit 0; fi
   echo "No lease for that simulator here. Use CodingStandards/templates/review/lib/device.sh" \
     "take ios --simulator <device-type-id> <runtime-id>. Use the returned UDID locally with" \
     "xcodebuild, XCUITest and simctl. Release with device.sh release ios. Continue other work" \

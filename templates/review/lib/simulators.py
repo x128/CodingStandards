@@ -92,6 +92,7 @@ def relinquish(key, entry, devices, until=None):
     entry.pop("failures", None)
     entry.pop("error", None)
     entry.pop("run", None)
+    entry.pop("gate_token", None)
     entry.pop("owner")
     entry.pop("until")
     entry.pop("since", None)
@@ -142,7 +143,7 @@ def reserve(entries, model, runtime, minutes, devices, run):
     entry.setdefault("since", now)
     if run:
         entry["run"] = run
-    entry.update(owner=root, checkout=checkout, until=now + minutes * 60)
+    entry.update(owner=root, checkout=checkout, gate_token=token, until=now + minutes * 60)
     save(registry, entries)
     publish(entries)
     return free, devices[free][1]["state"] == "Shutdown"
@@ -223,6 +224,13 @@ def step(action, args, cutoff=0):
         token = uuid.uuid4().hex
         save(holder, dict(kind="simulators", token=token, until=int(time.time()) + 240))
     try:
+        # A previous gate cannot confer ownership. A running device still
+        # consumes capacity and the catalogue only reuses stopped devices.
+        stale = [k for k, e in entries.items() if "owner" in e and e.get("gate_token") != token]
+        if stale:
+            for key in stale:
+                del entries[key]
+            save(registry, entries)
         released = False
         failed = False
         for key, e in list(entries.items()):
@@ -500,10 +508,13 @@ def manual(action, platform, filename, key, avd, locking, *args):
             global token
             holder = json.loads((gate / "holder").read_text())
             token = holder.get("token")
+            if not token or entry.get("gate_token") != token:
+                raise ValueError("the platform reservation changed")
             item = inventory().get(key)
-            if (holder.get("kind") != "simulators" or not token or not matches(key, entry, {key: item} if item else {})
+            if (guard().get("kind") != "simulators" or not matches(key, entry, {key: item} if item else {})
                     or not entry.get("boot") or entry["boot"] != ios_identity(item)):
                 raise ValueError("simulator launch not verified")
+            require_current(entry["until"], run)
             if action == "off":
                 sim("shutdown", key, until=entry["until"], run=run)
                 entry.pop("boot")
