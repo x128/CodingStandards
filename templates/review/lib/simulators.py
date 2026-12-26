@@ -1,6 +1,7 @@
 """One lease per worktree. The platform lock excludes older and untargeted drivers."""
 from datetime import datetime, timezone
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -103,13 +104,14 @@ def relinquish(key, entry, devices, until=None, run=None):
     entry.pop("failures", None)
     entry.pop("error", None)
     entry.pop("run", None)
+    entry.pop("session", None)
     entry.pop("gate_token", None)
     entry.pop("owner")
     entry.pop("until")
     entry.pop("since", None)
 
 
-def reserve(entries, model, runtime, minutes, devices, run, ticket):
+def reserve(entries, model, runtime, minutes, devices, run, ticket, session):
     project = str(Path(sp.check_output(["git", "rev-parse", "--git-common-dir"],
                                        text=True).strip()).resolve())
     # The lock directory may disappear at reboot. Persist identities, never live leases.
@@ -156,6 +158,8 @@ def reserve(entries, model, runtime, minutes, devices, run, ticket):
     entry.setdefault("since", now)
     if run:
         entry["run"] = run
+    else:
+        entry["session"] = session
     until = max(entry.get("until", 0), now + minutes * 60)
     entry.update(owner=root, checkout=checkout, gate_token=token, until=until)
     return free, devices[free][1]["state"] == "Shutdown"
@@ -234,12 +238,18 @@ def step(action, args, cutoff=0):
             until = datetime.fromtimestamp(e["until"], timezone.utc).isoformat() if "until" in e else ""
             print(key, e["model"], e["runtime"], e.get("owner", "idle"), until, e.get("error", ""))
         return 0
+    session = manual_session() if not run and action in ("take", "release") else None
     holder = gate / "holder"
     if gate.exists():
         if not holder.exists() or json.loads(holder.read_text()).get("kind") != "simulators":
             return 75 if action == "take" else 3
         token = json.loads(holder.read_text()).get("token")
         guard()
+        if session and any(e.get("owner") == root and e.get("gate_token") == token
+                           and not e.get("run") and e.get("session") != session for e in entries.values()):
+            if action == "take":
+                return 75
+            raise ValueError("simulator belongs to another session")
     elif action != "take":
         return 3
     else:
@@ -344,7 +354,7 @@ def step(action, args, cutoff=0):
         if not owners:
             ensure_watcher()
         before = {k: v.copy() for k, v in entries.items()}
-        key, boot = reserve(entries, model, runtime, int(minutes), devices, run, ticket)
+        key, boot = reserve(entries, model, runtime, int(minutes), devices, run, ticket, session)
         if key is None:
             return 143
         save(registry, entries)
@@ -511,12 +521,27 @@ def verified_creation(key, name, item):
             and str(uuid.UUID(key)) == key.lower() and item and item[1].get("name") == name)
 
 
+def creator_id(run):
+    return {"run": run} if run else {"session": manual_session()}
+
+
+def check_temporary_owner(key, run):
+    for path in home.glob("ios.created.*"):
+        data = json.loads(path.read_text())
+        if key in data.get("creations", {}) and (
+                data.get("root") != root or data.get("checkout") != checkout_identity()
+                or data.get("creators", {}).get(key) != creator_id(run)):
+            raise ValueError("temporary simulator belongs to another session")
+
+
 def temporary(action, record, entries, args, until, run):
     checkout = checkout_identity()
     data = json.loads(record.read_text()) if record.exists() else dict(root=root, checkout=checkout, creations={})
     if data.get("root") != root or data.get("checkout") != checkout or "creations" not in data:
         raise ValueError("unverified creation record, no simulator deleted")
     owned = data["creations"]
+    creator = creator_id(run)
+    creators = data.setdefault("creators", {})
     if action == "create":
         model, runtime = args
         if not all(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]*", v) for v in args):
@@ -531,20 +556,25 @@ def temporary(action, record, entries, args, until, run):
                 or item[0] != runtime or item[1].get("deviceTypeIdentifier") != model
                 or item[1].get("name") != name):
             raise ValueError("cannot verify the newly created simulator")
+        creators[key] = creator
         owned[key] = name
         save(record, data)
         print(key)
         return
     if action == "created":
         key, = args
-        if key not in owned or not verified_creation(key, owned[key], inventory(True).get(key)):
+        if creators.get(key) != creator or key not in owned or not verified_creation(key, owned[key], inventory(True).get(key)):
             raise ValueError("unknown simulator: not created by this copy")
         print(f"── ios: {key} is recorded as created by this copy")
         return
     if not owned:
         print("── ios: this copy recorded no simulator as created: nothing is deleted")
         return
-    for key, name in list(owned.items()):
+    selected = [k for k in owned if creators.get(k) == creator]
+    if not selected:
+        raise ValueError("no temporary simulator belongs to this session")
+    for key in selected:
+        name = owned[key]
         try:
             item = inventory(True).get(key)
             if (not verified_creation(key, name, item)
@@ -556,12 +586,14 @@ def temporary(action, record, entries, args, until, run):
         except (ValueError, KeyError, OSError, sp.SubprocessError) as error:
             print(f"{key}: {error}", file=sys.stderr)
             continue
+        del creators[key]
         del owned[key]
         save(record, data)
         print(f"── ios: deleted {key}")
-    if owned:
+    if any(key in owned for key in selected):
         raise ValueError("some simulators were retained, retry once idle")
-    record.unlink()
+    if not owned:
+        record.unlink()
 
 
 def record_path(filename):
@@ -582,6 +614,20 @@ def stopped_launches(platform, devices):
             and not any(row.split() and row.split()[0] in devices for row in rows[1:]))
 
 
+def manual_session():
+    fields = ("CODEX_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID")
+    client = [os.environ.get(field) for field in fields]
+    if any(client):
+        return hashlib.sha256(json.dumps(client).encode()).hexdigest()
+    pid = int(os.environ.get("REVIEW_DEVICE_CALLER", "0"))
+    if pid > 1:
+        started = sp.check_output(["ps", "-o", "lstart=", "-p", str(pid)], text=True,
+                                  env=dict(os.environ, LC_ALL="C")).strip()
+        if started:
+            return [pid, started]
+    raise ValueError("cannot identify the launching session")
+
+
 def manual(action, platform, filename, key, avd, locking, *args):
     record = record_path(filename)
     run = os.environ.get("REVIEW_RUN_LEASE")
@@ -600,6 +646,7 @@ def manual(action, platform, filename, key, avd, locking, *args):
         if entry.get("owner"):
             if (not same_checkout(entry) or entry["until"] <= time.time() or entry.get("error")
                     or entry.get("run") != os.environ.get("REVIEW_RUN_LEASE") or action == "boot"
+                    or (not run and entry.get("session") != manual_session())
                     or (entry.get("run") and not owns_run(entry["run"]))):
                 raise ValueError("simulator belongs to another lease")
             global token
@@ -623,15 +670,17 @@ def manual(action, platform, filename, key, avd, locking, *args):
         try:
             if locking == "platform":
                 held = json.loads((home / (platform + ".lock/holder")).read_text())
-                if (held.get("kind") != "agent" or held.get("checkout") != checkout_identity()
+                if (held.get("kind") != "agent" or held.get("checkout") != checkout_identity() or held.get("session") != manual_session()
                         or Path(held["root"]).resolve() != Path(root)
                         or held["until"] <= time.time()):
                     raise ValueError("a current platform hold is required")
                 lease = {k: held.get(k) for k in ("pid", "pid_started", "since")}
             elif locking == "off":
-                # Dedicated devices need no platform hold. Ownership lasts for one
-                # verified boot in this worktree, never a new checkout at its path.
-                lease = dict(checkout=checkout_identity(), run=os.environ.get("REVIEW_RUN_LEASE"))
+                # Even without a platform hold, a launch belongs to one session or run
+                # in this checkout. A replacement at the same path cannot inherit it.
+                lease = dict(checkout=checkout_identity(), run=run)
+                if not run and action in ("boot", "booted", "off"):
+                    lease["session"] = manual_session()
             else:
                 raise ValueError("unknown device locking mode")
             until = held["until"] if locking == "platform" else None
@@ -651,6 +700,10 @@ def manual(action, platform, filename, key, avd, locking, *args):
                         and stopped_launches(platform, previous["devices"])):
                     continue
                 old = previous.get("lease")
+                if (action == "boot" and path == record and isinstance(old, dict)
+                        and "run" in old and old != lease and previous["root"] == root
+                        and stopped_launches(platform, previous["devices"])):
+                    continue
                 if (action == "boot" and locking == "platform" and isinstance(old, dict)
                         and set(old) == {"pid", "pid_started", "since"} and old != lease
                         and stopped_launches(platform, previous["devices"])):
@@ -668,6 +721,8 @@ def manual(action, platform, filename, key, avd, locking, *args):
             if action == "boot":
                 if key in data["devices"]:
                     raise ValueError("already managed, use off first")
+                if platform == "ios":
+                    check_temporary_owner(key, run)
                 data["proof"][key] = launch(platform, key, avd, until, run)
                 data["devices"].append(key)
                 save(record, data)
@@ -700,6 +755,8 @@ def exclusive(platform, record, mode):
     initial = json.loads(path.read_text())
     owner = initial["root"]
     inherited = initial.get("inherited") if initial.get("kind") == "run" else None
+    if mode == "now" and initial.get("session") != manual_session():
+        return 3
     if mode == "finish" and (not inherited or initial.get("pid") != os.getppid()):
         return 3
     if mode not in ("now", "finish", "watch"):
@@ -759,6 +816,9 @@ def exclusive(platform, record, mode):
 
 
 def main(action, *args):
+    if action == "manual-owner":
+        print(json.dumps(dict(checkout=checkout_identity(), session=manual_session())))
+        return 0
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     if home.stat().st_uid != os.getuid() or home.stat().st_mode & 0o022:
         raise ValueError("device lock directory must be private")
