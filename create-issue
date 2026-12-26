@@ -103,6 +103,20 @@ def main(args):
     # is shared by this account. Never put report contents in the cache.
     locks = Path.home() / ".cache" / "coding-standards" / "report-locks"
     locks.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if len(args) == 3 and args[0] == "--revise" and re.fullmatch("[a-f0-9]{64}", args[1]):
+        old = directory / (args[1] + ".json")
+        rejected = json.loads(old.read_text())
+        if not rejected.get("rejected") or rejected["repo"] != read(
+                "git", "config", "--get", "standards.issues"):
+            raise ValueError("expected a rejected draft for this tracker")
+        if Path(args[2]).read_text().strip() == rejected["body"]:
+            raise ValueError("revise the cause before resubmitting")
+        result = main([rejected["title"], args[2]])
+        if result == 0:
+            old.with_suffix(".log").unlink(missing_ok=True)
+            old.unlink(missing_ok=True)
+        return result
+
     initial = None
     if args == ["--resume"]:
         paths = sorted(directory.glob("*.json"))
@@ -126,7 +140,12 @@ def main(args):
             if initial is not None and not path.exists():
                 save(path, initial)
             draft = json.loads(path.read_text())
-            if args == ["--resume"] and (draft.get("url") or draft.get("rejected")):
+            if draft.get("rejected"):
+                print("Rejected:", path, "Review:", path.with_suffix(".log"))
+                print("Agent: reconsider the cause, then use --revise", path.stem, "corrected.md")
+                failed += 1
+                continue
+            if args == ["--resume"] and draft.get("url"):
                 continue
             if args == ["--resume"] and not draft.get("sending"):
                 print("Unsent:", path)
