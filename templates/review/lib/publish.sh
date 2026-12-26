@@ -744,7 +744,7 @@ CHECKS_RECORD="$(mktemp)" || fail "no temporary file"
   printf '%s' "$LOOP_CHECKS" | jq -r '.[] | "- \(.name): \(.bucket) \(.description // "")"'
 } >"$CHECKS_RECORD"
 WHAT_WAS_ASKED+=("$CHECKS_RECORD")
-ASKED_KEY="$( { printf '%s\n' "$FINGERPRINT" "$MERGE_BASE"; cat "${WHAT_WAS_ASKED[@]}"; } \
+ASKED_KEY="$( { printf '%s\n' "$FINGERPRINT" "$MERGE_BASE"; cat "$LIB_DIR/as-asked.py" "${WHAT_WAS_ASKED[@]}"; } \
   | sha256_stdin)"
 ASKED_PASSED=".review/runs/as-asked/$ASKED_KEY"
 if [ ! -f "$ASKED_PASSED" ]; then
