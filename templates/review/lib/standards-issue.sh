@@ -54,7 +54,12 @@ esac
 [ -s "$3" ] || stop "$3 is empty or not there"
 body="$(cat "$3"; printf '\nThe standards: %s (%s)' "$(cat "$standards/VERSION")" \
   "$(git -C "$standards" rev-parse --short HEAD 2>/dev/null)")"
+check_private() {
+  [ "$(gh repo view "$repository" --json visibility -q .visibility 2>/dev/null)" = PRIVATE ] ||
+    stop "could not confirm a private destination before sending"
+}
 if [ "$1" = --close ]; then
+  check_private
   gh issue close "$2" -R "$repository" --comment "$body" || stop "GitHub did not take it"
   exit
 fi
@@ -64,6 +69,7 @@ case $? in
   3) stop "it answers one case: look for the cause again, from what the gate says above" ;;
   *) stop "the gate against a change that fits one case gave no verdict" ;;
 esac
+check_private
 if [ -n "${STANDARDS_REPORT_TARGET:-}" ]; then
   [ "$repository" = "$STANDARDS_REPORT_TARGET" ] && [ "$seen" = PRIVATE ] ||
     stop "private destination changed"

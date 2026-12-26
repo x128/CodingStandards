@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """File a private standards issue, or reconcile interrupted requests in this checkout."""
+from contextlib import ExitStack
 import fcntl
 import hashlib
 import json
@@ -23,17 +24,28 @@ def save(path, data):
     os.replace(out.name, path)
 
 
-def verify(repo, marker):
+def verify(repo, markers):
     pages = read("gh", "api", f"repos/{repo}/issues?state=all&per_page=100",
                  "--paginate", "--slurp")
     for page in json.loads(pages):
         for issue in page:
-            if "pull_request" not in issue and marker in (issue.get("body") or ""):
+            if "pull_request" not in issue and any(m in (issue.get("body") or "") for m in markers):
                 return issue["html_url"]
     return ""
 
 
-def submit(path, draft, retry):
+def submit(path, draft, retry, locks):
+    # Serialize both the original and the corrected submission across checkouts.
+    identity = {k: draft[k] for k in ("title", "number", "body") if k in draft}
+    keys = {path.stem, hashlib.sha256(json.dumps(identity).encode()).hexdigest()}
+    with ExitStack() as stack:
+        for key in sorted(keys):
+            lock = stack.enter_context((locks / key).open("a"))
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        return deliver(path, draft, retry, {f"<!-- standards-report {k} -->" for k in keys})
+
+
+def deliver(path, draft, retry, markers):
     if draft.get("url"):
         if read("git", "config", "--get", "standards.issues") != draft["repo"]:
             raise ValueError("destination changed")
@@ -55,24 +67,19 @@ def submit(path, draft, retry):
         issue = json.loads(read("gh", "api", f"repos/{repo}/issues/{number}"))
         if "pull_request" in issue:
             raise ValueError("expected an issue, not a pull request")
-        url = issue["html_url"] if marker in (issue.get("body") or "") else ""
+        url = issue["html_url"] if any(m in (issue.get("body") or "") for m in markers) else ""
         previous = hashlib.sha256((issue.get("body") or "").encode()).hexdigest()
         if not url and draft.get("previous", previous) != previous:
             print("Issue changed. Agent: reread and reconcile before submitting a fresh update.")
             return False
         draft["previous"] = previous
     else:
-        url = verify(repo, marker)
+        url = verify(repo, markers)
     if not url and draft.get("sending") and not retry:
         print("Delivery uncertain. Agent: confirm non-delivery before --retry", path.stem)
         return False
     if not url:
         body = path.with_suffix(".md")
-        # Keep the draft ID across corrections and transfers. A fresh checkout
-        # can also recognize the final text, even without the original draft.
-        identity = {k: draft[k] for k in ("title", "number", "body") if k in draft}
-        digest = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
-        markers = {marker, f"<!-- standards-report {digest} -->"}
         if number:
             markers.update(re.findall(r"<!-- standards-report [a-f0-9]{64} -->",
                                       issue.get("body") or ""))
@@ -152,7 +159,7 @@ def main(args):
         raise ValueError('usage: create-issue "title" file.md | --to NUMBER file.md | --resume | --retry ID | --revise ID file.md')
     failed = 0
     for path in paths:
-        with (locks / path.stem).open("a") as lock:
+        with path.with_suffix(".lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             if initial is not None and not path.exists():
                 save(path, initial)
@@ -190,7 +197,7 @@ def main(args):
                 failed += 1
                 continue
             try:
-                if submit(path, draft, args[0] == "--retry"):
+                if submit(path, draft, args[0] == "--retry", locks):
                     continue
             except (OSError, ValueError, subprocess.CalledProcessError) as error:
                 state = "Delivery uncertain." if draft.get("sending") else "Not submitted."
