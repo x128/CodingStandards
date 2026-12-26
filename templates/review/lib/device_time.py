@@ -112,16 +112,20 @@ class LaunchFailures:
         rb"^\[(?:\d+(?:/\d+)?|(?:worker|runner|device)[- :#]+[\w.-]+)\]\s+", re.I)
     # XCTest can report a path relative to the build machine, outside this checkout.
     diagnostic = re.compile(
-        rb"^(?:(?P<path>/[^:]+|[\w.-][^:\s]*|[\w.-][^:/]*(?:/[^:/]+)+)"
+        rb"^(?:(?P<path>/[^:]+|[\w.-][^:]*)"
         rb":\d+(?::\d+)?: )?error: (?P<detail>.+)$")
 
     # Reporters can quote old failures in a line that ends in a valid XCTest
     # diagnostic. Only inspect the leading prose, never the test's own message.
+    # A relative path can look identical to a quotation. Treat a bare
+    # introductory participle as prose only in lower case. Explicit paths
+    # beginning with ./ or / disambiguate directory names.
     provenance = re.compile(
-        rb"\b(?:(?:prior|earlier|previous|last|old)\s+(?:run|log|report|result|output)\b|"
-        rb"(?:archive|copy|excerpt|quote)\s+of|^(?:from|according to)\s+|"
-        rb"(?:failure|error|message|output|result|diagnostic|log|report)\s+from\s+|"
-        rb"(?:archived|copied|quoted|replayed|recorded)\s+)", re.I)
+        rb"\b(?:(?:prior|earlier|previous|last|old)\s+(?:run|log|report|result|output|failure|error)\b|"
+        rb"^(?-i:\w+\s+of)\s+|(?:archive|copy|excerpt|quote|snapshot)\s+of|^(?:from|according to)\s+|"
+        rb"(?:failure|error|message|output|result|diagnostic|log|report)\s+(?:from|in)\s+|"
+        rb"(?:archived|copied|quoted|replayed|recorded)\s+from\s+|"
+        rb"(?:^|(?<=\s))(?-i:archived|copied|quoted|replayed|recorded)\s+)", re.I)
 
     @classmethod
     def source_path(cls, path):
@@ -134,7 +138,7 @@ class LaunchFailures:
             return True
         # The observer's checkout may differ from the build directory. A relative
         # source location needs a file extension, not a local directory lookup.
-        return not cls.provenance.search(first) and bool(re.search(rb"/[^/]+\.\w+$", path))
+        return not cls.provenance.search(first) and bool(re.search(rb"(?:^|/)[^/]+\.\w+$", path))
 
     outcome = re.compile(rb"^Test [Cc]ase '(.+)' (started|passed|failed|skipped)\b")
 
@@ -151,6 +155,7 @@ class LaunchFailures:
         self.banner = None
         self.banners = {}
         self.assigned = {}
+        self.unassigned = None
         self.fresh_start = False
         self.observed = 0
 
@@ -169,6 +174,8 @@ class LaunchFailures:
     def affected_device(self, requested=None, candidates=None):
         if self.destination:
             return self.destination
+        if self.unassigned:
+            return candidates or f"iOS {self.unassigned.decode()} (device unknown)"
         if self.observed >= self.limit:
             return self.banner
         if candidates and len(self.banners) != 1:
@@ -207,6 +214,7 @@ class LaunchFailures:
             if worker:
                 if worker in self.assigned and self.assigned[worker] != current:
                     self.kinds = {k: v for k, v in self.kinds.items() if k[0] != worker}
+                self.counts.pop(worker, None)
                 self.assigned[worker] = current
             if not self.banner or current.casefold() != self.banner.casefold():
                 self.banners.setdefault(current.casefold(), current)
@@ -230,9 +238,9 @@ class LaunchFailures:
             detail = diagnostic["detail"]
             name, sep, message = detail.partition(b" : ")
             key = self.active(worker, device, name) if sep else None
-            if not sep or not name:
+            if not sep or not name or not self.source_path(path):
                 return None
-            launch = bool(self.source_path(path) and self.problem.fullmatch(message.strip())
+            launch = bool(self.problem.fullmatch(message.strip())
                           and not re.search(rb"\bXCT(?:Assert\w*|Fail)\b", message))
             if key:
                 prior = self.kinds.pop(key)
@@ -266,11 +274,13 @@ class LaunchFailures:
                 failed = False
                 destination = None
             self.destination = destination
-            if failed and held and len(self.banners) <= 1:
+            # A different worker's banner supplies neither this worker's identity nor a reset.
+            self.unassigned = reporter if not destination and reporter and self.assigned else None
+            if failed and held and not self.unassigned and len(self.banners) <= 1:
                 destination = destination or self.banner or held
-            identity = destination.casefold() if destination else None
+            identity = destination.casefold() if destination else self.unassigned
             if not failed:
-                if destination:
+                if identity:
                     self.counts.pop(identity, None)
                     self.counts.pop(None, None)
                 else:
@@ -449,6 +459,7 @@ def run_command(device, args, resources):
         candidates = requested if requested and requested.startswith("iOS candidates: ") else None
         target_hint = None if candidates else requested or device
         fragments = defaultdict(bytes)
+        timed_fragment = False
         last_output = time.monotonic()
         draining = False
         with selectors.DefaultSelector() as stream:
@@ -501,13 +512,28 @@ def run_command(device, args, resources):
                             lines = (fragments[key.fd] + (data or b"\n")).split(b"\n")
                             fragment = lines.pop()[-4096:]
                             fragments[key.fd] = fragment
-                            for line in lines:
+                            # A complete result can arrive without a newline. Advance the
+                            # watchdog once, even if stderr keeps appending bytes. Only
+                            # a drained line can confirm a launch failure.
+                            timed = timed_fragment
+                            if lines:
+                                timed_fragment = False
+                            partial = not android and not timed_fragment and (
+                                final_result.search(fragment) or re.search(
+                                    rb"Test [Cc]ase '.+' (?:passed|failed|skipped)\b.* seconds?\)\.", fragment))
+                            end = len(lines)
+                            if partial:
+                                lines.append(fragment)
+                                timed_fragment = True
+                            for index, line in enumerate(lines):
+                                already_timed = timed and index == 0
                                 if android:
                                     event = runner.event(line) if key.fileobj is child.stdout else None
                                 else:
                                     # Keep the existing timeout semantics for decorated runner output.
                                     event = re.search(rb"Test [Cc]ase '(.+)' (started|passed|failed|skipped)\b", line)
-                                    launches.observe(line, held=target_hint)
+                                    if index < end:
+                                        launches.observe(line, held=target_hint)
                                     if launches.streak >= launches.limit:
                                         reason = launches.reason()
                                         target = launches.affected_device(target_hint, candidates)
@@ -519,7 +545,7 @@ def run_command(device, args, resources):
                                             except OSError as error:
                                                 diagnostic(f"could not save launch failure: {error}")
                                         return 75
-                                if not event:
+                                if already_timed or not event:
                                     continue
                                 name, state = event if android else event.groups()
                                 if state == b"started":

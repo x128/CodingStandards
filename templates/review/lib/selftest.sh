@@ -2332,6 +2332,13 @@ if os.environ["STREAM"] == "split-duration":
         print("03 seconds).", end="\n" if n < 2 else "", flush=True)
     time.sleep(4)
     sys.exit(65)
+if os.environ["STREAM"] == "noisy":
+    print("Test Case 'Demo.active' started.")
+    print("Test Case 'Demo.active' passed (0.25 seconds).", end="", flush=True)
+    for _ in range(60):
+        os.write(2, b"still running")
+        time.sleep(.05)
+    sys.exit(65)
 if os.environ["STREAM"] == "decorated":
     print("Test Case 'Demo.active' started.")
     print("Test Case 'Demo.active' passed (0.25 seconds). [retry 1].", end="", flush=True)
@@ -2458,6 +2465,8 @@ test_stream() {
 }
 DEVICE_IDLE_TIMEOUT=2 DEVICE_CASE_TIMEOUT=3 test_stream split-duration
 check "a decimal point cannot terminate a split result" 75 "DEMO: device unavailable" $? "$WORK/stream"
+DEVICE_IDLE_TIMEOUT=1 DEVICE_CASE_TIMEOUT=6 test_stream noisy
+check "stderr cannot hide the last complete result" 124 "between tests" $? "$WORK/stream"
 DEVICE_IDLE_TIMEOUT=2 DEVICE_CASE_TIMEOUT=6 test_stream decorated
 check "decorated final output starts the idle timeout" 124 "between tests" $? "$WORK/stream"
 DEVICE_IDLE_TIMEOUT=1 DEVICE_CASE_TIMEOUT=5 test_stream lost
@@ -2803,6 +2812,50 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
       grep -q '^B: device unavailable' "$base.launch-failure" || exit 1
     fi
   done
+  # A different worker's changing destination must not mask or inherit these failures.
+  rm -f "$base.launch-failure"
+  {
+    echo 'E2E iOS destination: iOS candidates: A, B'
+    for n in 1 2 3; do
+      echo "[worker 1] Testing started on 'other$n'"
+      echo "[worker 2] Test Case 't$n' started."
+      echo "[worker 2] error: t$n : Failed to launch application"
+      echo "[worker 2] Test Case 't$n' failed (0.03 seconds)."
+    done
+  } >"$base.log"
+  python3 -B "$LIB_DIR/watch_ios.py" 0 "$base" "" 0 || exit 1
+  grep -q '^iOS candidates: A, B: device unavailable' "$base.launch-failure" || exit 1
+  python3 -B - "$LIB_DIR" <<'PYTHON' || exit 1
+import sys
+sys.path.insert(0,sys.argv[1])
+from device_time import LaunchFailures
+
+for folder, expected in (("Import From Files", 3), ("Archived Documents", 3),
+                         ("See previous failure in Demo", 0), ("snapshot of Demo", 0),
+                         ("Sources/Folder with spaces", 3), ("copied from Demo", 0)):
+    run = LaunchFailures()
+    for i in range(3):
+        run.observe(b"Test Case 't' started.")
+        run.observe(f"{folder}/Test.swift:1: error: t : Failed to launch application".encode())
+        run.observe(b"Test Case 't' failed (0.03 seconds).")
+    if run.streak != expected:
+        raise SystemExit(f"{folder}: expected {expected}, got {run.streak}")
+
+launch = b"Demo/Test.swift:1: error: t : Failed to launch application"
+quote = b"archived " + launch
+spaced = launch.replace(b"Demo/Test.swift", b"Login Tests.swift")
+assertion = b"error: t : XCTAssertTrue failed"
+for diagnostics, expected in (((spaced,), 3), ((quote,), 0), ((quote, launch), 3), ((launch, quote), 3),
+                              ((launch, assertion), 0), ((assertion, launch), 0)):
+    run = LaunchFailures()
+    for _ in range(3):
+        run.observe(b"Test Case 't' started.")
+        for line in diagnostics:
+            run.observe(line)
+        run.observe(b"Test Case 't' failed (0.03 seconds).")
+    if run.streak != expected:
+        raise SystemExit(f"{diagnostics}: expected {expected}, got {run.streak}")
+PYTHON
   # Leave a complete third result at a read boundary, with a suffix still to read.
   rm -f "$base.launch-failure"
   python3 - "$base.log" <<'PYTHON'
