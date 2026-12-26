@@ -10107,7 +10107,7 @@ if [ -x "$guard" ]; then
   base_copy="$PWD/base-copy"
   ( git init -q --bare merged.git && git clone -q merged.git base-copy 2>/dev/null && cd base-copy \
     && git checkout -q -b master && mkdir -p tools templates/review/lib .claude \
-    && cp "$lib/../../../tools/merge.sh" "$lib/../../../tools/scripts-key.sh" tools/ \
+    && cp "$lib/../../../tools/"{merge.sh,scripts-key.sh,stack.py,preflight.py} tools/ \
     && printf 'import os, sys\nsys.exit(os.path.exists(os.environ["GH_DOES"] + "/uneven"))\n' \
       >tools/whole-way.py \
     && printf '#!/bin/sh\necho "$@" >"$GH_DOES/closed"\n' >templates/review/lib/standards-issue.sh \
@@ -10121,7 +10121,12 @@ if [ -x "$guard" ]; then
 #!/usr/bin/env bash
 case "$*" in
   *headRefOid*) printf '%s\tmaster\n' "$(git rev-parse origin/change)" ;;
+  *nameWithOwner*) echo example/project ;;
   "repo view"*) git remote get-url origin ;;
+  "api repos/example/project/pulls/5")
+    printf '{"number":5,"head":{"sha":"%s"},"base":{"ref":"master","sha":"%s"},"state":"open","draft":false,"merged":false}\n' \
+      "$(git rev-parse origin/change)" "$(git rev-parse origin/master)" ;;
+  "api repos/example/project/stacks?pull_request=5") echo '[]' ;;
   "pr merge"*) echo "$@" >"$GH_DOES/merged" ;;
   *mergeCommit*) git rev-parse origin/change ;;
 esac
@@ -10156,6 +10161,71 @@ EOF
     && git checkout -q master ) >/dev/null 2>&1
   merges
   check "and a change made after it passes anew" 1 "unseen.py" $? merge.log
+  PYTHONPATH="$base_copy/tools" python3 -B - <<'PYTHON' || fail_setup "stack merge"
+import json, subprocess, tempfile
+from pathlib import Path
+from unittest.mock import patch
+import stack
+
+for case in ("success", "failed", "lost", "below", "changed"):
+    with tempfile.TemporaryDirectory() as folder:
+        pr = dict(number=5, state="open", merged=False, draft=False, base=dict(ref="main", sha="b"),
+                  head=dict(sha="h", repo=dict(full_name="a/b")))
+        writes = []
+        def read(*args):
+            if args[0] == "git":
+                return folder
+            path = args[2].split("/")[-1]
+            if path == "5":
+                return json.dumps(pr)
+            if path.startswith("stacks?"):
+                return '[{"open":true,"number":6}]'
+            if path == "6":
+                rows = [pr]
+                if case == "below":
+                    rows.insert(0, dict(number=4, state="open"))
+                if case == "changed":
+                    pr["head"]["sha"] = "other"
+                return json.dumps(dict(open=True, base=pr["base"], pull_requests=rows))
+            assert path == "ticket" and writes
+            pr["merged"] = case == "success"
+            return json.dumps(dict(status="merged" if pr["merged"] else "failed"))
+        def send(args, **kw):
+            assert args[2].endswith("/merge-async") and "sha=h" in args and "bypass_rules=false" in args
+            writes.append(args)
+            if case == "lost":
+                pr["merged"] = True
+                raise OSError
+            pending = dict(status="pending", details=dict(uuid="ticket", expected_head_sha="h"))
+            return subprocess.CompletedProcess(args, 0, json.dumps(pending))
+        with patch.object(stack, "output", read), patch.object(subprocess, "run", send), \
+                patch.object(stack.time, "sleep"):
+            try:
+                stack.merge_pr("5", "h", "b", "a/b", "main")
+            except SystemExit:
+                assert case in ("failed", "below", "changed")
+            else:
+                assert case in ("success", "lost") and pr["merged"]
+            assert len(writes) == int(case not in ("below", "changed"))
+
+def rebased(*args):
+    if args[0] == "gh":
+        return '{"headRefOid":"new","baseRefName":"main"}'
+    assert args == ("git", "merge-base", "merged", "new")
+    return ancestor
+
+with patch.object(stack, "output", rebased), \
+        patch.object(subprocess, "run"), patch.object(stack, "rev", return_value="middle"), \
+        patch.object(stack, "pull", return_value=("branch", True)), patch.object(stack, "tree") as tree:
+    for ancestor, same in (("merged", True), ("merged", False), ("unrelated", True)):
+        tree.side_effect = ["reviewed", "reviewed" if same else "other"]
+        try:
+            new = stack.retargeted("remote", "6", "main", "branch", "old", "merged", True)
+        except SystemExit:
+            assert not same or ancestor != "merged"
+        else:
+            assert same and ancestor == "merged" and new == "new"
+PYTHON
   holds "cases that stay wrong, a gain of none and a broken neighbour fail" python3 -c "
 import sys; sys.path.insert(0, '$lib/../../../tools/evals'); from unseen import judge
 one = lambda *c: [(n, b == '1', a == '1') for n, (b, a) in zip(
