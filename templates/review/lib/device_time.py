@@ -125,8 +125,10 @@ class LaunchFailures:
             detail = diagnostic[1]
             name, sep, message = detail.partition(b" : ")
             key = self.active(worker, name) if sep else None
+            if not sep or not name:
+                return None
             launch = bool(self.problem.fullmatch(message.strip()))
-            if separate_error and sep and not key:
+            if separate_error and not key:
                 # A diagnostic can be read before the matching start from the other pipe.
                 prior = self.early.get((worker, name))
                 self.early[worker, name] = prior is not False and launch
@@ -254,11 +256,12 @@ def run(device, args):
                         return finish(child.returncode)
                     chunks = [(key, os.read(key.fd, 65536)) for key, _ in ready]
                     if not android and chunks:
-                        # Diagnostics written before an outcome are readable by now.
-                        if (child.stderr in stream.get_map()
-                                and not any(k.fileobj is child.stderr for k, _ in chunks)
-                                and select.select([child.stderr], [], [], 0)[0]):
-                            chunks.append((stream.get_key(child.stderr), os.read(child.stderr.fileno(), 65536)))
+                        # Keep an early diagnostic only for starts in this same read cycle.
+                        launches.early.clear()
+                        for pipe in (child.stdout, child.stderr):
+                            if (pipe in stream.get_map() and not any(k.fileobj is pipe for k, _ in chunks)
+                                    and select.select([pipe], [], [], 0)[0]):
+                                chunks.append((stream.get_key(pipe), os.read(pipe.fileno(), 65536)))
                         chunks.sort(key=lambda item: item[0].fileobj is child.stdout)
                     for key, data in chunks:
                         if not data:

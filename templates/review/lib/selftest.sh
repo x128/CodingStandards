@@ -2300,6 +2300,15 @@ if os.environ["STREAM"] == "lost":
     os.close(1)
     time.sleep(8)
     sys.exit(65)
+if os.environ["STREAM"] == "stale":
+    for i in range(3):
+        print(f"error: -[Demo test{i}] : Failed to launch application", file=sys.stderr, flush=True)
+    time.sleep(.5)
+    for i in range(3):
+        print(f"Test Case '-[Demo test{i}]' started.")
+        print(f"Test Case '-[Demo test{i}]' failed (0.03 seconds).")
+    print("suite finished")
+    sys.exit(65)
 for i, kind in enumerate(os.environ["STREAM"]):
     name = f"-[Demo test{i}]"
     if kind == "O":
@@ -2385,7 +2394,7 @@ check "worker launch diagnostics count once per test" 75 "DEMO: device unavailab
 test_stream ANNN
 check "keep earlier test failures on device interruption" 75 "DEMO: device unavailable" $? "$WORK/stream"
 says "earlier assertion remains a failed check" '"outcome": "failed", "launch": false' "$WORK/launch-ANNN"
-for stream in DDD III AAA NNANN NNTNN NNMNN XXX BBB WWW QQQ NNPN NFNN; do
+for stream in stale DDD III AAA NNANN NNTNN NNMNN XXX BBB WWW QQQ NNPN NFNN; do
   test_stream "$stream"
   check "ordinary failures interrupt the streak ($stream)" 65 "suite finished" $? "$WORK/stream"
 done
