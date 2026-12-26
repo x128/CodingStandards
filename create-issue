@@ -135,6 +135,13 @@ def deliver(path, draft, retry, locks, markers):
 
 def main(args):
     os.umask(0o077)
+    if args == ["--list"]:
+        return subprocess.call([HELPER])
+    if len(args) == 2 and args[0] == "--view" and re.fullmatch(r"[1-9]\d*", args[1]):
+        return subprocess.call([HELPER, args[1]])
+    save_only = len(args) == 3 and args[0] == "--draft"
+    if save_only:
+        args = args[1:]
     directory = Path(read("git", "rev-parse", "--git-common-dir")) / "standards-reports"
     directory.mkdir(mode=0o700, exist_ok=True)
     # Share locks and hashes across checkouts, never the report contents.
@@ -162,7 +169,7 @@ def main(args):
         initial = draft
         paths = [path]
     else:
-        raise ValueError('usage: create-issue "title" file.md | --to NUMBER file.md | --resume | --retry ID | --revise ID file.md')
+        raise ValueError('usage: create-issue [--draft] "title" file.md | --list | --view NUMBER | --to NUMBER file.md [--from ID] | --resume | --retry ID | --revise ID file.md')
     failed = 0
     for path in paths:
         with path.with_suffix(".lock").open("a") as lock:
@@ -170,6 +177,14 @@ def main(args):
             if initial is not None and not path.exists():
                 save(path, initial)
             draft = json.loads(path.read_text())
+            if save_only:
+                if draft.get("url"):
+                    submit(path, draft, False, locks)
+                elif draft.get("sending") or draft.get("rejected"):
+                    raise ValueError("existing report needs reconciliation: use --resume")
+                else:
+                    print("Saved locally. Not filed. Draft", path.stem)
+                continue
             if transfer or revise:
                 if draft.get("url") or draft.get("sending"):
                     raise ValueError("verify the earlier delivery before replacing a draft")

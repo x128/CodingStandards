@@ -10006,7 +10006,8 @@ issue() { # issue <repository set or -> <visibility> <argument>...
 }
 issue - PRIVATE "A title" body.md
 check "with no repository set nothing is filed" 1 "no repository is set" $? issue.log
-says "and the user is told what to set" "git config --global standards.issues" issue.log
+says "the agent keeps the report pending" "create-issue --resume" issue.log
+never_says "the owner is not asked to submit it" "For the user" issue.log
 issue o/public PUBLIC "A title" body.md
 check "a public one is refused" 1 "is public" $? issue.log
 holds "and nothing was sent" [ ! -e gh.log ]

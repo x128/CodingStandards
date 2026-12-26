@@ -43,19 +43,16 @@ to go on with.
    see first) or can be tried next and brought back with its result.
 4. **The issue**: the problem, the cause and what is not sure about it, what to do, done when, and
    the cases, a line each with where the facts are. No quotes of the human: their meaning is the
-   problem. From the standards run `./create-issue --resume` first to reconcile pending reports.
-   From a project prefix commands with `CodingStandards/`. For each unsent draft and new report
-   check existing issues with `templates/review/lib/standards-issue.sh`. For the same cause reread
-   before each `./create-issue --to NUMBER report.md`, rewriting the full text with earlier cases
-   and this one. Verify the new case in the issue, including after an uncertain edit. For a new
-   cause retry a saved draft with `./create-issue --retry ID` or run
-   `./create-issue "title" report.md`. Own delivery until you have the private issue link. On
-   rejection read the independent review in the log or command output and return to step 2. When
-   access returns, resume in the same repository. Check uncertain sends before any new submission.
-   If blocked, give the reason and the issue text privately, continue other work and never ask the
-   owner to relay a command. Local drafts cannot reach a disconnected machine. Never relay them
-   through a public branch. A cause in the project itself goes into its requirements or, on how its
-   code is made, into its `AGENTS.md`.
+   problem. Keep delivery with the agent until a verified private link. Never ask the owner to run a
+   command or carry a file. Use `./create-issue` here or `CodingStandards/create-issue` in projects.
+   Run `--resume` first. Save new reports with `--draft "title" report.md` before checking access.
+   Keep the ID. Use `--list` and `--view NUMBER` to check for the cause. For a match reread and
+   combine the cases in `--to NUMBER combined.md --from ID`. Otherwise use `--retry ID`. Verify the
+   case at the returned link. On rejection read the log, revisit step 2 and use
+   `--revise ID corrected.md`. On uncertain delivery check the tracker before retrying. If blocked
+   report the reason and draft privately, continue other work and resume here when access returns.
+   Drafts stay local. Never relay through a public branch. A cause in the project itself goes into
+   its requirements or, on how its code is made, into its `AGENTS.md`.
 5. **The report**, short: expected and happened; causes; lost or contradicted; keep; the issue.
 
 ## Allowed Prompts

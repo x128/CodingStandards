@@ -30,9 +30,9 @@ unfinished independent step in a fresh authorized `EVAL_FALLBACK` session. Witho
 progress and name an available authorized client for `EVAL_PROVIDER`. Restart paired trials together
 (§5).
 
-- Find the private repository and open issues with `templates/review/lib/standards-issue.sh`. On
-  failure stop and ask which repository. Change nothing without one. File any missing issue first
-  through `/reflect`.
+- Check pending reports with `./create-issue --resume` and private issues with
+  `./create-issue --list`. Use `/reflect` for missing or pending issues. If access fails keep the
+  draft, continue independent work and retry when access returns. Change nothing without an issue.
 - **Clean context.** Authors judge their own work too kindly. If this session did the failed work,
   give a fresh agent just the issue number to diagnose independently.
 - **Trace the facts.** From the issue, work records, run logs and available local history (Claude:

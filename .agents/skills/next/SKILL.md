@@ -22,7 +22,8 @@ Deliver one task per agent. Build, run fast tests, test new behaviour end to end
 Check a review fix with its own test only. Merge ready tasks separately. Run full regression and
 `/qa` together once after the last merge, even for one task. File defects as new work. A fault in
 the standards goes to `/reflect` while product work continues. Change shared standards or delegate
-that work only when asked.
+that work only when asked. On resumption check `CodingStandards/create-issue --resume` for pending
+reports. Finish them through `/reflect` without interrupting independent work.
 
 ## Instructions
 
