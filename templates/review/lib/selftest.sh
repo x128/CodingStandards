@@ -2328,6 +2328,8 @@ for i, kind in enumerate(os.environ["STREAM"]):
         continue
     for _ in range(2):
         print(f"Demo.swift:1: error: {name} : {reason}", flush=True)
+    if kind == "R":
+        print("warning: previous run: Test Case 'old' passed (0.01 seconds).")
     if kind == "W":
         print(f"warning: previous run: Test Case '{name}' failed (0.01 seconds).")
         print(f"Test Case '{name}' passed (0.03 seconds).", flush=True)
@@ -2348,6 +2350,8 @@ test_stream NLNN
 check "three failed launches stop the runner" 75 "DEMO: device unavailable" $? "$WORK/stream"
 says "the caller receives the device and cause" "app launch failures" "$WORK/launch-NLNN"
 never_says "a fourth test is not counted" "test3" "$WORK/launch-NLNN"
+test_stream RRR
+check "quoted results cannot mask launch failures" 75 "DEMO: device unavailable" $? "$WORK/stream"
 test_stream UVU
 check "worker launch diagnostics count once per test" 75 "DEMO: device unavailable" $? "$WORK/stream"
 test_stream ANNN

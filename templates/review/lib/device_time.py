@@ -79,7 +79,7 @@ class LaunchFailures:
         self.completed = []
         self.streak = 0
 
-    def observe(self, line, timer_event):
+    def observe(self, line):
         line = line.strip()
         while True:
             prefix = self.timestamp.match(line) or self.worker.match(line)
@@ -87,13 +87,10 @@ class LaunchFailures:
                 break
             line = line[prefix.end():]
         event = self.outcome.match(line)
-        if timer_event and not event and timer_event[2] != b"started":
-            # An ambiguous completion cannot establish or bridge a streak.
-            self.streak = 0
         if not event:
             diagnostic = self.diagnostic.fullmatch(line)
             if not diagnostic:
-                return False
+                return None
             detail = diagnostic[1]
             for name in self.kinds:
                 prefix = name + b" : "
@@ -101,7 +98,7 @@ class LaunchFailures:
                     launch = bool(self.problem.fullmatch(detail[len(prefix):].strip()))
                     self.kinds[name] = self.kinds[name] is not False and launch
                     break
-            return False
+            return None
         name, state = event.groups()
         if state == b"started":
             self.kinds[name] = None
@@ -111,7 +108,7 @@ class LaunchFailures:
             failed = state == b"failed" and launch is True
             self.completed.append((name.decode(errors="replace"), state.decode(), failed))
             self.streak = self.streak + 1 if failed else 0
-        return self.streak >= self.limit
+        return event
 
 
 def run(device, args):
@@ -248,10 +245,9 @@ def run(device, args):
                                 if android:
                                     event = runner.event(line) if key.fileobj is child.stdout else None
                                 else:
-                                    event = re.search(rb"Test [Cc]ase '(.+)' (started|passed|failed|skipped)\b", line)
-                                    # The idle timer tolerates runner prefixes. Only a result line
-                                    # can classify a launch, never quoted output in a diagnostic.
-                                    if launches.observe(line, event):
+                                    # Only a runner event advances the timer or the streak.
+                                    event = launches.observe(line)
+                                    if launches.streak >= launches.limit:
                                         reason = (f"device unavailable after {launches.limit} consecutive "
                                                   "app launch failures; tests incomplete")
                                         diagnostic(reason)
