@@ -99,26 +99,32 @@ def main(args):
     os.umask(0o077)
     directory = Path(read("git", "rev-parse", "--git-common-dir")) / "standards-reports"
     directory.mkdir(mode=0o700, exist_ok=True)
-    with (directory / "lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if args == ["--resume"]:
-            paths = sorted(directory.glob("*.json"))
-        elif len(args) == 2 and args[0] == "--retry" and re.fullmatch("[a-f0-9]{64}", args[1]):
-            paths = [directory / (args[1] + ".json")]
-        elif len(args) == 2 and args[0].strip() and not args[0].startswith("-"):
-            body = Path(args[1]).read_text().strip()
-            if not body:
-                raise ValueError("empty report")
-            draft = dict(title=args[0], body=body)
-            key = hashlib.sha256(json.dumps(draft).encode()).hexdigest()
-            path = directory / (key + ".json")
-            if not path.exists():
-                save(path, draft)
-            paths = [path]
-        else:
-            raise ValueError('usage: create-issue "title" file.md | create-issue --resume | create-issue --retry ID')
-        failed = 0
-        for path in paths:
+    # A host checkout and a submodule do not share Git metadata. Only the lock
+    # is shared by this account. Never put report contents in the cache.
+    locks = Path.home() / ".cache" / "coding-standards" / "report-locks"
+    locks.mkdir(mode=0o700, parents=True, exist_ok=True)
+    initial = None
+    if args == ["--resume"]:
+        paths = sorted(directory.glob("*.json"))
+    elif len(args) == 2 and args[0] == "--retry" and re.fullmatch("[a-f0-9]{64}", args[1]):
+        paths = [directory / (args[1] + ".json")]
+    elif len(args) == 2 and args[0].strip() and not args[0].startswith("-"):
+        body = Path(args[1]).read_text().strip()
+        if not body:
+            raise ValueError("empty report")
+        draft = dict(title=args[0], body=body)
+        key = hashlib.sha256(json.dumps(draft).encode()).hexdigest()
+        path = directory / (key + ".json")
+        initial = draft
+        paths = [path]
+    else:
+        raise ValueError('usage: create-issue "title" file.md | create-issue --resume | create-issue --retry ID')
+    failed = 0
+    for path in paths:
+        with (locks / path.stem).open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if initial is not None and not path.exists():
+                save(path, initial)
             draft = json.loads(path.read_text())
             if args == ["--resume"] and (draft.get("url") or draft.get("rejected")):
                 continue
@@ -136,7 +142,7 @@ def main(args):
             failed += 1
             if not draft.get("rejected"):
                 print("Pending locally:", path, file=sys.stderr)
-        return int(bool(failed))
+    return int(bool(failed))
 
 
 if __name__ == "__main__":
