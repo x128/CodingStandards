@@ -65,23 +65,22 @@ against the text and the issue, and fix the cause, which may be elsewhere.
 - Who writes to git: the agent, full cycle through merge in CodingStandards.
 - Release authority: publish each checked release after merge. Both grants apply only here. Run each
   step’s checks before taking it. Follow any narrower instruction.
+- File issues privately. Keep tracker references and owner material private. Use fictional examples.
+  Before pushing the exact head run `python3 tools/public.py <target-base>`. Before posting or
+  editing public PRs, reviews or comments run `python3 tools/public.py HEAD <title/body-files...>`
+  on final text. Fix and recheck failures. Publish only checked material.
 
-Read `requirements/` before any change, of a document, a skill or a script: the owner's goals and
-policies for these standards. A change that contradicts one is not made; the owner alone changes a
-requirement. That does not make a doubt a question for the owner. "Is this text, or this
-requirement, needed?", "keep both?", "which wording?" are hypotheses about what agents do with a
-text, and the owner cannot test one: the agent tests it by the comparison below — with the text and
-without it — and only then writes to the owner, with what the agents did and one proposal. What the
-owner wants is still theirs to say.
+Read `requirements/` before any change. Respect the owner's goals and policies. Only the owner sets
+intent and changes requirements. Only agents can test how they respond. Test doubts about need,
+duplication or wording by comparing agent behaviour with and without the text. Then report results
+and one proposal to the owner.
 
-A text an agent reads — a standard, a skill, a workflow, an agent's template — and a script of the
-loop change by `/self-improve` only, through its edit gates. Before the merge the change is compared
-with what stood before it (`policy.change-is-measured`), on cases that its author has not read:
-`tools/evals/unseen.py`. The case that caused it shows only that the failure was there; a change
-that cures that case alone is not merged. It is merged where more of the unseen cases come out right
-than before and none that was right goes wrong; where as many do, only if it makes the text shorter.
-The pull request names each gate passed and what the comparison showed. While the human runs a
-direction as research, all this waits for its end (`/self-improve`, "Research mode").
+Change any text agents read and any loop script only through `/self-improve` edit gates. Before
+merging compare against the original on cases the author has never read
+(`policy.change-is-measured`, `tools/evals/unseen.py`). Reproducing the trigger alone proves only
+the failure. Require more correct unseen cases and zero regressions. Accept ties only with shorter
+text and zero regressions. Report each passed gate and comparison results in the PR. During
+owner-directed research defer these steps until it ends (`/self-improve`, "Research mode").
 
 ### Standards Documents
 - A rule stands where the agent has it in front of it when it is needed: this file, the body of the
