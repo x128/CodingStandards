@@ -24,58 +24,61 @@ and measure before and after. The human directs and corrects.
 
 ### 1. The issue and its cause
 
-Export `EVAL_PROVIDER` (`claude` by default or `codex`) from diagnosis through edit gates and
-measurement. Record each step’s client. Only confirmed quota exhaustion permits retrying an
-unfinished independent step in a fresh authorized `EVAL_FALLBACK` session. Without one preserve
-progress and name an available authorized client for `EVAL_PROVIDER`. Restart paired trials together
-(§5).
+Run `templates/review/lib/standards-issue.sh`. Retry failures. Ask for missing repository names.
+Before edits require the private repository and file missing issues via `/reflect`.
 
-- Run `templates/review/lib/standards-issue.sh` for the private repository and open issues.
-  Pass a number for details. Change nothing without that repository. Ask for missing names only.
-  Retry failed reads. File missing issues through `/reflect` before editing.
-- For queues use `--changes FILE` privately outside Git. Read open PRs separately. Use `wait` for
-  hints only. Read open issues and comments, then changes including closures. Inspect pending IDs
-  in `FILE` under `rows` and `removed`. Verify authorship and timing of priority changes separately.
-  Retry `blocked` IDs while verified independent work proceeds. Finish only after a full read.
-  Pass the matching token after processing to acknowledge and refresh. Omit for replay on restart.
-- **Clean context.** Authors judge their own work too kindly. If this session did the failed work,
-  give a fresh agent just the issue number to diagnose independently.
-- **Trace the facts.** From the issue, work records, run logs and available local history (Claude:
-  `~/.claude/projects/`), compare expectation with outcome. Never write to history or sessions.
-  Question each cause, including the issue’s, until changing a line, script or missing check would
-  prevent this and similar failures.
-- **Trace requirements** to policy and goal in `requirements/`. At each level identify a breach,
-  insufficient rule or omission. A matching "Behind it" identifies the cause. Write omissions per
-  `/system-analyst`. The human confirms anything they have not said.
-- Record a changed diagnosis in the issue. Before editing run `tools/evals/unseen.py --write
-  <issue.md>`. Add `--plan scripts` for scripts alone, `--plan texts` for instructions, even with
-  scripts. Unsure? Omit the plan to prepare both. The committed change decides which must pass.
+- Refresh with `--changes FILE` outside Git. Verify reprioritization authorship and timing. Match
+  `changes` to FILE’s `rows` and `removed`. Verify disappearances directly. Acknowledge processed
+  changes with the matching token. Omit for replay. Retry `blocked` alongside independent work. Only
+  full reads permit completion. Use `wait` for hints.
+- Before work, delegation or resumption check private issue refusals. Record refusals and revised
+  diagnoses there. Never repeat denied transfers or questions. Continue independent work. Require
+  authorized results matching this change.
+- Export `EVAL_PROVIDER` (`claude` by default or `codex`) throughout. Before each call identify the
+  provider and source. Review inputs, checkout and diff for each recipient including fallbacks.
+  Record each step’s client. Retry transient errors on that client. A refusal grants no permission
+  and proves no quota exhaustion. Never switch modes or clients to retry a denied transfer. Only
+  confirmed exhaustion permits restarting an unfinished independent step in a fresh authorized
+  `EVAL_FALLBACK` session. Without one preserve progress and name an available authorized
+  `EVAL_PROVIDER`. Restart paired trials together (§5).
+- If this session did the failed work, give a fresh agent only the issue number for independent
+  diagnosis. Compare expectations with outcomes using the issue, work records, logs and available
+  local history (Claude `~/.claude/projects/`). Never edit sessions or history. Challenge every
+  explanation until a specific edit or check would prevent similar failures.
+- Trace each level through policy to goal in `requirements/`. Identify breaches, inadequate rules
+  and omissions. Matching “Behind it” entries identify causes. Document omissions via
+  `/system-analyst`. The human confirms unstated intent.
+- Stage a reviewed `<name>.public.json` containing exactly three nonempty strings `cause`,
+  `behaviour` and `criteria`. Use synthetic data and preserve every requirement. Fix missing or
+  invalid briefs locally. Before editing run `tools/evals/unseen.py --write <name>.public.json`.
+  Keep reports, quotes, attachments and trial logs local. Only runners already authorized for those
+  data may substitute `--private-inputs <issue.md>`, attach `--evidence <file>` in that mode or send
+  trial logs with `--private-inputs --why <original file>` for diagnosis on the original client and
+  base. Flags grant no access. Use `--plan scripts` for scripts alone, `--plan texts` whenever
+  instructions change. Omit for both if unsure. The committed diff determines required checks.
 
-Keep copies and runs outside all repositories in the human’s chosen folder or `$SELF_IMPROVE_WORK`.
-Copy remote results there first. Before every long run update the private repository with human
-decisions, sources for each part, measurements and costs so another session can continue.
+Keep copies and runs outside repositories in the human’s work folder or `$SELF_IMPROVE_WORK`.
+Copy remote results there first. Before long runs update decisions, sources per part, measurements
+and costs in the private repository for handoff.
 
 ### 2. One direction, and its hypothesis
 
-Follow one direction per iteration, the human’s choice or the issue with the strongest evidence.
-File other findings about rules as issues or comments on existing issues, naming the project and
-quoting the lines. Before running anything record old and proposed lines, what should improve, what
-must not worsen, the numeric measure for each and what result means failure.
+Follow the human’s direction or the strongest evidence. Pursue one direction per iteration. File
+other findings privately or comment on existing issues with project and quoted lines. Before runs
+record old and proposed lines, expected improvement and protected outcomes with metrics, and failure
+criteria.
 
-- **The human decides** a new rule, a removed rule, anything against a decision of theirs, and
-  anything they would want to see first. So is every name a person types or sees, new or left behind
-  by a changed role — a skill, a command, a setting, a file they edit: they choose it, before the
-  release that brings it, from a list of names that say what they get by it and that the tool does
-  not use itself. Put it in two or three plain sentences with the evidence and the cost, so they can
-  say "go", "not now" or "go this other way". Propose the wording yourself; the human corrects.
-- **You decide** a change that follows from the evidence and from what the human already decided:
-  make it, and bring back the numbers before and after. A default you chose where the standards
-  needed one answer you may change on evidence; a rule the human decided goes in once it passes
-  the edit gates, and a measurement does not revert it.
-- **Fix obvious defects without asking**: an example that does not compile, two files that say
-  different things, a broken link. Of two files that disagree, the one that agrees with the human's
-  decisions is right; if neither does, it is a question of direction. Such a fix passes edit gates 1
-  to 3; gate 4 and the comparison of `AGENTS.md` only when the meaning of a rule changes.
+- **The human decides** new or removed rules, departures from prior decisions and anything they
+  would want to preview. Before release they choose all user-facing names, including those left by
+  changed roles, for skills, commands, settings and editable files. Offer benefit-based names unused
+  by the tool. Propose wording for correction. Give evidence and cost in two or three plain
+  sentences so they can approve, defer or redirect.
+- **You decide** what follows from evidence and prior decisions. Act and report before/after
+  numbers. Evidence can change agent-chosen defaults. Human rules stand after edit gates regardless
+  of measurement.
+- **Fix obvious defects directly** (broken examples, links, inconsistencies). Prefer the file
+  matching human decisions. If neither matches, ask about direction. Apply gates 1–3, adding gate 4
+  and the `AGENTS.md` comparison only for changed rule meanings.
 
 ### 3. The cost
 
@@ -121,18 +124,22 @@ branch before merging anything.
 
 ### 5. Measure before and after
 
-Use one client for both revisions and judges. On quota exhaustion keep records and restart on an
-authorized client with `unseen.py --cases-from <original client>`. Only inputs carry over.
+Use one client for both revisions and judges. Preserve records. Only confirmed quota exhaustion
+allows switching. Restart both sides on an authorized client with
+`unseen.py --cases-from <original client>`. Transfer only authorized inputs, never verdicts.
 
 **Agent behaviour.** Run `tools/evals/evals.py <cases>` (see its header) on messages or steps. Keep
 actual failures verbatim and nearby controls in private `evals/*.json`. Known cases establish
 reproduction alone. Each new reproduction must fail before the change. Controls must pass on both
-revisions. Compare with `--against <before>` and read failed transcripts before trusting grades. Run
-the entire suite once with `--record` on final text. Keep passing cases.
+revisions. Compare with `--against <before>` and read failed transcripts before trusting grades. The
+authorized runner records the full suite on the merged commit with `--record`, adding `--resume`
+after interruption. Keep passing cases. If access is missing, leave the check pending without asking
+in chat or sending private cases.
 
-**Generalization.** Merge waits for `tools/evals/unseen.py <issue.md>` on the committed change.
-Another model writes both versions’ shared cases from the cause alone. Never read them. On failure
-revisit the cause and compare on fresh cases.
+**Generalization.** Rerun `tools/evals/unseen.py` on the commit with identical inputs and mode.
+Remove `--write` and any `--plan` with its value. Merge waits for a pass. Another model writes the
+cases for both versions from the cause alone. Never read them. On failure revisit the cause and
+compare on fresh cases.
 
 **What they build or refactor**, where no such case can show it: [projects.md](./projects.md).
 
@@ -155,23 +162,30 @@ finds is filed, not changed in the same run.
 - Use only the Git and release decisions in CodingStandards’ base `AGENTS.md` or explicit user
   instructions here. Respect narrower limits. A question grants nothing. Without Git authority give
   files and a commit message.
-- At full cycle verify the exact pull request head, rechecking changes. Once green, immediately run
-  the base branch’s `tools/merge.sh <pr> <issue> <result.md>`. It alone runs full `whole-way.py`.
-  For two dependent changes targeting the same base branch, compare each against its predecessor.
-  From the clean base run `tools/merge.sh --check-stack SHA1 SHA2` early. After fixes update both
-  branches in order and repeat. Land both with
+- At full cycle land only checked heads. For a single PR run the base branch’s
+  `tools/merge.sh <pr> <issue> <result.md>`. It alone runs full `whole-way.py`. Target each
+  dependent PR at its predecessor. As each joins, run `tools/merge.sh --link-stack PR1 PR2 ...` from
+  the clean base in order. It reads membership before writing, so retry an unanswered call. Cite
+  only a confirmed stack. If unavailable, report the branch chain and continue checks. A shared
+  build alone creates no dependency. Compare each change against its predecessor. Land pairs from
+  the bottom. From the clean base run `tools/merge.sh --check-stack SHA1 SHA2` early. After fixes
+  update both branches in order and repeat. Land both with
   `tools/merge.sh --stack PR1 SHA1 ISSUE1 RESULT1 PR2 SHA2 ISSUE2 RESULT2` using full commit IDs. If
-  the first landed, resume only the second. Verify merge and issue closure. With separate release
-  authority run `tools/release.sh <notes.md>` on the updated base and verify publication. Keep
-  private state current.
+  the first landed, finish its issue, retarget the next PR to the updated base and recheck the
+  remaining changes in order. Integrate the squash without rewriting history, verify the expected
+  tree and rerun checks on the new head. Verify merge and issue closure. Regression runs in the
+  background. Continue independent work. On release request, run `tools/release.sh --guide` on the
+  updated base. Follow it, publish via `tools/release.sh <notes.md>` and verify the guidance. Resume
+  missing checks on that commit. Fix failures and check the new commit. Keep private state current.
 
 ## Corrections of the human
 
-Restate the correction in one sentence with a before-and-after case. Ask if ambiguous. Record the
-human’s words and open points in the state immediately. Apply the correction without loss. Trace the
-mistake to the line that caused it. Once the human agrees on wording, apply §4’s edit gates and the
-`AGENTS.md` comparison. Put the fix where the agent sees it next time, in `AGENTS.md`, the active
-skill’s body, script output or an assignment. A linked file alone goes unread.
+Restate the correction in one sentence with one case before and after; if it reads two ways, ask.
+Write the human's words and what is open into the state at once. Carry it out without losing
+information. Find the line that led to the mistake, and fix it where the agent has it in front of it
+when the same situation comes up again — `AGENTS.md`, the body of the skill called then, a line a
+script prints, an assignment; a file only linked to is not read — through the edit gates of section
+4 and the comparison of `AGENTS.md`, once the human agrees with its wording.
 
 ## Sources
 

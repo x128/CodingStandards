@@ -266,6 +266,7 @@ case "$1 $2" in
       someone_pushes "$(find_pr "$3" | jq -r .headRefName)"
     fi
     answer="$(checks_word "$3")"
+    [ "$answer" != slow-empty ] || sleep 1
     checks="$(checks_of "$3")"
     # Each call takes one line of the file checks, down to its last.
     if [ -z "$(find_pr "$3" | jq -r '.checks // empty')" ]; then
