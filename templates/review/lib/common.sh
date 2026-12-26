@@ -4327,8 +4327,11 @@ hold_take() {
         --argjson until "$((now + lease))" \
         '{pid: $pid, pid_started: $started, root: $root, checkout: $checkout, who: $who, kind: $kind,
           since: $since, until: $until}' \
-        >"$lock/holder" 2>/dev/null && return 0
-      rm -rf "$lock"
+        >"$lock/holder.$$" 2>/dev/null && mv "$lock/holder.$$" "$lock/holder" && return 0
+      rm -f "$lock/holder.$$"
+      rmdir "$lock" 2>/dev/null
+      HOLD_SAID="$platform: the hold cannot be made at $lock"
+      return 1
     fi
     if [ ! -d "$lock" ] && { [ ! -d "$HOLD_PLACE" ] || [ ! -w "$HOLD_PLACE" ]; }; then
       HOLD_SAID="$platform: the hold cannot be made at $lock"
@@ -4442,7 +4445,7 @@ PYTHON
   local current
   current="$(hold_holder "$1")"
   if [ "$current" != "$3" ]; then
-    if [ -n "$current" ] || [ ! -e "$1/holder" ]; then result=75; fi
+    if [ -n "$current" ] || [ ! -s "$1/holder" ]; then result=75; fi
     rmdir "$1.taking"
     return "$result"
   fi
