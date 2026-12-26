@@ -111,17 +111,22 @@ held_here() {
 
 # Gives <platform> back when a check of this copy holds it; 1 when another holds it.
 give_back() {
-  local lock holder
+  local lock holder result=1
   lock="$(lock_of "$1")"
   [ -d "$lock" ] || { echo "── $1: was not held"; return 0; }
+  # A launch holds this same lock until its record is visible.
+  mkdir "$lock.taking" 2>/dev/null || { echo "$1 is busy, retry release" >&2; return 1; }
   holder="$(hold_holder "$lock")"
-  if hold_is_this_copys_check "$holder"; then
-    rm -rf "$lock" && echo "── $1: given back"
-    return
+  if ! hold_is_this_copys_check "$holder"; then
+    echo "$1 is held by $(hold_named "$holder"), not by a check of this copy: nothing is given back" >&2
+  elif [ -n "$(booted_here "$1")" ]; then
+    echo "$1 started a device during release, retry release" >&2
+  elif rm -rf "$lock"; then
+    echo "── $1: given back"
+    result=0
   fi
-  echo "$1 is held by $(hold_named "$holder"), not by a check of this copy: nothing is given"\
-" back" >&2
-  return 1
+  rmdir "$lock.taking" || return 1
+  return "$result"
 }
 
 # What this copy alone wrote beside the holds, by the name of its folder: the devices it booted
@@ -386,8 +391,7 @@ if [ "$COMMAND" = release ]; then
     give_back "$platform" || refused=yes
   done
   [ -z "$refused" ] || {
-    turn loop "go on: this copy holds it no more — its hold ran out, or a run of this copy"\
-" took it over"
+    turn loop "release incomplete: check status and retry any busy platform after launch"
     exit 1
   }
   exit 0

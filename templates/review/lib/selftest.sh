@@ -2426,6 +2426,11 @@ export DEVICE_LOCK_DIR="$WORK/lock-alias"
 device "$repository" "$WORK/device-take.log" take ios android
 check "device.sh take holds several platforms" 0 "── ios: held for this copy" $? \
   "$WORK/device-take.log"
+mkdir "$holds/android.lock.taking" || fail_setup "simulate a launch in progress"
+device "$repository" "$WORK/release-busy.log" release android
+holds "release during launch is refused" test "$?" -ne 0
+holds "the launch retains the hold" test -s "$holds/android.lock/holder"
+rmdir "$holds/android.lock.taking" || fail_setup "finish the simulated launch"
 # A device is switched off only where this copy recorded that it booted it (device.sh booted):
 # one that another task or another copy booted, or that every task shares, is left as it is.
 device "$repository" "$WORK/device-booted.log" booted android android emulator-5554
