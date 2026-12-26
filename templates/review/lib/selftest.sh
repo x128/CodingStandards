@@ -2317,6 +2317,8 @@ mkdir -p "$ended/ios.lock" && cp "$leases/ios.lock/holder" "$ended/ios.lock/" &&
 touch "$ended/ios.run.ended"
 DEVICE_LOCK_DIR="$ended" REVIEW_RUN_LEASE=ios.run.ended device "$repository" "$ended/off" off ios "$own"
 holds "an ended test cannot use an unlocked marker" test "$?" -ne 0
+REVIEW_RUN_LEASE=ios.run.ended python3 "$LIB_DIR/simulators.py" "$ended" release
+holds "an ended test cannot explicitly release the lease" test "$?" -ne 0
 holds "the watcher alone owns cleanup" cmp "$leases/devices" "$ended/devices"
 jq --arg id "$own" '.[$id].until=1' "$leases/simulators.json" >"$ended/simulators.json"
 attachment attach "$own" "$ended"
