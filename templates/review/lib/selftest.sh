@@ -2414,10 +2414,12 @@ test_stream ROC
 check "quoted results cannot mask launch failures" 75 "DEMO: device unavailable" $? "$WORK/stream"
 test_stream UVY
 check "worker launch diagnostics count once per test" 75 "DEMO: device unavailable" $? "$WORK/stream"
+test_stream III
+check "changing workers on a held device does not restart the count" 75 "DEMO: device unavailable" $? "$WORK/stream"
 test_stream ANNN
 check "keep earlier test failures on device interruption" 75 "DEMO: device unavailable" $? "$WORK/stream"
 says "earlier assertion remains a failed check" '"outcome": "failed", "launch": false' "$WORK/launch-ANNN"
-for stream in stale burst-stale DDD III AAA NNANN NNTNN NNMNN XXX BBB WWW QQQ NNPN NFNN; do
+for stream in stale burst-stale DDD AAA NNANN NNTNN NNMNN XXX BBB WWW QQQ NNPN NFNN; do
   test_stream "$stream"
   check "ordinary failures interrupt the streak ($stream)" 65 "suite finished" $? "$WORK/stream"
 done
@@ -2474,7 +2476,7 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
 # A worker number is not a device, and a single label cannot identify an entire streak.
 (
   base="$WORK/multi"
-  for mode in all partial worker named mixed missing conflict disagree anonymous; do
+  for mode in all partial worker named mixed missing conflict disagree anonymous rotating sparse; do
     rm -f "$base.launch-failure"
     {
       if [ "$mode" != anonymous ]; then
@@ -2486,9 +2488,13 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
         suffix=""
         prefix="[device B] "
         case "$mode" in
-          conflict|disagree|anonymous)
+          conflict|disagree|anonymous|sparse)
+            if [ "$mode" = sparse ] && [ "$n" = 2 ]; then prefix=""; fi
             suffix=" on 'A'"
             if [ "$mode" = disagree ] && [ "$n" = 3 ]; then suffix=" on 'B'"; fi ;;
+          rotating)
+            prefix="[worker $n] "
+            suffix=" on 'Demo Phone'" ;;
           named|mixed|missing)
             prefix=""
             suffix=" on 'Demo Phone'"
@@ -2505,7 +2511,7 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
     python3 -B "$LIB_DIR/watch_ios.py" 0 "$base" "" 0 || exit 1
     expected="iOS candidates: A, B"
     if [ "$mode" = all ]; then expected=B; fi
-    if [ "$mode" = named ]; then expected="Demo Phone"; fi
+    if [ "$mode" = named ] || [ "$mode" = rotating ]; then expected="Demo Phone"; fi
     if [ "$mode" = anonymous ]; then expected="iOS (unknown device, configure E2E_IOS_TARGETED)"; fi
     grep -q "^$expected: device unavailable" "$base.launch-failure" || exit 1
   done

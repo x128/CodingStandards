@@ -95,9 +95,8 @@ class LaunchFailures:
         self.completed = [] if record else None
         self.streak = 0
         self.results_on = set()
-        self.attributed = 0
+        self.prefixes = set()
         self.device_labels = {}
-        self.last_worker = None
 
     def active(self, worker, name):
         if (worker, name) in self.kinds and worker:
@@ -144,18 +143,13 @@ class LaunchFailures:
             launch = self.kinds.pop(key, None)
             failed = state == b"failed" and launch is True
             worker = worker or (key and key[0])
-            if worker and self.last_worker and self.last_worker != worker:
-                self.streak = 0
             if not self.streak or not failed:
                 self.results_on.clear()
+                self.prefixes.clear()
             if failed:
                 where = re.fullmatch(rb" on '(.+)'(?: \([0-9.]+ seconds?\))?\.?", line[event.end():])
                 self.results_on.add(where[1].decode(errors="replace") if where else None)
-            if not self.streak or not failed or not worker:
-                self.attributed = 0
-            if failed and worker:
-                self.attributed += 1
-            self.last_worker = (worker or self.last_worker) if failed else None
+                self.prefixes.add(self.device_labels.get(worker))
             if self.completed is not None:
                 self.completed.append((name.decode(errors="replace"), state.decode(), failed))
             self.streak = self.streak + 1 if failed else 0

@@ -63,6 +63,26 @@ def failure_device(device, target, worker):
     return target or "iOS (unknown device, configure E2E_IOS_TARGETED)"
 
 
+def streak_device(device, target, cases):
+    """Report one device only when the evidence for the entire streak agrees."""
+    fallback = failure_device(device, target, None)
+    if device:
+        return device
+    if cases.results_on == {None}:
+        prefix = next(iter(cases.prefixes)) if len(cases.prefixes) == 1 else None
+        return failure_device(None, target, prefix)
+    if len(cases.results_on) != 1:
+        return fallback
+    name = next(iter(cases.results_on))
+    if not name or not name.isprintable() or name.casefold() == "unknown":
+        return fallback
+    for prefix in cases.prefixes - {None}:
+        match = re.fullmatch(rb"\[device[- :#]+([\w.-]+)\]", prefix, re.I)
+        if match and match[1].decode().casefold() != name.casefold():
+            return fallback
+    return fallback if target and not target.startswith("iOS candidates: ") else name
+
+
 def watch(parent, pid, base, device, timeout):
     deadline = time.monotonic() + timeout if timeout else None
     marker = base.with_suffix(".launch-failure")
@@ -89,22 +109,10 @@ def watch(parent, pid, base, device, timeout):
                         target = selected
                         cases.kinds.clear()
                         cases.streak = 0
-                        cases.last_worker = None
                 cases.observe(line)
                 if cases.streak >= cases.limit:
                     try:
-                        worker = cases.device_labels.get(cases.last_worker) if cases.attributed == cases.limit else None
-                        fallback = candidates or target
-                        label = failure_device(device, fallback, worker)
-                        if not device and cases.results_on != {None}:
-                            observed = next(iter(cases.results_on)) if len(cases.results_on) == 1 else None
-                            if not observed or not observed.isprintable() or observed.lower() == "unknown":
-                                label = failure_device(None, fallback, None)
-                            elif worker and label != failure_device(None, fallback, None) and (
-                                    label.casefold() != observed.casefold()):
-                                label = failure_device(None, fallback, None)
-                            elif candidates or not target:
-                                label = observed
+                        label = streak_device(device, candidates or target, cases)
                         save_interruption(marker, label, cases.reason(), cases.completed)
                     except FileExistsError:
                         pass  # The timed runner supplied its own device ID and results.
