@@ -1774,6 +1774,16 @@ renew_race() (
         installing) : >"$lock/holder" ;;
         unreadable) echo broken >"$lock/holder" ;;
         busy) [ -d "$2" ] || command mkdir "$2" || exit 1 ;;
+        replace)
+          cp "$lock/holder" "$HOLD_PLACE/original" || exit 1
+          command python3 -c '
+import sys
+from unittest.mock import patch
+with patch("os.replace", side_effect=OSError("replacement failed")):
+    exec(sys.stdin.read())
+' "${@:2}"
+          return $?
+          ;;
         storage) command mkdir "$lock/holder.$$" || exit 1 ;;
       esac
     fi
@@ -1793,9 +1803,15 @@ renew_race() (
     unreadable) grep -q broken "$lock/holder" ;;
     busy) [ -d "$lock.taking" ] ;;
     storage) [ -d "$lock/holder.$$" ] ;;
+    replace)
+      cmp "$HOLD_PLACE/original" "$lock/holder" || exit 1
+      scenario=recovered
+      hold_take android manual agent 900 0 || exit 1
+      [ ! -e "$lock/holder.$$" ] && jq -e '.until > now+800' "$lock/holder"
+      ;;
   esac
 )
-for renewal in "release 1 0" "successor 1 75" "transferred 0 75" "gone 0 75" "busy 0 75" "busy 1 75" "storage 0 1" "unreadable 0 1" "installing 0 75" "guardfile 0 1" "vanished 0 75"; do
+for renewal in "release 1 0" "successor 1 75" "transferred 0 75" "gone 0 75" "busy 0 75" "busy 1 75" "storage 0 1" "replace 0 1" "unreadable 0 1" "installing 0 75" "guardfile 0 1" "vanished 0 75"; do
   read -r event seconds result <<<"$renewal"
   renew_race "$event" "$seconds" "$result" >"$WORK/race.log" 2>&1
   check "renew during $event with $seconds s to wait" 0 "$event: $result after $seconds s" $? "$WORK/race.log"

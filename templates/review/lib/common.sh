@@ -4464,10 +4464,15 @@ try:
     if record != json.loads(expected) or record["until"] <= now:
         sys.exit(75)
     record["until"] = max(record["until"], int(now) + int(lease))
-    with open(temporary, "x") as output:
-        json.dump(record, output)
-        output.write("\n")
-    os.replace(temporary, path)
+    output = open(temporary, "x")
+    try:
+        with output:
+            json.dump(record, output)
+            output.write("\n")
+        os.replace(temporary, path)
+    except OSError:
+        os.unlink(temporary)
+        raise
 except (OSError, KeyError, TypeError, ValueError):
     sys.exit(1)
 finally:
