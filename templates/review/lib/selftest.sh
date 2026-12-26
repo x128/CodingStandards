@@ -2309,6 +2309,11 @@ for i, kind in enumerate(os.environ["STREAM"]):
         reason = "Failed to launch app extension"
     if kind == "L":
         reason = "Failed to launch application 'example.demo'"
+    if kind == "U":
+        reason = "Unable to launch application 'example.demo'"
+        print(f"[worker 3] Demo.swift:20:4: error: {name} : {reason}")
+        print(f"[worker 3] Test Case '{name}' failed (0.03 seconds).", flush=True)
+        continue
     if kind == "Q":
         print(f"warning: previous run: error: {name} : {reason}")
         print(f"Test Case '{name}' failed (0.03 seconds).", flush=True)
@@ -2335,6 +2340,8 @@ test_stream NLNN
 check "three failed launches stop the runner" 75 "DEMO: device unavailable" $? "$WORK/stream"
 says "the caller receives the device and cause" "app launch failures" "$WORK/launch-NLNN"
 never_says "a fourth test did not start" "test3" "$WORK/stream"
+test_stream UUU
+check "worker launch diagnostics count once per test" 75 "DEMO: device unavailable" $? "$WORK/stream"
 test_stream ANNN
 check "keep earlier test failures on device interruption" 75 "DEMO: device unavailable" $? "$WORK/stream"
 says "earlier assertion remains a failed check" '"outcome": "failed", "launch": false' "$WORK/launch-ANNN"

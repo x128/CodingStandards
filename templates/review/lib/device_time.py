@@ -63,12 +63,13 @@ class LaunchFailures:
     limit = 3
     problem = re.compile(
         rb"(?:Application ['\"][^'\"]+['\"] does not have a process ID|"
-        rb"Failed to launch (?:the )?app(?:lication)?(?: ['\"][^'\"]+['\"])?|"
+        rb"(?:Failed|Unable) to launch (?:the )?app(?:lication)?(?: ['\"][^'\"]+['\"])?|"
         rb"Timed out waiting for (?:the )?application to launch)"
         rb"(?:[.:] .*|[.:])?", re.I)
 
     timestamp = re.compile(
         rb"^\s*(?:\d{4}-\d{2}-\d{2}[T ])?\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\s+")
+    worker = re.compile(rb"^\[(?:worker|runner|device)[- :#]*[\w.-]+\]\s+", re.I)
     diagnostic = re.compile(rb"^(?:[^:]+:\d+(?::\d+)?: )?error: (.+)$")
     outcome = re.compile(rb"^Test [Cc]ase '([^']+)' (started|passed|failed|skipped)\b")
 
@@ -79,6 +80,7 @@ class LaunchFailures:
 
     def observe(self, line):
         line = self.timestamp.sub(b"", line.strip(), count=1)
+        line = self.worker.sub(b"", line, count=1)
         event = self.outcome.match(line)
         if not event:
             diagnostic = self.diagnostic.fullmatch(line)
