@@ -1,7 +1,7 @@
 ---
 name: next
 description: >-
-  Take the next task, or the one the user names by its number or in words, through the task loop —
+  Take the next or named task through the loop —
   work, review, focused repairs, landing and regression on the merged batch. Set up with --init.
   Use for "next task", "do T-014", "continue" or full-cycle work. Set up first where needed.
 argument-hint: "[T-014 | what to do first]"
@@ -40,6 +40,8 @@ Answer questions and do typo fixes, renames and explicit "skip the review" reque
 offering the loop again. Commit work already done at the user's request under "Who writes to git"
 without creating a task. Run every other task, tracked or stated, through the loop. Run independent
 tasks concurrently in separate working copies.
+
+Before builds or device work on Mac use `mac-load.py` for load checks, never poll load averages.
 
 #### Who does what
 

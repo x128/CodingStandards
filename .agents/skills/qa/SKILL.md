@@ -30,6 +30,8 @@ never as passed. A check that can be made only once the change is merged — a b
 branch, a job that runs when the pull request closes — is reported as after the merge, with why and
 with the check that will be made then.
 
+Before builds or device work on Mac use `mac-load.py` for load checks, never poll load averages.
+
 ## Instructions
 
 ### 1. What this run answers for
