@@ -2830,8 +2830,10 @@ import sys
 sys.path.insert(0,sys.argv[1])
 from device_time import LaunchFailures
 
-for folder, expected in (("Import From Files", 3), ("Archived Documents", 3),
+for folder, expected in (("Account Report UI", 3), ("Import From Files", 3), ("Archived Documents", 3),
                          ("See previous failure in Demo", 0), ("snapshot of Demo", 0),
+                         ("Review this failure Demo", 0),
+                         ("Copied verbatim from Demo", 0), ("Showing last week's report Demo", 0),
                          ("Sources/Folder with spaces", 3), ("copied from Demo", 0)):
     run = LaunchFailures()
     for i in range(3):
@@ -2855,6 +2857,29 @@ for diagnostics, expected in (((spaced,), 3), ((quote,), 0), ((quote, launch), 3
         run.observe(b"Test Case 't' failed (0.03 seconds).")
     if run.streak != expected:
         raise SystemExit(f"{diagnostics}: expected {expected}, got {run.streak}")
+
+for sequence in ("ABA", "ABABA", "AA!AA", "AB!ABA", "AAA", "ABC", "AABB", "AABBA", "AABB!AA"):
+    run = LaunchFailures()
+    previous = None
+    for banner in sequence:
+        if banner == "!":
+            run.observe(b"Test Case 'other' passed (0.03 seconds).")
+            previous = None
+            continue
+        if banner != previous:
+            run.observe(f"Testing started on '{banner}'".encode())
+        previous = banner
+        run.observe(b"Test Case 't' started.")
+        run.observe(launch)
+        run.observe(b"Test Case 't' failed (0.03 seconds).")
+    if (run.streak >= 3) != (sequence in ("AAA", "ABABA", "AABBA")):
+        raise SystemExit(f"unexpected streak for {sequence}: {run.streak}")
+    if run.streak >= 3:
+        expected = "iOS candidates: A, B" if sequence == "AABBA" else "A"
+        if run.affected_device() != expected:
+            raise SystemExit("reported the wrong destination")
+        if sequence == "AABBA" and "starts indicate A (results unlabelled)" not in run.reason():
+            raise SystemExit("lost the device indicated by the starts")
 PYTHON
   # Leave a complete third result at a read boundary, with a suffix still to read.
   rm -f "$base.launch-failure"

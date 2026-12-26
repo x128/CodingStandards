@@ -120,11 +120,13 @@ class LaunchFailures:
     # A relative path can look identical to a quotation. Treat a bare
     # introductory participle as prose only in lower case. Explicit paths
     # beginning with ./ or / disambiguate directory names.
+    report = rb"(?:run|log|report|result|output|failure|error|message|diagnostic)"
     provenance = re.compile(
-        rb"\b(?:(?:prior|earlier|previous|last|old)\s+(?:run|log|report|result|output|failure|error)\b|"
+        rb"\b(?:(?:prior|earlier|previous|last|old)\s+" + report + rb"\b|"
+        rb"(?<=\s)(?-i:" + report + rb")\s+|"
         rb"^(?-i:\w+\s+of)\s+|(?:archive|copy|excerpt|quote|snapshot)\s+of|^(?:from|according to)\s+|"
-        rb"(?:failure|error|message|output|result|diagnostic|log|report)\s+(?:from|in)\s+|"
-        rb"(?:archived|copied|quoted|replayed|recorded)\s+from\s+|"
+        + report + rb"\s+(?:from|in)\s+|"
+        rb"(?:archived|copied|quoted|replayed|recorded)\b.*\s+from\s+|"
         rb"(?:^|(?<=\s))(?-i:archived|copied|quoted|replayed|recorded)\s+)", re.I)
 
     @classmethod
@@ -158,6 +160,7 @@ class LaunchFailures:
         self.unassigned = None
         self.fresh_start = False
         self.observed = 0
+        self.by_start = {}
 
     def active(self, worker, device, name):
         exact = worker, device, name
@@ -169,7 +172,12 @@ class LaunchFailures:
         return matches[0] if len(matches) == 1 else None
 
     def reason(self):
-        return f"device unavailable after {self.limit} consecutive app launch failures; tests incomplete"
+        reason = f"device unavailable after {self.limit} consecutive app launch failures; tests incomplete"
+        if self.banner and not self.destination and len(self.banners) > 1:
+            count, _ = self.by_start.get(self.banner.casefold(), (0, False))
+            if count >= self.limit:
+                reason += f"; starts indicate {self.banner} (results unlabelled)"
+        return reason
 
     def affected_device(self, requested=None, candidates=None):
         if self.destination:
@@ -293,6 +301,19 @@ class LaunchFailures:
             # one if each anonymous failure followed its own matching start.
             matching = self.fresh_start and (not reporter or not self.started_by or reporter == self.started_by)
             self.observed = self.observed + 1 if failed and matching and not self.destination else 0
+            # Consecutive anonymous cases can arrive in batches. Count within
+            # each banner, separately from explicitly assigned devices. Keep
+            # the candidates if one banner covers several anonymous outcomes.
+            if failed and self.banner and not labels and not self.unassigned:
+                key = self.banner.casefold()
+                count, confirmed = self.by_start.get(key, (0, True))
+                self.by_start[key] = count + 1, confirmed and matching
+                if count + 1 >= self.limit:
+                    self.streak = count + 1
+                    if confirmed and matching:
+                        self.destination = self.banner
+            else:
+                self.by_start.clear()
             self.fresh_start = False
             if self.completed is not None:
                 self.completed.append((name.decode(errors="replace"), state.decode(), failed))
