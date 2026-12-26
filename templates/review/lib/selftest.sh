@@ -2409,6 +2409,9 @@ check "its release lets the run go" 0 "── e2e: pass on android" $? "$WORK/ru
 holds "the contender saw the manual holder before release" test "$observed" = yes
 check "device.sh release gives the platform back" 0 "── android: given back" "$release_exit" \
   "$WORK/device-release.log"
+# As on macOS, the directory used to issue commands can alias its physical path.
+ln -s "$holds" "$WORK/lock-alias" || fail_setup "lock alias"
+export DEVICE_LOCK_DIR="$WORK/lock-alias"
 device "$repository" "$WORK/device-take.log" take ios android
 check "device.sh take holds several platforms" 0 "── ios: held for this copy" $? \
   "$WORK/device-take.log"
@@ -2496,6 +2499,7 @@ check "and once more there is nothing of this copy to delete" 0 \
   "── ios: this copy recorded no simulator as created: nothing is deleted" $? \
   "$WORK/device-delete.log"
 rm -f "$holds"/ios.created.*
+export DEVICE_LOCK_DIR="$holds"
 held_before="$(held_until android)"
 device "$repository" "$WORK/device-take.log" take android --minutes 90
 held_after="$(held_until android)"
