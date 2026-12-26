@@ -3274,6 +3274,29 @@ run_reviewed_this_tree() {
 #    holds while the tree and E2E_PATHS are as the review found them. So does the record of a
 #    pass that was kept, since only documents had changed after it (`kept`, e2e-gate.sh).
 # Shared across the worktrees of this repository, scoped to one task and tested head.
+pending_loop_status() {
+  jq -nr --argjson wanted "$1" --argjson seen "$2" '
+  [$wanted[] as $name | ([$seen[] | select(.name == $name)] | last) as $status
+   | ([$seen[] | select(.name == ($name | sub("^loop/transfer-";"loop/e2e-")))] | last) as $raw
+   | if ($name | startswith("loop/transfer-")) and $raw != null and
+        (($raw.completedAt // $raw.startedAt // "") == "" or
+         ($raw.completedAt // $raw.startedAt) >= ($status.completedAt // $status.startedAt // ""))
+     then "verify the latest test result before applying a transfer"
+     elif $status == null then "\($name) is not posted"
+     elif $status.bucket != "pass" then "\($name): \($status.description // $status.bucket)"
+     else empty end] | first // empty'
+}
+
+latest_checked_run() {
+  local TASK_ID="$1" fingerprint="$2" merge_base="$3"
+  grep -lF -- "$fingerprint" .review/runs/*/meta.json 2>/dev/null \
+    | while IFS= read -r meta; do
+        jq -c --arg id "$TASK_ID" --arg work "$fingerprint" --arg base "$merge_base" \
+          --arg run "${meta%/meta.json}" 'select(.task == $id and .tree_fingerprint == $work
+            and .merge_base == $base) | {time: (.time // 0), run: $run}' "$meta" 2>/dev/null
+      done | jq -sr 'sort_by(.time) | last | .run // empty'
+}
+
 joint_result() {
   local root
   root="$(git rev-parse --git-common-dir)" || return 1

@@ -622,6 +622,9 @@ check_test_transfers() {
     fi
   fi
   if json_holds '.status=="red"' "$(run_e2e_record "$RUN")"; then
+    if [ "$(latest_checked_run "$TASK_ID" "$FINGERPRINT" "$MERGE_BASE")" != "$RUN" ]; then
+      waiting "a later check superseded the reviewed test transfers"
+    fi
     body="$(gh pr view "$PR_URL" --repo "$REPOSITORY" --json body --jq .body)" ||
       waiting "could not verify the follow-up in the pull request"
     e2e_transfers "$RUN" "$body" >/dev/null || waiting "missing follow-up for a failed test"
@@ -666,7 +669,7 @@ trap 'CODE=$?; rm -f "$CHECKS_ERROR"; say_next_step "$CODE"' EXIT
 read_checks() {
   local rollup
   LOOP_CHECKS='[]'
-  CHECKS_OUTPUT="$(gh pr checks "$PR_URL" --repo "$REPOSITORY" --json name,bucket,description \
+  CHECKS_OUTPUT="$(gh pr checks "$PR_URL" --repo "$REPOSITORY" --json name,bucket,description,completedAt,startedAt \
     2>"$CHECKS_ERROR")"
   if [ "$(printf '%s' "$CHECKS_OUTPUT" | jq -r 'type' 2>/dev/null)" = "array" ]; then
     if LOOP_CHECKS="$(printf '%s' "$CHECKS_OUTPUT" \
@@ -738,11 +741,7 @@ if [ "$REPAIRED" = yes ]; then
   LOOP_WANTED='["loop/repair"]'
   [ "$BATCH" = yes ] || LOOP_WANTED='["loop/repair","loop/qa"]'
 fi
-NOT_GREEN="$(jq -nr --argjson wanted "$LOOP_WANTED" --argjson seen "$LOOP_CHECKS" '
-  [$wanted[] as $name | ([$seen[] | select(.name == $name)] | last) as $status
-   | if $status == null then "\($name) is not posted"
-     elif $status.bucket != "pass" then "\($name): \($status.description // $status.bucket)"
-     else empty end] | first // empty')"
+NOT_GREEN="$(pending_loop_status "$LOOP_WANTED" "$LOOP_CHECKS")" || fail "cannot read loop statuses"
 [ -z "$NOT_GREEN" ] || \
   waiting "a status of the loop at $HEAD_COMMIT is not green on $PR_URL — $NOT_GREEN; "\
 "pr-post.sh statuses posts them again"

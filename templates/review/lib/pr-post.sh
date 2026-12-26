@@ -433,12 +433,7 @@ post_statuses() {
        [ "$(jq -r '.merge_base // ""' "$run/meta.json")" != "$merge_base" ]; }; then
     run=""
   fi
-  checked="$(grep -lF -- "$fingerprint" .review/runs/*/meta.json 2>/dev/null \
-    | while IFS= read -r meta; do
-        jq -c --arg id "$TASK_ID" --arg work "$fingerprint" --arg base "$merge_base" \
-          --arg run "${meta%/meta.json}" 'select(.task == $id and .tree_fingerprint == $work
-            and .merge_base == $base) | {time: (.time // 0), run: $run}' "$meta" 2>/dev/null
-      done | jq -sr 'sort_by(.time) | last | .run // empty')"
+  checked="$(latest_checked_run "$TASK_ID" "$fingerprint" "$merge_base")"
 
   # A failed gate that does not block is no failure of the change.
   if [ -n "$checked" ] && [ -f "$checked/gates.json" ]; then

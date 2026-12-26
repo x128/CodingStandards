@@ -940,6 +940,13 @@ says "its last line says that there is no review" "NOT GREEN — end-to-end test
 # Route each failure without making a joint result a merge authorization.
 (
   set -e
+  wanted='["loop/transfer-ios"]'
+  for time in 01 02 03 ""; do
+    seen="$(jq -nc --arg at "$time" '[{name:"loop/transfer-ios",bucket:"pass",completedAt:"02"},
+      {name:"loop/e2e-ios",bucket:"fail",completedAt:$at}]')"
+    reason="$(pending_loop_status "$wanted" "$seen")"
+    if [ "$time" = 01 ]; then [ -z "$reason" ]; else [ -n "$reason" ]; fi || exit 1
+  done
 dir="$WORK/joint"
 mkdir "$dir" || exit 1
 cat >"$dir/report" <<'JSON'
