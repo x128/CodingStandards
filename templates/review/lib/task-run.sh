@@ -94,7 +94,7 @@ say_whether_standards_behind() {
 }
 [ "$SCRIPT" != autotests.sh ] || say_whether_standards_behind
 
-if [ -d .claude/skills ] && [ "$(landing_level .review/land.conf)" = merge ]; then
+if uses_claude_delivery && [ "$(landing_level .review/land.conf)" = merge ]; then
   python3 "$LIB_DIR/permissions.py" >&2 ||
     echo "Incomplete Claude delivery update. Reapply it with device.sh allowed and direct shutdown denied." >&2
 fi

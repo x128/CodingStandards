@@ -253,7 +253,7 @@ refresh_delivery_base() (
   cd "$session" && [ "$(git rev-parse --show-toplevel)" = "$(pwd -P)" ] &&
     [ "$(cd "$(git rev-parse --git-common-dir)" && pwd -P)" = "$common" ] &&
     [ "$(current_branch)" = "$BASE" ] || return 1
-  [ -d .claude/skills ] || [ -f .claude/settings.json ] || return 0
+  uses_claude_delivery || git cat-file -e "$HEAD_COMMIT:.claude/settings.json" 2>/dev/null || return 0
   if git diff --quiet HEAD "$HEAD_COMMIT" -- .claude/settings.json CodingStandards; then
     git diff --quiet HEAD -- CodingStandards &&
       python3 CodingStandards/templates/review/lib/permissions.py

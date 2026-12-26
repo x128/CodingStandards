@@ -452,6 +452,9 @@ def temporary(action, record, entries, args):
 
 def manual(action, platform, filename, key, avd, locking, *args):
     record = Path(filename)
+    run = os.environ.get("REVIEW_RUN_LEASE")
+    if run and not in_use(run):
+        raise ValueError("the calling test no longer holds the run lock")
     if platform == "ios" and key and not re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", key):
         raise ValueError("expected one simulator UDID")
     if platform == "android" and key and not re.fullmatch(r"emulator-[0-9]+", key):
@@ -527,6 +530,8 @@ def manual(action, platform, filename, key, avd, locking, *args):
                     raise ValueError("device launch changed")
                 return
             for device in [key] if key else list(data["devices"]):
+                if run and not in_use(run):
+                    raise ValueError("the test ended during device verification")
                 shutdown(platform, device, data["proof"].get(device))
                 data["devices"].remove(device)
                 data["proof"].pop(device)
