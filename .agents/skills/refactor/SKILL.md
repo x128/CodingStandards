@@ -11,11 +11,12 @@ Refactor code to the standards: a named file, function or smell, or the whole pr
 
 ## Instructions
 
-Refactor the named target or, without one, the whole project in rounds. In either case respect
-project and user restrictions, including offline builds. Fetch declared build dependencies from
-official repositories without asking and report names and sources. Ask before any other download.
-When restricted or awaiting permission, keep the download, dependent work and verification pending
-in the plan. Continue independent work. Silence grants no permission or scope change.
+Refactor the named target or, without one, the project in rounds. Respect project and user
+restrictions, including offline builds. Fetch declared build dependencies from official repositories
+without asking. Record resolved packages with version and source. For any other download, identify
+the file and source, flag unverified sources and ask first. Report missing packages and what blocks
+them. Keep restricted or unanswered downloads, dependent work and verification pending in the plan.
+Continue independent work. Silence grants no permission or scope change.
 
 1. **Identify scope**: Determine what code needs refactoring:
    - Specific file/function if provided
