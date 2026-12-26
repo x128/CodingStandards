@@ -2559,11 +2559,14 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
 # A worker number is not a device, and a single label cannot identify an entire streak.
 (
   base="$WORK/multi"
-  for mode in all partial worker named mixed missing conflict disagree anonymous rotating sparse interleaved foreign reset combined swapped unrelated single banner repeated switching flipped last banners unbound unnamed_results; do
+  for mode in observed all partial worker named mixed missing conflict disagree anonymous rotating sparse interleaved foreign reset combined swapped unrelated single banner repeated switching flipped last banners unbound unnamed_results; do
     rm -f "$base.launch-failure"
     {
       if [ "$mode" = banner ] || [ "$mode" = repeated ]; then
         echo "Testing started on 'First Phone'"
+      elif [ "$mode" = observed ]; then
+        echo "E2E iOS destination: iOS candidates: A, B"
+        echo "Testing started on 'B'"
       elif [ "$mode" = single ]; then
         echo "E2E iOS destination: B"
       elif [ "$mode" = banners ] || [ "$mode" = unnamed_results ]; then
@@ -2580,7 +2583,7 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
         suffix=""
         prefix="[device B] "
         case "$mode" in
-          anonymous|unnamed_results) prefix="" ;;
+          anonymous|unnamed_results|observed) prefix="" ;;
           banners) prefix=""; suffix=" on 'A'" ;;
           flipped)
             suffix=" on 'A'"
@@ -2631,6 +2634,7 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
     esac
     expected="iOS candidates: A, B"
     if [ "$mode" = banners ]; then expected=A; fi
+    if [ "$mode" = observed ]; then expected=B; fi
     if [ "$mode" = interleaved ] || [ "$mode" = repeated ] || [ "$mode" = switching ]; then
       expected=A
       grep -q 'Example t5' "$base.launch-failure" || exit 1
@@ -2671,13 +2675,15 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
       grep -q '^SIM42: device unavailable' "$base.launch-failure" || exit 1
     fi
   done
-  for mode in unnamed explicit; do
+  for mode in unnamed explicit decorated; do
     rm -f "$base.launch-failure"
     {
       echo "xcodebuild test -destination id=A"
       for n in 1 2 3; do
         if [ "$mode" = unnamed ] && [ "$n" = 3 ]; then
           echo "xcodebuild test -destination 'platform=iOS Simulator'"
+        elif [ "$mode" = decorated ] && [ "$n" = 3 ]; then
+          echo "12:04:05.001 [worker 1] xcrun --sdk iphonesimulator xcodebuild test -destination id=C"
         fi
         echo "[device B] Test Case 't$n' started."
         echo "[device B] error: t$n : Failed to launch application"
@@ -2685,11 +2691,41 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
       done
     } >"$base.log"
     python3 -B "$LIB_DIR/watch_ios.py" 0 "$base" "" 0 || exit 1
-    if [ "$mode" = unnamed ]; then
+    if [ "$mode" != explicit ]; then
       [ ! -f "$base.launch-failure" ] || exit 1
     else
       grep -q '^B: device unavailable' "$base.launch-failure" || exit 1
     fi
+  done
+  # A reservation cannot narrow an unlabelled interruption to a different device.
+  for result in passed failed skipped; do
+    rm -f "$base.launch-failure"
+    {
+      for n in 1 2 3; do
+        if [ "$n" = 3 ]; then echo "Test Case 'other' $result (0.03 seconds)."; fi
+        echo "[device Phone] Test Case 't$n' started."
+        echo "[device Phone] error: t$n : Failed to launch application"
+        echo "[device Phone] Test Case 't$n' failed (0.03 seconds)."
+      done
+    } >"$base.log"
+    python3 -B "$LIB_DIR/watch_ios.py" 0 "$base" SIM42 0 || exit 1
+    [ ! -f "$base.launch-failure" ] || exit 1
+  done
+  # Even one requested destination can produce results from multiple workers.
+  for requested in "" Phone; do
+    rm -f "$base.launch-failure"
+    {
+      echo "xcodebuild test -destination name=Phone"
+      for worker in A B A; do
+        echo "12:04:05.001 [worker 1] Testing started on '$worker'"
+        STREAM=E "$WORK/device-bin/xcodebuild"
+      done
+    } >"$base.log" 2>&1
+    python3 -B "$LIB_DIR/watch_ios.py" 0 "$base" "$requested" 0 || exit 1
+    [ ! -f "$base.launch-failure" ] || exit 1
+    STREAM=EE "$WORK/device-bin/xcodebuild" >>"$base.log" 2>&1
+    python3 -B "$LIB_DIR/watch_ios.py" 0 "$base" "$requested" 0 || exit 1
+    grep -q 'A, B: device unavailable' "$base.launch-failure" || exit 1
   done
   # An anonymous result cannot carry a previous device's diagnosis across a start.
   for prefix in "" "[worker 1] "; do

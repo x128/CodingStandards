@@ -14,9 +14,6 @@ def destination(line):
     """Read the destination from xcodebuild's echoed invocation in an older harness."""
     if line.startswith(b"E2E iOS destination: "):
         return line.split(b": ", 1)[1].decode(errors="replace")
-    started = re.fullmatch(rb"Testing started on '(.+)'", line.strip())
-    if started:
-        return started[1].decode(errors="replace")
     if b"xcodebuild" not in line:
         return None
     try:
@@ -56,8 +53,6 @@ def watch(parent, pid, base, device, timeout):
     marker = base.with_suffix(".launch-failure")
     running = base.with_suffix(".go")
     cases = LaunchFailures(record=True)
-    target = None
-    banners = {}
     candidates = None
     single = None
     incomplete = b""
@@ -71,34 +66,16 @@ def watch(parent, pid, base, device, timeout):
             if finished and not data and incomplete:
                 lines.append(incomplete)
             for line in lines:
-                selected = destination(line)
+                parsed = cases.parse_prefix(line)
+                selected = destination(parsed[0])
                 if selected is not None:
-                    if line.strip().startswith(b"Testing started on "):
-                        banners.setdefault(selected.casefold(), selected)
-                        # Another worker can start while a test is in flight. Only
-                        # unattributed failures cannot be carried across that boundary.
-                        if selected != target and not (device or single):
-                            cases.counts.pop(None, None)
-                            cases.kinds = {key: value for key, value in cases.kinds.items()
-                                           if key[1] or value is None}
-                    else:
-                        banners.clear()
-                        candidates = selected if selected.startswith("iOS candidates: ") else None
-                        single = None if candidates else selected
-                        cases.kinds.clear()
-                        cases.streak = 0
-                        cases.counts.clear()
-                    target = selected
-                cases.observe(line, held=device or single)
+                    candidates = selected if selected.startswith("iOS candidates: ") else None
+                    single = None if candidates else selected
+                    cases.reset()
+                cases.observe(line, held=device or single, parsed=parsed)
                 if cases.streak >= cases.limit:
                     try:
-                        label = (cases.destination or candidates or target
-                                 or "iOS (unknown device, configure E2E_IOS_TARGETED)")
-                        if len(banners) > 1 and not (cases.destination or candidates):
-                            label = "iOS candidates: " + ", ".join(banners.values())
-                        if (not device and single and len(banners) == 1 and target
-                                and single != target and label == single):
-                            label = f"requested {single}, started on {target}"
+                        label = cases.affected_device(device or single, candidates)
                         save_interruption(marker, label, cases.reason(), cases.completed)
                     except FileExistsError:
                         pass  # The timed runner supplied its own device ID and results.

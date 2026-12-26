@@ -92,12 +92,17 @@ class LaunchFailures:
     outcome = re.compile(rb"^Test [Cc]ase '(.+)' (started|passed|failed|skipped)\b")
 
     def __init__(self, record=False):
-        self.kinds = {}
         self.completed = [] if record else None
+        self.reset()
+
+    def reset(self):
+        self.kinds = {}
         self.streak = 0
         self.counts = {}
         self.destination = None
         self.device_labels = {}
+        self.banner = None
+        self.banners = {}
 
     def active(self, worker, device, name):
         exact = worker, device, name
@@ -111,7 +116,18 @@ class LaunchFailures:
     def reason(self):
         return f"device unavailable after {self.limit} consecutive app launch failures; tests incomplete"
 
-    def observe(self, line, *, held=None):
+    def affected_device(self, requested=None, candidates=None):
+        if self.destination:
+            return self.destination
+        if candidates and len(self.banners) != 1:
+            return candidates
+        if len(self.banners) > 1:
+            return "iOS candidates: " + ", ".join(self.banners.values())
+        if self.banner and requested and self.banner.casefold() != requested.casefold():
+            return f"requested {requested}, started on {self.banner}"
+        return self.banner or requested or "iOS (unknown device, configure E2E_IOS_TARGETED)"
+
+    def parse_prefix(self, line):
         worker = device = None
         line = line.strip()
         while True:
@@ -129,6 +145,22 @@ class LaunchFailures:
                 else:
                     worker = tag.lower()
             line = line[prefix.end():]
+        return line, worker, device
+
+    def observe(self, line, *, held=None, parsed=None):
+        line, worker, device = parsed or self.parse_prefix(line)
+        started = re.fullmatch(rb"Testing started on '(.+)'", line)
+        if started:
+            current = started[1].decode(errors="replace")
+            if not self.banner or current.casefold() != self.banner.casefold():
+                self.banners.setdefault(current.casefold(), current)
+                # A request can spawn multiple workers. Never transfer an anonymous
+                # diagnosis to another worker, even with one requested destination.
+                self.counts.pop(None, None)
+                self.kinds = {key: value for key, value in self.kinds.items()
+                              if key[1] or value is None}
+                self.banner = current
+            return None
         event = self.outcome.match(line)
         if not event:
             diagnostic = self.diagnostic.fullmatch(line)
@@ -170,8 +202,9 @@ class LaunchFailures:
                 failed = False
                 destination = None
             # A reservation supplies missing labels, never overrides an observed device.
-            destination = destination or held
             self.destination = destination
+            if failed and held and len(self.banners) <= 1:
+                destination = destination or self.banner or held
             identity = destination.casefold() if destination else None
             if not failed:
                 if destination:
@@ -401,7 +434,7 @@ def run_command(device, args, resources):
                                     launches.observe(line, held=device)
                                     if launches.streak >= launches.limit:
                                         reason = launches.reason()
-                                        target = launches.destination or device
+                                        target = launches.affected_device(device)
                                         diagnostic(reason, target)
                                         marker = os.environ.get("E2E_LAUNCH_FAILURE")
                                         if marker:
