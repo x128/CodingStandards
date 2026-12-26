@@ -515,7 +515,7 @@ call_harness() {
   : >"$go"
   if [ "$platform" = ios ]; then
     python3 -B "$LIB_DIR/watch_ios.py" "$HARNESS_PID" "$RUN_DIR/e2e/ios" \
-      "${IOS_UDID:-iOS (device ID not supplied)}" "$E2E_TIMEOUT" &
+      "$IOS_UDID" "$E2E_TIMEOUT" &
     watcher=$!
   elif [ "$E2E_TIMEOUT" -gt 0 ]; then
     (

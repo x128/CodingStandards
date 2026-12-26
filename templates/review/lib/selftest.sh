@@ -2323,6 +2323,12 @@ for i, kind in enumerate(os.environ["STREAM"]):
         reason = "Could not launch application 'org.test.demo'"
     if kind == "Y":
         reason = "Timed out waiting for application 'org.test.demo' to launch"
+    if kind in ("D", "I"):
+        worker = i % 2 if kind == "I" else 0
+        print(f"[worker {worker}] error: {name} : {reason}")
+        result = worker if kind == "I" else 1
+        print(f"[worker {result}] Test Case '{name}' failed (0.03 seconds).", flush=True)
+        continue
     if kind == "V":
         print(f"[worker 3] 12:34:56 error: {name} : Failed to launch application org.test.demo")
         print(f"[worker 3] [1/2] 12:34:56 Test Case '{name}' failed (0.03 seconds).", flush=True)
@@ -2372,7 +2378,7 @@ check "worker launch diagnostics count once per test" 75 "DEMO: device unavailab
 test_stream ANNN
 check "keep earlier test failures on device interruption" 75 "DEMO: device unavailable" $? "$WORK/stream"
 says "earlier assertion remains a failed check" '"outcome": "failed", "launch": false' "$WORK/launch-ANNN"
-for stream in AAA NNANN NNTNN NNMNN XXX BBB WWW QQQ NNPN NFNN; do
+for stream in DDD III AAA NNANN NNTNN NNMNN XXX BBB WWW QQQ NNPN NFNN; do
   test_stream "$stream"
   check "ordinary failures interrupt the streak ($stream)" 65 "suite finished" $? "$WORK/stream"
 done
@@ -2384,15 +2390,16 @@ done
   set -m
   (
     set +m
+    echo '/usr/bin/xcodebuild test -destination "platform=iOS Simulator,name=Demo Phone"'
     STREAM=EEE "$WORK/device-bin/xcodebuild"
     sleep 12
     echo expired
   ) >"$base.log" 2>&1 &
   pid=$!
   set +m
-  python3 -B "$LIB_DIR/watch_ios.py" "$pid" "$base" DEMO 5 || exit 1
+  python3 -B "$LIB_DIR/watch_ios.py" "$pid" "$base" "" 5 || exit 1
   wait "$pid" 2>/dev/null || :
-  ! grep -q expired "$base.log" && grep -q "DEMO: device unavailable" "$base.launch-failure"
+  ! grep -q expired "$base.log" && grep -q "Demo Phone: device unavailable" "$base.launch-failure"
 ) >"$WORK/direct-check" 2>&1
 check "a legacy runner stops before result extraction stalls" 0 "" $? "$WORK/direct-check"
 # Timed calls cannot replace the ownership checks in device.sh.

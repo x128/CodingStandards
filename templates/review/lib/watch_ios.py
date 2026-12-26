@@ -1,6 +1,7 @@
 """Observe legacy project harnesses which call xcodebuild directly."""
 import os
 from pathlib import Path
+import shlex
 import signal
 import sys
 import time
@@ -8,11 +9,32 @@ import time
 from device_time import LaunchFailures, save_interruption
 
 
+def destination(line):
+    """Read the destination from xcodebuild's echoed invocation in an older harness."""
+    if b"-destination" not in line or b"xcodebuild" not in line:
+        return None
+    try:
+        args = shlex.split(line.decode(errors="replace"))
+    except ValueError:
+        return None
+    if Path(args[0]).name != "xcodebuild" or args.count("-destination") != 1:
+        return None
+    index = args.index("-destination") + 1
+    if index >= len(args):
+        return None
+    fields = {}
+    for part in args[index].split(","):
+        key, _, value = part.partition("=")
+        fields[key.strip()] = value.strip()
+    return fields.get("id") or fields.get("name")
+
+
 def watch(parent, pid, base, device, timeout):
     deadline = time.monotonic() + timeout if timeout else None
     marker = base.with_suffix(".launch-failure")
     running = base.with_suffix(".go")
     cases = LaunchFailures(record=True)
+    target = None
     incomplete = b""
     with base.with_suffix(".log").open("rb") as stream:
         while os.getppid() == parent and parent != 1:
@@ -22,10 +44,13 @@ def watch(parent, pid, base, device, timeout):
             lines = (incomplete + data).split(b"\n")
             incomplete = lines.pop()[-4096:]
             for line in lines:
+                if not device and b"xcodebuild" in line:
+                    target = destination(line)
                 cases.observe(line)
                 if cases.streak >= cases.limit:
                     try:
-                        save_interruption(marker, device, cases.reason(), cases.completed)
+                        label = device or target or "iOS (unknown device, configure E2E_IOS_TARGETED)"
+                        save_interruption(marker, label, cases.reason(), cases.completed)
                     except FileExistsError:
                         pass  # The timed runner supplied its own device ID and results.
                     break

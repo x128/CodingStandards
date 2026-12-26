@@ -93,16 +93,27 @@ class LaunchFailures:
         self.kinds = {}
         self.completed = [] if record else None
         self.streak = 0
+        self.last_worker = None
+
+    def active(self, worker, name):
+        if (worker, name) in self.kinds and worker:
+            return worker, name
+        matches = [key for key in self.kinds if key[1] == name
+                   and (not worker or not key[0])]
+        return matches[0] if len(matches) == 1 else None
 
     def reason(self):
         return f"device unavailable after {self.limit} consecutive app launch failures; tests incomplete"
 
     def observe(self, line):
+        worker = None
         line = line.strip()
         while True:
             prefix = self.timestamp.match(line) or self.worker.match(line)
             if not prefix:
                 break
+            if prefix.re is self.worker and b"/" not in prefix[0]:
+                worker = prefix[0].strip().lower()
             line = line[prefix.end():]
         event = self.outcome.match(line)
         if not event:
@@ -110,20 +121,24 @@ class LaunchFailures:
             if not diagnostic:
                 return None
             detail = diagnostic[1]
-            for name in self.kinds:
-                prefix = name + b" : "
-                if detail.startswith(prefix):
-                    launch = bool(self.problem.fullmatch(detail[len(prefix):].strip()))
-                    self.kinds[name] = self.kinds[name] is not False and launch
-                    break
+            name, sep, message = detail.partition(b" : ")
+            key = self.active(worker, name) if sep else None
+            if key:
+                launch = bool(self.problem.fullmatch(message.strip()))
+                prior = self.kinds.pop(key)
+                self.kinds[worker or key[0], name] = prior is not False and launch
             return None
         name, state = event.groups()
         if state == b"started":
-            self.kinds[name] = None
+            self.kinds[worker, name] = None
         else:
-            # Even without a start event, a completion breaks an unproven streak.
-            launch = self.kinds.pop(name, None)
+            key = self.active(worker, name)
+            launch = self.kinds.pop(key, None)
             failed = state == b"failed" and launch is True
+            worker = worker or (key and key[0])
+            if worker and self.last_worker and self.last_worker != worker:
+                self.streak = 0
+            self.last_worker = (worker or self.last_worker) if failed else None
             if self.completed is not None:
                 self.completed.append((name.decode(errors="replace"), state.decode(), failed))
             self.streak = self.streak + 1 if failed else 0
