@@ -66,10 +66,13 @@ case "$COMMAND" in
   *) usage ;;
 esac
 
-PROJECT_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || {
+locations="$(git rev-parse --show-toplevel --absolute-git-dir 2>/dev/null)" || {
   echo "device.sh: $(pwd) is not inside a git repository, so no copy of a project holds here" >&2
   exit 1
 }
+PROJECT_ROOT="${locations%%$'\n'*}"
+git_dir="${locations#*$'\n'}"
+[[ "$git_dir" = /* && "$git_dir" != *$'\n'* && "$PROJECT_ROOT" != "$locations" ]] || exit 1
 cd "$PROJECT_ROOT" || exit 1
 CONF=".review/land.conf"
 E2E_LOCK="$(hold_lock_setting "$CONF")" || exit 1
@@ -117,7 +120,9 @@ give_back() {
   # A launch holds this same lock until its record is visible.
   mkdir "$lock.taking" 2>/dev/null || { echo "$1 is busy, retry release" >&2; return 1; }
   holder="$(hold_holder "$lock")"
-  if ! hold_is_this_copys_check "$holder"; then
+  if ! hold_is_this_copys_check "$holder" ||
+     ! json_holds --argjson original "$request_checkout" '.checkout == $original[:3]' <<<"$holder" ||
+     [ "$(ticket_identity)" != "$request_checkout" ]; then
     echo "$1 is held by $(hold_named "$holder"), not by a check of this copy: nothing is given back" >&2
   elif [ -n "$(booted_here "$1")" ]; then
     echo "$1 started a device during release, retry release" >&2
@@ -141,15 +146,32 @@ booted_here() {
   local record
   record="$(record_of "$1" "${2:-booted}")"
   is_this_copys "$record" || return 0
-  jq -r '.devices[]? | strings' "$record"
+  # A list from before launch proofs was never started under this hold.
+  jq -r 'select(keys != ["devices","root"]) | .devices[]? | strings' "$record"
 }
 # Ends each take of this copy that still waits for <platform>: the process the take recorded,
 # while it is still that process. 1, none waited.
+ticket_identity() {
+  python3 -c 'import json, os, sys
+p=sys.argv[1]
+g=os.stat(p)
+w=os.stat(".")
+print(json.dumps([p,g.st_dev,g.st_ino,w.st_dev,w.st_ino]))' "$git_dir"
+}
+manual_ticket() {
+  ios_ticket "$1" "$2" "$request_checkout"
+}
+
+case "$COMMAND" in
+  release|take) request_checkout="$(ticket_identity)" || exit 1 ;;
+esac
 end_waiting_takes() {
-  local record pid started ended=1 tenths
+  local record pid started ended=1 tenths checkout
   for record in "$(record_of "$1" waiting)".*; do
     [ -f "$record" ] || continue
     is_this_copys "$record" || continue
+    checkout="$(ticket_identity)" && [ "$checkout" = "$request_checkout" ] || continue
+    jq -e --argjson checkout "$checkout" '.checkout == $checkout' "$record" >/dev/null || continue
     if [ "${2:-}" = targeted ]; then
       jq -e '.simulator == true' "$record" >/dev/null || continue
     fi
@@ -157,7 +179,12 @@ end_waiting_takes() {
     case "$pid" in ''|*[!0-9]*) rm -f "$record"; continue ;; esac
     [ "$pid" -gt 1 ] && [ "$pid" != "$$" ] && [ "${record##*.}" = "$pid" ] || continue
     started="$(process_started "$pid")"
-    if [ -n "$started" ] && [ "$started" = "$(jq -r '.pid_started // ""' "$record")" ] \
+    # The checkout may withdraw its own ticket even when ps cannot verify a signal target.
+    if [ -z "$started" ]; then
+      rm -f "$record" && ended=0
+      continue
+    fi
+    if [ "$started" = "$(jq -r '.pid_started // ""' "$record")" ] \
        && rm -f "$record" && kill -TERM "$pid" 2>/dev/null; then
       tenths=0
       while kill -0 "$pid" 2>/dev/null && [ "$tenths" -lt 50 ]; do
@@ -203,7 +230,7 @@ print(time.monotonic_ns() + wait * 10**9 if wait else 0)' "$wait_for")" || exit 
   mkdir -p "$HOLD_PLACE" || exit 1
   trap 'code=$?; rm -f "$WAITING"; say_next_step "$code"' EXIT
   trap 'exit 143' TERM
-  ios_ticket "$WAITING" true || exit 1
+  manual_ticket "$WAITING" true || exit 1
   while :; do
     lock="$(lock_of ios)"
     holder="$(hold_holder "$lock")"
@@ -354,6 +381,7 @@ case "$MINUTES" in
 esac
 
 # Revoke a waiting take before synchronizing with any acquisition already in flight.
+if [ "$COMMAND" = release ]; then export REVIEW_RELEASING_COPY="$request_checkout"; fi
 returned_ios=no
 if [ "$COMMAND" = release ] && [[ " $PLATFORMS " = *" ios "* ]]; then
   if end_waiting_takes ios targeted; then returned_ios=yes; fi
@@ -402,7 +430,6 @@ taken=""
 # While it waits, a take records its process, so that a release of this copy can end it; ended,
 # it gives back again what it took.
 WAITING=""
-PID_STARTED="$(process_started "$$")"
 end_take() {
   local given
   [ -z "$WAITING" ] || rm -f "$WAITING"
@@ -417,15 +444,9 @@ for platform in $PLATFORMS; do
   hold_is_this_copys_check "$(hold_holder "$(lock_of "$platform")")" && held_before=yes
   WAITING="$(record_of "$platform" waiting "$$")"
   registered=yes
-  if [ "$platform" = ios ]; then
-    ios_ticket "$WAITING" false || registered=no
-  else
-    { mkdir -p "$HOLD_PLACE" 2>/dev/null &&
-      jq -n --argjson pid "$$" --arg started "$PID_STARTED" --arg root "$(pwd)" \
-        '{pid: $pid, pid_started: $started, root: $root}' >"$WAITING"; } || registered=no
-  fi
+  manual_ticket "$WAITING" false || registered=no
   if [ "$registered" = yes ]; then
-    hold_take "$platform" "$WHO" agent $((MINUTES * 60)) "$E2E_WAIT"
+    hold_take "$platform" "$WHO" agent $((MINUTES * 60)) "$E2E_WAIT" "$WAITING"
     code=$?
   else
     HOLD_SAID="$platform: the hold cannot be made at $(lock_of "$platform")"

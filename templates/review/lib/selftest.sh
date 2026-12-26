@@ -1887,10 +1887,19 @@ says "and running it again later is the loop's" \
 e2e_repeat "a wait for a busy platform is no try with a device that was not there" 75 \
   "── the checks of this work are green" .review/T-102.json
 hold_by_another -5 "$holder_pid"
+# Some clients deny ps. Losing the start time does not mean losing the process.
+expired_without_ps() (
+  . "$LIB_DIR/common.sh" || exit 2
+  ps() { return 126; }
+  hold_ran_out "$holds/android.lock" "$(hold_holder "$holds/android.lock")"
+)
+expired_without_ps
+holds "an unreadable live process keeps its platform" test "$?" -eq 1
 e2e_repeat "a run whose hold ran out while it still lives keeps the platform" 75 \
   "android: busy — held by .review/runs/elsewhere of /elsewhere/project" .review/T-102.json
 kill "$holder_pid" 2>/dev/null
 wait "$holder_pid" 2>/dev/null
+holds "a dead process releases its platform even without ps" expired_without_ps
 e2e_repeat "a hold that ran out is taken over" 0 "── android: the hold of .review/runs/elsewhere "\
 "of /elsewhere/project ran out — taking over" .review/T-102.json
 says "and the repeat it let through ran the tests" "only its end-to-end tests run again" \
@@ -2224,8 +2233,15 @@ cat >>"$WORK/device-bin/xcrun" <<'STUB'
 if [ "${DEVICE_LOCK_DIR##*/}" = leases ]; then
   db="$DEVICE_LOCK_DIR/devices"
   case "$2" in
-    list) jq '{devices:{"com.apple.CoreSimulator.SimRuntime.iOS-18-0":.}}' "$db" ;;
+    list)
+      if [ -f "$DEVICE_LOCK_DIR/switch" ]; then
+        mv "$DEVICE_LOCK_DIR/switch" "$DEVICE_LOCK_DIR/project/.git" || exit 1
+      fi
+      jq '{devices:{"com.apple.CoreSimulator.SimRuntime.iOS-18-0":.}}' "$db" ;;
     create)
+      if [ -f "$DEVICE_LOCK_DIR/cancel" ]; then
+        mv "$DEVICE_LOCK_DIR"/ios.waiting.* "$DEVICE_LOCK_DIR/cancelled" || exit 1
+      fi
       id="00000000-0000-0000-0000-00000000000$(jq length "$db")"
       jq --arg id "$id" --arg name "$3" --arg model "$4" '. + [{udid:$id,name:$name,
         deviceTypeIdentifier:$model,state:"Shutdown",lastBootedAt:"fixture",isAvailable:true}]' "$db" >"$db.new" &&
@@ -2290,7 +2306,30 @@ take_simulator() {
   leased "$1" "$leases/take" take ios --simulator com.apple.CoreSimulator.SimDeviceType.iPhone-16 \
     com.apple.CoreSimulator.SimRuntime.iOS-18-0 --minutes "$2"
 }
+# Replace a disposable checkout during discovery. Its old request cannot start a device.
+(
+  leases="$WORK/replaced/leases"
+  mkdir -p "$leases" && chmod 700 "$leases" && echo '[]' >"$leases/devices" &&
+    git init -q --separate-git-dir="$leases/first" "$leases/project" &&
+    git init -q --separate-git-dir="$leases/second" "$leases/other" &&
+    cp "$leases/other/.git" "$leases/switch" && mkdir "$leases/project/.review" &&
+    cp .review/land.conf "$leases/project/.review/" || exit 1
+  take_simulator "$leases/project" 5
+  [ "$?" -eq 143 ] && [ ! -f "$leases/switch" ] &&
+    [ ! -d "$leases/ios.lock" ] && [ "$(cat "$leases/devices")" = '[]' ]
+)
+holds "a replaced checkout cannot create or take a simulator" test "$?" -eq 0
+# Cancel inside the fake create, after admission but before boot, without racing a timer.
+: >"$leases/cancel"
+take_simulator "$repository" 5
+holds "the cancelled request stops" test "$?" -eq 143
+holds "the cancellation ran during creation" test -f "$leases/cancelled"
+holds "the cancelled request leaves no platform hold" test ! -d "$leases/ios.lock"
+holds "the cancelled device stays off" jq -e 'length==1 and .[0].state=="Shutdown"' "$leases/devices"
+rm -f "$leases/cancel"
 holds "the first copy takes a simulator" take_simulator "$repository" 5
+holds "the next request reuses the cancelled creation" test \
+  "$(grep -c 'simctl create' "$WORK/device.log")" = 1
 cp "$copy/.review/land.conf" "$leases/saved" && cp .review/land.conf "$copy/.review/land.conf" ||
   fail_setup "no wait for the second lease"
 holds "the second copy takes another without waiting for release" take_simulator "$copy" 5
@@ -2357,6 +2396,16 @@ leased "$repository" "$leases/off" booted ios ios "$other"
 holds "the other lease cannot be claimed" test "$?" -ne 0
 leased "$repository" "$leases/off" off ios "$other"
 holds "the other lease cannot be stopped" test "$?" -ne 0
+# A different launch can reuse the same UDID while the lease is still valid.
+jq '.[0].lastBootedAt="replacement"' "$leases/devices" >"$leases/restarted" &&
+  mv "$leases/devices" "$leases/original" && mv "$leases/restarted" "$leases/devices" ||
+  fail_setup "replace simulator launch"
+for action in booted off; do
+  leased "$repository" "$leases/$action" "$action" ios ios "$own"
+  check "$action rejects a different boot of the same simulator" 1 "simulator launch not verified" "$?" "$leases/$action"
+done
+holds "the replacement stays running" jq -e '.[0].state=="Booted"' "$leases/devices"
+mv "$leases/original" "$leases/devices" || fail_setup "restore simulator launch"
 holds "the owner can stop its leased simulator" leased "$repository" "$leases/off" off ios "$own"
 holds "only that device stopped" jq -e 'map(.state)==["Shutdown","Booted"]' "$leases/devices"
 holds "renewal restarts the same simulator" take_simulator "$repository" 5
