@@ -38,9 +38,13 @@ def guard():
     return holder
 
 
+class LeaseEnded(ValueError):
+    pass
+
+
 def require_current(until, run):
     if (run and not in_use(run)) or (until is not None and time.time() >= until):
-        raise ValueError("the lease ended during device verification")
+        raise LeaseEnded("the lease ended during device verification")
 
 
 def sim(*args, timeout=45, until=None, run=None):
@@ -72,12 +76,12 @@ def matches(key, entry, devices):
             and device.get("deviceTypeIdentifier") == entry["model"])
 
 
-def relinquish(key, entry, devices):
+def relinquish(key, entry, devices, until=None):
     if not matches(key, entry, devices):
         raise ValueError(f"{key}: identity changed, left untouched")
     if devices[key][1]["state"] != "Shutdown":
         if entry.get("boot") and entry["boot"] == ios_identity(devices[key]):
-            sim("shutdown", key)
+            sim("shutdown", key, until=until)
         else:
             print(f"{key}: launch changed, left untouched", file=sys.stderr)
     entry.pop("boot", None)
@@ -120,7 +124,7 @@ def reserve(entries, model, runtime, minutes, devices, run):
                     free = key
     if not free:
         name = "QA-" + uuid.uuid4().hex[:12]
-        free = sim("create", name, model, runtime)
+        free = sim("create", name, model, runtime, run=run)
         entry = dict(name=name, model=model, runtime=runtime, project=project)
         devices = inventory()
         if not matches(free, entry, devices):
@@ -234,7 +238,7 @@ def step(action, args, cutoff=0):
                         print(f"{key}: no longer matches, left untouched", file=sys.stderr)
                         del entries[key]
                     else:
-                        relinquish(key, e, devices)
+                        relinquish(key, e, devices, e["until"] if mine else None)
                 except (OSError, sp.SubprocessError) as error:
                     failed |= mine
                     e["until"] = 0
@@ -299,7 +303,7 @@ def step(action, args, cutoff=0):
         if boot:
             if ticket and not ticket.exists():
                 return 143
-            sim("boot", key)
+            sim("boot", key, until=entries[key]["until"], run=run)
             entries[key]["boot"] = launched(key)
             save(registry, entries)
         print(key)
@@ -349,11 +353,12 @@ def android_launch(key):
     return dict(boot=boot, tag=tag)
 
 
-def launch(platform, key, avd):
+def launch(platform, key, avd, until, run):
     if platform == "ios":
         item = inventory().get(key)
         if not item or item[1]["state"] != "Shutdown":
             raise ValueError("simulator must be stopped before this check boots it")
+        require_current(until, run)
         sp.run(["xcrun", "simctl", "boot", key], timeout=45, check=True)
         return launched(key)
     port = key.removeprefix("emulator-")
@@ -364,6 +369,7 @@ def launch(platform, key, avd):
             row.split() and row.split()[0] == key for row in devices[1:]):
         raise ValueError("emulator port unavailable")
     nonce = uuid.uuid4().hex
+    require_current(until, run)
     process = sp.Popen(["emulator", "-avd", avd, "-port", port, "-prop", "qemu.review=" + nonce],
                        start_new_session=True,
                        stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
@@ -414,7 +420,7 @@ def verified_creation(key, name, item):
             and str(uuid.UUID(key)) == key.lower() and item and item[1].get("name") == name)
 
 
-def temporary(action, record, entries, args):
+def temporary(action, record, entries, args, until, run):
     checkout = checkout_identity()
     data = json.loads(record.read_text()) if record.exists() else dict(root=root, checkout=checkout, creations={})
     if data.get("root") != root or data.get("checkout") != checkout or "creations" not in data:
@@ -426,6 +432,7 @@ def temporary(action, record, entries, args):
             raise ValueError("expected device type and runtime identifiers")
         before = inventory(True)
         name = "Review-" + uuid.uuid4().hex
+        require_current(until, run)
         key = sp.check_output(["xcrun", "simctl", "create", name, model, runtime],
                               text=True, timeout=45).strip()
         item = inventory().get(key)
@@ -453,6 +460,7 @@ def temporary(action, record, entries, args):
                     or item[1]["state"] != "Shutdown" or key in entries
                     or any(key in json.loads(p.read_text())["devices"] for p in home.glob("ios.booted.*"))):
                 raise ValueError(f"{key}: cannot verify idle ownership, left untouched")
+            require_current(until, run)
             sp.run(["xcrun", "simctl", "delete", key], timeout=45, check=True)
         except (ValueError, KeyError, OSError, sp.SubprocessError) as error:
             print(f"{key}: {error}", file=sys.stderr)
@@ -513,8 +521,9 @@ def manual(action, platform, filename, key, avd, locking, *args):
                 lease = dict(checkout=checkout_identity(), run=os.environ.get("REVIEW_RUN_LEASE"))
             else:
                 raise ValueError("unknown device locking mode")
+            until = held["until"] if locking == "platform" else None
             if action in ("create", "created", "delete"):
-                return temporary(action, record, entries, args)
+                return temporary(action, record, entries, args, until, run)
             data = dict(root=root, checkout=checkout_identity(), lease=lease, devices=[], proof={})
             foreign = set()
             for path in home.glob(platform + ".booted.*"):
@@ -531,7 +540,7 @@ def manual(action, platform, filename, key, avd, locking, *args):
             if action == "boot":
                 if key in data["devices"]:
                     raise ValueError("already managed, use off first")
-                data["proof"][key] = launch(platform, key, avd)
+                data["proof"][key] = launch(platform, key, avd, until, run)
                 data["devices"].append(key)
                 save(record, data)
                 return
@@ -544,7 +553,7 @@ def manual(action, platform, filename, key, avd, locking, *args):
                 return
             for device in [key] if key else list(data["devices"]):
                 shutdown(platform, device, data["proof"].get(device),
-                         held["until"] if locking == "platform" else None, run)
+                         until, run)
                 data["devices"].remove(device)
                 data["proof"].pop(device)
                 save(record, data)
@@ -598,9 +607,14 @@ def exclusive(platform, record, mode):
             return 3
         if mode == "handoff" and json.loads(path.read_text())["until"] >= time.time():
             return 3
+        explicit = mode in ("now", "finish")
+        until = json.loads(path.read_text())["until"] if explicit else None
+        run = os.environ.get("REVIEW_RUN_LEASE") if explicit else None
         for key in list(data["devices"]):
             try:
-                shutdown(platform, key, data.get("proof", {}).get(key))
+                shutdown(platform, key, data.get("proof", {}).get(key), until, run)
+            except LeaseEnded:
+                raise
             except ValueError as error:
                 print(f"{key}: {error}, left untouched", file=sys.stderr)
             data["devices"].remove(key)
