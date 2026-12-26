@@ -308,6 +308,15 @@ class Evaluations(unittest.TestCase):
                 run()
             model.assert_not_called()
             run("--private-inputs")
+            saved = cases.with_suffix(".diagnoses")
+            original = saved.read_text()
+            question = model.call_args.args[0]
+            saved.write_text(json.dumps({unseen.reader_key(question): ["claude", "the grade"]}))
+            with self.assertRaises(overfit.NoVerdict):
+                run()
+            self.assertNotIn("one: the grade", output.getvalue())
+            self.assertEqual(model.call_count, 1)
+            saved.write_text(original)
             self.assertNotIn("EVAL_FALLBACK", os.environ)
             run()
             run("--private-inputs")
@@ -409,6 +418,7 @@ class Evaluations(unittest.TestCase):
         self.assertEqual(session(""), ([None, None], expected))
         self.assertEqual(session("", False, True), ([], None))
         self.assertEqual(session(""), ([], None))
+
     def test_overlapping_preparations(self):
         import fcntl
         import unseen

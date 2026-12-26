@@ -503,12 +503,14 @@ def why_wrong(folder, issue, *, local=False):
         identity = json.dumps([client, model, WHY, question])
         key = hashlib.sha256(identity.encode()).hexdigest()
         category = done.get(key)
-        legacy = done.get(reader_key(question))
-        if ((client == "claude" or not model) and isinstance(legacy, list)
-                and len(legacy) == 2 and legacy[0] == client):
-            category = done.get(key, legacy[1])
-        if not model and category in WHY["properties"]["why"]["enum"]:
-            print(f"Historical only ({client}, unknown model): {case['id']}: {category}",
+        # Old entries have neither model nor schema identity. Only display them as history.
+        historical = category if not model else None
+        if category is None and (local or not model):
+            legacy = done.get(reader_key(question))
+            if isinstance(legacy, list) and len(legacy) == 2 and legacy[0] == client:
+                historical = legacy[1]
+        if historical in WHY["properties"]["why"]["enum"]:
+            print(f"Historical only ({client}, unknown model): {case['id']}: {historical}",
                   file=sys.stderr)
             history = True
             continue
