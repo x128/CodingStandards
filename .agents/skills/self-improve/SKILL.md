@@ -24,20 +24,23 @@ and measure before and after. The human directs and corrects.
 
 ### 1. The issue and its cause
 
-Find the private repository and open issues via `templates/review/lib/standards-issue.sh`. If
-unavailable, stop and ask which repository. Change nothing without one. File missing issues first
-through `/reflect`.
+Run `templates/review/lib/standards-issue.sh`. Retry failures. Ask for missing repository names.
+Before edits require the private repository and file missing issues via `/reflect`.
 
-- Before starting, delegating or resuming, read the private issue for refusals. Record refusals and
-  revised diagnoses there. Never repeat a denied transfer or its question. Keep independent work
-  moving. Only authorized results for this change can complete pending checks.
+- Refresh with `--changes FILE` outside Git. Verify reprioritization authorship and timing. Match
+  `changes` to FILE’s `rows` and `removed`. Verify disappearances directly. Acknowledge processed
+  changes with the matching token. Omit for replay. Retry `blocked` alongside independent work. Only
+  full reads permit completion. Use `wait` for hints.
+- Before work, delegation or resumption check private issue refusals. Record refusals and revised
+  diagnoses there. Never repeat denied transfers or questions. Continue independent work. Require
+  authorized results matching this change.
 - Export `EVAL_PROVIDER` (`claude` by default or `codex`) throughout. Before each call identify the
   provider and source. Review inputs, checkout and diff for each recipient including fallbacks.
   Record each step’s client. Retry transient errors on that client. A refusal grants no permission
-  and proves no quota exhaustion. Never switch modes or clients to retry a denied transfer.
-  Only confirmed exhaustion permits restarting an unfinished independent step in a fresh
-  authorized `EVAL_FALLBACK` session. Without one preserve progress and name an available
-  authorized `EVAL_PROVIDER`. Restart paired trials together (§5).
+  and proves no quota exhaustion. Never switch modes or clients to retry a denied transfer. Only
+  confirmed exhaustion permits restarting an unfinished independent step in a fresh authorized
+  `EVAL_FALLBACK` session. Without one preserve progress and name an available authorized
+  `EVAL_PROVIDER`. Restart paired trials together (§5).
 - If this session did the failed work, give a fresh agent only the issue number for independent
   diagnosis. Compare expectations with outcomes using the issue, work records, logs and available
   local history (Claude `~/.claude/projects/`). Never edit sessions or history. Challenge every
@@ -48,12 +51,11 @@ through `/reflect`.
 - Stage a reviewed `<name>.public.json` containing exactly three nonempty strings `cause`,
   `behaviour` and `criteria`. Use synthetic data and preserve every requirement. Fix missing or
   invalid briefs locally. Before editing run `tools/evals/unseen.py --write <name>.public.json`.
-  Keep reports, quotes, attachments and trial logs local. Only runners already authorized for
-  those data may substitute `--private-inputs <issue.md>`, attach `--evidence <file>` in that mode
-  or send trial logs with `--private-inputs --why <original file>` for diagnosis on the original
-  client and base. Flags grant no access.
-  Use `--plan scripts` for scripts alone, `--plan texts` whenever instructions change. Omit for
-  both if unsure. The committed diff determines required checks.
+  Keep reports, quotes, attachments and trial logs local. Only runners already authorized for those
+  data may substitute `--private-inputs <issue.md>`, attach `--evidence <file>` in that mode or send
+  trial logs with `--private-inputs --why <original file>` for diagnosis on the original client and
+  base. Flags grant no access. Use `--plan scripts` for scripts alone, `--plan texts` whenever
+  instructions change. Omit for both if unsure. The committed diff determines required checks.
 
 Keep copies and runs outside repositories in the human’s work folder or `$SELF_IMPROVE_WORK`.
 Copy remote results there first. Before long runs update decisions, sources per part, measurements
