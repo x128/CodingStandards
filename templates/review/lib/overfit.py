@@ -136,14 +136,15 @@ def checked(value, schema, *, fixture=False):
     return value
 
 
-def model(question, schema, tools="", folder=None, *, report=False, role="independent check", identify=False):
+def model(question, schema, tools="", folder=None, *, report=False, role="independent check", identify=False,
+          codex_model=None):
     """What a model with no other context answers, in the form of the schema; it may read the
     folder where `tools` says so."""
     fixture = os.environ.get("OVERFIT_CMD")
     def ask(client):
         if client == "codex":
             import codex_eval
-            return codex_eval.answer(question, schema, tools, folder)
+            return codex_eval.answer(question, schema, tools, folder, model=codex_model)
         command = ["sh", "-c", fixture] if fixture else [
             os.environ.get("CLAUDE", "claude"), "-p", "--model", providers.claude_model(), "--tools", tools,
             "--safe-mode", "--no-session-persistence", "--system-prompt",
