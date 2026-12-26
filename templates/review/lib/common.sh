@@ -4299,15 +4299,17 @@ hold_take() {
         if [ -s "$record" ] && jq -e '.lease.pid' "$record" >/dev/null; then
           if mkdir "$lock.taking" 2>/dev/null; then
             if [ "$(hold_holder "$lock")" = "$holder" ] &&
-               jq --argjson pid "$$" --arg started "$(process_started "$$")" --arg who "$who" \
-                 --argjson lease "$lease" '.inherited = {pid,pid_started,since} |
+               jq -e --argjson pid "$$" --arg started "$(process_started "$$")" --arg who "$who" \
+                 --argjson lease "$lease" 'now as $at | select(.until > $at) |
+                 .inherited = {pid,pid_started,since} |
                  .pid=$pid | .pid_started=$started | .kind="run" | .who=$who |
-                 .since=(now|floor) | .until=(.since+$lease)' "$lock/holder" >"$lock/holder.$$" &&
+                 .since=($at|floor) | .until=(.since+$lease)' "$lock/holder" >"$lock/holder.$$" &&
                mv "$lock/holder.$$" "$lock/holder"; then
               rmdir "$lock.taking"
               echo "── $platform: the hold is this copy's own — taking over" >&2
               return 0
             fi
+            rm -f "$lock/holder.$$"
             rmdir "$lock.taking"
           fi
           HOLD_SAID="$platform: the recorded device changed during transfer; retry the check"
