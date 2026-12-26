@@ -719,15 +719,18 @@ else
         release_platform || exit 75
       fi
     elif [ "$E2E_LOCK" = platform ] && [ "$platform" != app ]; then
-      RUN_TICKET=""
-      if [ "$platform" = ios ]; then RUN_TICKET="$HOLD_PLACE/ios.run-waiting.$$"; fi
-      if [ -z "$RUN_TICKET" ] || ios_ticket "$RUN_TICKET" false; then
-        hold_take "$platform" "$HOLDER" run "$HOLD_LEASE" "$E2E_WAIT"
+      RUN_TICKET="$HOLD_PLACE/$platform.run-waiting.$$"
+      if request_id="$(python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" request-id)" &&
+         ios_ticket "$RUN_TICKET" false "$request_id"; then
+        hold_take "$platform" "$HOLDER" run "$HOLD_LEASE" "$E2E_WAIT" "$RUN_TICKET"
         held=$?
+        rm -f "$RUN_TICKET"
       else
-        held=1 HOLD_WAITED=0 HOLD_SAID="ios: cannot register the test run"
+        held=1 HOLD_WAITED=0 HOLD_SAID="$platform: cannot register the test run"
+        if [ ! -d "$HOLD_PLACE" ] || [ ! -w "$HOLD_PLACE" ]; then
+          HOLD_SAID="$platform: the hold cannot be made at $HOLD_PLACE/$platform.lock"
+        fi
       fi
-      [ -z "$RUN_TICKET" ] || rm -f "$RUN_TICKET"
       RUN_TICKET=""
       WAITED=$((WAITED + HOLD_WAITED))
       case $held in

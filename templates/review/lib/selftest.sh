@@ -1936,10 +1936,19 @@ says "and running it again later is the loop's" \
 e2e_repeat "a wait for a busy platform is no try with a device that was not there" 75 \
   "── the checks of this work are green" .review/T-102.json
 hold_by_another -5 "$holder_pid"
+# Some clients deny ps. Losing the start time does not mean losing the process.
+expired_without_ps() (
+  . "$LIB_DIR/common.sh" || exit 2
+  ps() { return 126; }
+  hold_ran_out "$holds/android.lock" "$(hold_holder "$holds/android.lock")"
+)
+expired_without_ps
+holds "an unreadable live process keeps its platform" test "$?" -eq 1
 e2e_repeat "a run whose hold ran out while it still lives keeps the platform" 75 \
   "android: busy — held by .review/runs/elsewhere of /elsewhere/project" .review/T-102.json
 kill "$holder_pid" 2>/dev/null
 wait "$holder_pid" 2>/dev/null
+holds "a dead process releases its platform even without ps" expired_without_ps
 e2e_repeat "a hold that ran out is taken over" 0 "── android: the hold of .review/runs/elsewhere "\
 "of /elsewhere/project ran out — taking over" .review/T-102.json
 says "and the repeat it let through ran the tests" "only its end-to-end tests run again" \
@@ -2309,8 +2318,15 @@ cat >>"$WORK/device-bin/xcrun" <<'STUB'
 if [ "${DEVICE_LOCK_DIR##*/}" = leases ]; then
   db="$DEVICE_LOCK_DIR/devices"
   case "$2" in
-    list) jq '{devices:{"com.apple.CoreSimulator.SimRuntime.iOS-18-0":.}}' "$db" ;;
+    list)
+      if [ -f "$DEVICE_LOCK_DIR/switch" ]; then
+        mv "$DEVICE_LOCK_DIR/switch" "$DEVICE_LOCK_DIR/project/.git" || exit 1
+      fi
+      jq '{devices:{"com.apple.CoreSimulator.SimRuntime.iOS-18-0":.}}' "$db" ;;
     create)
+      if [ -f "$DEVICE_LOCK_DIR/cancel" ]; then
+        mv "$DEVICE_LOCK_DIR"/ios.waiting.* "$DEVICE_LOCK_DIR/cancelled" || exit 1
+      fi
       id="00000000-0000-0000-0000-00000000000$(jq length "$db")"
       jq --arg id "$id" --arg name "$3" --arg model "$4" '. + [{udid:$id,name:$name,
         deviceTypeIdentifier:$model,state:"Shutdown",lastBootedAt:"fixture",isAvailable:true}]' "$db" >"$db.new" &&
@@ -2375,7 +2391,30 @@ take_simulator() {
   leased "$1" "$leases/take" take ios --simulator com.apple.CoreSimulator.SimDeviceType.iPhone-16 \
     com.apple.CoreSimulator.SimRuntime.iOS-18-0 --minutes "$2"
 }
+# Replace a disposable checkout during discovery. Its old request cannot start a device.
+(
+  leases="$WORK/replaced/leases"
+  mkdir -p "$leases" && chmod 700 "$leases" && echo '[]' >"$leases/devices" &&
+    git init -q --separate-git-dir="$leases/first" "$leases/project" &&
+    git init -q --separate-git-dir="$leases/second" "$leases/other" &&
+    cp "$leases/other/.git" "$leases/switch" && mkdir "$leases/project/.review" &&
+    cp .review/land.conf "$leases/project/.review/" || exit 1
+  take_simulator "$leases/project" 5
+  [ "$?" -eq 143 ] && [ ! -f "$leases/switch" ] &&
+    [ ! -d "$leases/ios.lock" ] && [ "$(cat "$leases/devices")" = '[]' ]
+)
+holds "a replaced checkout cannot create or take a simulator" test "$?" -eq 0
+# Cancel inside the fake create, after admission but before boot, without racing a timer.
+: >"$leases/cancel"
+take_simulator "$repository" 5
+holds "the cancelled request stops" test "$?" -eq 143
+holds "the cancellation ran during creation" test -f "$leases/cancelled"
+holds "the cancelled request leaves no platform hold" test ! -d "$leases/ios.lock"
+holds "the cancelled device stays off" jq -e 'length==1 and .[0].state=="Shutdown"' "$leases/devices"
+rm -f "$leases/cancel"
 holds "the first copy takes a simulator" take_simulator "$repository" 5
+holds "the next request reuses the cancelled creation" test \
+  "$(grep -c 'simctl create' "$WORK/device.log")" = 1
 cp "$copy/.review/land.conf" "$leases/saved" && cp .review/land.conf "$copy/.review/land.conf" ||
   fail_setup "no wait for the second lease"
 holds "the second copy takes another without waiting for release" take_simulator "$copy" 5
@@ -2400,6 +2439,9 @@ mkdir -p "$ended/ios.lock" && cp "$leases/ios.lock/holder" "$ended/ios.lock/" &&
   jq --arg id "$own" '.[$id].run="ios.run.ended"' "$leases/simulators.json" >"$ended/simulators.json" ||
   fail_setup "snapshot of ended test"
 touch "$ended/ios.run.ended"
+(leases="$ended"; export REVIEW_RUN_LEASE=ios.run.ended; take_simulator "$repository" 5 9>&-)
+holds "an ended test cannot take again" test "$?" -eq 143
+holds "refusal precedes cleanup" cmp "$leases/devices" "$ended/devices"
 DEVICE_LOCK_DIR="$ended" REVIEW_RUN_LEASE=ios.run.ended device "$repository" "$ended/off" off ios "$own"
 holds "an ended test cannot use an unlocked marker" test "$?" -ne 0
 REVIEW_RUN_LEASE=ios.run.ended python3 "$LIB_DIR/simulators.py" "$ended" release
@@ -2417,6 +2459,13 @@ holds "the watcher alone owns cleanup" cmp "$leases/devices" "$ended/devices"
 jq --arg id "$own" '.[$id].until=1' "$leases/simulators.json" >"$ended/simulators.json"
 attachment attach "$own" "$ended"
 check "route expired attachment to local tests" 2 "XCUITest" $? "$WORK/attach.log"
+# Hold the watcher's lock to separate expiry cleanup from the requesting agent.
+(
+  exec 9>"$ended/watcher"
+  python3 -c 'import fcntl; fcntl.flock(9,fcntl.LOCK_EX)' || exit 1
+  leases="$ended"
+  take_simulator "$copy" 10 && cmp "$leases/devices" "$WORK/leases/devices"
+) || fail_setup "renewal must leave another checkout's expired simulator to its watcher"
 # Snapshot the lease and replace its platform gate without changing the boot.
 cp "$leases/simulators.json" "$ended/simulators.json"
 jq '.token="replacement"' "$leases/ios.lock/holder" >"$ended/ios.lock/holder"
@@ -2432,11 +2481,22 @@ leased "$repository" "$leases/off" booted ios ios "$other"
 holds "the other lease cannot be claimed" test "$?" -ne 0
 leased "$repository" "$leases/off" off ios "$other"
 holds "the other lease cannot be stopped" test "$?" -ne 0
+# A different launch can reuse the same UDID while the lease is still valid.
+jq '.[0].lastBootedAt="replacement"' "$leases/devices" >"$leases/restarted" &&
+  mv "$leases/devices" "$leases/original" && mv "$leases/restarted" "$leases/devices" ||
+  fail_setup "replace simulator launch"
+for action in booted off; do
+  leased "$repository" "$leases/$action" "$action" ios ios "$own"
+  check "$action rejects a different boot of the same simulator" 1 "simulator launch not verified" "$?" "$leases/$action"
+done
+holds "the replacement stays running" jq -e '.[0].state=="Booted"' "$leases/devices"
+mv "$leases/original" "$leases/devices" || fail_setup "restore simulator launch"
 holds "the owner can stop its leased simulator" leased "$repository" "$leases/off" off ios "$own"
 holds "only that device stopped" jq -e 'map(.state)==["Shutdown","Booted"]' "$leases/devices"
 holds "renewal restarts the same simulator" take_simulator "$repository" 5
 holds "both are running again" jq -e 'map(.state)==["Booted","Booted"]' "$leases/devices"
 holds "the first copy can renew at capacity" take_simulator "$repository" 15
+holds "a shorter renewal succeeds" take_simulator "$repository" 5
 holds "only its own lease grew" jq -e --arg owner "$repository" 'length==2 and
   any(.owner==$owner and .until > now+360) and any(.owner!=$owner and .until < now+360)' "$leases/simulators.json"
 holds "the first copy releases its own simulator" leased "$repository" "$leases/release" release ios
@@ -9565,6 +9625,12 @@ holds "missing settings recover the entire profile" cmp "$WORK/delivery-away.jso
   cp "$s" "$WORK/revoked.json"
   if python3 "$LIB_DIR/permissions.py" --refresh; then exit 1; fi
   cmp "$s" "$WORK/revoked.json" || exit 1
+  git commit -qm "Keep a project-specific revocation" -- "$s" || exit 1
+  jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/revoked.json" >"$s"
+  if python3 "$LIB_DIR/permissions.py" --refresh; then exit 1; fi
+  jq -e '(.permissions.allow | index("Bash(git push:*)") == null) and
+    (.permissions.allow | map(select(contains("device.sh"))) | length == 2)' "$s" || exit 1
+  cp "$WORK/delivery-first.json" "$s" && git commit -qm "Restore delivery" -- "$s" || exit 1
   jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/delivery-first.json" >"$s"
   for operation in --install --refresh; do
     jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/revoked.json" >"$s"

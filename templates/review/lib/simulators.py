@@ -109,7 +109,7 @@ def relinquish(key, entry, devices, until=None, run=None):
     entry.pop("since", None)
 
 
-def reserve(entries, model, runtime, minutes, devices, run):
+def reserve(entries, model, runtime, minutes, devices, run, ticket):
     project = str(Path(sp.check_output(["git", "rev-parse", "--git-common-dir"],
                                        text=True).strip()).resolve())
     # The lock directory may disappear at reboot. Persist identities, never live leases.
@@ -151,12 +151,13 @@ def reserve(entries, model, runtime, minutes, devices, run):
     save(catalog, known)
     checkout = checkout_identity()
     now = int(require_current(entry.get("until") if "owner" in entry else None, run))
+    if ticket and not current_request(ticket):
+        return None, False
     entry.setdefault("since", now)
     if run:
         entry["run"] = run
-    entry.update(owner=root, checkout=checkout, gate_token=token, until=now + minutes * 60)
-    save(registry, entries)
-    publish(entries)
+    until = max(entry.get("until", 0), now + minutes * 60)
+    entry.update(owner=root, checkout=checkout, gate_token=token, until=until)
     return free, devices[free][1]["state"] == "Shutdown"
 
 
@@ -200,9 +201,23 @@ def waiting(include_exclusive=False, owners=()):
     return sorted(queue)
 
 
+def ensure_watcher():
+    # The scheduler lock keeps the watcher from exiting between this probe and reserve.
+    with (home / "watcher").open("a") as probe:
+        try:
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+    sp.Popen([sys.executable, __file__, str(home), "watch"], cwd=home, start_new_session=True,
+             close_fds=True, stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+
+
 def step(action, args, cutoff=0):
     global token
     run = os.environ.get("REVIEW_RUN_LEASE") if action in ("take", "release") else None
+    # Reject an ended run before touching the registry.
+    if run and not owns_run(run):
+        return 143
     entries = json.loads(registry.read_text()) if registry.exists() else {}
     if action == "status":
         owners = {e["owner"] for e in entries.values() if "owner" in e}
@@ -248,7 +263,9 @@ def step(action, args, cutoff=0):
             if "owner" not in e:
                 continue
             mine = action == "release" and same_checkout(e) and e.get("run") == run
-            if action == "release" and not mine:
+            # A new request never inherits power over the previous launch.
+            # Only the queue watcher expires reservations.
+            if not mine and action != "watch":
                 continue
             if mine and run:
                 if not owns_run(run):
@@ -288,6 +305,8 @@ def step(action, args, cutoff=0):
         slots = int(os.environ.get("REVIEW_IOS_SLOTS", "2"))
         if slots < 1:
             raise ValueError("REVIEW_IOS_SLOTS must be positive")
+        if owners:
+            ensure_watcher()
         if any(e.get("owner") == root and e.get("run") != run for e in entries.values()):
             return 75
         if run and not owns_run(run):
@@ -320,14 +339,28 @@ def step(action, args, cutoff=0):
         mine = next((k for k in reserved if entries[k]["owner"] == root), None)
         if mine not in running and len(running | (reserved - {mine})) >= slots:
             return 75
-        if ticket and not ticket.exists():
+        if ticket and not current_request(ticket):
             return 143
-        key, boot = reserve(entries, model, runtime, int(minutes), devices, run)
-        sp.Popen([sys.executable, __file__, str(home), "watch"], cwd=home, start_new_session=True, close_fds=True,
-                 stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
-        if boot:
-            if ticket and not ticket.exists():
+        if not owners:
+            ensure_watcher()
+        before = {k: v.copy() for k, v in entries.items()}
+        key, boot = reserve(entries, model, runtime, int(minutes), devices, run, ticket)
+        if key is None:
+            return 143
+        save(registry, entries)
+        publish(entries)
+        if ticket:
+            valid = False
+            try:
+                valid = current_request(ticket)
+            finally:
+                if not valid:
+                    entries.clear()
+                    entries.update(before)
+                    save(registry, entries)
+            if not valid:
                 return 143
+        if boot:
             sim("boot", key, until=entries[key]["until"], run=run)
             entries[key]["boot"] = launched(key)
             save(registry, entries)
@@ -430,6 +463,32 @@ def shutdown(platform, key, proof, until=None, run=None):
         raise ValueError("emulator boot changed")
 
 
+def check_releasing_copy():
+    expected = os.environ.get("REVIEW_RELEASING_COPY")
+    if expected:
+        work = Path.cwd().stat()
+        if json.loads(expected) != checkout_identity() + [work.st_dev, work.st_ino]:
+            raise ValueError("the releasing checkout changed")
+
+
+def current_request(ticket):
+    if not ticket.exists():
+        return False
+    raw = ticket.read_bytes()
+    data = json.loads(raw)
+    owner = data["root"]
+    work = Path(owner).stat()
+    here = Path.cwd().stat()
+    if not os.path.samestat(work, here):
+        return False
+    if data.get("checkout") != checkout_identity(owner) + [work.st_dev, work.st_ino]:
+        return False
+    try:
+        return ticket.read_bytes() == raw
+    except FileNotFoundError:
+        return False
+
+
 def checkout_identity(owner=root):
     directory = Path(sp.check_output(["git", "rev-parse", "--absolute-git-dir"], cwd=owner, text=True).strip())
     info = directory.stat()
@@ -514,6 +573,15 @@ def record_path(filename):
     return home / path.name
 
 
+def stopped_launches(platform, devices):
+    if platform == "ios":
+        current = inventory()
+        return all(k in current and current[k][1]["state"] == "Shutdown" for k in devices)
+    rows = sp.check_output(["adb", "devices"], text=True, timeout=10).splitlines()
+    return (rows and rows[0].startswith("List of devices attached")
+            and not any(row.split() and row.split()[0] in devices for row in rows[1:]))
+
+
 def manual(action, platform, filename, key, avd, locking, *args):
     record = record_path(filename)
     run = os.environ.get("REVIEW_RUN_LEASE")
@@ -526,6 +594,7 @@ def manual(action, platform, filename, key, avd, locking, *args):
     mutex_path = home / ("scheduler" if platform == "ios" else "android.scheduler")
     with mutex_path.open("a") as mutex:
         fcntl.flock(mutex, fcntl.LOCK_EX)
+        check_releasing_copy()
         entries = json.loads(registry.read_text()) if platform == "ios" and registry.exists() else {}
         entry = entries.get(key, {})
         if entry.get("owner"):
@@ -572,6 +641,21 @@ def manual(action, platform, filename, key, avd, locking, *args):
             foreign = set()
             for path in home.glob(platform + ".booted.*"):
                 previous = json.loads(path.read_text())
+                # A dead test can leave its predecessor's launch record behind.
+                # Only a new platform holder may retire stopped launches, never adopt them.
+                # Older clients saved only the folder and IDs. Keep this record until
+                # a verified fresh launch replaces it. It cannot authorize shutdown.
+                if (action == "boot" and path == record
+                        and set(previous) == {"root", "devices"} and previous["root"] == root
+                        and isinstance(previous["devices"], list)
+                        and stopped_launches(platform, previous["devices"])):
+                    continue
+                old = previous.get("lease")
+                if (action == "boot" and locking == "platform" and isinstance(old, dict)
+                        and set(old) == {"pid", "pid_started", "since"} and old != lease
+                        and stopped_launches(platform, previous["devices"])):
+                    path.unlink()
+                    continue
                 if path == record:
                     if (Path(previous["root"]).resolve() != Path(root) or previous.get("lease") != lease
                             or previous.get("checkout") != data["checkout"] or "proof" not in previous):
@@ -618,12 +702,16 @@ def exclusive(platform, record, mode):
     inherited = initial.get("inherited") if initial.get("kind") == "run" else None
     if mode == "finish" and (not inherited or initial.get("pid") != os.getppid()):
         return 3
-    if initial.get("kind") != "agent" and not (inherited and mode in ("finish", "handoff")):
+    if mode not in ("now", "finish", "watch"):
         return 3
-    if mode != "handoff" and Path(owner).resolve() != Path(root):
+    if initial.get("kind") != "agent" and not (inherited and mode == "finish"):
+        return 3
+    if Path(owner).resolve() != Path(root):
         return 3
 
     def current():
+        if mode == "now":
+            check_releasing_copy()
         if not record.is_file() or not path.is_file():
             return False
         held = json.loads(path.read_text())
@@ -646,13 +734,11 @@ def exclusive(platform, record, mode):
         data = json.loads(record.read_text())
         if (data.get("checkout") != initial.get("checkout")
                 or not original_checkout(owner, data.get("checkout"))):
-            if mode in ("watch", "handoff"):
+            if mode == "watch":
                 return 3
             raise ValueError("this launch belongs to another checkout")
         if data["root"] != owner or data.get("lease") != (inherited or {
                 k: initial.get(k) for k in ("pid", "pid_started", "since")}):
-            return 3
-        if mode == "handoff" and json.loads(path.read_text())["until"] >= time.time():
             return 3
         explicit = mode in ("now", "finish")
         until = json.loads(path.read_text())["until"] if explicit else None
@@ -676,6 +762,12 @@ def main(action, *args):
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     if home.stat().st_uid != os.getuid() or home.stat().st_mode & 0o022:
         raise ValueError("device lock directory must be private")
+    if action == "request-id":
+        work = Path.cwd().stat()
+        print(json.dumps(checkout_identity() + [work.st_dev, work.st_ino]))
+        return 0
+    if action == "current-request":
+        return 0 if current_request(Path(args[0])) else 143
     if action == "checkout":
         print(json.dumps(checkout_identity()))
         return 0
@@ -709,6 +801,8 @@ def main(action, *args):
                     return 75
             else:
                 fcntl.flock(mutex, fcntl.LOCK_EX)
+            if action == "release":
+                check_releasing_copy()
             code = step(action, args, deadline if action == "take" else 0)
             if action == "watch" and code:
                 watcher.close()

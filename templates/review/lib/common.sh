@@ -4136,7 +4136,22 @@ hold_seconds() {
   printf '%s' "$value"
 }
 
-# When process <pid> started, as ps says it, or nothing when there is no such process.
+# Missing output can mean that the client cannot run ps. Only ESRCH proves absence.
+process_gone() {
+  python3 -c 'import os, sys
+pid = int(sys.argv[1])
+if not 1 < pid <= 2147483647:
+    sys.exit(1)
+try:
+    os.kill(pid, 0)
+except ProcessLookupError:
+    sys.exit(0)
+except OSError:
+    pass
+sys.exit(1)' "$1"
+}
+
+# When process <pid> started, or nothing if the process is absent or unreadable.
 process_started() {
   LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
 }
@@ -4189,9 +4204,33 @@ hold_ran_out() {
   pid="$(printf '%s' "$holder" | jq -r 'if .kind == "run" then .pid // "" else "" end')"
   case "$pid" in ''|*[!0-9]*) return 0 ;; esac
   started="$(process_started "$pid")"
-  [ -n "$started" ] && [ "$started" = "$(printf '%s' "$holder" | jq -r '.pid_started // ""')" ] \
-    && return 1
-  return 0
+  if [ -z "$started" ]; then
+    process_gone "$pid"
+    return
+  fi
+  local recorded
+  recorded="$(jq -r '.pid_started // ""' <<<"$holder")"
+  [ -n "$recorded" ] && [ "$started" != "$recorded" ]
+}
+
+# Stop only the recorded group while the hold still excludes a new owner. An
+# unreadable live leader keeps the slot; a reused PID belongs to another group.
+stop_held_group() {
+  local record="$1" group leader expected
+  [ -f "$record" ] || return 0
+  group="$(jq -r '.group // "" | tostring' "$record")" || return 1
+  case "$group" in ''|*[!0-9]*|0|1) return 1 ;; esac
+  kill -0 -- "-$group" 2>/dev/null || return 0
+  expected="$(jq -r '.group_started // ""' "$record")" || return 1
+  leader="$(process_started "$group")"
+  if [ -n "$leader" ]; then
+    [ -n "$expected" ] || return 1
+    [ "$leader" = "$expected" ] || return 0
+  else
+    process_gone "$group" || return 1
+  fi
+  kill -TERM -- "-$group" 2>/dev/null || return 1
+  stopped="its tests, process group $group"
 }
 
 # Takes over the hold <lock> of <platform> that ran out, or that a check of this copy held
@@ -4202,7 +4241,7 @@ hold_ran_out() {
 # taker that was killed, and is removed. 1, it did not take the hold over.
 hold_take_over() {
   local platform="$1" lock="$2" holder="$3" why="${4:-ran out}" aside="$2.taken.$$"
-  local group stopped="" leader whose
+  local stopped="" whose
   # A waiting taker may reach an expired agent before its watchdog wakes.
   if [ "$why" = "ran out" ] && [ -n "$holder" ] &&
      jq -e '(.kind=="agent" or .inherited) and (.root | type=="string")' <<<"$holder" >/dev/null; then
@@ -4210,16 +4249,19 @@ hold_take_over() {
     copy="$(jq -r '.root' <<<"$holder")"
     record="$HOLD_PLACE/$platform.booted.$(printf '%s' "$copy" | cksum | cut -d ' ' -f 1)"
     if [ -s "$record" ] && jq -e '.lease.pid' "$record" >/dev/null; then
-      python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" exclusive "$platform" "$record" handoff
-      case $? in 0|3) ;; *) return 1 ;; esac
+      # Allow the original watcher one wake-up. A waiter never shuts down its
+      # predecessor's device, even when the watcher disappeared.
+      jq -e '(.until // 0) + 3 > now' <<<"$holder" >/dev/null && return 1
     fi
   fi
   if ! mkdir "$lock.taking" 2>/dev/null; then
     [ -z "$(find "$lock.taking" -maxdepth 0 -mmin +1 2>/dev/null)" ] || rmdir "$lock.taking"
     return 1
   fi
-  if [ "$(hold_holder "$lock")" != "$holder" ] || \
-     { [ -z "$holder" ] && ! hold_ran_out "$lock" ""; } || ! mv "$lock" "$aside" 2>/dev/null
+  if [ "$(hold_holder "$lock")" != "$holder" ] ||
+     { [ -z "$holder" ] && ! hold_ran_out "$lock" ""; } ||
+     { [ -n "$holder" ] && ! stop_held_group "$lock/group"; } ||
+     ! mv "$lock" "$aside" 2>/dev/null
   then
     rmdir "$lock.taking"
     return 1
@@ -4227,15 +4269,6 @@ hold_take_over() {
   rmdir "$lock.taking"
   if [ -n "$holder" ]; then
     whose="the hold of $(printf '%s' "$holder" | jq -r '"\(.who // "?") of \(.root // "?")"')"
-    group="$(jq -r '.group // "" | tostring' "$aside/group" 2>/dev/null)"
-    case "$group" in ''|*[!0-9]*) group="" ;; esac
-    if [ -n "$group" ] && kill -0 -- "-$group" 2>/dev/null; then
-      leader="$(process_started "$group")"
-      if [ -z "$leader" ] || \
-         [ "$leader" = "$(jq -r '.group_started // ""' "$aside/group" 2>/dev/null)" ]; then
-        kill -TERM -- "-$group" 2>/dev/null && stopped="its tests, process group $group"
-      fi
-    fi
     echo "── $platform: $whose $why — taking over${stopped:+; stopped what it left running: $stopped}" >&2
   else
     echo "── $platform: the hold at $lock names no holder and is over a minute old — taking over" >&2
@@ -4248,14 +4281,14 @@ ios_ticket() {
   local started tmp="$HOLD_PLACE/.ticket.$$"
   started="$(process_started "$$")"
   [ -n "$started" ] && mkdir -p "$HOLD_PLACE" &&
-    jq -n --argjson pid "$$" --arg started "$started" --arg root "$PWD" --argjson sim "$2" \
-      '{pid:$pid,pid_started:$started,root:$root,simulator:$sim}' >"$tmp" &&
+    jq -n --argjson pid "$$" --arg started "$started" --arg root "$PWD" --argjson sim "$2" --argjson checkout "${3:-null}" \
+      '{pid:$pid,pid_started:$started,root:$root,simulator:$sim,checkout:$checkout}' >"$tmp" &&
     mv "$tmp" "$1" && return 0
   rm -f "$tmp" 2>/dev/null
   return 1
 }
 
-# hold_take <platform> <who> <kind> <lease> <wait>: holds the platform for <lease> seconds,
+# hold_take <platform> <who> <kind> <lease> <wait> <ticket>: holds the platform for <lease> seconds,
 # waiting while another holds it, up to <wait> seconds, and naming the holder on change and every
 # minute. 0, held; 75, still held by another after the wait; 1, the hold cannot be made at all.
 # On 75 and 1, HOLD_SAID says why, as a reason of e2e.json: `<platform>: …`. A check's hold
@@ -4292,6 +4325,11 @@ hold_take() {
       [ "$waited" -lt "$wait" ] || return 75
       [ "$waited" -ne 0 ] || echo "$HOLD_SAID" >&2
     elif [ -z "$queued" ] && mkdir "$lock" 2>/dev/null; then
+      if [ -n "${6:-}" ] && ! python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" current-request "$6"; then
+        rmdir "$lock" 2>/dev/null
+        HOLD_SAID="$platform: the waiting checkout changed"
+        return 143
+      fi
       now="$(date +%s)"
       jq -n --argjson pid "$$" --arg started "$(process_started "$$")" --arg root "$(pwd)" \
         --argjson checkout "$checkout" --arg who "$who" --arg kind "$kind" --argjson since "$now" \
@@ -4310,6 +4348,10 @@ hold_take() {
       holder="$(hold_holder "$lock")"
       transfer=""
       if hold_is_this_copys_check "$holder" && json_holds '(.until // 0) > now' <<<"$holder"; then
+        if [ -n "${6:-}" ] && ! python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" current-request "$6"; then
+          HOLD_SAID="$platform: the waiting checkout changed"
+          return 143
+        fi
         if [ "$kind" = agent ]; then
           hold_extend "$lock" "$lease" "$holder" && return 0
           HOLD_SAID="$platform: the hold cannot be made at $lock"
