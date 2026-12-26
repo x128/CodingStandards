@@ -212,14 +212,17 @@ into the assistant's memory, which the next session does not have: how the produ
 the requirements; how its code is made, into `AGENTS.md`; how you worked by these standards, into an
 issue with `/reflect`.
 
-Use `stop.sh` for hung tests, reviews and processes registered by `stop.sh --started <pid>`. Release
-with `device.sh release <platform>`. Reuse simulators. Never use `pkill`, direct shutdown or
-`simctl delete`. To restart yours, run
-`CodingStandards/templates/review/lib/device.sh off ios <udid>` alone, then repeat take or boot.
-Keep the device rules installed by `update.sh` in the full-cycle checkout. For local loss run
-`python3 CodingStandards/templates/review/lib/permissions.py --refresh` in the session checkout.
-Respect staged edits and unrelated restrictions. Report a pending repair and continue other work
-if the committed profile needs an update.
+Use `stop.sh` for hung tests, reviews and processes registered with `stop.sh --started <pid>`. Never
+use `pkill`, direct shutdown or `simctl delete`. Use
+`CodingStandards/templates/review/lib/device.sh`. A name, ID, earlier lease or running device proves
+no ownership. Use `take` for a new lease. Only `take ios --simulator` starts a targeted device.
+Under an exclusive hold use `boot ios <udid>` or `boot android <avd> <port>` on a stopped device.
+`booted` only verifies. To restart a launch verified under this lease, run `off ios <udid>` or
+`off android android <serial>` alone, then repeat the original take or boot. If refused leave it
+alone. Use `release <platform>` after use. Keep the device grants installed by `update.sh`. In the
+active full-cycle checkout restore local loss with
+`python3 CodingStandards/templates/review/lib/permissions.py --refresh`. Preserve staged changes and
+unrelated restrictions. Report a pending repair and continue other work if blocked.
 
 ### Rules
 
