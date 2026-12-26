@@ -2431,6 +2431,7 @@ holds "the watcher returns the platform" test ! -d "$leases/ios.lock"
 : >"$WORK/device.log"
 # An interactive attachment is checked alongside its live lease above.
 held_until() { jq -r '.until' "$holds/$1.lock/holder" 2>/dev/null; }
+printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
 rm -f "$WORK/reviewer-ran"
 : >"$WORK/stamps"
 : >"$WORK/device-take.log"
