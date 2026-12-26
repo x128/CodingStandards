@@ -87,7 +87,8 @@ class LaunchFailures:
         rb"^\[(?:\d+(?:/\d+)?|(?:worker|runner|device)[- :#]+[\w.-]+)\]\s+", re.I)
     # A location is a source path, not arbitrary text in front of an error.
     diagnostic = re.compile(
-        rb"^(?:(?:/[^:]+|(?:\.{1,2}/)?[\w.-][^:\s]*):\d+(?::\d+)?: )?error: (.+)$")
+        rb"^(?:(?:/[^:]+|[\w.-][^:\s]*|[\w.-][^:/\s]*(?: +[^:/\s]+)*/[^:]+)"
+        rb":\d+(?::\d+)?: )?error: (.+)$")
     outcome = re.compile(rb"^Test [Cc]ase '(.+)' (started|passed|failed|skipped)\b")
 
     def __init__(self, record=False):
@@ -137,7 +138,8 @@ class LaunchFailures:
             key = self.active(worker, device, name) if sep else None
             if not sep or not name:
                 return None
-            launch = bool(self.problem.fullmatch(message.strip()))
+            launch = bool(self.problem.fullmatch(message.strip())
+                          and not re.search(rb"\bXCT(?:Assert\w*|Fail)\b", message))
             if key:
                 prior = self.kinds.pop(key)
                 self.kinds[worker or key[0], device or key[1], name] = prior is not False and launch
@@ -148,7 +150,9 @@ class LaunchFailures:
         else:
             key = self.active(worker, device, name)
             launch = self.kinds.pop(key, None)
-            failed = state == b"failed" and launch is True
+            # Unknown outcome decorations can break a streak but never confirm one.
+            failed = (state == b"failed" and launch is True and bool(re.fullmatch(
+                rb"(?: on '.+')?(?: \([0-9.]+ seconds?\))?\.?", line[event.end():])))
             device = device or (key and key[1])
             where = re.fullmatch(rb" on '(.+)'(?: \([0-9.]+ seconds?\))?\.?", line[event.end():])
             result = where[1].decode(errors="replace") if where else None
@@ -162,6 +166,9 @@ class LaunchFailures:
                 destination = held
             self.destination = destination
             identity = destination.casefold() if destination else None
+            if not held and marked and result and marked.casefold() != result.casefold():
+                # Keep a stable pair together without guessing which label is correct.
+                identity = (marked.casefold(), result.casefold())
             if not failed:
                 self.named_results.discard(identity)
                 if destination:
@@ -378,7 +385,9 @@ def run_command(device, args, resources):
                                 forwarding = False
                             lines = (fragments[key.fd] + data).split(b"\n")
                             fragment = lines.pop()[-4096:]
-                            if not android and re.fullmatch(rb"Test Case '.+' (passed|failed|skipped).*\.", fragment):
+                            if not android and re.search(
+                                    rb"Test [Cc]ase '.+' (passed|failed|skipped)(?: on '.+')?"
+                                    rb"(?: \([0-9.]+ seconds?\))?\.$", fragment):
                                 lines.append(fragment)
                                 fragment = b""
                             fragments[key.fd] = fragment

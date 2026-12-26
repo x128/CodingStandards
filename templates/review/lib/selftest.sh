@@ -2343,12 +2343,24 @@ for i, kind in enumerate(os.environ["STREAM"]):
     name = f"-[Demo test{i}]"
     if kind == "O":
         name = f"Demo.test user's settings {i}"
+    if kind == "H":
+        print(f"Test Case '{name}' passed (0.03 seconds). [retry 1]", flush=True)
+        continue
     if kind in ("P", "F"):
         state = "passed" if kind == "P" else "failed"
         print(f"Test Case '{name}' {state} (0.03 seconds).", flush=True)
         continue
     print(f"[1/2] 12:34:56 Test Case '{name}' started.", flush=True)
     reason = "Application 'example.demo' does not have a process ID"
+    if kind in ("J", "K", "Z"):
+        if kind == "Z":
+            reason += ". XCTAssertEqual failed: expected mocked status"
+        print(f"Demo Tests/Test.swift:18: error: {name} : {reason}")
+        outcome = "failed to match expected screenshot" if kind == "K" else "failed (0.03 seconds)."
+        print(f"[worker 3] Test Case '{name}' {outcome}", end="" if i == 2 else "\n", flush=True)
+        if i == 2:
+            sys.exit(65)
+        continue
     if kind == "A":
         reason = "XCTAssertTrue failed - " + reason
     if kind == "T":
@@ -2384,6 +2396,9 @@ for i, kind in enumerate(os.environ["STREAM"]):
         continue
     if kind == "Q":
         print(f"[previous run] Demo.swift:12: error: {name} : {reason}")
+        print(f"previous run Demo.swift:12: error: {name} : {reason}")
+        print(f"archived Demo.swift:12: error: {name} : {reason}")
+        print(f"failed on line:42: error: {name} : {reason}")
         print(f"archived /tmp/Test.swift:10: error: {name} : {reason}")
         print(f"[previous run] error: {name} : {reason}")
         print(f"warning: previous run: error: {name} : {reason}")
@@ -2415,6 +2430,12 @@ DEVICE_IDLE_TIMEOUT=1 DEVICE_CASE_TIMEOUT=5 test_stream duplicate
 check "a duplicate writer keeps the case timeout" 65 "Demo.active' failed" $? "$WORK/stream"
 DEVICE_IDLE_TIMEOUT=1 DEVICE_CASE_TIMEOUT=5 test_stream child
 check "a child still owns test output after its parent closes stdout" 65 "Demo.active' failed" $? "$WORK/stream"
+test_stream JJJ
+check "a final worker result needs no newline" 75 "DEMO: device unavailable" $? "$WORK/stream"
+for stream in KKK ZZZ; do
+  test_stream "$stream"
+  check "ordinary text cannot confirm a launch failure ($stream)" 65 "Demo test2" $? "$WORK/stream"
+done
 test_stream NLNN
 check "three failed launches stop the runner" 75 "DEMO: device unavailable" $? "$WORK/stream"
 says "the caller receives the device and cause" "app launch failures" "$WORK/launch-NLNN"
@@ -2456,7 +2477,7 @@ check "changing workers on a held device does not restart the count" 75 "DEMO: d
 test_stream ANNN
 check "keep earlier test failures on device interruption" 75 "DEMO: device unavailable" $? "$WORK/stream"
 says "earlier assertion remains a failed check" '"outcome": "failed", "launch": false' "$WORK/launch-ANNN"
-for stream in stale burst-stale DDD AAA NNANN NNTNN NNMNN XXX BBB WWW QQQ NNPN NFNN; do
+for stream in stale burst-stale DDD AAA NNANN NNTNN NNMNN XXX BBB WWW QQQ NNPN NFNN NNHN; do
   test_stream "$stream"
   check "ordinary failures interrupt the streak ($stream)" 65 "suite finished" $? "$WORK/stream"
 done
@@ -2513,7 +2534,7 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
 # A worker number is not a device, and a single label cannot identify an entire streak.
 (
   base="$WORK/multi"
-  for mode in all partial worker named mixed missing conflict disagree anonymous rotating sparse interleaved foreign reset combined swapped unrelated single banner repeated switching; do
+  for mode in all partial worker named mixed missing conflict disagree anonymous rotating sparse interleaved foreign reset combined swapped unrelated single banner repeated switching flipped last; do
     rm -f "$base.launch-failure"
     {
       if [ "$mode" = banner ] || [ "$mode" = repeated ]; then
@@ -2531,6 +2552,9 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
         suffix=""
         prefix="[device B] "
         case "$mode" in
+          flipped)
+            suffix=" on 'A'"
+            if [ "$n" = 2 ]; then prefix="[device A] "; suffix=" on 'B'"; fi ;;
           conflict|disagree|anonymous|sparse)
             if [ "$mode" = sparse ] && [ "$n" = 2 ]; then prefix=""; fi
             suffix=" on 'A'"
@@ -2565,12 +2589,13 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
         report="$prefix"
         if [ "$mode" = unrelated ]; then report="[device B] [worker 1] "; fi
         echo "${report}error: -[Example t$n] : Failed to launch application"
-        echo "${prefix}Test Case '-[Example t$n]' failed${suffix} (0.03 seconds)."
+        printf '%s' "${prefix}Test Case '-[Example t$n]' failed${suffix} (0.03 seconds)."
+        if [ "$mode" != last ] || [ "$n" != 3 ]; then echo; fi
       done
     } >"$base.log"
     python3 -B "$LIB_DIR/watch_ios.py" 0 "$base" "" 0 || exit 1
     case "$mode" in
-      mixed|missing|partial|sparse|disagree|reset|combined|swapped|unrelated|banner)
+      flipped|mixed|missing|partial|sparse|disagree|reset|combined|swapped|unrelated|banner)
         [ ! -f "$base.launch-failure" ] || exit 1
         continue ;;
     esac
@@ -2579,7 +2604,7 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
       expected=A
       grep -q 'Example t5' "$base.launch-failure" || exit 1
     fi
-    if [ "$mode" = all ] || [ "$mode" = single ]; then expected=B; fi
+    if [ "$mode" = last ] || [ "$mode" = all ] || [ "$mode" = single ]; then expected=B; fi
     if [ "$mode" = named ] || [ "$mode" = rotating ]; then expected="Demo Phone"; fi
     if [ "$mode" = anonymous ]; then expected="iOS (unknown device, configure E2E_IOS_TARGETED)"; fi
     grep -q "^$expected: device unavailable" "$base.launch-failure" || exit 1
@@ -2785,6 +2810,11 @@ attachment() {
   printf '{"tool_input":{"action":"%s","device":"%s"}}\n' "$1" "$2" |
     DEVICE_LOCK_DIR="${3:-$leases}" device "$repository" "$WORK/attach.log" check-attach
 }
+STALL_INVENTORY=yes DEVICE_COMMAND_TIMEOUT=0.5 attachment attach "$own"
+check "a stalled lease check blocks attachment and identifies the simulator" 2 \
+  "$own: simctl list devices" $? "$WORK/attach.log"
+says "attachment reports the command timeout" "timed out after 0.5" "$WORK/attach.log"
+never_says "a timeout does not disprove ownership" "No lease" "$WORK/attach.log"
 holds "interactive work keeps its leased device" attachment attach "$own"
 holds "inspection needs no new attachment" attachment inspect "$other"
 for target in "$other" missing; do

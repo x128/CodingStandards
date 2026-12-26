@@ -76,6 +76,8 @@ def watch(parent, pid, base, device, timeout):
             data = stream.read(65536)
             lines = (incomplete + data).split(b"\n")
             incomplete = lines.pop()[-4096:]
+            if finished and not data and incomplete:
+                lines.append(incomplete)
             for line in lines:
                 selected = destination(line)
                 if selected is not None:
