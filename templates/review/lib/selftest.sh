@@ -2362,7 +2362,33 @@ check "status explains outside load without assuming ownership" 0 \
 says "the agent continues without disturbing other sessions" "continue independent work" \
   "$WORK/capacity.log"
 DEVICE_LOCK_DIR="$WORK/empty-status" device "$repository" "$WORK/empty-status.log" status
+check "an idle host shows available capacity" 0 "0 occupied, limit" $? "$WORK/empty-status.log"
 holds "status creates no queue" test ! -e "$WORK/empty-status"
+holds "unavailable discovery keeps queue order and respects permissions" python3 -B - \
+  "$WORK/queue-check" "$LIB_DIR" <<'PYTHON'
+import json, os, subprocess, sys
+from pathlib import Path
+
+home, lib = map(Path, sys.argv[1:])
+home.mkdir(mode=0o700)
+command = [sys.executable, "-B", lib / "simulators.py", home, "status"]
+env = dict(os.environ, PATH=str(home), LC_ALL="C")
+def observe():
+    return subprocess.run(command, env=env, capture_output=True, text=True, timeout=5)
+
+assert "capacity unknown" in observe().stdout
+(home / "ps").symlink_to("/bin/ps")
+for i, pid in enumerate((os.getpid(), os.getppid()), 1):
+    started = subprocess.check_output(["ps", "-o", "lstart=", "-p", str(pid)], env=env, text=True)
+    path = home / f"ios.waiting.{pid}"
+    path.write_text(json.dumps(dict(pid=pid, pid_started=started.strip(), root=str(i), simulator=True)))
+    os.utime(path, (i, i))
+result = observe()
+assert result.stdout.index("position #1 1 ") < result.stdout.index("position #2 2 "), result
+home.chmod(0o777)
+result = observe()
+assert result.returncode and "must be private" in result.stderr and not result.stdout, result
+PYTHON
 STALL_INVENTORY=yes DEVICE_COMMAND_TIMEOUT=0.5 DEVICE_LOCK_DIR="$WORK/pressure" \
   device "$repository" "$WORK/capacity.log" status
 check "an inventory timeout does not mean a free slot" 0 "capacity unknown" $? "$WORK/capacity.log"
@@ -2396,6 +2422,11 @@ check "a changed registry invalidates the capacity snapshot" 0 "reservations cha
 says "fresh reservations remain visible" "elsewhere" "$WORK/changed.log"
 never_says "a stale count cannot send the agent to an outside device" "running outside" \
   "$WORK/changed.log"
+sed 's/"outside"/"reserved"/' "$WORK/pressure/simulators.json" >"$WORK/mixed.json"
+mv "$WORK/mixed.json" "$WORK/pressure/simulators.json"
+DEVICE_LOCK_DIR="$WORK/pressure" REVIEW_IOS_SLOTS=2 device "$repository" "$WORK/mixed.log" status
+check "reservations and outside launches both consume slots" 0 \
+  "2 occupied, limit 2; 1 reserved, 1 running outside" $? "$WORK/mixed.log"
 echo '{"kind":"simulators","token":"replaced","until":2147483647,"root":"test","who":"test","since":1}' \
   >"$WORK/pressure/ios.lock/holder"
 DEVICE_LOCK_DIR="$WORK/pressure" device "$repository" "$WORK/replaced.log" status
