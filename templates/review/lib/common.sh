@@ -2090,7 +2090,7 @@ autotests_lack() {
     elif .paths != $paths then "E2E_PATHS of .review/land.conf has changed since they ran"
     else "" end' "$run/meta.json" 2>/dev/null)" || lack="their record cannot be read"
   if [ -z "$lack" ] && json_holds '.end=="e2e-red"' "$run/meta.json"; then
-    e2e_transfers "$run" >/dev/null || lack="unresolved end-to-end failures"
+    e2e_transfers "$run" >/dev/null || lack="$(run_result "$run")"
   fi
   [ -n "$lack" ] || lack="$(why_not run_e2e_passed "$run" "$(tree_fingerprint)")"
   [ -z "$lack" ] || printf '%s (%s)\n' "$lack" "$(basename "$run")"
