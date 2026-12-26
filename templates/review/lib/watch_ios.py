@@ -29,13 +29,16 @@ def destination(line):
 
 
 def selected_device(args):
-    if args.count("-destination") != 1:
-        return None
-    index = args.index("-destination") + 1
-    if index >= len(args):
-        return None
+    targets = [device_name(args[i+1]) if i+1 < len(args) else None
+               for i, flag in enumerate(args) if flag == "-destination"]
+    if len(targets) > 1:
+        return "iOS candidates: " + ", ".join(t or "unknown" for t in targets)
+    return targets[0] if targets else None
+
+
+def device_name(spec):
     fields = {}
-    for part in args[index].split(","):
+    for part in spec.split(","):
         key, _, value = part.partition("=")
         fields[key.strip()] = value.strip()
     return fields.get("id") or fields.get("name")
@@ -59,7 +62,8 @@ def watch(parent, pid, base, device, timeout):
                 if (b"-destination" in line or b"Testing started on" in line
                         or line.startswith(b"E2E iOS destination: ")):
                     selected = destination(line)
-                    if selected is not None and (not selected or selected != target):
+                    if selected is not None and (not selected or selected != target
+                                                 or selected.startswith("iOS candidates: ")):
                         target = selected
                         cases.kinds.clear()
                         cases.streak = 0

@@ -4,7 +4,6 @@ import json
 import math
 import os
 import re
-import select
 import selectors
 import signal
 import subprocess
@@ -92,7 +91,6 @@ class LaunchFailures:
 
     def __init__(self, record=False):
         self.kinds = {}
-        self.early = {}
         self.completed = [] if record else None
         self.streak = 0
         self.last_worker = None
@@ -107,7 +105,7 @@ class LaunchFailures:
     def reason(self):
         return f"device unavailable after {self.limit} consecutive app launch failures; tests incomplete"
 
-    def observe(self, line, separate_error=False):
+    def observe(self, line):
         worker = None
         line = line.strip()
         while True:
@@ -128,17 +126,13 @@ class LaunchFailures:
             if not sep or not name:
                 return None
             launch = bool(self.problem.fullmatch(message.strip()))
-            if separate_error and not key:
-                # A diagnostic can be read before the matching start from the other pipe.
-                prior = self.early.get((worker, name))
-                self.early[worker, name] = prior is not False and launch
             if key:
                 prior = self.kinds.pop(key)
                 self.kinds[worker or key[0], name] = prior is not False and launch
             return None
         name, state = event.groups()
         if state == b"started":
-            self.kinds[worker, name] = self.early.pop((worker, name), None)
+            self.kinds[worker, name] = None
         else:
             key = self.active(worker, name)
             launch = self.kinds.pop(key, None)
@@ -150,6 +144,42 @@ class LaunchFailures:
             if self.completed is not None:
                 self.completed.append((name.decode(errors="replace"), state.decode(), failed))
             self.streak = self.streak + 1 if failed else 0
+
+
+def lost_stdout(child):
+    """Check the original XCTest pipe, even if a worker redirected stderr."""
+    pid = child.pid
+    fd = child.stdout.fileno()
+    try:
+        if sys.platform == "darwin":
+            def fields(*args):
+                return subprocess.check_output(["/usr/sbin/lsof", "-a", *args],
+                                               stderr=subprocess.DEVNULL, timeout=1).splitlines()
+
+            if not hasattr(child, "output_pipe"):
+                lines = fields("-p", str(os.getpid()), "-d", str(fd), "-Fd")
+                child.output_pipe = next((line[1:] for line in lines if line.startswith(b"d0x")), None)
+            if not child.output_pipe:
+                return False
+            lines = fields("-g", str(pid), "-d", "1,2", "-Ffn")
+            writer = b"n->" + child.output_pipe
+            # A writer on stderr alone keeps the pipe alive after stdout closed.
+            return writer in lines and not any(a == b"f1" and b == writer
+                                               for a, b in zip(lines, lines[1:]))
+        pipe = os.readlink(f"/proc/self/fd/{fd}")
+        if not pipe.startswith("pipe:"):
+            return False
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            try:
+                if os.getpgid(int(entry)) == pid and os.readlink(f"/proc/{entry}/fd/1") == pipe:
+                    return False
+            except FileNotFoundError:
+                continue
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def run(device, args):
@@ -233,14 +263,16 @@ def run(device, args):
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGALRM):
         signal.signal(sig, stop)
 
-    # Keep EOF on stdout observable even if the build leaves stderr open.
-    errors = subprocess.PIPE
+    # One pipe preserves the write order of XCTest starts, diagnostics and results.
+    errors = subprocess.PIPE if android else subprocess.STDOUT
     child = subprocess.Popen(args, start_new_session=True,
                              stdout=subprocess.PIPE if tests else None,
                              stderr=errors if tests else None)
     try:
         until = time.monotonic() + limit
         active = defaultdict(list)
+        probe_interval = min(5, limit / 5)
+        probe_at = None
         case_limit = seconds("DEVICE_CASE_TIMEOUT", 1800) if tests else None
         launches = LaunchFailures(bool(os.environ.get("E2E_LAUNCH_FAILURE")))
         fragments = defaultdict(bytes)
@@ -255,14 +287,6 @@ def run(device, args):
                     if not ready and child.poll() is not None:
                         return finish(child.returncode)
                     chunks = [(key, os.read(key.fd, 65536)) for key, _ in ready]
-                    if not android and chunks:
-                        # Keep an early diagnostic only for starts in this same read cycle.
-                        launches.early.clear()
-                        for pipe in (child.stdout, child.stderr):
-                            if (pipe in stream.get_map() and not any(k.fileobj is pipe for k, _ in chunks)
-                                    and select.select([pipe], [], [], 0)[0]):
-                                chunks.append((stream.get_key(pipe), os.read(pipe.fileno(), 65536)))
-                        chunks.sort(key=lambda item: item[0].fileobj is child.stdout)
                     for key, data in chunks:
                         if not data:
                             stream.unregister(key.fileobj)
@@ -299,7 +323,7 @@ def run(device, args):
                                 else:
                                     # Keep the existing timeout semantics for decorated runner output.
                                     event = re.search(rb"Test [Cc]ase '(.+)' (started|passed|failed|skipped)\b", line)
-                                    launches.observe(line, key.fileobj is child.stderr)
+                                    launches.observe(line)
                                     if launches.streak >= launches.limit:
                                         reason = launches.reason()
                                         diagnostic(reason)
@@ -328,6 +352,18 @@ def run(device, args):
                         return finish(result)
                     except subprocess.TimeoutExpired:
                         pass
+                if not active:
+                    probe_at = None
+                elif not android:
+                    now = time.monotonic()
+                    if probe_at is None:
+                        probe_at = now + probe_interval
+                    elif now >= probe_at:
+                        if lost_stdout(child):
+                            phase = "lost test output"
+                            active.clear()
+                            until = now + limit
+                        probe_at = now + probe_interval
                 if active and time.monotonic() - min(t[0] for t in active.values()) >= case_limit:
                     return timeout("missing test result", case_limit)
                 if not active and time.monotonic() >= until:

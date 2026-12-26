@@ -2295,15 +2295,26 @@ cat >"$WORK/device-bin/xcodebuild" <<'STUB'
 #!/usr/bin/env python3
 import os, sys, time
 
+if os.environ["STREAM"] == "child":
+    print("Test Case 'Demo.active' started.", flush=True)
+    pid = os.fork()
+    if not pid:
+        time.sleep(2.5)
+        print("Test Case 'Demo.active' failed (2.5 seconds).", flush=True)
+        os._exit(0)
+    os.close(1)
+    os.waitpid(pid, 0)
+    sys.exit(65)
 if os.environ["STREAM"] == "lost":
     print("Test Case 'Demo.active' started.", flush=True)
     os.close(1)
     time.sleep(8)
     sys.exit(65)
-if os.environ["STREAM"] == "stale":
+if os.environ["STREAM"] in ("stale", "burst-stale"):
     for i in range(3):
         print(f"error: -[Demo test{i}] : Failed to launch application", file=sys.stderr, flush=True)
-    time.sleep(.5)
+    if os.environ["STREAM"] == "stale":
+        time.sleep(.5)
     for i in range(3):
         print(f"Test Case '-[Demo test{i}]' started.")
         print(f"Test Case '-[Demo test{i}]' failed (0.03 seconds).")
@@ -2381,6 +2392,8 @@ test_stream() {
 }
 DEVICE_IDLE_TIMEOUT=1 DEVICE_CASE_TIMEOUT=5 test_stream lost
 check "lost stdout retains its shorter timeout with stderr open" 124 "lost test output" $? "$WORK/stream"
+DEVICE_IDLE_TIMEOUT=1 DEVICE_CASE_TIMEOUT=5 test_stream child
+check "a child still owns test output after its parent closes stdout" 65 "Demo.active' failed" $? "$WORK/stream"
 test_stream NLNN
 check "three failed launches stop the runner" 75 "DEMO: device unavailable" $? "$WORK/stream"
 says "the caller receives the device and cause" "app launch failures" "$WORK/launch-NLNN"
@@ -2394,7 +2407,7 @@ check "worker launch diagnostics count once per test" 75 "DEMO: device unavailab
 test_stream ANNN
 check "keep earlier test failures on device interruption" 75 "DEMO: device unavailable" $? "$WORK/stream"
 says "earlier assertion remains a failed check" '"outcome": "failed", "launch": false' "$WORK/launch-ANNN"
-for stream in stale DDD III AAA NNANN NNTNN NNMNN XXX BBB WWW QQQ NNPN NFNN; do
+for stream in stale burst-stale DDD III AAA NNANN NNTNN NNMNN XXX BBB WWW QQQ NNPN NFNN; do
   test_stream "$stream"
   check "ordinary failures interrupt the streak ($stream)" 65 "suite finished" $? "$WORK/stream"
 done
@@ -2438,7 +2451,7 @@ STUB
   xcodebuild test-without-building -destination 'platform=iOS Simulator,name=Demo Phone' \
     >/dev/null 2>&1 || [ $? = 65 ]
   xcodebuild test -destination id=A -destination id=B >/dev/null 2>&1 || [ $? = 65 ]
-  [ "$(cat "$WORK/legacy.log")" = $'E2E iOS destination: SIM42\nE2E iOS destination: Demo Phone\nE2E iOS destination: ' ] || exit 1
+  [ "$(cat "$WORK/legacy.log")" = $'E2E iOS destination: SIM42\nE2E iOS destination: Demo Phone\nE2E iOS destination: iOS candidates: A, B' ] || exit 1
   export E2E_LAUNCH_FAILURE="$WORK/absent/ios.launch-failure"
   xcodebuild test -destination id=SIM42 >/dev/null 2>&1 || [ $? = 65 ]
   ln -sf /usr/bin/yes "$WORK/legacy-bin/xcodebuild"
@@ -2457,6 +2470,10 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
   (
     set +m
     (trap '' TERM; sleep 6; echo survived >"$base.stray") &
+    echo "E2E iOS destination: iOS candidates: A, B"
+    STREAM=EE "$WORK/device-bin/xcodebuild"
+    echo "E2E iOS destination: iOS candidates: A, B"
+    STREAM=E "$WORK/device-bin/xcodebuild"
     echo "Testing started on 'First Phone'"
     STREAM=EE "$WORK/device-bin/xcodebuild"
     echo '/usr/bin/xcodebuild test -destination "platform=iOS Simulator,name=Demo Phone"'
