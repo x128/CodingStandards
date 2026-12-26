@@ -666,17 +666,25 @@ start_run() {
           stop: (if $past_limit then $stop else null end),
           because: ($because | or_null), cases: $cases} + $more' \
     >"$RUN_DIR/meta.json" || exit 1
+  register_running "$1" "$RUN_DIR"
+}
+register_running() {
   # While the run goes on, which process it is, of which copy: stop.sh ends that one alone.
   jq -n --argjson pid "$$" --arg started "$(process_started "$$")" \
     --arg root "$(git rev-parse --show-toplevel)" \
-    '{pid: $pid, pid_started: $started, root: $root}' >"$RUN_DIR/running.json" || exit 1
+    '{pid: $pid, pid_started: $started, root: $root}' >"$2/running.json" || exit 1
   if [ -f ../retiring ] && [[ "$PWD" == */review-copy-*/work ]]; then
-    rm -f "$RUN_DIR/running.json"
+    rm -f "$2/running.json"
     echo "This copy is retiring. Use another worktree." >&2
     exit 1
   fi
   # A run that is stopped ends by its own way out, as stopped: its end is recorded so.
-  trap 'exit 143' TERM
+  if [ "$1" = autotests ]; then
+    trap 'END=stopped; exit 143' TERM
+    trap 'END=stopped; exit 130' INT
+  else
+    trap 'exit 143' TERM
+  fi
 }
 
 # in_meta <run> <options of jq> <filter>: changes the record of a run.
@@ -692,7 +700,7 @@ in_meta() {
 # reads there what repeats (task_runs_json). STAGE is how far the run came — gates and e2e of the
 # autotests; reviewer, verify, maintainer and triage of a review — and END what it came to, set
 # where the script knows it: passed, gates-red, e2e-red, environment, no-test or no-harness of the
-# autotests; clean, findings, escalations or unusable of a review. A run that ends anywhere
+# autotests (stopped when interrupted); clean, findings, escalations or unusable of a review. A run that ends anywhere
 # else — an agent's answer that does not hold, a gate runner that did not run, end-to-end
 # tests that changed the tree, a signal — ended in an error. record_end <exit> [<json>], with
 # more fields to write.

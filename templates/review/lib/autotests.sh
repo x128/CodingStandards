@@ -119,8 +119,8 @@ e2e_gate() {
   trap 'stop_e2e_gate 130' INT
   wait "$GATE_PID"
   set -- $?
-  trap 'exit 143' TERM
-  trap - INT
+  trap 'END=stopped; exit 143' TERM
+  trap 'END=stopped; exit 130' INT
   e2e_took "${E2E_STARTED[@]}" "$1"
   return "$1"
 }
@@ -157,6 +157,7 @@ e2e_of_work() {
   return "$status"
 }
 stop_e2e_gate() {
+  END=stopped
   trap '' TERM INT
   kill -TERM "$GATE_PID" 2>/dev/null
   wait "$GATE_PID" 2>/dev/null
@@ -346,6 +347,24 @@ say_tries_stop() {
   esac
 }
 
+finish_retry() {
+  local code=$?
+  trap - EXIT
+  rm -f "$retry_record/running.json"
+  rmdir "$retry_record" 2>/dev/null
+  if [ "$END" = stopped ]; then
+    # Only the retry stopped. Keep the prior failure and its exit code as the run's result.
+    if [ -f "$TRY_DIR/e2e.json" ]; then
+      mv "$TRY_DIR/e2e.json" "$TRY_DIR/interrupted-e2e.json" ||
+        echo "Cannot set aside the interrupted test report" >&2
+    fi
+    jq -n --argjson exit "$code" '{end: "stopped", exit: $exit}' >"$TRY_DIR/interrupted.json"
+    turn loop "retry stopped before verification. The previous result stands. Run autotests.sh again"
+  fi
+  say_next_step "$code"
+  exit "$code"
+}
+
 if [ -n "$REPEAT" ]; then
   echo "── the checks of this work are green ($(basename "$REPEAT")): only its end-to-end "\
 "tests run again"
@@ -369,9 +388,18 @@ if [ -n "$REPEAT" ]; then
         because: (if $because == "" then null else $because end)}' \
       >"$TRY_DIR/past-limit.json" || exit 1
   fi
+  # A retry has no new run directory. Give it its own stop record.
+  retry_record="$REVIEW_DIR/runs/started-$$"
+  mkdir "$retry_record" || exit 1
+  trap finish_retry EXIT
+  register_running autotests "$retry_record"
   e2e_of_work "$TRY_DIR" true
   e2e_came_to $? "$TRY_DIR"
+  # The attempt is complete. A later interruption of reporting must not undo it.
+  trap '' TERM INT
   in_meta "$REPEAT" --arg ending "$END" --argjson exit "$CODE" '.end = $ending | .exit = $exit'
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
   post_statuses "$REPEAT"
   say_flaky "$REPEAT"
   say_end "$REPEAT"
@@ -407,6 +435,11 @@ end_run() {
   CODE=$?
   trap - EXIT
   record_end "$CODE"
+  if [ "$END" = stopped ]; then
+    turn loop "autotests stopped before verification. Run autotests.sh again when ready"
+    say_next_step "$CODE"
+    exit "$CODE"
+  fi
   say_flaky "$RUN_DIR"
   say_what_repeats
   post_statuses "$RUN_DIR"
