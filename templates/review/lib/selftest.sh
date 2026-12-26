@@ -2325,6 +2325,7 @@ for i, kind in enumerate(os.environ["STREAM"]):
         print(f"[worker 3] Test Case '{name}' failed (0.03 seconds).", flush=True)
         continue
     if kind == "Q":
+        print(f"[previous run] error: {name} : {reason}")
         print(f"warning: previous run: error: {name} : {reason}")
         print(f"Test Case '{name}' failed (0.03 seconds).", flush=True)
         continue
