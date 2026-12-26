@@ -103,6 +103,8 @@ class LaunchFailures:
         self.device_labels = {}
         self.banner = None
         self.banners = {}
+        self.fresh_start = False
+        self.observed = 0
 
     def active(self, worker, device, name):
         exact = worker, device, name
@@ -119,6 +121,8 @@ class LaunchFailures:
     def affected_device(self, requested=None, candidates=None):
         if self.destination:
             return self.destination
+        if self.observed >= self.limit:
+            return self.banner
         if candidates and len(self.banners) != 1:
             return candidates
         if len(self.banners) > 1:
@@ -160,6 +164,9 @@ class LaunchFailures:
                 self.kinds = {key: value for key, value in self.kinds.items()
                               if key[1] or value is None}
                 self.banner = current
+                self.observed = 0
+            self.fresh_start = True
+            self.started_by = worker
             return None
         event = self.outcome.match(line)
         if not event:
@@ -182,8 +189,17 @@ class LaunchFailures:
                 self.kinds[worker or key[0], device or key[1], name] = prior is not False and launch
             return None
         name, state = event.groups()
+        where = re.fullmatch(rb" on '(.+)'(?: \([0-9.]+ seconds?\))?\.?", line[event.end():])
+        result = where[1].decode(errors="replace") if where else None
+        if result and (not result.isprintable() or result.casefold() == "unknown"):
+            result = None
         if state == b"started":
-            self.kinds[worker, device, name] = None
+            marked = self.device_labels.get(device)
+            conflict = marked and result and marked.casefold() != result.casefold()
+            if result and not conflict:
+                device = result.encode().lower()
+                self.device_labels[device] = result
+            self.kinds[worker, device, name] = False if conflict else None
         else:
             key = self.active(worker, device, name)
             launch = self.kinds.pop(key, None)
@@ -191,10 +207,6 @@ class LaunchFailures:
             failed = (state == b"failed" and launch is True and bool(re.fullmatch(
                 rb"(?: on '.+')?(?: \([0-9.]+ seconds?\))?\.?", line[event.end():])))
             device = device or (key and key[1])
-            where = re.fullmatch(rb" on '(.+)'(?: \([0-9.]+ seconds?\))?\.?", line[event.end():])
-            result = where[1].decode(errors="replace") if where else None
-            if result and (not result.isprintable() or result.casefold() == "unknown"):
-                result = None
             marked = self.device_labels.get(device)
             destination = result or marked
             if marked and result and marked.casefold() != result.casefold():
@@ -216,6 +228,12 @@ class LaunchFailures:
             else:
                 self.streak = self.counts.get(identity, 0) + 1
                 self.counts[identity] = self.streak
+            # Multiple workers can start before any results. Only name a single
+            # one if each anonymous failure followed its own matching start.
+            reporter = worker or (key and key[0])
+            matching = self.fresh_start and (not reporter or not self.started_by or reporter == self.started_by)
+            self.observed = self.observed + 1 if failed and matching and not self.destination else 0
+            self.fresh_start = False
             if self.completed is not None:
                 self.completed.append((name.decode(errors="replace"), state.decode(), failed))
 

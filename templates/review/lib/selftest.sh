@@ -2697,6 +2697,22 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
       grep -q '^B: device unavailable' "$base.launch-failure" || exit 1
     fi
   done
+  for last in A B; do
+    rm -f "$base.launch-failure"
+    {
+      for n in 1 2 3; do
+        echo "Test Case 't$n' started on 'A'."
+        echo "error: t$n : Failed to launch application"
+        echo "Test Case 't$n' failed on '$last' (0.03 seconds)."
+      done
+    } >"$base.log"
+    python3 -B "$LIB_DIR/watch_ios.py" 0 "$base" SIM42 0 || exit 1
+    if [ "$last" = A ]; then
+      grep -q '^A: device unavailable' "$base.launch-failure" || exit 1
+    else
+      [ ! -f "$base.launch-failure" ] || exit 1
+    fi
+  done
   # A reservation cannot narrow an unlabelled interruption to a different device.
   for result in passed failed skipped; do
     rm -f "$base.launch-failure"
