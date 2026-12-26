@@ -154,7 +154,6 @@ def merge_pr(number, head, base, repo, target=None):
     path = f"pulls/{number}"
     pr = api(path)
     require(str(pr["number"]) == number and pr["head"]["sha"] == head
-            and pr["head"]["repo"]["full_name"] == repo
             and (target is None or pr["base"]["ref"] == target), "PR changed")
     if pr["merged"]:
         return  # merge.sh still checks the exact parent and tree before closing the issue.
@@ -178,6 +177,7 @@ def merge_pr(number, head, base, repo, target=None):
             subprocess.run(["gh", "pr", "merge", number, "--repo", repo, "--squash",
                             "--match-head-commit", head], cwd=ROOT, check=True)
             return
+        require(pr["head"]["repo"]["full_name"] == repo, "Unexpected stack fork")
         chain = api(f"stacks/{stack}")
         opened = [p for p in chain["pull_requests"] if p["state"] == "open"]
         require(chain["open"] and opened and str(opened[0]["number"]) == number
