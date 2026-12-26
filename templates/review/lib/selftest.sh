@@ -2411,12 +2411,25 @@ holds "an ended test cannot use an unlocked marker" test "$?" -ne 0
 REVIEW_RUN_LEASE=ios.run.ended python3 "$LIB_DIR/simulators.py" "$ended" release
 holds "an ended test cannot explicitly release the lease" test "$?" -ne 0
 (
-  exec 9>"$ended/ios.run.ended"
-  python3 -c 'import fcntl; fcntl.flock(9,fcntl.LOCK_EX)' || exit 1
-  export REVIEW_RUN_LEASE=ios.run.ended DEVICE_LOCK_DIR="$ended"
+  marker=ios.run.ended
+  exec 9<"$ended/$marker"
+  python3 -c 'import fcntl, hashlib, os
+fcntl.flock(9, fcntl.LOCK_EX)
+os.lseek(9, 123, os.SEEK_SET)
+print(hashlib.sha256(b"123").hexdigest())' >"$ended/identity" || exit 1
+  jq --arg id "$own" --arg digest "$(cat "$ended/identity")" '.[$id].descriptor=$digest' \
+    "$ended/simulators.json" >"$ended/new" && mv "$ended/new" "$ended/simulators.json" || exit 1
+  export REVIEW_RUN_LEASE="$marker" DEVICE_LOCK_DIR="$ended"
   device "$repository" "$ended/valid" booted ios ios "$own" || exit 1
-  if device "$repository" "$ended/reopened" off ios "$own" 9<"$ended/ios.run.ended"; then exit 1; fi
+  if device "$repository" "$ended/reopened" off ios "$own" 9<"$ended/$marker"; then exit 1; fi
   if device "$repository" "$ended/no-fd" off ios "$own" 9>&-; then exit 1; fi
+  exec 9>&-
+  exec 9<>"$ended/$marker"
+  python3 -c 'import fcntl; fcntl.flock(9,fcntl.LOCK_EX)' || exit 1
+  if device "$repository" "$ended/relocked" off ios "$own"; then exit 1; fi
+  python3 -c 'import os; os.lseek(9, 456, os.SEEK_SET)' || exit 1
+  if device "$repository" "$ended/foreign" release ios; then exit 1; fi
+  if device "$repository" "$ended/changed" off ios "$own"; then exit 1; fi
   cmp "$leases/devices" "$ended/devices"
 ) || fail_setup "only the gate inherits the locked marker"
 holds "the watcher alone owns cleanup" cmp "$leases/devices" "$ended/devices"

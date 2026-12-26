@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import subprocess as sp
 import sys
 import time
@@ -32,13 +33,20 @@ def in_use(name):
     return False
 
 
+def descriptor_identity():
+    # The read-only marker is never read through fd 9. Its position belongs to the
+    # open file description shared by the gate and its children. Reopening starts at zero.
+    position = os.lseek(9, 0, os.SEEK_CUR)
+    return hashlib.sha256(str(position).encode()).hexdigest() if position else None
+
+
 def owns_run(name):
-    """The gate passes its locked open file on fd 9. A path or a separate open is not ownership."""
+    """Only the gate's locked description on fd 9 may control its launch."""
     try:
         if not in_use(name) or not os.path.samestat(os.fstat(9), (home / name).stat()):
             return False
         fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return True
+        return descriptor_identity() is not None
     except OSError:
         return False
 
@@ -104,6 +112,7 @@ def relinquish(key, entry, devices, until=None, run=None):
     entry.pop("failures", None)
     entry.pop("error", None)
     entry.pop("run", None)
+    entry.pop("descriptor", None)
     entry.pop("session", None)
     entry.pop("gate_token", None)
     entry.pop("owner")
@@ -158,6 +167,7 @@ def reserve(entries, model, runtime, minutes, devices, run, ticket, session):
     entry.setdefault("since", now)
     if run:
         entry["run"] = run
+        entry["descriptor"] = descriptor_identity()
     else:
         entry["session"] = session
     until = max(entry.get("until", 0), now + minutes * 60)
@@ -223,6 +233,9 @@ def step(action, args, cutoff=0):
     if run and not owns_run(run):
         return 143
     entries = json.loads(registry.read_text()) if registry.exists() else {}
+    if run and any(e.get("run") == run and e.get("descriptor") != descriptor_identity()
+                   for e in entries.values()):
+        return 143
     if action == "status":
         owners = {e["owner"] for e in entries.values() if "owner" in e}
         position = 0
@@ -522,7 +535,7 @@ def verified_creation(key, name, item):
 
 
 def creator_id(run):
-    return {"run": run} if run else {"session": manual_session()}
+    return {"run": run, "descriptor": descriptor_identity()} if run else {"session": manual_session()}
 
 
 def check_temporary_owner(key, run):
@@ -647,7 +660,7 @@ def manual(action, platform, filename, key, avd, locking, *args):
             if (not same_checkout(entry) or entry["until"] <= time.time() or entry.get("error")
                     or entry.get("run") != os.environ.get("REVIEW_RUN_LEASE") or action == "boot"
                     or (not run and entry.get("session") != manual_session())
-                    or (entry.get("run") and not owns_run(entry["run"]))):
+                    or (run and entry.get("descriptor") != descriptor_identity())):
                 raise ValueError("simulator belongs to another lease")
             global token
             holder = json.loads((gate / "holder").read_text())
@@ -679,6 +692,8 @@ def manual(action, platform, filename, key, avd, locking, *args):
                 # Even without a platform hold, a launch belongs to one session or run
                 # in this checkout. A replacement at the same path cannot inherit it.
                 lease = dict(checkout=checkout_identity(), run=run)
+                if run:
+                    lease["descriptor"] = descriptor_identity()
                 if not run and action in ("boot", "booted", "off"):
                     lease["session"] = manual_session()
             else:
