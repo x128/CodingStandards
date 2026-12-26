@@ -15,7 +15,7 @@ set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 stop() { echo "$1" >&2; exit 1; }
 case "${1:-}" in
-  --stack|--check-stack) exec python3 -B "$here/tools/stack.py" "$@" ;;
+  --link-stack|--stack|--check-stack) exec python3 -B "$here/tools/stack.py" "$@" ;;
 esac
 [ $# -eq 3 ] && [ -s "$3" ] || stop "usage: tools/merge.sh <pull request> <issue> <result.md>"
 result="$(cd "$(dirname "$3")" && pwd)/$(basename "$3")"
@@ -45,7 +45,7 @@ git diff --quiet "$base" -- tools .claude \
 git merge-base --is-ancestor "$base" "$head" \
   || stop "NOT MERGED — the base branch moved: take it into the branch, then run this again"
 [ -f "$(cd "$(git rev-parse --git-common-dir)" && pwd)/unseen/$(git rev-parse "$head^{tree}")" ] \
-  || stop "NOT MERGED — this change has not passed tools/evals/unseen.py <issue.md>"
+  || stop "NOT MERGED — this change has not passed tools/evals/unseen.py <name>.public.json (see --help for authorized private checks)"
 mkdir "$work/change" "$work/base" && git archive "$head" | tar -x -C "$work/change" \
   && git archive "$base" | tar -x -C "$work/base" || stop "NOT MERGED — the change was not copied"
 if [ -f tools/faults.py ]; then
@@ -56,8 +56,10 @@ key="$(tools/scripts-key.sh "$work/change")"
   || [ -f "$(cd "$(git rev-parse --git-common-dir)" && pwd)/selftest/$key" ] \
   || stop "NOT MERGED — these scripts have not passed templates/review/lib/selftest.sh"
 # What a release would refuse is refused here, while the change is still open.
-last="$(git fetch -q --tags "$url" 2>/dev/null; git tag --sort=-v:refname --list 'v*' | head -n 1)"
-[ -z "$last" ] || tools/promised.sh "$last" "$head" "$(cat "$work/change/VERSION")" \
+git fetch -q --tags "$url" || stop "Cannot check release tags"
+last="$(python3 "$here/tools/release-version.py" "$url" "$(cat "$work/change/VERSION")" \
+  "$(git show "$base:VERSION")")" || stop "Check the pending version"
+tools/promised.sh "$last" "$head" "$(cat "$work/change/VERSION")" \
   || stop "NOT MERGED — add to tools/acts.sh the promise this change brings, or leave VERSION"
 if [ -n "${STACK_HEAD:-}" ]; then
   python3 -B tools/stack.py --gate "$head" "$result"
@@ -77,6 +79,9 @@ merged="$(gh pr view "$1" --json mergeCommit -q .mergeCommit.oid)" \
     [ "$(git rev-parse "$merged^{tree}")" = "$(git rev-parse "$head^{tree}")" ]
   }; } \
   && git worktree add -q --detach "$work/merged" "$merged" \
-  && "$work/merged/templates/review/lib/standards-issue.sh" --close "$2" "$result" \
+  || stop "MERGED: check the resulting commit before queuing regression or closing the issue"
+python3 -B "$work/merged/tools/regression.py" queue "$merged" ||
+  stop "MERGED: retry tools/regression.py queue $merged on the merged checkout, then close issue $2"
+"$work/merged/templates/review/lib/standards-issue.sh" --close "$2" "$result" \
   || stop "MERGED, and issue $2 is still open: on the merged commit, "\
 "templates/review/lib/standards-issue.sh --close $2 $result"

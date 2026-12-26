@@ -2,13 +2,18 @@
 """unseen.py: the gate before a change of these standards is merged: does it cure the cause, or
 only the case it was made for, and is it what the issue asked for?
 
-Usage, on the committed change: tools/evals/unseen.py <issue.md> [--base <revision>]
-       [--evidence <file>]...
-       tools/evals/unseen.py --write <issue.md> [--plan scripts|texts]
+Stage a reviewed <name>.public.json with exactly three nonempty strings: cause, behaviour,
+criteria. Use synthetic data. Review the checkout, diff and any fallback destination too.
+Only a runner already authorized for restricted data may replace <name>.public.json with
+--private-inputs <issue.md> and supply --evidence <file>. The flag grants no access.
+
+Usage: tools/evals/unseen.py <name>.public.json [--base <revision>]
+       tools/evals/unseen.py --write <name>.public.json [--plan scripts|texts]
           Before editing, prepare both kinds unless the scope is known. A plan selects only
           what to prepare. The committed diff still decides what must pass.
-       tools/evals/unseen.py --why <issue.md>     after a run: of each case that came out wrong,
-                                                  whether the agents, the case or its grade did
+       tools/evals/unseen.py --private-inputs --why <original file>
+          Run only where trial records may be sent for diagnosis. The .public.json suffix
+          selects public case storage even here. Use the original base.
   0. as-asked.py looks in the change for each thing the issue asks for.
   1. overfit.py reads the issue and the diff from the base (default: the upstream's master).
      linked.py looks for new rules that stand only in files an agent need not open.
@@ -381,6 +386,8 @@ def right_on(revision, cases, records):
         run = subprocess.run([sys.executable, str(HERE / "evals.py"), these.name, "--standards",
                               revision, "--trials", "3", "--show", str(records)],
                              capture_output=True, text=True)
+    if run.returncode == 75:
+        overfit.no_verdict(overfit.providers.Quota("trial provider quota reached"))
     print(run.stdout.strip())
     unshown = re.findall(r"^(?:UNFIT|EARLY) +(\S+)$", run.stdout, re.M)
     rows = re.findall(r"^(\d)/3 +(\S+)$", run.stdout, re.M)
@@ -481,9 +488,9 @@ def judge(rows, shorter=False):
     """Rows are (id, right before, right after); returns why it fails, or ""."""
     before = sum(old for name, old, new in rows if name.startswith("cause"))
     after = sum(new for name, old, new in rows if name.startswith("cause"))
-    broken = [name for name, old, new in rows if name.startswith("neighbour") and old and not new]
+    broken = [name for name, old, new in rows if old and not new]
     if broken:
-        return f"{len(broken)} neighbour(s) went wrong that were right before it"
+        return "Previously successful cases failed: " + ", ".join(broken)
     if shorter and after >= before:
         return ""
     if after < 2 or after <= before:
@@ -491,10 +498,32 @@ def judge(rows, shorter=False):
     return ""
 
 
+def public_inputs(options, asked):
+    brief = pathlib.Path(asked.issue)
+    message = ("stage a reviewed <name>.public.json with only cause, behaviour and criteria "
+               "as nonempty strings, using synthetic data and no attachments")
+    if (asked.evidence or not brief.name.endswith(".public.json") or brief.is_symlink()
+            or not brief.is_file() or brief.stat().st_nlink != 1):
+        options.error(message)
+    try:
+        text = brief.read_bytes().decode()
+        pairs = json.loads(text, object_pairs_hook=list)
+        fields = dict(pairs)
+        if (not text.lstrip().startswith("{") or len(pairs) != 3
+                or set(fields) != {"cause", "behaviour", "criteria"}
+                or not all(isinstance(v, str) and v.strip() for v in fields.values())):
+            options.error(message)
+    except (OSError, ValueError, TypeError):
+        options.error(message)
+    return text
+
+
 def main():
     options = argparse.ArgumentParser(description=__doc__,
                                       formatter_class=argparse.RawDescriptionHelpFormatter)
     options.add_argument("issue")
+    options.add_argument("--private-inputs", dest="public", action="store_false",
+                         help="restricted files on an already authorized runner only")
     options.add_argument("--provider", choices=("claude", "codex"),
                          help="CLI for generation, trials and judges (EVAL_PROVIDER or claude)")
     options.add_argument("--cases-from", choices=("claude", "codex"),
@@ -509,20 +538,52 @@ def main():
     asked = options.parse_args()
     if asked.plan and (not asked.write or asked.why):
         options.error("--plan is for --write only")
+    original = pathlib.Path(asked.issue).absolute()
+    if not asked.public:
+        return evaluate(asked, original.resolve(), original.resolve())
+    text = public_inputs(options, asked)
+    with tempfile.TemporaryDirectory() as folder:
+        brief = pathlib.Path(folder) / original.name
+        brief.write_text(text)
+        return evaluate(asked, brief, original)
+
+
+def evaluate(asked, issue, original):
     provider = overfit.select_provider(asked.provider, paired=False)
     print(f"Evaluation provider: {provider}", flush=True)
-    issue = pathlib.Path(asked.issue).resolve()
+    print("Cases from", asked.cases_from or provider, "base", asked.base,
+          "head", git("rev-parse", "HEAD"), flush=True)
+    print("Public brief" if asked.public else "Restricted inputs", original, *asked.evidence,
+          "and checkout with generated cases.", "Failure records." if asked.why and not asked.public else "",
+          "Fallback:", os.environ.get("EVAL_FALLBACK") or "none", flush=True)
+
+    public_records = asked.why and original.name.endswith(".public.json")
+
+    def case_root(client=None):
+        root = unseen_folder(client)
+        return root / "public" if asked.public or public_records else root
+
+    if asked.cases_from and asked.cases_from != provider and (asked.why or asked.write):
+        overfit.no_verdict("use the original client for preparation and diagnosis")
     if asked.why:
+        if asked.public:
+            overfit.no_verdict("diagnosis requires trial records. Keep them local. "
+                               "Use an already authorized runner for diagnosis.")
         source = asked.cases_from or provider
         try:
-            root = unseen_folder(source)
+            root = case_root(source)
             try:
                 folder = scope(root, issue, git("merge-base", asked.base, "HEAD"), False)
             except subprocess.CalledProcessError:
+                if public_records:
+                    overfit.no_verdict("provide the original base")
                 folder = root  # Older records did not require an upstream.
-            why_wrong(folder if folder.exists() else root, issue, resume=bool(asked.cases_from))
-        except overfit.NoVerdict:
-            print(f"Resume --why with --cases-from {source} and an authorized --provider",
+            records = folder if public_records or folder.exists() else root
+            why_wrong(records, issue, resume=bool(asked.cases_from))
+        except overfit.NoVerdict as error:
+            if not error.quota:
+                raise
+            print(f"Resume --private-inputs --why with --cases-from {source} on that client",
                   file=sys.stderr)
             raise
         return
@@ -538,16 +599,16 @@ def main():
         key = preparation_key(base, snapshot)
         with (common / f"preparation-{key}.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            if snapshot.read_bytes() != issue.read_bytes():
+            if snapshot.read_bytes() != original.read_bytes():
                 overfit.no_verdict("the assignment changed while waiting; restart preparation")
-            evaluate(asked, provider, snapshot, base, issue)
+            evaluate_locked(asked, provider, snapshot, base, original, case_root)
 
 
-def evaluate(asked, provider, issue, base, original):
+def evaluate_locked(asked, provider, issue, base, original, case_root):
     # Resume independent checks only for the identical committed change and evidence.
     inputs = [asked.write, base, git("rev-parse", "HEAD"), str(original), issue.read_text(),
               [(name, pathlib.Path(name).read_text()) for name in asked.evidence]]
-    digest = reader_key(*inputs)
+    digest = reader_key("public", *inputs) if asked.public else reader_key(*inputs)
     pending = ROOT / git("rev-parse", "--git-common-dir") / f"pending-checks-{digest}"
     reports = json.loads(pending.read_text()) if pending.exists() else {}
 
@@ -574,7 +635,7 @@ def evaluate(asked, provider, issue, base, original):
         # An issue can be filed past standards-issue.sh, from a project or by hand: none is begun
         # before it has passed.
         check(lib / "overfit.py", str(issue))
-        root = unseen_folder(asked.cases_from)
+        root = case_root(asked.cases_from)
         for kind in (asked.plan,) if asked.plan else ("texts", "scripts"):
             scripts = kind == "scripts"
             folder = scope(root, issue, base, scripts)
@@ -586,6 +647,28 @@ def evaluate(asked, provider, issue, base, original):
             overfit.no_verdict("the assignment changed during preparation; prepare the new version")
         print("WRITTEN — they are not to be read")
         return
+    changed = git("diff", "--no-renames", "--name-only", "-z", base, "HEAD").split("\0")
+    of_texts = any(TEXTS.match(name) for name in changed)
+    measured = of_texts or any(SCRIPTS.search(name) for name in changed)
+    if measured:
+        of_scripts = not of_texts
+        folder = scope(case_root(), issue, base, of_scripts)
+        source = scope(case_root(asked.cases_from), issue, base, of_scripts)
+        key = hashlib.sha256((base + git("rev-parse", "HEAD") + issue.read_text()).encode()).hexdigest()
+        retry = source / f"{issue.stem}.{key}.interrupted"
+        name = retry.read_text() if retry.is_file() else ""
+        if source != folder and not name.startswith("quota "):
+            overfit.no_verdict("provider transfer requires confirmed quota exhaustion")
+        name = name.removeprefix("quota ")
+        if retry.exists():
+            if retry.is_symlink() or pathlib.Path(name).name != name or not name.startswith(issue.stem + "."):
+                overfit.no_verdict("invalid interrupted set")
+            kept = source / name
+            if (not kept.is_file() or kept.is_symlink() or not kept.with_suffix(".spent").exists()
+                    or kept.name.endswith(".scripts.json") != of_scripts):
+                overfit.no_verdict("cannot recover the interrupted set")
+        else:
+            kept = set_of(source, issue, of_scripts)
     with tempfile.NamedTemporaryFile("w", suffix=".md") as later:
         later.write(STILL_TO_RUN)
         later.flush()
@@ -595,13 +678,7 @@ def evaluate(asked, provider, issue, base, original):
         diff.flush()
         check(lib / "overfit.py", str(issue), diff.name)
     check(HERE / "linked.py", "--base", base)
-    changed = git("diff", "--no-renames", "--name-only", "-z", base, "HEAD").split("\0")
-    of_texts = any(TEXTS.match(name) for name in changed)
-    if of_texts or any(SCRIPTS.search(name) for name in changed):
-        of_scripts = not of_texts
-        folder = scope(unseen_folder(), issue, base, of_scripts)
-        source = scope(unseen_folder(asked.cases_from), issue, base, of_scripts)
-        kept = set_of(source, issue, of_scripts)
+    if measured:
         begun = int(git("log", "--reverse", "--format=%at", f"{base}..HEAD").splitlines()[0])
         ran_before = any(marker.with_suffix(".json").is_file() and not marker.is_symlink()
                          for marker in source.glob("*.spent"))
@@ -611,18 +688,9 @@ def evaluate(asked, provider, issue, base, original):
         if late and not ran_before and could_be_written:
             kind = "scripts" if of_scripts else "texts"
             overfit.no_verdict(f"no prewritten {kind} cases for this change: unseen.py "
-                               f"--write {asked.issue} --plan {kind}, then redo it from its base")
-        # A failed comparison has no verdict. Transfer only its inputs, never partial grades.
-        key = hashlib.sha256((base + git("rev-parse", "HEAD") + issue.read_text()).encode()).hexdigest()
-        retry = source / f"{issue.stem}.{key}.interrupted"
-        if asked.cases_from and retry.exists():
-            name = retry.read_text()
-            if pathlib.Path(name).name != name or not name.startswith(issue.stem + "."):
-                overfit.no_verdict("invalid interrupted set")
-            kept = source / name
-            if (not kept.is_file() or kept.is_symlink() or not kept.with_suffix(".spent").exists()
-                    or kept.name.endswith(".scripts.json") != of_scripts):
-                overfit.no_verdict("cannot recover the interrupted set")
+                               f"--write {'' if asked.public else '--private-inputs '}"
+                               f"{asked.issue} "
+                               f"--plan {kind}, then redo it from its base")
         if kept and (source != folder or kept.with_suffix(".spent").exists()):
             folder.mkdir(parents=True, exist_ok=True)
             end = ".scripts.json" if of_scripts else ".json"
@@ -642,8 +710,10 @@ def evaluate(asked, provider, issue, base, original):
         try:
             old, new = of_scripts_right(kept, base) if of_scripts \
                 else of_texts_right(kept, issue, base, shorter)
-        except overfit.NoVerdict:
-            (folder / retry.name).write_text(kept.name)
+        except overfit.NoVerdict as error:
+            (folder / retry.name).write_text(("quota " if error.quota else "") + kept.name)
+            if not error.quota:
+                raise
             print("On quota exhaustion restart both sides with --provider <available client> "
                   f"--cases-from {provider}. No verdicts carry over.", file=sys.stderr)
             raise
@@ -659,8 +729,7 @@ def evaluate(asked, provider, issue, base, original):
     tree = git("rev-parse", "HEAD^{tree}")
     if git("rev-parse", "HEAD") != inputs[2] or git("status", "--porcelain"):
         overfit.no_verdict("the checkout moved during comparison")
-    if issue.read_bytes() != original.read_bytes():
-        overfit.no_verdict("the assignment changed during comparison")
+    # The receipt binds the tested snapshot. A later edit is a different task input.
     receipt = f"{original}\nprovider={provider}\n"
     (passed / provider).mkdir(exist_ok=True)
     (passed / provider / tree).write_text(receipt)
