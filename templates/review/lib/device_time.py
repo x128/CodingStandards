@@ -1,5 +1,6 @@
 """Bound device operations and gaps in a device test stream, never the build or the whole suite."""
 from collections import defaultdict
+from contextlib import ExitStack
 import json
 import math
 import os
@@ -154,26 +155,44 @@ class LaunchFailures:
             self.streak = self.streak + 1 if failed else 0
 
 
-def lost_stdout(child):
+def start_xctest(args, resources):
+    """Two opens of one FIFO preserve write order and distinguish stdout from stderr."""
+    import ctypes
+
+    # Darwin sys/proc_info.h: proc_fileinfo starts with open flags and status.
+    proc_pidfdinfo = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidfdinfo
+    PROC_PIDFDVNODEINFO = 1
+    PROC_FP_SHARED = 1
+    info = (ctypes.c_uint32 * 1024)()
+    with tempfile.TemporaryDirectory() as directory:
+        path = os.path.join(directory, "output")
+        os.mkfifo(path)
+        reader = resources.enter_context(os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb", 0))
+        stdout = resources.enter_context(open(path, "wb", buffering=0))
+        stderr = resources.enter_context(open(path, "wb", buffering=0))
+
+    def lost_stdout():
+        # stderr alone can keep the FIFO alive. The original stdout stream ends when
+        # all copies of its writer, including inherited or duplicated ones, close.
+        if stdout.closed:
+            return True
+        size = proc_pidfdinfo(os.getpid(), stdout.fileno(), PROC_PIDFDVNODEINFO,
+                              info, ctypes.sizeof(info))
+        if size >= 8 and not info[1] & PROC_FP_SHARED:
+            stdout.close()
+        return stdout.closed
+
+    child = subprocess.Popen(args, start_new_session=True, stdout=stdout, stderr=stderr)
+    stderr.close()
+    child.stdout = reader
+    return child, lost_stdout
+
+
+def lost_linux_stdout(child):
     """Check the original XCTest pipe, even if a worker redirected stderr."""
     pid = child.pid
     fd = child.stdout.fileno()
     try:
-        if sys.platform == "darwin":
-            def fields(*args):
-                return subprocess.check_output(["/usr/sbin/lsof", "-a", *args],
-                                               stderr=subprocess.DEVNULL, timeout=1).splitlines()
-
-            if not hasattr(child, "output_pipe"):
-                lines = fields("-p", str(os.getpid()), "-d", str(fd), "-Fd")
-                child.output_pipe = next((line[1:] for line in lines if line.startswith(b"d0x")), None)
-            if not child.output_pipe:
-                return False
-            lines = fields("-g", str(pid), "-d", "1,2", "-Ffn")
-            writer = b"n->" + child.output_pipe
-            # A writer on stderr alone keeps the pipe alive after stdout closed.
-            return writer in lines and not any(a == b"f1" and b == writer
-                                               for a, b in zip(lines, lines[1:]))
         pipe = os.readlink(f"/proc/self/fd/{fd}")
         if not pipe.startswith("pipe:"):
             return False
@@ -186,11 +205,16 @@ def lost_stdout(child):
             except FileNotFoundError:
                 continue
         return True
-    except (OSError, subprocess.SubprocessError):
+    except OSError:
         return False
 
 
 def run(device, args):
+    with ExitStack() as resources:
+        return run_command(device, args, resources)
+
+
+def run_command(device, args, resources):
     report = None
     if args[0] == "--junit":
         report, args = args[1], args[2:]
@@ -271,16 +295,23 @@ def run(device, args):
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGALRM):
         signal.signal(sig, stop)
 
-    # One pipe preserves the write order of XCTest starts, diagnostics and results.
-    errors = subprocess.PIPE if android else subprocess.STDOUT
-    child = subprocess.Popen(args, start_new_session=True,
-                             stdout=subprocess.PIPE if tests else None,
-                             stderr=errors if tests else None)
+    if tests and not android and sys.platform == "darwin":
+        child, lost_stdout = start_xctest(args, resources)
+    else:
+        errors = subprocess.PIPE if android else subprocess.STDOUT
+        child = subprocess.Popen(args, start_new_session=True,
+                                 stdout=subprocess.PIPE if tests else None,
+                                 stderr=errors if tests else None)
+        for pipe in (child.stdout, child.stderr):
+            if pipe is not None:
+                resources.enter_context(pipe)
+
+        def lost_stdout():
+            return lost_linux_stdout(child)
     try:
         until = time.monotonic() + limit
         active = defaultdict(list)
-        probe_interval = min(5, limit / 5)
-        probe_at = None
+        next_linux_probe = 0
         case_limit = seconds("DEVICE_CASE_TIMEOUT", 1800) if tests else None
         launches = LaunchFailures(bool(os.environ.get("E2E_LAUNCH_FAILURE")))
         fragments = defaultdict(bytes)
@@ -360,18 +391,16 @@ def run(device, args):
                         return finish(result)
                     except subprocess.TimeoutExpired:
                         pass
-                if not active:
-                    probe_at = None
-                elif not android:
+                # Check the inherited writer on the same event-loop turn as each read.
+                # Only the Linux fallback has to enumerate processes.
+                if active and not android:
                     now = time.monotonic()
-                    if probe_at is None:
-                        probe_at = now + probe_interval
-                    elif now >= probe_at:
-                        if lost_stdout(child):
+                    if sys.platform == "darwin" or now >= next_linux_probe:
+                        if lost_stdout():
                             phase = "lost test output"
                             active.clear()
                             until = now + limit
-                        probe_at = now + probe_interval
+                        next_linux_probe = now + min(5, limit / 5)
                 if active and time.monotonic() - min(t[0] for t in active.values()) >= case_limit:
                     return timeout("missing test result", case_limit)
                 if not active and time.monotonic() >= until:

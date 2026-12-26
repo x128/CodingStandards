@@ -2308,7 +2308,8 @@ if os.environ["STREAM"] == "child":
 if os.environ["STREAM"] == "lost":
     print("Test Case 'Demo.active' started.", flush=True)
     os.close(1)
-    time.sleep(8)
+    # A probe delayed by a second idle interval would accept this late exit.
+    time.sleep(1.7)
     sys.exit(65)
 if os.environ["STREAM"] in ("stale", "burst-stale"):
     for i in range(3):
