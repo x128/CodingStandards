@@ -484,24 +484,16 @@ def why_wrong(folder, issue, *, local=False):
     """Reuse only matching categories for the latest run, never an older interrupted set."""
     # Preparation folders already separate the brief, base, provider and type of run.
     # A different worktree may have started or resumed a different revision more recently.
-    if any(folder.glob("*.current")):
-        pointer = folder / (git("rev-parse", "HEAD") + ".current")
-        if not pointer.is_file():
-            overfit.no_verdict("no trial records for this revision")
-        name = pointer.read_text()
-        if name == "scripts":
-            overfit.no_verdict("script comparisons have no trial records to diagnose")
-        if (pathlib.Path(name).name != name or not name.startswith(issue.stem + ".")
-                or not name.endswith(".json")):
-            overfit.no_verdict("invalid current run")
-        current = folder / name
-    else:
-        # A single older set has no competing attempt. Never guess between older runs.
-        runs = {p.with_suffix(".json") for suffix in ("*.records", "*.spent")
-                for p in folder.glob(suffix) if p.name.startswith(issue.stem + ".")}
-        if len(runs) != 1:
-            overfit.no_verdict("no unique trial records for this issue")
-        current, = runs
+    pointer = folder / (git("rev-parse", "HEAD") + ".current")
+    if not pointer.is_file():
+        overfit.no_verdict("no trial records for this revision")
+    name = pointer.read_text()
+    if name == "scripts":
+        overfit.no_verdict("script comparisons have no trial records to diagnose")
+    if (pathlib.Path(name).name != name or not name.startswith(issue.stem + ".")
+            or not name.endswith(".json")):
+        overfit.no_verdict("invalid current run")
+    current = folder / name
     if not current.is_file() or not current.with_suffix(".records").is_dir():
         overfit.no_verdict("missing trial records for the latest run")
     saved = current.with_suffix(".diagnoses")

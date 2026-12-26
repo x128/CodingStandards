@@ -58,7 +58,8 @@ def diagnosis_session(folder, model, stop=False, local=False):
             overfit.no_verdict("interrupted")
         return "codex", {"why": "the grade"}
 
-    with patch.dict(os.environ, EVAL_MODEL=model, EVAL_PROVIDER="codex"), \
+    with patch.object(unseen, "git", return_value="base"), \
+            patch.dict(os.environ, EVAL_MODEL=model, EVAL_PROVIDER="codex"), \
             patch.object(overfit, "model", side_effect=answer), \
             patch("sys.stdout", io.StringIO()) as out, patch("sys.stderr", io.StringIO()):
         try:
@@ -284,6 +285,7 @@ class Evaluations(unittest.TestCase):
         folder = unseen.scope(self.root / "public", issue, "base", False)
         folder.mkdir(parents=True)
         cases = folder / "sample.public.01.json"
+        (folder / "base.current").write_text(cases.name)
         cases.write_text('[{"id":"one","say":"fixture"}]')
         records = cases.with_suffix(".records")
         records.mkdir()
@@ -334,6 +336,7 @@ class Evaluations(unittest.TestCase):
             self.assertEqual(model.call_count, 2)
             newer = folder / "sample.public.02.json"
             newer.write_text(cases.read_text())
+            (folder / "base.current").write_text(newer.name)
             newer.with_suffix(".records").mkdir()
             for f in records.iterdir():
                 (newer.with_suffix(".records") / f.name).write_text(f.read_text())
@@ -364,6 +367,7 @@ class Evaluations(unittest.TestCase):
         issue.write_text("synthetic")
         folder = unseen.scope(self.root, issue, "base", False)
         folder.mkdir(parents=True)
+        (folder / "base.current").write_text("brief.run.json")
         (folder / "brief.run.json").write_text('[{"id":"a"},{"id":"b"}]')
         records = folder / "brief.run.records"
         records.mkdir()
@@ -388,6 +392,7 @@ class Evaluations(unittest.TestCase):
 
             for item in folder.glob("brief.run.*"):
                 item.rename(self.root / item.name)
+            (folder / "base.current").unlink()
             folder.rmdir()
             with patch("sys.argv", argv), self.assertRaises(overfit.NoVerdict):
                 unseen.main()
@@ -403,6 +408,7 @@ class Evaluations(unittest.TestCase):
                 return pool.submit(diagnosis_session, self.root, *args).result(timeout=30)
 
         (self.root / "brief.md").write_text("fixture")
+        (self.root / "base.current").write_text("brief.run.json")
         (self.root / "brief.run.json").write_text('[{"id":"a"},{"id":"b"}]')
         folder = self.root / "brief.run.records"
         folder.mkdir()
@@ -426,6 +432,7 @@ class Evaluations(unittest.TestCase):
 
         brief = self.root / "brief.md"
         brief.write_text("fixture")
+        (self.root / "base.current").write_text("brief.run.json")
         (self.root / "brief.run.json").write_text('[{"id":"a"}]')
         folder = self.root / "brief.run.records"
         folder.mkdir()
@@ -439,7 +446,8 @@ class Evaluations(unittest.TestCase):
                 self.assertEqual(other, (["second"], "a: the grade\n"))
                 return "codex", {"why": "the case"}
 
-            with patch.dict(os.environ, EVAL_MODEL="first", EVAL_PROVIDER="codex"), \
+            with patch.object(unseen, "git", return_value="base"), \
+                    patch.dict(os.environ, EVAL_MODEL="first", EVAL_PROVIDER="codex"), \
                     patch.object(overfit, "model", side_effect=concurrent):
                 unseen.why_wrong(self.root, brief)
             for name, why in [("first", "the case"), ("second", "the grade")]:
@@ -469,6 +477,20 @@ class Evaluations(unittest.TestCase):
             (self.root / "brief.second.json").unlink()
             with self.assertRaises(overfit.NoVerdict):
                 unseen.why_wrong(self.root, brief)
+
+    def test_only_old_set_must_not_trigger_a_request(self):
+        import unseen
+        brief = self.root / "brief.md"
+        brief.write_text("fixture")
+        (self.root / "brief.run.json").write_text('[{"id":"a"}]')
+        folder = self.root / "brief.run.records"
+        folder.mkdir()
+        for n in range(1, 4):
+            (folder / f"a.HEAD.{n}.jsonl").write_text('{"type":"verdict","verdict":"wrong"}')
+        with patch.object(unseen, "git", return_value="new"), \
+                patch.object(overfit, "model", side_effect=AssertionError("sent old records")), \
+                self.assertRaises(overfit.NoVerdict):
+            unseen.why_wrong(self.root, brief)
 
     def test_overlapping_preparations(self):
         import fcntl
