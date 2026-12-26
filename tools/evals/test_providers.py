@@ -256,6 +256,43 @@ class Evaluations(unittest.TestCase):
                 unseen.main()
             self.assertFalse(dispatch.call_args.args[0].public)
 
+    def test_overlapping_preparations(self):
+        import fcntl
+        import unseen
+
+        def prepare(task, *plan):
+            with patch("sys.argv", ["unseen", "--write", str(task), *plan]):
+                unseen.main()
+
+        first, other = (self.root / (name + ".public.json") for name in ("one", "two"))
+        for task in first, other:
+            task.write_text(json.dumps(dict(cause=task.stem, behaviour="b", criteria="c")))
+        # Try competing requests while the first worker holds its lock, without sleeping.
+        lock = fcntl.flock
+
+        def interrupt(*args):
+            self.assertEqual(texts.call_count, 1, "duplicate preparation entered the writer")
+            for plan in ([], ["--plan", "texts"], ["--plan", "scripts"]):
+                with self.assertRaises(BlockingIOError):
+                    prepare(first, *plan)
+            prepare(other, "--plan", "scripts")
+            raise InterruptedError
+
+        with patch.object(unseen, "ROOT", self.root), patch.object(unseen, "git", return_value="."), \
+                patch.object(unseen, "unseen_folder", return_value=self.root), \
+                patch.object(fcntl, "flock", lambda fd, op: lock(fd, op | fcntl.LOCK_NB)), \
+                patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")), \
+                patch.object(unseen, "unseen_cases", side_effect=interrupt) as texts, \
+                patch.object(unseen, "unseen_situations", return_value=[]) as scripts:
+            with self.assertRaises(InterruptedError):
+                prepare(first, "--plan", "texts")
+            texts.side_effect = None
+            texts.return_value = []
+            prepare(first, "--plan", "texts")
+            prepare(first, "--plan", "scripts")
+            prepare(first)
+            self.assertEqual((texts.call_count, scripts.call_count), (2, 2))
+
     def test_interrupted_comparison(self):
         import unseen
         brief = self.root / "sample.public.json"
