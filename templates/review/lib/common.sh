@@ -4234,7 +4234,7 @@ ios_ticket() {
     jq -n --argjson pid "$$" --arg started "$started" --arg root "$PWD" --argjson sim "$2" \
       '{pid:$pid,pid_started:$started,root:$root,simulator:$sim}' >"$tmp" &&
     mv "$tmp" "$1" && return 0
-  rm -f "$tmp"
+  rm -f "$tmp" 2>/dev/null
   return 1
 }
 
@@ -4249,7 +4249,8 @@ hold_take() {
   local lock="$HOLD_PLACE/$1.lock" waited=0 holder held_by now announced=""
   HOLD_SAID=""
   HOLD_WAITED=0
-  mkdir -p "$HOLD_PLACE" 2>/dev/null
+  mkdir -p "$HOLD_PLACE" 2>/dev/null ||
+    { HOLD_SAID="$platform: the hold cannot be made at $lock"; return 1; }
   local queued transfer="" checkout=null
   if [ "$kind" = agent ]; then
     checkout="$(python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" checkout)" ||

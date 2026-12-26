@@ -416,15 +416,21 @@ for platform in $PLATFORMS; do
   held_before=no
   hold_is_this_copys_check "$(hold_holder "$(lock_of "$platform")")" && held_before=yes
   WAITING="$(record_of "$platform" waiting "$$")"
+  registered=yes
   if [ "$platform" = ios ]; then
-    ios_ticket "$WAITING" false || { for given in $taken; do give_back "$given"; done; exit 1; }
+    ios_ticket "$WAITING" false || registered=no
   else
-    ! mkdir -p "$HOLD_PLACE" 2>/dev/null || \
+    { mkdir -p "$HOLD_PLACE" 2>/dev/null &&
       jq -n --argjson pid "$$" --arg started "$PID_STARTED" --arg root "$(pwd)" \
-        '{pid: $pid, pid_started: $started, root: $root}' >"$WAITING"
+        '{pid: $pid, pid_started: $started, root: $root}' >"$WAITING"; } || registered=no
   fi
-  hold_take "$platform" "$WHO" agent $((MINUTES * 60)) "$E2E_WAIT"
-  code=$?
+  if [ "$registered" = yes ]; then
+    hold_take "$platform" "$WHO" agent $((MINUTES * 60)) "$E2E_WAIT"
+    code=$?
+  else
+    HOLD_SAID="$platform: the hold cannot be made at $(lock_of "$platform")"
+    code=1
+  fi
   rm -f "$WAITING" 2>/dev/null
   if [ "$code" -ne 0 ]; then
     echo "$HOLD_SAID" >&2
