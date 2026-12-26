@@ -137,6 +137,10 @@ esac
 TASK_ID="$(jq -r '.id' "$TASK_FILE")"
 [ -n "$TASK_ID" ] && [ "$TASK_ID" != "null" ] || { echo "task file has no .id" >&2; exit 1; }
 
+if [ -z "$RUN_DIR" ]; then
+  warn_criteria "$TASK_FILE"
+fi
+
 # What the merges of earlier tasks still owe — checks that /qa put off until after them —
 # is said at every landing and stops none (common.sh).
 say_after_merge_unsettled "$CONFIG"
@@ -238,7 +242,7 @@ fi
 #    /qa runs on the pull request after this commit, and publish.sh checks both.
 # ---------------------------------------------------------------------------
 
-CRITERIA_COUNT="$(jq '.exit_criteria | length' "$TASK_FILE")"
+TASK_AT_CHECK="$(sha256_stdin <"$TASK_FILE")" || refuse 7 "cannot read task"
 if [ -n "$RUN_DIR" ]; then
   criteria_verified "$TASK_FILE"
   qa_failures_proven "$RUN_DIR" "$TASK_ID"
@@ -679,6 +683,21 @@ if [ "$GATES_EXIT" -ne 0 ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# The last check before local delivery sees the work being offered, including new files.
+if [ -n "$RUN_DIR" ] && jq -e "$JQ_CRITERION"'
+  any(.exit_criteria[]; criterion == "proof" or criterion == "deferred")' "$TASK_FILE" >/dev/null; then
+  LOCAL_RECORDS=("$TASK_FILE" "$GATES_FILE")
+  QA_REPORT="$(qa_records_of "$TASK_ID" | jq -r 'last.run // empty')"
+  if [ -n "$QA_REPORT" ] && [ -s "$QA_REPORT/report.md" ]; then
+    LOCAL_RECORDS+=("$QA_REPORT/report.md")
+  fi
+  python3 "$LIB_DIR/as-asked.py" "${LOCAL_RECORDS[@]}" --worktree "${TO_COMMIT[@]}" ||
+    refuse 7 "criterion not independently confirmed; resolve the reason above"
+  [ "$(tree_fingerprint)" = "$CURRENT_FINGERPRINT" ] || refuse 7 "work changed during review"
+  criteria_verified "$TASK_FILE"
+fi
+[ "$TASK_AT_CHECK" = "$(sha256_stdin <"$TASK_FILE")" ] || refuse 7 "task changed during landing"
+
 # 9. Landing is explicitly delegated.
 # ---------------------------------------------------------------------------
 
@@ -721,9 +740,9 @@ else
   FINDING_COUNT="$(jq '.verdicts | length' "$RUN_DIR/verdicts.json")"
   COMMIT_BODY="$(printf 'Task-Id: %s\nGates: %s\n'\
 'Findings: %s reviewed, %s rejected, 0 outstanding at %s+\n'\
-'Exit-Criteria: %s verified\nReview-Run: %s (local)\n' \
+'%s\nReview-Run: %s (local)\n' \
     "$TASK_ID" "$GATES_TRAILER" "$FINDING_COUNT" "$REJECTED_COUNT" "$THRESHOLD" \
-    "$CRITERIA_COUNT" "$(basename "$RUN_DIR")")"
+    "$(criteria_summary "$TASK_FILE")" "$(basename "$RUN_DIR")")"
   [ -z "$(standards_version)" ] || COMMIT_BODY="$COMMIT_BODY
 Standards: $(standards_version)"
 fi
