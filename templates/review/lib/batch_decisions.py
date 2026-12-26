@@ -37,7 +37,7 @@ def decisions(tasks, failures, followups):
         if (owner not in ready or failure.get("head") != task["head"]
                 or not named(test)):
             reasons[owner].append(f"unverified: {test}")
-        elif failure.get("critical") is True:
+        elif failure.get("critical") is True and named(failure.get("reason")):
             repair.add(owner)
             reasons[owner].append(f"critical: {test}")
         elif not (failure.get("critical") is False and named(failure.get("reason"))
@@ -48,20 +48,44 @@ def decisions(tasks, failures, followups):
                   and test in followups[target].get("acceptance", [])):
             reasons[owner].append(f"unresolved: {test}")
 
-    ready = {key for key in ready if not reasons[key]}
-    while True:
-        held = {key for key in ready if not set(tasks[key].get("depends", [])) <= ready}
-        if not held:
+    pending = {key for key in ready if not reasons[key]}
+    ready = set()
+    while pending:
+        available = {key for key in pending if set(tasks[key].get("depends", [])) <= ready}
+        if not available:
+            for key in pending:
+                reasons[key].append("dependency not ready")
             break
-        for key in held:
-            reasons[key].append("dependency not ready")
-        ready -= held
+        ready.update(available)
+        pending -= available
     return {key: dict(action="repair" if key in repair else "review" if key in ready else "hold",
                       reasons=reasons[key]) for key in tasks}
 
 
 def receipt(root, task):
     return root / hashlib.sha256(task.encode()).hexdigest()
+
+
+def current(root, task):
+    path = receipt(root, task)
+    if not path.exists():
+        return None
+    result = json.loads(path.read_text())
+    if result["action"] != "review":
+        return result
+    pending = list(result.get("depends", {}).items())
+    seen = set()
+    while pending:
+        key, expected = pending.pop()
+        if (key, expected) in seen:
+            continue
+        seen.add((key, expected))
+        path = receipt(root, key)
+        parent = json.loads(path.read_text()) if path.exists() else None
+        if not parent or parent["action"] != "review" or parent["head"] != expected:
+            return dict(result, action="hold", reasons=["dependency changed: " + key])
+        pending.extend(parent.get("depends", {}).items())
+    return result
 
 
 def record(root, report):
@@ -78,6 +102,7 @@ def record(root, report):
         path = receipt(root, task)
         if path.exists():
             previous = json.loads(path.read_text())
+            details.setdefault("depends", list(previous.get("depends", {})))
             for row in previous["failures"]:
                 test = row.get("test")
                 if named(test) and (test in details.get("rechecked", [])
@@ -89,7 +114,10 @@ def record(root, report):
     result = decisions(tasks, failures, report["followups"])
     for task, decision in result.items():
         rows = by_task[task]
-        data = dict(task=task, head=report["tasks"][task]["head"], failures=rows, **decision)
+        dependencies = {key: tasks.get(key, {}).get("head")
+                        for key in tasks[task].get("depends", [])}
+        data = dict(task=task, head=tasks[task]["head"], depends=dependencies,
+                    failures=rows, **decision)
         with tempfile.NamedTemporaryFile(mode="w", dir=root, delete=False) as out:
             json.dump(data, out)
         os.replace(out.name, receipt(root, task))
@@ -103,7 +131,6 @@ if __name__ == "__main__":
         with open(key) as source:
             record(root, json.load(source))
     elif command == "read":
-        path = receipt(root, key)
-        print(path.read_text() if path.exists() else "null")
+        print(json.dumps(current(root, key)))
     else:
         sys.exit("unknown batch command")

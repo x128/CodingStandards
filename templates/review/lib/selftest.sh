@@ -966,6 +966,14 @@ decide '.tasks.B.links=[]' 'repair hold review hold'
 decide '.tasks.C.tested="old"' 'repair review hold hold'
 decide '.tasks.A.rechecked=[] | .failures=[]' 'hold review review hold'
 decide '.failures=[]' 'review review review review'
+decide 'del(.failures[0].reason)' 'hold review review hold'
+decide '.failures=[] | .tasks.A.depends=["X"]' 'hold review review hold'
+decide '.failures=[] | .tasks.A.depends=[]' 'review review review review'
+decide '.tasks={A:.tasks.A} | .failures=[.failures[0]]' 'repair'
+joint_result X | jq -e '.action=="hold"'
+joint_result C | jq -e '.action=="review"'
+decide '.tasks={A:.tasks.A} | .failures=[] | .tasks.A.head="new" | .tasks.A.tested="new"' 'review'
+joint_result X | jq -e '.action=="hold"'
 ) >"$WORK/joint.log" 2>&1
 check "joint decisions isolate critical failures and retain shared fixes" 0 \
   "repair review review hold" $? "$WORK/joint.log"
