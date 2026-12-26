@@ -2297,6 +2297,8 @@ import os, time
 
 for i, kind in enumerate(os.environ["STREAM"]):
     name = f"-[Demo test{i}]"
+    if kind == "O":
+        name = f"Demo.test user's settings {i}"
     if kind in ("P", "F"):
         state = "passed" if kind == "P" else "failed"
         print(f"Test Case '{name}' {state} (0.03 seconds).", flush=True)
@@ -2350,7 +2352,7 @@ test_stream NLNN
 check "three failed launches stop the runner" 75 "DEMO: device unavailable" $? "$WORK/stream"
 says "the caller receives the device and cause" "app launch failures" "$WORK/launch-NLNN"
 never_says "a fourth test is not counted" "test3" "$WORK/launch-NLNN"
-test_stream RRR
+test_stream ROR
 check "quoted results cannot mask launch failures" 75 "DEMO: device unavailable" $? "$WORK/stream"
 test_stream UVU
 check "worker launch diagnostics count once per test" 75 "DEMO: device unavailable" $? "$WORK/stream"
