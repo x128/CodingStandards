@@ -2461,6 +2461,32 @@ STUB
   echo preserved
 ) >"$WORK/legacy-check.log" 2>&1
 check "hidden destinations preserve status and both output streams" 0 "preserved" $? "$WORK/legacy-check.log"
+# A worker number is not a device, and a single label cannot identify an entire streak.
+(
+  base="$WORK/multi"
+  for mode in all partial worker; do
+    rm -f "$base.launch-failure"
+    {
+      echo "E2E iOS destination: iOS candidates: A, B"
+      echo "Testing started on 'B'"
+      echo "Testing started on 'A'"
+      for n in 1 2 3; do
+        prefix="[device B] "
+        if [ "$mode" = worker ]; then prefix="[worker B] "; fi
+        if [ "$mode" = partial ] && [ "$n" = 2 ]; then prefix=""; fi
+        echo "${prefix}Test Case '-[Example t$n]' started."
+        echo "${prefix}error: -[Example t$n] : Failed to launch application"
+        echo "${prefix}Test Case '-[Example t$n]' failed (0.03 seconds)."
+      done
+    } >"$base.log"
+    python3 -B "$LIB_DIR/watch_ios.py" 0 "$base" "" 0 || exit 1
+    expected="iOS candidates: A, B"
+    if [ "$mode" = all ]; then expected=B; fi
+    grep -q "^$expected: device unavailable" "$base.launch-failure" || exit 1
+  done
+  echo "checked all, partial and worker labels"
+) >"$WORK/multi-check.log" 2>&1
+check "only consistent device labels resolve the failing destination" 0 "checked all, partial and worker labels" $? "$WORK/multi-check.log"
 # An installed harness can call xcodebuild directly, then block reading the result bundle.
 (
   base="$WORK/direct"

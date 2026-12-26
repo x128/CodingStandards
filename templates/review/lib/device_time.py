@@ -93,6 +93,8 @@ class LaunchFailures:
         self.kinds = {}
         self.completed = [] if record else None
         self.streak = 0
+        self.attributed = 0
+        self.device_labels = {}
         self.last_worker = None
 
     def active(self, worker, name):
@@ -114,6 +116,8 @@ class LaunchFailures:
                 break
             if prefix.re is self.worker and b"/" not in prefix[0]:
                 worker = prefix[0].strip().lower()
+                if worker.startswith(b"[device"):
+                    self.device_labels[worker] = prefix[0].strip()
             line = line[prefix.end():]
         event = self.outcome.match(line)
         if not event:
@@ -140,6 +144,10 @@ class LaunchFailures:
             worker = worker or (key and key[0])
             if worker and self.last_worker and self.last_worker != worker:
                 self.streak = 0
+            if not self.streak or not failed or not worker:
+                self.attributed = 0
+            if failed and worker:
+                self.attributed += 1
             self.last_worker = (worker or self.last_worker) if failed else None
             if self.completed is not None:
                 self.completed.append((name.decode(errors="replace"), state.decode(), failed))

@@ -44,12 +44,32 @@ def device_name(spec):
     return fields.get("id") or fields.get("name")
 
 
+def failure_device(device, target, worker):
+    if device:
+        return device
+    if worker:
+        match = re.fullmatch(rb"\[device[- :#]+([\w.-]+)\]", worker, re.I)
+        if match:
+            name = match[1].decode()
+            if name.lower() == "unknown":
+                return target or "iOS (unknown device, configure E2E_IOS_TARGETED)"
+            if target and target.startswith("iOS candidates: "):
+                options = target.partition(": ")[2].split(", ")
+                matches = [option for option in options if option.lower() == name.lower()]
+                if len(matches) == 1:
+                    return matches[0]
+            elif not target:
+                return name
+    return target or "iOS (unknown device, configure E2E_IOS_TARGETED)"
+
+
 def watch(parent, pid, base, device, timeout):
     deadline = time.monotonic() + timeout if timeout else None
     marker = base.with_suffix(".launch-failure")
     running = base.with_suffix(".go")
     cases = LaunchFailures(record=True)
     target = None
+    candidates = None
     incomplete = b""
     with base.with_suffix(".log").open("rb") as stream:
         while os.getppid() == parent and parent != 1:
@@ -62,6 +82,8 @@ def watch(parent, pid, base, device, timeout):
                 if (b"-destination" in line or b"Testing started on" in line
                         or line.startswith(b"E2E iOS destination: ")):
                     selected = destination(line)
+                    if selected is not None and not line.strip().startswith(b"Testing started on "):
+                        candidates = selected if selected.startswith("iOS candidates: ") else None
                     if selected is not None and (not selected or selected != target
                                                  or selected.startswith("iOS candidates: ")):
                         target = selected
@@ -71,7 +93,8 @@ def watch(parent, pid, base, device, timeout):
                 cases.observe(line)
                 if cases.streak >= cases.limit:
                     try:
-                        label = device or target or "iOS (unknown device, configure E2E_IOS_TARGETED)"
+                        worker = cases.device_labels.get(cases.last_worker) if cases.attributed == cases.limit else None
+                        label = failure_device(device, candidates or target, worker)
                         save_interruption(marker, label, cases.reason(), cases.completed)
                     except FileExistsError:
                         pass  # The timed runner supplied its own device ID and results.
