@@ -65,7 +65,7 @@ class LaunchFailures:
     problem = re.compile(
         rb"(?:Application " + app + rb" does not have a process ID|"
         rb"(?:Failed|Unable) to launch (?:the )?app(?:lication)?(?: " + app + rb")?|"
-        rb"Timed out waiting for (?:the )?application to launch)"
+        rb"Timed out waiting for (?:the )?application(?: " + app + rb")? to launch)"
         rb"(?:[.:] .*|[.:])?", re.I)
 
     timestamp = re.compile(
@@ -77,7 +77,7 @@ class LaunchFailures:
 
     def __init__(self):
         self.kinds = {}
-        self.completed = []
+        self.completed = [] if os.environ.get("E2E_LAUNCH_FAILURE") else None
         self.streak = 0
 
     def observe(self, line):
@@ -107,7 +107,8 @@ class LaunchFailures:
             # Even without a start event, a completion breaks an unproven streak.
             launch = self.kinds.pop(name, None)
             failed = state == b"failed" and launch is True
-            self.completed.append((name.decode(errors="replace"), state.decode(), failed))
+            if self.completed is not None:
+                self.completed.append((name.decode(errors="replace"), state.decode(), failed))
             self.streak = self.streak + 1 if failed else 0
 
 

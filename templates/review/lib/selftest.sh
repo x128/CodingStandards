@@ -2315,6 +2315,8 @@ for i, kind in enumerate(os.environ["STREAM"]):
         reason = "Failed to launch app extension"
     if kind == "L":
         reason = "Failed to launch application 'example.demo'"
+    if kind == "Y":
+        reason = "Timed out waiting for application 'org.test.demo' to launch"
     if kind == "V":
         print(f"[worker 3] 12:34:56 error: {name} : Failed to launch application org.test.demo")
         print(f"[worker 3] [1/2] 12:34:56 Test Case '{name}' failed (0.03 seconds).", flush=True)
@@ -2355,7 +2357,7 @@ says "the caller receives the device and cause" "app launch failures" "$WORK/lau
 never_says "a fourth test is not counted" "test3" "$WORK/launch-NLNN"
 test_stream ROR
 check "quoted results cannot mask launch failures" 75 "DEMO: device unavailable" $? "$WORK/stream"
-test_stream UVU
+test_stream UVY
 check "worker launch diagnostics count once per test" 75 "DEMO: device unavailable" $? "$WORK/stream"
 test_stream ANNN
 check "keep earlier test failures on device interruption" 75 "DEMO: device unavailable" $? "$WORK/stream"
