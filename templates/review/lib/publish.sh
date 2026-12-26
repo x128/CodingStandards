@@ -253,11 +253,12 @@ refresh_delivery_base() (
   cd "$session" && [ "$(git rev-parse --show-toplevel)" = "$(pwd -P)" ] &&
     [ "$(cd "$(git rev-parse --git-common-dir)" && pwd -P)" = "$common" ] || return 1
   uses_claude_delivery || git cat-file -e "$HEAD_COMMIT:.claude/settings.json" 2>/dev/null || return 0
-  # Any session with the merged profile and helper can repair its local settings.
+  # The same helper can restore device grants from the merged profile on a task branch.
   # Only the base may advance to a different revision.
-  if git diff --quiet HEAD "$HEAD_COMMIT" -- .claude/settings.json CodingStandards; then
+  if { [ "$(current_branch)" != "$BASE" ] || git diff --quiet HEAD "$HEAD_COMMIT" -- .claude/settings.json; } &&
+    git diff --quiet HEAD "$HEAD_COMMIT" -- CodingStandards; then
     git diff --quiet --ignore-submodules=none HEAD -- CodingStandards &&
-      python3 CodingStandards/templates/review/lib/permissions.py --refresh
+      python3 CodingStandards/templates/review/lib/permissions.py --refresh "$HEAD_COMMIT"
     return $?
   fi
   [ "$(current_branch)" = "$BASE" ] || return 1
