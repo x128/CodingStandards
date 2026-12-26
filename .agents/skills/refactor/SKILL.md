@@ -138,9 +138,12 @@ use `REVIEWER` for listing and checking and `EXECUTOR` for changes. For `EVAL_PR
 confirmed quota exhaustion retry unfinished work in a fresh authorized `EVAL_FALLBACK` session.
 Without one keep progress and name the client for `EVAL_PROVIDER`.
 
-1. **Before starting**, ask one question at a time and wait for each answer: what must not change
-   besides the behaviour ("only the behaviour", "the behaviour and the public types that the
-   platform code calls", "I will name it"), and whether the build may download, and what.
+1. **Before starting**, ask what must not change besides the behaviour ("only the behaviour", "the
+   behaviour and the public types that the platform code calls", "I will name it"). Wait for that
+   answer if missing. Unless restricted, fetch declared build dependencies from official
+   repositories without asking. Report what was downloaded and from where. Ask before fetching any
+   other file or using an unverified source. Keep unanswered items pending in the plan and continue
+   independent work.
 2. **Save the project as it is**, outside the repository, to compare against in step 5.
 3. **The list.** A fresh agent that will not do the work reads `AGENTS.md`, the standards, the
    requirements, the plan and the code, runs the build and the tests, and lists where the code
@@ -149,11 +152,11 @@ Without one keep progress and name the client for `EVAL_PROVIDER`.
    make that it has not made yet, or use case texts the requirements lack, are proposed to the
    human.
 4. **The work.** Fresh engineers do the items one at a time; the build and the tests pass after
-   each. Where an item's suggestion would break the rule it cites, the rule wins. An item that needs
-   a download not allowed, would change what must not change, or changes what the user sees, what
-   the refactoring covers, or a decision of the plan waits for the human. How the code is written —
-   copies, names, tests, where code lives, what a decision of the plan already settles, a stale name
-   or reason in the plan that leaves its choice as it is — never waits: find out, and decide.
+   each. Where an item's suggestion would break the rule it cites, the rule wins. An item that would
+   change protected behaviour, what the user sees, what the refactoring covers, or a decision of the
+   plan waits for the human. How the code is written — copies, names, tests, where code lives, what
+   a decision of the plan already settles, a stale name or reason in the plan that leaves its choice
+   as it is — never waits: find out, and decide.
 5. **Check.** The build and the tests pass. A fresh agent reads the diff for code made harder to
    read and for tests that check less; another runs `/loss-check` against the saved project.
    What they find is repaired.
