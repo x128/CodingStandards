@@ -64,13 +64,13 @@ case $? in
   3) stop "it answers one case: look for the cause again, from what the gate says above" ;;
   *) stop "the gate against a change that fits one case gave no verdict" ;;
 esac
+if [ -n "${STANDARDS_REPORT_TARGET:-}" ]; then
+  [ "$repository" = "$STANDARDS_REPORT_TARGET" ] && [ "$seen" = PRIVATE ] ||
+    stop "private destination changed"
+  echo "SUBMITTING REPORT" >&2
+fi
 if [ "$1" = --to ]; then
   gh issue edit "$2" -R "$repository" --body "$body" || stop "GitHub did not take it"
 else
-  if [ -n "${STANDARDS_REPORT_TARGET:-}" ]; then
-    [ "$repository" = "$STANDARDS_REPORT_TARGET" ] && [ "$seen" = PRIVATE ] ||
-      stop "private destination changed"
-    echo "SUBMITTING REPORT" >&2
-  fi
   gh issue create -R "$repository" --title "$2" --body "$body" || stop "GitHub did not take it"
 fi

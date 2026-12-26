@@ -46,14 +46,16 @@ to go on with.
    problem. From the standards run `./create-issue --resume` first to reconcile pending reports.
    From a project prefix commands with `CodingStandards/`. For each unsent draft and new report
    check existing issues with `templates/review/lib/standards-issue.sh`. For the same cause reread
-   before each `--to`, rewriting the full text with earlier cases and this one. For a new cause
-   retry a saved draft with `./create-issue --retry ID` or run `./create-issue "title" report.md`.
-   Own delivery until you have the private issue link. On rejection read the independent review in
-   the log or command output and return to step 2. When access returns, resume in the same
-   repository. Check uncertain sends before any new submission. If blocked, give the reason and the
-   issue text privately, continue other work and never ask the owner to relay a command. Local
-   drafts cannot reach a disconnected machine. Never relay them through a public branch. A cause in
-   the project itself goes into its requirements or, on how its code is made, into its `AGENTS.md`.
+   before each `./create-issue --to NUMBER report.md`, rewriting the full text with earlier cases
+   and this one. Verify the new case in the issue, including after an uncertain edit. For a new
+   cause retry a saved draft with `./create-issue --retry ID` or run
+   `./create-issue "title" report.md`. Own delivery until you have the private issue link. On
+   rejection read the independent review in the log or command output and return to step 2. When
+   access returns, resume in the same repository. Check uncertain sends before any new submission.
+   If blocked, give the reason and the issue text privately, continue other work and never ask the
+   owner to relay a command. Local drafts cannot reach a disconnected machine. Never relay them
+   through a public branch. A cause in the project itself goes into its requirements or, on how its
+   code is made, into its `AGENTS.md`.
 5. **The report**, short: expected and happened; causes; lost or contradicted; keep; the issue.
 
 ## Allowed Prompts

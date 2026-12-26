@@ -50,7 +50,19 @@ def submit(path, draft, retry):
     marker = f"<!-- standards-report {path.stem} -->"
     pattern = r"https://github\.com/" + re.escape(repo) + r"/issues/([1-9]\d*)"
     # A host project and its submodule can have separate local receipts.
-    url = verify(repo, marker)
+    number = draft.get("number")
+    if number:
+        issue = json.loads(read("gh", "api", f"repos/{repo}/issues/{number}"))
+        if "pull_request" in issue:
+            raise ValueError("expected an issue, not a pull request")
+        url = issue["html_url"] if marker in (issue.get("body") or "") else ""
+        previous = hashlib.sha256((issue.get("body") or "").encode()).hexdigest()
+        if not url and draft.get("previous", previous) != previous:
+            print("Issue changed. Agent: reread and reconcile before submitting a fresh update.")
+            return False
+        draft["previous"] = previous
+    else:
+        url = verify(repo, marker)
     if not url and draft.get("sending") and not retry:
         print("Delivery uncertain. Agent: confirm non-delivery before --retry", path.stem)
         return False
@@ -60,7 +72,8 @@ def submit(path, draft, retry):
         draft.update(repo=repo, sending=True)
         save(path, draft)
         try:
-            result = subprocess.run([HELPER, draft["title"], body], text=True,
+            command = ["--to", number] if number else [draft["title"]]
+            result = subprocess.run([HELPER, *command, body], text=True,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                     env=dict(os.environ, STANDARDS_REPORT_TARGET=repo))
         finally:
@@ -68,7 +81,9 @@ def submit(path, draft, retry):
         output = result.stdout
         url = output.strip().split("\n")[-1] if result.returncode == 0 else ""
         match = re.fullmatch(pattern, url, re.I)
-        if match:
+        if match and number and number != match[1]:
+            url = ""
+        elif match:
             issue = json.loads(read("gh", "api", f"repos/{repo}/issues/{match[1]}"))
             if ("pull_request" in issue or marker not in (issue.get("body") or "")
                     or issue.get("html_url") != url):
@@ -103,6 +118,20 @@ def main(args):
     # is shared by this account. Never put report contents in the cache.
     locks = Path.home() / ".cache" / "coding-standards" / "report-locks"
     locks.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if (len(args) == 5 and args[0] == "--to" and args[3] == "--from"
+            and re.fullmatch("[a-f0-9]{64}", args[4])):
+        old = directory / (args[4] + ".json")
+        with (locks / old.stem).open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            pending = json.loads(old.read_text())
+            if ("number" in pending or pending.get("url") or pending.get("sending")
+                    or pending.get("repo") != read("git", "config", "--get", "standards.issues")):
+                raise ValueError("expected an unsent new report for this tracker")
+            result = main(args[:3])
+            if result == 0:
+                old.with_suffix(".log").unlink(missing_ok=True)
+                old.unlink(missing_ok=True)
+            return result
     if len(args) == 3 and args[0] == "--revise" and re.fullmatch("[a-f0-9]{64}", args[1]):
         old = directory / (args[1] + ".json")
         rejected = json.loads(old.read_text())
@@ -111,7 +140,8 @@ def main(args):
             raise ValueError("expected a rejected draft for this tracker")
         if Path(args[2]).read_text().strip() == rejected["body"]:
             raise ValueError("revise the cause before resubmitting")
-        result = main([rejected["title"], args[2]])
+        command = ["--to", rejected["number"]] if "number" in rejected else [rejected["title"]]
+        result = main([*command, args[2]])
         if result == 0:
             old.with_suffix(".log").unlink(missing_ok=True)
             old.unlink(missing_ok=True)
@@ -122,17 +152,18 @@ def main(args):
         paths = sorted(directory.glob("*.json"))
     elif len(args) == 2 and args[0] == "--retry" and re.fullmatch("[a-f0-9]{64}", args[1]):
         paths = [directory / (args[1] + ".json")]
-    elif len(args) == 2 and args[0].strip() and not args[0].startswith("-"):
-        body = Path(args[1]).read_text().strip()
+    elif ((len(args) == 2 and args[0].strip() and not args[0].startswith("-"))
+          or (len(args) == 3 and args[0] == "--to" and re.fullmatch(r"[1-9]\d*", args[1]))):
+        body = Path(args[-1]).read_text().strip()
         if not body:
             raise ValueError("empty report")
-        draft = dict(title=args[0], body=body)
+        draft = dict(number=args[1], body=body) if args[0] == "--to" else dict(title=args[0], body=body)
         key = hashlib.sha256(json.dumps(draft).encode()).hexdigest()
         path = directory / (key + ".json")
         initial = draft
         paths = [path]
     else:
-        raise ValueError('usage: create-issue "title" file.md | create-issue --resume | create-issue --retry ID')
+        raise ValueError('usage: create-issue "title" file.md | --to NUMBER file.md | --resume | --retry ID | --revise ID file.md')
     failed = 0
     for path in paths:
         with (locks / path.stem).open("a") as lock:
@@ -149,6 +180,8 @@ def main(args):
                 continue
             if args == ["--resume"] and not draft.get("sending"):
                 print("Unsent:", path)
+                if "number" not in draft:
+                    print("When updating an existing issue, append --from", path.stem)
                 print("Agent: check for an existing issue before --retry", path.stem)
                 failed += 1
                 continue
