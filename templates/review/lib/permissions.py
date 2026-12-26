@@ -174,7 +174,7 @@ def revoked_grants(data, *prior):
             and not r.endswith("/device.sh:*)")}
 
 
-def refresh(data, hook):
+def refresh(data, hook, revision):
     """Repair only device rules in a locally changed profile. Never undo staged edits."""
     if subprocess.run(["git", "diff", "--cached", "--quiet", "--", str(SETTINGS)]).returncode:
         raise ValueError(f"{SETTINGS}: preserve staged changes")
@@ -182,7 +182,9 @@ def refresh(data, hook):
         raise ValueError(f"{SETTINGS}: missing file, run the ordinary standards update")
     if not any(problems(data, hook)):
         return []
-    committed = json.loads(subprocess.check_output(["git", "show", f"HEAD:{SETTINGS}"]))
+    if revision != "HEAD" and not re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", revision):
+        raise ValueError("expected a full merged commit ID")
+    committed = json.loads(subprocess.check_output(["git", "show", f"{revision}:{SETTINGS}"]))
     if any(problems(committed, hook)):
         raise ValueError("the committed delivery profile needs an ordinary standards update")
     revoked = revoked_grants(data, committed)
@@ -208,7 +210,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--install", action="store_true")
-    mode.add_argument("--refresh", action="store_true")
+    mode.add_argument("--refresh", nargs="?", const="HEAD", metavar="MERGED_COMMIT")
     args = parser.parse_args()
     levels = re.findall(r"^[ \t]*LANDING=([^#\n]*)", Path(".review/land.conf").read_text(), re.M)
     if not levels or levels[-1].strip().strip("\"'") != "merge":
@@ -267,7 +269,7 @@ def main():
         write(backup, (PROJECT/GUARD.name).read_bytes(), 0o600)
         write(GUARD, (PROJECT/GUARD.name).read_bytes(), 0o644)
         write(SETTINGS, (json.dumps(data, ensure_ascii=False, indent=2)+"\n").encode(), 0o600)
-    issues = refresh(data, hook) if args.refresh else list(problems(data, hook))
+    issues = refresh(data, hook, args.refresh) if args.refresh else list(problems(data, hook))
     if issues:
         print("\n".join(issues))
         if args.install or args.refresh:

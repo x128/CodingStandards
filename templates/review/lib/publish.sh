@@ -251,14 +251,17 @@ refresh_delivery_base() (
   common="$(cd "$(git rev-parse --git-common-dir)" && pwd -P)" || return 1
   session="${CLAUDE_PROJECT_DIR:-${common%/.git}}"
   cd "$session" && [ "$(git rev-parse --show-toplevel)" = "$(pwd -P)" ] &&
-    [ "$(cd "$(git rev-parse --git-common-dir)" && pwd -P)" = "$common" ] &&
-    [ "$(current_branch)" = "$BASE" ] || return 1
+    [ "$(cd "$(git rev-parse --git-common-dir)" && pwd -P)" = "$common" ] || return 1
   uses_claude_delivery || git cat-file -e "$HEAD_COMMIT:.claude/settings.json" 2>/dev/null || return 0
-  if git diff --quiet HEAD "$HEAD_COMMIT" -- .claude/settings.json CodingStandards; then
-    git diff --quiet HEAD -- CodingStandards &&
-      python3 CodingStandards/templates/review/lib/permissions.py --refresh
+  # The same helper can restore device grants from the merged profile on a task branch.
+  # Only the base may advance to a different revision.
+  if { [ "$(current_branch)" != "$BASE" ] || git diff --quiet HEAD "$HEAD_COMMIT" -- .claude/settings.json; } &&
+    git diff --quiet HEAD "$HEAD_COMMIT" -- CodingStandards; then
+    git diff --quiet --ignore-submodules=none HEAD -- CodingStandards &&
+      python3 CodingStandards/templates/review/lib/permissions.py --refresh "$HEAD_COMMIT"
     return $?
   fi
+  [ "$(current_branch)" = "$BASE" ] || return 1
   state="$(git status --porcelain --ignore-submodules=none)" && [ -z "$state" ] &&
     git fetch -q --no-recurse-submodules "$REMOTE" "refs/heads/$BASE" &&
     target="$(git rev-parse FETCH_HEAD)" &&
