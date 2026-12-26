@@ -256,7 +256,7 @@ refresh_delivery_base() (
   uses_claude_delivery || git cat-file -e "$HEAD_COMMIT:.claude/settings.json" 2>/dev/null || return 0
   if git diff --quiet HEAD "$HEAD_COMMIT" -- .claude/settings.json CodingStandards; then
     git diff --quiet HEAD -- CodingStandards &&
-      python3 CodingStandards/templates/review/lib/permissions.py
+      python3 CodingStandards/templates/review/lib/permissions.py --refresh
     return $?
   fi
   state="$(git status --porcelain --ignore-submodules=none)" && [ -z "$state" ] &&

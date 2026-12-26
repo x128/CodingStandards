@@ -152,13 +152,18 @@ finds is filed, not changed in the same run.
 - Use only the Git and release decisions in CodingStandards’ base `AGENTS.md` or explicit user
   instructions here. Respect narrower limits. A question grants nothing. Without Git authority give
   files and a commit message.
-- At full cycle verify the exact pull request head, rechecking changes. Once green, immediately run
-  the base branch’s `tools/merge.sh <pr> <issue> <result.md>`. It alone runs full `whole-way.py`.
-  For two dependent changes targeting the same base branch, compare each against its predecessor.
-  From the clean base run `tools/merge.sh --check-stack SHA1 SHA2` early. After fixes update both
-  branches in order and repeat. Land both with
+- At full cycle land only checked heads. For a single PR run the base branch’s
+  `tools/merge.sh <pr> <issue> <result.md>`. It alone runs full `whole-way.py`. Target each
+  dependent PR at its predecessor. As each joins, run `tools/merge.sh --link-stack PR1 PR2 ...` from
+  the clean base in order. It reads membership before writing, so retry an unanswered call. Cite
+  only a confirmed stack. If unavailable, report the branch chain and continue checks. A shared
+  build alone creates no dependency. Compare each change against its predecessor. Land pairs from
+  the bottom. From the clean base run `tools/merge.sh --check-stack SHA1 SHA2` early. After fixes
+  update both branches in order and repeat. Land both with
   `tools/merge.sh --stack PR1 SHA1 ISSUE1 RESULT1 PR2 SHA2 ISSUE2 RESULT2` using full commit IDs. If
-  the first landed, resume only the second. Verify merge and issue closure. With separate release
+  the first landed, finish its issue, retarget the next PR to the updated base and recheck the
+  remaining changes in order. Integrate the squash without rewriting history, verify the expected
+  tree and rerun checks on the new head. Verify merge and issue closure. With separate release
   authority run `tools/release.sh <notes.md>` on the updated base and verify publication. Keep
   private state current.
 

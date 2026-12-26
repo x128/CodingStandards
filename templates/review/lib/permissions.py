@@ -164,9 +164,39 @@ def problems(data, hook):
         yield f"check Git protection at {hook}"
 
 
+def refresh(data, hook):
+    """Repair only device rules in a locally changed profile. Never undo staged edits."""
+    if subprocess.run(["git", "diff", "--cached", "--quiet", "--", str(SETTINGS)]).returncode:
+        raise ValueError(f"{SETTINGS}: preserve staged changes")
+    if not SETTINGS.exists():
+        raise ValueError(f"{SETTINGS}: missing file, run the ordinary standards update")
+    if not any(problems(data, hook)):
+        return []
+    committed = json.loads(subprocess.check_output(["git", "show", f"HEAD:{SETTINGS}"]))
+    if any(problems(committed, hook)):
+        raise ValueError("the committed delivery profile needs an ordinary standards update")
+    p = data.setdefault("permissions", {})
+    for key, rules in (("allow", GRANTS), ("deny", DENIED)):
+        items = p.setdefault(key, [])
+        for rule in rules:
+            device = rule.endswith("/device.sh:*)") or rule.startswith(("Bash(adb ", "Bash(xcrun "))
+            if device and rule not in items:
+                items.append(rule)
+    if SIMULATOR in committed["hooks"]["PreToolUse"]:
+        hooks = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
+        if SIMULATOR not in hooks:
+            hooks.append(SIMULATOR)
+    issues = list(problems(data, hook))
+    if not issues:
+        write(SETTINGS, (json.dumps(data, ensure_ascii=False, indent=2)+"\n").encode(), 0o600)
+    return issues
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--install", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--install", action="store_true")
+    mode.add_argument("--refresh", action="store_true")
     args = parser.parse_args()
     levels = re.findall(r"^[ \t]*LANDING=([^#\n]*)", Path(".review/land.conf").read_text(), re.M)
     if not levels or levels[-1].strip().strip("\"'") != "merge":
@@ -219,7 +249,7 @@ def main():
         write(backup, (PROJECT/GUARD.name).read_bytes(), 0o600)
         write(GUARD, (PROJECT/GUARD.name).read_bytes(), 0o644)
         write(SETTINGS, (json.dumps(data, ensure_ascii=False, indent=2)+"\n").encode(), 0o600)
-    issues = list(problems(data, hook))
+    issues = refresh(data, hook) if args.refresh else list(problems(data, hook))
     if issues:
         print("\n".join(issues))
         print("Run python3 CodingStandards/templates/review/lib/permissions.py --install "

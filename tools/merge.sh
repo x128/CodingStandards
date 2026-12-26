@@ -15,7 +15,7 @@ set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 stop() { echo "$1" >&2; exit 1; }
 case "${1:-}" in
-  --stack|--check-stack) exec python3 -B "$here/tools/stack.py" "$@" ;;
+  --link-stack|--stack|--check-stack) exec python3 -B "$here/tools/stack.py" "$@" ;;
 esac
 [ $# -eq 3 ] && [ -s "$3" ] || stop "usage: tools/merge.sh <pull request> <issue> <result.md>"
 result="$(cd "$(dirname "$3")" && pwd)/$(basename "$3")"

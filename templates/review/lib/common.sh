@@ -4136,9 +4136,12 @@ hold_holder() {
 # Whether this process holds <lock>: its record names this process and when it started.
 hold_is_mine() {
   local holder
-  holder="$(hold_holder "$1")"
-  [ -n "$holder" ] && json_holds --arg pid "$$" --arg started "$(process_started "$$")" \
-    '(.pid | tostring) == $pid and (.pid_started // "") == $started' <<<"$holder"
+  holder="$(hold_holder "$1")" || return 1
+  holder_is_mine "$holder"
+}
+holder_is_mine() {
+  [ -n "$1" ] && json_holds --arg pid "$$" --arg started "$(process_started "$$")" \
+    '(.pid | tostring) == $pid and (.pid_started // "") == $started' <<<"$1"
 }
 
 # Whether the record <holder> is the hold of a check by hand of this copy of the project.
@@ -4240,14 +4243,14 @@ ios_ticket() {
 }
 
 # hold_take <platform> <who> <kind> <lease> <wait>: holds the platform for <lease> seconds,
-# waiting while another holds it, up to <wait> seconds, and saying every minute whom it waits
-# for. 0, held; 75, still held by another after the wait; 1, the hold cannot be made at all.
+# waiting while another holds it, up to <wait> seconds, and naming the holder on change and every
+# minute. 0, held; 75, still held by another after the wait; 1, the hold cannot be made at all.
 # On 75 and 1, HOLD_SAID says why, as a reason of e2e.json: `<platform>: …`. A check's hold
 # of this copy is taken over by a run (<kind> run), and made longer by a check (agent).
 # HOLD_WAITED is how many seconds it waited.
 hold_take() {
   local platform="$1" who="$2" kind="$3" lease="$4" wait="$5"
-  local lock="$HOLD_PLACE/$1.lock" waited=0 holder held_by now
+  local lock="$HOLD_PLACE/$1.lock" waited=0 holder held_by now announced=""
   HOLD_SAID=""
   HOLD_WAITED=0
   mkdir -p "$HOLD_PLACE" 2>/dev/null
@@ -4331,7 +4334,10 @@ hold_take() {
         HOLD_SAID="$platform: busy — held by $held_by; waited $waited s (E2E_WAIT)"
         return 75
       fi
-      [ $((waited % 60)) -ne 0 ] || echo "── $platform: waiting — held by $held_by" >&2
+      if [ "$held_by" != "$announced" ] || [ $((waited % 60)) -eq 0 ]; then
+        echo "── $platform: waiting — held by $held_by" >&2
+        announced="$held_by"
+      fi
     fi
     sleep 1
     waited=$((waited + 1))
@@ -4351,11 +4357,9 @@ turn_unmade() {
 
 # hold_renew <platform> <lease>: holds it <lease> seconds more from now, only by its holder.
 hold_renew() {
-  local lock="$HOLD_PLACE/$1.lock"
-  hold_is_mine "$lock" || return 1
-  jq --argjson lease "$2" '.until = (now | floor) + $lease' "$lock/holder" \
-    >"$lock/holder.$$" 2>/dev/null && mv "$lock/holder.$$" "$lock/holder" \
-    || { rm -f "$lock/holder.$$"; return 1; }
+  local lock="$HOLD_PLACE/$1.lock" holder
+  holder="$(hold_holder "$lock")" && holder_is_mine "$holder" &&
+    hold_extend "$lock" "$2" "$holder"
 }
 # hold_extend <lock> <lease>: a check's hold, taken again, holds <lease> seconds from now,
 # or as long as it held already when that is longer.
@@ -4363,7 +4367,7 @@ hold_extend() {
   local result=1
   mkdir "$1.taking" 2>/dev/null || return 1
   if [ "$(hold_holder "$1")" = "$3" ] &&
-     jq -e --argjson lease "$2" 'select(.until > now) | .until = ([.until, ((now | floor) + $lease)] | max)' \
+     jq -e --argjson lease "$2" 'now as $at | select(.until > $at) | .until = ([.until, (($at | floor) + $lease)] | max)' \
        "$1/holder" >"$1/holder.$$" && mv "$1/holder.$$" "$1/holder"; then
     result=0
   fi
