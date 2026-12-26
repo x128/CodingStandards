@@ -49,7 +49,9 @@ def deliver(path, draft, retry, locks, markers):
     if draft.get("url"):
         if read("git", "config", "--get", "standards.issues") != draft["repo"]:
             raise ValueError("destination changed")
-        print("Already filed:", draft["url"])
+        print("Already filed:", draft["url"], flush=True)
+        if draft.pop("show_receipt", False):
+            save(path, draft)
         return True
     repo = read("git", "config", "--get", "standards.issues")
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo) or repo != draft.get("repo", repo):
@@ -129,8 +131,11 @@ def deliver(path, draft, retry, locks, markers):
         print("Delivery uncertain. Agent: verify in the private tracker before retrying.", file=sys.stderr)
         return False
     path.with_suffix(".log").unlink(missing_ok=True)
-    save(path, {"repo": repo, "url": url})
-    print("Filed:", url)
+    # A broken pipe or an interruption must leave the verified link recoverable.
+    receipt = {"repo": repo, "url": url}
+    save(path, dict(receipt, show_receipt=True))
+    print("Filed:", url, flush=True)
+    save(path, receipt)
     return True
 
 
@@ -216,6 +221,8 @@ def main(args):
                 failed += 1
                 continue
             if args == ["--resume"] and draft.get("url"):
+                if draft.get("show_receipt"):
+                    submit(path, draft, False, locks)
                 continue
             if args == ["--resume"] and not draft.get("sending"):
                 print("Unsent:", path)
