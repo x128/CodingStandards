@@ -37,7 +37,7 @@
 #
 # Exit codes:
 #   0  done
-#   75 take: a platform is still held by another after E2E_WAIT
+#   75 take: process identity is unavailable or another holder remains after E2E_WAIT
 #   1  the hold cannot be made; off or release: no check of this copy holds the platform,
 #      and nothing is switched off or given back; off: a device this copy did not record; a
 #      device that was not switched off; usage or environment error
@@ -230,7 +230,10 @@ print(time.monotonic_ns() + wait * 10**9 if wait else 0)' "$wait_for")" || exit 
   mkdir -p "$HOLD_PLACE" || exit 1
   trap 'code=$?; rm -f "$WAITING"; say_next_step "$code"' EXIT
   trap 'exit 143' TERM
-  manual_ticket "$WAITING" true || exit 1
+  manual_ticket "$WAITING" true || {
+    [ "$?" = 75 ] || exit 1
+    halt 75 "$HOLD_SAID" loop "continue other work and retry when ps is available"
+  }
   while :; do
     lock="$(lock_of ios)"
     holder="$(hold_holder "$lock")"
@@ -443,14 +446,17 @@ for platform in $PLATFORMS; do
   held_before=no
   hold_is_this_copys_check "$(hold_holder "$(lock_of "$platform")")" && held_before=yes
   WAITING="$(record_of "$platform" waiting "$$")"
-  registered=yes
-  manual_ticket "$WAITING" false || registered=no
-  if [ "$registered" = yes ]; then
+  retry="take it again later: device.sh status says who holds it"
+  if manual_ticket "$WAITING" false; then
     hold_take "$platform" "$WHO" agent $((MINUTES * 60)) "$E2E_WAIT" "$WAITING"
     code=$?
   else
-    HOLD_SAID="$platform: the hold cannot be made at $(lock_of "$platform")"
-    code=1
+    code=$?
+    if [ "$code" = 75 ]; then
+      retry="continue other work and retry when ps is available"
+    else
+      HOLD_SAID="$platform: the hold cannot be made at $(lock_of "$platform")"
+    fi
   fi
   rm -f "$WAITING" 2>/dev/null
   if [ "$code" -ne 0 ]; then
@@ -459,7 +465,7 @@ for platform in $PLATFORMS; do
       give_back "$given" >/dev/null && echo "── $given: given back again, since $platform is not held" >&2
     done
     if [ "$code" -eq 75 ]; then
-      turn loop "take it again later: device.sh status says who holds it"
+      turn loop "$retry"
     else
       turn user:only-theirs "let the runs meet somewhere they can write: DEVICE_LOCK_DIR in "\
 "$CONF, the same folder in every copy of the project, or E2E_LOCK=off where each copy has "\
