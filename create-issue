@@ -34,14 +34,26 @@ def verify(repo, markers):
     return ""
 
 
-def submit(path, draft, retry, locks):
+def acquire(lock, resume):
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if resume else 0))
+        return True
+    except BlockingIOError:
+        print("In progress. Agent: check again on the next pass.")
+        return False
+
+
+def submit(path, draft, retry, locks, resume=False):
+    if draft.get("url"):
+        return deliver(path, draft, retry, locks, set())
     # Serialize both the original and the corrected submission across checkouts.
     identity = {k: draft[k] for k in ("title", "number", "body") if k in draft}
     keys = {path.stem, hashlib.sha256(json.dumps(identity).encode()).hexdigest()}
     with ExitStack() as stack:
         for key in sorted(keys):
             lock = stack.enter_context((locks / key).open("a"))
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            if not acquire(lock, resume):
+                return False
         return deliver(path, draft, retry, locks, {f"<!-- standards-report {k} -->" for k in keys})
 
 
@@ -181,7 +193,9 @@ def main(args):
     failed = 0
     for path in paths:
         with path.with_suffix(".lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            if not acquire(lock, args == ["--resume"]):
+                failed += 1
+                continue
             if initial is not None and not path.exists():
                 # Bind to the configured destination even while GitHub is offline.
                 try:
@@ -239,7 +253,7 @@ def main(args):
                 failed += 1
                 continue
             try:
-                if submit(path, draft, args[0] == "--retry", locks):
+                if submit(path, draft, args[0] == "--retry", locks, args == ["--resume"]):
                     continue
             except (OSError, ValueError, subprocess.CalledProcessError) as error:
                 state = "Delivery uncertain." if draft.get("sending") else "Not submitted."
