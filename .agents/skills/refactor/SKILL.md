@@ -11,8 +11,11 @@ Refactor code to the standards: a named file, function or smell, or the whole pr
 
 ## Instructions
 
-When invoked with a target, refactor that code; with none, refactor the whole project in rounds
-(below).
+Refactor the named target or, without one, the whole project in rounds. In either case respect
+project and user restrictions, including offline builds. Fetch declared build dependencies from
+official repositories without asking and report names and sources. Ask before any other download.
+When restricted or awaiting permission, keep the download, dependent work and verification pending
+in the plan. Continue independent work. Silence grants no permission or scope change.
 
 1. **Identify scope**: Determine what code needs refactoring:
    - Specific file/function if provided
@@ -138,12 +141,9 @@ use `REVIEWER` for listing and checking and `EXECUTOR` for changes. For `EVAL_PR
 confirmed quota exhaustion retry unfinished work in a fresh authorized `EVAL_FALLBACK` session.
 Without one keep progress and name the client for `EVAL_PROVIDER`.
 
-1. **Before starting**, ask what must not change besides the behaviour ("only the behaviour", "the
-   behaviour and the public types that the platform code calls", "I will name it"). Wait for that
-   answer if missing. Unless restricted, fetch declared build dependencies from official
-   repositories without asking. Report what was downloaded and from where. Ask before fetching any
-   other file or using an unverified source. Keep unanswered items pending in the plan and continue
-   independent work.
+1. **Before starting**, if not already specified, ask what must stay unchanged besides behaviour
+   ("only behaviour", "also the public types platform code calls", "I will name it"). Wait for that
+   answer.
 2. **Save the project as it is**, outside the repository, to compare against in step 5.
 3. **The list.** A fresh agent that will not do the work reads `AGENTS.md`, the standards, the
    requirements, the plan and the code, runs the build and the tests, and lists where the code
