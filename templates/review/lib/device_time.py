@@ -122,7 +122,9 @@ class LaunchFailures:
             if prefix.re is self.worker and b"/" not in prefix[0]:
                 tag = prefix[0].strip()
                 label = re.fullmatch(rb"\[device[- :#]+([\w.-]+)\]", tag, re.I)
-                if label:
+                if label and label[1].lower() == b"unknown":
+                    pass
+                elif label:
                     device = label[1].lower()
                     self.device_labels[device] = label[1].decode()
                 else:
@@ -160,17 +162,16 @@ class LaunchFailures:
             device = device or (key and key[1])
             where = re.fullmatch(rb" on '(.+)'(?: \([0-9.]+ seconds?\))?\.?", line[event.end():])
             result = where[1].decode(errors="replace") if where else None
+            if result and (not result.isprintable() or result.casefold() == "unknown"):
+                result = None
             marked = self.device_labels.get(device)
             destination = result or marked
             if marked and result and marked.casefold() != result.casefold():
                 # Even a reservation cannot attribute one device's error to another's result.
                 failed = False
                 destination = None
-            if destination and (not destination.isprintable() or destination.casefold() == "unknown"):
-                destination = None
-            # A single reserved target covers results with and without a display name.
-            if held:
-                destination = held
+            # A reservation supplies missing labels, never overrides an observed device.
+            destination = destination or held
             self.destination = destination
             identity = destination.casefold() if destination else None
             if not failed:
@@ -293,13 +294,13 @@ def run_command(device, args, resources):
         else:
             phase = "adb " + " ".join(args[3:5] if args[3] in ("shell", "emu") else args[3:4])
 
-    def diagnostic(message):
+    def diagnostic(message, target=device):
         # A stalled log reader must not also block the timeout diagnostic.
         try:
             blocking = os.get_blocking(2)
             os.set_blocking(2, False)
             try:
-                os.write(2, f"{device}: {message}\n".encode())
+                os.write(2, f"{target}: {message}\n".encode())
             finally:
                 os.set_blocking(2, blocking)
         except OSError:
@@ -404,11 +405,12 @@ def run_command(device, args, resources):
                                     launches.observe(line, held=device)
                                     if launches.streak >= launches.limit:
                                         reason = launches.reason()
-                                        diagnostic(reason)
+                                        target = launches.destination or device
+                                        diagnostic(reason, target)
                                         marker = os.environ.get("E2E_LAUNCH_FAILURE")
                                         if marker:
                                             try:
-                                                save_interruption(marker, device, reason, launches.completed)
+                                                save_interruption(marker, target, reason, launches.completed)
                                             except OSError as error:
                                                 diagnostic(f"could not save launch failure: {error}")
                                         return 75

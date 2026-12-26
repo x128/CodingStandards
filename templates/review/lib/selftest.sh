@@ -2343,6 +2343,12 @@ for i, kind in enumerate(os.environ["STREAM"]):
     name = f"-[Demo test{i}]"
     if kind == "O":
         name = f"Demo.test user's settings {i}"
+    if kind in ("1", "2"):
+        device = "A" if kind == "1" else "B"
+        print(f"Test Case '{name}' started.")
+        print(f"error: {name} : Failed to launch application")
+        print(f"Test Case '{name}' failed on '{device}' (0.03 seconds).", flush=True)
+        continue
     if kind == "G":
         print(f"Test Case '{name}' started.")
         print(f"[device B] error: {name} : Failed to launch application")
@@ -2443,6 +2449,11 @@ for stream in KKK ZZZ; do
   (cd "$WORK" && test_stream "$stream")
   check "ordinary text cannot confirm a launch failure ($stream)" 65 "Demo test2" $? "$WORK/stream"
 done
+test_stream 121
+check "a reservation does not combine devices" 65 "suite finished" $? "$WORK/stream"
+test_stream 1222
+check "the failing device overrides the reservation" 75 "B: device unavailable" $? "$WORK/stream"
+says "the interruption identifies the same device" "B: device unavailable" "$WORK/launch-1222"
 test_stream NLNN
 check "three failed launches stop the runner" 75 "DEMO: device unavailable" $? "$WORK/stream"
 says "the caller receives the device and cause" "app launch failures" "$WORK/launch-NLNN"
@@ -2621,6 +2632,36 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
     if [ "$mode" = named ] || [ "$mode" = rotating ]; then expected="Demo Phone"; fi
     if [ "$mode" = anonymous ]; then expected="iOS (unknown device, configure E2E_IOS_TARGETED)"; fi
     grep -q "^$expected: device unavailable" "$base.launch-failure" || exit 1
+  done
+  for sequence in 121 1222; do
+    rm -f "$base.launch-failure"
+    STREAM="$sequence" "$WORK/device-bin/xcodebuild" >"$base.log" 2>&1 || [ $? -eq 65 ] || exit 1
+    python3 -B "$LIB_DIR/watch_ios.py" 0 "$base" A 0 || exit 1
+    if [ "$sequence" = 121 ]; then
+      [ ! -f "$base.launch-failure" ] || exit 1
+    else
+      grep -q '^B: device unavailable' "$base.launch-failure" || exit 1
+    fi
+  done
+  for mode in unnamed explicit; do
+    rm -f "$base.launch-failure"
+    {
+      echo "xcodebuild test -destination id=A"
+      for n in 1 2 3; do
+        if [ "$mode" = unnamed ] && [ "$n" = 3 ]; then
+          echo "xcodebuild test -destination 'platform=iOS Simulator'"
+        fi
+        echo "[device B] Test Case 't$n' started."
+        echo "[device B] error: t$n : Failed to launch application"
+        echo "[device B] Test Case 't$n' failed on 'Unknown' (0.03 seconds)."
+      done
+    } >"$base.log"
+    python3 -B "$LIB_DIR/watch_ios.py" 0 "$base" "" 0 || exit 1
+    if [ "$mode" = unnamed ]; then
+      [ ! -f "$base.launch-failure" ] || exit 1
+    else
+      grep -q '^B: device unavailable' "$base.launch-failure" || exit 1
+    fi
   done
   # An anonymous result cannot carry a previous device's diagnosis across a start.
   for prefix in "" "[worker 1] "; do

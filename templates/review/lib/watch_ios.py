@@ -25,7 +25,8 @@ def destination(line):
         return None
     if not args or Path(args[0]).name != "xcodebuild":
         return None
-    return selected_device(args)
+    # A new command always ends the previous streak, even without a device name.
+    return selected_device(args) or ""
 
 
 def selected_device(args):
@@ -45,10 +46,10 @@ def device_name(spec):
 
 
 def failure_device(device, target, cases):
-    if device:
-        return device
     observed = cases.destination
-    if observed and not target:
+    if device:
+        return observed or device
+    if observed and not (target or "").startswith("iOS candidates: "):
         return observed
     if observed and target.startswith("iOS candidates: "):
         options = target.partition(": ")[2].split(", ")
@@ -101,7 +102,7 @@ def watch(parent, pid, base, device, timeout):
                     try:
                         source = candidates or (single if cases.destination else target)
                         label = failure_device(device, source, cases)
-                        if not device and single and target and single != target:
+                        if not device and single and target and single != target and label == single:
                             label = f"requested {single}, started on {target}"
                         save_interruption(marker, label, cases.reason(), cases.completed)
                     except FileExistsError:
