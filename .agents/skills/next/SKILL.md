@@ -198,12 +198,10 @@ and the user is told once, in the task's report: whether to update is theirs. Wh
 does, never by its name: "the agent merges a finished task once its checks pass", not
 `LANDING=merge`.
 
-A question says, in this order: what they decide, as two or more actions they can picture; why it is
-theirs — what is written nowhere and where you looked, what it costs, what repeats; what the loop
-already did; what stands still until they answer, and what goes on meanwhile. It is asked once.
-While it is open the loop does every step and task that does not depend on the answer, and a later
-message names the question in one line instead of asking again. A count, a second failure or a red
-check alone is never a question.
+Ask once. Give concrete options, why only the owner can decide (what is missing, where you
+looked, cost and recurrence), what you tried, what waits and what continues. Continue all
+independent work. Refer to the pending question in one line. Counts, retries and red checks
+alone never require a decision.
 
 Never a question: an agent's miss, where a script's line names the user too — what the loop itself
 made wrong in this task, against a requirement, a fact or a script's output; a second agent confirms
@@ -218,8 +216,10 @@ Use `stop.sh` for hung tests, reviews and processes registered by `stop.sh --sta
 with `device.sh release <platform>`. Reuse simulators. Never use `pkill`, direct shutdown or
 `simctl delete`. To restart yours, run
 `CodingStandards/templates/review/lib/device.sh off ios <udid>` alone, then repeat take or boot.
-Keep and verify the device permissions installed by `update.sh` in the full-cycle checkout.
-Restore missing device permissions through the update. Respect unrelated revocations.
+Keep the device rules installed by `update.sh` in the full-cycle checkout. For local loss run
+`python3 CodingStandards/templates/review/lib/permissions.py --refresh` in the session checkout.
+Respect staged edits and unrelated restrictions. Report a pending repair and continue other work
+if the committed profile needs an update.
 
 ### Rules
 
