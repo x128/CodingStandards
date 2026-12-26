@@ -49,12 +49,11 @@ def submit(path, draft, retry):
         raise ValueError("destination is not private")
     marker = f"<!-- standards-report {path.stem} -->"
     pattern = r"https://github\.com/" + re.escape(repo) + r"/issues/([1-9]\d*)"
-    url = ""
-    if draft.get("sending"):
-        url = verify(repo, marker)
-        if not url and not retry:
-            print("No matching issue found. Agent: confirm non-delivery before --retry", path.stem)
-            return False
+    # A host project and its submodule can have separate local receipts.
+    url = verify(repo, marker)
+    if not url and draft.get("sending") and not retry:
+        print("Delivery uncertain. Agent: confirm non-delivery before --retry", path.stem)
+        return False
     if not url:
         body = path.with_suffix(".md")
         body.write_text(draft["body"] + "\n\n" + marker + "\n")
@@ -132,7 +131,8 @@ def main(args):
                 if submit(path, draft, args[0] == "--retry"):
                     continue
             except (OSError, ValueError, subprocess.CalledProcessError) as error:
-                print("Check tracker access and configuration:", error, file=sys.stderr)
+                state = "Delivery uncertain." if draft.get("sending") else "Not submitted."
+                print(state, "Check tracker access and configuration:", error, file=sys.stderr)
             failed += 1
             if not draft.get("rejected"):
                 print("Pending locally:", path, file=sys.stderr)
