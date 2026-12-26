@@ -4442,14 +4442,14 @@ PYTHON
   local current
   current="$(hold_holder "$1")"
   if [ "$current" != "$3" ]; then
+    if [ -n "$current" ] || [ ! -e "$1/holder" ]; then result=75; fi
     rmdir "$1.taking"
-    if [ -z "$current" ] && [ -e "$1/holder" ]; then return 1; fi
-    return 75
+    return "$result"
   fi
-  if jq -e --argjson lease "$2" 'now as $at | select(.until > $at) | .until = ([.until, (($at | floor) + $lease)] | max)' \
-       "$1/holder" >"$1/holder.$$" && mv "$1/holder.$$" "$1/holder"; then
-    result=0
-  elif json_holds '.until <= now' <<<"$3"; then
+  if jq -e --argjson lease "$2" 'now as $at | if .until <= $at then false else
+       .until = ([.until, (($at | floor) + $lease)] | max) end' "$1/holder" >"$1/holder.$$"; then
+    if mv "$1/holder.$$" "$1/holder"; then result=0; fi
+  elif [ "$(cat "$1/holder.$$" 2>/dev/null)" = false ]; then
     result=75
   fi
   rm -f "$1/holder.$$"
