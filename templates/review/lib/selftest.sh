@@ -7155,6 +7155,23 @@ merged_change "an empty snapshot taken before the deadline needs confirmation" 5
   "checks are pending" CHECKS_WAIT=1
 holds "a late empty answer cannot authorize a merge" not gh_called "pr merge"
 
+# Start the second lookup one second before expiry, independent of the first call's cost.
+published_project origin
+printf 'none\nslow-empty\npending\n' >"$GH_STATE/checks"
+reviewed_pull_request merge CHECKS_WAIT=300
+cat >"$WORK/late-poll" <<'EOF'
+unset BASH_ENV
+sleep() {
+  [ "$1" = 1 ] || exit 99
+  SECONDS=$((CHECKS_DEADLINE - 1))
+}
+EOF
+BASH_ENV="$WORK/late-poll" publish "a delayed second empty answer needs confirmation" 5 \
+  "checks are pending" --merge
+holds "the pending check following the second answer prevents merge" not gh_called "pr merge"
+holds "one fresh lookup follows the second answer" gh_count_is "pr checks" 3
+
+
 published_project origin
 printf 'none\npending\npassed\n' >"$GH_STATE/checks"
 merged_change "checks that appear and finish within CHECKS_WAIT merge in one run" 0 \
