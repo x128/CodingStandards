@@ -2217,6 +2217,21 @@ for tool in adb xcrun; do
   printf '#!/bin/sh\necho "%s $*" >>"$DEVICE_LOG"\n' "$tool" >"$WORK/device-bin/$tool" \
     && chmod +x "$WORK/device-bin/$tool" || fail_setup "a stand-in $tool"
 done
+cat >>"$WORK/device-bin/adb" <<'STUB'
+case "$*" in
+  devices) printf 'List of devices attached\nemulator-5554\tdevice\n' ;;
+  *emulator-5564*getprop*) echo foreign ;;
+  *getprop*) cat "$DEVICE_LOG.$2" ;;
+  *wait-for-device) for i in 1 2 3 4 5; do [ ! -s "$DEVICE_LOG.$2" ] || break; sleep 1; done ;;
+  *boot_id) echo 00000000-0000-0000-0000-000000000001 ;;
+esac
+STUB
+cat >"$WORK/device-bin/emulator" <<'STUB'
+#!/bin/sh
+echo "${6#qemu.review=}" >"$DEVICE_LOG.emulator-$4"
+exec sleep 60
+STUB
+chmod +x "$WORK/device-bin/emulator"
 cat >>"$WORK/device-bin/xcrun" <<'STUB'
 if [ "${DEVICE_LOCK_DIR##*/}" = leases ]; then
   db="$DEVICE_LOCK_DIR/devices"
@@ -2225,7 +2240,7 @@ if [ "${DEVICE_LOCK_DIR##*/}" = leases ]; then
     create)
       id="00000000-0000-0000-0000-00000000000$(jq length "$db")"
       jq --arg id "$id" --arg name "$3" --arg model "$4" '. + [{udid:$id,name:$name,
-        deviceTypeIdentifier:$model,state:"Shutdown",isAvailable:true}]' "$db" >"$db.new" &&
+        deviceTypeIdentifier:$model,state:"Shutdown",lastBootedAt:"fixture",isAvailable:true}]' "$db" >"$db.new" &&
         mv "$db.new" "$db" && echo "$id" ;;
     boot|shutdown)
       state=Booted
@@ -2244,7 +2259,23 @@ if [ "$*" = "simctl list devices -j" ]; then
     echo '{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-18-0":[{"udid":"outside","state":"Booted","isAvailable":true}]}}'
     exit 0
   fi
-  jq -n '{devices:{ios:[range(3)|{udid:("00000000-0000-0000-0000-00000000000"+tostring),state:"Booted"}]}}'
+  state=Shutdown
+  [ ! -e "$DEVICE_LOG.booted" ] || state=Booted
+  name=$(cat "$DEVICE_LOG.created" 2>/dev/null || :)
+  jq -n --arg state "$state" --arg name "$name" '{devices:{ios:([range(3)|{udid:("00000000-0000-0000-0000-00000000000"+tostring),isAvailable:true,
+    lastBootedAt:"fixture",state:(if .==0 then $state else "Booted" end)}] +
+    (if $name=="" then [] else [{udid:"00000000-0000-0000-0000-000000000003",isAvailable:true,
+      name:$name,deviceTypeIdentifier:"phone",state:"Shutdown"}] end))}}'
+elif [ "$2" = create ]; then
+  echo "$3" >"$DEVICE_LOG.created"
+  echo 00000000-0000-0000-0000-000000000003
+elif [ "$2" = delete ]; then
+  [ ! -f "$DEVICE_LOG.fail-delete" ] || exit 1
+  rm -f "$DEVICE_LOG.created"
+elif [ "$2" = boot ]; then
+  touch "$DEVICE_LOG.booted"
+elif [ "$2" = shutdown ]; then
+  rm -f "$DEVICE_LOG.booted"
 fi
 STUB
 : >"$WORK/device.log"
@@ -2277,6 +2308,26 @@ cp "$copy/.review/land.conf" "$leases/saved" && cp .review/land.conf "$copy/.rev
 holds "the second copy takes another without waiting for release" take_simulator "$copy" 5
 mv "$leases/saved" "$copy/.review/land.conf" || fail_setup "restore the second copy"
 holds "both simulators are running" jq -e 'length==2 and all(.state=="Booted")' "$leases/devices"
+own="$(jq -r '.[0].udid' "$leases/devices")"
+other="$(jq -r '.[1].udid' "$leases/devices")"
+# Snapshot the gap between a test exiting and the watcher releasing its device.
+ended="$WORK/ended/leases"
+mkdir -p "$ended/ios.lock" && cp "$leases/ios.lock/holder" "$ended/ios.lock/" &&
+  cp "$leases/devices" "$ended/" &&
+  jq --arg id "$own" '.[$id].run="ios.run.ended"' "$leases/simulators.json" >"$ended/simulators.json" ||
+  fail_setup "snapshot of ended test"
+touch "$ended/ios.run.ended"
+DEVICE_LOCK_DIR="$ended" REVIEW_RUN_LEASE=ios.run.ended device "$repository" "$ended/off" off ios "$own"
+holds "an ended test cannot use an unlocked marker" test "$?" -ne 0
+holds "the watcher alone owns cleanup" cmp "$leases/devices" "$ended/devices"
+leased "$repository" "$leases/off" booted ios ios "$other"
+holds "the other lease cannot be claimed" test "$?" -ne 0
+leased "$repository" "$leases/off" off ios "$other"
+holds "the other lease cannot be stopped" test "$?" -ne 0
+holds "the owner can stop its leased simulator" leased "$repository" "$leases/off" off ios "$own"
+holds "only that device stopped" jq -e 'map(.state)==["Shutdown","Booted"]' "$leases/devices"
+holds "renewal restarts the same simulator" take_simulator "$repository" 5
+holds "both are running again" jq -e 'map(.state)==["Booted","Booted"]' "$leases/devices"
 holds "the first copy can renew at capacity" take_simulator "$repository" 15
 holds "only its own lease grew" jq -e --arg owner "$repository" 'length==2 and
   any(.owner==$owner and .until > now+360) and any(.owner!=$owner and .until < now+360)' "$leases/simulators.json"
@@ -2361,13 +2412,26 @@ check "device.sh take holds several platforms" 0 "── ios: held for this copy
   "$WORK/device-take.log"
 # A device is switched off only where this copy recorded that it booted it (device.sh booted):
 # one that another task or another copy booted, or that every task shares, is left as it is.
+device "$repository" "$WORK/device-booted.log" booted android android emulator-5554
+holds "an existing emulator cannot be claimed" test "$?" -ne 0
+device "$repository" "$WORK/device-booted.log" boot android Test 5554
+holds "a running port stays untouched" test "$?" -ne 0
+device "$repository" "$WORK/device-booted.log" boot android Test 5564
+holds "a competing emulator on the port is refused" test "$?" -ne 0
+device "$repository" "$WORK/device-booted.log" boot android Test 5558
 device "$repository" "$WORK/device-booted.log" booted android android emulator-5558
 check "device.sh booted records a device this copy booted" 0 \
   "── android: emulator-5558 is recorded as booted by this copy" $? "$WORK/device-booted.log"
-device "$repository" "$WORK/device-booted.log" booted android android emulator-5556
-device "$repository" "$WORK/device-booted.log" booted android android emulator-5562
-device "$repository" "$WORK/device-booted.log" booted ios ios 00000000-0000-0000-0000-000000000000
+device "$repository" "$WORK/device-booted.log" boot android Test 5556
+device "$repository" "$WORK/device-booted.log" boot android Test 5562
+device "$repository" "$WORK/device-booted.log" booted ios ios 00000000-0000-0000-0000-000000000001
+holds "a running simulator cannot be claimed" test "$?" -ne 0
+device "$repository" "$WORK/device-booted.log" boot ios 00000000-0000-0000-0000-000000000000
 device "$copy" "$WORK/device-booted.log" booted android android emulator-5570
+holds "another checkout cannot claim without its own lease" test "$?" -ne 0
+jq -n --arg root "$copy" '{root:$root,devices:["emulator-5570"]}' >"$holds/android.booted.foreign"
+device "$repository" "$WORK/device-booted.log" boot android Test 5570
+holds "an existing record prevents a new launch" test "$?" -ne 0
 device "$repository" "$WORK/device-off.log" off android android emulator-5558
 check "device.sh off switches a device off while this copy holds its platform" 0 \
   "── android: switched off emulator-5558" $? "$WORK/device-off.log"
@@ -2401,19 +2465,24 @@ check "and once more there is nothing of this copy to switch off" 0 \
 rm -f "$holds"/android.booted.* "$WORK/device.log.before"
 device "$repository" "$WORK/device-created.log" created ios all
 check "a group selector never names one simulator" 1 "unknown simulator" $? "$WORK/device-created.log"
-# A simulator is deleted only where this copy recorded that it created it (device.sh created).
-device "$repository" "$WORK/device-created.log" created ios 00000000-0000-0000-0000-000000000001
-check "device.sh created records a simulator this copy created" 0 \
-  "── ios: 00000000-0000-0000-0000-000000000001 is recorded as created by this copy" $? "$WORK/device-created.log"
-device "$copy" "$WORK/device-created.log" created ios 00000000-0000-0000-0000-000000000002
+device "$repository" "$WORK/device-created.log" created ios 00000000-0000-0000-0000-000000000002
+holds "an existing simulator cannot be registered for deletion" test "$?" -ne 0
+device "$repository" "$WORK/device-created.log" create ios phone ios
+check "a new temporary simulator has a verified ID" 0 "00000000-0000-0000-0000-000000000003" $? "$WORK/device-created.log"
+device "$repository" "$WORK/device-created.log" created ios 00000000-0000-0000-0000-000000000003
+check "created verifies creation by this copy" 0 "is recorded as created" $? "$WORK/device-created.log"
 device "$copy" "$WORK/device-delete.log" delete ios
 check "delete refuses where this copy does not hold the platform" 1 \
   "nothing is deleted" $? "$WORK/device-delete.log"
+touch "$WORK/device.log.fail-delete"
 device "$repository" "$WORK/device-delete.log" delete ios
-check "device.sh delete deletes the simulators this copy created" 0 "── ios: deleted 00000000-0000-0000-0000-000000000001" \
+holds "a failed deletion is reported" test "$?" -ne 0
+rm -f "$WORK/device.log.fail-delete"
+device "$repository" "$WORK/device-delete.log" delete ios
+check "device.sh delete deletes the simulators this copy created" 0 "── ios: deleted 00000000-0000-0000-0000-000000000003" \
   $? "$WORK/device-delete.log"
-says "with simctl" "xcrun simctl delete 00000000-0000-0000-0000-000000000001" "$WORK/device.log"
-never_says "and never the simulator another copy created" "00000000-0000-0000-0000-000000000002" "$WORK/device.log"
+says "with simctl" "xcrun simctl delete 00000000-0000-0000-0000-000000000003" "$WORK/device.log"
+never_says "and never the simulator another copy created" "xcrun simctl delete 00000000-0000-0000-0000-000000000002" "$WORK/device.log"
 device "$repository" "$WORK/device-delete.log" delete ios
 check "and once more there is nothing of this copy to delete" 0 \
   "── ios: this copy recorded no simulator as created: nothing is deleted" $? \
@@ -2533,7 +2602,8 @@ holds "no record of a waiting take is left" none_waits
 device "$repository" "$WORK/device-take.log" take android &
 take_pid=$!
 waits_in "$WORK/device-take.log" || fail_setup "the take of a second tester that waits"
-jq -n --arg root "$repository" '{pid: 1, pid_started: "", root: $root, who: "a check by hand",
+checkout="$(cd "$repository" && python3 "$LIB_DIR/simulators.py" "$holds" checkout)" || fail_setup "checkout identity"
+jq -n --argjson checkout "$checkout" --arg root "$repository" '{pid: 1, pid_started: "", root: $root, checkout: $checkout, who: "a check by hand",
     kind: "agent", since: (now | floor), until: ((now | floor) + 600)}' \
   >"$holds/android.lock/holder.new" \
   && mv "$holds/android.lock/holder.new" "$holds/android.lock/holder" \
@@ -2594,7 +2664,7 @@ else
   echo "FAIL  and makes no hold: $holds/android.lock is there"
   FAILURES=$((FAILURES + 1))
 fi
-device "$repository" "$WORK/device-booted.log" booted android android emulator-5560
+device "$repository" "$WORK/device-booted.log" boot android Test 5560
 device "$repository" "$WORK/device-off.log" off android android emulator-5560
 check "and switches a device off with no hold" 0 "── android: switched off emulator-5560" $? \
   "$WORK/device-off.log"
@@ -9365,6 +9435,10 @@ setup_check "nor on the whole of gh" 3 "deny blocks" "$whole"
 printf '{"permissions":{"deny":["Bash(adb kill-server:*)","Bash(github-backup:*)"]}}\n' \
   >"$whole/.claude/settings.json"
 (cd "$whole" && python3 "$LIB_DIR/permissions.py" --install) || fail_setup "permissions"
+holds "an unrelated denial survives installation" jq -e '.permissions.deny | index("Bash(adb kill-server:*)") != null' "$whole/.claude/settings.json"
+cp "$whole/.claude/settings.json" "$WORK/delivery-first.json"
+(cd "$whole" && python3 "$LIB_DIR/permissions.py" --install) || fail_setup "repeat installation"
+holds "installing permissions twice changes nothing" cmp "$WORK/delivery-first.json" "$whole/.claude/settings.json"
 setup_check "a ban on another command is no ban on git or gh" 0 "── the loop is set up" "$whole"
 
 set_up_project "$whole" merge
