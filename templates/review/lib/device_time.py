@@ -67,18 +67,24 @@ class LaunchFailures:
         rb"Timed out waiting for (?:the )?application to launch)"
         rb"(?:[.:] .*|[.:])?", re.I)
 
-    timestamp = re.compile(rb"\s*(?:\d{4}-\d{2}-\d{2}[T ])?\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\s+")
+    timestamp = re.compile(
+        rb"^\s*(?:\d{4}-\d{2}-\d{2}[T ])?\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\s+")
+    diagnostic = re.compile(rb"^(?:[^:]+:\d+(?::\d+)?: )?error: (.+)$")
+    outcome = re.compile(rb"^Test [Cc]ase '([^']+)' (started|passed|failed|skipped)\b")
 
     def __init__(self):
         self.kinds = {}
         self.completed = []
         self.streak = 0
 
-    def observe(self, line, event):
+    def observe(self, line):
+        line = self.timestamp.sub(b"", line.strip(), count=1)
+        event = self.outcome.match(line)
         if not event:
-            _, error, detail = line.partition(b"error: ")
-            if not error:
+            diagnostic = self.diagnostic.fullmatch(line)
+            if not diagnostic:
                 return False
+            detail = diagnostic[1]
             for name in self.kinds:
                 prefix = name + b" : "
                 if detail.startswith(prefix):
@@ -234,11 +240,7 @@ def run(device, args):
                                     event = re.search(rb"Test [Cc]ase '(.+)' (started|passed|failed|skipped)\b", line)
                                     # The idle timer tolerates runner prefixes. Only a result line
                                     # can classify a launch, never quoted output in a diagnostic.
-                                    trusted = event
-                                    if event and line[:event.start()].strip() and not launches.timestamp.fullmatch(
-                                            line[:event.start()]):
-                                        trusted = None
-                                    if launches.observe(line, trusted):
+                                    if launches.observe(line):
                                         reason = (f"device unavailable after {launches.limit} consecutive "
                                                   "app launch failures; tests incomplete")
                                         diagnostic(reason)

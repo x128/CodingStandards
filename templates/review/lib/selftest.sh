@@ -2309,6 +2309,10 @@ for i, kind in enumerate(os.environ["STREAM"]):
         reason = "Failed to launch app extension"
     if kind == "L":
         reason = "Failed to launch application 'example.demo'"
+    if kind == "Q":
+        print(f"warning: previous run: error: {name} : {reason}")
+        print(f"Test Case '{name}' failed (0.03 seconds).", flush=True)
+        continue
     for _ in range(2):
         print(f"Demo.swift:1: error: {name} : {reason}", flush=True)
     if kind == "W":
@@ -2334,7 +2338,7 @@ never_says "a fourth test did not start" "test3" "$WORK/stream"
 test_stream ANNN
 check "keep earlier test failures on device interruption" 75 "DEMO: device unavailable" $? "$WORK/stream"
 says "earlier assertion remains a failed check" '"outcome": "failed", "launch": false' "$WORK/launch-ANNN"
-for stream in AAA NNANN NNTNN NNMNN XXX BBB WWW; do
+for stream in AAA NNANN NNTNN NNMNN XXX BBB WWW QQQ; do
   test_stream "$stream"
   check "ordinary failures interrupt the streak ($stream)" 65 "suite finished" $? "$WORK/stream"
 done
