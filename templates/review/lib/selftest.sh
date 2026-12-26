@@ -1755,18 +1755,19 @@ renew_race() (
   HOLD_PLACE="$WORK/renew-$scenario-$wait"
   local lock="$HOLD_PLACE/android.lock"
   hold_take android manual agent 600 0 || exit 1
-  mkdir() {
-    if [ "$1" = "$lock.taking" ]; then
+  python3() {
+    if [ "${2:-}" = "$lock.taking" ]; then
       case "$scenario" in
         release) mv "$lock" "$HOLD_PLACE/released" || exit 1 ;;
         successor|transferred) jq '.root="/other"' "$lock/holder" >"$lock/next" &&
           mv "$lock/next" "$lock/holder" || exit 1
-          [ "$scenario" != transferred ] || return 1 ;;
-        busy) [ -d "$1" ] || command mkdir "$1" || exit 1 ;;
+          [ "$scenario" != transferred ] || return 75 ;;
+        gone) return 75 ;;
+        busy) [ -d "$2" ] || command mkdir "$2" || exit 1 ;;
         storage) command mkdir "$lock/holder.$$" || exit 1 ;;
       esac
     fi
-    command mkdir "$@"
+    command python3 "$@"
   }
   hold_take android manual agent 900 "$wait"
   rc=$?
@@ -1775,11 +1776,12 @@ renew_race() (
   case "$scenario" in
     release) jq -e --argjson pid "$$" '.pid==$pid and .until > now+800' "$lock/holder" ;;
     successor|transferred) jq -e '.root=="/other" and .until < now+700' "$lock/holder" ;;
+    gone) [ ! -e "$lock.taking" ] ;;
     busy) [ -d "$lock.taking" ] ;;
     storage) [ -d "$lock/holder.$$" ] ;;
   esac
 )
-for renewal in "release 1 0" "successor 1 75" "transferred 0 75" "busy 0 75" "busy 1 75" "storage 0 1"; do
+for renewal in "release 1 0" "successor 1 75" "transferred 0 75" "gone 0 75" "busy 0 75" "busy 1 75" "storage 0 1"; do
   read -r event seconds result <<<"$renewal"
   renew_race "$event" "$seconds" "$result" >"$WORK/race.log" 2>&1
   check "renew during $event with $seconds s to wait" 0 "$event: $result after $seconds s" $? "$WORK/race.log"

@@ -4429,10 +4429,16 @@ hold_renew() {
 # or as long as it held already when that is longer.
 hold_extend() {
   local result=1
-  if ! mkdir "$1.taking" 2>/dev/null; then
-    if [ -d "$1.taking" ] || [ "$(hold_holder "$1")" != "$3" ]; then return 75; fi
-    return 1
-  fi
+  # Inspect the mkdir error itself. Another process can already have released the guard.
+  python3 - "$1.taking" <<'PYTHON' || return $?
+import os, sys
+try:
+    os.mkdir(sys.argv[1])
+except FileExistsError:
+    sys.exit(75)
+except OSError:
+    sys.exit(1)
+PYTHON
   if [ "$(hold_holder "$1")" != "$3" ]; then
     rmdir "$1.taking"
     return 75
