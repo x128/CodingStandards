@@ -166,9 +166,9 @@ finds is filed, not changed in the same run.
   the first landed, finish its issue, retarget the next PR to the updated base and recheck the
   remaining changes in order. Integrate the squash without rewriting history, verify the expected
   tree and rerun checks on the new head. Verify merge and issue closure. Regression runs in the
-  background. Continue independent work. On release request use only `tools/release.sh <notes.md>`
-  on the updated base and verify publication. Resume missing checks on that commit. Fix failures and
-  check the resulting commit. Keep private state current.
+  background. Continue independent work. On release request, run `tools/release.sh --guide` on the
+  updated base. Follow it, publish via `tools/release.sh <notes.md>` and verify the guidance. Resume
+  missing checks on that commit. Fix failures and check the new commit. Keep private state current.
 
 ## Corrections of the human
 

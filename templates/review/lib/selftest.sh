@@ -9394,7 +9394,7 @@ says "and the run goes on" "missing .review/gates.sh" "$WORK/behind.log"
 behind_run env
 says "a copy of the standards behind their origin is named with the count of commits" \
   "The standards in CodingStandards/ are 2 commits behind their origin" "$WORK/behind.log"
-says "and with the command of the update" "the update is CodingStandards/update.sh;" \
+says "and with the release preview" "CodingStandards/update.sh --check-release" \
   "$WORK/behind.log"
 says "and with the copied files that changed" "     templates/agents/role.md" "$WORK/behind.log"
 never_says "but not with the others" "notes.md" "$WORK/behind.log"
