@@ -43,8 +43,7 @@ COMMANDS = ("git status", "git diff", "git log", "git show", "git rev-parse", "g
             "git config --get user.name", "git config --get user.email", "gh issue view", "gh issue list", "gh run view", "gh run list")
 
 SCRIPTS = ("setup-check", "autotests", "review", "land", "publish", "pr-post", "device", "stop", "number", "standards-issue")
-PATHS = ("CodingStandards/templates/review/lib/batch.sh copy",
-         "CodingStandards/templates/review/lib/batch.sh tidy", ".review/gates.sh", "CodingStandards/update.sh",
+PATHS = (".review/gates.sh", "CodingStandards/update.sh",
          *(f"CodingStandards/templates/review/lib/{name}.sh" for name in SCRIPTS))
 READS = tuple(f"git {option} {action}" for option in ("--no-pager", "-C .", "-C CodingStandards")
               for action in ("status", "diff", "log", "show", "rev-parse"))
@@ -164,14 +163,18 @@ def problems(data, hook, revoked=()):
         yield f"check Git protection at {hook}"
 
 
-def revoked_grants(data, committed):
-    """Never infer consent to restore other grants from a device update."""
+def revoked_grants(data, *prior):
+    """The first installation sets up delivery. Later repairs restore only device grants."""
     allowed = data.get("permissions", {}).get("allow", [])
-    prior = committed.get("permissions", {}).get("allow", [])
-    return {r for r in GRANTS if r in prior and r not in allowed and not r.endswith("/device.sh:*)")}
+    installed = any(HOOK in profile.get("hooks", {}).get("PreToolUse", [])
+                    for profile in (data, *prior))
+    previous = {rule for profile in prior
+                for rule in profile.get("permissions", {}).get("allow", [])}
+    return {r for r in GRANTS if (installed or r in previous) and r not in allowed
+            and not r.endswith("/device.sh:*)")}
 
 
-def refresh(data, hook):
+def refresh(data, hook, revision):
     """Repair only device rules in a locally changed profile. Never undo staged edits."""
     if subprocess.run(["git", "diff", "--cached", "--quiet", "--", str(SETTINGS)]).returncode:
         raise ValueError(f"{SETTINGS}: preserve staged changes")
@@ -179,7 +182,9 @@ def refresh(data, hook):
         raise ValueError(f"{SETTINGS}: missing file, run the ordinary standards update")
     if not any(problems(data, hook)):
         return []
-    committed = json.loads(subprocess.check_output(["git", "show", f"HEAD:{SETTINGS}"]))
+    if revision != "HEAD" and not re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", revision):
+        raise ValueError("expected a full merged commit ID")
+    committed = json.loads(subprocess.check_output(["git", "show", f"{revision}:{SETTINGS}"]))
     if any(problems(committed, hook)):
         raise ValueError("the committed delivery profile needs an ordinary standards update")
     revoked = revoked_grants(data, committed)
@@ -205,7 +210,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--install", action="store_true")
-    mode.add_argument("--refresh", action="store_true")
+    mode.add_argument("--refresh", nargs="?", const="HEAD", metavar="MERGED_COMMIT")
     args = parser.parse_args()
     levels = re.findall(r"^[ \t]*LANDING=([^#\n]*)", Path(".review/land.conf").read_text(), re.M)
     if not levels or levels[-1].strip().strip("\"'") != "merge":
@@ -214,8 +219,12 @@ def main():
                                         text=True).strip())
     data = load(SETTINGS, restore=args.install)
     if args.install:
-        prior = subprocess.run(["git", "show", f"HEAD:{SETTINGS}"], capture_output=True)
-        revoked = revoked_grants(data, json.loads(prior.stdout) if not prior.returncode else {})
+        profiles = []
+        for revision in ("HEAD", ""):
+            saved = subprocess.run(["git", "show", f"{revision}:{SETTINGS}"], capture_output=True)
+            if not saved.returncode:
+                profiles.append(json.loads(saved.stdout))
+        revoked = revoked_grants(data, *profiles)
         backup = hook.with_name("delivery-guard.py")
         if backup.exists() and not backup.read_bytes().startswith(b'"""Protect delivery settings,'):
             raise ValueError(f"preserve existing {backup} and review the difference")
@@ -260,7 +269,7 @@ def main():
         write(backup, (PROJECT/GUARD.name).read_bytes(), 0o600)
         write(GUARD, (PROJECT/GUARD.name).read_bytes(), 0o644)
         write(SETTINGS, (json.dumps(data, ensure_ascii=False, indent=2)+"\n").encode(), 0o600)
-    issues = refresh(data, hook) if args.refresh else list(problems(data, hook))
+    issues = refresh(data, hook, args.refresh) if args.refresh else list(problems(data, hook))
     if issues:
         print("\n".join(issues))
         if args.install or args.refresh:

@@ -21,14 +21,11 @@ or a test (`policy.qa-from-outside`, `CodingStandards/requirements/L0-policies.m
 anything: the report goes to whoever does the work. A defect that gets past it is a defect of this
 skill too, and the skill is corrected and replayed on that defect ("When a defect got past").
 
-It reads the project's requirements and tracker where there are; without a tracker the task's exit
-criteria are those the user gave, in the pull request's description at the pull request levels. It
-needs a simulator, emulator or device for each platform the project ships, taken with
-`device.sh take` and given back with `device.sh release`; `ffmpeg`; and the platform's command-line
-tools (`xcrun simctl`, `adb`). A check whose tool or device is missing is reported as not checked,
-never as passed. A check that can be made only once the change is merged — a build of the base
-branch, a job that runs when the pull request closes — is reported as after the merge, with why and
-with the check that will be made then.
+Read the project's requirements and tracker where available. Without a tracker use the user's exit
+criteria, recorded in the pull request description at PR levels. For each shipping platform use a
+simulator, emulator or device (`device.sh take` and `device.sh release`), `ffmpeg` and the platform
+tools (`xcrun simctl`, `adb`). Report missing evidence as unchecked. For checks possible only after
+merge (base builds, PR closure jobs), say why and what will be checked then.
 
 ## Instructions
 
@@ -102,14 +99,13 @@ they check: it holds no merge and proves no failure fixed. An item that a tool o
 being checked is not checked, never after the merge, and a case of `qa/test-cases.md` is never put
 off: it is what the user sees in the app.
 
-Share compatible builds. Lease only for device checks. Parallelize separate copies and devices,
-serialize shared build trees or devices. Run `CodingStandards/templates/review/lib/device.sh`
-directly. Give testers one UDID per worktree from
-`device.sh take ios --simulator <device-type-id> <runtime-id>`. Use the same `REVIEW_IOS_SLOTS`
-across the host (default 2). Count outside devices. Take any free slot. On timeout report the gap
-and continue other work. For clean starts uninstall the app, clear test data and verify. Preserve
-upgrade state. Use XCUITest and simctl unattended. Interactive attachment requires a request and may
-need consent.
+Share compatible builds. Run checks in parallel on separate copies and devices. Serialize access
+to shared build trees and devices. Lease only during device checks. Run
+`CodingStandards/templates/review/lib/device.sh` directly. Give each worktree one UDID via
+`device.sh take ios --simulator <device-type-id> <runtime-id>`. Host-wide `REVIEW_IOS_SLOTS`
+(default 2) includes outside devices. Use any free slot. On timeout report the gap and move on.
+For clean starts uninstall, clear test data and verify. Preserve upgrade state. Use XCUITest and
+simctl unattended. Attach interactively only on request, with consent if needed.
 
 For exclusive use release targeted leases, then `device.sh take <platform>` and
 `device.sh boot ios <udid>` or `device.sh boot android <avd> <port>`. Renew before expiry. Reuse
@@ -118,35 +114,34 @@ simulators. Only the creating checkout can delete stopped temporary simulators f
 Leave unverified legacy records untouched.
 
 Never shut down directly. Restart your own launch with `device.sh off ios <udid>` or
-`device.sh off android android <serial>` alone, then repeat take or boot. If unsure, check
-`device.sh status` and take another slot.
+`device.sh off android android <serial>` alone, then repeat take or boot. Unsure whose launch?
+Check `device.sh status` and leave it running.
 
-Record each process in its launching shell (`stop.sh --started $!`). End it with `stop.sh`. The last
-tester restores settings (network, permissions, appearance, text size, rotation) and runs
-`device.sh release <platform>` to shut down owned devices or cancel this copy’s wait.
+Register processes in the launching shell (`stop.sh --started $!`). End them with `stop.sh`. Save
+settings before changes (network, permissions, appearance, text size, rotation). Restore them on
+exit, interruption and before handoff. After the last check use `device.sh release <platform>` to
+stop owned devices or cancel this copy’s wait. After an outside restart release the stale lease
+before taking another slot. Leave the new launch running.
 
 **A device of the user's own**, not one the project keeps for checks, is theirs: installing,
 recording and driving each need their yes, given for a term — this once, this session, today — that
 every tester is told and that is not asked again. A check that needs such a device is not asked for:
 it is `regression`.
 
-**Measuring.** Smoothness and the frame rate show only on a real device of the class the
-requirements name, never on a simulator. A number is measured in the scenario the requirement
-describes, under the heaviest load — an empty cache, data not seen before, the fastest gestures —
-with that scenario written beside the result.
+**Measuring.** Measure smoothness and frame rate on the required class of real device. Record the
+required scenario and worst load (cold cache, unseen data, fastest gestures) with each result.
 
-**Recording.** A screenshot after a transition shows where it ended, not what the user saw on the
-way; a recording shows that.
+**Recording.** Record transitions. A final screenshot misses what happens along the way.
 
 - iOS: `xcrun simctl io <device> recordVideo --codec=h264 <file> &`, wait for `Recording started`,
   touch, wait until nothing moves, then `kill -INT` the recorder and `wait` for it. Drive touches
   with the project's end-to-end harness. Use screen control only for explicit interactive work.
-  Stop a recorder only with `INT`: one whose client is killed any other way keeps recording inside
-  the simulator, and every later recording fails with "Host recording is already in progress" until
-  the simulator is shut down and booted again.
-- Android: `adb shell settings put system show_touches 1`, so the touch is visible in the frames;
-  `adb shell screenrecord /sdcard/<file>.mp4 &`, `adb shell input tap <x> <y>`, then
-  `adb shell pkill -INT screenrecord` and `adb pull`.
+  Only `INT` lets the recorder finish. Other signals may block recording until simulator restart.
+- Android: target the leased serial with `adb -s <serial>` throughout. Save the original
+  `show_touches` value (including absence) and enable it for the recording. Run
+  `shell screenrecord --time-limit <seconds> /sdcard/<unique>.mp4` in the background, tap with
+  `shell input tap <x> <y>`, wait for the recording to finish and pull that file. Restore the
+  original setting even if interrupted. Never stop recordings by name.
 - The frames: `ffmpeg -i <video> -fps_mode passthrough -frame_pts 1 <dir>/%d.png` cuts every frame
   the recorder wrote; the time of a frame is the number in its name times the stream's `time_base`
   (`ffprobe -show_entries stream=time_base <video>`). A resampling filter such as `-vf fps=60` drops
