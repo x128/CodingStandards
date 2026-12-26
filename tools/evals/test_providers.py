@@ -419,6 +419,33 @@ class Evaluations(unittest.TestCase):
         self.assertEqual(session("", False, True), ([], None))
         self.assertEqual(session(""), ([], None))
 
+    def test_concurrent_diagnosis_keeps_other_models(self):
+        import unseen
+        from concurrent.futures import ProcessPoolExecutor
+        import multiprocessing
+
+        brief = self.root / "brief.md"
+        brief.write_text("fixture")
+        (self.root / "brief.run.json").write_text('[{"id":"a"}]')
+        folder = self.root / "brief.run.records"
+        folder.mkdir()
+        for n in range(1, 4):
+            (folder / f"a.HEAD.{n}.jsonl").write_text('{"type":"verdict","verdict":"wrong"}')
+        with ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn")) as pool:
+            def concurrent(*args, **kwargs):
+                duplicate = pool.submit(diagnosis_session, self.root, "first")
+                self.assertEqual(duplicate.result(timeout=30), ([], None))
+                other = pool.submit(diagnosis_session, self.root, "second").result(timeout=30)
+                self.assertEqual(other, (["second"], "a: the grade\n"))
+                return "codex", {"why": "the case"}
+
+            with patch.dict(os.environ, EVAL_MODEL="first", EVAL_PROVIDER="codex"), \
+                    patch.object(overfit, "model", side_effect=concurrent):
+                unseen.why_wrong(self.root, brief)
+            for name, why in [("first", "the case"), ("second", "the grade")]:
+                result = pool.submit(diagnosis_session, self.root, name, False, True)
+                self.assertEqual(result.result(timeout=30), ([], f"a: {why}\n"))
+
     def test_overlapping_preparations(self):
         import fcntl
         import unseen

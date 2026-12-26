@@ -470,6 +470,16 @@ def diagnosis_trials(current):
     return rows
 
 
+def saved_categories(saved):
+    try:
+        done = json.loads(saved.read_text()) if saved.is_file() else {}
+    except (OSError, ValueError):
+        overfit.no_verdict("unreadable saved diagnoses")
+    if not isinstance(done, dict):
+        overfit.no_verdict("invalid saved diagnoses")
+    return done
+
+
 def why_wrong(folder, issue, *, local=False):
     """Reuse only matching categories for the latest run, never an older interrupted set."""
     # The attempt marker survives lost records. Older runs can lack a marker.
@@ -483,12 +493,7 @@ def why_wrong(folder, issue, *, local=False):
     if not current.is_file() or not current.with_suffix(".records").is_dir():
         overfit.no_verdict("missing trial records for the latest run")
     saved = current.with_suffix(".diagnoses")
-    try:
-        done = json.loads(saved.read_text()) if saved.is_file() else {}
-    except (OSError, ValueError):
-        overfit.no_verdict("unreadable saved diagnoses")
-    if not isinstance(done, dict):
-        overfit.no_verdict("invalid saved diagnoses")
+    done = saved_categories(saved)
     client = overfit.provider()
     model = overfit.providers.claude_model() if client == "claude" else os.getenv("EVAL_MODEL") or None
     missing = False
@@ -518,14 +523,24 @@ def why_wrong(folder, issue, *, local=False):
             if local:
                 missing = True
                 continue
-            actual, answer = overfit.model(question, WHY, role=f"diagnosis {case['id']}",
-                                           identify=True, codex_model=model if client == "codex" else None)
-            if actual != client:
-                overfit.no_verdict("diagnosis client changed")
-            category = done[key] = answer["why"]
-            with tempfile.NamedTemporaryFile("w", dir=folder, delete=False) as out:
-                json.dump(done, out)
-            os.replace(out.name, saved)
+            # Reserve only this request. Other models can work and local readers never wait.
+            with saved.with_suffix(f".{key}.lock").open("a") as request:
+                try:
+                    fcntl.flock(request, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    overfit.no_verdict("diagnosis in progress for this input and evaluator")
+                category = saved_categories(saved).get(key)
+                if category not in WHY["properties"]["why"]["enum"]:
+                    actual, answer = overfit.model(question, WHY, role=f"diagnosis {case['id']}",
+                                                   identify=True, codex_model=model if client == "codex" else None)
+                    category = answer.get("why")
+                    if actual != client or category not in WHY["properties"]["why"]["enum"]:
+                        overfit.no_verdict("unexpected diagnosis or client")
+                    with saved.with_suffix(".diagnoses.lock").open("a") as lock:
+                        fcntl.flock(lock, fcntl.LOCK_EX)
+                        done = saved_categories(saved)
+                        done[key] = category
+                        save(saved, json.dumps(done))
         else:
             print(f"Saved diagnosis {case['id']} by {client} ({model})", file=sys.stderr)
         print(f"{case['id']}: {category}")
