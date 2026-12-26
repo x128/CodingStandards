@@ -268,14 +268,18 @@ refresh_delivery_base() (
     python3 CodingStandards/templates/review/lib/permissions.py
 )
 
+refresh_session_permissions() {
+  refresh_delivery_base ||
+    echo "Claude delivery update pending. Preserve local changes and rerun CodingStandards/update.sh on the base." >&2
+}
+
 finish_on_base() {
   local merged_note="$PR_URL is merged into $BASE on $REMOTE" switched=no
   if [ "$(current_branch)" != "$BASE" ]; then
     if git worktree list --porcelain | grep -xF "branch refs/heads/$BASE" >/dev/null; then
       echo "merged $TASK_ID: $PR_URL into $BASE, which is checked out in another worktree, "\
 "so this one stays on $BRANCH"
-      refresh_delivery_base ||
-        echo "Claude delivery update pending. Preserve local work and retry publish.sh --merge on a clean base." >&2
+      refresh_session_permissions
       qa_asks "$TASK_ID"
       say_owed
       exit 0
@@ -304,6 +308,7 @@ finish_on_base() {
 "git says why above" \
       user:only-theirs "bring $BASE here in line with $REMOTE: publish.sh refuses on $BASE"
   fi
+  refresh_session_permissions
   # Not -D, which is a force: after a squash the branch is in no commit of the base, but
   # its upstream still names the head that was merged.
   if [ "$BRANCH" = "task/$TASK_ID" ] && git show-ref --verify --quiet "refs/heads/$BRANCH"; then
