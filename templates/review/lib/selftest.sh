@@ -2092,16 +2092,32 @@ printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nE2E_TIMEOUT=2\n' >.rev
 : >"$WORK/stamps"
 E2E_STAMPS="$WORK/stamps" E2E_SLEEP=60 held_start "$repository" "$WORK/run.log" --again
 stamped "android start" || fail_setup "the tests of the run to time out did not start"
-started_at="$(date +%s)"
+# Measure the harness and the lock, not the subsequent delivery of the report.
+read -r timed_platform timed_event timed_pid <"$WORK/stamps"
+[ "$timed_platform $timed_event" = "android start" ] && [[ "$timed_pid" =~ ^[1-9][0-9]*$ ]] ||
+  fail_setup "no timed harness identity"
+started_at=$SECONDS
+while kill -0 "$timed_pid" 2>/dev/null || [ -e "$holds/android.lock" ]; do
+  [ "$((SECONDS - started_at))" -lt 20 ] || break
+  sleep 0.1
+done
+occupied=$((SECONDS - started_at))
+# The whole run must still beat the harness's normal 60-second completion.
+while kill -0 "$held_pid" 2>/dev/null; do
+  if [ "$((SECONDS - started_at))" -ge 60 ]; then
+    kill -TERM "$held_pid" 2>/dev/null || :
+    fail_setup "the timed run did not finish its report"
+  fi
+  sleep 0.1
+done
 wait "$held_pid"
 check "a harness that does not end is stopped" 75 \
   "android: .review/e2e.sh did not end in 2 s (E2E_TIMEOUT) and was stopped" $? "$WORK/run.log"
-if [ $(( $(date +%s) - started_at )) -lt 20 ] && [ ! -e "$holds/android.lock" ]; then
+if [ "$occupied" -lt 20 ] && [ ! -e "$holds/android.lock" ] &&
+   ! kill -0 "$timed_pid" 2>/dev/null && ! grep -q '^android end ' "$WORK/stamps"; then
   echo "ok    the run then ends, and gives the platform back"
 else
-  echo "FAIL  the run then ends, and gives the platform back: it took"\
-" $(( $(date +%s) - started_at )) s; the hold is"\
-" $([ -e "$holds/android.lock" ] && echo "still there" || echo gone)"
+  echo "FAIL  timed harness or hold lasted ${occupied}s or the harness ended normally"
   FAILURES=$((FAILURES + 1))
 fi
 # What a platform that E2E_TIMEOUT stopped comes to is read from what its harness left.
@@ -7143,11 +7159,24 @@ published_project origin
 printf 'skipped\n' >"$GH_STATE/checks"
 merged_change "skipped checks do not stop a merge" 0 "merged T-001"
 
+# The stand-in advances one reply per request. Count the requested sleeps, not the
+# time the machine takes to serve each reply. Only publish.sh uses this clock.
+cat >"$WORK/check-clock" <<'EOF'
+unset BASH_ENV
+unset SECONDS
+SECONDS=0
+sleep() {
+  SECONDS=$((SECONDS + $1))
+  [ "$SECONDS" -le 15 ] || exit 99
+}
+EOF
 published_project origin
-printf 'none\npending\n' >"$GH_STATE/checks"
-merged_change "checks still pending after CHECKS_WAIT stop the merge" 5 \
-  "checks are pending" CHECKS_WAIT=3
+printf 'none\npending\npending\npassed\n' >"$GH_STATE/checks"
+reviewed_pull_request merge CHECKS_WAIT=3
+BASH_ENV="$WORK/check-clock" publish "checks still pending after CHECKS_WAIT stop the merge" 5 \
+  "checks are pending" --merge
 holds "a merge never beats the checks to it" not gh_called "pr merge"
+holds "still pending at three seconds" gh_count_is "pr checks" 3
 
 published_project origin
 printf 'slow-empty\npending\n' >"$GH_STATE/checks"
@@ -7174,8 +7203,10 @@ holds "one fresh lookup follows the second answer" gh_count_is "pr checks" 3
 
 published_project origin
 printf 'none\npending\npassed\n' >"$GH_STATE/checks"
-merged_change "checks that appear and finish within CHECKS_WAIT merge in one run" 0 \
-  "merged T-001" CHECKS_WAIT=5
+reviewed_pull_request merge CHECKS_WAIT=5
+BASH_ENV="$WORK/check-clock" publish "checks that appear and finish within CHECKS_WAIT merge in one run" 0 \
+  "merged T-001" --merge
+holds "green at three seconds" gh_count_is "pr checks" 3
 
 published_project origin
 printf 'none\nnone\npassed\n' >"$GH_STATE/checks"
@@ -7183,8 +7214,8 @@ printf 'THRESHOLD=major\nASK_AFTER_RUNS=100\nLANDING=merge\n' >.review/land.conf
 pr_work
 step "the landing of the work" "$WORK/land.log" "$LIB_DIR/land.sh" --task-file .review/task.json
 pr_review_quietly && qa_checked
-publish "a land.conf with no CHECKS_WAIT still gives checks time to appear" 0 "merged T-001" \
-  --merge
+BASH_ENV="$WORK/check-clock" publish "a land.conf with no CHECKS_WAIT still gives checks time to appear" \
+  0 "merged T-001" --merge
 holds "it asked until they did" gh_count_is "pr checks" 3
 
 published_project origin
@@ -7484,8 +7515,9 @@ publish "a repository with no checks is still told from one that cannot be read"
 
 published_project origin
 printf 'unread\npassed\n' >"$GH_STATE/checks"
-merged_change "checks that could not be read at first are asked for again within CHECKS_WAIT" 0 \
-  "merged T-001" CHECKS_WAIT=5
+reviewed_pull_request merge CHECKS_WAIT=5
+BASH_ENV="$WORK/check-clock" publish "checks that could not be read at first are asked for again within CHECKS_WAIT" 0 \
+  "merged T-001" --merge
 holds "it asked until gh answered" gh_count_is "pr checks" 2
 
 # ---- the end of a merge ----------------------------------------------------
