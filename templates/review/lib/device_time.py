@@ -99,27 +99,33 @@ class LaunchFailures:
         self.named_results = set()
         self.device_labels = {}
 
-    def active(self, worker, name):
-        if (worker, name) in self.kinds and worker:
-            return worker, name
-        matches = [key for key in self.kinds if key[1] == name
-                   and (not worker or not key[0])]
+    def active(self, worker, device, name):
+        exact = worker, device, name
+        if exact in self.kinds and worker and device:
+            return exact
+        matches = [key for key in self.kinds if key[2] == name
+                   and (not worker or not key[0] or worker == key[0])
+                   and (not device or not key[1] or device == key[1])]
         return matches[0] if len(matches) == 1 else None
 
     def reason(self):
         return f"device unavailable after {self.limit} consecutive app launch failures; tests incomplete"
 
     def observe(self, line):
-        worker = None
+        worker = device = None
         line = line.strip()
         while True:
             prefix = self.timestamp.match(line) or self.worker.match(line)
             if not prefix:
                 break
             if prefix.re is self.worker and b"/" not in prefix[0]:
-                worker = prefix[0].strip().lower()
-                if worker.startswith(b"[device"):
-                    self.device_labels[worker] = prefix[0].strip()
+                tag = prefix[0].strip()
+                label = re.fullmatch(rb"\[device[- :#]+([\w.-]+)\]", tag, re.I)
+                if label:
+                    device = label[1].lower()
+                    self.device_labels[device] = label[1].decode()
+                else:
+                    worker = tag.lower()
             line = line[prefix.end():]
         event = self.outcome.match(line)
         if not event:
@@ -128,27 +134,25 @@ class LaunchFailures:
                 return None
             detail = diagnostic[1]
             name, sep, message = detail.partition(b" : ")
-            key = self.active(worker, name) if sep else None
+            key = self.active(worker, device, name) if sep else None
             if not sep or not name:
                 return None
             launch = bool(self.problem.fullmatch(message.strip()))
             if key:
                 prior = self.kinds.pop(key)
-                self.kinds[worker or key[0], name] = prior is not False and launch
+                self.kinds[worker or key[0], device or key[1], name] = prior is not False and launch
             return None
         name, state = event.groups()
         if state == b"started":
-            self.kinds[worker, name] = None
+            self.kinds[worker, device, name] = None
         else:
-            key = self.active(worker, name)
+            key = self.active(worker, device, name)
             launch = self.kinds.pop(key, None)
             failed = state == b"failed" and launch is True
-            worker = worker or (key and key[0])
+            device = device or (key and key[1])
             where = re.fullmatch(rb" on '(.+)'(?: \([0-9.]+ seconds?\))?\.?", line[event.end():])
             result = where[1].decode(errors="replace") if where else None
-            prefix = self.device_labels.get(worker)
-            label = re.fullmatch(rb"\[device[- :#]+([\w.-]+)\]", prefix, re.I) if prefix else None
-            marked = label[1].decode() if label else None
+            marked = self.device_labels.get(device)
             destination = result or marked
             if (not destination or not destination.isprintable() or destination.casefold() == "unknown"
                     or (marked and result and marked.casefold() != result.casefold())):

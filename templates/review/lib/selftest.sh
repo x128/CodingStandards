@@ -2502,7 +2502,7 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
 # A worker number is not a device, and a single label cannot identify an entire streak.
 (
   base="$WORK/multi"
-  for mode in all partial worker named mixed missing conflict disagree anonymous rotating sparse interleaved foreign reset; do
+  for mode in all partial worker named mixed missing conflict disagree anonymous rotating sparse interleaved foreign reset combined swapped unrelated; do
     rm -f "$base.launch-failure"
     {
       if [ "$mode" != anonymous ]; then
@@ -2520,6 +2520,11 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
             if [ "$mode" = sparse ] && [ "$n" = 2 ]; then prefix=""; fi
             suffix=" on 'A'"
             if [ "$mode" = disagree ] && [ "$n" = 3 ]; then suffix=" on 'B'"; fi ;;
+          combined|swapped|unrelated)
+            who=A
+            if [ "$n" = 2 ] && [ "$mode" != unrelated ]; then who=B; fi
+            prefix="[device $who] [worker 1] "
+            if [ "$mode" = swapped ]; then prefix="[worker 1] [device $who] "; fi ;;
           foreign) prefix="[device C] " ;;
           reset)
             if [ "$n" = 2 ]; then
@@ -2541,13 +2546,15 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
         if [ "$mode" = worker ]; then prefix="[worker B] "; fi
         if [ "$mode" = partial ] && [ "$n" = 2 ]; then prefix=""; fi
         echo "${prefix}Test Case '-[Example t$n]' started."
-        echo "${prefix}error: -[Example t$n] : Failed to launch application"
+        report="$prefix"
+        if [ "$mode" = unrelated ]; then report="[device B] [worker 1] "; fi
+        echo "${report}error: -[Example t$n] : Failed to launch application"
         echo "${prefix}Test Case '-[Example t$n]' failed${suffix} (0.03 seconds)."
       done
     } >"$base.log"
     python3 -B "$LIB_DIR/watch_ios.py" 0 "$base" "" 0 || exit 1
     case "$mode" in
-      mixed|missing|partial|sparse|disagree|reset)
+      mixed|missing|partial|sparse|disagree|reset|combined|swapped|unrelated)
         [ ! -f "$base.launch-failure" ] || exit 1
         continue ;;
     esac
