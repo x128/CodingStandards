@@ -4344,7 +4344,20 @@ hold_take() {
           return 143
         fi
         if [ "$kind" = agent ]; then
+          local renewal
           hold_extend "$lock" "$lease" "$holder" && return 0
+          renewal=$?
+          # A release or handoff won the race. Keep the ticket and the original wait budget.
+          if [ "$renewal" = 75 ]; then
+            if [ "$waited" -ge "$wait" ]; then
+              HOLD_SAID="$platform: ownership changed or is being transferred"
+              return 75
+            fi
+            sleep 1
+            waited=$((waited + 1))
+            HOLD_WAITED="$waited"
+            continue
+          fi
           HOLD_SAID="$platform: the hold cannot be made at $lock"
           return 1
         fi
@@ -4411,15 +4424,24 @@ hold_renew() {
   holder="$(hold_holder "$lock")" && holder_is_mine "$holder" "$started" &&
     hold_extend "$lock" "$2" "$holder"
 }
-# hold_extend <lock> <lease>: a check's hold, taken again, holds <lease> seconds from now,
+# hold_extend <lock> <lease> <observed holder>: 75 on contention or a lost lease, 1 on write failure.
+# A repeated check holds <lease> seconds from now,
 # or as long as it held already when that is longer.
 hold_extend() {
   local result=1
-  mkdir "$1.taking" 2>/dev/null || return 1
-  if [ "$(hold_holder "$1")" = "$3" ] &&
-     jq -e --argjson lease "$2" 'now as $at | select(.until > $at) | .until = ([.until, (($at | floor) + $lease)] | max)' \
+  if ! mkdir "$1.taking" 2>/dev/null; then
+    if [ -d "$1.taking" ] || [ "$(hold_holder "$1")" != "$3" ]; then return 75; fi
+    return 1
+  fi
+  if [ "$(hold_holder "$1")" != "$3" ]; then
+    rmdir "$1.taking"
+    return 75
+  fi
+  if jq -e --argjson lease "$2" 'now as $at | select(.until > $at) | .until = ([.until, (($at | floor) + $lease)] | max)' \
        "$1/holder" >"$1/holder.$$" && mv "$1/holder.$$" "$1/holder"; then
     result=0
+  elif [ "$(hold_holder "$1")" != "$3" ] || json_holds '.until <= now' <<<"$3"; then
+    result=75
   fi
   rm -f "$1/holder.$$"
   rmdir "$1.taking"
