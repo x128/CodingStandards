@@ -218,8 +218,8 @@ Use `stop.sh` for hung tests, reviews and processes registered by `stop.sh --sta
 with `device.sh release <platform>`. Reuse simulators. Never use `pkill`, direct shutdown or
 `simctl delete`. To restart yours, run
 `CodingStandards/templates/review/lib/device.sh off ios <udid>` alone, then repeat take or boot.
-Keep and verify full-cycle grants from `update.sh` in the session checkout. Reinstall missing grants
-without asking.
+Keep and verify the device permissions installed by `update.sh` in the full-cycle checkout.
+Restore missing device permissions through the update. Respect unrelated revocations.
 
 ### Rules
 

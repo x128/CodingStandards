@@ -121,12 +121,14 @@ simulators. Only the creating checkout can delete stopped temporary simulators f
 Leave unverified legacy records untouched.
 
 Never shut down directly. Restart your own launch with `device.sh off ios <udid>` or
-`device.sh off android android <serial>` alone, then repeat take or boot. If unsure, check
-`device.sh status` and take another slot.
+`device.sh off android android <serial>` alone, then repeat take or boot. If ownership is uncertain, leave
+the device alone and check `device.sh status`.
 
-Record each process in its launching shell (`stop.sh --started $!`). End it with `stop.sh`. The last
-tester restores settings (network, permissions, appearance, text size, rotation) and runs
-`device.sh release <platform>` to shut down owned devices or cancel this copy’s wait.
+Record each process in its launching shell (`stop.sh --started $!`). End it with `stop.sh`. Before
+handoff each tester restores the settings they changed (network, permissions, appearance, text size,
+rotation). After the last check run `device.sh release <platform>` to stop owned devices or cancel
+this copy’s wait. If the simulator was restarted elsewhere, release the stale lease before taking
+another slot. Leave the replacement running.
 
 **A device of the user's own**, not one the project keeps for checks, is theirs: installing,
 recording and driving each need their yes, given for a term — this once, this session, today — that
