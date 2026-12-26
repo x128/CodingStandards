@@ -9,14 +9,18 @@
 #       platforms are taken in one order, android before ios; a take that cannot hold
 #       them all gives back again those it took.
 #   device.sh booted <platform> android <serial> | ios <udid>
-#       records that a check of this copy booted that device: who boots one says so.
+#       verifies a launch. An identifier alone grants no control.
+#   device.sh boot ios <udid> | boot android <avd> <port>
+#       starts a stopped device and records the launch for this exclusive check.
 #   device.sh off ios <udid>     same as off ios ios <udid>
 #   device.sh off <platform> [android <serial> | ios <udid>]
 #       switches off now the devices this copy recorded as booted, or the one named among
 #       them (adb -s <serial> emu kill, xcrun simctl shutdown <udid>), only while a check of
 #       this copy holds the platform. A device this copy did not record is left as it is.
+#   device.sh create ios <model> <runtime>
+#       creates a temporary simulator and prints its UDID.
 #   device.sh created ios <udid>
-#       records that a check of this copy created that simulator.
+#       checks creation by this copy without granting deletion rights.
 #   device.sh delete ios
 #       deletes the simulators this copy recorded as created (xcrun simctl delete <udid>),
 #       only while a check of this copy holds the platform; never one found by a name.
@@ -48,16 +52,17 @@ LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 names_next_step
 
 usage() {
-  echo "usage: device.sh take <platform>... [--minutes <n>] | booted <platform> android <serial>"\
+  echo "usage: device.sh take <platform>... [--minutes <n>] | boot ios <udid>"\
+" | boot android <avd> <port> | booted <platform> android <serial>"\
 " | booted <platform> ios <udid> | off ios <udid> | off <platform> [android <serial> | ios <udid>]"\
-" | created ios <udid> | delete ios | release <platform>... | status" >&2
+" | create ios <model> <runtime> | created ios <udid> | delete ios | release <platform>... | status" >&2
   exit 1
 }
 
 COMMAND="${1:-}"
 [ $# -eq 0 ] || shift
 case "$COMMAND" in
-  take|booted|off|created|delete|release|status|check-attach) ;;
+  take|boot|booted|off|create|created|delete|release|status|check-attach) ;;
   *) usage ;;
 esac
 
@@ -106,17 +111,22 @@ held_here() {
 
 # Gives <platform> back when a check of this copy holds it; 1 when another holds it.
 give_back() {
-  local lock holder
+  local lock holder result=1
   lock="$(lock_of "$1")"
   [ -d "$lock" ] || { echo "── $1: was not held"; return 0; }
+  # A launch holds this same lock until its record is visible.
+  mkdir "$lock.taking" 2>/dev/null || { echo "$1 is busy, retry release" >&2; return 1; }
   holder="$(hold_holder "$lock")"
-  if hold_is_this_copys_check "$holder"; then
-    rm -rf "$lock" && echo "── $1: given back"
-    return
+  if ! hold_is_this_copys_check "$holder"; then
+    echo "$1 is held by $(hold_named "$holder"), not by a check of this copy: nothing is given back" >&2
+  elif [ -n "$(booted_here "$1")" ]; then
+    echo "$1 started a device during release, retry release" >&2
+  elif rm -rf "$lock"; then
+    echo "── $1: given back"
+    result=0
   fi
-  echo "$1 is held by $(hold_named "$holder"), not by a check of this copy: nothing is given"\
-" back" >&2
-  return 1
+  rmdir "$lock.taking" || return 1
+  return "$result"
 }
 
 # What this copy alone wrote beside the holds, by the name of its folder: the devices it booted
@@ -133,24 +143,6 @@ booted_here() {
   is_this_copys "$record" || return 0
   jq -r '.devices[]? | strings' "$record"
 }
-# booted_set <platform> <jq filter of .devices, with $id> <id> [created]: changes the record
-# of the devices booted, or of the simulators created.
-booted_set() {
-  local record devices
-  record="$(record_of "$1" "${4:-booted}")"
-  devices="$(booted_here "$1" "${4:-booted}" | jq -Rn --arg id "$3" "[inputs] | $2 | unique")" || return 1
-  if [ "$devices" = "[]" ]; then
-    rm -f "$record"
-    return
-  fi
-  mkdir -p "$HOLD_PLACE" 2>/dev/null
-  local owner
-  owner="$(hold_holder "$(lock_of "$1")")"
-  jq -n --arg root "$(pwd)" --argjson devices "$devices" --argjson lease "${owner:-null}" \
-    '{root: $root, devices: $devices, lease: ($lease | {pid,pid_started,since})}' \
-    >"$record.$$" 2>/dev/null && mv "$record.$$" "$record" || { rm -f "$record.$$"; return 1; }
-}
-
 # Ends each take of this copy that still waits for <platform>: the process the take recorded,
 # while it is still that process. 1, none waited.
 end_waiting_takes() {
@@ -188,14 +180,10 @@ if [ "$COMMAND" = check-attach ]; then
   input="$(cat)"
   jq -e '.tool_input.action == "attach"' <<<"$input" >/dev/null || exit 0
   id="$(jq -r '.tool_input.device // ""' <<<"$input")"
-  if [ -f "$HOLD_PLACE/simulators.json" ] &&
-     jq -e '.kind=="simulators"' "$(lock_of ios)/holder" >/dev/null 2>&1 &&
-     jq -e --arg key "$id" --arg owner "$(pwd -P)" \
-       '.[$key] | .owner == $owner and (.run | not) and .until > now and (.error | not)' \
-       "$HOLD_PLACE/simulators.json" >/dev/null; then
+  if [ -n "$id" ] && [ -z "${REVIEW_RUN_LEASE:-}" ] &&
+     simulators manual booted ios "$(record_of ios booted)" "$id" "" "$E2E_LOCK" >/dev/null 2>&1; then
     exit 0
   fi
-  if held_here ios && booted_here ios | grep -Fxq -- "$id"; then exit 0; fi
   echo "No lease for that simulator here. Use CodingStandards/templates/review/lib/device.sh" \
     "take ios --simulator <device-type-id> <runtime-id>. Use the returned UDID locally with" \
     "xcodebuild, XCUITest and simctl. Release with device.sh release ios. Continue other work" \
@@ -242,14 +230,6 @@ sys.exit(75 if time.monotonic_ns() >= deadline else 0)' "$deadline"
   echo "ios: scheduler, simulator slots or exclusive check busy after $wait_for seconds" >&2
   exit 75
 fi
-
-# Check old records too. simctl accepts group selectors in the same position as a UDID.
-ios_udid() {
-  [[ "$1" =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]]
-}
-ios_state() {
-  ios_udid "$1" && python3 "$LIB_DIR/device_time.py" "$1" xcrun simctl list devices -j | jq -er --arg id "$1" '.devices[][] | select(.udid==$id) | .state'
-}
 
 if [ "$COMMAND" = status ]; then
   [ $# -eq 0 ] || usage
@@ -305,122 +285,52 @@ held_for() {
   fi
 }
 
-if [ "$COMMAND" = created ]; then
-  [ $# -eq 2 ] && [ "$1" = ios ] || usage
-  platforms_named ios
-  ios_state "$2" >/dev/null || { echo "unknown simulator: $2" >&2; exit 1; }
-  booted_set ios '. + [$id]' "$2" created \
-    || halt 1 "ios: $2 cannot be recorded at $(record_of ios created)" loop \
-      "go on: device.sh delete ios will not delete it, and it is left as it is"
-  echo "── ios: $2 is recorded as created by this copy (device.sh delete ios deletes it)"
-  exit 0
-fi
-
-if [ "$COMMAND" = delete ]; then
-  [ $# -eq 1 ] && [ "$1" = ios ] || usage
-  platforms_named ios
-  held_for ios deleted
-  ids="$(booted_here ios created)"
-  [ -n "$ids" ] || { echo "── ios: this copy recorded no simulator as created: nothing is"\
-" deleted"; exit 0; }
-  command -v xcrun >/dev/null 2>&1 || {
-    echo "xcrun is not on PATH: ${ids//$'\n'/, } is not deleted" >&2
-    exit 1
-  }
-  left=""
-  while IFS= read -r id; do
-    if ios_state "$id" >/dev/null && python3 "$LIB_DIR/device_time.py" "$id" xcrun simctl delete "$id" </dev/null; then
-      booted_set ios '. - [$id]' "$id" created
-      booted_set ios '. - [$id]' "$id"
-      echo "── ios: deleted $id"
-    else
-      echo "ios: $id was not deleted" >&2
-      left=yes
-    fi
-  done <<<"$ids"
-  [ -z "$left" ] || exit 1
-  exit 0
-fi
-
-if [ "$COMMAND" = booted ]; then
-  [ $# -eq 3 ] || usage
-  platform="$1" device="$2" id="$3"
-  platforms_named "$platform"
-  [ "$device" = "$platform" ] || usage
-  if [ "$device" = ios ]; then ios_state "$id" >/dev/null || exit 1; fi
-  booted_set "$platform" '. + [$id]' "$id" \
-    || halt 1 "$platform: $id cannot be recorded at $(record_of "$platform" booted)" loop \
-      "go on: device.sh off $platform will not switch it off, and it is left as it is"
-  if held_here "$platform"; then
-    nohup python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" exclusive "$platform" \
-      "$(record_of "$platform" booted)" watch </dev/null >/dev/null 2>&1 &
-  fi
-  echo "── $platform: $id is recorded as booted by this copy (device.sh off $platform switches"\
-" it off)"
-  exit 0
-fi
-
-if [ "$COMMAND" = off ]; then
-  if [ $# -eq 2 ] && [ "$1" = ios ]; then set -- ios ios "$2"; fi
-  [ $# -eq 3 ] || [ $# -eq 1 ] || usage
-  platform="$1" device="${2:-$1}" id="${3:-}"
-  platforms_named "$platform"
-  if [ "$platform" = ios ] && [ $# -eq 3 ] && [ "$2" != ios ]; then
-    echo "use device.sh off ios <udid> for one iOS simulator" >&2
-    ios_off_refused
-  fi
-  [ "$device" = "$platform" ] || {
-    echo "device.sh off $platform switches off a device of $platform: $platform <id>, not"\
-" '$device'" >&2
-    exit 1
-  }
-  if [ "$platform" = ios ] && [ $# -eq 3 ] && ! ios_udid "$id"; then
-    echo "device.sh off ios <udid> needs one simulator UDID" >&2
-    ios_off_refused
-  fi
-  if [ $# -eq 3 ] && [ -z "$id" ]; then usage; fi
-  held_for "$platform" "switched off"
-  ids="$(booted_here "$platform")"
-  if [ -z "$id" ]; then
-    [ -n "$ids" ] || { echo "── $platform: this copy recorded no device as booted: nothing is"\
-" switched off"; exit 0; }
-  elif printf '%s\n' "$ids" | awk -v id="$id" '$0 == id { found = 1 } END { exit !found }'; then
-    ids="$id"
-  else
-    if [ "$platform" = ios ]; then
-      echo "ios: $id is not a device this copy recorded as booted. Nothing was switched off." >&2
-      ios_off_refused
-    fi
-    halt 1 "$platform: $id is not a device this copy recorded as booted (device.sh booted): it"\
-" is not switched off" loop "go on: it is not this run's device and is left as it is — whoever"\
-" booted it switches it off"
-  fi
-  case "$device" in
-    android) tool=adb ;;
-    ios)     tool=xcrun ;;
-  esac
-  command -v "$tool" >/dev/null 2>&1 || {
-    echo "$tool is not on PATH: ${ids//$'\n'/, } is not switched off" >&2
-    exit 1
-  }
-  left=""
-  while IFS= read -r id; do
-    case "$device" in
-      android) python3 "$LIB_DIR/device_time.py" "$id" adb -s "$id" emu kill </dev/null ;;
-      ios)     state="$(ios_state "$id")" && {
-                 [ "$state" = Shutdown ] || python3 "$LIB_DIR/device_time.py" "$id" xcrun simctl shutdown "$id" </dev/null
-               } ;;
+case "$COMMAND" in
+  create|created|delete)
+    case "$COMMAND:$#:${1:-}" in
+      create:3:ios|created:2:ios|delete:1:ios) ;;
+      *) usage ;;
     esac
-    code=$?
-    if [ "$code" -eq 0 ]; then
-      booted_set "$platform" '. - [$id]' "$id"
-      echo "── $platform: switched off $id"
-    else
-      echo "$platform: $id was not switched off: $tool exited $code" >&2
-      left=yes
-    fi
-  done <<<"$ids"
-  [ -z "$left" ] || exit 1
+    platforms_named ios
+    held_for ios deleted
+    simulators manual "$COMMAND" ios "$(record_of ios created)" "" "" "$E2E_LOCK" "${@:2}"
+    exit $?
+    ;;
+esac
+
+if [ "$COMMAND" = boot ] || [ "$COMMAND" = booted ] || [ "$COMMAND" = off ]; then
+  platform="${1:-}"
+  platforms_named "$platform"
+  avd=""
+  case "$COMMAND:$platform:$#" in
+    boot:ios:2|off:ios:2) id="$2" ;;
+    boot:android:3) avd="$2"; id="emulator-$3" ;;
+    off:*:1) id="" ;;
+    off:*:3|booted:*:3) [ "$2" = "$platform" ] || usage; id="$3" ;;
+    *) usage ;;
+  esac
+  if [ $# -gt 1 ] && [ -z "$id" ]; then
+    echo "device.sh off ios <udid> needs one simulator UDID" >&2
+    exit 1
+  fi
+  if [ "$platform" != ios ] || [ "$COMMAND" = boot ]; then
+    held_for "$platform" "controlled"
+  fi
+  record="$(record_of "$platform" booted)"
+  if [ "$COMMAND" = off ] && [ -z "$id" ] && [ ! -s "$record" ]; then
+    held_for "$platform" "switched off"
+    echo "── $platform: this copy recorded no device as booted: nothing is switched off"
+    exit 0
+  fi
+  if ! simulators manual "$COMMAND" "$platform" "$record" "$id" "$avd" "$E2E_LOCK"; then
+    if [ "$platform" = ios ]; then ios_off_refused; fi
+    turn loop "go on: it is not this run's device and is left as it is — whoever booted it switches it off"
+    exit 1
+  fi
+  if [ "$COMMAND" = boot ] && held_here "$platform"; then
+    nohup python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" exclusive "$platform" "$record" watch </dev/null >/dev/null 2>&1 &
+  fi
+  if [ "$COMMAND" != off ]; then echo "── $platform: $id is recorded as booted by this copy"; fi
   exit 0
 fi
 
@@ -481,8 +391,7 @@ if [ "$COMMAND" = release ]; then
     give_back "$platform" || refused=yes
   done
   [ -z "$refused" ] || {
-    turn loop "go on: this copy holds it no more — its hold ran out, or a run of this copy"\
-" took it over"
+    turn loop "release incomplete: check status and retry any busy platform after launch"
     exit 1
   }
   exit 0
@@ -507,15 +416,21 @@ for platform in $PLATFORMS; do
   held_before=no
   hold_is_this_copys_check "$(hold_holder "$(lock_of "$platform")")" && held_before=yes
   WAITING="$(record_of "$platform" waiting "$$")"
+  registered=yes
   if [ "$platform" = ios ]; then
-    ios_ticket "$WAITING" false || { for given in $taken; do give_back "$given"; done; exit 1; }
+    ios_ticket "$WAITING" false || registered=no
   else
-    ! mkdir -p "$HOLD_PLACE" 2>/dev/null || \
+    { mkdir -p "$HOLD_PLACE" 2>/dev/null &&
       jq -n --argjson pid "$$" --arg started "$PID_STARTED" --arg root "$(pwd)" \
-        '{pid: $pid, pid_started: $started, root: $root}' >"$WAITING"
+        '{pid: $pid, pid_started: $started, root: $root}' >"$WAITING"; } || registered=no
   fi
-  hold_take "$platform" "$WHO" agent $((MINUTES * 60)) "$E2E_WAIT"
-  code=$?
+  if [ "$registered" = yes ]; then
+    hold_take "$platform" "$WHO" agent $((MINUTES * 60)) "$E2E_WAIT"
+    code=$?
+  else
+    HOLD_SAID="$platform: the hold cannot be made at $(lock_of "$platform")"
+    code=1
+  fi
   rm -f "$WAITING" 2>/dev/null
   if [ "$code" -ne 0 ]; then
     echo "$HOLD_SAID" >&2

@@ -81,6 +81,19 @@ def run(device, args):
         else:
             phase = "adb " + " ".join(args[3:5] if args[3] in ("shell", "emu") else args[3:4])
 
+    def timeout(reason, seconds):
+        # A stalled log reader must not also block the timeout diagnostic.
+        try:
+            blocking = os.get_blocking(2)
+            os.set_blocking(2, False)
+            try:
+                os.write(2, f"{device}: {reason} after {seconds:g}s\n".encode())
+            finally:
+                os.set_blocking(2, blocking)
+        except OSError:
+            pass
+        return 124
+
     def finish(result):
         if runner:
             if report:
@@ -140,7 +153,9 @@ def run(device, args):
                                 while pending:
                                     pending = pending[os.write(output.fileno(), pending):]
                             except TimeoutError:
-                                return 128 + cancelled if cancelled else 124
+                                if cancelled:
+                                    return 128 + cancelled
+                                return timeout(f"{args[0]} test output stalled", limit)
                             finally:
                                 signal.setitimer(signal.ITIMER_REAL, 0)
                                 forwarding = False
@@ -174,11 +189,9 @@ def run(device, args):
                     except subprocess.TimeoutExpired:
                         pass
                 if active and time.monotonic() - min(t[0] for t in active.values()) >= case_limit:
-                    print(f"{device}: missing test result after {case_limit:g}s", file=sys.stderr)
-                    return 124
+                    return timeout("missing test result", case_limit)
                 if not active and time.monotonic() >= until:
-                    print(f"{device}: {phase} timed out after {limit:g}s", file=sys.stderr)
-                    return 124
+                    return timeout(f"{phase} timed out", limit)
         return 128 + cancelled
     finally:
         if child.returncode is None:

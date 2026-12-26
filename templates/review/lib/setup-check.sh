@@ -86,7 +86,8 @@ if [ ! -f .review/e2e.sh ]; then
   missing ".review/e2e.sh"
 elif [ ! -x .review/e2e.sh ]; then
   missing ".review/e2e.sh is not executable"
-elif grep -qxF 'echo "TODO: end-to-end tests of $PLATFORM" >&2' .review/e2e.sh; then
+elif grep -qxF 'echo "TODO: end-to-end tests of $PLATFORM" >&2' .review/e2e.sh ||
+     { grep -q "^android_runner='' " .review/e2e.sh && grep -q "^ios_app='' " .review/e2e.sh; }; then
   missing ".review/e2e.sh is still the template's stub, which never passes"
 fi
 

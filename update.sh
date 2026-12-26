@@ -86,22 +86,23 @@ LACKS=""
 cmp -s .review/e2e.sh "$HERE/templates/review/project/e2e.sh" \
   || LACKS="$(area_lacks | sed 's/^/     /')"
 
+DELIVERY_INSTALLED=no
 check_delivery_permissions() {
-  if [ -d .claude/skills ] && [ -f .review/land.conf ] \
+  if uses_claude_delivery && [ -f .review/land.conf ] \
      && [ "$(landing_level .review/land.conf)" = merge ] && [ -f "$LIB_DIR/permissions.py" ]; then
     local committed
-    committed="$(mktemp)" || return 1
+    committed="$(mktemp)" || die "cannot check the committed delivery choice"
     git show HEAD:.review/land.conf >"$committed" 2>/dev/null || :
     local level
     level="$(landing_level "$committed")"
     rm -f "$committed"
     if [ "$level" = merge ]; then
       echo "── installing Claude permissions for the full delivery cycle"
-      if python3 "$LIB_DIR/permissions.py" --install; then
-        echo "── include changed .claude/settings.json and .review/command-guard.py in the update and restart Claude"
-      else
-        echo "── Claude delivery still needs setup step 6"
-      fi
+      python3 "$LIB_DIR/permissions.py" --install ||
+        die "incomplete Claude delivery update. Resolve the reported conflict and retry"
+      echo "── keep .claude/settings.json and .review/command-guard.py in this update."
+      echo "   Full delivery already authorizes these rules. Do not revert or ask again."
+      DELIVERY_INSTALLED=yes
     else
       python3 "$LIB_DIR/permissions.py" || echo "── finish setup step 6 before delivery"
     fi
@@ -120,7 +121,7 @@ if [ "$NEW" = "$OLD" ]; then
   if [ "$NEW" = "$OLD" ]; then
     link_skills "$HERE" || die "could not link skills"
     check_delivery_permissions
-    echo "── the standards in $HERE/ are at the head of their origin; nothing to update"
+    echo "── the standards in $HERE/ are at the head of their origin; nothing to update in $HERE/"
     [ -z "$LACKS" ] || printf '%s\n' "── but one task comes before any other, since until it is"\
 " done every change waits for all the end-to-end tests:" "$LACKS"
     exit 0
@@ -340,7 +341,8 @@ for file in "${RETIRED[@]}"; do
 done
 check_delivery_permissions
 PERMISSIONS=templates/review/project/settings.example.json
-if ! git -C "$HERE" diff --quiet "$OLD" "$NEW" -- "$PERMISSIONS" 2>/dev/null \
+if [ "$DELIVERY_INSTALLED" != yes ] \
+   && ! git -C "$HERE" diff --quiet "$OLD" "$NEW" -- "$PERMISSIONS" 2>/dev/null \
    && git -C "$HERE" show "$NEW:$PERMISSIONS" >"$SCRATCH/new.json" 2>/dev/null; then
   git -C "$HERE" show "$OLD:$PERMISSIONS" >"$SCRATCH/old.json" 2>/dev/null \
     || echo '{}' >"$SCRATCH/old.json"

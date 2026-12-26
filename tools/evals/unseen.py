@@ -468,9 +468,9 @@ def judge(rows, shorter=False):
     """Rows are (id, right before, right after); returns why it fails, or ""."""
     before = sum(old for name, old, new in rows if name.startswith("cause"))
     after = sum(new for name, old, new in rows if name.startswith("cause"))
-    broken = [name for name, old, new in rows if name.startswith("neighbour") and old and not new]
+    broken = [name for name, old, new in rows if old and not new]
     if broken:
-        return f"{len(broken)} neighbour(s) went wrong that were right before it"
+        return "Previously successful cases failed: " + ", ".join(broken)
     if shorter and after >= before:
         return ""
     if after < 2 or after <= before:

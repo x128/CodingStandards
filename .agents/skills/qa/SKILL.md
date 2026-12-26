@@ -102,23 +102,28 @@ they check: it holds no merge and proves no failure fixed. An item that a tool o
 being checked is not checked, never after the merge, and a case of `qa/test-cases.md` is never put
 off: it is what the user sees in the app.
 
-Share one build for compatible checks. Lease only for device checks. Parallelize separate copies and
-leased devices. Serialize testers sharing a build tree or device. Run
-`CodingStandards/templates/review/lib/device.sh` directly. For iOS use
-`device.sh take ios --simulator <device-type-id> <runtime-id>` and give testers its UDID, one per
-worktree. Outside devices count toward capacity. Take any free slot. On timeout report the gap and
-continue other work. For a clean start uninstall the test app, clear its test data and verify the
-reset. Keep state for upgrades. Use local XCUITest and simctl unattended. Attach interactively only
-on request. Consent may be needed.
+Share compatible builds. Lease only for device checks. Parallelize separate copies and devices,
+serialize shared build trees or devices. Run `CodingStandards/templates/review/lib/device.sh`
+directly. Give testers one UDID per worktree from
+`device.sh take ios --simulator <device-type-id> <runtime-id>`. Use the same `REVIEW_IOS_SLOTS`
+across the host (default 2). Count outside devices. Take any free slot. On timeout report the gap
+and continue other work. For clean starts uninstall the app, clear test data and verify. Preserve
+upgrade state. Use XCUITest and simctl unattended. Interactive attachment requires a request and may
+need consent.
 
-Release targeted leases before exclusive `device.sh take <platform>` for Android or untargeted
-use. Record creations (`device.sh created ios <udid>`) and boots
-(`device.sh booted <platform> <platform> <id>`). Repeat either take before expiry to extend.
-Record each process in its launching shell (`stop.sh --started $!`). End it with `stop.sh`.
-The last restores settings (network, permissions, appearance, text size, rotation) and runs
-`device.sh release <platform>` to shut down owned devices or cancel this copy’s wait. Leave
-other devices alone. Record only your own boots. If ownership is unclear, check `device.sh status`
-and use another slot.
+For exclusive use release targeted leases, then `device.sh take <platform>` and
+`device.sh boot ios <udid>` or `device.sh boot android <avd> <port>`. Renew before expiry. Reuse
+simulators. Only the creating checkout can delete stopped temporary simulators from
+`device.sh create ios <device-type-id> <runtime-id>` under the iOS hold. `created` only verifies.
+Leave unverified legacy records untouched.
+
+Never shut down directly. Restart your own launch with `device.sh off ios <udid>` or
+`device.sh off android android <serial>` alone, then repeat take or boot. If unsure, check
+`device.sh status` and take another slot.
+
+Record each process in its launching shell (`stop.sh --started $!`). End it with `stop.sh`. The last
+tester restores settings (network, permissions, appearance, text size, rotation) and runs
+`device.sh release <platform>` to shut down owned devices or cancel this copy’s wait.
 
 **A device of the user's own**, not one the project keeps for checks, is theirs: installing,
 recording and driving each need their yes, given for a term — this once, this session, today — that
@@ -227,20 +232,16 @@ task — is a defect of this skill as well as of the code.
    broke none of them.
 
 ## Allowed Prompts
-- Read code, tests, the requirements, the tracker and `.review/**`
-- Take and release a platform with `device.sh`; build, install and run the app on the simulators,
-  emulators and devices it holds, record the screen, cut frames. Run each short device operation
-  through `python3 CodingStandards/templates/review/lib/device_time.py ID xcrun simctl ...` or
-  `... ID adb -s ID ...`. On timeout, check the held device and continue independent work.
-- Start the testers and the agent of the challenge
-- Take another version of the code out into a folder of its own, and delete it and its builds once
-  the run no longer needs them
-- Write recordings, frames and reports under `.review/runs/` when the project has `.review/`, and
-  otherwise under a temporary directory; write `qa/test-cases.md`; outside a project, correct this
-  file, or `/next`, after a defect got past
-- At every level, read `pr-post.sh work` and run `pr-post.sh qa <qa-dir>`
-- The working tree's source and tests: read only — QA reports, the work is done elsewhere
-- Git: read-only (`status`, `diff`, `log`, `show`, `ls-tree`, `cat-file`)
+- Bound short device commands with
+  `python3 CodingStandards/templates/review/lib/device_time.py ID xcrun simctl ...` or
+  `... ID adb -s ID ...`. On timeout check the held device and continue independent work.
+- Read code, tests, requirements, tracker and `.review/**`. Keep source, tests and Git read-only.
+- Use `device.sh` to take and release platforms. Build, install, run, record and extract frames on
+  held devices. Start testers and the challenge agent.
+- Check out other versions separately. Remove their copies and builds when done.
+- Save recordings, frames and reports in `.review/runs/` or temporary storage without `.review/`.
+  Write `qa/test-cases.md`. Outside projects correct this skill or `/next` after missed defects.
+- At every level read `pr-post.sh work` and run `pr-post.sh qa <qa-dir>`.
 
 ## Example Usage
 

@@ -58,8 +58,9 @@ BROAD.update({"Bash(git -C:*)", "Bash(git --no-pager:*)", "Bash(git --literal-pa
 PRIVILEGED = ("git push --force-with-lease", "git push --force", "git push -f", "git push --mirror", "git push --no-verify",
               "git commit --amend", "git commit --no-verify", "gh pr merge --admin",
               "gh auth status -t", "gh auth status --show-token")
-SECRETS = ["Read(**/.env)", "Read(**/.env.local)", "Read(**/*.pem)", "Read(**/*.key)",
-           "Read(~/.ssh/**)", "Read(~/.aws/**)", "Read(**/credentials.json)"]
+DENIED = ["Bash(adb emu kill:*)", "Bash(adb * emu kill*)", "Bash(xcrun simctl shutdown:*)",
+          "Read(**/.env)", "Read(**/.env.local)", "Read(**/*.pem)", "Read(**/*.key)",
+          "Read(~/.ssh/**)", "Read(~/.aws/**)", "Read(**/credentials.json)"]
 
 
 def conflicts(rule):
@@ -80,8 +81,16 @@ def conflicts(rule):
                or ("*" in pattern and cmd.startswith(prefix)) for cmd in ROUTINE)
 
 
-def load(path):
-    data = json.loads(path.read_text()) if path.exists() else {}
+def load(path, restore=False):
+    if path.exists():
+        data = json.loads(path.read_text())
+    elif restore and subprocess.check_output(["git", "ls-files", "--", str(path)]):
+        data = json.loads(subprocess.check_output(["git", "show", f":{path}"]))
+    elif restore and not subprocess.run(["git", "cat-file", "-e", f"HEAD:{path}"],
+                                        stderr=subprocess.DEVNULL).returncode:
+        raise ValueError(f"{path}: preserve staged deletion and resolve it before installation")
+    else:
+        data = {}
     p = data.get("permissions", {})
     for key in ("ask", "deny", "allow"):
         rules = p.get(key, [])
@@ -111,7 +120,7 @@ def ios_app():
         text=True).splitlines()
 
 
-def problems(data, hook):
+def problems(data, hook, revoked=()):
     home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home()/".claude")
     for path in (SETTINGS, Path(".claude/settings.local.json"), home/"settings.json"):
         cfg = data if path == SETTINGS else load(path)
@@ -128,8 +137,8 @@ def problems(data, hook):
                 more = f" (+{len(blocked) - 4} more)" if len(blocked) > 4 else ""
                 yield f"{path}: {key} blocks " + ", ".join(blocked[:4]) + more
     p = data.get("permissions", {})
-    for name, rules in (("allow", GRANTS), ("ask", PROTECT), ("deny", SECRETS)):
-        missing = [r for r in rules if r not in p.get(name, [])]
+    for name, rules in (("allow", GRANTS), ("ask", PROTECT), ("deny", DENIED)):
+        missing = [r for r in rules if r not in p.get(name, []) and r not in revoked]
         if missing:
             yield f"{SETTINGS}: missing {name} " + ", ".join(missing[:4])
     if SIMULATOR not in data.get("hooks", {}).get("PreToolUse", []) and ios_app():
@@ -155,17 +164,58 @@ def problems(data, hook):
         yield f"check Git protection at {hook}"
 
 
+def revoked_grants(data, committed):
+    """Never infer consent to restore other grants from a device update."""
+    allowed = data.get("permissions", {}).get("allow", [])
+    prior = committed.get("permissions", {}).get("allow", [])
+    return {r for r in GRANTS if r in prior and r not in allowed and not r.endswith("/device.sh:*)")}
+
+
+def refresh(data, hook):
+    """Repair only device rules in a locally changed profile. Never undo staged edits."""
+    if subprocess.run(["git", "diff", "--cached", "--quiet", "--", str(SETTINGS)]).returncode:
+        raise ValueError(f"{SETTINGS}: preserve staged changes")
+    if not SETTINGS.exists():
+        raise ValueError(f"{SETTINGS}: missing file, run the ordinary standards update")
+    if not any(problems(data, hook)):
+        return []
+    committed = json.loads(subprocess.check_output(["git", "show", f"HEAD:{SETTINGS}"]))
+    if any(problems(committed, hook)):
+        raise ValueError("the committed delivery profile needs an ordinary standards update")
+    revoked = revoked_grants(data, committed)
+    p = data.setdefault("permissions", {})
+    before = json.dumps(data)
+    for key, rules in (("allow", GRANTS), ("deny", DENIED)):
+        items = p.setdefault(key, [])
+        for rule in rules:
+            device = rule.endswith("/device.sh:*)") or rule.startswith(("Bash(adb ", "Bash(xcrun "))
+            if device and rule not in items:
+                items.append(rule)
+    if SIMULATOR in committed["hooks"]["PreToolUse"]:
+        hooks = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
+        if SIMULATOR not in hooks:
+            hooks.append(SIMULATOR)
+    issues = list(problems(data, hook))
+    if json.dumps(data) != before and not list(problems(data, hook, revoked)):
+        write(SETTINGS, (json.dumps(data, ensure_ascii=False, indent=2)+"\n").encode(), 0o600)
+    return issues
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--install", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--install", action="store_true")
+    mode.add_argument("--refresh", action="store_true")
     args = parser.parse_args()
     levels = re.findall(r"^[ \t]*LANDING=([^#\n]*)", Path(".review/land.conf").read_text(), re.M)
     if not levels or levels[-1].strip().strip("\"'") != "merge":
         raise ValueError("only for LANDING=merge")
     hook = Path(subprocess.check_output(["git", "rev-parse", "--git-path", "hooks/pre-push"],
                                         text=True).strip())
-    data = load(SETTINGS)
+    data = load(SETTINGS, restore=args.install)
     if args.install:
+        prior = subprocess.run(["git", "show", f"HEAD:{SETTINGS}"], capture_output=True)
+        revoked = revoked_grants(data, json.loads(prior.stdout) if not prior.returncode else {})
         backup = hook.with_name("delivery-guard.py")
         if backup.exists() and not backup.read_bytes().startswith(b'"""Protect delivery settings,'):
             raise ValueError(f"preserve existing {backup} and review the difference")
@@ -197,9 +247,9 @@ def main():
         if BROAD.intersection(p.get("allow", [])):
             print("Replacing blanket Git and GitHub grants with the commands for delivery.")
         p["allow"] = [r for r in p.get("allow", []) if r not in BROAD]
-        for key, rules in (("allow", GRANTS), ("ask", PROTECT), ("deny", SECRETS)):
+        for key, rules in (("allow", GRANTS), ("ask", PROTECT), ("deny", DENIED)):
             items = p.setdefault(key, [])
-            items.extend(r for r in rules if r not in items)
+            items.extend(r for r in rules if r not in items and r not in revoked)
         if OLD_HOOK in hooks:
             hooks.remove(OLD_HOOK)
         if HOOK not in hooks:
@@ -210,12 +260,15 @@ def main():
         write(backup, (PROJECT/GUARD.name).read_bytes(), 0o600)
         write(GUARD, (PROJECT/GUARD.name).read_bytes(), 0o644)
         write(SETTINGS, (json.dumps(data, ensure_ascii=False, indent=2)+"\n").encode(), 0o600)
-    issues = list(problems(data, hook))
+    issues = refresh(data, hook) if args.refresh else list(problems(data, hook))
     if issues:
         print("\n".join(issues))
-        print("Run python3 CodingStandards/templates/review/lib/permissions.py --install "
-              "to repair the stock profile. Move any remaining routine commands out of "
-              "ask or deny in the named file, keep protected rules and restart Claude.")
+        if args.install or args.refresh:
+            print("Delivery incomplete. Preserve local restrictions. Repeating installation "
+                  "will not restore a locally revoked grant.")
+        else:
+            print("Run python3 CodingStandards/templates/review/lib/permissions.py --install "
+                  "to repair the stock profile. Preserve local restrictions and protected rules.")
         return 3
     return 0
 
