@@ -33,7 +33,7 @@ def verify(repo, marker):
     return ""
 
 
-def submit(path, draft):
+def submit(path, draft, retry):
     if draft.get("url"):
         if read("git", "config", "--get", "standards.issues") != draft["repo"]:
             raise ValueError("destination changed")
@@ -48,9 +48,14 @@ def submit(path, draft):
     if read("gh", "repo", "view", repo, "--json", "visibility", "-q", ".visibility") != "PRIVATE":
         raise ValueError("destination is not private")
     marker = f"<!-- standards-report {path.stem} -->"
+    pattern = r"https://github\.com/" + re.escape(repo) + r"/issues/([1-9]\d*)"
+    url = ""
     if draft.get("sending"):
         url = verify(repo, marker)
-    else:
+        if not url and not retry:
+            print("No matching issue found. Agent: confirm non-delivery before --retry", path.stem)
+            return False
+    if not url:
         body = path.with_suffix(".md")
         body.write_text(draft["body"] + "\n\n" + marker + "\n")
         draft.update(repo=repo, sending=True)
@@ -63,6 +68,12 @@ def submit(path, draft):
             body.unlink(missing_ok=True)
         output = result.stdout
         url = output.strip().split("\n")[-1] if result.returncode == 0 else ""
+        match = re.fullmatch(pattern, url, re.I)
+        if match:
+            issue = json.loads(read("gh", "api", f"repos/{repo}/issues/{match[1]}"))
+            if ("pull_request" in issue or marker not in (issue.get("body") or "")
+                    or issue.get("html_url") != url):
+                url = ""
         if result.returncode == 1 and "SUBMITTING REPORT" not in output:
             draft["sending"] = False
             draft["rejected"] = "it answers one case" in output
@@ -76,7 +87,7 @@ def submit(path, draft):
             else:
                 print("Not filed. Agent: resume when the check is available.", file=sys.stderr)
             return False
-    if not re.fullmatch(r"https://github\.com/" + re.escape(repo) + r"/issues/[1-9]\d*", url, re.I):
+    if not re.fullmatch(pattern, url, re.I):
         print("Delivery uncertain. Agent: verify in the private tracker before retrying.", file=sys.stderr)
         return False
     path.with_suffix(".log").unlink(missing_ok=True)
@@ -118,7 +129,7 @@ def main(args):
                 failed += 1
                 continue
             try:
-                if submit(path, draft):
+                if submit(path, draft, args[0] == "--retry"):
                     continue
             except (OSError, ValueError, subprocess.CalledProcessError) as error:
                 print("Check tracker access and configuration:", error, file=sys.stderr)
