@@ -2376,6 +2376,25 @@ for stream in AAA NNANN NNTNN NNMNN XXX BBB WWW QQQ NNPN NFNN; do
   test_stream "$stream"
   check "ordinary failures interrupt the streak ($stream)" 65 "suite finished" $? "$WORK/stream"
 done
+# An installed harness can call xcodebuild directly, then block reading the result bundle.
+(
+  base="$WORK/direct"
+  : >"$base.go"
+  : >"$base.log"
+  set -m
+  (
+    set +m
+    STREAM=EEE "$WORK/device-bin/xcodebuild"
+    sleep 12
+    echo expired
+  ) >"$base.log" 2>&1 &
+  pid=$!
+  set +m
+  python3 -B "$LIB_DIR/watch_ios.py" "$pid" "$base" DEMO 5 || exit 1
+  wait "$pid" 2>/dev/null || :
+  ! grep -q expired "$base.log" && grep -q "DEMO: device unavailable" "$base.launch-failure"
+) >"$WORK/direct-check" 2>&1
+check "a legacy runner stops before result extraction stalls" 0 "" $? "$WORK/direct-check"
 # Timed calls cannot replace the ownership checks in device.sh.
 check_timed_refusal() {
   local expected="$1" id="$2"

@@ -511,19 +511,19 @@ call_harness() {
     exit_code=1
     return 1
   fi
+  : >"$RUN_DIR/e2e/$platform.log"
   : >"$go"
-  if [ "$E2E_TIMEOUT" -gt 0 ] || [ "$platform" = ios ]; then
+  if [ "$platform" = ios ]; then
+    python3 -B "$LIB_DIR/watch_ios.py" "$HARNESS_PID" "$RUN_DIR/e2e/ios" \
+      "${IOS_UDID:-iOS (device ID not supplied)}" "$E2E_TIMEOUT" &
+    watcher=$!
+  elif [ "$E2E_TIMEOUT" -gt 0 ]; then
     (
       elapsed=0
-      while [ "$E2E_TIMEOUT" -eq 0 ] || [ "$elapsed" -lt "$E2E_TIMEOUT" ]; do
+      while [ "$elapsed" -lt "$E2E_TIMEOUT" ]; do
         sleep 1
         elapsed=$((elapsed + 1))
         kill -0 "$HARNESS_PID" 2>/dev/null || exit 0
-        # Older project harnesses may still be reading an incomplete result bundle.
-        if [ "$platform" = ios ] && [ -s "$RUN_DIR/e2e/$platform.launch-failure" ]; then
-          kill -TERM -- "-$HARNESS_PID" 2>/dev/null
-          exit 0
-        fi
       done
       : >"$RUN_DIR/e2e/$platform.timed-out"
       kill -TERM -- "-$HARNESS_PID" 2>/dev/null
@@ -534,7 +534,10 @@ call_harness() {
   exit_code=$?
   HARNESS_PID=""
   rm -f "$go"
-  [ -z "$watcher" ] || { kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null; }
+  if [ -n "$watcher" ]; then
+    if [ "$platform" != ios ]; then kill "$watcher" 2>/dev/null; fi
+    wait "$watcher" 2>/dev/null || :
+  fi
   return 0
 }
 EXTENT="${E2E_EXTENT:-null}"

@@ -78,7 +78,7 @@ class LaunchFailures:
         rb"(?:Application " + app + rb" does not have a process ID|"
         rb"(?:(?:Failed|Unable) to|Could not) launch (?:the )?app(?:lication)?(?: " + app + rb")?|"
         rb"Timed out waiting for (?:the )?application(?: " + app + rb")? to launch)"
-        rb"(?:[.:] .*|[.:])?", re.I)
+        rb"(?:[.:] .*|[.:]| because .+)?", re.I)
 
     timestamp = re.compile(
         rb"^\s*(?:\d{4}-\d{2}-\d{2}[T ])?\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\s+")
@@ -89,10 +89,13 @@ class LaunchFailures:
         rb"^(?:(?:/[^:]+|(?:\.{1,2}/)?[\w.-][^:\s]*):\d+(?::\d+)?: )?error: (.+)$")
     outcome = re.compile(rb"^Test [Cc]ase '(.+)' (started|passed|failed|skipped)\b")
 
-    def __init__(self):
+    def __init__(self, record=False):
         self.kinds = {}
-        self.completed = [] if os.environ.get("E2E_LAUNCH_FAILURE") else None
+        self.completed = [] if record else None
         self.streak = 0
+
+    def reason(self):
+        return f"device unavailable after {self.limit} consecutive app launch failures; tests incomplete"
 
     def observe(self, line):
         line = line.strip()
@@ -217,7 +220,7 @@ def run(device, args):
         until = time.monotonic() + limit
         active = defaultdict(list)
         case_limit = seconds("DEVICE_CASE_TIMEOUT", 1800) if tests else None
-        launches = LaunchFailures()
+        launches = LaunchFailures(bool(os.environ.get("E2E_LAUNCH_FAILURE")))
         fragments = defaultdict(bytes)
         with selectors.DefaultSelector() as stream:
             if tests:
@@ -268,8 +271,7 @@ def run(device, args):
                                     event = re.search(rb"Test [Cc]ase '(.+)' (started|passed|failed|skipped)\b", line)
                                     launches.observe(line)
                                     if launches.streak >= launches.limit:
-                                        reason = (f"device unavailable after {launches.limit} consecutive "
-                                                  "app launch failures; tests incomplete")
+                                        reason = launches.reason()
                                         diagnostic(reason)
                                         marker = os.environ.get("E2E_LAUNCH_FAILURE")
                                         if marker:
