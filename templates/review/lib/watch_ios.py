@@ -94,7 +94,17 @@ def watch(parent, pid, base, device, timeout):
                 if cases.streak >= cases.limit:
                     try:
                         worker = cases.device_labels.get(cases.last_worker) if cases.attributed == cases.limit else None
-                        label = failure_device(device, candidates or target, worker)
+                        fallback = candidates or target
+                        label = failure_device(device, fallback, worker)
+                        if not device and cases.results_on != {None}:
+                            observed = next(iter(cases.results_on)) if len(cases.results_on) == 1 else None
+                            if not observed or not observed.isprintable() or observed.lower() == "unknown":
+                                label = failure_device(None, fallback, None)
+                            elif worker and label != failure_device(None, fallback, None) and (
+                                    label.casefold() != observed.casefold()):
+                                label = failure_device(None, fallback, None)
+                            elif candidates or not target:
+                                label = observed
                         save_interruption(marker, label, cases.reason(), cases.completed)
                     except FileExistsError:
                         pass  # The timed runner supplied its own device ID and results.

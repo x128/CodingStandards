@@ -2295,6 +2295,13 @@ cat >"$WORK/device-bin/xcodebuild" <<'STUB'
 #!/usr/bin/env python3
 import os, sys, time
 
+if os.environ["STREAM"] == "duplicate":
+    print("Test Case 'Demo.active' started.", flush=True)
+    copy = os.dup(1)
+    os.close(1)
+    time.sleep(2)
+    os.write(copy, b"Test Case 'Demo.active' failed (2 seconds).\n")
+    sys.exit(65)
 if os.environ["STREAM"] == "child":
     print("Test Case 'Demo.active' started.", flush=True)
     pid = os.fork()
@@ -2393,6 +2400,8 @@ test_stream() {
 }
 DEVICE_IDLE_TIMEOUT=1 DEVICE_CASE_TIMEOUT=5 test_stream lost
 check "lost stdout retains its shorter timeout with stderr open" 124 "lost test output" $? "$WORK/stream"
+DEVICE_IDLE_TIMEOUT=1 DEVICE_CASE_TIMEOUT=5 test_stream duplicate
+check "a duplicate writer keeps the case timeout" 65 "Demo.active' failed" $? "$WORK/stream"
 DEVICE_IDLE_TIMEOUT=1 DEVICE_CASE_TIMEOUT=5 test_stream child
 check "a child still owns test output after its parent closes stdout" 65 "Demo.active' failed" $? "$WORK/stream"
 test_stream NLNN
@@ -2465,24 +2474,39 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
 # A worker number is not a device, and a single label cannot identify an entire streak.
 (
   base="$WORK/multi"
-  for mode in all partial worker; do
+  for mode in all partial worker named mixed missing conflict disagree anonymous; do
     rm -f "$base.launch-failure"
     {
-      echo "E2E iOS destination: iOS candidates: A, B"
-      echo "Testing started on 'B'"
-      echo "Testing started on 'A'"
+      if [ "$mode" != anonymous ]; then
+        echo "E2E iOS destination: iOS candidates: A, B"
+        echo "Testing started on 'B'"
+        echo "Testing started on 'A'"
+      fi
       for n in 1 2 3; do
+        suffix=""
         prefix="[device B] "
+        case "$mode" in
+          conflict|disagree|anonymous)
+            suffix=" on 'A'"
+            if [ "$mode" = disagree ] && [ "$n" = 3 ]; then suffix=" on 'B'"; fi ;;
+          named|mixed|missing)
+            prefix=""
+            suffix=" on 'Demo Phone'"
+            if [ "$mode" = mixed ] && [ "$n" = 2 ]; then suffix=" on 'Other Phone'"; fi
+            if [ "$mode" = missing ] && [ "$n" = 2 ]; then suffix=""; fi ;;
+        esac
         if [ "$mode" = worker ]; then prefix="[worker B] "; fi
         if [ "$mode" = partial ] && [ "$n" = 2 ]; then prefix=""; fi
         echo "${prefix}Test Case '-[Example t$n]' started."
         echo "${prefix}error: -[Example t$n] : Failed to launch application"
-        echo "${prefix}Test Case '-[Example t$n]' failed (0.03 seconds)."
+        echo "${prefix}Test Case '-[Example t$n]' failed${suffix} (0.03 seconds)."
       done
     } >"$base.log"
     python3 -B "$LIB_DIR/watch_ios.py" 0 "$base" "" 0 || exit 1
     expected="iOS candidates: A, B"
     if [ "$mode" = all ]; then expected=B; fi
+    if [ "$mode" = named ]; then expected="Demo Phone"; fi
+    if [ "$mode" = anonymous ]; then expected="iOS (unknown device, configure E2E_IOS_TARGETED)"; fi
     grep -q "^$expected: device unavailable" "$base.launch-failure" || exit 1
   done
   echo "checked all, partial and worker labels"
