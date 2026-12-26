@@ -79,12 +79,12 @@ def matches(key, entry, devices):
             and device.get("deviceTypeIdentifier") == entry["model"])
 
 
-def relinquish(key, entry, devices, until=None):
+def relinquish(key, entry, devices, until=None, run=None):
     if not matches(key, entry, devices):
         raise ValueError(f"{key}: identity changed, left untouched")
     if devices[key][1]["state"] != "Shutdown":
         if entry.get("boot") and entry["boot"] == ios_identity(devices[key]):
-            sim("shutdown", key, until=until)
+            sim("shutdown", key, until=until, run=run)
         else:
             print(f"{key}: launch changed, left untouched", file=sys.stderr)
     entry.pop("boot", None)
@@ -239,19 +239,20 @@ def step(action, args, cutoff=0):
             mine = action == "release" and same_checkout(e) and e.get("run") == run
             if action == "release" and not mine:
                 continue
-            if e.get("run") and in_use(e["run"]):
-                if mine:
-                    failed = True
+            if mine and run:
+                if not in_use(run) or not os.path.samestat(os.fstat(9), (home / run).stat()):
+                    raise LeaseEnded("only the gate holding the test marker may release it")
+            elif e.get("run") and in_use(e["run"]):
                 continue
             expiry = 0 if e.get("run") else e["until"]
             if mine or max(expiry, e.get("retry", 0)) <= time.time():
                 try:
                     devices = inventory()
-                    if not matches(key, e, devices):
+                    if not original_checkout(e["owner"], e.get("checkout")) or not matches(key, e, devices):
                         print(f"{key}: no longer matches, left untouched", file=sys.stderr)
                         del entries[key]
                     else:
-                        relinquish(key, e, devices, e["until"] if mine else None)
+                        relinquish(key, e, devices, e["until"] if mine else None, run if mine else None)
                 except (OSError, sp.SubprocessError) as error:
                     failed |= mine
                     e["until"] = 0
@@ -418,10 +419,17 @@ def shutdown(platform, key, proof, until=None, run=None):
         raise ValueError("emulator boot changed")
 
 
-def checkout_identity():
-    directory = Path(sp.check_output(["git", "rev-parse", "--absolute-git-dir"], text=True).strip())
+def checkout_identity(owner=root):
+    directory = Path(sp.check_output(["git", "rev-parse", "--absolute-git-dir"], cwd=owner, text=True).strip())
     info = directory.stat()
     return [str(directory), info.st_dev, info.st_ino]
+
+
+def original_checkout(owner, identity):
+    try:
+        return bool(identity) and checkout_identity(owner) == identity
+    except (OSError, sp.CalledProcessError):
+        return False
 
 
 def same_checkout(entry):
@@ -608,7 +616,7 @@ def exclusive(platform, record, mode):
         if not record.is_file() or not path.is_file():
             return False
         held = json.loads(path.read_text())
-        return all(held.get(k) == initial.get(k) for k in ("kind", "root", "pid", "pid_started", "since"))
+        return all(held.get(k) == initial.get(k) for k in ("kind", "root", "pid", "pid_started", "since", "checkout", "inherited"))
 
     if mode == "watch":
         while current() and json.loads(path.read_text())["until"] >= time.time():
@@ -625,7 +633,10 @@ def exclusive(platform, record, mode):
         if mode == "watch" and json.loads(path.read_text())["until"] >= time.time():
             return 3
         data = json.loads(record.read_text())
-        if mode not in ("watch", "handoff") and data.get("checkout") != checkout_identity():
+        if (data.get("checkout") != initial.get("checkout")
+                or not original_checkout(owner, data.get("checkout"))):
+            if mode in ("watch", "handoff"):
+                return 3
             raise ValueError("this launch belongs to another checkout")
         if data["root"] != owner or data.get("lease") != (inherited or {
                 k: initial.get(k) for k in ("pid", "pid_started", "since")}):

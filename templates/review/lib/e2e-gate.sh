@@ -452,10 +452,12 @@ renew_hold() {
   done
 }
 release_platform() {
+  local result
   if [ -n "$IOS_RUN" ]; then
-    exec 9>&-
     REVIEW_RUN_LEASE="${IOS_RUN##*/}" python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" release
-    case $? in 0|3) rm -f "$IOS_RUN" ;; *) echo "ios: release pending" >&2; return 1 ;; esac
+    result=$?
+    exec 9>&-
+    case $result in 0|3) rm -f "$IOS_RUN" ;; *) echo "ios: release pending" >&2; return 1 ;; esac
     IOS_RUN="" IOS_UDID=""
   fi
   [ -z "${RUN_TICKET:-}" ] || rm -f "$RUN_TICKET"
