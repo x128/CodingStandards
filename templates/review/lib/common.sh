@@ -4439,14 +4439,17 @@ except FileExistsError:
 except OSError:
     sys.exit(1)
 PYTHON
-  if [ "$(hold_holder "$1")" != "$3" ]; then
+  local current
+  current="$(hold_holder "$1")"
+  if [ "$current" != "$3" ]; then
     rmdir "$1.taking"
+    if [ -z "$current" ] && [ -e "$1/holder" ]; then return 1; fi
     return 75
   fi
   if jq -e --argjson lease "$2" 'now as $at | select(.until > $at) | .until = ([.until, (($at | floor) + $lease)] | max)' \
        "$1/holder" >"$1/holder.$$" && mv "$1/holder.$$" "$1/holder"; then
     result=0
-  elif [ "$(hold_holder "$1")" != "$3" ] || json_holds '.until <= now' <<<"$3"; then
+  elif json_holds '.until <= now' <<<"$3"; then
     result=75
   fi
   rm -f "$1/holder.$$"
