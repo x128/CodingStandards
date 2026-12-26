@@ -63,8 +63,9 @@ class LaunchFailures:
     limit = 3
     problem = re.compile(
         rb"(?:Application ['\"][^'\"]+['\"] does not have a process ID|"
-        rb"Failed to launch (?:the )?app(?:lication)?(?: ['\"][^'\"]+['\"])?(?=[:.\s]*$|:)|"
-        rb"Timed out waiting for (?:the )?application to launch\b)", re.I)
+        rb"Failed to launch (?:the )?app(?:lication)?(?: ['\"][^'\"]+['\"])?|"
+        rb"Timed out waiting for (?:the )?application to launch)"
+        rb"(?:[.:] .*|[.:])?", re.I)
 
     def __init__(self):
         self.kinds = {}
@@ -79,7 +80,7 @@ class LaunchFailures:
             for name in active:
                 prefix = name + b" : "
                 if detail.startswith(prefix):
-                    launch = bool(self.problem.match(detail[len(prefix):]))
+                    launch = bool(self.problem.fullmatch(detail[len(prefix):].strip()))
                     self.kinds[name] = self.kinds.get(name, True) and launch
                     break
             return False
