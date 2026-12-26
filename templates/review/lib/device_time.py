@@ -94,8 +94,9 @@ class LaunchFailures:
         self.kinds = {}
         self.completed = [] if record else None
         self.streak = 0
-        self.results_on = set()
-        self.prefixes = set()
+        self.counts = {}
+        self.destination = None
+        self.named_results = set()
         self.device_labels = {}
 
     def active(self, worker, name):
@@ -143,16 +144,33 @@ class LaunchFailures:
             launch = self.kinds.pop(key, None)
             failed = state == b"failed" and launch is True
             worker = worker or (key and key[0])
-            if not self.streak or not failed:
-                self.results_on.clear()
-                self.prefixes.clear()
-            if failed:
-                where = re.fullmatch(rb" on '(.+)'(?: \([0-9.]+ seconds?\))?\.?", line[event.end():])
-                self.results_on.add(where[1].decode(errors="replace") if where else None)
-                self.prefixes.add(self.device_labels.get(worker))
+            where = re.fullmatch(rb" on '(.+)'(?: \([0-9.]+ seconds?\))?\.?", line[event.end():])
+            result = where[1].decode(errors="replace") if where else None
+            prefix = self.device_labels.get(worker)
+            label = re.fullmatch(rb"\[device[- :#]+([\w.-]+)\]", prefix, re.I) if prefix else None
+            marked = label[1].decode() if label else None
+            destination = result or marked
+            if (not destination or not destination.isprintable() or destination.casefold() == "unknown"
+                    or (marked and result and marked.casefold() != result.casefold())):
+                destination = None
+            self.destination = destination
+            identity = destination.casefold() if destination else None
+            if not failed:
+                self.named_results.discard(identity)
+                if destination:
+                    self.counts.pop(identity, None)
+                    self.counts.pop(None, None)
+                else:
+                    self.counts.clear()
+                    self.named_results.clear()
+                self.streak = 0
+            else:
+                if result and destination:
+                    self.named_results.add(identity)
+                self.streak = self.counts.get(identity, 0) + 1
+                self.counts[identity] = self.streak
             if self.completed is not None:
                 self.completed.append((name.decode(errors="replace"), state.decode(), failed))
-            self.streak = self.streak + 1 if failed else 0
 
 
 def start_xctest(args, resources):
@@ -322,7 +340,10 @@ def run_command(device, args, resources):
                 if stream.get_map():
                     ready = stream.select(.1)
                     if not ready and child.poll() is not None:
-                        return finish(child.returncode)
+                        # The runner can write and exit between select and poll.
+                        ready = stream.select(0)
+                        if not ready:
+                            return finish(child.returncode)
                     chunks = [(key, os.read(key.fd, 65536)) for key, _ in ready]
                     for key, data in chunks:
                         if not data:

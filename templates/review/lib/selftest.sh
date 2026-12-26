@@ -2410,6 +2410,32 @@ says "the caller receives the device and cause" "app launch failures" "$WORK/lau
 never_says "a fourth test is not counted" "test3" "$WORK/launch-NLNN"
 test_stream EEE
 check "rapid stderr errors follow their starts" 75 "DEMO: device unavailable" $? "$WORK/stream"
+# Arrange a complete write and exit between a quiet select and the subsequent poll.
+STREAM=EEE PATH="$WORK/device-bin:$PATH" python3 -B - "$LIB_DIR" >"$WORK/exit-gap" 2>&1 <<'GAP'
+import selectors, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import device_time
+
+class Runner(subprocess.Popen):
+    def __init__(self, *args, **kwargs):
+        global process
+        super().__init__(*args, **kwargs)
+        process = self
+
+class Quiet(selectors.DefaultSelector):
+    waited = False
+    def select(self, timeout=None):
+        if not self.waited:
+            self.waited = True
+            process.wait(timeout=10)
+            return []
+        return super().select(timeout)
+
+subprocess.Popen = Runner
+selectors.DefaultSelector = Quiet
+sys.exit(device_time.run("DEMO", ["xcodebuild", "test-without-building"]))
+GAP
+check "drain the last launch errors after a quiet select" 75 "DEMO: device unavailable" $? "$WORK/exit-gap"
 test_stream ROC
 check "quoted results cannot mask launch failures" 75 "DEMO: device unavailable" $? "$WORK/stream"
 test_stream UVY
@@ -2476,7 +2502,7 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
 # A worker number is not a device, and a single label cannot identify an entire streak.
 (
   base="$WORK/multi"
-  for mode in all partial worker named mixed missing conflict disagree anonymous rotating sparse; do
+  for mode in all partial worker named mixed missing conflict disagree anonymous rotating sparse interleaved foreign reset; do
     rm -f "$base.launch-failure"
     {
       if [ "$mode" != anonymous ]; then
@@ -2484,7 +2510,9 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
         echo "Testing started on 'B'"
         echo "Testing started on 'A'"
       fi
-      for n in 1 2 3; do
+      steps="1 2 3"
+      if [ "$mode" = interleaved ]; then steps="1 2 3 4 5"; fi
+      for n in $steps; do
         suffix=""
         prefix="[device B] "
         case "$mode" in
@@ -2492,6 +2520,15 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
             if [ "$mode" = sparse ] && [ "$n" = 2 ]; then prefix=""; fi
             suffix=" on 'A'"
             if [ "$mode" = disagree ] && [ "$n" = 3 ]; then suffix=" on 'B'"; fi ;;
+          foreign) prefix="[device C] " ;;
+          reset)
+            if [ "$n" = 2 ]; then
+              echo "[device b] Test Case 'other' failed (0.03 seconds)."
+            fi ;;
+          interleaved)
+            prefix="[worker $n] "
+            suffix=" on 'A'"
+            if [ $((n%2)) = 0 ]; then suffix=" on 'B'"; fi ;;
           rotating)
             prefix="[worker $n] "
             suffix=" on 'Demo Phone'" ;;
@@ -2509,7 +2546,16 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
       done
     } >"$base.log"
     python3 -B "$LIB_DIR/watch_ios.py" 0 "$base" "" 0 || exit 1
+    case "$mode" in
+      mixed|missing|partial|sparse|disagree|reset)
+        [ ! -f "$base.launch-failure" ] || exit 1
+        continue ;;
+    esac
     expected="iOS candidates: A, B"
+    if [ "$mode" = interleaved ]; then
+      expected=A
+      grep -q 'Example t5' "$base.launch-failure" || exit 1
+    fi
     if [ "$mode" = all ]; then expected=B; fi
     if [ "$mode" = named ] || [ "$mode" = rotating ]; then expected="Demo Phone"; fi
     if [ "$mode" = anonymous ]; then expected="iOS (unknown device, configure E2E_IOS_TARGETED)"; fi

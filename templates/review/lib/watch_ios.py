@@ -44,43 +44,20 @@ def device_name(spec):
     return fields.get("id") or fields.get("name")
 
 
-def failure_device(device, target, worker):
+def failure_device(device, target, cases):
     if device:
         return device
-    if worker:
-        match = re.fullmatch(rb"\[device[- :#]+([\w.-]+)\]", worker, re.I)
-        if match:
-            name = match[1].decode()
-            if name.lower() == "unknown":
-                return target or "iOS (unknown device, configure E2E_IOS_TARGETED)"
-            if target and target.startswith("iOS candidates: "):
-                options = target.partition(": ")[2].split(", ")
-                matches = [option for option in options if option.lower() == name.lower()]
-                if len(matches) == 1:
-                    return matches[0]
-            elif not target:
-                return name
+    observed = cases.destination
+    if observed and not target:
+        return observed
+    if observed and target.startswith("iOS candidates: "):
+        options = target.partition(": ")[2].split(", ")
+        matches = [item for item in options if item.casefold() == observed.casefold()]
+        if len(matches) == 1:
+            return matches[0]
+        if not matches and observed.casefold() in cases.named_results:
+            return observed
     return target or "iOS (unknown device, configure E2E_IOS_TARGETED)"
-
-
-def streak_device(device, target, cases):
-    """Report one device only when the evidence for the entire streak agrees."""
-    fallback = failure_device(device, target, None)
-    if device:
-        return device
-    if cases.results_on == {None}:
-        prefix = next(iter(cases.prefixes)) if len(cases.prefixes) == 1 else None
-        return failure_device(None, target, prefix)
-    if len(cases.results_on) != 1:
-        return fallback
-    name = next(iter(cases.results_on))
-    if not name or not name.isprintable() or name.casefold() == "unknown":
-        return fallback
-    for prefix in cases.prefixes - {None}:
-        match = re.fullmatch(rb"\[device[- :#]+([\w.-]+)\]", prefix, re.I)
-        if match and match[1].decode().casefold() != name.casefold():
-            return fallback
-    return fallback if target and not target.startswith("iOS candidates: ") else name
 
 
 def watch(parent, pid, base, device, timeout):
@@ -109,10 +86,12 @@ def watch(parent, pid, base, device, timeout):
                         target = selected
                         cases.kinds.clear()
                         cases.streak = 0
+                        cases.counts.clear()
+                        cases.named_results.clear()
                 cases.observe(line)
                 if cases.streak >= cases.limit:
                     try:
-                        label = streak_device(device, candidates or target, cases)
+                        label = failure_device(device, candidates or target, cases)
                         save_interruption(marker, label, cases.reason(), cases.completed)
                     except FileExistsError:
                         pass  # The timed runner supplied its own device ID and results.
