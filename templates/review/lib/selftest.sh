@@ -2388,6 +2388,12 @@ device "$repository" "$WORK/device-booted.log" boot android Test 5558
 device "$repository" "$WORK/device-booted.log" booted android android emulator-5558
 check "device.sh booted records a device this copy booted" 0 \
   "── android: emulator-5558 is recorded as booted by this copy" $? "$WORK/device-booted.log"
+cp "$WORK/device.log.emulator-5558" "$WORK/first-tag"
+echo 00000000000000000000000000000000 >"$WORK/device.log.emulator-5558"
+device "$repository" "$WORK/device-off.log" off android android emulator-5558
+holds "a replacement with the same kernel boot ID cannot be stopped" test "$?" -ne 0
+never_says "no kill on a replacement" "adb -s emulator-5558 emu kill" "$WORK/device.log"
+mv "$WORK/first-tag" "$WORK/device.log.emulator-5558"
 device "$repository" "$WORK/device-booted.log" boot android Test 5556
 device "$repository" "$WORK/device-booted.log" boot android Test 5562
 device "$repository" "$WORK/device-booted.log" booted ios ios 00000000-0000-0000-0000-000000000001
@@ -9405,6 +9411,9 @@ holds "an unrelated denial survives installation" jq -e '.permissions.deny | ind
 cp "$whole/.claude/settings.json" "$WORK/delivery-first.json"
 (cd "$whole" && python3 "$LIB_DIR/permissions.py" --install) || fail_setup "repeat installation"
 holds "installing permissions twice changes nothing" cmp "$WORK/delivery-first.json" "$whole/.claude/settings.json"
+(cd "$whole" && git add -f .claude/settings.json && mv .claude/settings.json "$WORK/delivery-away.json" &&
+  python3 "$LIB_DIR/permissions.py" --install) || fail_setup "restore staged profile"
+holds "missing settings recover the entire profile" cmp "$WORK/delivery-away.json" "$whole/.claude/settings.json"
 setup_check "a ban on another command is no ban on git or gh" 0 "── the loop is set up" "$whole"
 
 set_up_project "$whole" merge
