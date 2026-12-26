@@ -4402,6 +4402,10 @@ hold_take() {
         announced="$held_by"
       fi
     fi
+    if [ "$waited" -ge "$wait" ]; then
+      HOLD_SAID="$platform: ownership changed during acquisition"
+      return 75
+    fi
     sleep 1
     waited=$((waited + 1))
     HOLD_WAITED="$waited"
