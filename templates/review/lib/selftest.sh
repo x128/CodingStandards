@@ -202,7 +202,7 @@ mkdir -p "$(dirname "$report")"
 [ -z "${E2E_TOUCH:-}" ] || printf 'touched\n' >>"$E2E_TOUCH"
 [ -z "${E2E_STAMPS:-}" ] || echo "$1 start $$" >>"$E2E_STAMPS"
 if [ -n "${E2E_WAIT_LOG:-}" ]; then
-  until grep -q 'android: waiting' "$E2E_WAIT_LOG" 2>/dev/null; do
+  until grep -Fq '── android: waiting — held by .review/runs/' "$E2E_WAIT_LOG" 2>/dev/null; do
     [ "$SECONDS" -lt 60 ] || exit 1
     sleep 0.1
   done
@@ -1990,11 +1990,11 @@ wait "$gone_pid"
 hold_by_another -5 "$gone_pid"
 rm -f "$WORK/reviewer-ran" "$WORK/reading"
 : >"$WORK/stamps"
-PATH="$WORK/until-jq:$PATH" E2E_SLEEP=3 E2E_STAMPS="$WORK/stamps" \
+PATH="$WORK/until-jq:$PATH" E2E_WAIT_LOG="$WORK/second.log" E2E_STAMPS="$WORK/stamps" \
   gate_start "$copy" "$WORK/second.log"
 second_pid="$held_pid"
 arrives "$WORK/reading" || fail_setup "the slow run did not read the hold"
-E2E_SLEEP=3 E2E_STAMPS="$WORK/stamps" gate_wait "$repository" "$WORK/first.log"
+E2E_WAIT_LOG="$WORK/second.log" E2E_STAMPS="$WORK/stamps" gate_wait "$repository" "$WORK/first.log"
 first_exit=$?
 wait "$second_pid"
 second_exit=$?
@@ -2333,7 +2333,9 @@ done
 held_until() { jq -r '.until' "$holds/$1.lock/holder" 2>/dev/null; }
 rm -f "$WORK/reviewer-ran"
 : >"$WORK/stamps"
-E2E_SLEEP=3 E2E_STAMPS="$WORK/stamps" held_start "$repository" "$WORK/run.log" --again
+: >"$WORK/device-take.log"
+: >"$WORK/run.log"
+E2E_WAIT_LOG="$WORK/device-take.log" E2E_STAMPS="$WORK/stamps" gate_start "$repository" "$WORK/run.log"
 stamped "android start" || fail_setup "the tests of the run a check waits for did not start"
 device "$repository" "$WORK/device-take.log" take android
 take_exit=$?
@@ -2360,17 +2362,22 @@ held_review "$repository" "$WORK/run.log" --again
 check "while a check of another copy holds the platform a run waits" 75 \
   "android: busy — held by a check by hand of " $? "$WORK/run.log"
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nE2E_WAIT=60\n' >.review/land.conf
-held_start "$repository" "$WORK/run.log" --again
-tenths=0
-until grep -q "waiting — held by a check by hand of " "$WORK/run.log" 2>/dev/null; do
-  tenths=$((tenths + 1))
-  [ "$tenths" -lt 300 ] || break
-  sleep 0.1
-done
+waits_in() {
+  local deadline=$((SECONDS + 300))
+  until grep -Fq "android: waiting — held by ${3:-.review/runs/elsewhere of /elsewhere/project} since " "$1" 2>/dev/null; do
+    kill -0 "$2" 2>/dev/null && [ "$SECONDS" -lt "$deadline" ] || return 1
+    sleep 0.1
+  done
+}
+: >"$WORK/run.log"
+gate_start "$repository" "$WORK/run.log"
+observed=no
+waits_in "$WORK/run.log" "$held_pid" "a check by hand of $copy" && observed=yes
 device "$copy" "$WORK/device-release.log" release android
 release_exit=$?
 wait "$held_pid"
 check "its release lets the run go" 0 "── e2e: pass on android" $? "$WORK/run.log"
+holds "the contender saw the manual holder before release" test "$observed" = yes
 check "device.sh release gives the platform back" 0 "── android: given back" "$release_exit" \
   "$WORK/device-release.log"
 device "$repository" "$WORK/device-take.log" take ios android
@@ -2534,19 +2541,15 @@ rm -rf "$holds/ios.lock" "$holds/android.lock"
 # The take of another copy that waits for the same platform goes on, and so does the holder.
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nE2E_WAIT=120\n' >.review/land.conf
 start_holder
-waits_in() {
-  local tenths=0
-  until grep -q "android: waiting — held by" "$1" 2>/dev/null; do
-    tenths=$((tenths + 1))
-    [ "$tenths" -lt 300 ] || return 1
-    sleep 0.1
-  done
+start_take() {
+  : >"$2" || fail_setup "the waiting log of a take"
+  device "$1" "$2" take android &
 }
-device "$repository" "$WORK/device-take.log" take android &
+start_take "$repository" "$WORK/device-take.log"
 take_pid=$!
-device "$copy" "$WORK/device-take-copy.log" take android &
+start_take "$copy" "$WORK/device-take-copy.log"
 other_take_pid=$!
-waits_in "$WORK/device-take.log" && waits_in "$WORK/device-take-copy.log" \
+waits_in "$WORK/device-take.log" "$take_pid" && waits_in "$WORK/device-take-copy.log" "$other_take_pid" \
   || fail_setup "the takes that wait for a held platform"
 device "$repository" "$WORK/device-release.log" release android
 check "device.sh release ends the take of its copy that still waits" 0 \
@@ -2571,9 +2574,9 @@ none_waits() { ! ls "$holds"/android.waiting.* >/dev/null 2>&1; }
 holds "no record of a waiting take is left" none_waits
 # Where a check of this copy holds the platform, its release gives the hold back and ends no
 # take: a take of the same copy that still waits, a tester after the first, gets the platform.
-device "$repository" "$WORK/device-take.log" take android &
+start_take "$repository" "$WORK/device-take.log"
 take_pid=$!
-waits_in "$WORK/device-take.log" || fail_setup "the take of a second tester that waits"
+waits_in "$WORK/device-take.log" "$take_pid" || fail_setup "the take of a second tester that waits"
 checkout="$(cd "$repository" && python3 "$LIB_DIR/simulators.py" "$holds" checkout)" || fail_setup "checkout identity"
 jq -n --argjson checkout "$checkout" --arg root "$repository" '{pid: 1, pid_started: "", root: $root, checkout: $checkout, who: "a check by hand",
     kind: "agent", since: (now | floor), until: ((now | floor) + 600)}' \
@@ -9414,6 +9417,23 @@ holds "installing permissions twice changes nothing" cmp "$WORK/delivery-first.j
 (cd "$whole" && git add -f .claude/settings.json && mv .claude/settings.json "$WORK/delivery-away.json" &&
   python3 "$LIB_DIR/permissions.py" --install) || fail_setup "restore staged profile"
 holds "missing settings recover the entire profile" cmp "$WORK/delivery-away.json" "$whole/.claude/settings.json"
+(
+  cd "$whole" || exit 1
+  s=.claude/settings.json
+  git commit -qm "Verify the delivery settings" -- "$s" || exit 1
+  jq '.permissions.allow -= ["Bash(git push:*)"]' "$WORK/delivery-first.json" >"$s"
+  cp "$s" "$WORK/revoked.json"
+  if python3 "$LIB_DIR/permissions.py" --refresh; then exit 1; fi
+  cmp "$s" "$WORK/revoked.json" || exit 1
+  jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/delivery-first.json" >"$s"
+  git add -f "$s" && cp "$WORK/delivery-first.json" "$s" || exit 1
+  if python3 "$LIB_DIR/permissions.py" --refresh; then exit 1; fi
+  git restore --staged -- "$s" || exit 1
+  jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/delivery-first.json" >"$s"
+  python3 "$LIB_DIR/permissions.py" --refresh &&
+    jq -e '(.permissions.allow | map(select(contains("device.sh"))) | length == 2) and
+      (.permissions.deny | index("Bash(adb kill-server:*)") != null)' "$s"
+) || fail_setup "restore device rules only and preserve staged and unrelated choices"
 setup_check "a ban on another command is no ban on git or gh" 0 "── the loop is set up" "$whole"
 
 set_up_project "$whole" merge
@@ -10349,6 +10369,8 @@ one = lambda *c: [(n, b == '1', a == '1') for n, (b, a) in zip(
 assert not judge(one('01', '01', '00', '11', '11')) and not judge(one('01', '11', '00', '00', '11'))
 assert judge(one('01', '00', '00', '11', '11')) and judge(one('11', '11', '00', '11', '11'))
 assert judge(one('01', '01', '01', '10', '11'))
+assert 'cause-1' in judge(one('10', '01', '11', '11', '11'), True)
+assert 'cause-2' in judge(one('01', '10', '01', '11', '11'))
 assert not judge(one('00', '11', '00', '11', '11'), True) and judge(one('10', '11', '00', '11', '11'), True)"
   holds "a case shown on the base alone is what the change broke, one shown on neither is replaced" \
     python3 -c "

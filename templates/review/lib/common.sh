@@ -4236,14 +4236,14 @@ ios_ticket() {
 }
 
 # hold_take <platform> <who> <kind> <lease> <wait>: holds the platform for <lease> seconds,
-# waiting while another holds it, up to <wait> seconds, and saying every minute whom it waits
-# for. 0, held; 75, still held by another after the wait; 1, the hold cannot be made at all.
+# waiting while another holds it, up to <wait> seconds, and naming the holder on change and every
+# minute. 0, held; 75, still held by another after the wait; 1, the hold cannot be made at all.
 # On 75 and 1, HOLD_SAID says why, as a reason of e2e.json: `<platform>: …`. A check's hold
 # of this copy is taken over by a run (<kind> run), and made longer by a check (agent).
 # HOLD_WAITED is how many seconds it waited.
 hold_take() {
   local platform="$1" who="$2" kind="$3" lease="$4" wait="$5"
-  local lock="$HOLD_PLACE/$1.lock" waited=0 holder held_by now
+  local lock="$HOLD_PLACE/$1.lock" waited=0 holder held_by now announced=""
   HOLD_SAID=""
   HOLD_WAITED=0
   mkdir -p "$HOLD_PLACE" 2>/dev/null
@@ -4327,7 +4327,10 @@ hold_take() {
         HOLD_SAID="$platform: busy — held by $held_by; waited $waited s (E2E_WAIT)"
         return 75
       fi
-      [ $((waited % 60)) -ne 0 ] || echo "── $platform: waiting — held by $held_by" >&2
+      if [ "$held_by" != "$announced" ] || [ $((waited % 60)) -eq 0 ]; then
+        echo "── $platform: waiting — held by $held_by" >&2
+        announced="$held_by"
+      fi
     fi
     sleep 1
     waited=$((waited + 1))
