@@ -456,6 +456,12 @@ role_setting() {
   printf '%s' "$model${effort:+ $effort}"
 }
 
+# Detect an active or configured Claude project even after a local settings rollback.
+uses_claude_delivery() {
+  [ -n "${CLAUDE_PROJECT_DIR:-}${CLAUDECODE:-}" ] || [ -d .claude/skills ] ||
+    [ -f .claude/settings.json ] || git cat-file -e HEAD:.claude/settings.json 2>/dev/null
+}
+
 # The level of LANDING in a project's land.conf; with no such line, off. Prints it,
 # or why there is none and fails: both scripts refuse then. A typo must never read
 # as off, and still less as on, and read_conf skips a line it cannot match — so a
@@ -4126,14 +4132,20 @@ hold_holder() {
 # Whether this process holds <lock>: its record names this process and when it started.
 hold_is_mine() {
   local holder
-  holder="$(hold_holder "$1")"
-  [ -n "$holder" ] && json_holds --arg pid "$$" --arg started "$(process_started "$$")" \
-    '(.pid | tostring) == $pid and (.pid_started // "") == $started' <<<"$holder"
+  holder="$(hold_holder "$1")" || return 1
+  holder_is_mine "$holder"
+}
+holder_is_mine() {
+  [ -n "$1" ] && json_holds --arg pid "$$" --arg started "$(process_started "$$")" \
+    '(.pid | tostring) == $pid and (.pid_started // "") == $started' <<<"$1"
 }
 
 # Whether the record <holder> is the hold of a check by hand of this copy of the project.
 hold_is_this_copys_check() {
-  [ -n "$1" ] && json_holds --arg root "$(pwd)" '.kind == "agent" and .root == $root' <<<"$1"
+  local checkout
+  [ -n "$1" ] && json_holds --arg root "$(pwd)" '.kind == "agent" and .root == $root' <<<"$1" &&
+    checkout="$(python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" checkout)" &&
+    json_holds --argjson checkout "$checkout" '.checkout == $checkout' <<<"$1"
 }
 
 # Who holds, in words: `<who> of <root> since <time>`.
@@ -4174,6 +4186,17 @@ hold_ran_out() {
 hold_take_over() {
   local platform="$1" lock="$2" holder="$3" why="${4:-ran out}" aside="$2.taken.$$"
   local group stopped="" leader whose
+  # A waiting taker may reach an expired agent before its watchdog wakes.
+  if [ "$why" = "ran out" ] && [ -n "$holder" ] &&
+     jq -e '(.kind=="agent" or .inherited) and (.root | type=="string")' <<<"$holder" >/dev/null; then
+    local copy record
+    copy="$(jq -r '.root' <<<"$holder")"
+    record="$HOLD_PLACE/$platform.booted.$(printf '%s' "$copy" | cksum | cut -d ' ' -f 1)"
+    if [ -s "$record" ] && jq -e '.lease.pid' "$record" >/dev/null; then
+      python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" exclusive "$platform" "$record" handoff
+      case $? in 0|3) ;; *) return 1 ;; esac
+    fi
+  fi
   if ! mkdir "$lock.taking" 2>/dev/null; then
     [ -z "$(find "$lock.taking" -maxdepth 0 -mmin +1 2>/dev/null)" ] || rmdir "$lock.taking"
     return 1
@@ -4203,6 +4226,18 @@ hold_take_over() {
   rm -rf "$aside"
 }
 
+# Publish complete tickets only. A gate uses a separate name so release cannot cancel it.
+ios_ticket() {
+  local started tmp="$HOLD_PLACE/.ticket.$$"
+  started="$(process_started "$$")"
+  [ -n "$started" ] && mkdir -p "$HOLD_PLACE" &&
+    jq -n --argjson pid "$$" --arg started "$started" --arg root "$PWD" --argjson sim "$2" \
+      '{pid:$pid,pid_started:$started,root:$root,simulator:$sim}' >"$tmp" &&
+    mv "$tmp" "$1" && return 0
+  rm -f "$tmp"
+  return 1
+}
+
 # hold_take <platform> <who> <kind> <lease> <wait>: holds the platform for <lease> seconds,
 # waiting while another holds it, up to <wait> seconds, and naming the holder on change and every
 # minute. 0, held; 75, still held by another after the wait; 1, the hold cannot be made at all.
@@ -4215,13 +4250,35 @@ hold_take() {
   HOLD_SAID=""
   HOLD_WAITED=0
   mkdir -p "$HOLD_PLACE" 2>/dev/null
+  local queued transfer="" checkout=null
+  if [ "$kind" = agent ]; then
+    checkout="$(python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" checkout)" ||
+      { HOLD_SAID="cannot identify the current checkout"; return 1; }
+  fi
   while :; do
-    if mkdir "$lock" 2>/dev/null; then
+    queued=""
+    if [ "$platform" = ios ] && [ -z "$transfer" ]; then
+      if [ -d "$lock" ]; then
+        queued=held
+      else
+        python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" turn "$$"
+        case $? in
+          0) ;;
+          75) queued=yes ;;
+          *) HOLD_SAID="ios: cannot read the queue"; return 1 ;;
+        esac
+      fi
+    fi
+    if [ "$queued" = yes ]; then
+      HOLD_SAID="ios: waiting for an earlier request"
+      [ "$waited" -lt "$wait" ] || return 75
+      [ "$waited" -ne 0 ] || echo "$HOLD_SAID" >&2
+    elif [ -z "$queued" ] && mkdir "$lock" 2>/dev/null; then
       now="$(date +%s)"
       jq -n --argjson pid "$$" --arg started "$(process_started "$$")" --arg root "$(pwd)" \
-        --arg who "$who" --arg kind "$kind" --argjson since "$now" \
+        --argjson checkout "$checkout" --arg who "$who" --arg kind "$kind" --argjson since "$now" \
         --argjson until "$((now + lease))" \
-        '{pid: $pid, pid_started: $started, root: $root, who: $who, kind: $kind,
+        '{pid: $pid, pid_started: $started, root: $root, checkout: $checkout, who: $who, kind: $kind,
           since: $since, until: $until}' \
         >"$lock/holder" 2>/dev/null && return 0
       rm -rf "$lock"
@@ -4230,15 +4287,38 @@ hold_take() {
       HOLD_SAID="$platform: the hold cannot be made at $lock"
       return 1
     fi
+    if [ "$queued" = held ] && [ ! -d "$lock" ]; then continue; fi
     if [ -d "$lock" ]; then
       holder="$(hold_holder "$lock")"
-      if hold_is_this_copys_check "$holder"; then
+      transfer=""
+      if hold_is_this_copys_check "$holder" && json_holds '(.until // 0) > now' <<<"$holder"; then
         if [ "$kind" = agent ]; then
-          hold_extend "$lock" "$lease" && return 0
+          hold_extend "$lock" "$lease" "$holder" && return 0
           HOLD_SAID="$platform: the hold cannot be made at $lock"
           return 1
         fi
-        hold_take_over "$platform" "$lock" "$holder" "is this copy's own" && continue
+        # Keep a recorded boot under continuous ownership when tests take over.
+        local record="$HOLD_PLACE/$platform.booted.$(printf '%s' "$(pwd)" | cksum | cut -d ' ' -f 1)"
+        if [ -s "$record" ] && jq -e '.lease.pid' "$record" >/dev/null; then
+          if mkdir "$lock.taking" 2>/dev/null; then
+            if [ "$(hold_holder "$lock")" = "$holder" ] &&
+               jq -e --argjson pid "$$" --arg started "$(process_started "$$")" --arg who "$who" \
+                 --argjson lease "$lease" 'now as $at | select(.until > $at) |
+                 .inherited = {pid,pid_started,since} |
+                 .pid=$pid | .pid_started=$started | .kind="run" | .who=$who |
+                 .since=($at|floor) | .until=(.since+$lease)' "$lock/holder" >"$lock/holder.$$" &&
+               mv "$lock/holder.$$" "$lock/holder"; then
+              rmdir "$lock.taking"
+              echo "── $platform: the hold is this copy's own — taking over" >&2
+              return 0
+            fi
+            rm -f "$lock/holder.$$"
+            rmdir "$lock.taking"
+          fi
+          HOLD_SAID="$platform: the recorded device changed during transfer; retry the check"
+          return 75
+        fi
+        hold_take_over "$platform" "$lock" "$holder" "is this copy's own" && { transfer=yes; continue; }
         holder="$(hold_holder "$lock")"
       fi
       if hold_ran_out "$lock" "$holder"; then
@@ -4273,18 +4353,23 @@ turn_unmade() {
 
 # hold_renew <platform> <lease>: holds it <lease> seconds more from now, only by its holder.
 hold_renew() {
-  local lock="$HOLD_PLACE/$1.lock"
-  hold_is_mine "$lock" || return 1
-  jq --argjson lease "$2" '.until = (now | floor) + $lease' "$lock/holder" \
-    >"$lock/holder.$$" 2>/dev/null && mv "$lock/holder.$$" "$lock/holder" \
-    || { rm -f "$lock/holder.$$"; return 1; }
+  local lock="$HOLD_PLACE/$1.lock" holder
+  holder="$(hold_holder "$lock")" && holder_is_mine "$holder" &&
+    hold_extend "$lock" "$2" "$holder"
 }
 # hold_extend <lock> <lease>: a check's hold, taken again, holds <lease> seconds from now,
 # or as long as it held already when that is longer.
 hold_extend() {
-  jq --argjson lease "$2" '.until = ([(.until // 0), ((now | floor) + $lease)] | max)' \
-    "$1/holder" >"$1/holder.$$" 2>/dev/null && mv "$1/holder.$$" "$1/holder" \
-    || { rm -f "$1/holder.$$"; return 1; }
+  local result=1
+  mkdir "$1.taking" 2>/dev/null || return 1
+  if [ "$(hold_holder "$1")" = "$3" ] &&
+     jq -e --argjson lease "$2" 'now as $at | select(.until > $at) | .until = ([.until, (($at | floor) + $lease)] | max)' \
+       "$1/holder" >"$1/holder.$$" && mv "$1/holder.$$" "$1/holder"; then
+    result=0
+  fi
+  rm -f "$1/holder.$$"
+  rmdir "$1.taking"
+  return "$result"
 }
 # hold_group <platform> <pgid>: the process group of the harness, which a taker stops.
 hold_group() {
@@ -4297,6 +4382,10 @@ hold_group() {
 # hold_release <platform>: gives the platform back, only by its holder.
 hold_release() {
   hold_is_mine "$HOLD_PLACE/$1.lock" || return 1
+  if jq -e '.inherited' "$HOLD_PLACE/$1.lock/holder" >/dev/null; then
+    local record="$HOLD_PLACE/$1.booted.$(printf '%s' "$(pwd)" | cksum | cut -d ' ' -f 1)"
+    python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" exclusive "$1" "$record" finish || return 1
+  fi
   rm -rf "$HOLD_PLACE/$1.lock"
 }
 

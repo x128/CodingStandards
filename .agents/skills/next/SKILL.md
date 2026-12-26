@@ -29,17 +29,17 @@ that work only when asked.
 ### Setup: `--init`
 
 In Codex, unless a client was chosen, export `EVAL_PROVIDER=codex` for setup and the loop. Before
-task work run `CodingStandards/templates/review/lib/setup-check.sh`. Complete any setup steps
-printed, then run the task. If setup needs a GitHub repository, the task waits too. Reuse this
-project’s prior answers, including its Git decision. Setup in a consuming project cannot grant
-rights in CodingStandards.
+task work run `CodingStandards/templates/review/lib/setup-check.sh`. Follow its instructions. If
+setup needs a GitHub repository, the task waits too. Reuse project answers including Git
+permissions. Consumer setup grants no rights in CodingStandards.
 
 ### The loop
 
-Answer questions and do typo fixes, renames and explicit "skip the review" requests directly without
-offering the loop again. Commit work already done at the user's request under "Who writes to git"
-without creating a task. Run every other task, tracked or stated, through the loop. Run independent
-tasks concurrently in separate working copies.
+Handle questions, typos, renames and explicit review skips directly. Commit finished work on
+request under "Who writes to git" without creating a task. Run other tasks through the loop.
+Run independent tasks in parallel in separate copies. With branch authority use
+`batch.sh copy <new-branch>`. Send builds, caches and temporary recordings to
+`REVIEW_OUTPUTS` as in `gates.sh`. Save evidence separately.
 
 #### Who does what
 
@@ -94,21 +94,21 @@ Use scripts in `CodingStandards/templates/review/lib/`.
 8. **Evidence**: each exit criterion gets what proves it: a test, what `/qa` saw, or what was
    checked by hand. Mark the task done in the tracker; what it showed about a later task goes into
    that task; a change the plan rests on: `/groom --change`. Land the records (step 3).
-9. **Merge**: `publish.sh --task-file .review/current-task.json --merge`. It merges once everything
-   holds and otherwise names what is missing. With `LANDING=pr` it is `--check`, and the user
-   merges. If it prints `OWED AFTER THE MERGE`, make those checks at once with
-   `/qa --after-merge <task>` and post them with `pr-post.sh after-merge <folder>`. What people
-   wrote on the pull request is read with `pr-post.sh comments`, weighed like a finding and answered
-   with `pr-post.sh reply`. **After the batch merges**, run `batch.sh regression` once on a clean
-   merged base, then `/qa --full` once there for the batch. At `pr` resume after the user merges.
-   Record the base commit, covered tasks and results. File each defect with evidence as a new task
-   for the next batch. Keep merged work closed. Resume interrupted checks from the recorded results.
+9. **Merge**: `publish.sh --task-file .review/current-task.json --merge`. It merges or names missing
+   checks. At `LANDING=pr` use `--check` and resume after the user merges. If it prints
+   `OWED AFTER THE MERGE`, make those checks at once with `/qa --after-merge <task>` and post them
+   with `pr-post.sh after-merge <folder>`. Read PR comments (`pr-post.sh comments`), assess as
+   findings and answer (`pr-post.sh reply`). **After the batch merges**, run `batch.sh regression`
+   once on a clean merged base, then `/qa --full` once there for the batch. Record the base commit,
+   covered tasks and results. File each defect with evidence as a new task for the next batch. Keep
+   merged work closed. Resume interrupted checks from the recorded results.
 10. **Report** work, autotests, review, QA («автотесты», «ревью», «проверка»), checks pending and
-    what needs them, and the version from `review.sh`. Write one line into
-    `.review/decisions/tasks.jsonl` (its example is in `templates/review/project/decisions/`) and
-    after batch QA delete recordings, copies and builds under `.review/runs`. At `ADVANCE=ask` wait
-    for their acceptance; at `auto` go on, unless the task touched `RISK_PATHS`, its category is not
-    in `ADVANCE_CATEGORIES`, or a question waits on it.
+    why, and the version from `review.sh`. Add one line to `.review/decisions/tasks.jsonl` (example
+    in `templates/review/project/decisions/`) and after recording batch QA run
+    `batch.sh tidy <finished-branch>...` on the merged base for idle copies with evidence saved.
+    Report sizes. Clear spent builds and recordings in `.review/runs`. At `ADVANCE=ask` wait for
+    their acceptance; at `auto` go on, unless the task touched `RISK_PATHS`, its category is not in
+    `ADVANCE_CATEGORIES`, or a question waits on it.
 
 Where `LANDING` in `.review/land.conf` is below `pr`, there is no pull request: steps 4 and 5 come
 before the commit. Pass `--run <run>` to `land.sh`. Skip PR steps. Run batch checks after
@@ -214,22 +214,22 @@ into the assistant's memory, which the next session does not have: how the produ
 the requirements; how its code is made, into `AGENTS.md`; how you worked by these standards, into an
 issue with `/reflect`.
 
-**What the loop started** its scripts end, never `pkill` or `simctl delete`: `stop.sh` a run of the
-autotests or the review that hangs and each process recorded with `stop.sh --started <pid>`,
-`device.sh off` a device, `device.sh delete ios` the simulators the checks created.
+Use `stop.sh` for hung tests, reviews and processes registered by `stop.sh --started <pid>`. Release
+with `device.sh release <platform>`. Reuse simulators. Never use `pkill`, direct shutdown or
+`simctl delete`. To restart yours, run
+`CodingStandards/templates/review/lib/device.sh off ios <udid>` alone, then repeat take or boot.
+Keep and verify full-cycle grants from `update.sh` in the session checkout. Reinstall missing grants
+without asking.
 
 ### Rules
 
-- `--dry-run` runs every step with `land.sh --dry-run`, to show the files and the message that
-  would land; at the pull request levels the autotests and the review then take the uncommitted work
-  as at `push`, and nothing is posted.
-- Use `land.sh`, `publish.sh` and `pr-post.sh` by default. Full delivery requires a PR. Never commit
-  or push to the base branch at this level. Never force a push or rewrite published history.
-- An objection of the user at a task boundary goes to `/policy`; what it changes in merged work is a
-  new task, or a revert, never the old task again.
-- Where the loop is not set up it is not imitated by hand: it is set up, or said not to be.
-- Finish the assigned work within the chosen Git level. Wait for long commands unless completion
-  resumes this session automatically.
+- `--dry-run` uses `land.sh --dry-run` to preview files and message. At PR levels tests and review
+  use uncommitted changes as at `push`. Post nothing.
+- Default to `land.sh`, `publish.sh` and `pr-post.sh`. Full delivery requires a PR. Never commit or
+  push to base there. Never force push or rewrite published history.
+- Route user objections at task boundaries to `/policy`. Change merged work by new task or revert.
+- Set up a missing loop or report it. Never imitate it manually.
+- Finish within the chosen Git level. Wait for long commands unless completion resumes the session.
 
 ## Allowed Prompts
 - Read the requirements, the plan, the tracker, the diff, source files, `.review/**` and the
@@ -242,7 +242,7 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
 - Write `.review/runs/**`, `.review/current-task.json` and `.review/decisions/*.jsonl`; the task's
   status, proposed tasks and the exit criteria of later tasks in the tracker; the task's `[x]` in
   the plan; in `--init`, the files of setup steps 1 to 6
-- Delete what the checks left under `.review/runs`
+- Retire copies and spent `.review/runs` outputs per step 10
 - Git below the full cycle: read-only (`status`, `diff`, `log`, `show`, and `remote` in `--init`);
   `gh`: read-only (`pr view`, its comments and reviews included, `pr checks`, and `auth status` in
   `--init`)

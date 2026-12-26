@@ -411,9 +411,32 @@ done
 HOLD_PLACE="$(device_lock_dir "$CONF")"
 HOLDER="${RUN_DIR#"$PROJECT_ROOT"/}"
 GATE_STARTED="$(process_started "$$")"
+RUN_TICKET=""
 HELD=""
 RENEWER=""
 HARNESS_PID=""
+
+IOS_RUN=""
+IOS_UDID=""
+unset E2E_IOS_UDID REVIEW_RUN_LEASE
+take_target() {
+  local model="$1" runtime="$2" code
+  mkdir -p "$HOLD_PLACE" || return 1
+  IOS_RUN="$(mktemp "$HOLD_PLACE/ios.run.XXXXXXXX")" || return 1
+  exec 9>"$IOS_RUN"
+  python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)' || return 1
+  REVIEW_RUN_LEASE="${IOS_RUN##*/}" "$LIB_DIR/device.sh" take ios --simulator "$model" "$runtime" >"$IOS_RUN"
+  code=$?
+  if [ "$code" = 75 ]; then
+    # Nothing was reserved. Do not block on the same busy scheduler on the way out.
+    exec 9>&-
+    rm -f "$IOS_RUN"
+    IOS_RUN=""
+  fi
+  [ "$code" = 0 ] || return "$code"
+  IOS_UDID="$(cat "$IOS_RUN")"
+  [[ "$IOS_UDID" =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]]
+}
 
 # While the gate holds a platform, a child renews the lease every HOLD_RENEW seconds, and
 # only while the gate lives: a gate that is killed stops renewing, and the platform is free
@@ -429,6 +452,15 @@ renew_hold() {
   done
 }
 release_platform() {
+  local result
+  if [ -n "$IOS_RUN" ]; then
+    REVIEW_RUN_LEASE="${IOS_RUN##*/}" python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" release
+    result=$?
+    exec 9>&-
+    case $result in 0|3) rm -f "$IOS_RUN" ;; *) echo "ios: release pending" >&2; return 1 ;; esac
+    IOS_RUN="" IOS_UDID=""
+  fi
+  [ -z "${RUN_TICKET:-}" ] || rm -f "$RUN_TICKET"
   [ -z "$RENEWER" ] || kill "$RENEWER" 2>/dev/null
   RENEWER=""
   [ -z "$HELD" ] || hold_release "$HELD"
@@ -439,6 +471,7 @@ release_platform() {
 stop_gate() {
   trap '' TERM INT
   [ -z "$HARNESS_PID" ] || kill -TERM -- "-$HARNESS_PID" 2>/dev/null
+
   release_platform
   exit "$1"
 }
@@ -466,6 +499,7 @@ call_harness() {
       E2E_TESTS="$(cat "$RUN_DIR/tests.$platform")" || exit 1
       export E2E_TESTS
     fi
+    if [ "$platform" = ios ] && [ -n "$IOS_UDID" ]; then export E2E_IOS_UDID="$IOS_UDID"; fi
     exec "$HARNESS" "$platform" "$directory"
   ) </dev/null >"$RUN_DIR/e2e/$platform.log" 2>&1 &
   HARNESS_PID=$!
@@ -671,9 +705,30 @@ else
     rm -rf "$directory" && mkdir -p "$directory" || exit 1
     rm -f "$RUN_DIR/e2e/$platform.log"
     absent=""
-    if [ "$E2E_LOCK" = platform ] && [ "$platform" != app ]; then
-      hold_take "$platform" "$HOLDER" run "$HOLD_LEASE" "$E2E_WAIT"
+    if [ "$E2E_LOCK" = platform ] && [ "$platform" = ios ] &&
+       [ "$(read_conf "$CONF" E2E_IOS_TARGETED no)" = yes ] &&
+       [ -n "$(read_conf "$CONF" E2E_IOS_MODEL "")" ] &&
+       [ -n "$(read_conf "$CONF" E2E_IOS_RUNTIME "")" ]; then
+      began=$SECONDS
+      take_target "$(read_conf "$CONF" E2E_IOS_MODEL "")" "$(read_conf "$CONF" E2E_IOS_RUNTIME "")"
       held=$?
+      WAITED=$((WAITED + SECONDS - began))
+      if [ "$held" != 0 ]; then
+        absent="ios: targeted simulator unavailable"
+        BUSY="$(add_platform "$BUSY")" || exit 1
+        release_platform || exit 75
+      fi
+    elif [ "$E2E_LOCK" = platform ] && [ "$platform" != app ]; then
+      RUN_TICKET=""
+      if [ "$platform" = ios ]; then RUN_TICKET="$HOLD_PLACE/ios.run-waiting.$$"; fi
+      if [ -z "$RUN_TICKET" ] || ios_ticket "$RUN_TICKET" false; then
+        hold_take "$platform" "$HOLDER" run "$HOLD_LEASE" "$E2E_WAIT"
+        held=$?
+      else
+        held=1 HOLD_WAITED=0 HOLD_SAID="ios: cannot register the test run"
+      fi
+      [ -z "$RUN_TICKET" ] || rm -f "$RUN_TICKET"
+      RUN_TICKET=""
       WAITED=$((WAITED + HOLD_WAITED))
       case $held in
         0)  HELD="$platform"
@@ -698,7 +753,7 @@ else
 "$platform runs once more in $REPEAT_PAUSE s" >&2
         sleep "$REPEAT_PAUSE"
       done
-      release_platform
+      release_platform || absent="ios: simulator release pending"
       [ "$exit_code" -ne 75 ] || \
         absent="$platform: .review/e2e.sh says the device or a tool was not there (exit 75), twice"
       if [ -f "$RUN_DIR/e2e/$platform.timed-out" ]; then

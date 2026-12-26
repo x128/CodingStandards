@@ -7,7 +7,7 @@ description: >-
   defect got past an earlier check.
 hooks:
   PreToolUse:
-    - matcher: "Workflow|Agent|Task|mcp__Claude_Code_iOS_Simulator__.*"
+    - matcher: "^(Workflow|Agent|Task|mcp__Claude_Code_iOS_Simulator__.*)$"
       hooks:
         - type: command
           command: '"$CLAUDE_PROJECT_DIR"/CodingStandards/templates/review/lib/e2e-gate.sh check'
@@ -105,19 +105,28 @@ they check: it holds no merge and proves no failure fixed. An item that a tool o
 being checked is not checked, never after the merge, and a case of `qa/test-cases.md` is never put
 off: it is what the user sees in the app.
 
-Testers that build in the same tree, or drive the same simulator, emulator or device, work one after
-another, never at once; one whose time is spent says what it did not get to. A tester that changed a
-device setting — network, permissions, appearance, text size, rotation — sets it back before it
-ends. Before a tester boots, drives, erases or switches off a simulator, emulator or device, it
-takes the platform with `CodingStandards/templates/review/lib/device.sh take <platform>`, which
-waits while a run of the end-to-end tests, or a check of another copy of the project, is on it; it
-takes it again to keep it, records each device it boots with `device.sh booted <platform> <platform>
-<id>`, each simulator it creates with `device.sh created ios <udid>` and each process it leaves in
-the background with `stop.sh --started <pid>`, and the last tester switches off what the run booted
-with `device.sh off <platform>`, deletes what it created with `device.sh delete ios`, ends those
-processes with `stop.sh` and gives the platform back with `device.sh release <platform>`; where the
-copy does not hold it, that ends its own `take` that still waits. A device is switched off only with
-`device.sh off`, never another way, and one the run did not boot is left as it is.
+Share compatible builds. Lease only for device checks. Parallelize separate copies and devices,
+serialize shared build trees or devices. Run `CodingStandards/templates/review/lib/device.sh`
+directly. Give testers one UDID per worktree from
+`device.sh take ios --simulator <device-type-id> <runtime-id>`. Use the same `REVIEW_IOS_SLOTS`
+across the host (default 2). Count outside devices. Take any free slot. On timeout report the gap
+and continue other work. For clean starts uninstall the app, clear test data and verify. Preserve
+upgrade state. Use XCUITest and simctl unattended. Interactive attachment requires a request and may
+need consent.
+
+For exclusive use release targeted leases, then `device.sh take <platform>` and
+`device.sh boot ios <udid>` or `device.sh boot android <avd> <port>`. Renew before expiry. Reuse
+simulators. Only the creating checkout can delete stopped temporary simulators from
+`device.sh create ios <device-type-id> <runtime-id>` under the iOS hold. `created` only verifies.
+Leave unverified legacy records untouched.
+
+Never shut down directly. Restart your own launch with `device.sh off ios <udid>` or
+`device.sh off android android <serial>` alone, then repeat take or boot. If unsure, check
+`device.sh status` and take another slot.
+
+Record each process in its launching shell (`stop.sh --started $!`). End it with `stop.sh`. The last
+tester restores settings (network, permissions, appearance, text size, rotation) and runs
+`device.sh release <platform>` to shut down owned devices or cancel this copy’s wait.
 
 **A device of the user's own**, not one the project keeps for checks, is theirs: installing,
 recording and driving each need their yes, given for a term — this once, this session, today — that
@@ -133,8 +142,8 @@ with that scenario written beside the result.
 way; a recording shows that.
 
 - iOS: `xcrun simctl io <device> recordVideo --codec=h264 <file> &`, wait for `Recording started`,
-  touch, wait until nothing moves, then `kill -INT` the recorder and `wait` for it. Touch with the
-  session's simulator control tool where there is one, or with the project's end-to-end harness.
+  touch, wait until nothing moves, then `kill -INT` the recorder and `wait` for it. Drive touches
+  with the project's end-to-end harness. Use screen control only for explicit interactive work.
   Stop a recorder only with `INT`: one whose client is killed any other way keeps recording inside
   the simulator, and every later recording fails with "Host recording is already in progress" until
   the simulator is shut down and booted again.
@@ -226,18 +235,13 @@ task — is a defect of this skill as well as of the code.
    broke none of them.
 
 ## Allowed Prompts
-- Read code, tests, the requirements, the tracker and `.review/**`
-- Take and release a platform with `device.sh`; build, install and run the app on the simulators,
-  emulators and devices it holds, record the screen, cut frames
-- Start the testers and the agent of the challenge
-- Take another version of the code out into a folder of its own, and delete it and its builds once
-  the run no longer needs them
-- Write recordings, frames and reports under `.review/runs/` when the project has `.review/`, and
-  otherwise under a temporary directory; write `qa/test-cases.md`; outside a project, correct this
-  file, or `/next`, after a defect got past
-- At every level, read `pr-post.sh work` and run `pr-post.sh qa <qa-dir>`
-- The working tree's source and tests: read only — QA reports, the work is done elsewhere
-- Git: read-only (`status`, `diff`, `log`, `show`, `ls-tree`, `cat-file`)
+- Read code, tests, requirements, tracker and `.review/**`. Keep source, tests and Git read-only.
+- Use `device.sh` to take and release platforms. Build, install, run, record and extract frames on
+  held devices. Start testers and the challenge agent.
+- Check out other versions separately. Remove their copies and builds when done.
+- Save recordings, frames and reports in `.review/runs/` or temporary storage without `.review/`.
+  Write `qa/test-cases.md`. Outside projects correct this skill or `/next` after missed defects.
+- At every level read `pr-post.sh work` and run `pr-post.sh qa <qa-dir>`.
 
 ## Example Usage
 

@@ -238,12 +238,48 @@ say_owed() {
 "result"
 }
 
+remember_merge() {
+  [ "$HEAD_COMMIT" = "$PR_HEAD" ] || return 0
+  [ -d "$(git rev-parse --git-common-dir)/review-copies" ] || return 0
+  printf '%s\n' "$HEAD_COMMIT" >"$(git rev-parse --absolute-git-dir)/review-merged" ||
+    echo "Could not record this merge for worktree cleanup" >&2
+}
+
+# Claude reads its starting checkout even when the update lands in a task worktree.
+refresh_delivery_base() (
+  local common session state target
+  common="$(cd "$(git rev-parse --git-common-dir)" && pwd -P)" || return 1
+  session="${CLAUDE_PROJECT_DIR:-${common%/.git}}"
+  cd "$session" && [ "$(git rev-parse --show-toplevel)" = "$(pwd -P)" ] &&
+    [ "$(cd "$(git rev-parse --git-common-dir)" && pwd -P)" = "$common" ] &&
+    [ "$(current_branch)" = "$BASE" ] || return 1
+  uses_claude_delivery || git cat-file -e "$HEAD_COMMIT:.claude/settings.json" 2>/dev/null || return 0
+  if git diff --quiet HEAD "$HEAD_COMMIT" -- .claude/settings.json CodingStandards; then
+    git diff --quiet HEAD -- CodingStandards &&
+      python3 CodingStandards/templates/review/lib/permissions.py --refresh
+    return $?
+  fi
+  state="$(git status --porcelain --ignore-submodules=none)" && [ -z "$state" ] &&
+    git fetch -q --no-recurse-submodules "$REMOTE" "refs/heads/$BASE" &&
+    target="$(git rev-parse FETCH_HEAD)" &&
+    git diff --quiet "$target" "$HEAD_COMMIT" -- .claude/settings.json CodingStandards &&
+    git merge --ff-only --no-overwrite-ignore "$target" &&
+    git submodule update --checkout -- CodingStandards &&
+    python3 CodingStandards/templates/review/lib/permissions.py
+)
+
+refresh_session_permissions() {
+  refresh_delivery_base ||
+    echo "Claude delivery update pending. Preserve local changes and rerun CodingStandards/update.sh on the base." >&2
+}
+
 finish_on_base() {
   local merged_note="$PR_URL is merged into $BASE on $REMOTE" switched=no
   if [ "$(current_branch)" != "$BASE" ]; then
     if git worktree list --porcelain | grep -xF "branch refs/heads/$BASE" >/dev/null; then
       echo "merged $TASK_ID: $PR_URL into $BASE, which is checked out in another worktree, "\
 "so this one stays on $BRANCH"
+      refresh_session_permissions
       qa_asks "$TASK_ID"
       say_owed
       exit 0
@@ -272,6 +308,7 @@ finish_on_base() {
 "git says why above" \
       user:only-theirs "bring $BASE here in line with $REMOTE: publish.sh refuses on $BASE"
   fi
+  refresh_session_permissions
   # Not -D, which is a force: after a squash the branch is in no commit of the base, but
   # its upstream still names the head that was merged.
   if [ "$BRANCH" = "task/$TASK_ID" ] && git show-ref --verify --quiet "refs/heads/$BRANCH"; then
@@ -299,6 +336,7 @@ if landing_opens_pull_request "$LANDING"; then
     MERGED)
       heard pull "$BRANCH" ""
       if [ "$PR_HEAD" = "$HEAD_COMMIT" ]; then
+        remember_merge
         owe_checks
         if [ "$LANDING" = "merge" ] && [ "$MODE" != check ]; then
           finish_on_base
@@ -823,5 +861,6 @@ if ! MERGE_OUTPUT="$(gh pr merge "$PR_URL" "${MERGE_ARGUMENTS[@]}" 2>&1)"; then
 "so $BRANCH may be left on $REMOTE: $MERGE_OUTPUT"
 fi
 
+remember_merge
 owe_checks "$AFTER_MERGE"
 finish_on_base
