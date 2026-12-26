@@ -2452,6 +2452,11 @@ attachment() {
   printf '{"tool_input":{"action":"%s","device":"%s"}}\n' "$1" "$2" |
     DEVICE_LOCK_DIR="${3:-$leases}" device "$repository" "$WORK/attach.log" check-attach
 }
+STALL_INVENTORY=yes DEVICE_COMMAND_TIMEOUT=0.5 attachment attach "$own"
+check "a stalled lease check blocks attachment and identifies the simulator" 2 \
+  "$own: simctl list devices" $? "$WORK/attach.log"
+says "attachment reports the command timeout" "timed out after 0.5" "$WORK/attach.log"
+never_says "a timeout does not disprove ownership" "No lease" "$WORK/attach.log"
 holds "interactive work keeps its leased device" attachment attach "$own"
 holds "inspection needs no new attachment" attachment inspect "$other"
 for target in "$other" missing; do
