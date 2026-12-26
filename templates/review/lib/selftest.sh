@@ -2502,16 +2502,20 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
 # A worker number is not a device, and a single label cannot identify an entire streak.
 (
   base="$WORK/multi"
-  for mode in all partial worker named mixed missing conflict disagree anonymous rotating sparse interleaved foreign reset combined swapped unrelated; do
+  for mode in all partial worker named mixed missing conflict disagree anonymous rotating sparse interleaved foreign reset combined swapped unrelated single banner repeated; do
     rm -f "$base.launch-failure"
     {
-      if [ "$mode" != anonymous ]; then
+      if [ "$mode" = banner ] || [ "$mode" = repeated ]; then
+        echo "Testing started on 'First Phone'"
+      elif [ "$mode" = single ]; then
+        echo "E2E iOS destination: B"
+      elif [ "$mode" != anonymous ]; then
         echo "E2E iOS destination: iOS candidates: A, B"
         echo "Testing started on 'B'"
         echo "Testing started on 'A'"
       fi
       steps="1 2 3"
-      if [ "$mode" = interleaved ]; then steps="1 2 3 4 5"; fi
+      if [ "$mode" = interleaved ] || [ "$mode" = repeated ]; then steps="1 2 3 4 5"; fi
       for n in $steps; do
         suffix=""
         prefix="[device B] "
@@ -2520,7 +2524,7 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
             if [ "$mode" = sparse ] && [ "$n" = 2 ]; then prefix=""; fi
             suffix=" on 'A'"
             if [ "$mode" = disagree ] && [ "$n" = 3 ]; then suffix=" on 'B'"; fi ;;
-          combined|swapped|unrelated)
+          combined|swapped|unrelated|banner)
             who=A
             if [ "$n" = 2 ] && [ "$mode" != unrelated ]; then who=B; fi
             prefix="[device $who] [worker 1] "
@@ -2530,7 +2534,7 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
             if [ "$n" = 2 ]; then
               echo "[device b] Test Case 'other' failed (0.03 seconds)."
             fi ;;
-          interleaved)
+          interleaved|repeated)
             prefix="[worker $n] "
             suffix=" on 'A'"
             if [ $((n%2)) = 0 ]; then suffix=" on 'B'"; fi ;;
@@ -2544,7 +2548,7 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
             if [ "$mode" = missing ] && [ "$n" = 2 ]; then suffix=""; fi ;;
         esac
         if [ "$mode" = worker ]; then prefix="[worker B] "; fi
-        if [ "$mode" = partial ] && [ "$n" = 2 ]; then prefix=""; fi
+        if { [ "$mode" = partial ] || [ "$mode" = single ]; } && [ "$n" = 2 ]; then prefix=""; fi
         echo "${prefix}Test Case '-[Example t$n]' started."
         report="$prefix"
         if [ "$mode" = unrelated ]; then report="[device B] [worker 1] "; fi
@@ -2554,16 +2558,16 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
     } >"$base.log"
     python3 -B "$LIB_DIR/watch_ios.py" 0 "$base" "" 0 || exit 1
     case "$mode" in
-      mixed|missing|partial|sparse|disagree|reset|combined|swapped|unrelated)
+      mixed|missing|partial|sparse|disagree|reset|combined|swapped|unrelated|banner)
         [ ! -f "$base.launch-failure" ] || exit 1
         continue ;;
     esac
     expected="iOS candidates: A, B"
-    if [ "$mode" = interleaved ]; then
+    if [ "$mode" = interleaved ] || [ "$mode" = repeated ]; then
       expected=A
       grep -q 'Example t5' "$base.launch-failure" || exit 1
     fi
-    if [ "$mode" = all ]; then expected=B; fi
+    if [ "$mode" = all ] || [ "$mode" = single ]; then expected=B; fi
     if [ "$mode" = named ] || [ "$mode" = rotating ]; then expected="Demo Phone"; fi
     if [ "$mode" = anonymous ]; then expected="iOS (unknown device, configure E2E_IOS_TARGETED)"; fi
     grep -q "^$expected: device unavailable" "$base.launch-failure" || exit 1
@@ -2601,7 +2605,7 @@ check "only consistent device labels resolve the failing destination" 0 "checked
   python3 -B "$LIB_DIR/watch_ios.py" "$pid" "$base" "" 5 || exit 1
   wait "$pid" 2>/dev/null || :
   grep -q continued "$base.log" && ! kill -0 -- "-$pid" 2>/dev/null &&
-    ! grep -q expired "$base.log" && grep -q "Resolved Phone: device unavailable" "$base.launch-failure"
+    ! grep -q expired "$base.log" && grep -q "requested Demo Phone, started on Resolved Phone: device unavailable" "$base.launch-failure"
 ) >"$WORK/direct-check" 2>&1
 check "a legacy runner stops before result extraction stalls" 0 "" $? "$WORK/direct-check"
 # Timed calls cannot replace the ownership checks in device.sh.

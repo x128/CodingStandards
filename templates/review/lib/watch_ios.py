@@ -67,6 +67,7 @@ def watch(parent, pid, base, device, timeout):
     cases = LaunchFailures(record=True)
     target = None
     candidates = None
+    single = None
     incomplete = b""
     with base.with_suffix(".log").open("rb") as stream:
         while os.getppid() == parent and parent != 1:
@@ -81,6 +82,7 @@ def watch(parent, pid, base, device, timeout):
                     selected = destination(line)
                     if selected is not None and not line.strip().startswith(b"Testing started on "):
                         candidates = selected if selected.startswith("iOS candidates: ") else None
+                        single = None if candidates else selected
                     if selected is not None and (not selected or selected != target
                                                  or selected.startswith("iOS candidates: ")):
                         target = selected
@@ -88,10 +90,13 @@ def watch(parent, pid, base, device, timeout):
                         cases.streak = 0
                         cases.counts.clear()
                         cases.named_results.clear()
-                cases.observe(line)
+                cases.observe(line, held=device or single)
                 if cases.streak >= cases.limit:
                     try:
-                        label = failure_device(device, candidates or target, cases)
+                        source = candidates or (single if cases.destination else target)
+                        label = failure_device(device, source, cases)
+                        if not device and single and target and single != target:
+                            label = f"requested {single}, started on {target}"
                         save_interruption(marker, label, cases.reason(), cases.completed)
                     except FileExistsError:
                         pass  # The timed runner supplied its own device ID and results.

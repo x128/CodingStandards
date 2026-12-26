@@ -111,7 +111,7 @@ class LaunchFailures:
     def reason(self):
         return f"device unavailable after {self.limit} consecutive app launch failures; tests incomplete"
 
-    def observe(self, line):
+    def observe(self, line, *, held=None):
         worker = device = None
         line = line.strip()
         while True:
@@ -157,6 +157,9 @@ class LaunchFailures:
             if (not destination or not destination.isprintable() or destination.casefold() == "unknown"
                     or (marked and result and marked.casefold() != result.casefold())):
                 destination = None
+            # A single reserved target covers results with and without a display name.
+            if held:
+                destination = held
             self.destination = destination
             identity = destination.casefold() if destination else None
             if not failed:
@@ -385,7 +388,7 @@ def run_command(device, args, resources):
                                 else:
                                     # Keep the existing timeout semantics for decorated runner output.
                                     event = re.search(rb"Test [Cc]ase '(.+)' (started|passed|failed|skipped)\b", line)
-                                    launches.observe(line)
+                                    launches.observe(line, held=device)
                                     if launches.streak >= launches.limit:
                                         reason = launches.reason()
                                         diagnostic(reason)
