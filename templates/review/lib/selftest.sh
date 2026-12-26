@@ -2552,14 +2552,14 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
 # A worker number is not a device, and a single label cannot identify an entire streak.
 (
   base="$WORK/multi"
-  for mode in all partial worker named mixed missing conflict disagree anonymous rotating sparse interleaved foreign reset combined swapped unrelated single banner repeated switching flipped last banners unbound; do
+  for mode in all partial worker named mixed missing conflict disagree anonymous rotating sparse interleaved foreign reset combined swapped unrelated single banner repeated switching flipped last banners unbound unnamed_results; do
     rm -f "$base.launch-failure"
     {
       if [ "$mode" = banner ] || [ "$mode" = repeated ]; then
         echo "Testing started on 'First Phone'"
       elif [ "$mode" = single ]; then
         echo "E2E iOS destination: B"
-      elif [ "$mode" = banners ]; then
+      elif [ "$mode" = banners ] || [ "$mode" = unnamed_results ]; then
         echo "Testing started on 'A'"
         echo "Testing started on 'B'"
       elif [ "$mode" != anonymous ] && [ "$mode" != unbound ]; then
@@ -2573,7 +2573,7 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
         suffix=""
         prefix="[device B] "
         case "$mode" in
-          anonymous) prefix="" ;;
+          anonymous|unnamed_results) prefix="" ;;
           banners) prefix=""; suffix=" on 'A'" ;;
           flipped)
             suffix=" on 'A'"

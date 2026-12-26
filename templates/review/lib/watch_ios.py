@@ -67,6 +67,7 @@ def watch(parent, pid, base, device, timeout):
     running = base.with_suffix(".go")
     cases = LaunchFailures(record=True)
     target = None
+    banners = {}
     candidates = None
     single = None
     incomplete = b""
@@ -83,6 +84,7 @@ def watch(parent, pid, base, device, timeout):
                 selected = destination(line)
                 if selected is not None:
                     if line.strip().startswith(b"Testing started on "):
+                        banners.setdefault(selected.casefold(), selected)
                         # Another worker can start while a test is in flight. Only
                         # unattributed failures cannot be carried across that boundary.
                         if selected != target and not (device or single):
@@ -90,6 +92,7 @@ def watch(parent, pid, base, device, timeout):
                             cases.kinds = {key: value for key, value in cases.kinds.items()
                                            if key[1] or value is None}
                     else:
+                        banners.clear()
                         candidates = selected if selected.startswith("iOS candidates: ") else None
                         single = None if candidates else selected
                         cases.kinds.clear()
@@ -102,7 +105,10 @@ def watch(parent, pid, base, device, timeout):
                     try:
                         source = candidates or (single if cases.destination else target)
                         label = failure_device(device, source, cases)
-                        if not device and single and target and single != target and label == single:
+                        if len(banners) > 1 and not (cases.destination or candidates):
+                            label = "iOS candidates: " + ", ".join(banners.values())
+                        if (not device and single and len(banners) == 1 and target
+                                and single != target and label == single):
                             label = f"requested {single}, started on {target}"
                         save_interruption(marker, label, cases.reason(), cases.completed)
                     except FileExistsError:
