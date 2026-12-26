@@ -410,7 +410,6 @@ for setting in "HOLD_LEASE=$HOLD_LEASE" "HOLD_RENEW=$HOLD_RENEW"; do
 done
 HOLD_PLACE="$(device_lock_dir "$CONF")"
 HOLDER="${RUN_DIR#"$PROJECT_ROOT"/}"
-GATE_STARTED="$(process_started "$$")"
 RUN_TICKET=""
 HELD=""
 RENEWER=""
@@ -448,7 +447,7 @@ renew_hold() {
     ticks=$((ticks + 1))
     [ "$ticks" -ge "$HOLD_RENEW" ] || continue
     ticks=0
-    [ "$(process_started "$$")" = "$GATE_STARTED" ] && hold_renew "$1" "$HOLD_LEASE" || exit 0
+    hold_renew "$1" "$HOLD_LEASE" || exit 0
   done
 }
 release_platform() {
@@ -687,7 +686,8 @@ fi
 # as soon as its run ends: a report another platform's run wrote there is not
 # this platform's. The log and the rows go next to that folder. A platform whose
 # harness said twice that its device or a tool was not there, that another run
-# held past E2E_WAIT (BUSY) or whose hold cannot be made (UNMADE) is in
+# held past E2E_WAIT or whose requester could not be verified (BUSY),
+# or whose lock directory is unavailable (UNMADE), is in
 # ENVIRONMENT, with the reason, and no report is read.
 PRESET_REASONS="[]"
 RESULTS="{}"
@@ -726,9 +726,13 @@ else
         held=$?
         rm -f "$RUN_TICKET"
       else
-        held=1 HOLD_WAITED=0 HOLD_SAID="$platform: cannot register the test run"
-        if [ ! -d "$HOLD_PLACE" ] || [ ! -w "$HOLD_PLACE" ]; then
+        held=$? HOLD_WAITED=0
+        if [ "$held" = 75 ]; then
+          HOLD_SAID="$platform: $HOLD_SAID"
+        elif [ ! -d "$HOLD_PLACE" ] || [ ! -w "$HOLD_PLACE" ]; then
           HOLD_SAID="$platform: the hold cannot be made at $HOLD_PLACE/$platform.lock"
+        else
+          HOLD_SAID="$platform: cannot register the test run"
         fi
       fi
       RUN_TICKET=""
