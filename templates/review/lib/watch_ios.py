@@ -17,13 +17,18 @@ def destination(line):
     started = re.fullmatch(rb"Testing started on '(.+)'", line.strip())
     if started:
         return started[1].decode(errors="replace")
-    if b"-destination" not in line or b"xcodebuild" not in line:
+    if b"xcodebuild" not in line:
         return None
     try:
         args = shlex.split(line.decode(errors="replace"))
     except ValueError:
         return None
-    if not args or Path(args[0]).name != "xcodebuild":
+    if args and Path(args[0]).name == "xcrun":
+        args.pop(0)
+        if args[:1] in (["--sdk"], ["-sdk"]):
+            del args[:2]
+    if (not args or Path(args[0]).name != "xcodebuild"
+            or not {"-destination", "test", "test-without-building"}.intersection(args)):
         return None
     # A new command always ends the previous streak, even without a device name.
     return selected_device(args) or ""
@@ -32,6 +37,7 @@ def destination(line):
 def selected_device(args):
     targets = [device_name(args[i+1]) if i+1 < len(args) else None
                for i, flag in enumerate(args) if flag == "-destination"]
+    targets = list(dict.fromkeys(targets))
     if len(targets) > 1:
         return "iOS candidates: " + ", ".join(t or "unknown" for t in targets)
     return targets[0] if targets else None

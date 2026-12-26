@@ -2651,6 +2651,26 @@ check "hidden destinations preserve status and both output streams" 0 "preserved
       grep -q '^B: device unavailable' "$base.launch-failure" || exit 1
     fi
   done
+  for mode in launcher sdk duplicate reset_destination; do
+    rm -f "$base.launch-failure"
+    {
+      case "$mode" in
+        launcher) echo "xcrun xcodebuild test -destination id=SIM42" ;;
+        sdk) echo "/usr/bin/xcrun --sdk iphonesimulator xcodebuild test -destination id=SIM42" ;;
+        duplicate) echo "xcodebuild test -destination id=SIM42 -destination id=SIM42" ;;
+        reset_destination)
+          echo "xcodebuild test -destination id=SIM42"
+          echo "xcodebuild test" ;;
+      esac
+      STREAM=EEE "$WORK/device-bin/xcodebuild" || [ $? -eq 65 ] || exit 1
+    } >"$base.log" 2>&1
+    python3 -B "$LIB_DIR/watch_ios.py" 0 "$base" "" 0 || exit 1
+    if [ "$mode" = reset_destination ]; then
+      grep -q 'unknown device' "$base.launch-failure" || exit 1
+    else
+      grep -q '^SIM42: device unavailable' "$base.launch-failure" || exit 1
+    fi
+  done
   for mode in unnamed explicit; do
     rm -f "$base.launch-failure"
     {
