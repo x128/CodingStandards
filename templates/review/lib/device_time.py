@@ -71,6 +71,24 @@ def run(device, args):
         raise ValueError("expected adb, xcrun or xcodebuild test-without-building")
     if args[0] == "adb" and not inventory and (len(args) < 4 or args[1:3] != ["-s", device]):
         raise ValueError("use adb -s DEVICE COMMAND on the held device")
+    # A timeout does not establish ownership. Shutdown needs a verified launch.
+    if args[0] == "xcrun":
+        if len(args) < 3 or args[1] != "simctl" or not args[2].isidentifier():
+            raise ValueError("expected xcrun simctl COMMAND")
+        if args[2] == "shutdown":
+            raise ValueError("use device.sh off ios DEVICE to verify ownership")
+        if args[2] == "delete":
+            raise ValueError("device.sh created ios DEVICE checks one simulator. "
+                             "device.sh delete ios covers all temporary simulators recorded by this copy")
+    if args[0] == "adb" and not inventory:
+        if args[3].startswith("-") or args[3] == "kill-server":
+            raise ValueError("expected a command for one Android device")
+        if args[3] == "emu":
+            command = " ".join(args[4:])
+            if "\n" in command or "\r" in command:
+                raise ValueError("expected one emulator command")
+            if command.split()[:1] == ["kill"]:
+                raise ValueError("use device.sh off android android DEVICE to verify ownership")
     if tests:
         limit = seconds("DEVICE_IDLE_TIMEOUT", 240)
         phase = "before first test"
