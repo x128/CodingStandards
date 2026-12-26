@@ -108,10 +108,11 @@ off: it is what the user sees in the app.
 Share compatible builds. Lease only for device checks. Parallelize separate copies and devices,
 serialize shared build trees or devices. Run `CodingStandards/templates/review/lib/device.sh`
 directly. Give testers one UDID per worktree from
-`device.sh take ios --simulator <device-type-id> <runtime-id>`. Count outside devices. Take any free
-slot. On timeout report the gap and continue other work. For clean starts uninstall the app, clear
-test data and verify. Preserve upgrade state. Use XCUITest and simctl unattended. Interactive
-attachment requires a request and may need consent.
+`device.sh take ios --simulator <device-type-id> <runtime-id>`. Use the same `REVIEW_IOS_SLOTS`
+across the host (default 2). Count outside devices. Take any free slot. On timeout report the gap
+and continue other work. For clean starts uninstall the app, clear test data and verify. Preserve
+upgrade state. Use XCUITest and simctl unattended. Interactive attachment requires a request and may
+need consent.
 
 For exclusive use release targeted leases, then `device.sh take <platform>` and
 `device.sh boot ios <udid>` or `device.sh boot android <avd> <port>`. Renew before expiry. Reuse
