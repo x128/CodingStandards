@@ -45,7 +45,7 @@ def watch(parent, pid, base, device, timeout):
             incomplete = lines.pop()[-4096:]
             for line in lines:
                 if not device and b"xcodebuild" in line:
-                    target = destination(line)
+                    target = destination(line) or target
                 cases.observe(line)
                 if cases.streak >= cases.limit:
                     try:
@@ -67,6 +67,11 @@ def watch(parent, pid, base, device, timeout):
         try:
             if os.getpgid(pid) == pid:
                 os.killpg(pid, signal.SIGTERM)
+                for _ in range(10):
+                    time.sleep(.1)
+                    if os.getppid() != parent or not running.exists() or os.getpgid(pid) != pid:
+                        return
+                os.killpg(pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
 

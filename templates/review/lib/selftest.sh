@@ -2390,7 +2390,9 @@ done
   set -m
   (
     set +m
+    trap '' TERM
     echo '/usr/bin/xcodebuild test -destination "platform=iOS Simulator,name=Demo Phone"'
+    echo 'note: xcodebuild diagnostics'
     STREAM=EEE "$WORK/device-bin/xcodebuild"
     sleep 12
     echo expired
