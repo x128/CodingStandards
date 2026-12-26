@@ -486,8 +486,17 @@ def temporary(action, record, entries, args, until, run):
     record.unlink()
 
 
+def record_path(filename):
+    # /tmp is an alias on macOS. Match the directory used for enumeration
+    # without following a link in place of the ownership record itself.
+    path = Path(filename)
+    if path.parent.resolve() != home or path.is_symlink():
+        raise ValueError("invalid device record path")
+    return home / path.name
+
+
 def manual(action, platform, filename, key, avd, locking, *args):
-    record = Path(filename)
+    record = record_path(filename)
     run = os.environ.get("REVIEW_RUN_LEASE")
     if run and not in_use(run):
         raise ValueError("the calling test no longer holds the run lock")
@@ -583,7 +592,7 @@ def manual(action, platform, filename, key, avd, locking, *args):
 def exclusive(platform, record, mode):
     """Expire a legacy manual lease only while its original holder still owns the gate."""
     path = home / (platform + ".lock") / "holder"
-    record = Path(record)
+    record = record_path(record)
     taking = home / (platform + ".lock.taking")
     initial = json.loads(path.read_text())
     owner = initial["root"]
