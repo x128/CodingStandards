@@ -88,7 +88,7 @@ cmp -s .review/e2e.sh "$HERE/templates/review/project/e2e.sh" \
 
 DELIVERY_INSTALLED=no
 check_delivery_permissions() {
-  if [ -d .claude/skills ] && [ -f .review/land.conf ] \
+  if uses_claude_delivery && [ -f .review/land.conf ] \
      && [ "$(landing_level .review/land.conf)" = merge ] && [ -f "$LIB_DIR/permissions.py" ]; then
     local committed
     committed="$(mktemp)" || die "cannot check the committed delivery choice"

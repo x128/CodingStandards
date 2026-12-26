@@ -38,11 +38,17 @@ def guard():
     return holder
 
 
-def sim(*args, timeout=45):
+def require_current(until, run):
+    if (run and not in_use(run)) or (until is not None and time.time() >= until):
+        raise ValueError("the lease ended during device verification")
+
+
+def sim(*args, timeout=45, until=None, run=None):
     if args[0] != "list":
         holder = guard()
         holder["until"] = max(holder["until"], int(time.time()) + 240)
         save(gate / "holder", holder)
+    require_current(until, run)
     return sp.check_output(["xcrun", "simctl", *args], text=True, timeout=timeout).strip()
 
 
@@ -334,6 +340,15 @@ def android_id(key):
     return str(uuid.UUID(value))
 
 
+def android_launch(key):
+    boot = android_id(key)
+    tag = sp.check_output(["adb", "-s", key, "shell", "getprop", "qemu.review"],
+                          text=True, timeout=10).strip()
+    if not re.fullmatch(r"[a-f0-9]{32}", tag) or android_id(key) != boot:
+        raise ValueError("cannot verify emulator launch")
+    return dict(boot=boot, tag=tag)
+
+
 def launch(platform, key, avd):
     if platform == "ios":
         item = inventory().get(key)
@@ -354,10 +369,8 @@ def launch(platform, key, avd):
                        stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
     try:
         sp.run(["adb", "-s", key, "wait-for-device"], timeout=90, check=True)
-        identity = android_id(key)
-        tag = sp.check_output(["adb", "-s", key, "shell", "getprop", "qemu.review"],
-                              text=True, timeout=10).strip()
-        if tag != nonce or android_id(key) != identity:
+        identity = android_launch(key)
+        if identity["tag"] != nonce:
             raise ValueError("the device on this port is not the emulator just launched")
         if process.poll() is not None:
             raise ValueError("the new emulator exited")
@@ -368,7 +381,7 @@ def launch(platform, key, avd):
         raise
 
 
-def shutdown(platform, key, proof):
+def shutdown(platform, key, proof, until=None, run=None):
     if platform == "ios":
         item = inventory().get(key)
         if not item or not proof:
@@ -377,8 +390,10 @@ def shutdown(platform, key, proof):
             return
         if ios_identity(item) != proof:
             raise ValueError("simulator boot changed")
+        require_current(until, run)
         sp.run(["xcrun", "simctl", "shutdown", key], timeout=30, check=True)
-    elif re.fullmatch(r"emulator-[0-9]+", key) and proof and android_id(key) == proof:
+    elif re.fullmatch(r"emulator-[0-9]+", key) and proof and android_launch(key) == proof:
+        require_current(until, run)
         sp.run(["adb", "-s", key, "emu", "kill"], timeout=15, check=True)
     else:
         raise ValueError("emulator boot changed")
@@ -452,6 +467,9 @@ def temporary(action, record, entries, args):
 
 def manual(action, platform, filename, key, avd, locking, *args):
     record = Path(filename)
+    run = os.environ.get("REVIEW_RUN_LEASE")
+    if run and not in_use(run):
+        raise ValueError("the calling test no longer holds the run lock")
     if platform == "ios" and key and not re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", key):
         raise ValueError("expected one simulator UDID")
     if platform == "android" and key and not re.fullmatch(r"emulator-[0-9]+", key):
@@ -474,9 +492,7 @@ def manual(action, platform, filename, key, avd, locking, *args):
                     or not entry.get("boot") or entry["boot"] != ios_identity(item)):
                 raise ValueError("simulator launch not verified")
             if action == "off":
-                if entry.get("run") and not in_use(entry["run"]):
-                    raise ValueError("the test ended during launch verification")
-                sim("shutdown", key)
+                sim("shutdown", key, until=entry["until"], run=run)
                 entry.pop("boot")
                 save(registry, entries)
                 print(f"── ios: switched off {key}")
@@ -522,12 +538,13 @@ def manual(action, platform, filename, key, avd, locking, *args):
             if key and key not in data["devices"]:
                 raise ValueError(f"{platform}: {key} is not a device this copy recorded as booted")
             if action == "booted":
-                current = android_id(key) if platform == "android" else ios_identity(inventory()[key])
+                current = android_launch(key) if platform == "android" else ios_identity(inventory()[key])
                 if not current or data["proof"].get(key) != current:
                     raise ValueError("device launch changed")
                 return
             for device in [key] if key else list(data["devices"]):
-                shutdown(platform, device, data["proof"].get(device))
+                shutdown(platform, device, data["proof"].get(device),
+                         held["until"] if locking == "platform" else None, run)
                 data["devices"].remove(device)
                 data["proof"].pop(device)
                 save(record, data)

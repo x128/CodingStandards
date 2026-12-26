@@ -81,8 +81,16 @@ def conflicts(rule):
                or ("*" in pattern and cmd.startswith(prefix)) for cmd in ROUTINE)
 
 
-def load(path):
-    data = json.loads(path.read_text()) if path.exists() else {}
+def load(path, restore=False):
+    if path.exists():
+        data = json.loads(path.read_text())
+    elif restore and subprocess.check_output(["git", "ls-files", "--", str(path)]):
+        data = json.loads(subprocess.check_output(["git", "show", f":{path}"]))
+    elif restore and not subprocess.run(["git", "cat-file", "-e", f"HEAD:{path}"],
+                                        stderr=subprocess.DEVNULL).returncode:
+        raise ValueError(f"{path}: preserve staged deletion and resolve it before installation")
+    else:
+        data = {}
     p = data.get("permissions", {})
     for key in ("ask", "deny", "allow"):
         rules = p.get(key, [])
@@ -165,7 +173,7 @@ def main():
         raise ValueError("only for LANDING=merge")
     hook = Path(subprocess.check_output(["git", "rev-parse", "--git-path", "hooks/pre-push"],
                                         text=True).strip())
-    data = load(SETTINGS)
+    data = load(SETTINGS, restore=args.install)
     if args.install:
         backup = hook.with_name("delivery-guard.py")
         if backup.exists() and not backup.read_bytes().startswith(b'"""Protect delivery settings,'):

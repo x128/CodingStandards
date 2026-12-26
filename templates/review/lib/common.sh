@@ -456,6 +456,12 @@ role_setting() {
   printf '%s' "$model${effort:+ $effort}"
 }
 
+# Detect an active or configured Claude project even after a local settings rollback.
+uses_claude_delivery() {
+  [ -n "${CLAUDE_PROJECT_DIR:-}${CLAUDECODE:-}" ] || [ -d .claude/skills ] ||
+    [ -f .claude/settings.json ] || git cat-file -e HEAD:.claude/settings.json 2>/dev/null
+}
+
 # The level of LANDING in a project's land.conf; with no such line, off. Prints it,
 # or why there is none and fails: both scripts refuse then. A typo must never read
 # as off, and still less as on, and read_conf skips a line it cannot match — so a
