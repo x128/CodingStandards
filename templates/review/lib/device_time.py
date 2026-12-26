@@ -63,7 +63,7 @@ class LaunchFailures:
     limit = 3
     problem = re.compile(
         rb"(?:Application ['\"][^'\"]+['\"] does not have a process ID|"
-        rb"Failed to launch (?:the )?app(?:lication)?\b|"
+        rb"Failed to launch (?:the )?app(?:lication)?(?: ['\"][^'\"]+['\"])?(?=[:.\s]*$|:)|"
         rb"Timed out waiting for (?:the )?application to launch\b)", re.I)
 
     def __init__(self):
@@ -227,7 +227,7 @@ def run(device, args):
                                 if android:
                                     event = runner.event(line) if key.fileobj is child.stdout else None
                                 else:
-                                    event = re.match(rb"^\s*Test [Cc]ase '(.+)' (started|passed|failed|skipped)\b", line)
+                                    event = None if b"error: " in line else re.search(rb"Test [Cc]ase '(.+)' (started|passed|failed|skipped)\b", line)
                                     if launches.observe(line, event, active):
                                         reason = (f"device unavailable after {launches.limit} consecutive "
                                                   "app launch failures; tests incomplete")

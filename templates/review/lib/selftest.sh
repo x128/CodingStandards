@@ -2297,12 +2297,14 @@ import os, time
 
 for i, kind in enumerate(os.environ["STREAM"]):
     name = f"-[Demo test{i}]"
-    print(f"Test Case '{name}' started.", flush=True)
+    print(f"12:34:56 Test Case '{name}' started.", flush=True)
     reason = "Application 'example.demo' does not have a process ID"
     if kind == "A":
         reason = "XCTAssertTrue failed - " + reason
     if kind == "T":
         reason = "Exceeded execution time allowance"
+    if kind == "X":
+        reason = "Failed to launch app extension"
     if kind == "L":
         reason = "Failed to launch application 'example.demo'"
     for _ in range(2):
@@ -2326,7 +2328,7 @@ never_says "a fourth test did not start" "test3" "$WORK/stream"
 test_stream ANNN
 check "keep earlier test failures on device interruption" 75 "DEMO: device unavailable" $? "$WORK/stream"
 says "earlier assertion remains a failed check" '"outcome": "failed", "launch": false' "$WORK/launch-ANNN"
-for stream in AAA NNANN NNTNN NNMNN; do
+for stream in AAA NNANN NNTNN NNMNN XXX; do
   test_stream "$stream"
   check "ordinary failures interrupt the streak ($stream)" 65 "suite finished" $? "$WORK/stream"
 done
