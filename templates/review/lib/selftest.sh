@@ -9956,20 +9956,21 @@ table = {name: dict(files=[], exclude=[]) for name in groups.GROUPS}
 (groups.ROOT / "templates/review/selftest-inputs.json").write_text(json.dumps(table))
 cache = parent / "records"
 cache.mkdir()
-count = parent / "starts"
+def started():
+    return sorted(p.parent.parent.name for p in parent.glob("*/review-work/started"))
 def attempt(number, command):
     sections = "".join("# suite: " + name + "\ntrue\n" for name in groups.GROUPS)
     (groups.ROOT / groups.SCRIPT).write_text(
-        f'# suite: fixtures\necho run >>"{count}"\n{command}\n{sections}# suite: finish\ntrue\n')
+        f'# suite: fixtures\necho run >started\n{command}\n{sections}# suite: finish\ntrue\n')
     with contextlib.redirect_stdout(io.StringIO()):
         return groups.run("review", parent / str(number), cache, "fixture")
 
 assert attempt(1, "true") and attempt(2, "true")
-assert count.read_text() == "run\n"
+assert started() == ["1"]
 (groups.ROOT / groups.LIB / "common.sh").touch()
-assert attempt(3, "true") and count.read_text() == "run\n" * 2
+assert attempt(3, "true") and started() == ["1", "3"]
 assert not attempt(4, "exit 0") and not attempt(5, "exit 0")
-assert count.read_text() == "run\n" * 4
+assert started() == ["1", "3", "4", "5"]
 CACHE
 # --- what notices that the work goes wrong, and where it is filed ---------------------------
 lib="$LIB_DIR"

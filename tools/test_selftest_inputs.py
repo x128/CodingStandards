@@ -4,7 +4,6 @@ import io
 import json
 import os
 from pathlib import Path
-import shlex
 import shutil
 import subprocess
 import tempfile
@@ -170,10 +169,18 @@ git init -q -b main && git -c user.email=test@example.com -c user.name=test comm
         self.assertEqual(config.read_text(), settings)
         self.assertFalse((external / "used").exists())
 
+    def test_no_pass_for_empty_programs(self):
+        parts = dict.fromkeys(("fixtures", *groups.GROUPS, "finish"), "true\n")
+        for group in parts:
+            for body in ("", "  \n# comment only\n"):
+                with self.subTest(group=group, body=body), self.assertRaises(ValueError):
+                    groups.sections({**parts, group: body})
+        with self.assertRaises(ValueError):
+            groups.sections({**parts, "tools": "true\n# part: last\n# empty\n"})
+
     def test_executions(self):
-        log = self.folder / "started"
         script = self.tree / groups.SCRIPT
-        script.write_text("".join(f"# suite: {name}\necho {name} >> {shlex.quote(str(log))}\n"
+        script.write_text("".join(f"# suite: {name}\necho {name} >> started\n"
                                   for name in ("fixtures", *groups.GROUPS, "finish")))
         cache = self.folder / "cache"
         cache.mkdir()
@@ -184,14 +191,15 @@ git init -q -b main && git -c user.email=test@example.com -c user.name=test comm
         source.chmod(0o644)
 
         def check(expected, environment="first"):
-            log.write_text("")
             with tempfile.TemporaryDirectory() as work, patch.object(groups, "ROOT", self.tree), \
                     contextlib.redirect_stdout(io.StringIO()):
                 for suite in groups.GROUPS:
                     self.assertTrue(groups.run(suite, Path(work), cache, environment))
-            self.assertEqual(log.read_text().splitlines(),
-                             [line for suite in expected for line in ("fixtures", suite, "finish")])
-
+                    log = Path(work) / (suite + "-work") / "started"
+                    if suite in expected:
+                        self.assertEqual(log.read_text().splitlines(), ["fixtures", suite, "finish"])
+                    else:
+                        self.assertFalse(log.exists())
         check(groups.GROUPS)
         check([])
         source.write_text("revised")
