@@ -34,23 +34,18 @@ with the check that will be made then.
 
 ### 1. What this run answers for
 
-`/qa` keeps the project's test cases in `qa/test-cases.md` (format:
-`templates/qa/test-cases.example.md`): each says what the user does and sees, and how it is
-covered — by `/qa` by hand, or by a named end-to-end test. A case that no end-to-end test can see
-says why, `manual: <why>`: `/qa` writes that reason, never the one who fixes. A unit or integration
-test does not take a case off `/qa`; an end-to-end test does. A project without the file starts it
-with the list of this run.
+Keep `qa/test-cases.md` per `templates/qa/test-cases.example.md`. Start missing files with this
+run’s list. Record user actions, visible results and the covering end-to-end test. Only that
+test replaces manual QA, never unit or integration tests. Where none can observe the case,
+`/qa` alone supplies `manual: <why>`.
 
 **Merged batch**: run `--full` once on its base commit for all merged tasks. Resume its report in
 `.review/runs/batch-<commit>/`. File defects for the next batch without reopening merged tasks. Skip
 PR-only steps.
 
-**The extent** is that of the task's newest end-to-end run, `.extent.extent` of its `e2e.json`:
-`area`, or none, is `reachable`, the cases the change reaches; `whole` is `full`, every case of
-`qa/test-cases.md`, as with `--full`. Write it and its reason at the top of the list.
-
-Write the list of this run down before the testers start. It is what the report answers for, and the
-testers do not get it.
+Before testing, write the report list privately. Lead with extent and reason from this
+task’s latest `e2e.json` (`.extent.extent`). For `area` or none use `reachable` (affected cases). For
+`whole` or `--full` use `full` (all cases).
 
 1. **The change**: the uncommitted work, or `--base <ref>`; the task and its exit criteria from the
    tracker, each seen in the product, whatever tests cover it. At `LANDING=pr` and `merge`
@@ -67,10 +62,9 @@ testers do not get it.
    old numeric ids) when editing or merging cases. A case covered by an end-to-end test is not
    walked by hand, except a few chosen anew each run to check the tests themselves; a case that
    fails by hand while its test passes is reported as a fault of that test or its environment.
-   For a case linked by `— task: T-…`, check the current tracker. If another open task owns
-   the same defect, list its reproduction separately with the task and affected platform. It
-   earns no pass. Keep every other action, platform and current acceptance check in scope.
-   Restore normal coverage for the repair itself or whenever the link no longer proves this.
+   Verify defect links (including `— task: T-…`) in the live tracker. List reproductions owned
+   by another open task in `report.md` with task and platform, outside verdicts and counts.
+   Keep other actions, platforms and acceptance checks. Test repairs and uncertain links normally.
 3. **The numbers the requirements set** for these behaviours — time, memory, size — and where each
    is written: `/qa` has each measured.
 4. **The time the run has**, set by what is at stake, and the share of each tester.
@@ -94,14 +88,12 @@ on every shipped platform. Withhold the list, suggested actions, developer reaso
 testers’ observations. Each acts as an intended user, choosing what, how and how much to explore,
 and reports actions, observations and every defect or requirement mismatch encountered.
 
-Then `/qa` gives each item of the list its verdict by what the testers saw — pass, fail, unproven,
-not checked, after the merge or regression. Give one more tester the items none met. Recheck
-linked tasks first and omit only manual repeats of defects still assigned elsewhere. Report
-anything the explorers found, including known failures.
-What is broken fails, on the list or not: `/qa` writes its case and lists it in `failures`. What the
-app does that is not broken and that no requirement, exit criterion or case describes is none of
-these: nothing says what should be, and `/qa` does not decide it. It is reported apart, with what
-the user does and sees and where, and `/qa` writes no case for it until what should be is decided
+Assign each verdict from observations. Before giving uncovered items to another tester, recheck
+ownership. Omit only manual repeats of the same defect still assigned elsewhere.
+Every observed defect fails, even known or unlisted ones. Write its case and add it to `failures`.
+Give a distinct defect on a linked case its own case ID without inheriting the old task.
+For intact behaviour outside requirements, exit criteria and cases, report actions, results and
+location separately. Leave the verdict and case unwritten until expectations are settled
 (`/next`, "What goes to the user").
 
 An item is after the merge only when nothing can check it while the pull request is open. Its reason
