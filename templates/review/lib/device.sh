@@ -355,7 +355,8 @@ if [ "$COMMAND" = boot ] || [ "$COMMAND" = booted ] || [ "$COMMAND" = off ]; the
     held_for "$platform" "controlled"
   fi
   record="$(record_of "$platform" booted)"
-  if [ "$COMMAND" = off ] && [ -z "$id" ] && [ ! -s "$record" ]; then
+  if [ "$COMMAND" = off ] && [ -z "$id" ] && [ ! -s "$record" ] &&
+      { [ "$platform" != ios ] || [ ! -f "$HOLD_PLACE/simulators.json" ]; }; then
     held_for "$platform" "switched off"
     echo "── $platform: this copy recorded no device as booted: nothing is switched off"
     exit 0

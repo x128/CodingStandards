@@ -461,11 +461,16 @@ def launch(platform, key, avd, until, run):
             raise ValueError("the device on this port is not the emulator just launched")
         if process.poll() is not None:
             raise ValueError("the new emulator exited")
+        require_current(until, run)
         return identity
     except (OSError, ValueError, sp.SubprocessError):
         if process.poll() is None:
             process.terminate()
         raise
+
+
+class ReplacedDevice(ValueError):
+    """The device at this address is a different launch."""
 
 
 def shutdown(platform, key, proof, until=None, run=None):
@@ -476,14 +481,14 @@ def shutdown(platform, key, proof, until=None, run=None):
         if item[1]["state"] == "Shutdown":
             return
         if ios_identity(item) != proof:
-            raise ValueError("simulator boot changed")
+            raise ReplacedDevice("simulator boot changed")
         require_current(until, run)
         sp.run(["xcrun", "simctl", "shutdown", key], timeout=30, check=True)
     elif re.fullmatch(r"emulator-[0-9]+", key) and proof and android_launch(key) == proof:
         require_current(until, run)
         sp.run(["adb", "-s", key, "emu", "kill"], timeout=15, check=True)
     else:
-        raise ValueError("emulator boot changed")
+        raise ReplacedDevice("emulator boot changed")
 
 
 def check_releasing_copy():
@@ -641,6 +646,30 @@ def manual_session():
     raise ValueError("cannot identify the launching session")
 
 
+def stop_recorded(platform, record, data, until, run, key=None, *, releasing=False):
+    """Retry unreachable devices later without stranding other verified launches."""
+    pending = []
+    for device in [key] if key else list(data["devices"]):
+        try:
+            shutdown(platform, device, data.get("proof", {}).get(device), until, run)
+        except LeaseEnded:
+            raise
+        except (OSError, sp.SubprocessError, ValueError) as error:
+            print(f"{device}: {error}, left untouched", file=sys.stderr)
+            if not releasing or not isinstance(error, ReplacedDevice):
+                pending.append(device)
+                continue
+        else:
+            print(f"── {platform}: switched off {device}")
+        data["devices"].remove(device)
+        data.get("proof", {}).pop(device, None)
+        save(record, data)
+    if pending:
+        raise ValueError("retry cleanup for " + ", ".join(pending))
+    if not data["devices"]:
+        record.unlink(missing_ok=True)
+
+
 def manual(action, platform, filename, key, avd, locking, *args):
     record = record_path(filename)
     run = os.environ.get("REVIEW_RUN_LEASE")
@@ -655,6 +684,15 @@ def manual(action, platform, filename, key, avd, locking, *args):
         fcntl.flock(mutex, fcntl.LOCK_EX)
         check_releasing_copy()
         entries = json.loads(registry.read_text()) if platform == "ios" and registry.exists() else {}
+        all_ios = action == "off" and platform == "ios" and not key
+        if all_ios and entries:
+            candidates = [udid for udid, item in entries.items()
+                          if item.get("owner") == root and item.get("run") == run and item.get("boot")
+                          and (run or item.get("session") == manual_session())]
+            if len(candidates) > 1:
+                raise ValueError("specify one leased simulator UDID")
+            if candidates:
+                key = candidates[0]
         entry = entries.get(key, {})
         if entry.get("owner"):
             if (not same_checkout(entry) or entry["until"] <= time.time() or entry.get("error")
@@ -677,7 +715,10 @@ def manual(action, platform, filename, key, avd, locking, *args):
                 entry.pop("boot")
                 save(registry, entries)
                 print(f"── ios: switched off {key}")
-            return
+            if not (all_ios and locking == "off" and record.is_file()):
+                return
+            # A targeted lease and manual launches may coexist with locking off.
+            key = ""
         taking = home / (platform + ".lock.taking")
         taking.mkdir()
         try:
@@ -749,15 +790,7 @@ def manual(action, platform, filename, key, avd, locking, *args):
                 if not current or data["proof"].get(key) != current:
                     raise ValueError("device launch changed")
                 return
-            for device in [key] if key else list(data["devices"]):
-                shutdown(platform, device, data["proof"].get(device),
-                         until, run)
-                data["devices"].remove(device)
-                data["proof"].pop(device)
-                save(record, data)
-                print(f"── {platform}: switched off {device}")
-            if not data["devices"]:
-                record.unlink(missing_ok=True)
+            stop_recorded(platform, record, data, until, run, key)
         finally:
             taking.rmdir()
 
@@ -815,16 +848,7 @@ def exclusive(platform, record, mode):
         explicit = mode in ("now", "finish")
         until = json.loads(path.read_text())["until"] if explicit else None
         run = os.environ.get("REVIEW_RUN_LEASE") if explicit else None
-        for key in list(data["devices"]):
-            try:
-                shutdown(platform, key, data.get("proof", {}).get(key), until, run)
-            except LeaseEnded:
-                raise
-            except ValueError as error:
-                print(f"{key}: {error}, left untouched", file=sys.stderr)
-            data["devices"].remove(key)
-            save(record, data)
-        record.unlink()
+        stop_recorded(platform, record, data, until, run, releasing=True)
         return 0
     finally:
         taking.rmdir()
