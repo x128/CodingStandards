@@ -90,6 +90,18 @@ class Release(unittest.TestCase):
         self.assertFalse(manual.exists())
         self.assertNotIn("boot", json.loads(s.registry.read_text())[b])
 
+    def test_missing_and_changed_proof(self):
+        s = self.s
+        data = {"devices":["wanted"], "proof":{"wanted":"old"}}
+        record = s.home / "ios.booted.test"
+        s.save(record, data)
+        for details in ({"state":"Booted"}, {"state":"Booted", "lastBootedAt":"new"}):
+            s.inventory = Mock(return_value={"wanted": ("ios", details)})
+            with self.assertRaises(ValueError):
+                s.stop_recorded("ios", record, data, 20, None)
+            self.assertEqual(json.loads(record.read_text()), data)
+            s.sp.run.assert_not_called()
+
     def test_bad_inventory_cannot_discard_evidence(self):
         s = self.s
         data = {"devices":["wanted"], "proof":{"wanted":"old"}}
@@ -97,7 +109,7 @@ class Release(unittest.TestCase):
         s.save(record, data)
         s.inventory = Mock(side_effect=json.JSONDecodeError("bad", "", 0))
         with self.assertRaises(ValueError):
-            s.stop_recorded("ios", record, data, 20, None, releasing=True)
+            s.stop_recorded("ios", record, data, 20, None)
         self.assertEqual(json.loads(record.read_text())["devices"], ["wanted"])
         s.sp.run.assert_not_called()
 

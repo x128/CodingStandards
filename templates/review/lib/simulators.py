@@ -469,10 +469,6 @@ def launch(platform, key, avd, until, run):
         raise
 
 
-class ReplacedDevice(ValueError):
-    """The device at this address is a different launch."""
-
-
 def shutdown(platform, key, proof, until=None, run=None):
     if platform == "ios":
         item = inventory().get(key)
@@ -480,15 +476,18 @@ def shutdown(platform, key, proof, until=None, run=None):
             raise ValueError("unverified simulator")
         if item[1]["state"] == "Shutdown":
             return
-        if ios_identity(item) != proof:
-            raise ReplacedDevice("simulator boot changed")
+        current = ios_identity(item)
+        if not current:
+            raise ValueError("simulator launch cannot be verified")
+        if current != proof:
+            raise ValueError("simulator boot changed")
         require_current(until, run)
         sp.run(["xcrun", "simctl", "shutdown", key], timeout=30, check=True)
     elif re.fullmatch(r"emulator-[0-9]+", key) and proof and android_launch(key) == proof:
         require_current(until, run)
         sp.run(["adb", "-s", key, "emu", "kill"], timeout=15, check=True)
     else:
-        raise ReplacedDevice("emulator boot changed")
+        raise ValueError("emulator boot changed")
 
 
 def check_releasing_copy():
@@ -646,7 +645,7 @@ def manual_session():
     raise ValueError("cannot identify the launching session")
 
 
-def stop_recorded(platform, record, data, until, run, key=None, *, releasing=False):
+def stop_recorded(platform, record, data, until, run, key=None):
     """Retry unreachable devices later without stranding other verified launches."""
     pending = []
     for device in [key] if key else list(data["devices"]):
@@ -656,9 +655,8 @@ def stop_recorded(platform, record, data, until, run, key=None, *, releasing=Fal
             raise
         except (OSError, sp.SubprocessError, ValueError) as error:
             print(f"{device}: {error}, left untouched", file=sys.stderr)
-            if not releasing or not isinstance(error, ReplacedDevice):
-                pending.append(device)
-                continue
+            pending.append(device)
+            continue
         else:
             print(f"── {platform}: switched off {device}")
         data["devices"].remove(device)
@@ -848,7 +846,7 @@ def exclusive(platform, record, mode):
         explicit = mode in ("now", "finish")
         until = json.loads(path.read_text())["until"] if explicit else None
         run = os.environ.get("REVIEW_RUN_LEASE") if explicit else None
-        stop_recorded(platform, record, data, until, run, releasing=True)
+        stop_recorded(platform, record, data, until, run)
         return 0
     finally:
         taking.rmdir()
