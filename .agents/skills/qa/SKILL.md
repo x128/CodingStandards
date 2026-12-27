@@ -67,6 +67,10 @@ testers do not get it.
    old numeric ids) when editing or merging cases. A case covered by an end-to-end test is not
    walked by hand, except a few chosen anew each run to check the tests themselves; a case that
    fails by hand while its test passes is reported as a fault of that test or its environment.
+   For a case linked by `— task: T-…`, check the current tracker. If another open task owns
+   the same defect, list its reproduction separately with the task and affected platform. It
+   earns no pass. Keep every other action, platform and current acceptance check in scope.
+   Restore normal coverage for the repair itself or whenever the link no longer proves this.
 3. **The numbers the requirements set** for these behaviours — time, memory, size — and where each
    is written: `/qa` has each measured.
 4. **The time the run has**, set by what is at stake, and the share of each tester.
@@ -91,7 +95,9 @@ testers’ observations. Each acts as an intended user, choosing what, how and h
 and reports actions, observations and every defect or requirement mismatch encountered.
 
 Then `/qa` gives each item of the list its verdict by what the testers saw — pass, fail, unproven,
-not checked, after the merge or regression — and gives one more tester the items none of them met.
+not checked, after the merge or regression. Give one more tester the items none met. Recheck
+linked tasks first and omit only manual repeats of defects still assigned elsewhere. Report
+anything the explorers found, including known failures.
 What is broken fails, on the list or not: `/qa` writes its case and lists it in `failures`. What the
 app does that is not broken and that no requirement, exit criterion or case describes is none of
 these: nothing says what should be, and `/qa` does not decide it. It is reported apart, with what
