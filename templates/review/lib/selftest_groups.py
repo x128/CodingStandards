@@ -124,7 +124,12 @@ def run(group, parent, cache, environment):
         work.mkdir()
         scratch = parent / (group + "-tmp")
         scratch.mkdir(mode=0o700)
-        env = dict(selftest_context.worker_environment(), TMPDIR=str(scratch.resolve()))
+        # A stable path does not imply stable user settings. Each group owns its home.
+        home = scratch.resolve() / "home"
+        claude = home / ".claude"
+        claude.mkdir(mode=0o700, parents=True)
+        env = dict(selftest_context.worker_environment(), TMPDIR=str(scratch.resolve()),
+                   HOME=str(home), CLAUDE_CONFIG_DIR=str(claude), GIT_CONFIG_NOSYSTEM="1")
         with subprocess.Popen(["bash", root / "run-group", work], cwd=work,
                               env=env, start_new_session=True) as result:
             while result.poll() is None:
