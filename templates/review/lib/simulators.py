@@ -1,4 +1,5 @@
 """One lease per worktree. The platform lock excludes older and untargeted drivers."""
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -7,6 +8,8 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
+import stat
 import subprocess as sp
 import sys
 import time
@@ -31,6 +34,13 @@ def in_use(name):
     except FileNotFoundError:
         pass
     return False
+
+
+def targeted_busy(run):
+    # A worker can close its inherited descriptors without leaving its group.
+    if not re.fullmatch(r"ios\.run\.[A-Za-z0-9]+", run):
+        return True
+    return in_use(run) or not group_done(home / (run + ".group"))
 
 
 def descriptor_identity():
@@ -85,10 +95,34 @@ def inventory(all_devices=False, timeout=45):
             for d in devices if all_devices or d.get("isAvailable")}
 
 
+@contextmanager
+def saved_entry(path, exists=True):
+    # save() replaces the inode. Keep the old one until registration succeeds
+    # so even an exhausted disk need not accept another write to undo it.
+    prior = home / (".previous-" + secrets.token_hex(16))
+    if exists:
+        os.link(path, prior, follow_symlinks=False)
+
+    def restore():
+        if exists:
+            prior.replace(path)
+        else:
+            path.unlink()
+
+    try:
+        yield restore
+    finally:
+        prior.unlink(missing_ok=True)
+
+
 def save(path, data):
-    tmp = path.with_name(path.name + ".new")
-    tmp.write_text(json.dumps(data))
-    tmp.replace(path)
+    # A partial write must never match *.booted.* or *.pending.*.
+    tmp = path.with_name(".saving-" + secrets.token_hex(16))
+    try:
+        tmp.write_text(json.dumps(data))
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def matches(key, entry, devices):
@@ -106,6 +140,9 @@ def relinquish(key, entry, devices, until=None, run=None):
         if not entry.get("boot") or entry["boot"] != ios_identity(devices[key]):
             raise ValueError(f"{key}: cannot verify simulator launch")
         sim("shutdown", key, until=until, run=run)
+    if entry.get("closing") and entry.get("run"):
+        # The watcher can win the race after the gate closes its descriptor.
+        entry["last_release"] = {k: entry[k] for k in ("owner", "checkout", "run", "closing")}
     clear_owner(entry)
 
 
@@ -116,6 +153,7 @@ def clear_owner(entry):
     entry.pop("error", None)
     entry.pop("run", None)
     entry.pop("descriptor", None)
+    entry.pop("closing", None)
     entry.pop("session", None)
     entry.pop("gate_token", None)
     entry.pop("owner")
@@ -231,14 +269,33 @@ def ensure_watcher():
 
 def step(action, args, cutoff=0):
     global token
+    finishing = action == "finish-run"
+    if finishing:
+        action = "release"
     run = os.environ.get("REVIEW_RUN_LEASE") if action in ("take", "release") else None
-    # Reject an ended run before touching the registry.
-    if run and not owns_run(run):
+    if finishing and (not run or not re.fullmatch(r"ios\.run\.[A-Za-z0-9]+", run)):
+        return 143
+    if run and not finishing and not owns_run(run):
         return 143
     entries = json.loads(registry.read_text()) if registry.exists() else {}
-    if run and any(e.get("run") == run and e.get("descriptor") != descriptor_identity()
-                   for e in entries.values()):
-        return 143
+    if run:
+        for entry in entries.values():
+            if entry.get("run") != run:
+                continue
+            if action == "release" and not same_checkout(entry):
+                return 143
+            if finishing:
+                if entry.get("closing") != os.getppid():
+                    return 143
+            elif entry.get("descriptor") != descriptor_identity():
+                return 143
+    if finishing and not any(e.get("run") == run for e in entries.values()):
+        for entry in entries.values():
+            receipt = entry.get("last_release", {})
+            if (receipt.get("run") == run and receipt.get("closing") == os.getppid()
+                    and same_checkout(receipt)):
+                return 0
+        return 3
     if action == "status":
         owners = {e["owner"] for e in entries.values() if "owner" in e}
         position = 0
@@ -294,9 +351,18 @@ def step(action, args, cutoff=0):
             if not mine and action != "watch":
                 continue
             if mine and run:
-                if not owns_run(run):
-                    raise LeaseEnded("only the gate holding the test marker may release it")
-            elif e.get("run") and in_use(e["run"]):
+                if finishing:
+                    if targeted_busy(run):
+                        return 75
+                else:
+                    if not owns_run(run):
+                        raise LeaseEnded("only the gate holding the test marker may release it")
+                    # An inherited lock cannot distinguish our handle from a worker's.
+                    # Let the authenticated gate close its copy before checking the last user.
+                    e["closing"] = os.getppid()
+                    save(registry, entries)
+                    return 76
+            elif e.get("run") and targeted_busy(e["run"]):
                 continue
             expiry = 0 if e.get("run") else e["until"]
             if mine or max(expiry, e.get("retry", 0)) <= time.time():
@@ -304,7 +370,12 @@ def step(action, args, cutoff=0):
                     devices = inventory()
                     if not original_checkout(e["owner"], e.get("checkout")):
                         raise ValueError(f"{key}: cannot verify original checkout")
-                    relinquish(key, e, devices, e["until"] if mine else None, run if mine else None)
+                    marker = e.get("run")
+                    if marker and targeted_busy(marker):
+                        if mine:
+                            return 75
+                        continue
+                    relinquish(key, e, devices, e["until"] if mine else None)
                 except ValueError as error:
                     # Missing evidence must never authorize shutdown. The holder can
                     # retry until expiry. Keep the last unresolved launch for diagnosis
@@ -321,7 +392,10 @@ def step(action, args, cutoff=0):
                     continue
                 except (OSError, sp.SubprocessError) as error:
                     failed |= mine
-                    e["until"] = 0
+                    # Explicit retries keep the original deadline, including
+                    # manual reservations without a run descriptor.
+                    if not mine:
+                        e["until"] = 0
                     e["failures"] = e.get("failures", 0) + 1
                     e["retry"] = time.time() + min(60, 2 ** min(e["failures"], 6))
                     e["error"] = str(error)
@@ -329,16 +403,19 @@ def step(action, args, cutoff=0):
                     continue
                 released |= mine
                 save(registry, entries)
+                if marker:
+                    for suffix in (".group", ".group.tmp", ""):
+                        try:
+                            (home / (marker + suffix)).unlink(missing_ok=True)
+                        except OSError as error:
+                            print(f"ios: cleanup {error}", file=sys.stderr)
         if action == "release":
             return 1 if failed else (0 if released else 3)
         if action == "watch":
             return 0 if any("owner" in e for e in entries.values()) else 3
         model, runtime, minutes = args[:3]
         ticket = Path(args[3]) if len(args) == 4 else None
-        if not (re.fullmatch(r"com\.apple\.CoreSimulator\.SimDeviceType\.[\w.-]+", model)
-                and re.fullmatch(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-\d+[\w.-]*", runtime)
-                and 1 <= int(minutes) <= 1440):
-            raise ValueError("expected an iOS model identifier, runtime identifier and 1–1440 minutes")
+        validate_target(model, runtime, minutes)
         owners = [e["owner"] for e in entries.values() if "owner" in e]
         slots = int(os.environ.get("REVIEW_IOS_SLOTS", "2"))
         if slots < 1:
@@ -477,6 +554,10 @@ def launch(platform, key, avd, until, run):
         if process.poll() is not None:
             raise ValueError("the new emulator exited")
         require_current(until, run)
+        # start_new_session makes the launcher the group leader. Its children
+        # can outlive it, so a dead launcher alone does not free the port.
+        if type(process.pid) is int:
+            identity["pgid"] = process.pid
         return identity
     except (OSError, ValueError, sp.SubprocessError):
         if process.poll() is None:
@@ -484,7 +565,29 @@ def launch(platform, key, avd, until, run):
         raise
 
 
-def shutdown(platform, key, proof, until=None, run=None):
+def android_matches(key, proof):
+    if isinstance(proof, dict):
+        proof = {k: v for k, v in proof.items() if k != "pgid"}
+    return android_launch(key) == proof
+
+
+def android_stopped(key, proof):
+    group = proof.get("pgid") if isinstance(proof, dict) else None
+    if (type(group) is not int or not 1 < group < 2**31
+            or not proof.get("boot") or not proof.get("tag")):
+        return False
+    try:
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        rows = sp.check_output(["adb", "devices"], text=True, timeout=10).splitlines()
+        return bool(rows and rows[0].startswith("List of devices attached") and not any(
+            row.split() and row.split()[0] == key for row in rows[1:]))
+    except OSError:
+        return False
+    return False
+
+
+def shutdown(platform, key, proof, until=None, run=None, verify=None):
     if platform == "ios":
         item = inventory().get(key)
         if not item or not proof:
@@ -496,9 +599,17 @@ def shutdown(platform, key, proof, until=None, run=None):
             raise ValueError("simulator launch cannot be verified")
         if current != proof:
             raise ValueError("simulator boot changed")
+        if verify:
+            verify()
         require_current(until, run)
         sp.run(["xcrun", "simctl", "shutdown", key], timeout=30, check=True)
-    elif re.fullmatch(r"emulator-[0-9]+", key) and proof and android_launch(key) == proof:
+    elif re.fullmatch(r"emulator-[0-9]+", key) and proof:
+        if android_stopped(key, proof):
+            return
+        if not android_matches(key, proof):
+            raise ValueError("emulator boot changed")
+        if verify:
+            verify()
         require_current(until, run)
         sp.run(["adb", "-s", key, "emu", "kill"], timeout=15, check=True)
     else:
@@ -637,13 +748,63 @@ def record_path(filename):
     return home / path.name
 
 
-def stopped_launches(platform, devices):
+def stopped_launches(platform, devices, proofs=None):
     if platform == "ios":
         current = inventory()
         return all(k in current and current[k][1]["state"] == "Shutdown" for k in devices)
-    rows = sp.check_output(["adb", "devices"], text=True, timeout=10).splitlines()
-    return (rows and rows[0].startswith("List of devices attached")
-            and not any(row.split() and row.split()[0] in devices for row in rows[1:]))
+    return all(android_stopped(key, (proofs or {}).get(key)) for key in devices)
+
+
+def outstanding_devices(held):
+    launches = held.get("launches") or {}
+    # An explicit empty marker is written after the last confirmed stop.
+    if held.get("shutdowns") == {}:
+        return set()
+    return {k for k, v in launches.items() if not v or held.get("shutdowns", {}).get(k) != v}
+
+
+def old_android_port(previous, key, checkout):
+    """Recognize only the single-port format used before launcher group tracking."""
+    if (previous.get("root") != root or previous.get("checkout") != checkout
+            or previous.get("devices") != [key] or not isinstance(previous.get("proof"), dict)
+            or set(previous["proof"]) != {key}):
+        return False
+    proof = previous["proof"][key]
+    if (not isinstance(proof, dict) or set(proof) != {"boot", "tag"}
+            or not isinstance(proof["tag"], str) or not re.fullmatch(r"[a-f0-9]{32}", proof["tag"])):
+        return False
+    try:
+        return str(uuid.UUID(str(proof["boot"]))) == proof["boot"]
+    except ValueError:
+        return False
+
+
+def lease_only(held):
+    return not {"launches", "shutdown_until", "shutdowns", "deferred_watch"}.intersection(held)
+
+
+def retire_replaced_receipt(record, data, held):
+    """Finish an interrupted upgrade without discarding a later receipt."""
+    prior = data.get("replaced_receipt")
+    if (isinstance(prior, dict) and record.name.startswith("android.booted.")
+            and lease_only(prior) and prior.get("kind") == "run"
+            and prior.get("inherited") and prior["inherited"] != data.get("lease")
+            and all(prior.get(k) == held.get(k) for k in ("root", "checkout", "session"))):
+        pending = record.with_name(record.name.replace(".booted.", ".pending.", 1))
+        if pending.is_file() and not pending.is_symlink() and json.loads(pending.read_text()) == prior:
+            pending.unlink()
+
+
+def can_retire(platform, previous, held):
+    if held is not None:
+        launches = held.get("launches")
+        proofs = previous.get("proof", {})
+        if (held.get("inherited") != previous.get("lease") or not launches
+                or not outstanding_devices(held).issubset(previous["devices"])
+                or any(not proofs.get(k) or proofs[k] != launches.get(k)
+                       for k in previous["devices"])):
+            return False
+    return stopped_launches(platform, previous["devices"], previous.get("proof"))
 
 
 def manual_session():
@@ -660,27 +821,75 @@ def manual_session():
     raise ValueError("cannot identify the launching session")
 
 
-def stop_recorded(platform, record, data, until, run, key=None):
+def stop_recorded(platform, record, data, until, run, key=None, *, keep_empty=False, manual_receipts=False, completed=None, verify=None, confirm=None):
     """Retry unreachable devices later without stranding other verified launches."""
     pending = []
+    if completed is None:
+        completed = {}
     for device in [key] if key else list(data["devices"]):
+        proof = data.get("proof", {}).get(device)
         try:
-            shutdown(platform, device, data.get("proof", {}).get(device), until, run)
+            # Retry a failed record write without sending another shutdown.
+            if device in completed:
+                if completed[device] != proof:
+                    raise LeaseEnded("launch changed after shutdown")
+            else:
+                shutdown(platform, device, proof, until, run, verify)
+                completed[device] = proof
+                print(f"── {platform}: switched off {device}")
         except LeaseEnded:
             raise
         except (OSError, sp.SubprocessError, ValueError) as error:
             print(f"{device}: {error}, left untouched", file=sys.stderr)
             pending.append(device)
             continue
-        else:
-            print(f"── {platform}: switched off {device}")
+        if verify:
+            verify()
+        if confirm:
+            confirm()
+        if manual_receipts:
+            data.setdefault("manual_stops", {})[device] = proof
+        if keep_empty:
+            # Commit the reason for removing the row with the removal itself.
+            data.setdefault("released", {})[device] = proof
         data["devices"].remove(device)
         data.get("proof", {}).pop(device, None)
         save(record, data)
     if pending:
         raise ValueError("retry cleanup for " + ", ".join(pending))
-    if not data["devices"]:
+    if not (keep_empty or manual_receipts) and not data["devices"]:
         record.unlink(missing_ok=True)
+
+
+@contextmanager
+def takeover(taking, mode):
+    """Keep long manual and background operations visible to retire()."""
+    identity = taking.lstat()
+    guard = os.open(taking, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not (os.path.samestat(identity, os.fstat(guard))
+                and os.path.samestat(identity, taking.lstat())):
+            raise LeaseEnded("takeover lock changed")
+        try:
+            yield identity, guard
+        finally:
+            # Remove only our directory, while retire still sees the lock.
+            wait = 0.25
+            while True:
+                try:
+                    if os.path.samestat(identity, taking.lstat()):
+                        taking.rmdir()
+                    break
+                except FileNotFoundError:
+                    break
+                except OSError:
+                    if mode != "watch" and wait > 0.25:
+                        raise
+                    time.sleep(wait)
+                    wait = min(wait * 2, 60)
+    finally:
+        os.close(guard)
 
 
 def manual(action, platform, filename, key, avd, locking, *args):
@@ -734,7 +943,7 @@ def manual(action, platform, filename, key, avd, locking, *args):
             key = ""
         taking = home / (platform + ".lock.taking")
         taking.mkdir()
-        try:
+        with takeover(taking, "manual"):
             if locking == "platform":
                 held = json.loads((home / (platform + ".lock/holder")).read_text())
                 if (held.get("kind") != "agent" or held.get("checkout") != checkout_identity() or held.get("session") != manual_session()
@@ -757,8 +966,16 @@ def manual(action, platform, filename, key, avd, locking, *args):
                 return temporary(action, record, entries, args, until, run)
             data = dict(root=root, checkout=checkout_identity(), lease=lease, devices=[], proof={})
             foreign = set()
+            # Read both inventories under the same lock. A lost or truncated
+            # device list cannot free launches still owed by a previous owner.
+            receipts = {}
+            if action == "boot":
+                for pending in home.glob(platform + ".pending.*"):
+                    path = pending.with_name(pending.name.replace(".pending.", ".booted.", 1))
+                    receipts[path] = (pending, json.loads(pending.read_text()))
             for path in home.glob(platform + ".booted.*"):
                 previous = json.loads(path.read_text())
+                pending, prior = receipts.pop(path, (None, None))
                 # A dead test can leave its predecessor's launch record behind.
                 # Only a new platform holder may retire stopped launches, never adopt them.
                 # Older clients saved only the folder and IDs. Keep this record until
@@ -766,17 +983,35 @@ def manual(action, platform, filename, key, avd, locking, *args):
                 if (action == "boot" and path == record
                         and set(previous) == {"root", "devices"} and previous["root"] == root
                         and isinstance(previous["devices"], list)
-                        and stopped_launches(platform, previous["devices"])):
+                        and can_retire(platform, previous, prior)):
                     continue
                 old = previous.get("lease")
                 if (action == "boot" and path == record and isinstance(old, dict)
                         and "run" in old and old != lease and previous["root"] == root
-                        and stopped_launches(platform, previous["devices"])):
+                        and can_retire(platform, previous, prior)):
+                    continue
+                # No process group was saved by older clients. An absent
+                # serial alone cannot retire their record. Retain it until
+                # launch verifies a fresh nonce on that exact port and saves
+                # the new boot. Never adopt or stop the previous launch.
+                if (action == "boot" and platform == "android" and locking == "platform"
+                        and path == record and isinstance(old, dict)
+                        and set(old) == {"pid", "pid_started", "since"} and old != lease
+                        and old_android_port(previous, key, data["checkout"])):
+                    if prior is not None:
+                        if (not lease_only(prior) or prior.get("kind") != "run"
+                                or prior.get("inherited") != old or not runner_gone(prior)
+                                or any(prior.get(k) != held[k] for k in ("root", "checkout", "session"))):
+                            raise ValueError("unresolved earlier device transfer")
+                        data["replaced_receipt"] = prior
                     continue
                 if (action == "boot" and locking == "platform" and isinstance(old, dict)
                         and set(old) == {"pid", "pid_started", "since"} and old != lease
-                        and stopped_launches(platform, previous["devices"])):
+                        and can_retire(platform, previous, prior)):
                     path.unlink()
+                    # A verified stopped boot no longer needs a recovery receipt.
+                    if pending:
+                        pending.unlink(missing_ok=True)
                     continue
                 if path == record:
                     if (Path(previous["root"]).resolve() != Path(root) or previous.get("lease") != lease
@@ -785,6 +1020,16 @@ def manual(action, platform, filename, key, avd, locking, *args):
                     data = previous
                 else:
                     foreign.update(previous["devices"])
+                    if prior:
+                        foreign.update(outstanding_devices(prior))
+            for path, (_, prior) in receipts.items():
+                reserved = outstanding_devices(prior)
+                if path == record and reserved:
+                    raise ValueError("unresolved launch record for this checkout")
+                foreign.update(reserved)
+            tracked = locking == "platform" and "watched" in held
+            if tracked and not matches_watch(held, data):
+                raise ValueError("device list changed since boot")
             if foreign.intersection([key] if key else data["devices"]):
                 raise ValueError(f"{platform}: {key} is not a device this copy recorded as booted (another checkout)")
             if action == "boot":
@@ -792,88 +1037,714 @@ def manual(action, platform, filename, key, avd, locking, *args):
                     raise ValueError("already managed, use off first")
                 if platform == "ios":
                     check_temporary_owner(key, run)
-                data["proof"][key] = launch(platform, key, avd, until, run)
-                data["devices"].append(key)
-                save(record, data)
+                def snapshot():
+                    try:
+                        return record.read_bytes()
+                    except FileNotFoundError:
+                        return None
+
+                before = snapshot()
+                with saved_entry(record, before is not None) as restore:
+                    data.pop("manual_stops", None)
+                    data["proof"][key] = launch(platform, key, avd, until, run)
+                    data["devices"].append(key)
+                    published = False
+                    try:
+                        save(record, data)
+                        published = True
+                        if locking == "platform":
+                            start_watch(platform, record, held, lease, data["proof"])
+                    except OSError:
+                        # No watcher is responsible for this boot yet. Return only
+                        # the new launch if neither the slot nor its inventory moved.
+                        def verify():
+                            check_releasing_copy()
+                            expected = json.dumps(data).encode() if published else before
+                            if (snapshot() != expected or checkout_identity() != data["checkout"]
+                                    or (locking == "platform" and
+                                        json.loads((home / (platform + ".lock/holder")).read_text()) != held)):
+                                raise LeaseEnded("ownership changed before the launch could be recorded")
+                        verify()
+                        shutdown(platform, key, data["proof"][key], until, run, verify)
+                        if published:
+                            verify()
+                            restore()
+                        raise
+                if locking == "platform":
+                    retire_replaced_receipt(record, data, held)
                 return
             if key and key not in data["devices"]:
                 raise ValueError(f"{platform}: {key} is not a device this copy recorded as booted")
             if action == "booted":
-                current = android_launch(key) if platform == "android" else ios_identity(inventory()[key])
-                if not current or data["proof"].get(key) != current:
+                proof = data["proof"].get(key)
+                same_launch = (android_matches(key, proof) if platform == "android"
+                           else ios_identity(inventory()[key]) == proof)
+                if not proof or not same_launch:
                     raise ValueError("device launch changed")
                 return
-            stop_recorded(platform, record, data, until, run, key)
+            if locking == "platform":
+                retire_replaced_receipt(record, data, held)
+            try:
+                stop_recorded(platform, record, data, until, run, key, manual_receipts=tracked)
+            finally:
+                if tracked:
+                    update_watch(home / (platform + ".lock/holder"), held, record, data)
+
+
+def matches_watch(held, data):
+    # A release can commit its inventory and then lose the holder write.
+    # Only a matching receipt accounts for a missing launch on retry.
+    expected = held["watched"]
+    live = data["proof"]
+    stopped = data.get("manual_stops", {})
+    return (isinstance(stopped, dict) and sorted(data["devices"]) == sorted(live)
+            and all(proof and expected.get(k) == proof for k, proof in live.items())
+            and all(k in live or stopped.get(k) == proof for k, proof in expected.items()))
+
+
+def update_watch(path, held, record, data):
+    # Keep even the final receipt until the holder reflects the confirmed stops.
+    if not record.is_file() or json.loads(record.read_text()) != data:
+        return
+    if json.loads(path.read_text()) != held:
+        return
+    if held["watched"] != data["proof"]:
+        save(path, dict(held, watched=data["proof"]))
+    if not data["devices"]:
+        record.unlink()
+
+
+def start_watch(platform, record, held, lease, proofs):
+    expected = watch_id(held, lease, proofs)
+    # The inventory is readable by other sessions. Pass a fresh credential
+    # only to the child, never in the command line or launch record.
+    token = secrets.token_hex(32)
+    path = home / (platform + ".lock/holder")
+    if json.loads(path.read_text()) != held:
+        raise LeaseEnded("holder changed before watcher registration")
+    registered = dict(held, watched=proofs, watch_key=hashlib.sha256(token.encode()).hexdigest())
+    with saved_entry(path) as restore:
+        child = sp.Popen([sys.executable, __file__, str(home), "exclusive", platform,
+                          str(record), "watch", expected], start_new_session=True,
+                         close_fds=True, stdin=sp.PIPE, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+        try:
+            save(path, registered)
+            child.stdin.write(token.encode())
+            child.stdin.close()
+        except OSError:
+            if json.loads(path.read_text()) == registered:
+                restore()
+            raise
         finally:
-            taking.rmdir()
+            if not child.stdin.closed:
+                child.stdin.close()
 
 
-def exclusive(platform, record, mode):
-    """Expire a legacy manual lease only while its original holder still owns the gate."""
-    path = home / (platform + ".lock") / "holder"
-    record = record_path(record)
+def watch_id(held, lease, proofs):
+    # A previous launch may be switched off before the watcher wakes. Bind
+    # every remaining device separately, so removal never grants new rights.
+    identity = [held["root"], held["checkout"], held["session"], lease]
+    def digest(value):
+        return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+    return ":".join([digest(identity), *(digest([identity, k, v]) for k, v in proofs.items())])
+
+
+def retire(platform):
+    """Retire an abandoned takeover without interrupting an active shutdown."""
+    if platform not in ("android", "ios"):
+        raise ValueError("unknown platform")
     taking = home / (platform + ".lock.taking")
-    initial = json.loads(path.read_text())
+    try:
+        fd = os.open(taking, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            before = os.fstat(fd)
+            if time.time() - before.st_mtime > 60 and os.path.samestat(before, taking.lstat()):
+                taking.rmdir()
+        finally:
+            os.close(fd)
+    except (FileNotFoundError, BlockingIOError):
+        return
+
+
+def register_worker():
+    """Only a live attempt can register its caller, while it still holds fd 9."""
+    name = os.environ.get("E2E_ATTEMPT", "")
+    if not re.fullmatch(r"ios\.run\.[A-Za-z0-9]+\.group", name):
+        return 75
+    record = home / name
+    pid = os.getppid()
+    if pid <= 1 or not os.path.samestat(os.fstat(9), record.lstat()):
+        return 75
+    # Require both a live lock and the open description which already owns it.
+    with record.open() as probe:
+        try:
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pass
+        else:
+            return 75
+    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if not json.loads(record.read_text()).get("attempt"):
+        return 75
+    identity = descriptor_identity()
+    if not identity or not any(
+            entry.get("run") == name[:-len(".group")] and entry.get("descriptor") == identity
+            and same_checkout(entry) for entry in json.loads(registry.read_text()).values()):
+        return 75
+    born = sp.check_output(["ps", "-o", "lstart=", "-p", str(pid)], text=True,
+                           env=dict(os.environ, LC_ALL="C"), timeout=5).strip()
+    if not born or pid != os.getppid():
+        return 75
+    save(record.with_name(f"{name}.worker.{pid}"), dict(pid=pid, pid_started=born))
+    return 0
+
+
+def group_members(group):
+    # procps ps -g selects a session. pgrep -g selects the process group.
+    result = sp.run(["pgrep", "-g", str(group)], text=True, capture_output=True, timeout=1)
+    pids = result.stdout.split()
+    if result.returncode or result.stderr or not pids or not all(
+            re.fullmatch(r"[1-9][0-9]*", pid) for pid in pids):
+        return None
+    return sorted(pids)
+
+
+def group_done(record):
+    """The harness leader can exit before the last test in its process group."""
+    try:
+        data = json.loads(record.read_text())
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        return False
+    if isinstance(data, dict) and data.get("attempt"):
+        try:
+            with record.open("r") as marker:
+                fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                for worker in record.parent.glob(record.name + ".worker.*"):
+                    if worker.suffix == ".new":
+                        continue
+                    if not runner_gone(json.loads(worker.read_text())):
+                        return False
+                    worker.unlink(missing_ok=True)
+        except (OSError, ValueError):
+            return False
+    group = data.get("group") if isinstance(data, dict) else None
+    if type(group) is not int or not 1 < group <= 2147483647:
+        return False
+    try:
+        os.kill(-group, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    try:
+        # A terminated process awaiting reaping cannot use a device.
+        members = None
+        selector = ["-g", str(group)]
+        if sys.platform != "darwin":
+            members = group_members(group)
+            if not members:
+                return False
+            selector = ["-p", ",".join(members)]
+        status = sp.run(["ps", *selector, "-o", "pgid=,pid=,stat=,lstart="],
+                        env=dict(os.environ, LC_ALL="C"), text=True, capture_output=True, timeout=1)
+    except (OSError, sp.SubprocessError):
+        return False
+    rows = [line.split(None, 3) for line in status.stdout.splitlines() if line.strip()]
+    if status.returncode or status.stderr or any(len(row) != 4 for row in rows):
+        return False
+    states = []
+    for pgid, pid, state, started in rows:
+        if pgid != str(group):
+            continue
+        expected = data.get("group_started")
+        if pid == pgid and isinstance(expected, str) and expected and started.strip() != expected:
+            return True
+        states.append(state)
+    if not states or not all(state.startswith("Z") for state in states):
+        return False
+    if members is None:
+        return True
+    # A worker may have joined or disappeared between the two observations.
+    try:
+        return len(states) == len(members) and group_members(group) == members
+    except (OSError, sp.SubprocessError):
+        return False
+
+
+def runner_gone(held):
+    """Match hold_ran_out: an expired clock alone cannot evict a live gate."""
+    pid = held.get("pid")
+    if type(pid) is not int or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    expected = held.get("pid_started")
+    if not expected:
+        return False
+    try:
+        result = sp.run(["ps", "-o", "lstart=", "-p", str(pid)], text=True,
+                        env=dict(os.environ, LC_ALL="C"), capture_output=True, timeout=5)
+    except (OSError, sp.SubprocessError):
+        return False
+    actual = result.stdout.strip()
+    return result.returncode == 0 and bool(actual) and actual != expected
+
+
+def restore(platform, filename, pending, expected):
+    """Reclaim an idle platform solely to finish this checkout's abandoned release."""
+    record, pending = record_path(filename), record_path(pending)
+    lock = home / (platform + ".lock")
+    taking = home / (platform + ".lock.taking")
+    taking.mkdir()
+    with takeover(taking, "recover"):
+        check_releasing_copy()
+        held = json.loads(pending.read_text())
+        if (held != expected or held.get("root") != root or held.get("checkout") != checkout_identity()
+                or held.get("session") != manual_session() or not held.get("inherited")):
+            return 3
+        data = json.loads(record.read_text()) if record.exists() else {}
+        terminal = held.get("shutdowns") == {} and not record.exists()
+        if not terminal and not data.get("lease"):
+            return 3
+        if not terminal and data["lease"] != held["inherited"]:
+            # Another lease proves neither shutdown nor transfer. Leave the
+            # original receipt intact until its own launch is accounted for.
+            return 3
+        if not runner_gone(held):
+            return 3
+        if lock.exists():
+            return 75
+        if lease_only(held):
+            # Old transfers carried only a lease. Never use a mutable inventory
+            # to authorize shutdown. The original owner may instead acknowledge
+            # launches independently confirmed stopped, under the takeover lock.
+            keys, proofs = data.get("devices"), data.get("proof")
+            if (held.get("kind") != "run" or data.get("root") != root
+                    or data.get("checkout") != held["checkout"]
+                    or not isinstance(keys, list) or not keys or not all(isinstance(k, str) for k in keys)
+                    or not isinstance(proofs, dict) or set(proofs) != set(keys)
+                    or not all(proofs.values()) or not stopped_launches(platform, keys, proofs)
+                    or json.loads(pending.read_text()) != held or json.loads(record.read_text()) != data):
+                return 3
+            pending.unlink()
+            record.unlink()
+            return 0
+        if held.get("shutdown_until", 0) <= time.time() and not held.get("deferred_watch"):
+            return 3
+    # Leave the receipt in place through a failed driver call. The expiry
+    # watcher and manual retries use the same proofs and slot acquisition.
+    return release_record(platform, record, "recover", held, lock, pending)
+
+
+def exclusive(platform, record, mode, expected=None):
+    """Expire a legacy manual lease only while its original holder still owns the gate."""
+    record = record_path(record)
+    lock = home / (platform + ".lock")
+    result = release_record(platform, record, mode, expected, lock, lock / "holder")
+    if mode != "watch" or result != 3 or not record.name.startswith(platform + ".booted."):
+        return result
+    # A waiter preserved the old proofs before removing the expired holder.
+    # Only the original watcher can authenticate this receipt after expiry.
+    receipt = record.with_name(record.name.replace(".booted.", ".pending.", 1))
+    if receipt.is_symlink() or not receipt.is_file():
+        return 3
+    return release_record(platform, record, mode, expected, lock, receipt)
+
+
+def release_record(platform, record, mode, expected, lock, path):
+    displaced = path.parent == home
+    taking = home / (platform + ".lock.taking")
+
+    def observe(read):
+        # Wait only outside the takeover lock. Never reuse stale holder data.
+        pause = 0.25
+        while True:
+            try:
+                return read()
+            except FileNotFoundError:
+                return None
+            except (OSError, json.JSONDecodeError):
+                if mode != "watch":
+                    raise
+                time.sleep(pause)
+                pause = min(60, pause * 2)
+
+    initial = observe(lambda: json.loads(path.read_text()))
+    if not initial or initial.get("kind") not in ("run", "agent") or not initial.get("root"):
+        return 3
     owner = initial["root"]
     inherited = initial.get("inherited") if initial.get("kind") == "run" else None
-    if mode == "now" and initial.get("session") != manual_session():
+    if displaced and not inherited:
+        return 3
+    if mode in ("now", "finish", "recover") and initial.get("session") != manual_session():
+        return 3
+    if mode == "recover" and (not inherited or initial != expected
+                              or type(initial.get("shutdown_until")) not in (int, float)):
         return 3
     if mode == "finish" and (not inherited or initial.get("pid") != os.getppid()):
         return 3
-    if mode not in ("now", "finish", "watch"):
+    if mode not in ("now", "finish", "recover", "watch"):
         return 3
-    if initial.get("kind") != "agent" and not (inherited and mode == "finish"):
+    if initial.get("kind") != "agent" and not (inherited and mode in ("finish", "recover", "watch")):
         return 3
     if Path(owner).resolve() != Path(root):
         return 3
 
-    def current():
-        if mode == "now":
-            check_releasing_copy()
-        if not record.is_file() or not path.is_file():
-            return False
-        held = json.loads(path.read_text())
-        return all(held.get(k) == initial.get(k) for k in ("kind", "root", "pid", "pid_started", "since", "checkout", "inherited"))
+    lease = inherited or {k: initial[k] for k in ("pid", "pid_started", "since")}
 
-    if mode == "watch":
-        while current() and json.loads(path.read_text())["until"] >= time.time():
-            time.sleep(2)
-    if not current():
+    def shutdown_deadline(held):
+        return min(held["until"], held.get("shutdown_until", held["until"]))
+
+    # A deferred expiry job can run once under the original watcher's
+    # restrictions. It grants no new lease, boot, or manual off operation.
+    deferred = mode == "recover" and initial.get("deferred_watch")
+    if mode == "recover" and "deferred_watch" in initial and (
+            not isinstance(deferred, str) or not deferred
+            or not isinstance(initial.get("shutdown_until"), (int, float))
+            or shutdown_deadline(initial) > time.time()):
         return 3
-    try:
-        taking.mkdir()
-    except FileExistsError:
-        return 1
-    try:
-        if not current():
+    if mode == "watch":
+        if not isinstance(expected, tuple):
             return 3
-        if mode == "watch" and json.loads(path.read_text())["until"] >= time.time():
+        expected, token = expected
+        if initial.get("watch_key") != hashlib.sha256(token).hexdigest():
             return 3
-        data = json.loads(record.read_text())
-        if (data.get("checkout") != initial.get("checkout")
-                or not original_checkout(owner, data.get("checkout"))):
-            if mode == "watch":
-                return 3
-            raise ValueError("this launch belongs to another checkout")
-        if data["root"] != owner or data.get("lease") != (inherited or {
-                k: initial.get(k) for k in ("pid", "pid_started", "since")}):
+    if mode == "watch" or deferred:
+        owner_id, *permitted = (deferred or expected or "").split(":")
+        if owner_id != watch_id(initial, lease, {}):
             return 3
-        explicit = mode in ("now", "finish")
-        until = json.loads(path.read_text())["until"] if explicit else None
-        run = os.environ.get("REVIEW_RUN_LEASE") if explicit else None
-        stop_recorded(platform, record, data, until, run)
+
+    completed = {}
+    original_launches = None
+    runner = initial if inherited else None
+    def current():
+        nonlocal runner
+        if mode in ("now", "recover"):
+            check_releasing_copy()
+        held = json.loads(path.read_text())
+        try:
+            if not stat.S_ISREG(record.lstat().st_mode):
+                return None
+        except FileNotFoundError:
+            # A watcher follows the authenticated transfer until expiry even
+            # while its inventory is missing. stop() still requires the file
+            # before any driver call.
+            waiting = (mode == "watch" and held.get("kind") == "agent"
+                       and held.get("watched") and held["until"] > time.time())
+            if not waiting and not (held.get("inherited") and (held.get("shutdowns") == {}
+                    or (mode == "watch" and held.get("launches")))):
+                return None
+        if any(held.get(k) != initial.get(k) for k in ("root", "checkout", "session")):
+            return None
+        if mode == "watch":
+            if runner is None and held.get("kind") == "run" and held.get("inherited") == lease:
+                runner = held
+            if runner is not None:
+                fields = ("kind", "pid", "pid_started", "since", "inherited", "launches", "shutdown_until")
+                return held if all(held.get(k) == runner.get(k) for k in fields) else None
+        if all(held.get(k) == initial.get(k)
+               for k in ("kind", "pid", "pid_started", "since", "inherited", "launches", "shutdown_until")):
+            return held
+        return None
+
+    def finish(held):
+        if current() != held:
+            return 3
+        if displaced:
+            path.unlink()
+            return 0
+        if mode in ("recover", "watch") and held.get("inherited"):
+            # The runner has exited. Retire only this exact hold under .taking.
+            retired = home / ("returned-" + secrets.token_hex(16))
+            path.parent.rename(retired)
+            shutil.rmtree(retired)
+            return 0
+        del held["inherited"]
+        del held["shutdowns"]
+        held.pop("launches", None)
+        held.pop("shutdown_until", None)
+        held.pop("deferred_watch", None)
+        save(path, held)
         return 0
-    finally:
-        taking.rmdir()
+
+    def still_active(held):
+        return (shutdown_deadline(held) >= time.time() or
+                (held.get("kind") == "run" and
+                 (not runner_gone(held) or not group_done(lock / "group"))))
+
+    def defer(held):
+        # Called under the takeover lock. Never use an incomplete or
+        # returning inventory to decide which launches the watcher owns.
+        # Either deadline can trigger the watcher. Keep the same boundary
+        # on retry, even if the inventory returns after both deadlines.
+        if (mode == "watch" and held.get("inherited")
+                and isinstance(held.get("shutdown_until"), (int, float))
+                and time.time() >= shutdown_deadline(held)
+                and held.get("launches") and current() == held):
+            job = watch_id(held, lease, held["launches"])
+            if set(job.split(":")[1:]).issubset(permitted):
+                save(path, dict(held, deferred_watch=job))
+        return 3
+
+    def stop(refresh):
+        nonlocal original_launches
+        refresh()
+        held = current()
+        if not held:
+            return 3
+        if mode == "recover":
+            if held != initial:
+                return 3
+            if not runner_gone(held):
+                return 75
+        if mode == "watch" and still_active(held):
+            return None
+        if mode != "watch" and held.get("kind") == "run" and not group_done(lock / "group"):
+            return 75
+        pending = held.get("inherited") and held.get("shutdowns") == {}
+        try:
+            data = json.loads(record.read_text())
+        except FileNotFoundError:
+            if pending:
+                return finish(held) if original_checkout(owner, held["checkout"]) else 3
+            if mode == "watch" and held.get("inherited") and held.get("launches"):
+                # The inventory vanished between observation and acquisition.
+                # Drop the slot before considering another attempt.
+                return None
+            return 3
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            if mode == "watch" and held.get("inherited"):
+                return defer(held)
+            raise
+        # The holder is the only source of authority. Incomplete evidence
+        # cannot establish either a successful stop or a new launch.
+        if (not isinstance(data, dict) or not isinstance(data.get("devices"), list)
+                or not all(isinstance(key, str) for key in data["devices"])
+                or not isinstance(data.get("proof", {}), dict)):
+            return defer(held)
+        if pending and data.get("devices") != []:
+            return defer(held)
+        if (data.get("checkout") != initial.get("checkout")
+                or not data.get("checkout") or checkout_identity(owner) != data["checkout"]):
+            if mode == "watch":
+                return defer(held)
+            raise ValueError("this launch belongs to another checkout")
+        if data.get("root") != owner or data.get("lease") != lease:
+            return defer(held)
+        # A retry may see fewer devices after partial success. It must never
+        # pick up a replacement launch, even under the same lease.
+        launches = {key: data.get("proof", {}).get(key) for key in data["devices"]}
+        tracked = held.get("kind") == "agent" and "watched" in held
+        if tracked and ("proof" not in data or not matches_watch(held, data)):
+            return 3
+        if mode == "watch" or deferred:
+            if deferred and held.get("deferred_watch") != deferred:
+                return defer(held)
+            observed = watch_id(initial, lease, launches).split(":")[1:]
+            if not set(observed).issubset(permitted):
+                return defer(held)
+        if held.get("inherited") and not pending:
+            # A new finish process has no memory of an earlier failed driver
+            # call. Compare with the boot proofs saved at the actual handoff.
+            transferred = held.get("launches")
+            if not isinstance(transferred, dict) or any(
+                    not proof or transferred.get(key) != proof for key, proof in launches.items()):
+                return defer(held)
+            # Every inherited device must still be present or have a matching
+            # receipt. An empty or truncated record alone proves nothing.
+            receipts = data.get("released", {})
+            if (not transferred or not isinstance(receipts, dict)
+                    or any(held.get("shutdowns", {}).get(k) != v for k, v in receipts.items())
+                    or set(receipts).intersection(launches)
+                    or {**launches, **receipts} != transferred):
+                return defer(held)
+        retire_replaced_receipt(record, data, held)
+        if original_launches is None:
+            original_launches = launches
+        elif any(k not in original_launches or original_launches[k] != proof
+                 for k, proof in launches.items()):
+            return 3
+        explicit = mode in ("now", "finish", "recover") and not deferred
+        until = shutdown_deadline(held) if explicit else None
+        if mode == "recover" and not deferred:
+            # A departed runner cannot shorten or renew the original owner's authority.
+            until = held["shutdown_until"]
+        run = os.environ.get("REVIEW_RUN_LEASE") if explicit else None
+        if explicit:
+            require_current(until, run)
+        transferred = bool(held.get("inherited"))
+        if transferred:
+            completed.update(held.get("shutdowns", {}))
+        def verify():
+            refresh()
+            # Inventory may outlive the checkout, the launch record or the hold.
+            if (checkout_identity(owner) != data["checkout"] or current() != held
+                    or json.loads(record.read_text()) != data):
+                raise LeaseEnded("ownership changed during device verification")
+
+        def confirm():
+            nonlocal held
+            # A fresh process must be able to check each completion even if
+            # writing the device list fails or another driver stays offline.
+            updated = dict(held, shutdowns=completed.copy())
+            if updated != held:
+                save(path, updated)
+                held = updated
+
+        try:
+            stop_recorded(platform, record, data, until, run, keep_empty=transferred,
+                          manual_receipts=tracked, completed=completed, verify=verify, confirm=confirm if transferred else None)
+        except (OSError, sp.SubprocessError, json.JSONDecodeError):
+            # A stopped emulator cannot identify itself after a failed
+            # checkout check or record write. Keep proof only with its holder.
+            if transferred and completed and current() == held:
+                save(path, dict(held, shutdowns=completed))
+            raise
+        finally:
+            if tracked:
+                update_watch(path, held, record, data)
+        if transferred:
+            # Empty shutdowns means only the empty record and holder remain.
+            if current() != held or json.loads(record.read_text()) != data:
+                return 3
+            if not pending:
+                held = dict(held, shutdowns={})
+                save(path, held)
+            if current() != held or json.loads(record.read_text()) != data:
+                return 3
+            record.unlink(missing_ok=True)
+            return finish(held)
+        return 0
+
+    def under_lock(missing):
+        try:
+            taking.mkdir()
+        except FileExistsError:
+            # There may never be another queue client after a crashed release.
+            retire(platform)
+            taking.mkdir()
+        with takeover(taking, mode) as (identity, guard):
+            def refresh():
+                # Earlier waiters only check the directory age. Leave it empty
+                # so they can also retire a dead watcher.
+                if not (os.path.samestat(identity, os.fstat(guard))
+                        and os.path.samestat(identity, taking.lstat())):
+                    raise LeaseEnded("takeover lock changed")
+                os.utime(guard, None)
+
+            # Saving an expiry job needs the takeover guard, never a device slot.
+            # Contention and failed writes use the same retry as shutdown.
+            if missing:
+                if current() != held or record.exists():
+                    return None
+                return defer(held)
+
+            if displaced:
+                # A normal acquisition also uses mkdir. Never borrow a successor's
+                # slot, and always drop our temporary claim before backing off.
+                try:
+                    lock.mkdir()
+                except FileExistsError:
+                    if mode == "watch":
+                        raise
+                    return 75
+                try:
+                    return stop(refresh)
+                finally:
+                    lock.rmdir()
+
+            # Keep only brief retries inside the queue's three-second takeover
+            # grace. A slow driver keeps exclusive access while it is active.
+            # Longer backoff happens outside the lock and rechecks ownership.
+            remaining = 3
+            pause = 0.25
+            while True:
+                try:
+                    return stop(refresh)
+                except LeaseEnded:
+                    raise
+                except (OSError, ValueError, sp.SubprocessError):
+                    if mode != "watch" or pause >= remaining:
+                        raise
+                    time.sleep(pause)
+                    remaining -= pause
+                    pause *= 2
+                    if not os.path.samestat(identity, taking.lstat()):
+                        return 3
+
+    delay = 0.25
+    missing_until = None
+    while True:
+        held = observe(current)
+        if not held:
+            return 3
+        watching = mode == "watch"
+        # Expiry ends manual authority, but the original watcher still owes
+        # cleanup. Never claim a slot to wait for a missing inventory.
+        missing = (watching and held.get("inherited") and held.get("shutdowns") != {}
+                   and held.get("launches") and not record.exists())
+        if missing:
+            if not original_checkout(owner, held.get("checkout")):
+                return 3
+            # Allow one maximum retry interval after expiry for a late file.
+            # No manual extension. Leave the receipt intact on permanent loss.
+            if missing_until is None:
+                window = max(0, held.get("shutdown_until", 0) - time.time())
+                missing_until = time.monotonic() + window + 60
+            left = missing_until - time.monotonic()
+            if left > 0:
+                time.sleep(min(delay, left, 5))
+                delay = min(delay * 2, 5)
+                continue
+        elif watching and still_active(held):
+            time.sleep(2)
+            continue
+        try:
+            result = under_lock(missing)
+            if result is None:
+                continue
+            return result
+        except LeaseEnded:
+            if watching:
+                return 3
+            raise
+        except (OSError, ValueError, sp.SubprocessError):
+            if not watching:
+                raise
+        # A shutdown timeout can exceed the takeover grace period. Recheck
+        # ownership before every retry, even if a new holder won in the meantime.
+        time.sleep(delay)
+        delay = min(delay * 2, 5 if displaced else 60)
+
+
+def validate_target(model, runtime, minutes):
+    if not (re.fullmatch(r"com\.apple\.CoreSimulator\.SimDeviceType\.[\w.-]+", model)
+            and re.fullmatch(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-\d+[\w.-]*", runtime)
+            and 1 <= int(minutes) <= 1440):
+        raise ValueError("expected an iOS model identifier, runtime identifier and 1–1440 minutes")
 
 
 def main(action, *args):
+    if action == "validate-target":
+        validate_target(*args)
+        return 0
+    if action == "register-worker":
+        return register_worker()
     if action == "manual-owner":
         print(json.dumps(dict(checkout=checkout_identity(), session=manual_session())))
         return 0
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     if home.stat().st_uid != os.getuid() or home.stat().st_mode & 0o022:
         raise ValueError("device lock directory must be private")
+    if action == "group-done":
+        return 0 if group_done(Path(args[0])) else 75
     if action == "request-id":
         work = Path.cwd().stat()
         print(json.dumps(checkout_identity() + [work.st_dev, work.st_ino]))
@@ -888,7 +1759,21 @@ def main(action, *args):
     if action == "turn":
         queue = waiting(include_exclusive=True)
         return 0 if queue and queue[0][1] == int(args[0]) else 75
+    if action == "retire":
+        retire(*args)
+        return 0
+    if action == "restore":
+        return restore(*args[:3], json.loads(args[3]))
     if action == "exclusive":
+        if len(args) >= 3 and args[2] == "watch":
+            if len(args) != 4 or sys.stdin.isatty():
+                return 3
+            token = sys.stdin.buffer.read(64)
+            if not re.fullmatch(b"[0-9a-f]{64}", token):
+                return 3
+            return exclusive(*args[:3], (args[3], token))
+        if len(args) == 4 and args[2] == "recover":
+            return exclusive(*args[:3], json.loads(args[3]))
         return exclusive(*args)
     if action == "take":
         if len(args) in (4, 5):
@@ -913,7 +1798,7 @@ def main(action, *args):
                     return 75
             else:
                 fcntl.flock(mutex, fcntl.LOCK_EX)
-            if action == "release":
+            if action in ("release", "finish-run"):
                 check_releasing_copy()
             code = step(action, args, deadline if action == "take" else 0)
             if action == "watch" and code:

@@ -17,8 +17,9 @@ class Release(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("simulators", path)
         self.s = s = importlib.util.module_from_spec(spec)
         with patch.object(sys, "argv", ["test", tmp.name]):
-            spec.loader.exec_module(s)
-        s.sp = Mock()
+            with patch.object(sys, "path", [str(path.parent), *sys.path]):
+                spec.loader.exec_module(s)
+        s.sp = Mock(TimeoutExpired=subprocess.TimeoutExpired)
         s.sp.SubprocessError = subprocess.SubprocessError
         s.sp.DEVNULL = subprocess.DEVNULL
         s.sp.run = Mock()

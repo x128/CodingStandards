@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
 # device.sh — targeted simulator leases share iOS. Untargeted drivers need the whole platform.
+#   device.sh register-worker   # called by the worker before detaching from a targeted test
 #   device.sh take ios --simulator <device-type-id> <runtime-id> [--minutes <n>]
 #       prints the leased UDID. Repeat in this session to extend. Release shuts it down for reuse across worktrees.
 #   device.sh take <platform>... [--minutes <n>]
@@ -61,7 +62,7 @@ usage() {
 COMMAND="${1:-}"
 [ $# -eq 0 ] || shift
 case "$COMMAND" in
-  take|boot|booted|off|create|created|delete|release|status|check-attach) ;;
+  take|register-worker|boot|booted|off|create|created|delete|release|status|check-attach) ;;
   *) usage ;;
 esac
 
@@ -76,6 +77,10 @@ cd "$PROJECT_ROOT" || exit 1
 CONF=".review/land.conf"
 E2E_LOCK="$(hold_lock_setting "$CONF")" || exit 1
 HOLD_PLACE="$(device_lock_dir "$CONF")"
+if [ "$COMMAND" = register-worker ]; then
+  [ "$#" = 0 ] || usage
+  exec python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" register-worker
+fi
 WHO="a check by hand"
 
 # The platforms named, android before ios, each once; sets PLATFORMS.
@@ -123,7 +128,13 @@ give_back() {
      ! json_holds --argjson original "$request_checkout" '.checkout == $original[:3]' <<<"$holder" ||
      [ "$(ticket_identity)" != "$request_checkout" ]; then
     echo "$1 is held by $(hold_named "$holder"), not by a check of this copy: nothing is given back" >&2
-  elif [ -n "$(booted_here "$1")" ]; then
+  elif json_holds '.watched | length > 0' <<<"$holder"; then
+    echo "$1: unresolved device launch, retry release" >&2
+  elif [ -n "$(booted_here "$1")" ] && ! jq -e --argjson held "$holder" \
+       --slurpfile prior "$(record_of "$1" pending)" '
+       .lease != null and .lease == $prior[0].inherited and
+       .lease != ($held | {pid,pid_started,since}) and
+       .checkout == $held.checkout and .root == $held.root' "$(record_of "$1" booted)" >/dev/null 2>&1; then
     echo "$1 started a device during release, retry release" >&2
   elif rm -rf "$lock"; then
     echo "── $1: given back"
@@ -209,6 +220,37 @@ end_waiting_takes() {
 
 simulators() { python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" "$@"; }
 
+# Resume only an expired watcher job from this same session. A busy
+# platform or missing inventory stays pending without blocking another take.
+resume_expiry() {
+  local record pending holder pid start=$SECONDS
+  local -a resume
+  [ "$request_session" != null ] && [ "$2" -gt 0 ] || return 0
+  record="$(record_of "$1" booted)"
+  [ -f "$record" ] || return 0
+  pending="$(record_of "$1" pending)"
+  if [ -f "$pending" ]; then
+    holder="$(cat "$pending")" || return 0
+    resume=(restore "$1" "$record" "$pending" "$holder")
+  else
+    holder="$(hold_holder "$(lock_of "$1")")"
+    resume=(exclusive "$1" "$record" recover "$holder")
+  fi
+  json_holds --argjson session "$request_session" \
+    '.session == $session and (.deferred_watch | type == "string" and length > 0)
+     and (.shutdown_until | type == "number") and (.until | type == "number")
+     and ([.until, .shutdown_until] | min <= now)' <<<"$holder" || return 0
+  if [ "$#" -eq 5 ]; then simulators validate-target "$3" "$4" "$5" || return 1; fi
+  REVIEW_RELEASING_COPY="$request_checkout" simulators "${resume[@]}" </dev/null >/dev/null 2>&1 &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null && [ $((SECONDS-start)) -lt "$2" ]; do sleep 0.1; done
+  if kill -0 "$pid" 2>/dev/null; then
+    echo "── earlier cleanup continues independently" >&2
+  else
+    wait "$pid" || echo "── earlier cleanup still pending" >&2
+  fi
+}
+
 # Claude's interactive attachment can park an unattended session on a consent dialog.
 # An existing lease only selects the device. It never grants screen access.
 if [ "$COMMAND" = check-attach ]; then
@@ -242,6 +284,7 @@ print(time.monotonic_ns() + wait * 10**9 if wait else 0)' "$wait_for")" || exit 
     [ "$?" = 75 ] || exit 1
     halt 75 "$HOLD_SAID" loop "continue other work and retry when ps is available"
   }
+  resume_expiry ios "$wait_for" "$3" "$4" "${6:-30}" || exit 1
   while :; do
     lock="$(lock_of ios)"
     holder="$(hold_holder "$lock")"
@@ -289,8 +332,16 @@ if [ "$COMMAND" = status ]; then
        json_holds --argjson now "$(date +%s)" '(.until // 0) < $now' <<<"$holder"; then
       line="$line — its lease has run out"
     fi
+    if json_holds '.kind == "run" and .inherited != null and (.pid | type == "number")' \
+       <<<"$holder" && hold_runner_gone "$holder"; then
+      line="$line — cleanup pending for the original session"
+    fi
     echo "$line"
     any=yes
+  done
+  for pending in "$HOLD_PLACE"/*.pending.*; do
+    [ -f "$pending" ] || continue
+    echo "$(basename "$pending" | cut -d . -f 1): cleanup pending for $(hold_named "$(cat "$pending")")"
   done
   [ -n "$any" ] || echo "no platform is held (at $HOLD_PLACE)"
   exit 0
@@ -366,9 +417,6 @@ if [ "$COMMAND" = boot ] || [ "$COMMAND" = booted ] || [ "$COMMAND" = off ]; the
     turn loop "go on: it is not this run's device and is left as it is — whoever booted it switches it off"
     exit 1
   fi
-  if [ "$COMMAND" = boot ] && held_here "$platform"; then
-    nohup python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" exclusive "$platform" "$record" watch </dev/null >/dev/null 2>&1 &
-  fi
   if [ "$COMMAND" != off ]; then echo "── $platform: $id is recorded as booted by this copy"; fi
   exit 0
 fi
@@ -391,6 +439,9 @@ case "$MINUTES" in
     echo "--minutes must be a whole number of minutes from 1, not '$MINUTES'" >&2
     exit 1 ;;
 esac
+
+MINUTES=$((10#$MINUTES))
+[ "$MINUTES" -gt 0 ] || { echo "--minutes must be positive" >&2; exit 1; }
 
 # Revoke a waiting take before synchronizing with any acquisition already in flight.
 if [ "$COMMAND" = release ]; then export REVIEW_RELEASING_COPY="$request_checkout"; fi
@@ -417,16 +468,47 @@ fi
 if [ "$COMMAND" = release ]; then
   refused=""
   for platform in $PLATFORMS; do
+    holder="$(hold_holder "$(lock_of "$platform")")"
+    # A targeted return must not claim an older platform receipt in this checkout.
     if [ "$platform" = ios ] && [ "$returned_ios" = yes ] &&
-       ! hold_is_this_copys_check "$(hold_holder "$(lock_of ios)")"; then continue; fi
+       ! hold_is_this_copys_check "$holder"; then continue; fi
+    # A previous release may still be running while this ticket waits.
+    if ! hold_is_this_copys_check "$holder" && end_waiting_takes "$platform"; then
+      # Revoking a ticket does not return a boot inherited by an earlier test.
+      # Re-read after cancellation. A different owner only loses our waiter.
+      holder="$(hold_holder "$(lock_of "$platform")")"
+      json_holds --argjson session "$request_session" --argjson copy "$request_checkout" \
+        '.kind == "run" and .inherited != null and $session != null and
+         .session == $session and .checkout == $copy[:3]' <<<"$holder" || continue
+      simulators exclusive "$platform" "$(record_of "$platform" booted)" recover "$holder" || refused=yes
+      continue
+    fi
+    pending="$(record_of "$platform" pending)"
+    if [ -f "$pending" ]; then
+      if hold_is_this_copys_check "$holder"; then
+        # A verified replacement may still have the prior receipt after a crash.
+        if [ "$platform" = android ] && jq -e --argjson held "$holder" \
+          '.replaced_receipt and .lease == ($held | {pid,pid_started,since})' \
+          "$(record_of "$platform" booted)" >/dev/null 2>&1; then
+          simulators exclusive "$platform" "$(record_of "$platform" booted)" now ||
+            { refused=yes; continue; }
+        fi
+        # A newer empty check can return its own slot without claiming the older boot.
+        give_back "$platform" || refused=yes
+      else
+        receipt="$(cat "$pending")" &&
+          simulators restore "$platform" "$(record_of "$platform" booted)" "$pending" "$receipt" || refused=yes
+      fi
+      continue
+    fi
+    if json_holds '.kind == "run" and .inherited != null' <<<"$holder"; then
+      simulators exclusive "$platform" "$(record_of "$platform" booted)" recover "$holder" || refused=yes
+      continue
+    fi
     if hold_is_this_copys_check "$(hold_holder "$(lock_of "$platform")")" &&
-       [ -n "$(booted_here "$platform")" ]; then
+       { [ -n "$(booted_here "$platform")" ] || json_holds '.watched | length > 0' <<<"$holder"; }; then
       simulators exclusive "$platform" "$(record_of "$platform" booted)" now ||
         { refused=yes; continue; }
-    fi
-    if ! hold_is_this_copys_check "$(hold_holder "$(lock_of "$platform")")" && \
-       end_waiting_takes "$platform"; then
-      continue
     fi
     give_back "$platform" || refused=yes
   done
@@ -457,7 +539,11 @@ for platform in $PLATFORMS; do
   WAITING="$(record_of "$platform" waiting "$$")"
   retry="take it again later: device.sh status says who holds it"
   if manual_ticket "$WAITING" false; then
-    hold_take "$platform" "$WHO" agent $((MINUTES * 60)) "$E2E_WAIT" "$WAITING"
+    start=$SECONDS
+    resume_expiry "$platform" "$E2E_WAIT"
+    remaining=$((10#$E2E_WAIT - SECONDS + start))
+    [ "$remaining" -ge 0 ] || remaining=0
+    hold_take "$platform" "$WHO" agent $((MINUTES * 60)) "$remaining" "$WAITING"
     code=$?
   else
     code=$?
