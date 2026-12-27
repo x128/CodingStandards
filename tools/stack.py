@@ -335,6 +335,19 @@ def next_native(url, branch, q, b, j, g, second, merged, checks, saved):
         land(root, merged, joined, branch, second, (q, j, Path(g).resolve()))
 
 
+def remember_checks(saved, base, second, checks, tracker):
+    """Preserve the strongest check requirement seen for these immutable inputs."""
+    if saved.is_file():
+        parent, name, previous, issues = json.loads(saved.read_text())
+        require((parent, name, issues) == (base, second, tracker), "Stack inputs changed")
+        require(not previous or checks, "Previously observed checks are missing")
+        if previous == checks:
+            return
+    with tempfile.NamedTemporaryFile("w", dir=saved.parent, delete=False) as tmp:
+        json.dump([base, second, checks, tracker], tmp)
+    os.replace(tmp.name, saved)
+
+
 def recovery_parent(local, current, original, saved):
     """Only the verified starting point or a confirmed step may be checked out."""
     if local not in (original, current):
@@ -368,10 +381,11 @@ def main(mode, *args):
     inputs = [url, branch, p, a, i, Path(f).read_text(), q, b, j, Path(g).read_text()]
     saved = folder / hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
     # The caller may have fast-forwarded HEAD while the remote job completed.
+    checks = False
     if saved.is_file():
-        with saved.open() as record:
+        with saved.with_suffix(".lock").open("a") as record:
             fcntl.flock(record, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            original, second, checks, tracker = json.load(record)
+            original, second, checks, tracker = json.loads(saved.read_text())
             if current != original:
                 base = recovery_parent(base, current, original, saved)
                 require(tip(url, branch) == current, "Base changed again")
@@ -392,7 +406,7 @@ def main(mode, *args):
     first, _ = pull(p, a, branch)
     target = output("gh", "pr", "view", q, "--json", "baseRefName", "-q", ".baseRefName")
     require(target in (branch, first), "Unexpected parent branch")
-    second, checks = pull(q, b, target)
+    second, checks = pull(q, b, target, expected_checks=checks)
     require(first != second, "Expected distinct branches")
     verify(base, [a, b], True)
     gate(a, f)
@@ -406,15 +420,9 @@ def main(mode, *args):
     native = native_stack(repo, q)
     if native is not None:
         tracker = output("git", "config", "--get", "standards.issues")
-        with saved.open("a+") as record:
+        with saved.with_suffix(".lock").open("a") as record:
             fcntl.flock(record, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            record.seek(0)
-            if record.read():
-                record.seek(0)
-                require(json.load(record) == [base, second, checks, tracker], "Stack inputs changed")
-            else:
-                json.dump([base, second, checks, tracker], record)
-                record.flush()
+            remember_checks(saved, base, second, checks, tracker)
             land(ROOT, base, a, branch, first, (p, i, Path(f).resolve()))
             merged = confirmed_squash(url, branch, p, base, a, tip(url, branch))
             next_native(url, branch, q, b, j, g, second, merged, checks, saved)

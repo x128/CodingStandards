@@ -10256,6 +10256,17 @@ for state, parents, same in (("MERGED", "base", True), ("OPEN", "base", True),
 # Reopening the checkout after a fast-forward must retain the pre-merge parent.
 with tempfile.TemporaryDirectory() as tmp:
     saved = Path(tmp) / "continuation"
+    for seen in (False, True, True):
+        stack.remember_checks(saved, "base", "upper", seen, "tracker")
+    for args in (("base", "upper", False, "tracker"), ("other", "upper", True, "tracker"),
+                 ("base", "renamed", True, "tracker"), ("base", "upper", True, "other")):
+        try:
+            stack.remember_checks(saved, *args)
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError("lost checks or changed inputs accepted")
+    assert json.loads(saved.read_text()) == ["base", "upper", True, "tracker"]
     for local in ("base", "first"):
         assert stack.recovery_parent(local, "first", "base", saved) == "base"
     saved.with_suffix(".joined").write_text(json.dumps(["first", "joined"]))
