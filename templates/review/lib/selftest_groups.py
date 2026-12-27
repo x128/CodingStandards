@@ -4,7 +4,6 @@ import fcntl
 import hashlib
 import os
 from pathlib import Path
-import platform
 import re
 import shutil
 import signal
@@ -15,6 +14,9 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "tools"))
+from selftest_context import context, receipt
+
 LIB = Path("templates/review/lib")
 SCRIPT = LIB / "selftest.sh"
 GROUPS = ("review", "publish", "setup", "update", "tools")
@@ -23,7 +25,8 @@ INPUTS = {
     "publish": ("tools/stand-ins/gh",),
     "setup": ("templates/review/project", "templates/agents", "update.sh"),
     "update": ("update.sh", ".githooks", "VERSION"),
-    "tools": ("tools/evals", "tools/merge.sh", "tools/scripts-key.sh", ".claude/hooks", "VERSION"),
+    "tools": ("tools/evals", "tools/merge.sh", "tools/scripts-key.sh",
+              "tools/selftest_context.py", ".claude/hooks", "VERSION"),
 }
 STOP = threading.Event()
 
@@ -147,20 +150,20 @@ def main():
     target = os.environ.get("SELFTEST_PASS")
     cache = (Path(target).parent if target else parent) / "groups"
     cache.mkdir(parents=True, exist_ok=True)
-    versions = [subprocess.check_output([tool, "--version"], text=True).splitlines()[0]
-                for tool in ("git", "bash", "jq")]
-    # common.sh selects skills by session only without an explicit provider.
-    implicit_codex = not os.getenv("EVAL_PROVIDER") and bool(os.getenv("CODEX_THREAD_ID"))
-    environment = repr((platform.platform(), sys.version, versions, implicit_codex, [
-        (key, os.getenv(key)) for key in ("PATH", "HOME", "LANG", "LC_ALL", "EVAL_PROVIDER",
-                                          "EVAL_FALLBACK", "CLAUDE_CONFIG_DIR")]))
+    environment = context()
     jobs = sections(pieces()[1])
     order = sorted(jobs, key=lambda group: (not (cache / (group + ".pending")).exists(),
                                             -len(jobs[group])))
     workers = min(8, max(3, (os.cpu_count() or 2) - 2))
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
         results = list(pool.map(lambda group: run(group, parent, cache, environment), order))
-    return 0 if all(results) and not STOP.is_set() else 1
+    if not results or not all(results) or STOP.is_set():
+        return 1
+    if target:
+        path = Path(target)
+        with path.open("a", encoding="ascii") as output:
+            print(receipt(path.name, environment), file=output)
+    return 0
 
 
 if __name__ == "__main__":
