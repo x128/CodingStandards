@@ -73,7 +73,9 @@ if __name__ == "__main__": main()
             self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], [name]), 1)
 
     def test_indirect_shared_writes_need_full_pass(self):
-        for statement in ('setattr(World, "qa", None)', 'delattr(World, "qa")'):
+        for statement in ('setattr(World, "qa", None)', 'delattr(World, "qa")',
+                          'type.__setattr__(World, "qa", None)', 'subprocess.os.environ.clear()',
+                          'shlex.os.environ.clear()', 'ast.sys.path.clear()'):
             header = "def failed_qa(world):"
             new = SOURCE.replace(header, header + "\n    " + statement)
             self.assertIsNone(self.plan(SOURCE, new))
@@ -460,6 +462,21 @@ if __name__ == "__main__": main()
 
 
 class Mutation(unittest.TestCase):
+    def test_opening_a_document_is_not_validation(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):
+            root = Path(tmp)
+            lib = root / "templates/review/lib"
+            lib.mkdir(parents=True)
+            (root / "AGENTS.md").write_text("Run `sample.sh --check`")
+            (lib / "sample.sh").write_text("case $1 in --check) ;; esac")
+            checker = root / "reader.py"
+            header = "def texts_name_what_is_there(world):"
+            checker.write_text(SOURCE.replace(header, header + """
+    Path(world.lib).parents[2].joinpath("AGENTS.md").read_text()
+    return"""))
+            issue = {"missing": (ways["TEXT_WAY"], "sample.sh", "--check", "--other")}
+            self.assertEqual(ways["prove"](tmp, issue, str(checker), shared=set()), ["missing"])
+
     def test_reference_probe_compares_documents_and_scripts(self):
         import subprocess
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):

@@ -42,8 +42,8 @@ def changed_ways(previous, candidate, ways):
                 if isinstance(node, ast.ImportFrom) and (node.level or node.module == "sys"):
                     return None
             if isinstance(node, ast.Attribute):
-                if node.attr in {"__dict__", "__globals__", "f_globals", "import_module",
-                                 "getmodule", "_getframe", "currentframe", "__getattribute__"}:
+                if node.attr.startswith("__") or node.attr in {
+                        "f_globals", "import_module", "getmodule", "_getframe", "currentframe"}:
                     return None
                 if node.attr in {"modules", "attrgetter", "methodcaller"}:
                     return None
@@ -133,15 +133,40 @@ def changed_ways(previous, candidate, ways):
             reached = (referenced(scope) & revision.keys()) - effects - tables
             effects.update(reached)
             pending.extend(reached)
+    imported = after | {alias.asname or alias.name.split(".")[0]
+                        for part in common if isinstance(part, (ast.Import, ast.ImportFrom))
+                        for alias in part.names}
+    parser_api = {
+        "re": {"M", "S", "escape", "findall", "finditer", "fullmatch", "match", "search",
+               "split", "sub", "subn"},
+        "shlex": {"join", "split"},
+        "ast": {"parse", "walk", "dump"} | {name for name, value in vars(ast).items()
+                                            if isinstance(value, type) and issubclass(value, ast.AST)},
+        "os": {"walk", "listdir", "stat", "getcwd"},
+    }
     for key in effects:
         for body in (left.get(key), right[key]):
             if body is None:
                 continue
-            paths = {part.value for part in ast.walk(body) if isinstance(part, ast.Attribute)
-                     and part.attr in {"path", "walk", "listdir", "stat", "getcwd"}
-                     and isinstance(part.value, ast.Name)
-                     and part.value.id == "os"}
-            if any(isinstance(part, ast.Name) and part.id in {"os", "sys"} and part not in paths
+            # Imported modules can expose other modules and shared state. Only
+            # direct reads through the parser and path APIs are confined here.
+            permitted = {call.func for call in ast.walk(body) if isinstance(call, ast.Call)
+                         and isinstance(call.func, ast.Name) and call.func.id == "Path"}
+            for node in ast.walk(body):
+                if not isinstance(node, ast.Attribute):
+                    continue
+                root = node
+                while isinstance(root, ast.Attribute):
+                    root = root.value
+                if not isinstance(root, ast.Name) or root.id not in imported:
+                    continue
+                if node.value is root and node.attr in parser_api.get(root.id, ()):
+                    permitted.add(root)
+                elif (root.id == "os" and isinstance(node.value, ast.Attribute)
+                      and node.value.value is root and node.value.attr == "path"
+                      and node.attr in {"join", "relpath", "dirname", "basename", "isfile", "exists"}):
+                    permitted.add(root)
+            if any(isinstance(part, ast.Name) and part.id in imported and part not in permitted
                    for part in ast.walk(body)):
                 return None
             reads = {call.func.value for call in ast.walk(body)

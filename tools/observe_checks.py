@@ -2,6 +2,7 @@
 from collections import Counter
 from pathlib import Path
 import json
+import os
 import runpy
 import sys
 import threading
@@ -25,13 +26,21 @@ def observe(script, arguments, receipt):
             return
         if event == "open":
             if isinstance(args[0], str) and args[0].endswith((".md", ".sh")) and args[1] in ("r", "rb"):
-                expected.read_source = True
+                expected.opened.add(os.path.abspath(args[0]))
         elif str(args[0]).endswith(".sh"):
             expected.ran_script = True
 
     sys.addaudithook(activity)
     base = runpy.run_path(str(Path(__file__).with_name("whole-way.py")))
     source_checks = base["SHELL_PROBES"] | base["TEXT_PROBES"]
+
+    def source_inputs(name, world):
+        lib = Path(world.lib)
+        if name in base["TEXT_PROBES"]:
+            return set(base["reference_texts"](str(lib.parents[2])))
+        excluded = base["STOP_EXCLUDED" if name == base["STOP_WAY"] else "NAMES_EXCLUDED"]
+        return {str(lib.parents[2] / "update.sh")} | {
+            str(path) for path in lib.glob("*.sh") if path.name not in excluded}
 
     def track(generator):
         def generate(world):
@@ -88,7 +97,8 @@ def observe(script, arguments, receipt):
             if check_merge:
                 before = args[0].merged_files()
             expected.active = name != "files"
-            expected.read_source = expected.ran_script = expected.asserted = False
+            expected.opened = set()
+            expected.ran_script = expected.asserted = False
             try:
                 result = fn(*args, **kwargs)
             except broken:
@@ -98,8 +108,11 @@ def observe(script, arguments, receipt):
                 expected.active = False
                 if name == "files":
                     expected.bisecting = False
-                elif not (expected.read_source if name in source_checks else expected.ran_script):
+                elif not (expected.opened if name in source_checks else expected.ran_script):
                     sys.exit(f"{name}: no source read or script execution for this check")
+            if name in source_checks:
+                if not args or source_inputs(name, args[0]) - expected.opened:
+                    sys.exit(f"{name}: required source inputs missing")
             # Scenario callbacks are synchronous assertions. A deferred computation
             # (including a generator or coroutine) has not performed its checks.
             if name != "files" and name not in source_checks and not expected.asserted:
