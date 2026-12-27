@@ -7143,11 +7143,38 @@ published_project origin
 printf 'skipped\n' >"$GH_STATE/checks"
 merged_change "skipped checks do not stop a merge" 0 "merged T-001"
 
+polling_publish() {
+  local name="$1" expected_exit="$2" expected_line="$3"; shift 3
+  set -- "$LIB_DIR/publish.sh" --task-file .review/task.json "$@"
+  # Limit real time too, even if a defect removes sleep from the polling loop.
+  local BASH_ENV="$WORK/poll-clock"
+  export BASH_ENV
+  set -- python3 -c 'import os, signal, sys; signal.alarm(300); os.execv(sys.argv[1], sys.argv[1:])' "$@"
+  "$@" >"$WORK/publish.log" 2>&1
+  check "$name" "$expected_exit" "$expected_line" $? "$WORK/publish.log"
+}
+
+# The stand-in advances on each query. Advance time on each sleep too, so a
+# loaded test host cannot spend the whole polling budget reading the first reply.
+cat >"$WORK/poll-clock" <<'CLOCK'
+unset BASH_ENV SECONDS
+SECONDS=0
+sleep() {
+  case "$1" in ''|0|*[!0-9]*) exit 98 ;; esac
+  SECONDS=$((SECONDS + $1))
+  printf '%s\n' "$SECONDS" >>"$GH_STATE/polls"
+}
+CLOCK
+
 published_project origin
 printf 'none\npending\n' >"$GH_STATE/checks"
-merged_change "checks still pending after CHECKS_WAIT stop the merge" 5 \
-  "checks are pending" CHECKS_WAIT=3
+reviewed_pull_request merge CHECKS_WAIT=3
+polling_publish "checks still pending after CHECKS_WAIT stop the merge" 5 \
+  "checks are pending" --merge
 holds "a merge never beats the checks to it" not gh_called "pr merge"
+holds "polling stops at the deadline" gh_count_is "pr checks" 3
+holds "the retries used the configured budget" awk 'NR > 1 && last >= 3 { exit 1 }
+  { last = $1 } END { if (last < 3) exit 1 }' "$GH_STATE/polls"
 
 published_project origin
 printf 'slow-empty\npending\n' >"$GH_STATE/checks"
@@ -7174,8 +7201,10 @@ holds "one fresh lookup follows the second answer" gh_count_is "pr checks" 3
 
 published_project origin
 printf 'none\npending\npassed\n' >"$GH_STATE/checks"
-merged_change "checks that appear and finish within CHECKS_WAIT merge in one run" 0 \
-  "merged T-001" CHECKS_WAIT=5
+reviewed_pull_request merge CHECKS_WAIT=5
+polling_publish "checks that appear and finish within CHECKS_WAIT merge in one run" 0 \
+  "merged T-001" --merge
+holds "it waited through both states" gh_count_is "pr checks" 3
 
 published_project origin
 printf 'none\nnone\npassed\n' >"$GH_STATE/checks"
@@ -7183,7 +7212,7 @@ printf 'THRESHOLD=major\nASK_AFTER_RUNS=100\nLANDING=merge\n' >.review/land.conf
 pr_work
 step "the landing of the work" "$WORK/land.log" "$LIB_DIR/land.sh" --task-file .review/task.json
 pr_review_quietly && qa_checked
-publish "a land.conf with no CHECKS_WAIT still gives checks time to appear" 0 "merged T-001" \
+polling_publish "a land.conf with no CHECKS_WAIT still gives checks time to appear" 0 "merged T-001" \
   --merge
 holds "it asked until they did" gh_count_is "pr checks" 3
 
@@ -7484,8 +7513,9 @@ publish "a repository with no checks is still told from one that cannot be read"
 
 published_project origin
 printf 'unread\npassed\n' >"$GH_STATE/checks"
-merged_change "checks that could not be read at first are asked for again within CHECKS_WAIT" 0 \
-  "merged T-001" CHECKS_WAIT=5
+reviewed_pull_request merge CHECKS_WAIT=5
+polling_publish "checks that could not be read at first are asked for again within CHECKS_WAIT" 0 \
+  "merged T-001" --merge
 holds "it asked until gh answered" gh_count_is "pr checks" 2
 
 # ---- the end of a merge ----------------------------------------------------
@@ -10135,7 +10165,7 @@ if [ -x "$guard" ]; then
   ( git init -q --bare merged.git && git clone -q merged.git base-copy 2>/dev/null && cd base-copy \
     && git checkout -q -b master && mkdir -p tools templates/review/lib .claude \
     && echo 1.0.0 >VERSION \
-    && cp "$lib/../../../tools/"{merge.sh,scripts-key.sh,promised.sh,release-version.py} tools/ \
+    && cp "$lib/../../../tools/"{merge.sh,scripts-key.sh,stack.py,preflight.py,promised.sh,release-version.py} tools/ \
     && printf 'import os, sys\nsys.exit(os.path.exists(os.environ["GH_DOES"] + "/uneven"))\n' \
       >tools/whole-way.py \
     && printf '#!/bin/sh\necho "$@" >"$GH_DOES/closed"\n' >templates/review/lib/standards-issue.sh \
@@ -10151,15 +10181,27 @@ if [ -x "$guard" ]; then
 #!/usr/bin/env bash
 case "$*" in
   *headRefOid*) printf '%s\tmaster\n' "$(git rev-parse origin/change)" ;;
+  "pr view change --json url -q .url"|"pr view "*/pull/5" --json url -q .url")
+    echo "$(git remote get-url origin)/pull/5" ;;
+  *nameWithOwner*) echo example/project ;;
   "repo view"*) git remote get-url origin ;;
   "release view"*) echo v1.0.0 ;;
+  "api repos/example/project/pulls/5")
+    printf '{"number":5,"head":{"sha":"%s"},"base":{"ref":"master","sha":"%s"},"state":"open","draft":false,"merged":false}\n' \
+      "$(git rev-parse origin/change)" "$(git rev-parse origin/master)" ;;
+  "api repos/example/project/stacks?pull_request=5") echo '[]' ;;
   "pr merge"*) echo "$@" >"$GH_DOES/merged" ;;
-  *mergeCommit*) git rev-parse origin/change ;;
+  *mergeCommit*)
+    # An unrelated commit reached the base while this standalone PR was merging.
+    commit() { git --git-dir=../merged.git -c user.name=t -c user.email=t@t commit-tree "$@"; }
+    parent="$(commit 'master^{tree}' -p master -m intervening)" || exit 1
+    commit 'change^{tree}' -p "$parent" -m merged ;;
+
 esac
 EOF
   chmod +x gh-merge/gh
   merges() {
-    GH_DOES="$PWD/gh-does" PATH="$PWD/gh-merge:$PATH" "$base_copy/tools/merge.sh" 5 7 result.md \
+    GH_DOES="$PWD/gh-does" PATH="$PWD/gh-merge:$PATH" "$base_copy/tools/merge.sh" "${1:-5}" 7 result.md \
       >merge.log 2>&1
   }
   kept_for() { # kept_for unseen|selftest: the pass of the change as it is
@@ -10171,6 +10213,10 @@ EOF
   }
   merges
   check "nothing is merged that the unseen cases did not pass" 1 "unseen.py" $? merge.log
+  merges change
+  check "the branch reaches the same checks" 1 "unseen.py" $? merge.log
+  merges "$(git -C "$base_copy" remote get-url origin)/pull/5"
+  check "the PR URL reaches the same checks" 1 "unseen.py" $? merge.log
   kept_for unseen; merges
   check "nor whose scripts did not pass this test" 1 "selftest.sh" $? merge.log
   kept_for selftest; touch gh-does/uneven; merges
@@ -10188,6 +10234,159 @@ EOF
     && git checkout -q master ) >/dev/null 2>&1
   merges
   check "and a change made after it passes anew" 1 "unseen.py" $? merge.log
+  PYTHONPATH="$base_copy/tools" python3 -B - <<'PYTHON' || fail_setup "stack merge"
+import json, subprocess, tempfile
+from pathlib import Path
+from unittest.mock import patch
+import stack
+
+for case in ("success", "failed", "lost", "below", "changed", "moved", "conflict", "foreign", "concurrent",
+             "queued", "queued-late", "queued-moved", "queued-timeout"):
+    with tempfile.TemporaryDirectory() as folder:
+        pr = dict(number=5, state="open", merged=False, draft=False, base=dict(ref="main", sha="b"),
+                  head=dict(sha="h", repo=dict(full_name="a/b")))
+        writes, reads = [], []
+        def read(*args):
+            if args[0] == "git":
+                return folder
+            path = args[2].split("/")[-1]
+            if path == "5":
+                if writes and case.startswith("queued"):
+                    reads.append(1)
+                    if case == "queued-moved":
+                        pr["head"]["sha"] = "other"
+                    elif len(reads) >= 3 and case != "queued-timeout":
+                        pr["merged"] = True
+                return json.dumps(pr)
+            if path.startswith("stacks?"):
+                return '[{"open":true,"number":6}]'
+            if path == "6":
+                rows = [pr]
+                if case == "below":
+                    rows.insert(0, dict(number=4, state="open"))
+                if case == "changed":
+                    pr["head"]["sha"] = "other"
+                snapshot = json.dumps(dict(open=True, base=pr["base"], pull_requests=rows))
+                if case == "moved":
+                    pr["base"]["ref"] = "elsewhere"
+                return snapshot
+            assert path == "ticket" and writes
+            if case == "queued-late":
+                return json.dumps(dict(status="enqueued"))
+            pr["merged"] = case in ("success", "conflict", "concurrent")
+            return json.dumps(dict(status="merged" if pr["merged"] else "failed"))
+        def send(args, **kw):
+            assert args[2].endswith("/merge-async") and "sha=h" in args and "bypass_rules=false" in args
+            writes.append(args)
+            if case in ("queued", "queued-timeout", "queued-moved"):
+                return subprocess.CompletedProcess(args, 0, '{"status":"enqueued"}')
+            if case == "lost":
+                pr["merged"] = True
+                raise OSError
+            pending = dict(status="pending", details=dict(uuid="ticket", expected_head_sha="h"))
+            if case in ("conflict", "foreign"):
+                pending["details"].update(merge_method="squash", bypass_rules=case == "foreign",
+                                          merge_action="default")
+                return subprocess.CompletedProcess(args, 1, json.dumps(pending), "gh: error (HTTP 409)")
+            if case == "concurrent":
+                try:
+                    stack.merge_pr("5", "h", "b", "a/b", "main")
+                except SystemExit as error:
+                    assert "Another process" in str(error)
+                else:
+                    raise AssertionError("second submitter admitted")
+            return subprocess.CompletedProcess(args, 0, json.dumps(pending))
+        with patch.object(stack, "output", read), patch.object(subprocess, "run", send), \
+                patch.object(stack.time, "sleep"):
+            try:
+                stack.merge_pr("5", "h", "b", "a/b", "main")
+            except SystemExit:
+                assert case in ("failed", "below", "changed", "moved", "foreign", "queued-moved", "queued-timeout")
+            else:
+                assert case in ("success", "lost", "conflict", "concurrent", "queued", "queued-late") and pr["merged"]
+            if case == "queued-timeout":
+                assert not pr["merged"]
+                case = "queued"
+                reads.clear()
+                stack.merge_pr("5", "h", "b", "a/b", "main")
+                assert pr["merged"]
+            assert len(writes) == int(case not in ("below", "changed", "moved"))
+
+# Later steps may wait above the pair, but none may be inserted between them.
+for memberships, sequence in (((7, 7), [1, 2, 3]), ((7, 7), [1, 3, 2]), ((7, 8), [1, 2])):
+    steps = [dict(number=n, state="open", head=dict(ref=str(n), sha=str(n)),
+                  base=dict(ref=str(n-1), sha=str(n-1))) for n in sequence]
+    data = dict(number=7, open=True, base=dict(ref="0"), pull_requests=steps)
+    with patch.object(stack, "native_stack", side_effect=memberships), \
+            patch.object(stack, "output", return_value=json.dumps(data)):
+        expected = memberships == (7, 7) and sequence[:2] == [1, 2]
+        try:
+            pair = stack.native_pair("a/b", "0", "0", ("1", "1", "1"), ("2", "2", "2"))
+        except SystemExit:
+            assert not expected
+        else:
+            assert expected and pair == 7
+
+# A late result must identify the checked head and its exact squash.
+for state, parents, same in (("MERGED", "base", True), ("OPEN", "base", True),
+                             ("MERGED", "base extra", True), ("MERGED", "base", False)):
+    answer = dict(state=state, headRefOid="reviewed", baseRefName="main",
+                  mergeCommit={"oid": "merged"})
+    with patch.object(stack, "output", side_effect=[json.dumps(answer), parents]), \
+            patch.object(subprocess, "run"), \
+            patch.object(stack, "tree", side_effect=["tree", "tree" if same else "changed"]):
+        expected = state == "MERGED" and parents == "base" and same
+        try:
+            result = stack.confirmed_squash("remote", "main", "5", "base", "reviewed", "merged")
+        except SystemExit:
+            assert not expected
+        else:
+            assert expected and result == "merged"
+
+# Reopening the checkout after a fast-forward must retain the pre-merge parent.
+with tempfile.TemporaryDirectory() as tmp:
+    saved = Path(tmp) / "continuation"
+    for seen in (False, True, True):
+        stack.remember_checks(saved, "base", "upper", seen, "tracker")
+    for args in (("base", "upper", False, "tracker"), ("other", "upper", True, "tracker"),
+                 ("base", "renamed", True, "tracker"), ("base", "upper", True, "other")):
+        try:
+            stack.remember_checks(saved, *args)
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError("lost checks or changed inputs accepted")
+    assert json.loads(saved.read_text()) == ["base", "upper", True, "tracker"]
+    for local in ("base", "first"):
+        assert stack.recovery_parent(local, "first", "base", saved) == "base"
+    saved.with_suffix(".joined").write_text(json.dumps(["first", "joined"]))
+    for local in ("base", "first", "second"):
+        assert stack.recovery_parent(local, "second", "base", saved) == "base"
+    try:
+        stack.recovery_parent("unrelated", "second", "base", saved)
+    except SystemExit:
+        pass
+    else:
+        raise AssertionError("unrelated local checkout accepted")
+
+def rebased(*args):
+    if args[0] == "gh":
+        return '{"headRefOid":"new","baseRefName":"main"}'
+    assert args == ("git", "merge-base", "merged", "new")
+    return ancestor
+
+with patch.object(stack, "output", rebased), \
+        patch.object(subprocess, "run"), patch.object(stack, "rev", return_value="middle"), \
+        patch.object(stack, "pull", return_value=("branch", True)), patch.object(stack, "tree") as tree:
+    for ancestor, same in (("merged", True), ("merged", False), ("unrelated", True)):
+        tree.side_effect = ["reviewed", "reviewed" if same else "other"]
+        try:
+            new = stack.retargeted("remote", "6", "main", "branch", "old", "merged", True)
+        except SystemExit:
+            assert not same or ancestor != "merged"
+        else:
+            assert same and ancestor == "merged" and new == "new"
+PYTHON
   holds "cases that stay wrong, a gain of none and a broken neighbour fail" python3 -c "
 import sys; sys.path.insert(0, '$lib/../../../tools/evals'); from unseen import judge
 one = lambda *c: [(n, b == '1', a == '1') for n, (b, a) in zip(

@@ -23,8 +23,9 @@ INPUTS = {
     "publish": ("tools/stand-ins/gh",),
     "setup": ("templates/review/project", "templates/agents", "update.sh"),
     "update": ("update.sh", ".githooks", "VERSION"),
-    "tools": ("tools/evals", "tools/merge.sh", "tools/scripts-key.sh", "tools/promised.sh",
-              "tools/release-version.py", ".claude/hooks", "VERSION"),
+    "tools": ("tools/evals", "tools/merge.sh", "tools/stack.py", "tools/preflight.py",
+              "tools/scripts-key.sh", "tools/promised.sh", "tools/release-version.py",
+              ".claude/hooks", "VERSION"),
 }
 STOP = threading.Event()
 
