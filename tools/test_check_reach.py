@@ -196,6 +196,56 @@ def no_review(world):""").replace("def failed_qa(world):",
         self.assertIsNone(self.plan(old, new))
         self.assertIsNone(self.plan(new, old))
 
+    def test_scenario_command_can_affect_other_workers(self):
+        intro = "def failed_qa(world):"
+        changed = SOURCE.replace(intro, intro + '\n    world.shell("touch /tmp/shared-marker")')
+        self.assertIsNone(self.plan(SOURCE, changed))
+        self.assertIsNone(self.plan(changed, SOURCE))
+
+    def test_partial_nested_scenario_is_not_a_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, "checker.py")
+            step = Path(tmp, "step.sh")
+            step.write_text("#!/bin/sh\nexit 0\n")
+            step.chmod(0o700)
+            script.write_text(f"""import subprocess
+def goes(step, result): assert result[0] == 0
+def level():
+    def way(world):
+        done = subprocess.run([{str(step)!r}])
+        goes("the landing", (done.returncode, ""))
+    return way
+WAYS = {{"the level pr": level()}}
+def halved(): return []
+def main(): WAYS["the level pr"](None)
+if __name__ == "__main__": main()
+""")
+            self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], ["the level pr"]), 1)
+
+            # The original factory has a legitimate early return for the off mode.
+            # Exercise both paths without invoking a project or a remote.
+            factory = SOURCE[SOURCE.index("def level("):SOURCE.index("STOP_EXCLUDED =")]
+            script.write_text(f"""import subprocess
+from unittest.mock import Mock
+def goes(step, result): assert result[0] == 0
+NAMES = ("a", "b", "c")
+{factory}
+world = Mock(remote_branch="origin/main")
+world.git.return_value = "same"
+world.tree.side_effect = lambda: {{"PLAN.md": "plan"}}
+world.files.return_value = {{}}
+def run(*args):
+    return subprocess.run([{str(step)!r}]).returncode, ""
+world.land = world.check_work = world.step = run
+WAYS = {{"the level pr": level("pr"), "the level off": level("off")}}
+def halved(): return []
+def main():
+    for check in WAYS.values(): check(world)
+if __name__ == "__main__": main()
+""")
+            self.assertEqual(ways["run_candidate"]([sys.executable, str(script)],
+                                                   ["the level off", "the level pr"]), 0)
+
     def test_isolated_function(self):
         new = SOURCE.replace('def failed_qa(world):', 'def failed_qa(world):\n    raise Broken("new")')
         self.assertEqual(self.plan(SOURCE, new), ['stops: failed /qa'])
@@ -511,6 +561,21 @@ class Mutation(unittest.TestCase):
             checker.write_text(SOURCE.replace(header, header + """
     Path(world.lib).parents[2].joinpath("AGENTS.md").read_text()
     return"""))
+            issue = {"missing": (ways["TEXT_WAY"], "sample.sh", "--check", "--other")}
+            self.assertEqual(ways["prove"](tmp, issue, str(checker), shared=set()), ["missing"])
+
+    def test_unrelated_failure_cannot_detect_a_mutation(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):
+            root = Path(tmp)
+            lib = root / "templates/review/lib"
+            lib.mkdir(parents=True)
+            (root / "AGENTS.md").write_text("Run `sample.sh --check`")
+            (lib / "sample.sh").write_text("case $1 in --check) ;; esac")
+            checker = root / "reader.py"
+            header = "def texts_name_what_is_there(world):"
+            checker.write_text(SOURCE.replace(header, header + """
+    Path(world.lib).parents[2].joinpath("AGENTS.md").read_text()
+    raise Broken("unrelated")"""))
             issue = {"missing": (ways["TEXT_WAY"], "sample.sh", "--check", "--other")}
             self.assertEqual(ways["prove"](tmp, issue, str(checker), shared=set()), ["missing"])
 

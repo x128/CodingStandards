@@ -145,6 +145,27 @@ def changed_ways(previous, candidate, ways):
             reached = (refs & revision.keys()) - effects - tables
             effects.update(reached)
             pending.extend(reached)
+    # Scenario objects expose commands with effects outside their own worktree.
+    # An indirect reference can escape too. Compare uses in both directions.
+    scenarios = {fn.__name__ for fn in ways.values()}
+    methods = {method.name for cls in common if isinstance(cls, ast.ClassDef)
+               for method in cls.body if isinstance(method, ast.FunctionDef)}
+
+    def interactions(fn):
+        if not fn:
+            return []
+        params = fn.args.posonlyargs + fn.args.args
+        inputs = {arg.arg for arg in params} if fn.name in scenarios else set()
+        return [ast.dump(stmt) for stmt in fn.body if any(
+            (isinstance(n, ast.Name) and n.id in inputs) or
+            (isinstance(n, ast.Attribute) and n.attr in methods) for n in ast.walk(stmt))]
+
+    for key in effects:
+        if interactions(left.get(key)) != interactions(right.get(key)):
+            return None
+        if any(isinstance(n, ast.Attribute) and n.attr in {"shell", "git", "step"}
+               for fn in (left.get(key), right.get(key)) if fn for n in ast.walk(fn)):
+            return None
     imported = after | {alias.asname or alias.name.split(".")[0]
                         for part in common if isinstance(part, (ast.Import, ast.ImportFrom))
                         for alias in part.names}

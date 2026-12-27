@@ -76,14 +76,16 @@ def observe(script, arguments, receipt):
     def guards(fn):
         return Counter(ast.dump(stmt) for stmt in fn.body
                        if isinstance(stmt, ast.Assert) or isinstance(stmt, ast.If)
-                       and any(isinstance(n, ast.Raise) for n in ast.walk(stmt)))
+                       and any(isinstance(n, (ast.Raise, ast.Return)) or
+                               isinstance(n, ast.Call) and getattr(n.func, "id", None) in ("goes", "stopped")
+                               for n in ast.walk(stmt)))
 
-    candidate = {fn.lineno: fn for fn in ast.parse(Path(script).read_bytes()).body
+    candidate = {fn.lineno: fn for fn in ast.walk(ast.parse(Path(script).read_bytes()))
                  if isinstance(fn, ast.FunctionDef)}
     required = {}
     conditions = {}
     source = ast.parse(Path(__file__).with_name("whole-way.py").read_bytes())
-    for fn in source.body:
+    for fn in ast.walk(source):
         if not isinstance(fn, ast.FunctionDef):
             continue
         steps = Counter()
@@ -96,8 +98,8 @@ def observe(script, arguments, receipt):
                 label = call.args[int(key == "stopped")]
                 if isinstance(label, ast.Constant):
                     steps[key, label.value] += 1
-        required[fn.name] = steps
-        conditions[fn.name] = guards(fn)
+        required[fn.lineno] = steps
+        conditions[fn.lineno] = guards(fn), sum(isinstance(n, ast.Return) for n in ast.walk(fn))
 
     def assertion(key, check):
         def verify(*args, **kwargs):
@@ -135,6 +137,12 @@ def observe(script, arguments, receipt):
             try:
                 result = fn(*args, **kwargs)
             except broken:
+                # A source check may legitimately stop on the first broken script.
+                # It must at least have reached the file changed by this probe.
+                if name in source_checks:
+                    target = os.environ.get("STANDARDS_PROBE_TARGET")
+                    if not target or os.path.abspath(Path(args[0].lib) / target) not in expected.opened:
+                        sys.exit(f"{name}: failure before reading the injected fault")
                 failures.append(name)
                 raise
             finally:
@@ -151,12 +159,15 @@ def observe(script, arguments, receipt):
             if name != "files" and name not in source_checks and not expected.asserted:
                 sys.exit(f"{name}: no outcome checked")
             original = base["WAYS"].get(name)
-            if original and required.get(original.__name__, Counter()) - expected.asserted:
-                sys.exit(f"{name}: required scenario steps missing")
-            if original and name not in source_checks and conditions.get(original.__name__):
+            if original and name not in source_checks:
+                # Factory callbacks can share a name while implementing different checks.
+                line = original.__code__.co_firstlineno
+                if required.get(line, Counter()) - expected.asserted:
+                    sys.exit(f"{name}: required scenario steps missing")
+                checks, returns = conditions.get(line, (Counter(), 0))
                 definition = candidate.get(getattr(getattr(fn, "__code__", None), "co_firstlineno", None))
-                if (not definition or conditions[original.__name__] - guards(definition)
-                        or any(isinstance(n, ast.Return) for n in ast.walk(definition))):
+                if checks and (not definition or checks - guards(definition)
+                        or sum(isinstance(n, ast.Return) for n in ast.walk(definition)) > returns):
                     sys.exit(f"{name}: required postconditions missing or skipped")
             if name != "files" and result is not None:
                 failures.append(name)

@@ -1356,7 +1356,7 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
                 return "its text is not in the scripts any more: renew it in tools/faults.py"
             options = ["--only", way, "--quick"]
         command = [sys.executable, check, "--standards", copy, *options]
-        if run_candidate(command, [way], fd):
+        if run_candidate(command, [way], fd, script):
             return f"not seen on: {way}"
         if key is not None:
             shared.add(key)
@@ -1414,14 +1414,15 @@ def changed_ways(previous, candidate, ways):
     return planner["changed_ways"](previous, candidate, ways)
 
 
-def run_candidate(command, expected, probe_fd=None):
+def run_candidate(command, expected, probe_fd=None, target=""):
     """The base counts actual completed callbacks, independently of printed lines."""
     with tempfile.TemporaryDirectory() as tmp:
         receipt = Path(tmp, "completed.json")
         observer = Path(__file__).with_name("observe_checks.py").resolve()
         probe = probe_fd is not None
         options = dict(capture_output=True, text=True, pass_fds=(probe_fd,),
-                       env=dict(os.environ, STANDARDS_PROBE_FD=str(probe_fd))) if probe else {}
+                       env=dict(os.environ, STANDARDS_PROBE_FD=str(probe_fd),
+                                STANDARDS_PROBE_TARGET=target)) if probe else {}
         result = subprocess.run([command[0], "-B", observer, receipt, *command[1:]], **options)
         if probe and result.stderr:
             print(result.stderr[-300:], file=sys.stderr, flush=True)
