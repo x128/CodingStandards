@@ -818,8 +818,9 @@ def manual(action, platform, filename, key, avd, locking, *args):
                 # extend this holder, but cannot transfer the reply to its successor.
                 if locking == "platform":
                     latest = json.loads((home / (platform + ".lock/holder")).read_text())
-                    until = latest["until"]
-                    if latest != dict(held, until=until):
+                    until = latest.get("until")
+                    if (type(until) not in (int, float) or not held["until"] <= until < float("inf")
+                            or latest != dict(held, until=until)):
                         raise LeaseEnded("platform holder changed during device verification")
                 if json.loads(record.read_text()) != data:
                     raise LeaseEnded("launch record changed during device verification")

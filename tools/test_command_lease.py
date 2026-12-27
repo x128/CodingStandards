@@ -20,6 +20,9 @@ class Commands(unittest.TestCase):
         env = patch.dict(os.environ, {"DEVICE_LOCK_DIR": tmp.name, "CODEX_SESSION_ID": "one"}, clear=True)
         env.start()
         self.addCleanup(env.stop)
+        cwd = patch("pathlib.Path.cwd", return_value=self.root)
+        cwd.start()
+        self.addCleanup(cwd.stop)
         self.holder = self.root / "ios.lock/holder"
         self.holder.parent.mkdir()
         self.now = 100
@@ -255,9 +258,10 @@ time.sleep(2)
             launch = {"boot": "first", "tag": "original"}
             ios = ("runtime", dict(state="Booted", lastBootedAt="first"))
             proof = launch if platform == "android" else sim.ios_identity(ios)
-            saved = dict(root=sim.root, checkout=self.entry["checkout"], lease=lease,
+            saved = dict(root=str(self.root), checkout=self.entry["checkout"], lease=lease,
                          devices=[key], proof={key: proof})
-            for change in ("valid", "expiry", "transfer", "reboot", "renewal", "replacement", "handoff"):
+            for change in ("valid", "expiry", "transfer", "reboot", "renewal", "replacement", "handoff",
+                           "invalid deadline"):
                 record.write_text(json.dumps(saved))
                 with self.subTest(platform=platform, change=change):
                     holder.write_text(json.dumps(self.entry))
@@ -267,6 +271,9 @@ time.sleep(2)
                             self.now = self.entry["until"]
                         if change == "renewal":
                             holder.write_text(json.dumps(dict(self.entry, until=180)))
+                            self.now = 140
+                        if change == "invalid deadline":
+                            holder.write_text(json.dumps(dict(self.entry, until=None)))
                             self.now = 140
                         if change == "handoff":
                             record.write_text(json.dumps(dict(saved, devices=[], proof={})))
@@ -278,7 +285,8 @@ time.sleep(2)
                         if platform == "android":
                             return dict(launch, boot=stamp)
                         return {key: (ios[0], dict(ios[1], lastBootedAt=stamp))}
-                    with patch.multiple(sim, home=self.root, registry=self.root / "simulators.json",
+                    with patch.multiple(sim, home=self.root, root=str(self.root),
+                                        registry=self.root / "simulators.json",
                                         android_launch=reply, device_inventory=reply), \
                             patch.object(sim, "checkout_identity", return_value=self.entry["checkout"]), \
                             patch("time.time", side_effect=lambda: self.now), \
