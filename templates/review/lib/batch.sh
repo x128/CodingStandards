@@ -50,13 +50,14 @@ case "${1:-}" in
   check-stack)
     number=${2:-}
     through=null
-    if [[ ${3:-} == --through && ${4:-} =~ ^[1-9][0-9]*$ && $# -ge 5 ]]; then
+    if [[ ${3:-} == --through && ${4:-} =~ ^[1-9][0-9]*$ && $# -ge 6 ]]; then
       through=$4
-      shift 4
+      prefix=$5
+      shift 5
     elif [[ $# -ge 4 && $3 != --through ]]; then
       shift 2
     else
-      echo "Use batch.sh check-stack <number> [--through <last-PR>] <member-worktree> ..." >&2
+      echo "Use batch.sh check-stack <number> [--through <last-PR> <tested-copy>] <member-worktree> ..." >&2
       exit 1
     fi
     [[ $number =~ ^[1-9][0-9]*$ ]] || exit 1
@@ -80,11 +81,41 @@ case "${1:-}" in
       complete=$identity
       index=$((index+1))
     done
+    if [ "$through" != null ]; then
+      head=$(jq -er --argjson n "$#" '.heads[$n-1]' <<<"$complete")
+      tree=$(git rev-parse --verify "$head^{tree}")
+      "$LIB_DIR/batch.sh" check-prefix "$prefix" "$group" "$#" "$tree" >&2
+    fi
     # Re-read the complete stack after the last PR check. A stale local receipt is insufficient.
     live=$("$LIB_DIR/batch.sh" verify-stack "$number" --member "$1")
     jq -ce --argjson expected "$complete" --argjson count "$#" '
       .shared_build | del(.task,.index,.start,.target) | select(. == $expected)
       | .heads = .heads[:$count] | .numbers = .numbers[:$count]' <<<"$live"
+    exit 0 ;;
+  check-prefix)
+    # A later fix may hide a failure in an earlier PR. Accept an existing direct
+    # run on the shorter tree, never the receipt inherited from the whole stack.
+    group_task=$3/.review/current-task.json
+    from=$(jq -er .base "$group_task")
+    cd "$2"
+    task=$(abspath .review/current-task.json)
+    jq -e --slurpfile group "$group_task" --argjson n "$4" '
+      $group[0] as $g | ($n < ($g.members | length)) and
+      (if $n == 1 then . == $g.members[0].task
+       else .base == $g.base and .members == $g.members[:$n] end)' "$task" >/dev/null ||
+      { echo "Check the selected tasks together from the same base." >&2; exit 1; }
+    id=$(jq -er .id "$task")
+    run=$(autotests_run_of "$id") || run=""
+    if [ -z "$run" ] || ! jq -e '.status != "shared" and .shared_build == null' \
+        "$(run_e2e_record "$run")" >/dev/null; then
+      echo "Run autotests.sh on the selected tasks in $PWD before merging." >&2; exit 1
+    fi
+    lack=$(autotests_lack "$run" "$task" "$from")
+    [ -z "$lack" ] || { echo "Cannot deliver $id: $lack" >&2; exit 1; }
+    actual=$(git rev-parse --verify 'HEAD^{tree}')
+    changed=$(git status --porcelain)
+    [[ $actual == "$5" && -z $changed ]] ||
+      { echo "The tested copy must match the selected PRs exactly." >&2; exit 1; }
     exit 0 ;;
   verify-stack)
     [[ ( $# == 2 || ( $# == 4 && $3 == --member && -d $4 ) ) && ${2:-} =~ ^[1-9][0-9]*$ ]] || {

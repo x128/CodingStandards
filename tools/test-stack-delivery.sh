@@ -11,7 +11,7 @@ mkdir bin A B
 cat >batch.sh <<'CHECK'
 #!/bin/bash
 set -eu
-if [ "$1" = check-stack ]; then exec "$WORK/deliver.sh" "$@"; fi
+if [[ $1 == check-stack || $1 == check-prefix ]]; then exec "$WORK/deliver.sh" "$@"; fi
 test "$*" = "verify-stack 1 --member A" || exit 99
 jq -cn --arg a "$A" --arg b "${replacement:-$B}" --arg g "$WORK" \
   '{shared_build:{repository:"example/example",stack:"1",group:$g,heads:[$a,$b],numbers:[1,2]}}'
@@ -52,7 +52,29 @@ printf '#!/bin/sh\nexit 0\n' >bin/sleep
 chmod +x batch.sh publish.sh bin/*
 export WORK=$PWD PATH="$PWD/bin:$PATH"
 test "$(command -v gh)" = "$PWD/bin/gh"
-export A=$(printf 'a%.0s' {1..40}) B=$(printf 'b%.0s' {1..40})
+git init -q
+git config user.name Test
+git config user.email tests@example.invalid
+echo first >file
+git add file
+git commit -qm first
+export A=$(git rev-parse HEAD)
+git worktree add -q --detach tested "$A"
+mkdir -p .review tested/.review
+echo '.review/' >tested/.gitignore
+mv tested/.gitignore .git/info/exclude
+echo '{"base":"start","members":[{"task":{"id":"a"}},{"task":{"id":"b"}}]}' >.review/current-task.json
+echo '{"id":"a"}' >tested/.review/current-task.json
+echo '{"status":"pass"}' >tested/.review/result
+cat >>common.sh <<'STUB'
+autotests_run_of(){ test "$1" = a && echo .review; }
+run_e2e_record(){ echo "$1/result"; }
+autotests_lack(){
+  test "$3" = start && test "$2" = "$WORK/tested/.review/current-task.json" || exit 99
+  echo "${failure:-}"
+}
+STUB
+export B=$(printf 'b%.0s' {1..40})
 check(){
   : >calls
   code=0
@@ -71,7 +93,7 @@ check unknown 75
 # A ready bottom member may land without the blocked top. The entire stack must still match.
 : >reviewed
 : >calls
-reject=B ./deliver.sh merge-stack 1 --through 1 A >result
+reject=B ./deliver.sh merge-stack 1 --through 1 tested A >result
 test "$(cat reviewed)" = A
 grep -q 'merged through PR #1' result
 grep -q '/pulls/1/merge-async' calls
@@ -82,10 +104,23 @@ refuse() {
   test ! -s calls
 }
 refuse A
-refuse --through 1 B
-refuse --through 2 A
-refuse --through 1 A B
-refuse --through 2 A A
-replacement=stale refuse --through 1 A
-reject=A refuse --through 1 A
+refuse --through 1 A
+failure=failed refuse --through 1 tested A
+echo '{"status":"shared"}' >tested/.review/result
+refuse --through 1 tested A
+echo '{"status":"pass"}' >tested/.review/result
+echo changed >>tested/file
+refuse --through 1 tested A
+git -C tested commit -qam changed
+refuse --through 1 tested A
+git -C tested checkout -q --detach "$A"
+echo '{"id":"b"}' >tested/.review/current-task.json
+refuse --through 1 tested A
+echo '{"id":"a"}' >tested/.review/current-task.json
+refuse --through 1 tested B
+refuse --through 2 tested A
+refuse --through 1 tested A B
+refuse --through 2 tested A A
+replacement=stale refuse --through 1 tested A
+reject=A refuse --through 1 tested A
 echo "Ready prefix accepted. Skips, mismatches, stale evidence and failed reviews rejected."

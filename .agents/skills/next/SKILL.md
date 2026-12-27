@@ -18,7 +18,7 @@ hooks:
 # Next Skill
 
 One task per agent. Build, run fast tests, test new behaviour end to end and review once. Retest
-each review fix alone. Merge ready tasks separately by default. Run full regression and `/qa` once
+each review fix alone. Merge ready tasks separately. Run full regression and `/qa` once
 after the last merge, even for one task. File defects. Route standards faults to `/reflect` while
 work continues. Change standards or delegate changes only on request.
 
@@ -73,7 +73,7 @@ Use scripts in `CodingStandards/templates/review/lib/`.
    then run `batch.sh verify-stack <number>`. In each PR run
    `autotests.sh --shared-stack <number> <group-worktree>`. Pass
    `--task-file .review/current-task.json` to both autotest commands. Review each PR. Recheck the
-   stack after any head or base changes. For a single joint PR check each member too. On failure run
+   stack after any head or base changes. On failure run
    `batch.sh route <case-id-or-path>`, test suspects alone and together, fix at source and rebuild.
    For a known minor fix, file a follow-up. For a critical fault return the responsible work. In a
    fresh copy from the same base run `batch.sh without <group-worktree> <task-id> ...`. Check the
@@ -108,7 +108,8 @@ Use scripts in `CodingStandards/templates/review/lib/`.
 9. **Merge** a single PR with `publish.sh --task-file .review/current-task.json --merge`. For shared
    checks at `LANDING=merge`, run `batch.sh merge-stack <number> <worktree> ...` from the group with
    every member in stack order. To land only the ready PRs at the bottom, put
-   `--through <last-PR>` after the stack number and list their worktrees in order from the base.
+   test just those tasks together as above. Reuse a passing run on that exact tree. Put
+   `--through <last-PR> <tested-copy>` after the stack number and list their worktrees in order.
    Check the remaining stack afresh. Confirm each merge before recording delivery. A queued stack still
    needs confirmation. At `LANDING=pr` use
    `publish.sh --task-file .review/current-task.json --check` on each PR and resume after the user
