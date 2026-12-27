@@ -40,6 +40,8 @@ def tree_key(root, paths, *settings, archive=False):
         recorded = stat.S_IFMT(mode) | (mode & stat.S_IXUSR) if archive else mode
         add(str(recorded).encode())
         if stat.S_ISLNK(mode):
+            if not archive and not path.resolve(strict=True).is_relative_to(root.resolve()):
+                raise ValueError(f"self-test link leaves the worker: {path}")
             add(os.fsencode(os.readlink(path)))
         elif stat.S_ISREG(mode):
             add(path.read_bytes())
