@@ -57,12 +57,19 @@ def sections(parts):
     return jobs
 
 
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate self-test declaration")
+    return fields
+
+
 def inputs(suite):
     manifest = Path("templates/review/selftest-inputs.json")
     source = ROOT / manifest
     if source.resolve(strict=True) != ROOT.resolve() / manifest or not source.is_file():
         raise ValueError("expected local self-test suite declarations")
-    declarations = json.loads(source.read_text())
+    declarations = json.loads(source.read_text(), object_pairs_hook=unique_fields)
     if set(declarations) != set(GROUPS):
         raise ValueError("invalid self-test suite declarations")
     entry = declarations[suite]

@@ -222,6 +222,15 @@ git init -q -b main && git -c user.email=test@example.com -c user.name=test comm
         check(groups.GROUPS, "second")
         check([], "second")
 
+    def test_ambiguous_declarations(self):
+        manifest = self.inputs.read_text()
+        for text in ('{"tools":{"files":["tools/missing"],"exclude":[]},' + manifest[1:],
+                     manifest.replace('"files":', '"files":["tools/missing"],"files":', 1),
+                     manifest.replace('"exclude":', '"exclude":["missing"],"exclude":', 1)):
+            self.inputs.write_text(text)
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                self.keys()
+
     def test_invalid_input(self):
         (self.tree / "untracked-by-outer-key").touch()
         for name in ("../outside", "/tmp/outside", "tools/missing", "untracked-by-outer-key"):
