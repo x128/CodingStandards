@@ -41,6 +41,13 @@ class Repeat(unittest.TestCase):
         new = new.replace('def to_merge(world):', 'def to_merge(world):\n    raise Broken("changed")')
         self.assertIsNone(self.plan(old, new))
 
+    def test_module_lookup_forces_full_repeat(self):
+        old = SOURCE.replace('def no_review(world):',
+                             'def no_review(world):\n    getattr(sys.modules.get(__name__), "to_merge")(world)')
+        new = old.replace('def failed_qa(world):', 'def failed_qa(world):\n    print(1)')
+        new = new.replace('def to_merge(world):', 'def to_merge(world):\n    raise Broken("changed")')
+        self.assertIsNone(self.plan(old, new))
+
     def test_shared_or_unknown(self):
         for old, replacement in [
             ('class World:', 'class World:\n    version = 2'),
@@ -100,6 +107,35 @@ class Repeat(unittest.TestCase):
                 with self.assertRaises(SystemExit) as result:
                     main()
                 self.assertEqual(result.exception.code, 0)
+
+
+class Mutation(unittest.TestCase):
+    def test_only_identical_detected_mutations_are_shared(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):
+            root = Path(tmp)
+            lib = root / "templates/review/lib"
+            lib.mkdir(parents=True)
+            (root / "update.sh").write_text("true")
+            (lib / "sample.sh").write_text("echo ok")
+            way = "one source of names"
+            shared = set()
+
+            def run(bad):
+                faults = {"example": (way, "sample.sh", "echo ok", bad)}
+                return ways["prove"](tmp, faults, shared=shared)
+
+            with patch("subprocess.run", wraps=subprocess.run) as called:
+                self.assertEqual(run("git diff --name-only"), [])
+                (root / "README.md").write_text("outside the probe")
+                self.assertEqual(run("git diff --name-only"), [])
+                self.assertEqual(called.call_count, 1)
+                (root / "update.sh").write_text("echo changed")
+                self.assertEqual(run("git diff --name-only"), [])
+                self.assertEqual(called.call_count, 2)
+                self.assertEqual(run("true"), ["example"])
+                self.assertEqual(run("true"), ["example"])
+                self.assertEqual(called.call_count, 4)
 
 
 class Resume(unittest.TestCase):

@@ -1216,11 +1216,27 @@ def broken(standards, folder, fault):
     return copy
 
 
-def prove(standards, faults, check=os.path.abspath(__file__), progress=None, phase="faults"):
+# These two preflight checks read only the top-level shell scripts and update.sh.
+# Run their injected faults on those exact inputs, with no synthetic project or git history.
+SHELL_PROBES = {key for key, fn in WAYS.items() if fn in (every_stop, one_source_of_names)}
+
+
+def shell_inputs(standards):
+    lib = Path(standards, "templates/review/lib")
+    paths = [Path(standards, "update.sh"), *sorted(lib.glob("*.sh"))]
+    if any(path.is_symlink() or not path.is_file() for path in paths):
+        return None
+    return tuple((str(path.relative_to(standards)), path.read_bytes()) for path in paths)
+
+
+def prove(standards, faults, check=os.path.abspath(__file__), progress=None, phase="faults",
+          shared=None):
     """The faults that this copy of the check does not see when they are put back."""
     folder = os.path.realpath(tempfile.mkdtemp(prefix="whole-way-faults-"))
 
     workers = check_workers()
+
+    inputs = shell_inputs(standards) if shared is not None else None
 
     def unseen(name):
         def execute():
@@ -1229,6 +1245,25 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
         return checked(progress, phase, name, execute, None)
 
     def probe(name, fd):
+        way, script, right, wrong = faults[name]
+        if inputs and way in SHELL_PROBES and Path(script).name == script and script.endswith(".sh"):
+            copy = Path(tempfile.mkdtemp(dir=folder))
+            for path, data in inputs:
+                (copy / path).parent.mkdir(parents=True, exist_ok=True)
+                (copy / path).write_bytes(data)
+            target = copy / "templates/review/lib" / script
+            if not right or target.read_text().count(right) != 1:
+                return "fault target is missing or ambiguous"
+            target.write_text(target.read_text().replace(right, wrong))
+            key = (way, tuple((path, (copy / path).read_bytes()) for path, _ in inputs))
+            if key in shared:
+                return None
+            done = subprocess.run([sys.executable, check, "--standards", copy, "--shell-probe", way],
+                                  capture_output=True, text=True)
+            if done.returncode == 1 and done.stdout == f"FAIL  {way}\n":
+                shared.add(key)
+                return None
+            return f"not seen on: {way} {done.stderr[-300:]}"
         copy = broken(standards, folder, faults[name])
         if copy is None:
             return "its text is not in the scripts any more: renew it in tools/faults.py"
@@ -1295,11 +1330,18 @@ def changed_ways(previous, candidate, ways):
         # Indirect lookup can hide a second caller of a changed helper.
         if names(module) & {"globals", "locals", "vars", "eval", "exec", "__import__"}:
             return None
+        membership = {node.comparators[0] for node in ast.walk(module)
+                      if isinstance(node, ast.Compare) and len(node.ops) == 1
+                      and isinstance(node.ops[0], ast.In)}
         for node in ast.walk(module):
-            if isinstance(node, ast.Attribute) and node.attr in {"__dict__", "__globals__", "f_globals"}:
+            if isinstance(node, ast.ImportFrom) and node.module == "sys":
                 return None
-            if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Attribute) and node.value.attr == "modules":
-                return None
+            if isinstance(node, ast.Attribute):
+                if node.attr in {"__dict__", "__globals__", "f_globals", "import_module",
+                                 "getmodule", "_getframe", "currentframe", "__getattribute__"}:
+                    return None
+                if node.attr == "modules" and node not in membership:
+                    return None
         functions, imports, shared = {}, set(), []
         for part in module.body:
             if isinstance(part, ast.FunctionDef) and not (part.decorator_list or part.returns
@@ -1383,6 +1425,7 @@ def gate(change, result="", progress=None):
     helper = "tools/check_workers.py"
     absent = all(not os.path.exists(os.path.join(root, helper)) for root in (here, change))
     runner_same = unchanged("tools/stand-ins/gh") and (absent or unchanged(helper))
+    shared = None
     if not runner_same or not same(here, change, "tools/whole-way.py"):
         new = load(its_check, "new")
         gone = [name for mine, its in ((WAYS, new.WAYS), (ACTS, new.ACTS), (NAMES, new.NAMES))
@@ -1401,8 +1444,10 @@ def gate(change, result="", progress=None):
         if checked(progress, "candidate checker", repeat, lambda: subprocess.run(command).returncode, 0):
             against.append("the changed check does not pass its own standards")
         print("── the faults of before, by the changed check", flush=True)
-        against += [f"the changed check does not see: {name}"
-                    for name in prove(here, faults, its_check, progress, "base faults")]
+        if getattr(new, "SHELL_PROBES", None) == SHELL_PROBES:
+            shared = set()
+        missed = prove(here, faults, its_check, progress, "base faults", shared)
+        against += [f"the changed check does not see: {name}" for name in missed]
     # A fault goes only with its script.
     if gone := sorted(name for name in set(faults) - set(its_faults) if os.path.exists(
             os.path.join(change, "templates/review/lib", faults[name][1]))):
@@ -1412,7 +1457,8 @@ def gate(change, result="", progress=None):
         against.append("the self-test has lost cases; the result of the change names each with its "
                        "reason, <case> — <why>: " + "; ".join(silent))
     print("── the faults put back into the changed standards", flush=True)
-    against += [f"a fault is not seen: {name}" for name in prove(change, its_faults, its_check, progress, "candidate faults")]
+    against += [f"a fault is not seen: {name}"
+                for name in prove(change, its_faults, its_check, progress, "candidate faults", shared)]
     asks = asks_of_user(change)
     if asks > USER_ASKS:
         against.append(f"the scripts turn to the user in {asks} places, and may in {USER_ASKS}: a "
@@ -1430,8 +1476,17 @@ def main():
     parser.add_argument("--gate")
     parser.add_argument("--result")
     parser.add_argument("--progress")
+    parser.add_argument("--shell-probe", choices=sorted(SHELL_PROBES))
     options = parser.parse_args()
     standards = os.path.abspath(options.standards)
+    if options.shell_probe:
+        from types import SimpleNamespace
+        try:
+            WAYS[options.shell_probe](SimpleNamespace(lib=os.path.join(standards, "templates/review/lib")))
+        except Broken:
+            print(f"FAIL  {options.shell_probe}")
+            sys.exit(1)
+        sys.exit(0)
     if options.prove:
         faults = load(os.path.join(standards, "tools/faults.py"), "faults").FAULTS
         sys.exit(1 if prove(standards, faults) else 0)
