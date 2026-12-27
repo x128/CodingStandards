@@ -58,21 +58,19 @@ class Commands(unittest.TestCase):
                     successor()
 
     def test_loss_stops_only_the_child_we_started(self):
-        import subprocess
         import signal
         with patch("simulators.checkout_identity", return_value=self.entry["checkout"]), \
                 patch("time.time", return_value=self.now), patch("time.sleep"), \
-                patch("subprocess.Popen") as start, patch("os.killpg") as kill:
+                patch("subprocess.Popen") as start, patch("os.killpg") as kill, \
+                patch("command_lease.exit_notice") as notice:
             child = start.return_value
             child.pid = 1234
             child.returncode = None
             child.stderr = child.stdout = None
-            def waiting(timeout=None):
-                if timeout is None:
-                    return -15
+            def waiting(timeout):
                 self.publish(pid=42, since=99)
-                raise subprocess.TimeoutExpired("stub", timeout)
-            child.wait.side_effect = waiting
+                return False
+            notice.return_value.side_effect = waiting
             result = device_time.run("A", ["xcrun", "simctl", "uninstall", "A", "test.app"])
             self.assertEqual(result, 75)
             self.assertTrue(start.call_args.kwargs["start_new_session"])
@@ -176,16 +174,53 @@ class Commands(unittest.TestCase):
             with self.assertRaises(command_lease.Lost):
                 verify()
 
+    def test_transfer_on_leader_exit_stops_surviving_worker(self):
+        self.check_survivor(["xcrun", "simctl", "uninstall", "A", "app"])
+
+    def test_transfer_with_inherited_output_stops_surviving_worker(self):
+        self.check_survivor(["adb", "-s", "A", "shell", "am", "instrument", "app"])
+
+    def check_survivor(self, args):
+        import command_lease
+        fake = self.root / args[0]
+        fake.write_text("#!" + sys.executable + "\n" + """
+import os, signal, time
+from pathlib import Path
+home = Path(os.environ["DEVICE_LOCK_DIR"])
+read, write = os.pipe()
+if os.fork():
+    os.close(write)
+    os.read(read, 1)
+    (home / "transferred").touch()
+    os._exit(0)
+def stopped(*args):
+    (home / "stopped").touch()
+    os._exit(0)
+signal.signal(signal.SIGTERM, stopped)
+os.write(write, b"x")
+time.sleep(2)
+""")
+        fake.chmod(0o700)
+
+        def verify():
+            if (self.root / "transferred").exists():
+                raise command_lease.Lost("session changed")
+
+        with patch("command_lease.guard", return_value=verify), patch.dict(os.environ, PATH=str(self.root)):
+            self.assertEqual(device_time.run("A", args), 75)
+        self.assertTrue((self.root / "stopped").exists())
+
     def test_command_finishes_during_transfer(self):
         with patch("simulators.checkout_identity", return_value=self.entry["checkout"]), \
-                patch("time.time", return_value=self.now), patch("subprocess.Popen") as start:
+                patch("time.time", return_value=self.now), patch("subprocess.Popen") as start, \
+                patch("command_lease.exit_notice") as notice:
             child = start.return_value
             child.stderr = child.stdout = None
             child.returncode = 0
             args = ["xcrun", "simctl", "uninstall", "A", "test.app"]
             child.wait.return_value = 0
             self.assertEqual(device_time.run("A", args), 0)
-            child.wait.side_effect = lambda **_: self.publish(pid=9) or 0
+            notice.return_value.side_effect = lambda timeout: self.publish(pid=9) or True
             self.assertEqual(device_time.run("A", args), 75)
 
     def test_manual_destination(self):
@@ -329,10 +364,11 @@ class Commands(unittest.TestCase):
     def test_busy_stream_checks_by_time_and_at_exit(self):
         from types import SimpleNamespace
         with patch("subprocess.Popen") as start, patch("command_lease.guard") as guard, \
-                patch("selectors.DefaultSelector") as selector, patch("time.monotonic", return_value=10), \
+                patch("command_lease.exit_notice"), patch("selectors.DefaultSelector") as selector, \
+                patch("time.monotonic", return_value=10), \
                 patch("os.read", return_value=b"log\n"), patch("os.write", return_value=4) as output:
             child = start.return_value
-            child.returncode = 1
+            child.returncode = child.wait.return_value = 1
             key = SimpleNamespace(fd=9, fileobj=child.stdout)
             stream = selector.return_value.__enter__.return_value
             stream.select.side_effect = [[(key, 1)]] * 100 + [[], []]

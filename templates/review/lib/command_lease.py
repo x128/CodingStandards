@@ -36,24 +36,39 @@ def require(condition, reason):
         raise Lost(reason)
 
 
-def watch_process(pid, started, resources):
-    """Check the start time once. Observe exit without polling ps for every output line."""
-    require(isinstance(pid, int) and pid > 1 and started, "missing owner process")
+def exit_notice(pid, resources):
+    """Observe exit without reaping the child or allowing its PID to be reused."""
     if hasattr(select, "kqueue"):
         queue = select.kqueue()
         resources.callback(queue.close)
         event = select.kevent(pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD,
                               fflags=select.KQ_NOTE_EXIT)
-        queue.control([event], 0, 0)
-        def alive():
-            return not queue.control(None, 1, 0)
-    elif hasattr(os, "pidfd_open"):
+        try:
+            queue.control([event], 0, 0)
+        except ProcessLookupError:
+            return lambda timeout=0: True
+        done = False
+
+        def exited(timeout=0):
+            nonlocal done
+            done = done or bool(queue.control(None, 1, timeout))
+            return done
+        return exited
+    if hasattr(os, "pidfd_open"):
         fd = os.pidfd_open(pid)
         resources.callback(os.close, fd)
-        def alive():
-            return not select.select([fd], [], [], 0)[0]
-    else:
-        raise Lost("cannot monitor owner process")
+        return lambda timeout=0: bool(select.select([fd], [], [], timeout)[0])
+    raise Lost("cannot monitor process exit")
+
+
+def watch_process(pid, started, resources):
+    """Check the start time once. Observe exit without polling ps for every output line."""
+    require(isinstance(pid, int) and pid > 1 and started, "missing owner process")
+    exited = exit_notice(pid, resources)
+
+    def alive():
+        return not exited()
+
     actual = subprocess.check_output(["ps", "-o", "lstart=", "-p", str(pid)], text=True,
                                      env=dict(os.environ, LC_ALL="C"), timeout=3).strip()
     require(actual == started and alive(), "owner process changed")

@@ -464,12 +464,13 @@ def run_command(device, args, resources):
         resources.callback(unavailable, device, cases, str(error))
         return 75
 
-    def finish(result):
+    def finish():
         if verify:
             try:
                 verify()
             except command_lease.Lost as error:
                 return lost(error)
+        result = child.wait()
         if events and events.poll(final=True):
             return unavailable(target_hint or device, events.results)
         if runner:
@@ -529,6 +530,13 @@ def run_command(device, args, resources):
         return lost(error)
 
     try:
+        # A managed command can leave workers behind after its leader exits.
+        # Keep the group ID reserved through the last ownership check in finish.
+        try:
+            exited = command_lease.exit_notice(child.pid, resources) if verify else None
+        except (OSError, command_lease.Lost) as error:
+            return lost(error)
+        ended = False
         until = time.monotonic() + limit
         active = defaultdict(list)
         case_limit = seconds("DEVICE_CASE_TIMEOUT", 1800) if tests else None
@@ -557,15 +565,17 @@ def run_command(device, args, resources):
                     return unavailable(target_hint or device, events.results)
                 if stream.get_map():
                     ready = stream.select(max(0, next_check - time.monotonic()) if verify else .1)
-                    if not ready and child.poll() is not None:
+                    if not ready:
+                        ended = exited() if exited else child.poll() is not None
+                    if not ready and ended:
                         # The runner can write and exit between select and poll.
                         ready = stream.select(0)
                         if not ready and (android or not any(final_result.search(f) for f in fragments.values())):
-                            return finish(child.returncode)
+                            return finish()
                     chunks = [(key, os.read(key.fd, 65536)) for key, _ in ready]
                     deadline = min(t[0] for t in active.values()) + case_limit if active else until
                     if not android and tests and not ready and (
-                            child.returncode is not None or time.monotonic() >= min(last_output + .5, deadline)):
+                            ended or time.monotonic() >= min(last_output + .5, deadline)):
                         chunks = [(key, None) for key in stream.get_map().values()
                                   if final_result.search(fragments[key.fd])]
                     for key, data in chunks:
@@ -639,10 +649,14 @@ def run_command(device, args, resources):
                                             del active[name]
                                     until = (last_output if data is None else time.monotonic()) + limit
                                     phase = "between tests or after the last result"
+                elif exited:
+                    if exited(.1):
+                        return finish()
+                    next_check = 0
                 else:
                     try:
-                        result = child.wait(timeout=.1)
-                        return finish(result)
+                        child.wait(timeout=.1)
+                        return finish()
                     except subprocess.TimeoutExpired:
                         next_check = 0
                 # Give a complete buffered outcome one drain before declaring it missing.
