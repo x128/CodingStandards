@@ -18,7 +18,7 @@ hooks:
 # Next Skill
 
 One task per agent. Build, run fast tests, test new behaviour end to end and review once. Retest
-each review fix alone. Merge ready tasks separately. Run full regression and `/qa` together once
+each review fix alone. Merge ready tasks separately by default. Run full regression and `/qa` once
 after the last merge, even for one task. File defects. Route standards faults to `/reflect` while
 work continues. Change standards or delegate changes only on request.
 
@@ -33,11 +33,11 @@ grants no rights in CodingStandards.
 
 ### The loop
 
-Handle questions, typos, renames and explicit review skips directly. Commit finished work on
-request under "Who writes to git" without creating a task. Run other tasks through the loop.
-Run independent tasks in parallel in separate copies. With branch authority use
-`batch.sh copy <new-branch>`. Send builds, caches and temporary recordings to
-`REVIEW_OUTPUTS` as in `gates.sh`. Save evidence separately.
+Handle questions, typos, renames and explicit review skips directly. Commit finished work on request
+under "Who writes to git" without creating a task. Run other tasks through the loop. Run independent
+tasks in parallel in separate copies. Deliver each promptly. With branch authority run
+`batch.sh copy <new-branch>`. Send builds, caches and recordings to `REVIEW_OUTPUTS` as in
+`gates.sh`. Save evidence separately.
 
 #### Who does what
 
@@ -62,16 +62,22 @@ Use scripts in `CodingStandards/templates/review/lib/`.
    Screens without an `agreed` look in `requirements/` wait for `/ui-design`. Write
    `.review/current-task.json` with `id`, `title`, `category`, `scope` (allowed code, test and
    `requirements/` paths) and `exit_criteria`. Before review set `"regression": "after-merge"` and
-   list the changed cases in `affects`. Batch ready tasks. Deliver each promptly.
-2. **Work** within scope. Read task requirements and stack checklists first. Ask before widening
-   scope. Update requirements and tests with the code. Number each point. Mark choices left open
-   `Decided by: agent`. Record affected uses, shared state and visible risks for the batch.
-3. **Commit and publish** with `land.sh --task-file .review/current-task.json`. It checks scope,
-   runs the build and fast gates, commits on `task/<id>`, pushes and opens the PR.
-4. **Autotests** via `autotests.sh --task-file .review/current-task.json`. Run end-to-end tests for
-   the changed behaviour on each affected platform. Restore or replace missing devices. Fix failures
-   and prove the fix. Check possible data loss independently before delivery.
-5. **Review once** with `review.sh --task-file .review/current-task.json` after green tests.
+   list changed cases in `affects`.
+2. **Work** within scope. Read requirements and stack checklists first. Ask before widening scope.
+   Update requirements and tests with code. Number each point. Mark open choices
+   `Decided by: agent`. Record affected uses, shared state and visible risks. Preserve required PRs.
+   Stack dependent PRs on their parent and recheck the merged base. For joint delivery build
+   compatible ready tasks together and share the device run. Stage each independent task on
+   `task/<id>`. From their base run `batch.sh copy task/<group-id>`, then
+   `batch.sh combine <worktree> ...` there. Check and review each task. On failure run
+   `batch.sh route <case-id-or-path>`, test suspects alone and together, fix at source and rebuild.
+   Merge the tested group intact. Ship unaffected tasks separately with their own proof if blocked.
+3. **Publish** via `land.sh --task-file .review/current-task.json` (scope, build, fast gates, commit
+   on `task/<id>`, push, PR).
+4. **Autotests** via `autotests.sh --task-file .review/current-task.json`. Test changes end to end
+   per affected platform. Restore or replace missing devices. Fix failures and prove fixes. Check
+   possible data loss independently before delivery.
+5. **Review** via `review.sh --task-file .review/current-task.json` after green tests.
 6. **Resolve findings.** Relay the handoff verbatim. Reproduce accepted defects with a focused test,
    fix and retest. For a faulty test, test that test independently. Name extra files with `--also`.
    For each accepted batch finding run
@@ -248,12 +254,10 @@ unrelated restrictions. Report pending repairs and continue other work.
 - Git and `gh` at the full cycle: any command but a commit or a push onto the base branch and a
   change of history a remote already has
 
-## Example Usage
-
 ```
-/next --init          # set up .review/ for this project's stack, or bring it up to date
-/next                 # the next task that nothing blocks
-/next T-014           # that task
-/next login errors    # the tasks these words fit first; where none does, this is the task
-/next --dry-run       # run the loop but stop before land.sh commits
+/next --init # set up or update .review/ for this stack
+/next # next unblocked task
+/next T-014
+/next login errors # matches first, else this task
+/next --dry-run # stop before land.sh commits
 ```

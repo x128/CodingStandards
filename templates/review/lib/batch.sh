@@ -7,6 +7,10 @@ LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 . "$LIB_DIR/common.sh"
 names_next_step
 
+case "${1:-}" in
+  combine|route) exec python3 -B "$LIB_DIR/shared_build.py" "$@" ;;
+esac
+
 config=.review/land.conf
 head=$(git rev-parse HEAD)
 die() { halt 1 "$1" loop "$2"; }
