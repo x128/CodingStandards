@@ -485,7 +485,7 @@ def run_command(device, args, resources):
 
     import command_lease
     try:
-        verify = command_lease.guard(device, args)
+        verify = command_lease.guard(device, args, resources)
     except (command_lease.Lost, OSError, ValueError, TypeError) as error:
         diagnostic(str(error))
         return 75

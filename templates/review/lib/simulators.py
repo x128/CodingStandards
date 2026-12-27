@@ -692,12 +692,12 @@ def stopped_launches(platform, devices):
             and not any(row.split() and row.split()[0] in devices for row in rows[1:]))
 
 
-def manual_session():
+def manual_session(caller=0):
     fields = ("CODEX_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID")
     client = [os.environ.get(field) for field in fields]
     if any(client):
         return hashlib.sha256(json.dumps(client).encode()).hexdigest()
-    pid = int(os.environ.get("REVIEW_DEVICE_CALLER", "0"))
+    pid = int(os.environ.get("REVIEW_DEVICE_CALLER", caller))
     if pid > 1:
         started = sp.check_output(["ps", "-o", "lstart=", "-p", str(pid)], text=True,
                                   env=dict(os.environ, LC_ALL="C"), timeout=3).strip()

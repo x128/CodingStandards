@@ -2507,12 +2507,12 @@ chmod +x "$WORK/device-bin/xcodebuild"
 mkdir -p "$WORK/stream-fixture/.review" || fail_setup "standalone stream fixture"
 printf 'E2E_LOCK=off\n' >"$WORK/stream-fixture/.review/land.conf"
 test_stream() (
-  local sequence="$1"
+  local sequence="$1" declared="${STREAM_DEVICE:-DEMO}"
   shift
   cd "$WORK/stream-fixture" || exit 1
   export DEVICE_LOCK_DIR="$WORK/stream-fixture/holds"
   STREAM="$sequence" PATH="$WORK/device-bin:$PATH" E2E_LAUNCH_FAILURE="$WORK/launch-$sequence" \
-    python3 "$LIB_DIR/device_time.py" DEMO xcodebuild test-without-building "$@" >"$WORK/stream" 2>&1
+    python3 "$LIB_DIR/device_time.py" "$declared" xcodebuild test-without-building "$@" >"$WORK/stream" 2>&1
 )
 DEVICE_IDLE_TIMEOUT=2 DEVICE_CASE_TIMEOUT=3 test_stream split-duration
 check "a decimal point cannot terminate a split result" 75 "DEMO: device unavailable" $? "$WORK/stream"
@@ -2533,9 +2533,9 @@ for stream in KKK ZZZ QQQ; do
   (cd "$WORK" && test_stream "$stream")
   check "ordinary text cannot confirm a launch failure ($stream)" 65 "Demo test2" $? "$WORK/stream"
 done
-test_stream EEE -destination id=ACTUAL
-check "the actual destination overrides the reservation" 75 "ACTUAL: device unavailable" $? "$WORK/stream"
-test_stream EEE -destination id=A -destination id=B
+STREAM_DEVICE=ACTUAL test_stream EEE -destination id=ACTUAL
+check "the declared destination labels an interruption" 75 "ACTUAL: device unavailable" $? "$WORK/stream"
+STREAM_DEVICE="iOS candidates: A, B" test_stream EEE -destination id=A -destination id=B
 check "multiple destinations do not identify a single device" 75 "iOS candidates: A, B:" $? "$WORK/stream"
 test_stream 121
 check "a reservation does not combine devices" 65 "suite finished" $? "$WORK/stream"
@@ -2589,7 +2589,7 @@ for stream in stale burst-stale DDD AAA NNANN NNTNN NNMNN XXX BBB WWW NNPN NFNN 
 done
 serial=(-parallel-testing-enabled NO -resultBundlePath "$WORK/results.xcresult")
 for mode in early lost tail; do
-  test_stream "events-$mode" "${serial[@]}" -destination id=ACTUAL
+  STREAM_DEVICE=ACTUAL test_stream "events-$mode" "${serial[@]}" -destination id=ACTUAL
   check "serial launch failures use completed XCTest results ($mode)" 75 "ACTUAL: device unavailable" $? "$WORK/stream"
 done
 for mode in gap mixed retry assertion; do

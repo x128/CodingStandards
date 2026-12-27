@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import select
 import subprocess
 import time
 
@@ -34,7 +35,31 @@ def require(condition, reason):
         raise Lost(reason)
 
 
-def guard(device, args):
+def watch_process(pid, started, resources):
+    """Check the start time once. Observe exit without polling ps for every output line."""
+    require(isinstance(pid, int) and pid > 1 and started, "missing owner process")
+    if hasattr(select, "kqueue"):
+        queue = select.kqueue()
+        resources.callback(queue.close)
+        event = select.kevent(pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD,
+                              fflags=select.KQ_NOTE_EXIT)
+        queue.control([event], 0, 0)
+        def alive():
+            return not queue.control(None, 1, 0)
+    elif hasattr(os, "pidfd_open"):
+        fd = os.pidfd_open(pid)
+        resources.callback(os.close, fd)
+        def alive():
+            return not select.select([fd], [], [], 0)[0]
+    else:
+        raise Lost("cannot monitor owner process")
+    actual = subprocess.check_output(["ps", "-o", "lstart=", "-p", str(pid)], text=True,
+                                     env=dict(os.environ, LC_ALL="C"), timeout=3).strip()
+    require(actual == started and alive(), "owner process changed")
+    return alive
+
+
+def guard(device, args, resources=None):
     if args == ["adb", "devices"] or args[:3] == ["xcrun", "simctl", "list"]:
         return None
     platform = "android" if args[0] == "adb" else "ios"
@@ -59,23 +84,30 @@ def guard(device, args):
     registry = folder / "simulators.json"
     run = os.environ.get("REVIEW_COMMAND_RUN")
     gate = os.environ.get("REVIEW_COMMAND_GATE")
+    require(not (gate and run), "ambiguous reservation")
+    if args[0] == "xcodebuild":
+        from device_time import selected_device
+        destination = selected_device(args)
+        managed = target or gate or run or holder.exists()
+        if managed:
+            require(destination and not destination.startswith("iOS candidates: "),
+                    "reservation needs a single destination")
+        if destination or managed:
+            require(destination == device, "different test destination")
     if not (run or gate or target) and not holder.exists():
         if platform != "ios" or not registry.exists() or device not in json.loads(registry.read_text()):
             require(setting(config, "E2E_LOCK", "platform") == "off" or not config.is_file(),
                     "no current platform hold")
             return None
-    if args[0] == "xcodebuild":
-        from device_time import selected_device
-        require(selected_device(args) == device, "different test destination")
-    checkout = session = None
+    checkout = session = alive = None
 
     def snapshot():
-        nonlocal checkout, session
+        nonlocal checkout, session, alive
         data = json.loads(holder.read_text())
         now = time.time()
         require(data["until"] > now, "platform reservation expired")
         if data.get("kind") == "simulators":
-            require(platform == "ios", "unexpected platform owner")
+            require(platform == "ios" and not gate, "unexpected platform owner")
             entry = json.loads(registry.read_text())[device]
             require(entry.get("boot") and not entry.get("error"), "unverified simulator launch")
             require(entry.get("gate_token") and entry["gate_token"] == data.get("token")
@@ -94,17 +126,24 @@ def guard(device, args):
             if gate:
                 require(data["kind"] == "run" and gate == str(data["pid"]) + ":" + data["pid_started"],
                         "test gate changed")
+                if alive is None:
+                    alive = watch_process(data["pid"], data["pid_started"], resources)
             else:
                 require(data["kind"] == "agent" and not run, "platform holder changed")
         require(Path(owner).resolve() == root, "another worktree holds the device")
         if not gate:
             if checkout is None:
                 checkout = simulators.checkout_identity(owner=root, cutoff=time.monotonic_ns() + 5_000_000_000)
-            require(entry["checkout"] == checkout, "checkout changed")
+            info = Path(checkout[0]).stat()
+            require(entry["checkout"] == checkout and checkout[1:] == [info.st_dev, info.st_ino],
+                    "checkout changed")
             if not run:
                 if session is None:
-                    session = simulators.manual_session()
+                    session = simulators.manual_session(os.getppid())
+                    if isinstance(session, list):
+                        alive = watch_process(*session, resources)
                 require(entry["session"] == session, "session changed")
+        require(alive is None or alive(), "owner process ended")
         return tuple(entry.get(field) for field in
                      ("kind", "pid", "pid_started", "since", "gate_token", "run", "descriptor", "boot"))
 

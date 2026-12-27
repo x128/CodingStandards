@@ -23,8 +23,9 @@ class Commands(unittest.TestCase):
         self.holder = self.root / "ios.lock/holder"
         self.holder.parent.mkdir()
         self.now = 100
+        info = self.root.stat()
         self.entry = dict(kind="agent", root=str(Path.cwd()), pid=8, pid_started="first",
-                          checkout=["git", 1, 2], since=80, until=130,
+                          checkout=[str(self.root), info.st_dev, info.st_ino], since=80, until=130,
                           session=hashlib.sha256(json.dumps(["one", None, None]).encode()).hexdigest())
         self.publish()
 
@@ -105,7 +106,8 @@ class Commands(unittest.TestCase):
         self.holder = self.root / "android.lock/holder"
         self.holder.parent.mkdir()
         self.publish(kind="run", checkout=None, session=None)
-        with patch("time.time", return_value=self.now), patch.dict(os.environ, REVIEW_COMMAND_GATE="8:first"):
+        with patch("time.time", return_value=self.now), patch.dict(os.environ, REVIEW_COMMAND_GATE="8:first"), \
+                patch("command_lease.watch_process", return_value=lambda: True):
             verify = command_lease.guard("emulator-5554", args)
             verify()
             self.publish(pid_started="replacement")
@@ -133,6 +135,69 @@ class Commands(unittest.TestCase):
             for different in (["id=B"], ["id=A", "-destination", "id=B"]):
                 with self.assertRaises(command_lease.Lost):
                     command_lease.guard("A", args + different)
+
+    def test_multiple_candidates_are_not_one_reservation(self):
+        import command_lease
+        args = ["xcodebuild", "test", "-destination", "id=A", "-destination", "id=B"]
+        with self.assertRaisesRegex(command_lease.Lost, "single destination"):
+            command_lease.guard("iOS candidates: A, B", args)
+
+    def test_wrong_unmanaged_destination(self):
+        import command_lease
+        self.holder.unlink()
+        with patch("command_lease.setting", return_value="off"):
+            with self.assertRaisesRegex(command_lease.Lost, "different test destination"):
+                command_lease.guard("A", ["xcodebuild", "test", "-destination", "id=B"])
+
+    def test_gate_cannot_take_manual_reservation(self):
+        import command_lease
+        self.publish(kind="simulators")
+        with patch.dict(os.environ, REVIEW_COMMAND_GATE="8:first"), patch("time.time", return_value=100):
+            with self.assertRaisesRegex(command_lease.Lost, "unexpected platform owner"):
+                command_lease.guard("A", ["xcrun", "simctl", "uninstall", "A", "example.test"])
+
+    def test_checkout_replaced_at_same_path(self):
+        import command_lease
+        meta = self.root / "metadata"
+        meta.mkdir()
+        info = meta.stat()
+        self.publish(checkout=[str(meta), info.st_dev, info.st_ino])
+        with patch("simulators.checkout_identity", return_value=self.entry["checkout"]), patch("time.time", return_value=100):
+            verify = command_lease.guard("A", ["xcrun", "simctl", "uninstall", "A", "example.test"])
+            meta.rename(self.root / "previous")
+            meta.mkdir()
+            with self.assertRaisesRegex(command_lease.Lost, "checkout changed"):
+                verify()
+
+    def test_kernel_reports_child_exit(self):
+        import command_lease
+        import subprocess
+        from contextlib import ExitStack
+        # The pipe keeps the child alive until the monitor is ready.
+        with ExitStack() as stack, subprocess.Popen(
+                [sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE) as child:
+            with patch("subprocess.check_output", return_value="stamp"):
+                alive = command_lease.watch_process(child.pid, "stamp", stack)
+                self.assertTrue(alive())
+                child.stdin.close()
+                child.wait(timeout=3)
+                self.assertFalse(alive())
+
+    def test_parent_exit_ends_manual_session(self):
+        import command_lease
+        self.publish(session=[os.getppid(), "stamp"])
+        live = True
+        with patch.dict(os.environ, {"DEVICE_LOCK_DIR": str(self.root)}, clear=True), \
+                patch("time.time", return_value=100), patch("subprocess.check_output", return_value="stamp") as ps, \
+                patch("simulators.checkout_identity", return_value=self.entry["checkout"]), \
+                patch("command_lease.watch_process", return_value=lambda: live) as watch:
+            verify = command_lease.guard("A", ["xcrun", "simctl", "uninstall", "A", "example.test"])
+            verify()
+            live = False
+            with self.assertRaisesRegex(command_lease.Lost, "owner process ended"):
+                verify()
+            watch.assert_called_once_with(os.getppid(), "stamp", None)
+            self.assertEqual(ps.call_count, 1)
 
     def test_subdirectory_discovers_project_hold(self):
         import command_lease
