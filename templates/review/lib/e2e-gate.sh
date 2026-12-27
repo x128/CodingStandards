@@ -506,7 +506,7 @@ call_harness() {
       export E2E_TESTS
     fi
     unset REVIEW_COMMAND_GATE REVIEW_COMMAND_RUN
-    export DEVICE_LOCK_DIR="$HOLD_PLACE"
+    export DEVICE_LOCK_DIR="$HOLD_PLACE" REVIEW_COMMAND_ROOT="$PROJECT_ROOT"
     if [ "$platform" = ios ] && [ -n "$IOS_UDID" ]; then
       export E2E_IOS_UDID="$IOS_UDID" REVIEW_COMMAND_RUN="${IOS_RUN##*/}"
     elif [ -n "$HELD" ]; then

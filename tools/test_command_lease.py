@@ -185,6 +185,38 @@ class Commands(unittest.TestCase):
                 os.dup2(previous, 9)
                 os.close(previous)
 
+    def test_harness_changes_to_registered_submodule(self):
+        import command_lease
+        sub = self.root / "android app"
+        sub.mkdir()
+        (sub / ".git").write_text("gitdir: ../.git/modules/android app")
+        self.holder = self.root / "android.lock/holder"
+        self.holder.parent.mkdir()
+        self.publish(kind="run", checkout=None, session=None)
+        args = ["adb", "-s", "A", "get-state"]
+        with patch.dict(os.environ, REVIEW_COMMAND_GATE="8:first", REVIEW_COMMAND_ROOT=str(self.root)), \
+                patch("time.time", return_value=self.now), patch("subprocess.check_output") as git, \
+                patch("command_lease.watch_process", return_value=lambda: True):
+            command_lease.guard("A", args)()
+            git.assert_not_called()
+            with patch("subprocess.Popen", side_effect=AssertionError("started wrong emulator")):
+                for target in (["-s", "B"], ["-s", "A", "-s", "B"]):
+                    with self.assertRaises(ValueError):
+                        device_time.run("A", ["adb", *target, "get-state"])
+            with patch("pathlib.Path.cwd", return_value=self.root.parent), self.assertRaises(command_lease.Lost):
+                command_lease.guard("A", args)
+            with patch("pathlib.Path.cwd", return_value=sub):
+                git.return_value = str(self.root) + "\n"
+                verify = command_lease.guard("A", args)
+                verify()
+                self.assertEqual(git.call_count, 1)
+                git.return_value = ""
+                with self.assertRaises(command_lease.Lost):
+                    command_lease.guard("A", args)
+                self.publish(pid=42)
+                with self.assertRaises(command_lease.Lost):
+                    verify()
+
     def test_gate_handoff(self):
         import command_lease
         args = ["adb", "-s", "emulator-5554", "shell", "true"]

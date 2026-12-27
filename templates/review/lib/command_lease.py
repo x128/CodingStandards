@@ -16,6 +16,28 @@ class Lost(Exception):
 
 def project_root():
     here = Path.cwd()
+    owner = os.getenv("REVIEW_COMMAND_ROOT")
+    managed = os.getenv("REVIEW_COMMAND_GATE") or os.getenv("REVIEW_COMMAND_RUN")
+    if owner and managed:
+        root = Path(owner).resolve()
+        require(here.is_relative_to(root), "command outside the holding project")
+        # A harness may enter registered submodules. An unrelated repository
+        # under the same directory must not inherit the parent's reservation.
+        current = next((p for p in (here, *here.parents) if p == root or (p / ".git").exists()), root)
+        deadline = time.monotonic() + 3
+        while current != root:
+            remaining = deadline - time.monotonic()
+            require(remaining > 0, "submodule lookup timed out")
+            try:
+                parent = subprocess.check_output(
+                    ["git", "-C", str(current), "rev-parse", "--show-superproject-working-tree"],
+                    text=True, timeout=remaining).rstrip("\n")
+            except subprocess.SubprocessError as error:
+                raise Lost("cannot verify parent project") from error
+            require(parent and Path(parent) in current.parents and Path(parent).is_relative_to(root),
+                    "another worktree holds the device")
+            current = Path(parent)
+        return root
     for folder in (here, *here.parents):
         if (folder / ".review/land.conf").is_file() or (folder / ".git").exists():
             return folder
