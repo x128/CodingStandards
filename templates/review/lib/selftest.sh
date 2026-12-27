@@ -10253,6 +10253,21 @@ for state, parents, same in (("MERGED", "base", True), ("OPEN", "base", True),
         else:
             assert expected and result == "merged"
 
+# Reopening the checkout after a fast-forward must retain the pre-merge parent.
+with tempfile.TemporaryDirectory() as tmp:
+    saved = Path(tmp) / "continuation"
+    for local in ("base", "first"):
+        assert stack.recovery_parent(local, "first", "base", saved) == "base"
+    saved.with_suffix(".joined").write_text(json.dumps(["first", "joined"]))
+    for local in ("base", "first", "second"):
+        assert stack.recovery_parent(local, "second", "base", saved) == "base"
+    try:
+        stack.recovery_parent("unrelated", "second", "base", saved)
+    except SystemExit:
+        pass
+    else:
+        raise AssertionError("unrelated local checkout accepted")
+
 def rebased(*args):
     if args[0] == "gh":
         return '{"headRefOid":"new","baseRefName":"main"}'

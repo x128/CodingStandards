@@ -335,6 +335,15 @@ def next_native(url, branch, q, b, j, g, second, merged, checks, saved):
         land(root, merged, joined, branch, second, (q, j, Path(g).resolve()))
 
 
+def recovery_parent(local, current, original, saved):
+    """Only the verified starting point or a confirmed step may be checked out."""
+    if local not in (original, current):
+        joined = saved.with_suffix(".joined")
+        require(joined.is_file() and json.loads(joined.read_text())[0] == local,
+                "Unexpected local base")
+    return original
+
+
 def main(mode, *args):
     if mode == "--link-stack":
         return link(args)
@@ -356,27 +365,30 @@ def main(mode, *args):
     current = tip(url, branch)
     folder = ROOT / output("git", "rev-parse", "--git-common-dir") / "stack-continuations"
     folder.mkdir(exist_ok=True)
-    inputs = [url, branch, base, p, a, i, Path(f).read_text(), q, b, j, Path(g).read_text()]
+    inputs = [url, branch, p, a, i, Path(f).read_text(), q, b, j, Path(g).read_text()]
     saved = folder / hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
-    if current != base:
-        require(saved.is_file(), "Update the base")
+    # The caller may have fast-forwarded HEAD while the remote job completed.
+    if saved.is_file():
         with saved.open() as record:
             fcntl.flock(record, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            second, checks, tracker = json.load(record)
-            require(tip(url, branch) == current, "Base changed again")
-            joined_record = saved.with_suffix(".joined")
-            if joined_record.is_file():
-                first_merge, joined = json.loads(joined_record.read_text())
-                if current != first_merge:
-                    confirmed_squash(url, branch, p, base, a, first_merge)
-                    confirmed_squash(url, branch, q, first_merge, joined, current)
-                    require(tree(joined) == tree(b), "Second tree changed")
-                    close_late(current, tracker, j, g)
-                    return
-            merged = confirmed_squash(url, branch, p, base, a, current)
-            close_late(merged, tracker, i, f)
-            next_native(url, branch, q, b, j, g, second, merged, checks, saved)
-        return
+            original, second, checks, tracker = json.load(record)
+            if current != original:
+                base = recovery_parent(base, current, original, saved)
+                require(tip(url, branch) == current, "Base changed again")
+                joined_record = saved.with_suffix(".joined")
+                if joined_record.is_file():
+                    first_merge, joined = json.loads(joined_record.read_text())
+                    if current != first_merge:
+                        confirmed_squash(url, branch, p, base, a, first_merge)
+                        confirmed_squash(url, branch, q, first_merge, joined, current)
+                        require(tree(joined) == tree(b), "Second tree changed")
+                        close_late(current, tracker, j, g)
+                        return
+                merged = confirmed_squash(url, branch, p, base, a, current)
+                close_late(merged, tracker, i, f)
+                next_native(url, branch, q, b, j, g, second, merged, checks, saved)
+                return
+    require(current == base, "Update the base")
     first, _ = pull(p, a, branch)
     target = output("gh", "pr", "view", q, "--json", "baseRefName", "-q", ".baseRefName")
     require(target in (branch, first), "Unexpected parent branch")
@@ -399,9 +411,9 @@ def main(mode, *args):
             record.seek(0)
             if record.read():
                 record.seek(0)
-                require(json.load(record) == [second, checks, tracker], "Stack inputs changed")
+                require(json.load(record) == [base, second, checks, tracker], "Stack inputs changed")
             else:
-                json.dump([second, checks, tracker], record)
+                json.dump([base, second, checks, tracker], record)
                 record.flush()
             land(ROOT, base, a, branch, first, (p, i, Path(f).resolve()))
             merged = confirmed_squash(url, branch, p, base, a, tip(url, branch))
