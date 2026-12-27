@@ -55,24 +55,26 @@ def inputs(suite):
     if source.resolve(strict=True) != ROOT.resolve() / manifest or not source.is_file():
         raise ValueError("expected local self-test suite declarations")
     declarations = json.loads(source.read_text())
-    if set(declarations) != set(GROUPS) or not isinstance(declarations[suite], list):
+    if set(declarations) != set(GROUPS):
         raise ValueError("invalid self-test suite declarations")
-    for name in declarations[suite]:
+    entry = declarations[suite]
+    if (set(entry) != {"files", "exclude"} or not isinstance(entry["files"], list)
+            or not isinstance(entry["exclude"], list)
+            or not all(re.fullmatch(r"[a-zA-Z0-9_.-]+", name) for name in entry["exclude"])):
+        raise ValueError(f"invalid self-test inputs for {suite}")
+    paths = []
+    for name in entry["files"]:
         path = Path(name)
         if (not path.parts or path.parts[0] not in INPUT_ROOTS or ".." in path.parts
                 or (ROOT / path).parent.resolve() != ROOT.resolve() / path.parent):
             raise ValueError(f"invalid self-test input: {name}")
-        yield path
+        paths.append(path)
+    return paths, entry["exclude"]
 
 
 def prepare(group, root):
-    suite = group.split("-")[0]
-    files = list(inputs(suite))
+    files, excluded = inputs(group.split("-")[0])
     launcher, parts = pieces()
-    # Give each worker only the files under test. Setup scans the complete suite.
-    excluded = [] if group == "setup" else ["selftest.sh"]
-    if suite in ("review", "publish"):
-        excluded.extend(["setup-check.sh", "setup.md", "pre-push", "permissions.py"])
     shutil.copytree(ROOT / LIB, root / LIB, symlinks=True,
                     ignore=shutil.ignore_patterns(*excluded))
     for name in files:
