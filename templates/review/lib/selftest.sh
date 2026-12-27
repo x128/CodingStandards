@@ -10147,13 +10147,14 @@ if [ -x "$guard" ]; then
   base_copy="$PWD/base-copy"
   ( git init -q --bare merged.git && git clone -q merged.git base-copy 2>/dev/null && cd base-copy \
     && git checkout -q -b master && mkdir -p tools templates/review/lib .claude .githooks && touch .githooks/probe VERSION \
+    && ln -s missing templates/stale \
     && cp "$lib/../../../tools/"{merge.sh,scripts-key.sh,stack.py,preflight.py,selftest_context.py} tools/ \
     && printf 'import os, sys\nsys.exit(os.path.exists(os.environ["GH_DOES"] + "/uneven"))\n' \
       >tools/whole-way.py \
     && printf '#!/bin/sh\necho "$@" >"$GH_DOES/closed"\n' >templates/review/lib/standards-issue.sh \
     && chmod +x templates/review/lib/standards-issue.sh && touch update.sh .claude/x && git add -A \
     && git -c user.name=t -c user.email=t@t commit -qm base && git push -q origin master \
-    && git checkout -q -b change && echo 1 >templates/new && git add -A \
+    && git checkout -q -b change && unlink templates/stale && echo 1 >templates/new && git add -A \
     && git -c user.name=t -c user.email=t@t commit -qm change && git push -q origin change \
     && git checkout -q master ) >/dev/null 2>&1 || fail_setup "base-copy"
   mkdir -p gh-does gh-merge; echo done >result.md
