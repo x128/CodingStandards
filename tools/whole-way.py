@@ -1369,7 +1369,7 @@ def run_candidate(command, expected, probe_fd=None):
         completed, failures = json.loads(receipt.read_text())
         if probe:
             # A stop can be detected inside the callback or by the runner's postcondition.
-            return int(result.returncode != 1 or completed + failures != expected
+            return int(result.returncode != 1 or bool(completed) or failures != expected
                        or f"FAIL  {expected[0]}\n" not in result.stdout)
         if result.returncode or failures or completed != sorted(expected):
             print("Incomplete, failed or duplicate scenario results", flush=True)
@@ -1418,9 +1418,12 @@ def gate(change, result="", progress=None):
             against.append("the changed check does not pass its own standards")
     # Even a fault-only edit must still catch the old mutation. An unchanged checker
     # already tries identical mutations on the candidate below.
+    old_shell = shell_inputs(here)
+    same_shell = old_shell is not None and old_shell == shell_inputs(change)
     prior = faults if checker_changed else {
         key: fault for key, fault in faults.items()
-        if its_faults.get(key) != fault or not unchanged("templates/review/lib/" + fault[1])}
+        if its_faults.get(key) != fault or not unchanged("templates/review/lib/" + fault[1])
+        or (fault[0] in SHELL_PROBES and not same_shell)}
     if not checker_changed or (repeat and not SHELL_PROBES.intersection(repeat)
                                and getattr(new, "SHELL_PROBES", None) == SHELL_PROBES):
         shared = set()

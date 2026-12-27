@@ -6,29 +6,45 @@ import sys
 
 
 def observe(script, arguments, receipt):
+    selected = None
+    if "--only" in arguments and "--quick" not in arguments:
+        start = arguments.index("--only")
+        selected = arguments[start+1::2]
+        arguments = arguments[:start]
     sys.argv = [script, *arguments]
     sys.path[0] = str(Path(script).resolve().parent)
     completed, failures = [], []
 
     def observed(name, fn):
         def run(*args, **kwargs):
+            check_merge = "--quick" in arguments and name.startswith("stops")
+            if check_merge:
+                before = args[0].merged_files()
             try:
                 result = fn(*args, **kwargs)
-            except Exception:
+            except broken:
                 failures.append(name)
                 raise
-            if name == "files" and result:
+            if (name == "files" and result) or (check_merge and args[0].merged_files() != before):
                 failures.append(name)
             else:
                 completed.append(name)
             return result
         return run
 
+    broken = ()
     def entry(frame, event, arg):
+        nonlocal broken
         if event != "call" or frame.f_code.co_name != "main" or frame.f_code.co_filename != script:
             return
         sys.setprofile(None)
         module = frame.f_globals
+        broken = module.get("Broken", ())
+        if selected:
+            original = module["try_all"]
+            def subset(standards, only, quick):
+                return original(standards, selected, quick)
+            module["try_all"] = subset
         module["WAYS"] = {name: observed(name, fn) for name, fn in module["WAYS"].items()}
         module["halved"] = observed("files", module["halved"])
 

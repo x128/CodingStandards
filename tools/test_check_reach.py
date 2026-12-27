@@ -96,6 +96,33 @@ class Repeat(unittest.TestCase):
                 self.assertEqual(ways["run_candidate"]([sys.executable, str(script)],
                                                        ["test"], handle.fileno()), 1)
 
+    def test_successful_callback_with_fabricated_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, "checker.py")
+            script.write_text('WAYS = {"test": lambda: None}\ndef halved(): return []\n'
+                              'def main():\n    WAYS["test"]()\n    print("FAIL  test")\n    raise SystemExit(1)\n'
+                              'if __name__ == "__main__": main()\n')
+            with script.open() as handle:
+                self.assertEqual(ways["run_candidate"]([sys.executable, str(script)],
+                                                       ["test"], handle.fileno()), 1)
+
+    def test_selective_repeat_preserves_normal_arguments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, "checker.py")
+            script.write_text("""import sys
+class Broken(Exception): pass
+def check():
+    if "--only" not in sys.argv: raise Broken("normal invocation failed")
+WAYS = {"test": check}
+def halved(): return []
+def try_all(root, names, quick):
+    try: WAYS[names[0]]()
+    except Broken: raise SystemExit(1)
+def main(): try_all(".", None, False)
+if __name__ == "__main__": main()
+""")
+            self.assertEqual(ways["run_candidate"]([sys.executable, str(script), "--only", "test"], ["test"]), 1)
+
     def test_comment_only_change_does_not_repeat_scenarios(self):
         gate = ways["gate"]
         with tempfile.TemporaryDirectory() as tmp:
@@ -155,6 +182,7 @@ class Repeat(unittest.TestCase):
             (root / "templates").symlink_to(CHECK.parents[1] / "templates")
             for name in ("stand-ins", "check_workers.py", "whole-way.py"):
                 (root / "tools" / name).symlink_to(CHECK.parent / name)
+            (root / "update.sh").write_bytes((CHECK.parents[1] / "update.sh").read_bytes())
             source = CHECK.with_name("faults.py").read_text()
             (root / "tools/faults.py").write_text(source + '\nFAULTS[next(iter(FAULTS))] = ("changed",)*4\n')
             calls = []
