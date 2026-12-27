@@ -122,10 +122,9 @@ def run(group, parent, cache, environment):
         interrupted = cache / (group + ".pending")
         interrupted.touch()
         work.mkdir()
-        # Run the fixture's shell setup, independent of the caller's startup scripts.
-        env = {k: v for k, v in os.environ.items()
-               if not k.startswith(("SELFTEST_", "BASH_FUNC_"))
-               and k not in {"BASH_ENV", "ENV", "BASHOPTS", "SHELLOPTS"}}
+        scratch = parent / (group + "-tmp")
+        scratch.mkdir(mode=0o700)
+        env = dict(selftest_context.worker_environment(), TMPDIR=str(scratch.resolve()))
         with subprocess.Popen(["bash", root / "run-group", work], cwd=work,
                               env=env, start_new_session=True) as result:
             while result.poll() is None:

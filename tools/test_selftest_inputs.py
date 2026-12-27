@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -132,21 +133,24 @@ class Inputs(unittest.TestCase):
 
     def test_shell_startup_is_private(self):
         startup = self.folder / "startup"
-        marker = self.folder / "called"
-        startup.write_text('echo started >> "$MARKER"\n')
+        startup.write_text("exit 7\n")
+        script = self.tree / groups.SCRIPT
+        script.write_text(script.read_text().replace(
+            "# suite: fixtures", "# suite: fixtures\n"
+            '[[ -z ${GIT_INDEX_FILE+x} && -z ${PYTHONPATH+x} && -z ${UNKEYED+x} ]] || exit 1'))
         cache = self.folder / "cache"
         cache.mkdir()
         with patch.object(groups, "ROOT", self.tree), contextlib.redirect_stdout(io.StringIO()), \
-                patch.dict(os.environ, BASH_ENV=str(startup), MARKER=str(marker)):
+                patch.dict(os.environ, BASH_ENV=str(startup), GIT_INDEX_FILE="external",
+                           PYTHONPATH="external", UNKEYED="outside"):
             self.assertTrue(groups.run("tools", self.folder / "first", cache, "same"))
-            self.assertFalse(marker.exists())
-            startup.write_text("exit 7\n")
+            startup.write_text("exit 8\n")
             self.assertTrue(groups.run("tools", self.folder / "fresh", cache, "different"))
 
     def test_executions(self):
         log = self.folder / "started"
         script = self.tree / groups.SCRIPT
-        script.write_text("".join(f"# suite: {name}\necho {name} >> \"$TEST_LOG\"\n"
+        script.write_text("".join(f"# suite: {name}\necho {name} >> {shlex.quote(str(log))}\n"
                                   for name in ("fixtures", *groups.GROUPS, "finish")))
         cache = self.folder / "cache"
         cache.mkdir()
@@ -159,7 +163,7 @@ class Inputs(unittest.TestCase):
         def check(expected, environment="first"):
             log.write_text("")
             with tempfile.TemporaryDirectory() as work, patch.object(groups, "ROOT", self.tree), \
-                    patch.dict(os.environ, TEST_LOG=str(log)), contextlib.redirect_stdout(io.StringIO()):
+                    contextlib.redirect_stdout(io.StringIO()):
                 for suite in groups.GROUPS:
                     self.assertTrue(groups.run(suite, Path(work), cache, environment))
             self.assertEqual(log.read_text().splitlines(),
