@@ -9,19 +9,23 @@
 # by-self-improve.sh lets no other copy of this file merge.
 #
 # Usage: <checkout of the base branch>/tools/merge.sh <pull request> <issue> <result.md>
+# Optional early integration only: tools/merge.sh --check-merge <commit> <result.md>
 # Exit: 0 — merged and closed; 1 — not merged, or merged and the issue still open, and why
 
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 stop() { echo "$1" >&2; exit 1; }
 case "${1:-}" in
-  --link-stack|--stack|--check-stack) exec python3 -B "$here/tools/stack.py" "$@" ;;
+  --check-merge|--link-stack|--stack|--check-stack) exec python3 -B "$here/tools/stack.py" "$@" ;;
 esac
 [ $# -eq 3 ] && [ -s "$3" ] || stop "usage: tools/merge.sh <pull request> <issue> <result.md>"
-result="$(cd "$(dirname "$3")" && pwd)/$(basename "$3")"
+report="$(cd "$(dirname "$3")" && pwd)/$(basename "$3")"
 cd "$here" || exit 1
 work="$(mktemp -d)" || exit 1
 trap 'git worktree remove --force "$work/merged" 2>/dev/null; rm -rf "$work"' EXIT
+
+result="$work/result.md"
+cp "$report" "$result" || stop "Cannot copy the result"
 
 # Resolve a branch or URL once. Do not follow a moved branch to a different PR.
 if ! [[ "$1" =~ ^[1-9][0-9]*$ ]]; then
@@ -69,13 +73,12 @@ key="$(tools/scripts-key.sh "$work/change")"
 last="$(git fetch -q --tags "$url" 2>/dev/null; git tag --sort=-v:refname --list 'v*' | head -n 1)"
 [ -z "$last" ] || tools/promised.sh "$last" "$head" "$(cat "$work/change/VERSION")" \
   || stop "NOT MERGED — add to tools/acts.sh the promise this change brings, or leave VERSION"
-if [ -n "${STACK_HEAD:-}" ]; then
-  python3 -B tools/stack.py --gate "$head" "$result"
-else
-  python3 tools/whole-way.py --gate "$work/change" --result "$result"
-fi \
+[ "$(git rev-parse HEAD)" = "$base" ] || stop "Run the check from the current base"
+python3 -B tools/stack.py --gate "$head" "$result" "$base" \
   || stop "NOT MERGED — tools/whole-way.py says above what does not hold"
 
+[ "$(git rev-parse HEAD)" = "$base" ] && cmp -s "$report" "$result" \
+  || stop "The base or report changed during integration"
 check_step "$1"
 repo="$(gh repo view --json nameWithOwner -q .nameWithOwner)" &&
   route="$(PYTHONPATH=tools python3 -B -c 'import sys, stack; print(stack.merge_pr(*sys.argv[1:]) or "stack")' \
@@ -90,5 +93,11 @@ merged="$(gh pr view "$1" --json mergeCommit -q .mergeCommit.oid)" \
   }; } \
   && git worktree add -q --detach "$work/merged" "$merged" \
   && "$work/merged/templates/review/lib/standards-issue.sh" --close "$2" "$result" \
-  || stop "MERGED, and issue $2 is still open: on the merged commit, "\
-"templates/review/lib/standards-issue.sh --close $2 $result"
+  || {
+    folder="$(git rev-parse --path-format=absolute --git-common-dir)" &&
+      saved="$(mktemp "$folder/result-$2.XXXXXXXX")" &&
+      cp "$result" "$saved" ||
+      stop "MERGED, closure unconfirmed. Could not retain the checked report for issue $2"
+    stop "MERGED, closure unconfirmed. On the merged commit run:"$'\n'"$(printf \
+      'templates/review/lib/standards-issue.sh --close %q %q' "$2" "$saved")"
+  }
