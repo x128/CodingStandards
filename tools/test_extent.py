@@ -60,6 +60,10 @@ def fixture(project):
     # A bad later snapshot must not leave the earlier area-only choice in force.
     git('update-ref', 'refs/e2e/whole/05', git('hash-object', '-w', 'src/after.kt'))
     yield 'invalid saved snapshot', moved, 'whole', None
+    put('qa/test-cases.md', b'')
+    yield 'invalid snapshot with empty case list', moved, 'whole', None
+    put('.review/e2e.sh', b'exit 0')
+    yield 'invalid snapshot with no selection support', moved, 'whole', None
 
 
 class Selection(unittest.TestCase):

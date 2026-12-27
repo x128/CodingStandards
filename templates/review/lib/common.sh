@@ -1870,9 +1870,9 @@ e2e_extent() {
       fi
     }
   done <<<"$refs"
-  if ! harness_takes_tests; then why="the harness cannot run chosen tests"
+  if [ -n "$why" ]; then : # Preserve snapshot errors even without a usable harness.
+  elif ! harness_takes_tests; then why="the harness cannot run chosen tests"
   elif [ -z "$(case_words)" ]; then why="qa/test-cases.md has no case to name an area by"
-  elif [ -n "$why" ]; then :
   elif [ -z "$best" ]; then why="no whole set has passed yet"
   elif [ -n "$harness" ]; then why=".review/e2e.sh changed since the last one"
   elif [ "$best" -ge "$after" ]; then why="$best lines of the app changed since the last one"
