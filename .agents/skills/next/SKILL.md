@@ -75,10 +75,11 @@ Use scripts in `CodingStandards/templates/review/lib/`.
    possible data loss independently before delivery.
 
    For a shared run, from the common base run `batch.sh copy task/<group-id>`. In that copy run
-   `batch.sh combine <worktree> ...` in stack order and commit the combined tree. Run autotests
-   once there with `--base <base-sha>`, then `batch.sh verify-stack <number>`. Each PR uses the
-   autotests command **with** `--shared-stack <number> <group-worktree>`. Pass the task file in
-   both places. Recheck after a head or base changes. On failure run
+   `batch.sh combine <worktree> ...` in stack order and commit the combined tree.
+   Run `autotests.sh --base <base-sha>` once there, then `batch.sh verify-stack <number>`.
+   In each PR run `autotests.sh --base <pr-base-sha> --shared-stack <number> <group-worktree>`.
+   Use that PR's immediate base. Pass the task file in both places. Recheck after a head or base
+   changes. On failure run
    `batch.sh route <case-id-or-path>`, test suspects alone and together, fix at source and rebuild.
    For a known minor fix, file a follow-up. For a critical fault return the responsible work. In a
    fresh copy from the same base run `batch.sh without <group-worktree> <task-id> ...`. Check the
