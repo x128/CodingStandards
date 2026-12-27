@@ -4164,7 +4164,7 @@ holder_is_mine() {
 
 # A check belongs to its session and checkout. A new copy at the same path cannot inherit it.
 manual_owner() {
-  python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" manual-owner
+  python3 "$LIB_DIR/simulators.py" "${HOLD_PLACE:-.}" manual-owner
 }
 
 hold_is_this_copys_check() {

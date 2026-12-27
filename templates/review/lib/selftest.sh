@@ -587,6 +587,9 @@ done
 read -r reviewer_pid <"$WORK/reviewer.pid" && kill -0 "$reviewer_pid" 2>/dev/null ||
   fail_setup "the test reviewer exited before stop.sh"
 stopped_run="$(newest_run)"
+CODEX_THREAD_ID="${CODEX_THREAD_ID:-}-peer" "$LIB_DIR/stop.sh" >"$WORK/peer.log" 2>&1
+check "stop leaves a concurrent review to its own session" 0 "different or unknown owner" $? "$WORK/peer.log"
+holds "the other review is still running" kill -0 "$reviewer_pid"
 sleep 300 &
 other_pid=$!
 sleep 300 &
@@ -635,6 +638,9 @@ check "stop.sh --started records a process a check of this copy started" 0 \
 "$LIB_DIR/stop.sh" --started 99999999 >"$WORK/stop.log" 2>&1
 check "a process that is not there is not recorded" 1 "STOP — no process 99999999 goes on" $? \
   "$WORK/stop.log"
+CODEX_THREAD_ID="${CODEX_THREAD_ID:-}-peer" "$LIB_DIR/stop.sh" >"$WORK/peer.log" 2>&1
+holds "a second session cannot end the first session's process" kill -0 "$recorder_pid"
+holds "the first session keeps its record" test -s ".review/runs/started-$recorder_pid/running.json"
 stop "stop.sh ends the process that was recorded" 0 \
   "── stopped .review/runs/started-$recorder_pid: process $recorder_pid"
 wait "$recorder_pid" 2>/dev/null

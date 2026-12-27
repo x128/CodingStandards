@@ -666,10 +666,13 @@ start_run() {
           stop: (if $past_limit then $stop else null end),
           because: ($because | or_null), cases: $cases} + $more' \
     >"$RUN_DIR/meta.json" || exit 1
-  # While the run goes on, which process it is, of which copy: stop.sh ends that one alone.
+  # Bind the running process to the same checkout and session as its devices.
+  local run_owner
+  run_owner="$(manual_owner)" || exit 1
   jq -n --argjson pid "$$" --arg started "$(process_started "$$")" \
     --arg root "$(git rev-parse --show-toplevel)" \
-    '{pid: $pid, pid_started: $started, root: $root}' >"$RUN_DIR/running.json" || exit 1
+    --argjson owner "$run_owner" '{pid: $pid, pid_started: $started, root: $root, owner: $owner}' \
+    >"$RUN_DIR/running.json" || exit 1
   if [ -f ../retiring ] && [[ "$PWD" == */review-copy-*/work ]]; then
     rm -f "$RUN_DIR/running.json"
     echo "This copy is retiring. Use another worktree." >&2
