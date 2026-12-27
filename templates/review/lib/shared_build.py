@@ -243,8 +243,8 @@ def combine(folders, expected=None):
     except sp.CalledProcessError:
         TASK.unlink()
         raise
-    print("Run land.sh, autotests.sh and review.sh on this candidate only. Check each member."
-          " Keep one PR or verify the entire stack before delivery. Never use a group pass for a subset.")
+    print("Run autotests.sh on the combined tree. Review each PR separately."
+          " Verify the entire stack before delivery. Never use a group pass for a subset.")
 
 
 def verify_stack(number, target, folder=None):

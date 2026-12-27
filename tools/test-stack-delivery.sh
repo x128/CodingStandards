@@ -25,7 +25,8 @@ echo "$member" >>"$WORK/reviewed"
 [ "${reject:-no}" != yes ] && [ "${reject:-no}" != "$member" ] || exit 3
 case "$member" in A) index=0 ;; B) index=1 ;; *) exit 99 ;; esac
 jq -cn --arg a "$A" --arg b "$B" --arg g "$WORK" --argjson i "$index" \
-  '{repository:"example/example",stack:"1",group:$g,index:$i,heads:[$a,$b],numbers:[1,2]}' >&3
+  '{repository:"example/example",stack:"1",group:$g,index:$i,heads:[$a,$b],numbers:[1,2],
+    delivery:{task:("T"+($i|tostring)),url:("pr/"+($i|tostring)),base:"main",items:[{id:"flow"}]}}' >&3
 CHECK
 cat >bin/gh <<'GITHUB'
 #!/bin/bash
@@ -84,6 +85,9 @@ check(){
   if [ "$code" = 0 ]; then grep -q 'Stack 1 merged' result;else ! grep -q 'Stack 1 merged' result;fi
 }
 check merged 0
+for pair in A:0 B:1; do
+  jq -e --argjson i "${pair#*:}" '.items == [{id:"flow"}] and .pr_number == ($i+1)' "${pair%:*}/.review/runs/after-merge-T${pair#*:}/owed.json" >/dev/null
+done
 check merged 75 changed=yes
 check merged 3 reject=yes
 check pending 75

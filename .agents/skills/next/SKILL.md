@@ -107,7 +107,7 @@ Use scripts in `CodingStandards/templates/review/lib/`.
    that task; a change the plan rests on: `/groom --change`. Land the records (step 3).
 9. **Merge** a single PR with `publish.sh --task-file .review/current-task.json --merge`. For shared
    checks at `LANDING=merge`, run `batch.sh merge-stack <number> <worktree> ...` from the group with
-   every member in stack order. To land only the ready PRs at the bottom, put
+   every member in stack order. To land only the ready PRs at the bottom,
    test just those tasks together as above. Reuse a passing run on that exact tree. Put
    `--through <last-PR> <tested-copy>` after the stack number and list their worktrees in order.
    Check the remaining stack afresh. Confirm each merge before recording delivery. A queued stack still

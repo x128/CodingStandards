@@ -28,14 +28,24 @@ case "${1:-}" in
     done
     case "$(jq -er .status <<<"$response")" in
       merged)
+        incomplete=0
         for number in $(jq -er '.numbers[]' <<<"$checked"); do
           gh_repo_api "$repository" "pulls/$number" |
             jq -e --argjson proof "$checked" --argjson number "$number" '
               .merged == true and .number == $number and
               .head.sha == $proof.heads[($proof.numbers | index($number))]' >/dev/null || {
-                echo "Merge reported. Verify PR #$number before recording delivery." >&2; exit 75
+                echo "Merge reported. Verify PR #$number before recording delivery." >&2
+                incomplete=1; continue
               }
+          item=$(jq -ce --argjson n "$number" '.delivery[.numbers | index($n)]' <<<"$checked")
+          # Save each confirmed PR independently, including when a sibling needs reconciliation.
+          (
+            cd "$(jq -er .folder <<<"$item")" || exit 1
+            owe_after_merge "$(jq -er .task <<<"$item")" "$(jq -er .url <<<"$item")" \
+              "$number" "$(jq -er .base <<<"$item")" "$(jq -c .items <<<"$item")"
+          ) || { echo "PR #$number merged. Recover deferred checks with publish.sh." >&2; incomplete=1; }
         done
+        [ "$incomplete" = 0 ] || exit 75
         if [ "${3:-}" = --through ]; then
           echo "Stack $2 merged through PR #$top. Refresh the remaining stack before delivery."
         else
@@ -63,6 +73,7 @@ case "${1:-}" in
     [[ $number =~ ^[1-9][0-9]*$ ]] || exit 1
     group=$(pwd -P)
     complete=""
+    delivery='[]'
     index=0
     for folder in "$@"; do
       member=$(cd "$folder" && pwd -P)
@@ -74,10 +85,14 @@ case "${1:-}" in
             and .index == $position and (.heads | length) == (.numbers | length)
             and (if $through == null then (.heads | length) == $count
                  else .numbers[$count - 1] == $through end))
-          | del(.task,.index,.start,.target)' <<<"$proof")
+          | del(.task,.index,.start,.target,.delivery)' <<<"$proof")
       if [ -n "$complete" ] && [ "$complete" != "$identity" ]; then
         echo "The shared result changed between PR checks." >&2; exit 1
       fi
+      delivery=$(jq -ce --argjson previous "$delivery" --arg folder "$member" '
+        .delivery | select((.task|length)>0 and (.url|length)>0 and (.base|length)>0
+                            and (.items|type)=="array")
+        | $previous + [. + {folder:$folder}]' <<<"$proof")
       complete=$identity
       index=$((index+1))
     done
@@ -88,9 +103,9 @@ case "${1:-}" in
     fi
     # Re-read the complete stack after the last PR check. A stale local receipt is insufficient.
     live=$("$LIB_DIR/batch.sh" verify-stack "$number" --member "$1")
-    jq -ce --argjson expected "$complete" --argjson count "$#" '
+    jq -ce --argjson delivery "$delivery" --argjson expected "$complete" --argjson count "$#" '
       .shared_build | del(.task,.index,.start,.target) | select(. == $expected)
-      | .heads = .heads[:$count] | .numbers = .numbers[:$count]' <<<"$live"
+      | .delivery=$delivery | .heads = .heads[:$count] | .numbers = .numbers[:$count]' <<<"$live"
     exit 0 ;;
   check-prefix)
     # A later fix may hide a failure in an earlier PR. Accept an existing direct

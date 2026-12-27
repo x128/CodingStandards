@@ -819,15 +819,28 @@ cat "$ASKED_PASSED"
 AFTER_MERGE="$(qa_after_merge_items "$TASK_ID")" || \
   fail "the /qa records of $TASK_ID could not be read; the line before this one says which"
 
+if [ "$REPAIRED" = yes ]; then
+  batch_repair "$RUN" "$TASK_FILE" "$FINGERPRINT" "$MERGE_BASE" || refuse M3 "repair proof changed"
+  transfers_still_open "$RUN" || refuse M3 "an earlier transfer changed"
+else
+  run_has_no_findings "$RUN"
+fi
+if [ "$TRACKER_AT_REVIEW" != "$(git hash-object TASK_TRACKER.md 2>/dev/null || echo missing)" ]; then
+  qa_left_nothing_open "$TASK_ID" "refs/remotes/$REMOTE/$BASE"
+fi
+same_selection "$RUN" "$TASK_FILE" || refuse M1 "the shared task selection changed before merge"
+
 if [ "$MODE" = check ]; then
   if [ "$STACK_PROOF" = yes ]; then
     [ "$LANDING" = merge ] || refuse M1 "automatic stack delivery requires LANDING=merge"
     jq -ce --arg number "$PR_NUMBER" --arg repo "$REPOSITORY" --arg task "$TASK_ID" \
+      --arg url "$PR_URL" --argjson owed "$AFTER_MERGE" \
       --arg sha "$HEAD_COMMIT" --arg target "$BASE" --arg start "$MERGE_BASE" '
         select(.status=="shared") | .shared_build
         | select(.repository == $repo and .task == $task and .target == $target
           and .start == $start and .heads[.index] == $sha and (.numbers[.index]|tostring) == $number)
-      ' "$(run_e2e_record "$RUN")" >&3 || refuse M1 "no shared proof for this PR"
+        | .delivery = {task:$task,url:$url,base:$target,items:$owed}
+    ' "$(run_e2e_record "$RUN")" >&3 || refuse M1 "no shared proof for this PR"
   fi
   echo "ready to merge: $PR_URL — with squash; its description ends with the trailers"
   printf '%s' "$AFTER_MERGE" | jq -r 'select(length > 0)
@@ -847,16 +860,6 @@ MERGE_ARGUMENTS=(--repo "$REPOSITORY" --squash --match-head-commit "$HEAD_COMMIT
                  --body "$(squash_trailers "$TASK_FILE" "$PR_URL")")
 [ "$BRANCH" != "task/$TASK_ID" ] || MERGE_ARGUMENTS+=(--delete-branch)
 
-if [ "$REPAIRED" = yes ]; then
-  batch_repair "$RUN" "$TASK_FILE" "$FINGERPRINT" "$MERGE_BASE" || refuse M3 "repair proof changed"
-  transfers_still_open "$RUN" || refuse M3 "an earlier transfer changed"
-else
-  run_has_no_findings "$RUN"
-fi
-if [ "$TRACKER_AT_REVIEW" != "$(git hash-object TASK_TRACKER.md 2>/dev/null || echo missing)" ]; then
-  qa_left_nothing_open "$TASK_ID" "refs/remotes/$REMOTE/$BASE"
-fi
-same_selection "$RUN" "$TASK_FILE" || refuse M1 "the shared task selection changed before merge"
 if ! MERGE_OUTPUT="$(gh pr merge "$PR_URL" "${MERGE_ARGUMENTS[@]}" 2>&1)"; then
   # gh tidies up after the merge, and can fail there with the pull request already
   # merged. The question is what happened to it, and, where it is not merged, whether it
