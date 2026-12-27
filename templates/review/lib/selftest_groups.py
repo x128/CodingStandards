@@ -2,6 +2,8 @@
 import concurrent.futures
 import fcntl
 import hashlib
+import itertools
+import math
 import os
 from pathlib import Path
 import platform
@@ -91,6 +93,40 @@ def fingerprint(root, launcher, environment):
     return digest.hexdigest()
 
 
+def schedule(jobs, cache):
+    """Retry unfinished work first. Interleave new groups with the longest measured ones."""
+    pending, ordinary = [], []
+    for group in jobs:
+        bucket = pending if (cache / (group + ".pending")).exists() else ordinary
+        bucket.append(group)
+    for bucket in (pending, ordinary):
+        known, unknown = {}, []
+        for group in bucket:
+            try:
+                duration = float((cache / (group + ".seconds")).read_text())
+            except (OSError, ValueError):
+                duration = 0
+            if math.isfinite(duration) and duration > 0:
+                known[group] = duration
+            else:
+                unknown.append(group)
+        measured = sorted(known, key=known.get, reverse=True)
+        unknown.sort(key=lambda group: len(jobs[group]), reverse=True)
+        for pair in itertools.zip_longest(measured, unknown):
+            yield from (group for group in pair if group is not None)
+
+
+def remember_time(cache, group, seconds):
+    """Timing is a scheduling hint only. Never change a verdict if it cannot be saved."""
+    try:
+        with tempfile.TemporaryDirectory(dir=cache) as tmp:
+            sample = Path(tmp) / "seconds"
+            sample.write_text(str(seconds))
+            os.replace(sample, cache / (group + ".seconds"))
+    except OSError as error:
+        print(f"Timing unavailable for {group}: {error}", file=sys.stderr)
+
+
 def run(group, parent, cache, environment):
     root, work = parent / group, parent / (group + "-work")
     launcher = prepare(group, root)
@@ -134,7 +170,9 @@ def run(group, parent, cache, environment):
             out.write(key.encode())
         os.replace(out.name, record)
         interrupted.unlink(missing_ok=True)
-        print(f"── {group}: passed in {time.monotonic()-started:.1f}s", flush=True)
+        seconds = time.monotonic() - started
+        remember_time(cache, group, seconds)
+        print(f"── {group}: passed in {seconds:.1f}s", flush=True)
         return True
 
 
@@ -153,8 +191,7 @@ def main():
         (key, os.getenv(key)) for key in ("PATH", "HOME", "LANG", "LC_ALL", "EVAL_PROVIDER",
                                           "EVAL_FALLBACK", "CLAUDE_CONFIG_DIR")]))
     jobs = sections(pieces()[1])
-    order = sorted(jobs, key=lambda group: (not (cache / (group + ".pending")).exists(),
-                                            -len(jobs[group])))
+    order = list(schedule(jobs, cache))
     workers = min(8, max(3, (os.cpu_count() or 2) - 2))
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
         results = list(pool.map(lambda group: run(group, parent, cache, environment), order))
