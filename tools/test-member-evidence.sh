@@ -7,6 +7,8 @@ REVIEW_DIR=$(mktemp -d)
 trap 'rm -rf "$REVIEW_DIR"' EXIT
 sed -n '/^choose_tests() {$/,/^}$/p' "$LIB_DIR/e2e-gate.sh" >"$REVIEW_DIR/select.sh"
 . "$REVIEW_DIR/select.sh"
+sed -n "/^JQ_AREA_PASSED='/,/^'$/p" "$LIB_DIR/e2e-gate.sh" >"$REVIEW_DIR/area.sh"
+. "$REVIEW_DIR/area.sh"
 TASK_ID=group
 EXTENT='{"required":[{"id":"one","files":["A"],"affects":["first"]},
                      {"id":"two","files":["opens"],"affects":["second"]}]}'
@@ -30,9 +32,10 @@ check missing '[{"case":"first","test":"A.opens"}]' '["A.opens"]'
 check pass '[{"case":"first","test":"A.opens"},{"case":"second","test":"A.opens"}]' '["A.opens"]'
 check pass '[]' '["A.opens","A.saves","B.opens"]'
 check pass '[{"case":"first","test":"A.opens"}]' '["A.opens","B.opens"]'
+links='[{"case":"first","test":"A.opens"},{"case":"second","test":"pkg.A.opens"}]'
+check missing "$links" '["pkg.A.opens"]'
+check pass "$links" '["other.A.opens","pkg.A.opens"]'
 echo "Member evidence passed"
-sed -n "/^JQ_AREA_PASSED='/,/^'$/p" "$LIB_DIR/e2e-gate.sh" >"$REVIEW_DIR/area.sh"
-. "$REVIEW_DIR/area.sh"
 area() {
   jq -en --argjson area "$1" --argjson passed "$2" --argjson owed "$3" \
     "$JQ_HIT$JQ_PLAIN$JQ_AREA_PASSED"'{results:{ios:{passed:$passed}}} | area_passed($area; $owed)' >/dev/null

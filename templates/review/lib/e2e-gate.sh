@@ -253,7 +253,7 @@ choose_tests() {
       "$record" 2>/dev/null
   done | jq -sc --arg task "$TASK_ID" --argjson changed "$CHANGED" --argjson marks "$MARKED" \
     --argjson affects "$AFFECTS" --argjson required "$required" \
-    --argjson platforms "$(platforms | as_json_array)" "$JQ_HIT$JQ_PLAIN"'
+    --argjson platforms "$(platforms | as_json_array)" "$JQ_HIT$JQ_PLAIN$JQ_AREA_PASSED"'
     sort_by(.time) as $records
     | $platforms[] as $platform
     | [$records[] | select((.results[$platform].all // []) != []
@@ -265,10 +265,14 @@ choose_tests() {
     | ([$records[] | select(.chosen != true) | .results[].all[] | plain] | unique) as $ever
     | [$marks[].test | plain | select(. as $mark | any($ever[]; hit($mark)) | not)]
       as $new
+    | def links($ids):
+        $marks[] | select(.case as $case | $ids | index($case)) | .test | plain;
+      ([$affects[], $required[].affects[]] | unique) as $cases
+    | ([links($cases)] | INDEX(.)) as $requests
+    | ([$known[], $new[]] | unique | map(. as $id | credit($requests) | {id:$id, link:.})) as $linked
     | def selected($changed; $affects): ([($known + $new)[] | select((split(".") | .[-2:]) as $parts
                                    | any($changed[]; . as $name | $parts | index($name)))]
-       + [$marks[] | select(.case as $case | any($affects[]; . == $case)) | .test | plain
-          | . as $mark | ($known + $new)[] | select(hit($mark))]
+       + [links($affects) as $mark | $linked[] | select(.link == $mark) | .id]
        | unique);
       (select(($required | length) > 0 and ($whole | length) == 0) | "discover\t\($platform)"),
       # A class and a method can match files from different tasks. A shared
@@ -281,7 +285,7 @@ choose_tests() {
                 ($member.named - [$matches[] | select(.id != $member.id) | (.named[], .linked[])]
                  | length) > 0)
        | "covered.\($platform)\t\($member.id)"),
-      ((selected($changed; ($affects + [$required[].affects[]] | unique))
+      ((selected($changed; $cases)
        + ([$ran[] | select(.task == $task)] | last // {}
           | [.results[$platform].failed[]? | plain]
           | map(select(. as $id | any(($known + $new)[]; . as $there | $id | hit($there)))))
@@ -311,13 +315,13 @@ choose_tests() {
 # one, which is asked of all since nobody knows yet whose it is, on one of them at least.
 JQ_AREA_PASSED='
   # Reports may prepend a package. Credit each result to the most specific requested ID.
+  def credit($requested):
+    plain | split(".") as $parts
+    | first(range(0; $parts | length) as $i
+            | $requested[$parts[$i:] | join(".")] | values);
   def area_passed($area; $owed):
     ($area | INDEX(.)) as $requested
-    | def credit:
-        plain | split(".") as $parts
-        | first(range(0; $parts | length) as $i
-                | $requested[$parts[$i:] | join(".")] | values);
-      (.results // {} | map_values([.passed[]? | credit] | INDEX(.))) as $passed
+    | (.results // {} | map_values([.passed[]? | credit($requested)] | INDEX(.))) as $passed
     | all($area[]; . as $test | any($passed[]; has($test)))
       and all($owed[]; . as {$platform, $test} | $passed[$platform][$test] != null);
 '
