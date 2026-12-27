@@ -138,24 +138,32 @@ def remember_time(cache, group, seconds):
 
 def run_groups(order, workers, parent, cache, environment):
     """Return busy jobs to the queue without occupying a worker or copying inputs again."""
-    ready = queue.Queue()
-    for group in order:
-        ready.put((group, None))
+    ready = queue.PriorityQueue()
+    for rank, group in enumerate(order):
+        ready.put((rank, group, None))
 
     def worker():
         passed = True
+        busy = []
         while not STOP.is_set():
             try:
-                group, key = ready.get_nowait()
+                rank, group, key = ready.get_nowait()
             except queue.Empty:
-                return passed
-            result = run(group, parent, cache, environment, key)
-            if isinstance(result, str):
-                ready.put((group, result))
-                if key is not None:
-                    STOP.wait(0.2)
-            elif not result:
-                passed = False
+                if not busy:
+                    return passed
+                STOP.wait(0.2)
+            else:
+                result = run(group, parent, cache, environment, key)
+                if isinstance(result, str):
+                    busy.append((rank, group, result))
+                    continue
+                if not result:
+                    passed = False
+            # Reconsider blocked groups at their original priority after one
+            # runnable job, or after a short wait if every group is busy.
+            for job in busy:
+                ready.put(job)
+            busy.clear()
         return False
 
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:

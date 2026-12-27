@@ -60,8 +60,8 @@ class Schedule(unittest.TestCase):
                 return original(group, *args)
 
             with patch.dict(runner["run_groups"].__globals__, {"run": execute}):
-                self.assertTrue(runner["run_groups"](["busy", "free"], 1, Path(work), self.cache, ""))
-            self.assertEqual(attempts, ["busy", "free", "busy"])
+                self.assertTrue(runner["run_groups"](["busy", "free", "later"], 1, Path(work), self.cache, ""))
+            self.assertEqual(attempts, ["busy", "free", "busy", "later"])
             self.assertFalse((Path(work) / "busy-work").exists())
 
     def test_interruption(self):
