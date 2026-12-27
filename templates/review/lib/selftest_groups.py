@@ -7,6 +7,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import runpy
 import signal
 import threading
 import time
@@ -156,9 +157,14 @@ def main():
     jobs = sections(pieces()[1])
     order = sorted(jobs, key=lambda group: (not (cache / (group + ".pending")).exists(),
                                             -len(jobs[group])))
-    workers = min(8, max(3, (os.cpu_count() or 2) - 2))
-    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
-        results = list(pool.map(lambda group: run(group, parent, cache, environment), order))
+    workers = runpy.run_path(str(ROOT / "tools/check_workers.py"))
+
+    def checked(group):
+        with workers["worker"](STOP) as acquired:
+            return acquired and run(group, parent, cache, environment)
+
+    with concurrent.futures.ThreadPoolExecutor(workers["capacity"]()) as pool:
+        results = list(pool.map(checked, order))
     return 0 if all(results) and not STOP.is_set() else 1
 
 

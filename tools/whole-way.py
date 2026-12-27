@@ -34,6 +34,7 @@ import json
 import os
 import re
 import shutil
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -468,10 +469,9 @@ def halved(standards, folder, work, quick=False):
         if len(work) == 1:
             return [(f"{work[0][0]}: {work[0][1]}", str(broken), world.log)]
         middle = len(work) // 2
-        with concurrent.futures.ThreadPoolExecutor(2) as pool:
-            halves = [pool.submit(halved, standards, folder, half)
-                      for half in (work[:middle], work[middle:])]
-        found = [fault for half in halves for fault in half.result()]
+        # Both halves already run inside the files scenario's one worker.
+        found = [fault for half in (work[:middle], work[middle:])
+                 for fault in halved(standards, folder, half)]
         return found or [(f"{len(work)} files together", str(broken), world.log)]
 
 
@@ -1140,18 +1140,34 @@ def try_way(standards, folder, name):
         return [(name, str(broken), world.log)]
 
 
+def check_workers():
+    return runpy.run_path(os.path.join(HERE, "check_workers.py"))
+
+
 def try_all(standards, only=None, quick=False):
     """Every way, side by side; what does not hold, as (what, why, the output of its steps)."""
     folder = os.path.realpath(tempfile.mkdtemp(prefix="whole-way-"))
+    workers = check_workers()
+
+    def run(job, *args):
+        # A fault probe's --only --quick child runs inside its parent's slot.
+        if quick and only is not None and workers["inherited"]():
+            return job(*args)
+        with workers["worker"]():
+            return job(*args)
+
+    def files():
+        sample = World(standards, tempfile.mkdtemp(dir=folder))
+        return halved(standards, folder, every_file(sample), quick)
+
     try:
-        with concurrent.futures.ThreadPoolExecutor(max(2, (os.cpu_count() or 4) - 2)) as pool:
+        with concurrent.futures.ThreadPoolExecutor(workers["capacity"]()) as pool:
             tries = {}
             if only in (None, "files"):
-                sample = World(standards, tempfile.mkdtemp(dir=folder))
-                tries[pool.submit(halved, standards, folder, every_file(sample), quick)] = "files"
+                tries[pool.submit(run, files)] = "files"
             for name in WAYS:
                 if only in (None, name):
-                    tries[pool.submit(try_way, standards, folder, name)] = name
+                    tries[pool.submit(run, try_way, standards, folder, name)] = name
             found = []
             for done in concurrent.futures.as_completed(tries):
                 result = done.result()
@@ -1181,17 +1197,24 @@ def prove(standards, faults, check=os.path.abspath(__file__)):
     """The faults that this copy of the check does not see when they are put back."""
     folder = os.path.realpath(tempfile.mkdtemp(prefix="whole-way-faults-"))
 
+    workers = check_workers()
+
     def unseen(name):
+        with workers["worker"]() as slot:
+            return probe(name, slot.fileno())
+
+    def probe(name, fd):
         copy = broken(standards, folder, faults[name])
         if copy is None:
             return "its text is not in the scripts any more: renew it in tools/faults.py"
         done = subprocess.run([sys.executable, check, "--standards", copy, "--only",
-                               faults[name][0], "--quick"], capture_output=True, text=True)
+                               faults[name][0], "--quick"], capture_output=True, text=True,
+                              pass_fds=(fd,), env=dict(os.environ, STANDARDS_PROBE_FD=str(fd)))
         seen = done.returncode == 1 and f"FAIL  {faults[name][0]}\n" in done.stdout
         return None if seen else f"not seen on: {faults[name][0]} {done.stderr[-300:]}"
 
     try:
-        with concurrent.futures.ThreadPoolExecutor(max(2, (os.cpu_count() or 4) - 2)) as pool:
+        with concurrent.futures.ThreadPoolExecutor(workers["capacity"]()) as pool:
             missed = []
             for name, why in zip(faults, pool.map(unseen, faults)):
                 print(f"{'FAIL' if why else 'ok  '}  seen when put back: {name}"
@@ -1236,6 +1259,90 @@ def says_why(result, case):
     return re.search(re.escape(case) + r"\W*[—:-]\s*\w+(\W+\w+){2,}", result) is not None
 
 
+def changed_ways(previous, candidate, ways):
+    """Repeat only isolated scenario bodies and their callers. None means the full second pass."""
+    def names(node):
+        return {part.id for part in ast.walk(node) if isinstance(part, ast.Name)}
+
+    def split(path):
+        with open(path, encoding="utf-8") as file:
+            module = ast.parse(file.read(), path)
+        # Indirect lookup can hide a second caller of a changed helper.
+        if names(module) & {"globals", "locals", "vars", "eval", "exec", "__import__"}:
+            return None
+        for node in ast.walk(module):
+            if isinstance(node, ast.Attribute) and node.attr in {"__dict__", "__globals__", "f_globals"}:
+                return None
+            if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Attribute) and node.value.attr == "modules":
+                return None
+        functions, imports, shared = {}, set(), []
+        for part in module.body:
+            if isinstance(part, ast.FunctionDef) and not (part.decorator_list or part.returns
+                    or part.args.defaults or part.args.kwonlyargs or getattr(part, "type_params", ())
+                    or any(arg.annotation for arg in ast.walk(part.args) if isinstance(arg, ast.arg))):
+                if part.name in functions:
+                    return None
+                functions[part.name] = part
+            elif (isinstance(part, ast.Assign) and len(part.targets) == 1
+                  and isinstance(part.targets[0], ast.Name) and isinstance(part.value, ast.Dict)
+                  and all(isinstance(item, (ast.Dict, ast.Tuple, ast.Constant, ast.Load))
+                          for item in ast.walk(part.value))):
+                key = part.targets[0].id
+                if key in functions:
+                    return None
+                functions[key] = part
+            elif (isinstance(part, ast.Import) and len(part.names) == 1
+                  and not part.names[0].asname and part.names[0].name in sys.modules
+                  and part.names[0].name in getattr(sys, "stdlib_module_names", ())):
+                imports.add(part.names[0].name)
+            else:
+                shared.append(part)
+        return functions, imports, shared
+
+    old, new = split(previous), split(candidate)
+    if not old or not new:
+        return None
+    left, before, common = old
+    right, after, other = new
+    if list(map(ast.dump, common)) != list(map(ast.dump, other)) or not before <= after:
+        return None
+    if list(left) != [key for key in right if key in left]:
+        return None
+    changed = {k for k in right if k not in left or ast.dump(left[k]) != ast.dump(right[k])}
+    added = after - before
+    if added & (left.keys() | right.keys()) or not changed:
+        return None
+    changed.update(added)
+    # A new binding must not shadow a builtin or any global the old code read.
+    introduced = changed - left.keys()
+    if any(introduced & names(node) for node in [*common, *left.values()]):
+        return None
+    # A name reaching setup, the runner, or a factory cannot be isolated by scenario.
+    direct = {fn.__name__ for fn in ways.values() if fn.__name__ in left}
+    while True:
+        callers = {k for k, fn in right.items() if names(fn) & changed}
+        if callers <= changed:
+            break
+        changed.update(callers)
+    if changed & {"main", "try_way", "try_all", "halved", "gate", "prove", "broken"}:
+        return None
+    for part in common:
+        if isinstance(part, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "WAYS"
+                                                for t in part.targets):
+            # A bare function value is a direct scenario. Factories and lambdas are shared.
+            if not isinstance(part.value, ast.Dict):
+                return None
+            for value in part.value.values:
+                if isinstance(value, ast.Name) and value.id in direct:
+                    continue
+                if names(value) & changed:
+                    return None
+        elif names(part) & changed:
+            return None
+    selected = [key for key, fn in ways.items() if fn.__name__ in changed]
+    return selected or None
+
+
 def gate(change, result=""):
     """What speaks against the changed standards, for the check that was there before them."""
     here, against = os.path.dirname(HERE), []
@@ -1244,16 +1351,31 @@ def gate(change, result=""):
     its_check = os.path.join(change, "tools/whole-way.py")
     print("── the ways, by the check as it was", flush=True)
     against += [f"{what}: {why}" for what, why, _ in try_all(change)]
-    if not all(os.path.exists(os.path.join(change, name)) and same(here, change, name)
-               for name in ("tools/whole-way.py", "tools/stand-ins/gh")):
+    def unchanged(name):
+        return (os.path.isfile(os.path.join(here, name))
+                and os.path.isfile(os.path.join(change, name)) and same(here, change, name))
+
+    helper = "tools/check_workers.py"
+    absent = all(not os.path.exists(os.path.join(root, helper)) for root in (here, change))
+    runner_same = unchanged("tools/stand-ins/gh") and (absent or unchanged(helper))
+    if not runner_same or not same(here, change, "tools/whole-way.py"):
         new = load(its_check, "new")
         gone = [name for mine, its in ((WAYS, new.WAYS), (ACTS, new.ACTS), (NAMES, new.NAMES))
                 for name in mine if name not in its]
         if gone:
             against.append("the check tries less than before: " + ", ".join(gone))
         print("── the ways, by the changed check", flush=True)
-        if subprocess.run([sys.executable, its_check, "--standards", change]).returncode:
-            against.append("the changed check does not pass its own standards")
+        repeat = None
+        if not against and runner_same:
+            repeat = changed_ways(os.path.join(HERE, "whole-way.py"), its_check, WAYS)
+        if repeat:
+            print(f"Repeat {len(repeat)} of {len(WAYS)+1} ways: {', '.join(repeat)}", flush=True)
+        for name in repeat or [None]:
+            command = [sys.executable, its_check, "--standards", change]
+            if name is not None:
+                command.extend(["--only", name])
+            if subprocess.run(command).returncode:
+                against.append("the changed check does not pass its own standards")
         print("── the faults of before, by the changed check", flush=True)
         against += [f"the changed check does not see: {name}"
                     for name in prove(here, faults, its_check)]
