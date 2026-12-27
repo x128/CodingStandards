@@ -175,13 +175,20 @@ def submit(number, head, base, repo, target, record):
     require(pr["state"] == "open" and not pr["draft"] and pr["base"]["sha"] == base,
             "PR is not ready or its base moved")
     endpoint = path + "/merge-async"
+    inputs = f"{head}\n{base}\n{pr['base']['ref']}\n"
+
+    def remember(request):
+        with tempfile.NamedTemporaryFile("w", dir=record.parent, delete=False) as marker:
+            marker.write(inputs + request + "\n")
+        os.replace(marker.name, record)
+
     if record.exists():
         # A previous PUT can still be active even when the stack has disappeared.
         fields = record.read_text().splitlines()
         require(len(fields) == 4 and fields[:3] == [head, base, pr["base"]["ref"]],
                 f"Unknown merge outcome. Reconcile PR {number} and {record} before retrying.")
         request = fields[3]
-        reply = {"status": "pending"}
+        reply = {"status": "enqueued" if request == "@queue" else "pending"}
     else:
         stack = native_stack(repo, number)
         if stack is None:
@@ -199,7 +206,6 @@ def submit(number, head, base, repo, target, record):
         require(latest["base"]["ref"] == pr["base"]["ref"] and latest["base"]["sha"] == base
                 and latest["head"]["sha"] == head and not latest["draft"]
                 and latest["state"] == "open" and not latest["merged"], "PR moved during checks")
-        inputs = f"{head}\n{base}\n{pr['base']['ref']}\n"
         with record.open("x") as marker:
             marker.write(inputs)
         try:
@@ -226,9 +232,7 @@ def submit(number, head, base, repo, target, record):
             request = details["uuid"]
             require(isinstance(request, str) and request and request.replace("-", "").isalnum(),
                     "Invalid merge request identifier")
-            with tempfile.NamedTemporaryFile("w", dir=record.parent, delete=False) as marker:
-                marker.write(inputs + request + "\n")
-            os.replace(marker.name, record)
+            remember(request)
     if reply is not None:
         if reply["status"] == "pending":
             for attempt in range(60):
@@ -236,6 +240,19 @@ def submit(number, head, base, repo, target, record):
                 reply = api(endpoint + "/" + request)
                 if reply["status"] != "pending":
                     break
+        if reply["status"] == "enqueued":
+            # The async operation ends at queue admission. Follow the actual PR,
+            # including after a timeout, without making another merge request.
+            remember("@queue")
+            for attempt in range(60):
+                current = api(path)
+                require(current["head"]["sha"] == head and current["base"]["ref"] == pr["base"]["ref"],
+                        "Queued PR changed")
+                if current["merged"]:
+                    return
+                require(current["state"] == "open" and not current["draft"], "Queued PR stopped")
+                time.sleep(2)
+            raise SystemExit(f"PR {number} still unconfirmed after queue admission. Retry to check it.")
         if reply["status"] == "failed":
             record.unlink(missing_ok=True)
         require(reply["status"] == "merged", f"Check merge status before retrying: {reply}")

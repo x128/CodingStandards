@@ -10182,16 +10182,23 @@ from pathlib import Path
 from unittest.mock import patch
 import stack
 
-for case in ("success", "failed", "lost", "below", "changed", "moved", "conflict", "foreign", "concurrent"):
+for case in ("success", "failed", "lost", "below", "changed", "moved", "conflict", "foreign", "concurrent",
+             "queued", "queued-late", "queued-moved", "queued-timeout"):
     with tempfile.TemporaryDirectory() as folder:
         pr = dict(number=5, state="open", merged=False, draft=False, base=dict(ref="main", sha="b"),
                   head=dict(sha="h", repo=dict(full_name="a/b")))
-        writes = []
+        writes, reads = [], []
         def read(*args):
             if args[0] == "git":
                 return folder
             path = args[2].split("/")[-1]
             if path == "5":
+                if writes and case.startswith("queued"):
+                    reads.append(1)
+                    if case == "queued-moved":
+                        pr["head"]["sha"] = "other"
+                    elif len(reads) >= 3 and case != "queued-timeout":
+                        pr["merged"] = True
                 return json.dumps(pr)
             if path.startswith("stacks?"):
                 return '[{"open":true,"number":6}]'
@@ -10206,11 +10213,15 @@ for case in ("success", "failed", "lost", "below", "changed", "moved", "conflict
                     pr["base"]["ref"] = "elsewhere"
                 return snapshot
             assert path == "ticket" and writes
+            if case == "queued-late":
+                return json.dumps(dict(status="enqueued"))
             pr["merged"] = case in ("success", "conflict", "concurrent")
             return json.dumps(dict(status="merged" if pr["merged"] else "failed"))
         def send(args, **kw):
             assert args[2].endswith("/merge-async") and "sha=h" in args and "bypass_rules=false" in args
             writes.append(args)
+            if case in ("queued", "queued-timeout", "queued-moved"):
+                return subprocess.CompletedProcess(args, 0, '{"status":"enqueued"}')
             if case == "lost":
                 pr["merged"] = True
                 raise OSError
@@ -10232,9 +10243,15 @@ for case in ("success", "failed", "lost", "below", "changed", "moved", "conflict
             try:
                 stack.merge_pr("5", "h", "b", "a/b", "main")
             except SystemExit:
-                assert case in ("failed", "below", "changed", "moved", "foreign")
+                assert case in ("failed", "below", "changed", "moved", "foreign", "queued-moved", "queued-timeout")
             else:
-                assert case in ("success", "lost", "conflict", "concurrent") and pr["merged"]
+                assert case in ("success", "lost", "conflict", "concurrent", "queued", "queued-late") and pr["merged"]
+            if case == "queued-timeout":
+                assert not pr["merged"]
+                case = "queued"
+                reads.clear()
+                stack.merge_pr("5", "h", "b", "a/b", "main")
+                assert pr["merged"]
             assert len(writes) == int(case not in ("below", "changed", "moved"))
 
 # A late result must identify the checked head and its exact squash.
