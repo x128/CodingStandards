@@ -142,6 +142,11 @@ class Commands(unittest.TestCase):
                 "-destination", "name=Phone,OS=19"]
         with self.assertRaisesRegex(command_lease.Lost, "single destination"):
             command_lease.guard("Phone", args)
+        self.holder.unlink()
+        with patch("command_lease.setting", return_value="off"):
+            with self.assertRaisesRegex(command_lease.Lost, "ambiguous test destination"):
+                command_lease.guard("Phone", args)
+            self.assertIsNone(command_lease.guard("Phone", args[:4]))
 
     def test_worktree_pointer_changed_while_original_metadata_still_exists(self):
         import command_lease

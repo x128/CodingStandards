@@ -110,12 +110,15 @@ def guard(device, args, resources=None):
     registered = platform == "ios" and registry.exists() and device in json.loads(registry.read_text())
     managed = target or gate or run or registered or (not dedicated and holder.exists())
     if args[0] == "xcodebuild":
-        from device_time import selected_device
+        from device_time import selected_device, device_name
         destination = selected_device(args)
+        specs = {args[i+1] for i, flag in enumerate(args[:-1]) if flag == "-destination"}
         if managed:
-            specs = {args[i+1] for i, flag in enumerate(args[:-1]) if flag == "-destination"}
             require(len(specs) == 1 and destination and not destination.startswith("iOS candidates: "),
                     "reservation needs a single destination")
+        if specs:
+            names = {device_name(spec) for spec in specs}
+            require(None not in names and len(names) == len(specs), "ambiguous test destination")
         if destination or managed:
             require(destination == device, "different test destination")
     if not managed:
