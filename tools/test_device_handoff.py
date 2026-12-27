@@ -1,6 +1,7 @@
 """Simulate lease transfer during a watch. Never start a device."""
 import importlib.util
 import io
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -148,6 +149,47 @@ hold_take_over ios ios.lock "" && test ! -d ios.lock
                     s.sp, "check_output", return_value="start"):
                 self.assertEqual(s.register_worker(), 75)
             self.assertFalse(list(s.home.glob("*.worker.*")))
+
+    def test_worker_registers_itself_only_from_original_checkout_with_inherited_lock(self):
+        s = self.s
+        project = s.home / "project"
+        project.mkdir()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        subprocess.run(["git", "init", "-q"], cwd=project, env=env, check=True)
+        record = s.home / "ios.run.test.group"
+        s.save(record, dict(group=42, attempt=True))
+        env.update(E2E_ATTEMPT=record.name, DEVICE_LOCK_DIR=str(s.home),
+                   E2E_REGISTER_WORKER=str(LIB / "device.sh"), PROJECT=str(project))
+        directory = project / ".git"
+        info = directory.stat()
+        s.save(s.registry, {"target": dict(run="ios.run.test", owner=str(project),
+                                           checkout=[str(directory), info.st_dev, info.st_ino],
+                                           descriptor=s.hashlib.sha256(b"42").hexdigest())})
+        # The worker owns fd 9. A helper can set the lock on that open description.
+        script = r"""
+set -eu
+exec 9<>"$E2E_ATTEMPT"
+python3 -c 'import fcntl, os; fcntl.flock(9, fcntl.LOCK_EX); os.lseek(9, 42, 0)'
+refused() {
+    if "$E2E_REGISTER_WORKER" register-worker; then exit 2; else test "$?" = "$1"; fi
+    test ! -e "$DEVICE_LOCK_DIR/$E2E_ATTEMPT.worker.$$"
+}
+refused 1
+git init -q other
+cd other
+refused 75
+cd "$PROJECT"
+refused 1 9>&-
+"$E2E_REGISTER_WORKER" register-worker
+echo "$$"
+"""
+        worker = subprocess.run(["bash", "-c", script], cwd=s.home, env=env,
+                                text=True, capture_output=True, timeout=30)
+        self.assertEqual(worker.returncode, 0, worker.stderr)
+        pid = int(worker.stdout.strip())
+        entry, = s.home.glob("*.worker.*")
+        self.assertEqual(entry.name, f"{record.name}.worker.{pid}")
+        self.assertEqual(s.json.loads(entry.read_text())["pid"], pid)
 
     def test_detached_worker_needs_inherited_lock_and_original_pid(self):
         s = self.s

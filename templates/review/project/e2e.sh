@@ -81,6 +81,11 @@ exit 1
 #     ios)
 #       # Pass the reserved ID. Under an exclusive platform hold, use this project's
 #       # dedicated simulator. Never fall back to another project's running device.
+#       # With E2E_IOS_UDID, wait for workers in this group. A worker leaving the group
+#       # can keep fd 9 open instead. To leave both, first run this directly in that worker
+#       # from the original checkout (return there if needed), with fd 9 and E2E_ATTEMPT:
+#       #   "$E2E_REGISTER_WORKER" register-worker || exit 75
+#       # Keep that PID until its last device operation.
 #       udid="$(xcrun simctl list devices booted -j | jq -er --arg id "${E2E_IOS_UDID:-}" \
 #         --arg name "{App} Tests" '[.devices[][] | select(if $id == "" then .name == $name
 #           else .udid == $id end) | .udid] | select(length == 1) | .[]')" || exit 75
