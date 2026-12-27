@@ -1806,12 +1806,18 @@ whole_set_passed() {
 # Git separates records with NUL. Only the first two tabs delimit fields.
 app_lines() {
   local row file pattern weight add del lines=0
+  local LC_ALL="${LC_ALL:-}" locale="${LC_ALL:-}"
   local -a paths=() risks=()
   read -r -a paths <<<"$1"
   read -r -a risks <<<"$2"
   while IFS= read -r -d '' row; do
+    [ "$LC_ALL" = "$locale" ] || LC_ALL="$locale"
     [[ "$row" == $'-\t-\t'* ]] && continue
-    [[ "$row" =~ ^([0-9]+)$'\t'([0-9]+)$'\t'(.+)$ ]] || return 1
+    if ! [[ "$row" =~ ^([0-9]+)$'\t'([0-9]+)$'\t'(.+)$ ]]; then
+      # Git permits paths outside the active locale. Only retry this record as bytes.
+      LC_ALL=C
+      [[ "$row" =~ ^([0-9]+)$'\t'([0-9]+)$'\t'(.+)$ ]] || return 1
+    fi
     add="${BASH_REMATCH[1]}"; del="${BASH_REMATCH[2]}"; file="${BASH_REMATCH[3]}"
     # Only the separator before the path can mark its root.
     [[ $'\t'"${file//$'\t'/ }" =~ $NO_APP_CODE ]] && continue

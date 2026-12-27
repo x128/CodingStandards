@@ -67,6 +67,26 @@ def fixture(project):
 
 
 class Selection(unittest.TestCase):
+    def test_paths_outside_locale(self):
+        lib = Path(__file__).resolve().parents[1] / "templates/review/lib/common.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            def git(*args, data=None):
+                return subprocess.check_output(["git", *args], cwd=tmp, input=data).strip()
+
+            # Populate the index directly so this works on Unicode-only filesystems too.
+            git("init", "-q")
+            old = git("write-tree")
+            blob = git("hash-object", "-w", "--stdin", data=b"code\n" * 10)
+            paths = [b"src/\xff.kt", b"other/\xff.kt", b"src/\xfe.md"]
+            git("update-index", "-z", "--index-info",
+                data=b"".join(b"100644 " + blob + b"\t" + path + b"\0" for path in paths))
+            diff = git("diff", "--numstat", "-z", old, git("write-tree"))
+            for locale in ("C", "C.UTF-8"):
+                result = subprocess.check_output(
+                    ["bash", "-c", 'set -uo pipefail; export LC_ALL="$2"; source "$1"; '
+                     'app_lines "src/*" ""', "test", str(lib), locale], cwd=tmp, input=diff)
+                self.assertEqual(result, b"10\n")
+
     def test_histories(self):
         lib = Path(__file__).resolve().parents[1] / "templates/review/lib/common.sh"
         with tempfile.TemporaryDirectory() as tmp:
