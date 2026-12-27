@@ -261,7 +261,7 @@ def combine(folders, expected=None):
           " Verify the entire stack before delivery. Never use a group pass for a subset.")
 
 
-def verify_stack(number, target, folder=None):
+def verify_stack(number, target, remote, folder=None):
     """Match each pinned PR head with the exact prefix of the shared candidate."""
     here = Path.cwd()
     group = json.loads(TASK.read_text())
@@ -269,45 +269,69 @@ def verify_stack(number, target, folder=None):
     stack = json.load(sys.stdin)
     require(stack["open"] and str(stack["number"]) == number, "Expected the open GitHub stack")
     heads = []
-    branches = {target}
+    branches = {target: base}
     repo_id = None
     for pr in stack["pull_requests"]:
         if pr["state"] != "open":
             continue
         start, end = pr["base"], pr["head"]
-        require(start["ref"] == target and start["sha"] == (heads[-1] if heads else base),
+        require(start["ref"] == target,
                 "A PR no longer targets its expected predecessor")
         if repo_id is None:
             repo_id = start["repo"]["id"]
         require(repo_id and repo_id == start["repo"]["id"] == end["repo"]["id"]
                 and end["ref"] not in branches, "Unexpected PR source")
         target = end["ref"]
-        branches.add(target)
+        branches[target] = end["sha"]
         heads.append(end["sha"])
     require(len(heads) == len(members) >= 2 and len(set(heads)) == len(heads),
             "Supply one distinct PR head per task in build order")
+    # GitHub can retain a PR's original base SHA after its target advances.
+    # Check all current refs in one exchange, including the bottom branch.
+    expected = {"refs/heads/" + branch: sha for branch, sha in branches.items()}
+    refs = git(here, "ls-remote", "--heads", "--", remote, *expected)
+    live = {os.fsdecode(name): sha.decode("ascii") for sha, name in
+            (line.split(b"\t", 1) for line in refs.splitlines())}
+    require(live == expected, "The base or a PR head changed. Refresh the stack")
     require(not git(here, "status", "--porcelain") and ref(here, "merge-base", base, "HEAD") == base,
             "Commit the shared candidate and keep its worktree clean")
-    previous = base
-    prefix = []
-    with tempfile.TemporaryDirectory() as scratch:
-        env = dict(os.environ, GIT_INDEX_FILE=str(Path(scratch) / "index"))
-        for item, head in zip(members, heads):
-            require(len(head) == len(base) and all(c in "0123456789abcdef" for c in head),
-                    "Use full commit IDs from the PRs")
-            require(ref(here, "merge-base", previous, head) == previous and previous != head,
+    if any("stack_after" in item["task"] for item in members):
+        # The group was taken directly from published cumulative commits. Each
+        # exact commit already names its tree. Do not replay all earlier patches.
+        require(heads == [item["head"] for item in members], "Published heads changed")
+        revisions = [base, *heads]
+        require(all(len(h) == len(base) and all(c in "0123456789abcdef" for c in h)
+                    for h in revisions), "Use full commit IDs from the PRs")
+        trees = ref(here, "rev-parse", *[h + "^{tree}" for h in revisions]).splitlines()
+        require(trees[1:] == [item["tree"] for item in members], "Published trees changed")
+        for i, item in enumerate(members):
+            prior = members[i-1]["task"]["id"] if i else None
+            require(item["task"].get("stack_after") == prior and trees[i] != trees[i+1],
+                    "Empty or reordered PR")
+            require(ref(here, "merge-base", revisions[i], heads[i]) == revisions[i],
                     "PR heads do not form a stack")
-            # Routing stores only owned paths. Rebuild from the complete source snapshots.
-            names = git(here, "diff", "--no-renames", "--name-only", "-z", base, item["tree"])
-            prefix.append(dict(item, paths=list(map(os.fsdecode, names.split(b"\0")[:-1]))))
-            delta = combined_patch(here, base, prefix)
-            sp.run(["git", "read-tree", base], env=env, check=True)
-            sp.run(["git", "apply", "--cached"], input=delta, env=env, check=True)
-            tree = sp.check_output(["git", "write-tree"], env=env, text=True).strip()
-            require(tree == ref(here, "rev-parse", head + "^{tree}"),
-                    "Unexpected changes at " + item["branch"])
-            require(tree != ref(here, "rev-parse", previous + "^{tree}"), "Empty PR in stack")
-            previous = head
+        previous, tree = heads[-1], trees[-1]
+    else:
+        previous = base
+        prefix = []
+        with tempfile.TemporaryDirectory() as scratch:
+            env = dict(os.environ, GIT_INDEX_FILE=str(Path(scratch) / "index"))
+            for item, head in zip(members, heads):
+                require(len(head) == len(base) and all(c in "0123456789abcdef" for c in head),
+                        "Use full commit IDs from the PRs")
+                require(ref(here, "merge-base", previous, head) == previous and previous != head,
+                        "PR heads do not form a stack")
+                # Routing stores only owned paths. Rebuild from the complete source snapshots.
+                names = git(here, "diff", "--no-renames", "--name-only", "-z", base, item["tree"])
+                prefix.append(dict(item, paths=list(map(os.fsdecode, names.split(b"\0")[:-1]))))
+                delta = combined_patch(here, base, prefix)
+                sp.run(["git", "read-tree", base], env=env, check=True)
+                sp.run(["git", "apply", "--cached"], input=delta, env=env, check=True)
+                tree = sp.check_output(["git", "write-tree"], env=env, text=True).strip()
+                require(tree == ref(here, "rev-parse", head + "^{tree}"),
+                        "Unexpected changes at " + item["branch"])
+                require(tree != ref(here, "rev-parse", previous + "^{tree}"), "Empty PR in stack")
+                previous = head
     require(tree == ref(here, "rev-parse", "HEAD^{tree}"), "Stack differs from the shared candidate")
     if folder is None:
         print("GitHub stack", number, "matches tree", tree, "at", previous, "from", base)
@@ -332,7 +356,7 @@ def verify_stack(number, target, folder=None):
     print(json.dumps(dict(group=str(here), group_head=ref(here, "rev-parse", "HEAD"),
                           stack=number, base=base, heads=heads, numbers=numbers, index=index,
                           task=task["id"], target=prs[index]["base"]["ref"],
-                          start=prs[index]["base"]["sha"])))
+                          start=heads[index-1] if index else base)))
 
 
 def route(key):

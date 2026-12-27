@@ -69,7 +69,10 @@ fi
 if E2E_EXTENT='{"extent":"whole","required":[{"id":"A"}]}' \
   "$LIB_DIR/e2e-gate.sh" run .review/runs/no-base trio >"$WORK/no-base" 2>&1; then exit 1;fi
 grep -Fq 'comparison base' "$WORK/no-base"
-git remote add origin https://github.com/example/example.git
+git init -q --bare "$WORK/example/example.git"
+git remote add origin "$WORK/example/example.git"
+git push -q origin "$base:refs/heads/main" "$first:refs/heads/A" "$second:refs/heads/B" \
+  "$last:refs/heads/C" "$first:refs/heads/task/A" "$second:refs/heads/task/B" "$last:refs/heads/task/C"
 mkdir -p "$WORK/bin"
 cat > "$WORK/bin/gh" <<'STUB'
 #!/bin/bash
@@ -113,7 +116,16 @@ cp "$WORK/numbered" "$WORK/stack"
   "$LIB_DIR/autotests.sh" --base "$first" --task-file .review/current-task.json \
     --shared-stack 1 "$WORK/shared"
   . "$LIB_DIR/common.sh"
+  # An old base field is harmless only if the actual predecessor is still current.
+  jq --arg old "$base" '.pull_requests[1].base.sha=$old' "$WORK/numbered" >"$WORK/stack"
   test "$(stack_target B main)" = task/A
+  git -C "$WORK/example/example.git" update-ref refs/heads/task/A "$second"
+  if stack_target B main; then exit 1;fi
+  git -C "$WORK/example/example.git" update-ref refs/heads/task/A "$first"
+  git -C "$WORK/example/example.git" update-ref refs/heads/main "$first"
+  if stack_target B main; then exit 1;fi
+  git -C "$WORK/example/example.git" update-ref refs/heads/main "$base"
+  cp "$WORK/numbered" "$WORK/stack"
   test "$(stack_target A main)" = main
   runs=(.review/runs/*)
   test "${#runs[@]}" = 1

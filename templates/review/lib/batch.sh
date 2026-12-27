@@ -140,7 +140,7 @@ case "${1:-}" in
     base=$(resolve_base_branch .review/land.conf "$remote")
     repository=$(remote_repository "$remote")
     identity=$(gh_repo_api "$repository" "stacks/$2" |
-      python3 -B "$LIB_DIR/shared_build.py" verify-stack "$2" "$base" "${@:4}")
+      python3 -B "$LIB_DIR/shared_build.py" verify-stack "$2" "$base" "$remote" "${@:4}")
     task=$(abspath .review/current-task.json)
     group=$(jq -er '.id' "$task")
     from=$(jq -er '.base' "$task")

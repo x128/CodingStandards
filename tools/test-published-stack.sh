@@ -33,6 +33,21 @@ git worktree add -q -b task/prefix prefix "$base"
 git worktree add -q -b task/wrong wrong "$base"
 (cd all && "$lib/batch.sh" combine ../A ../B ../C)
 test "$(git -C all write-tree)" = "$(git -C C rev-parse HEAD^{tree})"
+git -C all commit -qm group
+git branch main-live "$base"
+jq -n --arg base "$base" --arg a "$(git rev-parse task/A)" --arg b "$(git rev-parse task/B)" \
+  --arg c "$(git rev-parse task/C)" '
+  def part($ref;$sha): {$ref,$sha,repo:{id:1}};
+  def pr($from;$to): {state:"open",base:$from,head:$to};
+  {number:1,open:true,pull_requests:[
+     pr(part("main-live";$base);part("task/A";$a)),
+     pr(part("task/A";$base);part("task/B";$b)),
+     pr(part("task/B";$b);part("task/C";$c))]}' >stack
+verify() { (cd all && python3 -B "$lib/shared_build.py" verify-stack 1 main-live "$tmp" <../stack); }
+verify
+git branch -f main-live task/A
+if verify; then exit 1;fi
+git branch -f main-live "$base"
 (cd prefix && "$lib/batch.sh" without ../all C)
 test "$(git -C prefix write-tree)" = "$(git -C B rev-parse HEAD^{tree})"
 if (cd wrong && "$lib/batch.sh" combine ../A ../C ../B); then exit 1;fi
