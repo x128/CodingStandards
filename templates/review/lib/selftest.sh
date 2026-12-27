@@ -9554,8 +9554,20 @@ says "it names the rest that is missing" "   - .claude/agents/maintainer.md" "$W
 says "the answer on git among it" \
   "   - the answer to \"Who writes to git\" in AGENTS.md" "$WORK/setup-check.log"
 
+device_rules() {
+  jq -e '.permissions |
+    ((.allow | map(select(contains("device.sh"))) | sort) ==
+      (["Bash(CodingStandards/templates/review/lib/device.sh:*)",
+        "Bash(./CodingStandards/templates/review/lib/device.sh:*)"] | sort)) and
+    (.deny | index("Bash(adb emu kill:*)") != null and
+             index("Bash(adb * emu kill*)") != null and
+             index("Bash(xcrun simctl shutdown:*)") != null)' "$1" >/dev/null
+}
 whole="$WORK/setup/whole"
 set_up_project "$whole" merge
+holds "a first installation grants the helper and protects direct shutdown" device_rules "$whole/.claude/settings.json"
+holds "a first installation preserves an unrelated denial" jq -e \
+  '.permissions.deny | index("Bash(adb kill-server:*)") != null' "$whole/.claude/settings.json"
 setup_check "the whole set at merge, with no requirements, plan or tracker, is a set-up loop" 0 \
   "── the loop is set up: the agent merges each finished task into the main branch once its "\
 "checks pass" "$whole"
@@ -9622,7 +9634,19 @@ printf '{"permissions":{"deny":["Bash(gh:*)"]}}\n' >"$whole/.claude/settings.jso
 setup_check "nor on the whole of gh" 3 "deny blocks" "$whole"
 printf '{"permissions":{"deny":["Bash(adb kill-server:*)","Bash(github-backup:*)"]}}\n' \
   >"$whole/.claude/settings.json"
+# Replacing a tracked profile without its grants is a revocation, not a first install.
+(cd "$whole" && python3 "$LIB_DIR/permissions.py" --install) >"$WORK/replaced.log" 2>&1
+check "a replacement profile does not restore unrelated grants" 3 "missing allow" $? "$WORK/replaced.log"
+holds "a replacement protects direct shutdown" device_rules "$whole/.claude/settings.json"
+holds "only device grants return in the replacement profile" jq -e \
+  '(.permissions.allow | length == 2 and all(.[]; contains("device.sh"))) and
+   (.permissions.deny | index("Bash(github-backup:*)") != null)' "$whole/.claude/settings.json"
+# For a repair start with the actual installed permissions and add the project's restriction.
+(git -C "$whole" show HEAD:.claude/settings.json |
+  jq '.permissions.deny += ["Bash(github-backup:*)"]' >"$whole/.claude/settings.json") \
+  || fail_setup "installed profile with an unrelated denial"
 (cd "$whole" && python3 "$LIB_DIR/permissions.py" --install) || fail_setup "permissions"
+holds "repair grants the helper and protects direct shutdown" device_rules "$whole/.claude/settings.json"
 holds "an unrelated denial survives installation" jq -e '.permissions.deny | index("Bash(adb kill-server:*)") != null' "$whole/.claude/settings.json"
 cp "$whole/.claude/settings.json" "$WORK/delivery-first.json"
 (cd "$whole" && python3 "$LIB_DIR/permissions.py" --install) || fail_setup "repeat installation"
@@ -9636,8 +9660,7 @@ holds "missing settings recover the entire profile" cmp "$WORK/delivery-away.jso
   jq '.permissions.allow |= map(select(contains("device.sh") or . == "Bash(git push:*)" | not))' \
     "$WORK/delivery-first.json" >"$s"
   if python3 "$LIB_DIR/permissions.py" --install; then exit 1; fi
-  jq -e '(.permissions.allow | index("Bash(git push:*)") == null) and
-    (.permissions.allow | map(select(contains("device.sh"))) | length == 2)' "$s" || exit 1
+  device_rules "$s" && jq -e '.permissions.allow | index("Bash(git push:*)") == null' "$s" || exit 1
   cp "$WORK/delivery-first.json" "$s" || exit 1
   git commit -qm "Verify the delivery settings" -- "$s" || exit 1
   jq '.permissions.allow -= ["Bash(git push:*)"]' "$WORK/delivery-first.json" >"$s"
@@ -9647,21 +9670,20 @@ holds "missing settings recover the entire profile" cmp "$WORK/delivery-away.jso
   git commit -qm "Keep a project-specific revocation" -- "$s" || exit 1
   jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/revoked.json" >"$s"
   if python3 "$LIB_DIR/permissions.py" --refresh; then exit 1; fi
-  jq -e '(.permissions.allow | index("Bash(git push:*)") == null) and
-    (.permissions.allow | map(select(contains("device.sh"))) | length == 2)' "$s" || exit 1
+  device_rules "$s" && jq -e '.permissions.allow | index("Bash(git push:*)") == null' "$s" || exit 1
   cp "$WORK/delivery-first.json" "$s" && git commit -qm "Restore delivery" -- "$s" || exit 1
   jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/delivery-first.json" >"$s"
   for operation in --install --refresh; do
-    jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/revoked.json" >"$s"
+    jq '.permissions.allow |= map(select(contains("device.sh") | not)) |
+        .permissions.deny -= ["Bash(adb emu kill:*)", "Bash(adb * emu kill*)",
+                              "Bash(xcrun simctl shutdown:*)"]' "$WORK/revoked.json" >"$s" || exit 1
     if python3 "$LIB_DIR/permissions.py" "$operation"; then exit 1; fi
-    jq -e '(.permissions.allow | index("Bash(git push:*)") == null) and
-      (.permissions.allow | map(select(contains("device.sh"))) | length == 2)' "$s" || exit 1
+    device_rules "$s" && jq -e '.permissions.allow | index("Bash(git push:*)") == null' "$s" || exit 1
   done
   jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/revoked.json" >"$s"
   git commit -qm "Remove a delivery grant" -- "$s" || exit 1
   if python3 "$LIB_DIR/permissions.py" --install; then exit 1; fi
-  jq -e '(.permissions.allow | index("Bash(git push:*)") == null) and
-    (.permissions.allow | map(select(contains("device.sh"))) | length == 2)' "$s" || exit 1
+  device_rules "$s" && jq -e '.permissions.allow | index("Bash(git push:*)") == null' "$s" || exit 1
   cp "$WORK/delivery-first.json" "$s" && git commit -qm "Restore test profile" -- "$s" || exit 1
   jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/delivery-first.json" >"$s"
   git add -f "$s" && cp "$WORK/delivery-first.json" "$s" || exit 1
@@ -9669,8 +9691,7 @@ holds "missing settings recover the entire profile" cmp "$WORK/delivery-away.jso
   git restore --staged -- "$s" || exit 1
   jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/delivery-first.json" >"$s"
   python3 "$LIB_DIR/permissions.py" --refresh &&
-    jq -e '(.permissions.allow | map(select(contains("device.sh"))) | length == 2) and
-      (.permissions.deny | index("Bash(adb kill-server:*)") != null)' "$s"
+    device_rules "$s" && jq -e '.permissions.deny | index("Bash(adb kill-server:*)") != null' "$s"
 ) || fail_setup "restore device rules only and preserve staged and unrelated choices"
 setup_check "a ban on another command is no ban on git or gh" 0 "── the loop is set up" "$whole"
 
