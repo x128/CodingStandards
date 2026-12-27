@@ -1834,7 +1834,8 @@ test -f android.lock/holder && test ! -d android.lock.taking
         taking = s.home / "ios.lock.taking"
         calls = []
 
-        def devices():
+        def devices(all_devices=False):
+            self.assertFalse(all_devices)
             if not calls:
                 os.utime(taking, (11, 11))
                 self.now += 43
