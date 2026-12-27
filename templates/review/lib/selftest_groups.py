@@ -6,7 +6,6 @@ import math
 import os
 from pathlib import Path
 import platform
-import queue
 import re
 import shutil
 import signal
@@ -138,37 +137,38 @@ def remember_time(cache, group, seconds):
 
 def run_groups(order, workers, parent, cache, environment):
     """Return busy jobs to the queue without occupying a worker or copying inputs again."""
-    ready = queue.PriorityQueue()
-    for rank, group in enumerate(order):
-        ready.put((rank, group, None))
+    ready = dict.fromkeys(order)
+    guard = threading.Lock()
 
     def worker():
         passed = True
-        busy = []
+        tried = set()
         while not STOP.is_set():
-            try:
-                rank, group, key = ready.get_nowait()
-            except queue.Empty:
-                if not busy:
+            with guard:
+                if not ready:
                     return passed
+                group = next((name for name in order if name in ready and name not in tried), None)
+                if group is not None:
+                    key = ready.pop(group)
+            if group is None:
+                tried.clear()
                 STOP.wait(0.2)
+                continue
+            result = run(group, parent, cache, environment, key)
+            if isinstance(result, str):
+                # Skip this lock only for this worker's current scan. Other
+                # workers can retry at the original rank as soon as they finish.
+                tried.add(group)
+                with guard:
+                    ready[group] = result
             else:
-                result = run(group, parent, cache, environment, key)
-                if isinstance(result, str):
-                    busy.append((rank, group, result))
-                    continue
-                if not result:
-                    passed = False
-            # Reconsider blocked groups at their original priority after one
-            # runnable job, or after a short wait if every group is busy.
-            for job in busy:
-                ready.put(job)
-            busy.clear()
+                passed = passed and result
+                tried.clear()
         return False
 
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
         results = list(pool.map(lambda _: worker(), range(workers)))
-    return all(results) and ready.empty() and not STOP.is_set()
+    return all(results) and not ready and not STOP.is_set()
 
 
 def run(group, parent, cache, environment, key=None):

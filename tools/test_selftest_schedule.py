@@ -3,6 +3,7 @@ from pathlib import Path
 import runpy
 import fcntl
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -63,6 +64,32 @@ class Schedule(unittest.TestCase):
                 self.assertTrue(runner["run_groups"](["busy", "free", "later"], 1, Path(work), self.cache, ""))
             self.assertEqual(attempts, ["busy", "free", "busy", "later"])
             self.assertFalse((Path(work) / "busy-work").exists())
+
+    def test_another_worker_can_retry_while_the_first_is_busy(self):
+        short = threading.Event()
+        slow = threading.Event()
+        retried = threading.Event()
+        attempts = []
+
+        def execute(group, parent, cache, environment, key):
+            attempts.append(group)
+            if group == "retry":
+                if key is None:
+                    return "key" if short.wait(3) else False
+                retried.set()
+                return True
+            if group == "slow":
+                slow.set()
+                return retried.wait(3)
+            if group == "short":
+                short.set()
+                return slow.wait(3)
+            return retried.is_set()
+
+        with patch.dict(runner["run_groups"].__globals__, {"run": execute}):
+            self.assertTrue(runner["run_groups"](
+                ["retry", "short", "slow", "last"], 2, self.cache, self.cache, ""))
+        self.assertEqual(attempts.count("retry"), 2)
 
     def test_interruption(self):
         def prepare(group, root):
