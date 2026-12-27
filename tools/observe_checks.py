@@ -26,6 +26,26 @@ def observe(script, arguments, receipt):
             return items
         return generate
 
+    def track_execution(build):
+        def prepare(standards, root, work):
+            world, execute = build(standards, root, work)
+            if not getattr(expected, "bisecting", False) or tuple(work) != expected.files:
+                return world, execute
+
+            def check():
+                tree = world.tree()
+                if not tree or tree == world.merged_files():
+                    raise RuntimeError("no file changes to check")
+                try:
+                    execute()
+                except broken:
+                    expected.outcomes.append("failed")
+                    raise
+                expected.base["is_whole"](world, tree)
+                expected.outcomes.append("passed")
+            return world, check
+        return prepare
+
     def observed(name, fn):
         def run(*args, **kwargs):
             if name == "files":
@@ -38,8 +58,10 @@ def observe(script, arguments, receipt):
                 base = runpy.run_path(str(Path(__file__).with_name("whole-way.py")))
                 if Counter(base["every_file"](expected.world)) - Counter(items):
                     raise RuntimeError("candidate omitted required file cases")
+                expected.base = base
+                expected.outcomes = []
                 expected.bisecting = True
-            check_merge = "--quick" in arguments and name.startswith("stops")
+            check_merge = name.startswith("stops")
             if check_merge:
                 before = args[0].merged_files()
             try:
@@ -50,6 +72,8 @@ def observe(script, arguments, receipt):
             finally:
                 if name == "files":
                     expected.bisecting = False
+            if name == "files" and expected.outcomes != ["failed" if result else "passed"]:
+                raise RuntimeError("file checks did not execute or their outcome was lost")
             if (name == "files" and result) or (check_merge and args[0].merged_files() != before):
                 failures.append(name)
             else:
@@ -73,6 +97,8 @@ def observe(script, arguments, receipt):
         module["WAYS"] = {name: observed(name, fn) for name, fn in module["WAYS"].items()}
         if "every_file" in module:
             module["every_file"] = track(module["every_file"])
+        if "files_way" in module:
+            module["files_way"] = track_execution(module["files_way"])
         module["halved"] = observed("files", module["halved"])
 
     # Observe startup only. The candidate runs its normal CLI, including its entry point.

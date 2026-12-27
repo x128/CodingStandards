@@ -102,10 +102,20 @@ def changed_ways(previous, candidate, ways):
         return None
     # A writer can change the behaviour of readers that never call it.
     globals_read = {target.id for part in common if isinstance(part, ast.Assign)
+                    and not isinstance(part.value, ast.Constant)
                     for target in part.targets if isinstance(target, ast.Name)}
-    for key in changed:
+    tables = {key for key, binding in right.items() if isinstance(binding, ast.Assign)}
+    globals_read.update(tables)
+    # Iterating a literal table with immutable entries cannot mutate it.
+    flat = {key for key in tables if not any(isinstance(item, ast.Dict)
+            for value in right[key].value.values for item in ast.walk(value))}
+    for key in changed - tables:
+        reads = {call.func.value for call in ast.walk(right[key])
+                 if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                 and call.func.attr in {"items", "keys", "values"}
+                 and isinstance(call.func.value, ast.Name) and call.func.value.id in flat}
         for node in ast.walk(right[key]):
-            if isinstance(node, ast.Name) and node.id in globals_read:
+            if isinstance(node, ast.Name) and node.id in globals_read and node not in reads:
                 return None
             if isinstance(node, (ast.Global, ast.Nonlocal)):
                 return None

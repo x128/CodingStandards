@@ -48,17 +48,43 @@ class Repeat(unittest.TestCase):
                              "def records_stay(world):\n    ACTS.update(edit=None)")
         self.assertIsNone(self.plan(SOURCE, new))
 
+    def test_mutating_literal_dictionary_needs_full_pass(self):
+        new = SOURCE.replace("def records_stay(world):",
+                             "def records_stay(world):\n    SETTINGS.clear()")
+        self.assertIsNone(self.plan(SOURCE, new))
+
+    def test_missing_stop_postcondition_is_observed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, "checker.py")
+            script.write_text("""from types import SimpleNamespace
+world = SimpleNamespace(merged_files=lambda: {})
+def merge(world): world.merged_files = lambda: {"extra": "file"}
+WAYS = {"stops: test": merge}
+def halved(*args): return []
+def main(): WAYS["stops: test"](world)
+if __name__ == "__main__": main()
+""")
+            self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], ["stops: test"]), 1)
+
     def test_file_list_must_reach_callback_intact(self):
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp, "checker.py")
             from types import SimpleNamespace
             required = ways["every_file"](SimpleNamespace(shell=lambda _: ""))
-            for generated, work, expected in ((required, "items", 0), (required, "[]", 1),
-                                              (required, "items[:1]", 1), (required[:1], "items", 1)):
+            for generated, work, execute, expected in (
+                    (required, "items", True, 0), (required, "items", False, 1),
+                    (required, "[]", True, 1), (required, "items[:1]", True, 1),
+                    (required[:1], "items", True, 1)):
                 script.write_text(f"""from types import SimpleNamespace
 WAYS = {{}}
 def every_file(world): return {generated!r}
-def halved(root, folder, work): return []
+def files_way(root, folder, work):
+    merged = {{}}
+    world = SimpleNamespace(tree=lambda: dict(work), merged_files=lambda: merged, git=lambda *_: "")
+    return world, lambda: merged.update(work)
+def halved(root, folder, work):
+    if {execute}: files_way(root, folder, work)[1]()
+    return []
 def main():
     items = every_file(SimpleNamespace(shell=lambda _: ""))
     halved(".", ".", {work})
@@ -90,6 +116,13 @@ if __name__ == "__main__": main()
         expected = ["stops: another task's file", "stops: a red check", "stops: a red test",
                     "stops: not what was asked"]
         self.assertEqual(self.plan(SOURCE, new), expected)
+
+    def test_new_literal_table_and_reader_only_repeat_their_scenario(self):
+        old = SOURCE
+        candidate = old.replace('def command_spans(text):',
+                                'NEW_OPTIONS = {"a": ("b",)}\ndef command_spans(text):')
+        candidate = candidate.replace('SHARED_ARGUMENTS.items()', 'NEW_OPTIONS.items()')
+        self.assertEqual(self.plan(old, candidate), ['the texts name what is there'])
 
     def test_indirect_call(self):
         new = SOURCE.replace('def command_spans(text):', 'def command_spans(text):\n    print(1)')
