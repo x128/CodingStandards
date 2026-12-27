@@ -147,6 +147,29 @@ class Inputs(unittest.TestCase):
             startup.write_text("exit 8\n")
             self.assertTrue(groups.run("tools", self.folder / "fresh", cache, "different"))
 
+    def test_worker_home(self):
+        caller = self.folder / "caller"
+        caller.mkdir()
+        config = caller / ".gitconfig"
+        settings = "[commit]\n    gpgSign = true\n[selftest]\n    outside = yes\n"
+        config.write_text(settings)
+        external = caller / "claude"
+        external.mkdir()
+        script = self.tree / groups.SCRIPT
+        script.write_text(script.read_text().replace("# suite: fixtures", """# suite: fixtures
+test -d "$HOME" && test -d "$CLAUDE_CONFIG_DIR" || exit 1
+if git config --get selftest.outside >/dev/null; then exit 3; fi
+touch "$CLAUDE_CONFIG_DIR/used" || exit 4
+git init -q -b main && git -c user.email=test@example.com -c user.name=test commit -qm start --allow-empty || exit 5
+"""))
+        cache = self.folder / "cache"
+        cache.mkdir()
+        with patch.object(groups, "ROOT", self.tree), contextlib.redirect_stdout(io.StringIO()), \
+                patch.dict(os.environ, HOME=str(caller), CLAUDE_CONFIG_DIR=str(external)):
+            self.assertTrue(groups.run("tools", self.folder / "probe", cache, "same"))
+        self.assertEqual(config.read_text(), settings)
+        self.assertFalse((external / "used").exists())
+
     def test_executions(self):
         log = self.folder / "started"
         script = self.tree / groups.SCRIPT
