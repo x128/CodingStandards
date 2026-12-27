@@ -39,7 +39,9 @@ class Repeat(unittest.TestCase):
             return ways['changed_ways'](str(before), str(after), ways['WAYS'])
 
     def test_process_effects_in_either_version_need_full_pass(self):
-        for effect in ('os.environ.update(PATH="")', 'os.chdir("/")', 'sys.path.clear()'):
+        for effect in ('os.environ.update(PATH="")', 'os.chdir("/")', 'sys.path.clear()',
+                       'Path("shared").touch()', 'p = Path("file"); p.write_text("changed")',
+                       'open("shared", "a")', 'Path("file").parents[0].mkdir()'):
             header = "def failed_qa(world):"
             new = SOURCE.replace(header, header + "\n    " + effect)
             self.assertIsNone(self.plan(SOURCE, new))
@@ -223,6 +225,25 @@ if __name__ == "__main__": main()
                              'def no_review(world):\n    WAYS["stops: failed /qa"](world)')
         new = old.replace('def failed_qa(world):', 'def failed_qa(world):\n    print(1)')
         self.assertIsNone(self.plan(old, new))
+
+    def test_partial_scenario_cannot_supply_a_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, "checker.py")
+            step = Path(tmp, "land.sh")
+            step.write_text("#!/bin/sh\nexit 0\n")
+            step.chmod(0o700)
+            script.write_text(f"""import subprocess
+def goes(step, result): assert result[0] == 0
+def check():
+    done = subprocess.run([{str(step)!r}])
+    goes("the landing", (done.returncode, ""))
+    return
+WAYS = {{"records stay": check}}
+def halved(): return []
+def main(): WAYS["records stay"]()
+if __name__ == "__main__": main()
+""")
+            self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], ["records stay"]), 1)
 
     def test_exit_zero_is_not_a_complete_run(self):
         with tempfile.TemporaryDirectory() as tmp:

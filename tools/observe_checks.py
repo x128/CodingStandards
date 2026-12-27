@@ -1,6 +1,7 @@
 """Run a candidate's own entry point, recording callbacks that actually returned."""
 from collections import Counter
 from pathlib import Path
+import ast
 import json
 import os
 import runpy
@@ -70,13 +71,35 @@ def observe(script, arguments, receipt):
             return world, check
         return prepare
 
+    # Keep every unconditional, named assertion of the original scenario.
+    # A successful setup step alone cannot stand in for the remaining work.
+    required = {}
+    source = ast.parse(Path(__file__).with_name("whole-way.py").read_bytes())
+    for fn in source.body:
+        if not isinstance(fn, ast.FunctionDef):
+            continue
+        steps = Counter()
+        for statement in fn.body:
+            if not isinstance(statement, ast.Expr) or not isinstance(statement.value, ast.Call):
+                continue
+            call = statement.value
+            key = getattr(call.func, "id", None)
+            if key in ("goes", "stopped") and len(call.args) == 2:
+                label = call.args[int(key == "stopped")]
+                if isinstance(label, ast.Constant):
+                    steps[key, label.value] += 1
+        required[fn.name] = steps
+
     def assertion(key, check):
         def verify(*args, **kwargs):
             result = check(*args, **kwargs)
             # An exit code alone is not a verdict. Recheck the asserted outcome
             # with the base version before accepting a successful scenario.
             base[key](*args, **kwargs)
-            expected.asserted = True
+            if getattr(expected, "active", False):
+                index = int(key == "stopped")
+                label = args[index] if len(args) > index else kwargs["step"]
+                expected.asserted[key, label] += 1
             return result
         return verify
 
@@ -98,7 +121,8 @@ def observe(script, arguments, receipt):
                 before = args[0].merged_files()
             expected.active = name != "files"
             expected.opened = set()
-            expected.ran_script = expected.asserted = False
+            expected.ran_script = False
+            expected.asserted = Counter()
             try:
                 result = fn(*args, **kwargs)
             except broken:
@@ -117,6 +141,9 @@ def observe(script, arguments, receipt):
             # (including a generator or coroutine) has not performed its checks.
             if name != "files" and name not in source_checks and not expected.asserted:
                 sys.exit(f"{name}: no outcome checked")
+            original = base["WAYS"].get(name)
+            if original and required.get(original.__name__, Counter()) - expected.asserted:
+                sys.exit(f"{name}: required scenario steps missing")
             if name != "files" and result is not None:
                 failures.append(name)
                 return result

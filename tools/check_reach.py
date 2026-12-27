@@ -150,8 +150,23 @@ def changed_ways(previous, candidate, ways):
                 continue
             # Imported modules can expose other modules and shared state. Only
             # direct reads through the parser and path APIs are confined here.
-            permitted = {call.func for call in ast.walk(body) if isinstance(call, ast.Call)
-                         and isinstance(call.func, ast.Name) and call.func.id == "Path"}
+            permitted = set()
+            for call in ast.walk(body):
+                if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
+                    continue
+                # Only a path converted directly to text cannot escape as a writer.
+                if call.func.id == "str" and len(call.args) == 1:
+                    path = call.args[0]
+                    if (isinstance(path, ast.Subscript) and isinstance(path.value, ast.Attribute)
+                            and path.value.attr == "parents"):
+                        path = path.value.value
+                    if (isinstance(path, ast.Call) and isinstance(path.func, ast.Name)
+                            and path.func.id == "Path"):
+                        permitted.add(path.func)
+                if (call.func.id == "open" and len(call.args) == 1
+                        and not isinstance(call.args[0], ast.Starred)
+                        and all(k.arg == "encoding" for k in call.keywords)):
+                    permitted.add(call.func)
             for node in ast.walk(body):
                 if not isinstance(node, ast.Attribute):
                     continue
@@ -166,7 +181,7 @@ def changed_ways(previous, candidate, ways):
                       and node.value.value is root and node.value.attr == "path"
                       and node.attr in {"join", "relpath", "dirname", "basename", "isfile", "exists"}):
                     permitted.add(root)
-            if any(isinstance(part, ast.Name) and part.id in imported and part not in permitted
+            if any(isinstance(part, ast.Name) and part.id in imported | {"open"} and part not in permitted
                    for part in ast.walk(body)):
                 return None
             reads = {call.func.value for call in ast.walk(body)
