@@ -668,6 +668,8 @@ SETTINGS = {
     "CHECKS_WAIT": "1", "ASK_AFTER_RUNS": "50", "FULL_REVIEW_AFTER": "1", "MIN_FREE_GB": "1",
     "E2E_PATHS": '"src/*"', "WHOLE_SET_AFTER": "1", "AREA_ESTIMATE": "careful", "AREA_SECOND": "yes",
     "E2E_LOCK": "off", "E2E_WAIT": "60", "E2E_TIMEOUT": "60", "E2E_TRIES": "1",
+    "E2E_IOS_TARGETED": "yes", "E2E_IOS_MODEL": '"com.apple.CoreSimulator.SimDeviceType.iPhone-15"',
+    "E2E_IOS_RUNTIME": '"com.apple.CoreSimulator.SimRuntime.iOS-17-0"',
     "DEVICE_LOCK_DIR": "", "ADVANCE": "auto", "ADVANCE_CATEGORIES": '"feature"',
     "RISK_PATHS": '"src/*"', "CONFIRM_AFTER": "1", "LANDING": "merge",
 }
@@ -681,8 +683,12 @@ def set_otherwise(world, landing):
         raise Broken("settings no way tries: " + ", ".join(untried))
     world.git("branch", "-m", "main", "trunk")
     world.git("remote", "rename", "origin", "upstream")
-    world.settings(**{**SETTINGS, "LANDING": landing,
-                      "DEVICE_LOCK_DIR": os.path.join(world.root, "devices")})
+    expected = {**SETTINGS, "LANDING": landing, "DEVICE_LOCK_DIR": os.path.join(world.root, "devices")}
+    world.settings(**expected)
+    with open(os.path.join(world.project, ".review/land.conf"), encoding="utf-8") as file:
+        written = dict(re.findall(r"(?m)^([A-Z][A-Z0-9_]*)=(.*)$", file.read()))
+    if missing := sorted(key for key, value in expected.items() if written.get(key) != value):
+        raise Broken("alternate settings were not written: " + ", ".join(missing))
     world.put("PLAN.md", "# Plan\n")
     world.put(".review/review-policy.md", "# Policy\n")
     world.git("add", "-A")
