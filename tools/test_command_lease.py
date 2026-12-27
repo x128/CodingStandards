@@ -239,6 +239,56 @@ class Commands(unittest.TestCase):
             self.assertEqual(output.call_count, 100)
             self.assertEqual(guard.return_value.call_count, 2)
 
+    def test_simctl_option_values_are_not_devices(self):
+        import command_lease
+        with patch("simulators.checkout_identity", return_value=self.entry["checkout"]), patch("time.time", return_value=100):
+            args = ["xcrun", "simctl", "launch"]
+            command_lease.guard("A", args + ["--stdout", "/tmp/log", "--stderr=out", "A", "app"])()
+            for flags in (["--stdout", "A"], ["--stderr", "A"], ["--unknown"]):
+                with self.assertRaises(command_lease.Lost):
+                    command_lease.guard("A", args + flags + ["B", "app"])
+
+    def test_blocked_output_cannot_hide_transfer(self):
+        self.blocked_output("3", 75)
+
+    def test_blocked_output_keeps_original_timeout(self):
+        self.blocked_output(".35", 124)
+
+    def blocked_output(self, limit, expected):
+        import contextlib
+        import time
+        fake = self.root / "adb"
+        fake.write_text("#!" + sys.executable + "\n" + """
+import os, time
+from pathlib import Path
+os.write(1, b'log\\n')
+time.sleep(.25)
+if os.environ["TRANSFER"] == "yes":
+    (Path(os.environ["DEVICE_LOCK_DIR"]) / 'android.lock/holder').unlink()
+time.sleep(5)
+""")
+        fake.chmod(0o700)
+        self.holder = self.root / "android.lock/holder"
+        self.holder.parent.mkdir()
+        self.publish(until=9999999999)
+        read, write = os.pipe()
+        self.addCleanup(os.close, read)
+        with os.fdopen(write, "wb", buffering=0) as out, contextlib.redirect_stdout(out), \
+                patch("simulators.checkout_identity", return_value=self.entry["checkout"]), \
+                patch.dict(os.environ, PATH=str(self.root), DEVICE_IDLE_TIMEOUT=limit,
+                           TRANSFER="yes" if expected == 75 else "no"):
+            os.set_blocking(write, False)
+            while out.write(b"x" * 4096):
+                pass
+            os.set_blocking(write, True)
+            started = time.monotonic()
+            result = device_time.run("A", ["adb", "-s", "A", "shell", "am", "instrument", "app"])
+            self.assertEqual(result, expected)
+            elapsed = time.monotonic() - started
+            self.assertLess(elapsed, 3)
+            if expected == 124:
+                self.assertGreaterEqual(elapsed, float(limit))
+
     def test_running_stub_loses_reservation(self):
         import command_lease
         import shutil

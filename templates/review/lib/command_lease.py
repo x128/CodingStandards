@@ -59,6 +59,27 @@ def watch_process(pid, started, resources):
     return alive
 
 
+def simctl_address(operation, arguments):
+    """Distinguish option operands from the simulator and the app's own options."""
+    words = iter(arguments)
+    if operation in ("launch", "spawn"):
+        for word in words:
+            if word == "--":
+                break
+            if not word.startswith("-"):
+                return word
+            flag, separator, value = word.partition("=")
+            if flag in ("--stdout", "--stderr", "--arch"):
+                if not separator:
+                    value = next(words, None)
+                require(value and not value.startswith("-"), "missing simulator option value")
+            else:
+                require(word in ("--console", "--console-pty", "--wait-for-debugger",
+                                 "--terminate-running-process", "--standalone", "-w"),
+                        "cannot determine simulator after unknown option")
+    return next(words, None)
+
+
 def guard(device, args, resources=None):
     if args == ["adb", "devices"] or args[:3] == ["xcrun", "simctl", "list"]:
         return None
@@ -68,11 +89,7 @@ def guard(device, args, resources=None):
         require(target == device, "different reserved simulator")
     if args[0] == "xcrun":
         operation = args[2]
-        if operation in ("launch", "spawn"):
-            # These commands allow flags ahead of the device.
-            address = next((arg for arg in args[3:] if not arg.startswith("-")), None)
-        else:
-            address = args[3] if len(args) > 3 else None
+        address = simctl_address(operation, args[3:])
         require(address == device and device not in ("booted", "all"),
                 "command does not address the declared simulator")
     root = project_root()

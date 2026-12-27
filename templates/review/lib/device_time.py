@@ -477,6 +477,13 @@ def run_command(device, args, resources):
         nonlocal cancelled
         if sig != signal.SIGALRM:
             cancelled = sig
+        if forwarding and sig == signal.SIGALRM and verify:
+            # Even a full pipe must not keep the previous owner's child alive.
+            verify()
+            remaining = write_deadline - time.monotonic()
+            if remaining > 0:
+                signal.setitimer(signal.ITIMER_REAL, min(.1, remaining))
+                return
         if forwarding:
             raise TimeoutError("output interrupted")
 
@@ -563,11 +570,15 @@ def run_command(device, args, resources):
                                 last_output = time.monotonic()
                                 output = sys.stdout if key.fileobj is child.stdout else sys.stderr
                                 try:
+                                    write_deadline = time.monotonic() + limit
                                     forwarding = True
-                                    signal.setitimer(signal.ITIMER_REAL, limit)
+                                    signal.setitimer(signal.ITIMER_REAL, min(.1, limit) if verify else limit)
                                     pending = memoryview(data)
                                     while pending:
                                         pending = pending[os.write(output.fileno(), pending):]
+                                except command_lease.Lost as error:
+                                    diagnostic(str(error))
+                                    return 75
                                 except TimeoutError:
                                     if cancelled:
                                         return 128 + cancelled
