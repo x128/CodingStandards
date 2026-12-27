@@ -3566,16 +3566,20 @@ qa_failures_proven() {
             | if $missing == [] then "proven" else "unpassed \($missing | join(", "))" end
           elif $plain != null then "proven"
           else "unpassed" end;
-      if ($tests | length) == 0 and any($runs[]; any(.marks[]; .case == $case)) then "lost"
-      elif ($moved | index($case)) != null then "proven"
+      def first_snapshot:
+        map(select(.cases[$case] != null)) | first
+        | if . != null then {digest: .cases[$case], run} else null end;
+      ([$runs[] | select((.landed | not) and (.qa | index($case)) != null)]
+        | sort_by(.time)) as $history
+      | ($history | map(select(any(.failed[]; marked)))) as $reds
+      | ($kept[$case] // ($reds | first_snapshot)) as $said
+      | if ($tests | length) == 0 and any($runs[]; any(.marks[]; .case == $case)) then "lost"
+      elif ($moved | index($case)) != null then
+        ($kept[$case] // ($history | first_snapshot)) as $original
+        | if $original != null and $original.digest != $digests[$case] then "words \($original.run)"
+          else "proven" end
       elif ($tests | length) > 0 then
-        ([$runs[] | select((.landed | not) and (.qa | index($case)) != null)
-            | select(any(.failed[]; marked))]
-           | sort_by(.time)) as $reds
-        | ($kept[$case]
-           // ([$reds[] | select(.cases[$case] != null)] | first
-               | if . == null then null else {digest: .cases[$case], run} end)) as $said
-        | if ($reds | length) == 0 then
+        if ($reds | length) == 0 then
             if $kept[$case] != null and $digests[$case] != null
                and $kept[$case].digest != $digests[$case]
             then "words \($kept[$case].run)"
