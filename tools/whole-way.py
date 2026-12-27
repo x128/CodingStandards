@@ -974,6 +974,23 @@ def try_way(standards, folder, name):
         return [(name, str(broken), world.log)]
 
 
+def completed(checks):
+    """Report worker errors immediately, then re-raise the first in submission order."""
+    errors = {}
+    for done in concurrent.futures.as_completed(checks):
+        name = checks[done]
+        try:
+            result = done.result()
+        except Exception as error:
+            errors[done] = error
+            detail = " ".join(str(error).splitlines())[:300]
+            print(f"FAIL  check raised {type(error).__name__}: {name} — {detail}", flush=True)
+        else:
+            yield name, result
+    if errors:
+        raise next(errors[future] for future in checks if future in errors)
+
+
 def try_all(standards, only=None, quick=False):
     """Every way, side by side; what does not hold, as (what, why, the output of its steps)."""
     folder = os.path.realpath(tempfile.mkdtemp(prefix="whole-way-"))
@@ -987,9 +1004,8 @@ def try_all(standards, only=None, quick=False):
                 if only in (None, name):
                     tries[pool.submit(try_way, standards, folder, name)] = name
             found = []
-            for done in concurrent.futures.as_completed(tries):
-                result = done.result()
-                print(f"{'ok  ' if not result else 'FAIL'}  {tries[done]}", flush=True)
+            for name, result in completed(tries):
+                print(f"{'ok  ' if not result else 'FAIL'}  {name}", flush=True)
                 found += result
             return found
     finally:
@@ -1026,12 +1042,14 @@ def prove(standards, faults, check=os.path.abspath(__file__)):
 
     try:
         with concurrent.futures.ThreadPoolExecutor(max(2, (os.cpu_count() or 4) - 2)) as pool:
-            missed = []
-            for name, why in zip(faults, pool.map(unseen, faults)):
+            checks = {pool.submit(unseen, name): name for name in faults}
+            missed = set()
+            for name, why in completed(checks):
                 print(f"{'FAIL' if why else 'ok  '}  seen when put back: {name}"
                       + (f" — {why}" if why else ""), flush=True)
-                missed += [name] if why else []
-            return missed
+                if why:
+                    missed.add(name)
+            return [name for name in faults if name in missed]
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
