@@ -2236,6 +2236,10 @@ exec sleep 60
 STUB
 chmod +x "$WORK/device-bin/emulator"
 cat >>"$WORK/device-bin/xcrun" <<'STUB'
+case "$2" in
+  boot) echo "$SIMCTL_CHILD_REVIEW_BOOT_ID" >"$DEVICE_LOG.tag-$3" ;;
+  getenv) cat "$DEVICE_LOG.tag-$3" 2>/dev/null || :; exit 0 ;;
+esac
 if [ "${DEVICE_LOCK_DIR##*/}" = leases ]; then
   db="$DEVICE_LOCK_DIR/devices"
   case "$2" in
