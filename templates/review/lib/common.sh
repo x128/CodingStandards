@@ -3748,7 +3748,7 @@ qa_records_marked() {
     fi
     whole="$whole$run"$'\n'
   done < <(printf '%s' "$records" | jq -r '
-    .[] | [.run, (.since, .head | if type == "string" and . != "" then . else "" end)] | @tsv')
+    .[] | [.run, (.since, .head | if type == "string" and . != "" then . else "-" end)] | @tsv')
   printf '%s' "$records" | jq -c --arg whole "$whole" '
     ($whole | split("\n")) as $whole | map(.run as $run | . + {whole: any($whole[]; . == $run)})'
 }
@@ -3762,7 +3762,7 @@ qa_records_marked() {
 qa_came_since() {
   local run head base tree changed own
   IFS=$'\t' read -r run head < <(printf '%s' "$1" | jq -r '
-    last // empty | [.run, (.head | if type == "string" and . != "" then . else "" end)] | @tsv')
+    last // empty | [.run, (.head | if type == "string" and . != "" then . else "-" end)] | @tsv')
   case "$head" in "" | *[!0-9a-f]*) return 0 ;; esac
   git merge-base --is-ancestor "$head" HEAD 2>/dev/null || return 0
   base="$(git merge-base "$3" "$head" 2>/dev/null)" || return 0

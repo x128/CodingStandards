@@ -77,9 +77,9 @@ Use scripts in `CodingStandards/templates/review/lib/`.
    For a shared run, from the common base run `batch.sh copy task/<group-id>`. In that copy run
    `batch.sh combine <worktree> ...` in stack order and commit the combined tree.
    Run `autotests.sh --base <base-sha>` once there, then `batch.sh verify-stack <number>`.
-   In each PR run `autotests.sh --base <pr-base-sha> --shared-stack <number> <group-worktree>`.
-   Use that PR's immediate base. Pass the task file in both places. Recheck after a head or base
-   changes. On failure run
+   In each PR run `autotests.sh --shared-stack <number> <group-worktree>`.
+   Each PR derives its base. Pass the task file to both runs. Recheck changed heads and bases.
+   On failure run
    `batch.sh route <case-id-or-path>`, test suspects alone and together, fix at source and rebuild.
    For a known minor fix, file a follow-up. For a critical fault return the responsible work. In a
    fresh copy from the same base run `batch.sh without <group-worktree> <task-id> ...`. Check the
@@ -137,25 +137,14 @@ goes further than the answer to "Who writes to git" in `AGENTS.md`.
 
 #### What the scripts answer
 
-| Script | Exit code | Meaning | Next |
-|---|---|---|---|
-| `autotests.sh` | 0 | green | step 5 |
-| | 2 | red checks | fix, land at PR levels, retry |
-| | 7 | red end-to-end tests | same unless told to retry |
-| | 75 | missing device or tool | restore it and retry, only tests repeat |
-| `review.sh` | 0 | clean | step 8 for batch tasks, otherwise 7 |
-| | 3 | accepted findings | step 6 |
-| | 4 | unresolved questions | answer each, see below |
-| | 5 | unusable review | retry |
-| both | 6 | stopped | see refusal below |
-| | 1 | error or no green autotests | see refusal below |
-| `land.sh` | 0 | landed | |
-| | 3 | refused | see refusal below |
-| | 4 | committed, unpublished | run `publish.sh` alone |
-| `publish.sh` | 0 | done | |
-| | 3 | refused | see refusal below |
-| | 5 | checks pending | retry later |
-| | 75 | GitHub unavailable | continue locally, retry only `publish.sh` |
+- `autotests.sh`: 0 → 5. For 2 (red checks) or 7 (red E2E), fix, land at PR levels and retry
+  unless directed to retry E2E alone. For 75 restore the device or tool and retry tests only.
+- `review.sh`: 0 → step 8 for batch tasks, else 7. For 3 go to 6, for 4 answer each question
+  below, for 5 retry unusable review. Both scripts: 6 (stop) or 1 (error or no green tests)
+  → refusal.
+- `land.sh` and `publish.sh`: 0 success, 3 refusal. Land 4 committed: run only
+  `publish.sh`. Publish 5 pending: retry later. Publish 75: continue locally, retry only
+  `publish.sh`.
 
 **On refusal**, fix defects. A script’s advice to wait for a standards fix applies only if no
 equivalent route exists. If only the procedure blocks delivery, use the cheapest equivalent route
@@ -190,46 +179,34 @@ one line in `.review/decisions/escalations.jsonl`; at the pull request levels po
 
 ### What goes to the user
 
-Report only at completion. Handle every stop yourself (`The loop goes on: …`) except
-`For the user, <why>: <action>`. With or without a script, involve the user only for:
+Report only at completion. Handle stops yourself (`The loop goes on: …`). Even for
+`For the user, <why>: <action>`, involve the user only for:
 
-- **What should be**, where it is written nowhere — no requirement, exit criterion or case of
-  `qa/test-cases.md` says it — or two of them disagree, and the reasonable answers differ noticeably
-  in what the user gets. One reasonable answer is no question: take it, write it where it belongs,
-  say it in the report. A behaviour that is written is no question: a defect against it is fixed, or
-  goes to a task (step 7). The look and place of an element a licence or a store demands is never
-  one answer.
-- **Beyond what was agreed**: a scope the task did not have, or what cannot be undone — a file
-  outside the scope that widens what the task covers, a library the plan does not name, a merge
-  missing an owed legacy check (step 7). Recommend checks serving the main goal. While a test that
-  sees the defect can be written, write it: a merge without the proof of a fix is no question.
-- **Only they can**: an act no agent may do or can do — the merge at `pr`, moving the checkout below
-  the full cycle, reopening a pull request a person closed, their machine, their accounts, an edit
-  of `land.conf` after the setup. A conflict with the base branch is theirs below the full cycle; at
-  the full cycle it is the loop's, which merges the base in. It is told, with the act, not asked.
-- **What a person wrote** on the pull request and the loop answered `not-a-problem` or `other-task`,
-  and changes a person requested.
-- **The finished task**, at `ADVANCE=ask`.
+- Material product choices with conflicting or missing requirements, exit criteria and
+  `qa/test-cases.md` guidance. Ask about placement and appearance of licence or store mandates.
+  Take, document and report the sole reasonable answer. Fix specified behaviour or file it (7).
+- Wider scope, unplanned libraries, irreversible acts or waiving legacy QA (7). Recommend checks
+  serving the goal. Always prove a fix when a test can expose the defect.
+- Actions only they can take. State the action: merge at `pr`, move checkout below full cycle,
+  reopen a PR a person closed, access their machine or accounts, edit `land.conf` after setup.
+  Below full cycle they resolve base conflicts. At full cycle merge the base in yourself.
+- Human PR change requests and feedback answered `not-a-problem` or `other-task`.
+- Finished tasks at `ADVANCE=ask`.
 
-When the first line of `autotests.sh` says the standards are behind their origin, the run goes on
-and the user is told once, in the task's report: whether to update is theirs. When they say so,
-`CodingStandards/update.sh` makes the update and says what follows. A setting is told by what it
-does, never by its name: "the agent merges a finished task once its checks pass", not
-`LANDING=merge`.
+When `autotests.sh` reports outdated standards, continue and mention once at completion.
+The user decides whether to update. On request run `CodingStandards/update.sh` for next steps.
+Describe settings by effect, e.g. “the agent merges after checks pass”.
 
 Ask once. Give concrete options, why only the owner can decide (what is missing, where you
 looked, cost and recurrence), what you tried, what waits and what continues. Continue all
 independent work. Refer to the pending question in one line. Counts, retries and red checks
 alone never require a decision.
 
-Never a question: an agent's miss, where a script's line names the user too — what the loop itself
-made wrong in this task, against a requirement, a fact or a script's output; a second agent confirms
-it independently, then a new run makes it anew, and nothing is edited or weakened for it; how the
-code is written; tidying the working tree after a merge; what the description of a tool tells an
-agent to ask. A correction of the user that is to hold from now on is written at once, and never
-into the assistant's memory, which the next session does not have: how the product should be, into
-the requirements; how its code is made, into `AGENTS.md`; how you worked by these standards, into an
-issue with `/reflect`.
+Handle coding decisions, post-merge cleanup and tool-suggested questions yourself. For your own
+mistake against requirements, facts or output, even if a script names the user, have a second agent
+confirm independently, then reproduce in a fresh run without edits or weaker checks. Record lasting
+corrections immediately outside session memory: product in requirements, coding in `AGENTS.md`,
+process in a standards issue via `/reflect`.
 
 Use `stop.sh` for hung tests, reviews and jobs registered by `stop.sh --started <pid>`. Never use
 `pkill`, direct shutdown or `simctl delete`. Use `CodingStandards/templates/review/lib/device.sh`.
