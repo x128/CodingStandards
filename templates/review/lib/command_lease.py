@@ -1,4 +1,5 @@
 """Keep a timed command on its original device reservation."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -84,6 +85,28 @@ def simctl_address(operation, arguments):
     return next(words, None)
 
 
+def owns_command(run, folder):
+    """The harness may inherit the attempt lock instead of the coordinator lock."""
+    attempt = os.environ.get("E2E_ATTEMPT")
+    if not attempt:
+        return simulators.owns_run(run, folder)
+    if attempt != run + ".group" or not simulators.in_use(run, folder):
+        return False
+    record = folder / attempt
+    # Match the locked open file, not just a reusable group name. The caller
+    # checks the inherited position against the original registry entry too.
+    with record.open() as probe:
+        info = os.fstat(probe.fileno())
+        if not os.path.samestat(info, os.fstat(9)) or not os.path.samestat(info, record.lstat()):
+            return False
+        try:
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return json.load(probe).get("attempt") is True
+        return False
+
+
 def guard(device, args, resources=None):
     if args == ["adb", "devices"] or args[:3] == ["xcrun", "simctl", "list"]:
         return None
@@ -158,8 +181,8 @@ def guard(device, args, resources=None):
                     and entry.get("run") == run,
                     "simulator reservation changed")
             if run:
-                require(simulators.owns_run(run, folder) and
-                        entry.get("descriptor") == simulators.descriptor_identity(),
+                require(owns_command(run, folder) and entry.get("descriptor")
+                        and entry["descriptor"] == simulators.descriptor_identity(),
                         "test marker changed")
             else:
                 require(entry["until"] > now, "simulator reservation expired")

@@ -100,6 +100,68 @@ class Commands(unittest.TestCase):
             with self.assertRaises(command_lease.Lost):
                 command_lease.guard("A", args)
 
+    def test_attempt_must_still_belong_to_live_run(self):
+        import command_lease
+        import fcntl
+        import simulators
+        name = "ios.run.test"
+        marker = self.root / name
+        group = self.root / (name + ".group")
+        marker.touch()
+        group.write_text(json.dumps({"attempt": True, "group": os.getpid()}))
+        self.publish(kind="simulators", token="first")
+        args = ["xcrun", "simctl", "uninstall", "A", "example.test"]
+        try:
+            previous = os.dup(9)
+        except OSError:
+            previous = None
+            placeholder = os.open(os.devnull, os.O_RDONLY)
+            if placeholder != 9:
+                os.dup2(placeholder, 9)
+                os.close(placeholder)
+        try:
+            with marker.open() as gate, group.open() as worker, \
+                    patch.dict(os.environ, REVIEW_COMMAND_RUN=name, E2E_ATTEMPT=group.name), \
+                    patch("simulators.checkout_identity", return_value=self.entry["checkout"]), \
+                    patch("time.time", return_value=self.now):
+                fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(worker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                os.dup2(worker.fileno(), 9)
+                os.lseek(9, 137, os.SEEK_SET)
+                ticket = self.root / "simulators.json"
+                entry = dict(self.entry, gate_token="first", boot=["original"], run=name,
+                             owner=str(Path.cwd()), descriptor=simulators.descriptor_identity())
+                ticket.write_text(json.dumps({"A": entry}))
+                verify = command_lease.guard("A", args)
+                verify()
+                self.assertFalse(simulators.owns_run(name, self.root))
+                fcntl.flock(gate, fcntl.LOCK_UN)
+                with self.assertRaises(command_lease.Lost):
+                    verify()
+                fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                os.lseek(9, 138, os.SEEK_SET)
+                with self.assertRaises(command_lease.Lost):
+                    verify()
+                os.lseek(9, 137, os.SEEK_SET)
+                with patch.dict(os.environ, E2E_ATTEMPT="ios.run.other.group"):
+                    with self.assertRaises(command_lease.Lost):
+                        verify()
+                fcntl.flock(worker, fcntl.LOCK_UN)
+                with self.assertRaises(command_lease.Lost):
+                    verify()
+                fcntl.flock(worker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                verify()
+                group.unlink()
+                group.write_text(json.dumps({"attempt": True, "group": os.getpid()}))
+                with self.assertRaises(command_lease.Lost):
+                    verify()
+        finally:
+            if previous is None:
+                os.close(9)
+            else:
+                os.dup2(previous, 9)
+                os.close(previous)
+
     def test_gate_handoff(self):
         import command_lease
         args = ["adb", "-s", "emulator-5554", "shell", "true"]

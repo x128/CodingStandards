@@ -418,7 +418,7 @@ HARNESS_PID=""
 
 IOS_RUN=""
 IOS_UDID=""
-unset E2E_IOS_UDID REVIEW_RUN_LEASE
+unset E2E_IOS_UDID REVIEW_RUN_LEASE E2E_REGISTER_WORKER E2E_ATTEMPT
 take_target() {
   local model="$1" runtime="$2" code
   mkdir -p "$HOLD_PLACE" || return 1
