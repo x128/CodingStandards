@@ -3576,8 +3576,14 @@ qa_failures_proven() {
       | ($kept[$case] // ($reds | first_snapshot)) as $said
       | if ($tests | length) == 0 and any($runs[]; any(.marks[]; .case == $case)) then "lost"
       elif ($moved | index($case)) != null then
-        ([($snapshots[][$case], ($history[] | {digest: .cases[$case], run}))
-               | select(.digest != null and .digest != $digests[$case])] | first) as $changed
+        # A passing run repeats outstanding IDs with the wording at run time.
+        # Use the first known wording and every direct failure, not later passes.
+        ([$snapshots[][$case] | objects]) as $direct
+        | ([$records[].failures[] | select(.case == $case)] | length) as $count
+        | ([($direct[], (if ($direct | length) < $count or $count == 0
+                         then ($history | first_snapshot) else empty end),
+           ($history[] | select(any(.failed[]; marked)) | {digest: .cases[$case], run}))
+          | select(.digest != null and .digest != $digests[$case])] | first) as $changed
         | if $changed != null then "words \($changed.run)" else "proven" end
       elif ($tests | length) > 0 then
         if ($reds | length) == 0 then

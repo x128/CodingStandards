@@ -31,6 +31,12 @@ trial(){
 trial 'Title fits on iOS.' 'Preview.dismiss[0]' 7 TC-002
 trial 'Title fits on iOS.' 'Preview.dismiss[1]' 0
 trial 'Export finishes on Android.' 'Preview.dismiss[1]' 7 'words changed since /qa failed it: TC-001'
+# Restoring the original wording after an intervening pass is a valid transfer.
+mkdir .review/runs/between
+write_cases 'Export finishes on Android.' ''
+jq -n --argjson cases "$(case_digests)" '{task:"T-001",time:2.5,cases:$cases,qa_failures:["TC-001"],status:"pass",results:{ios:{passed:["Preview.title"]}}}' >.review/runs/between/e2e.json
+trial 'Title fits on iOS.' 'Preview.dismiss[1]' 0
+mv .review/runs/between intervening
 # A later QA failure must not mask earlier evidence in either location.
 mkdir .review/runs/new
 echo '{"task":"T-001","time":2.5,"failures":[{"case":"TC-001"}]}' >.review/runs/new/qa.json
