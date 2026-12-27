@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import queue
 import re
 import shutil
 import signal
@@ -103,7 +104,11 @@ def schedule(jobs, cache, fixtures=""):
             continue
         if math.isfinite(duration) and duration > 0:
             known[group] = duration
-    typical = statistics.median(known.values()) if known else 0
+    pending = {group for group in jobs if (cache / (group + ".pending")).exists()}
+    typical = {}
+    for retry in (True, False):
+        times = [value for group, value in known.items() if (group in pending) == retry]
+        typical[retry] = statistics.median(times) if times else 0
     definitions = re.compile(r"^[ \t]*([a-zA-Z_][\w-]*)\(\)", re.M)
     shared = set(definitions.findall(fixtures))
 
@@ -114,8 +119,8 @@ def schedule(jobs, cache, fixtures=""):
         helpers = shared.union(definitions.findall(body))
         commands = re.findall(r"^[ \t]*([a-zA-Z_][\w-]*) ", body, re.M)
         calls = sum(word in helpers for word in commands)
-        pending = (cache / (group + ".pending")).exists()
-        return not pending, pending and group not in known, -known.get(group, typical), -calls
+        retry = group in pending
+        return not retry, -known.get(group, typical[retry]), group not in known, -calls
 
     return sorted(jobs, key=priority)
 
@@ -131,20 +136,47 @@ def remember_time(cache, group, seconds):
         print(f"Timing unavailable for {group}: {error}", file=sys.stderr)
 
 
-def run(group, parent, cache, environment):
-    root, work = parent / group, parent / (group + "-work")
-    launcher = prepare(group, root)
-    key = fingerprint(root, launcher, environment)
-    record = cache / f"{group}-{key}"
-    with record.with_suffix(".lock").open("a") as lock:
+def run_groups(order, workers, parent, cache, environment):
+    """Return busy jobs to the queue without occupying a worker or copying inputs again."""
+    ready = queue.Queue()
+    for group in order:
+        ready.put((group, None))
+
+    def worker():
+        passed = True
         while not STOP.is_set():
             try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                STOP.wait(0.2)
-        else:
+                group, key = ready.get_nowait()
+            except queue.Empty:
+                return passed
+            result = run(group, parent, cache, environment, key)
+            if isinstance(result, str):
+                ready.put((group, result))
+                if key is not None:
+                    STOP.wait(0.2)
+            elif not result:
+                passed = False
+        return False
+
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        results = list(pool.map(lambda _: worker(), range(workers)))
+    return all(results) and ready.empty() and not STOP.is_set()
+
+
+def run(group, parent, cache, environment, key=None):
+    """Return the input key on contention, otherwise the completed verdict."""
+    root, work = parent / group, parent / (group + "-work")
+    if key is None:
+        launcher = prepare(group, root)
+        key = fingerprint(root, launcher, environment)
+    record = cache / f"{group}-{key}"
+    with record.with_suffix(".lock").open("a") as lock:
+        if STOP.is_set():
             return False
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return key
         if record.is_file() and record.read_bytes() == key.encode():
             print(f"── {group}: identical inputs passed earlier", flush=True)
             return True
@@ -198,9 +230,8 @@ def main():
     jobs = sections(parts)
     order = schedule(jobs, cache, parts["fixtures"])
     workers = min(8, max(3, (os.cpu_count() or 2) - 2))
-    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
-        results = list(pool.map(lambda group: run(group, parent, cache, environment), order))
-    return 0 if all(results) and not STOP.is_set() else 1
+    return 0 if run_groups(order, workers, parent, cache, environment) else 1
+
 
 
 if __name__ == "__main__":

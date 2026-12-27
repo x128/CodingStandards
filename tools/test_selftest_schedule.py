@@ -1,6 +1,7 @@
 """Exercise selection and real group processes in a disposable self-test cache."""
 from pathlib import Path
 import runpy
+import fcntl
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -31,6 +32,37 @@ class Schedule(unittest.TestCase):
             self.assertEqual(order(), ["retry", "short", "new", "long"])
         (self.cache / "new.pending").touch()
         self.assertEqual(order(), ["retry", "new", "short", "long"])
+        for name in ("long", "retry"):
+            (self.cache / (name + ".seconds")).unlink()
+        (self.cache / "retry.pending").unlink()
+        (self.cache / "new.pending").unlink()
+        jobs["short"] = jobs.pop("short")
+        self.assertEqual(order()[0], "short")
+
+    def test_contended_groups_leave_workers_available(self):
+        def prepare(group, root):
+            root.mkdir()
+            (root / "run-group").write_text("echo passed > finished")
+            return "launcher"
+
+        with tempfile.TemporaryDirectory() as work, patch.dict(
+                runner["run"].__globals__, {"prepare": prepare, "fingerprint": lambda *_: "key"}):
+            lock = (self.cache / "busy-key.lock").open("a")
+            self.addCleanup(lock.close)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            original = runner["run"]
+            attempts = []
+            def execute(group, *args):
+                attempts.append(group)
+                if group == "free" or len(attempts) >= 3:
+                    (self.cache / "busy-key").write_text("key")
+                    lock.close()
+                return original(group, *args)
+
+            with patch.dict(runner["run_groups"].__globals__, {"run": execute}):
+                self.assertTrue(runner["run_groups"](["busy", "free"], 1, Path(work), self.cache, ""))
+            self.assertEqual(attempts, ["busy", "free", "busy"])
+            self.assertFalse((Path(work) / "busy-work").exists())
 
     def test_interruption(self):
         def prepare(group, root):
