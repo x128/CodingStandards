@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Exercise real observations and retry advice in a disposable project.
+set -eo pipefail
+lib="$(cd "$(dirname "$0")/../templates/review/lib" && pwd)"
+project="$(mktemp -d)"
+trap 'rm -rf "$project"' EXIT
+cd "$project"
+git init -q
+. "$lib/common.sh"
+mkdir -p .review/runs/{failed,passed,latest} .review/decisions qa
+history=.review/decisions/flaky.jsonl
+printf '### T-001: Active\n### T-002: Repair\n### T-003: Old\n**Status** Done\n' >TASK_TRACKER.md
+result() {
+  jq -n --arg status "$3" --argjson time "$2" --arg work "$4" --arg platform "$5" '
+    {task:"T-001", fingerprint:$work, time:$time, status:$status,
+     results:{($platform):{failed:[],passed:[]}}}
+    | .results[$platform][if $status=="red" then "failed" else "passed" end]=["pkg.Suite.open"]' \
+    >".review/runs/$1/e2e.json"
+}
+result failed 1 red before ios
+result passed 2 pass before ios
+result latest 3 red now ios
+flaky_noted .review/runs/passed "" "$history" | flaky_owners >observed
+jq -e '.owners==[] and .task==null and .times==1' observed >/dev/null
+cp "$history" original
+expect() {
+  local code=0
+  red_beside_list .review/runs/latest "$history" >message || code=$?
+  if [ "$code" != "$1" ] || { [ -n "$2" ] && ! grep -Fq "$2" message; }; then
+    cat message >&2
+    echo "failed: $3" >&2
+    exit 1
+  fi
+  echo "ok    $3"
+}
+link() {
+  printf '%s\n' "- **TC-555 Open.** Check — e2e: \`$1\` — task: $2" >qa/test-cases.md
+}
+expect 1 'no verified open task' unassigned
+link Suite.open T-002
+expect 0 'open: T-002' linked
+link Suite.open T-003
+expect 1 'no verified open task' closed
+link Suite.open T-999
+expect 1 'no verified open task' missing
+link New.open T-002
+echo '  - Previous e2e: `Suite.open`' >>qa/test-cases.md
+expect 1 'no verified open task' history
+link Suite.open T-002
+echo '- **TC-556 Other.** Check — e2e: `pkg.Suite.open` — task: T-003' >>qa/test-cases.md
+expect 1 'no verified open task' specific
+link Suite.open T-002
+result latest 3 red now android
+expect 1 '' platform
+cmp original "$history"
+mkdir -p "$(shared_records)"
+echo '{"extent":"whole","seconds":60,"missed":["pkg.Suite.open"]}' >"$(shared_records)/area.jsonl"
+"$lib/times.sh" >times
+grep -F 'outside the area: pkg.Suite.open' times

@@ -1365,7 +1365,7 @@ AWK_MARK='
 '
 case_marks() {
   [ -f qa/test-cases.md ] || return 0
-  awk "$AWK_CASE$AWK_MARK"'
+  awk -v current_only="${1:-}" "$AWK_CASE$AWK_MARK"'
     function flush(   text, at, marked) {
       if (current == "") return
       text = block
@@ -1387,9 +1387,11 @@ case_marks() {
     (heading = case_id()) != "" {
       flush()
       current = heading
+      notes = 0
       block = ""
     }
-    current != "" { block = block " " $0 }
+    current_only == "current" && !heading && /^[ \t]*([-*+]|[0-9]+[.)])[ \t]/ { notes = 1 }
+    current != "" && !notes { block = block " " $0 }
     END { flush() }' qa/test-cases.md
 }
 
@@ -2242,6 +2244,29 @@ flaky_noted() {
   return "$named"
 }
 
+# The task in a historical record ran the test. Only a current case link can
+# say who takes its defect. Resolve again on each read, including old records.
+flaky_owners() {
+  local open tasks marks
+  open="$(tracker_tasks open)" || open='[]'
+  tasks="$(case_tasks | jq -Rsc 'split("\n") | map(select(length>0) | split("\t"))')" ||
+    tasks='[]'
+  marks="$(case_marks current | marks_json)" || marks='[]'
+  jq -c --argjson open "$open" --argjson tasks "$tasks" --argjson marks "$marks" "$JQ_HIT"'
+    . as $row
+    | [$marks[] | select(.test as $id | $row.test | hit($id))] as $matches
+    | ($matches | map(.test | length) | max) as $specific
+    | .owners = ([$matches[] as $mark | select(($mark.test | length) == $specific)
+                   | $tasks[] | select(.[0] == $mark.case) | .[1]
+                   | select(. as $id | $open | index($id) != null)] | unique)'
+}
+
+JQ_FLAKY_TASK='def ownership:
+  if (.owners | length) == 0 then
+    "no verified open task; link the test case to its open tracker task (— task: T-nnn)"
+  else "open: " + (.owners | join(", ")) end;
+'
+
 # What the list says of the tests that are red in the newest try of <run>: red_beside_list
 # <run> <list> prints a line for each that is on it. It fails unless running the same work
 # again is the next step: nothing but failed tests is red, each is on the list, and the work
@@ -2249,10 +2274,11 @@ flaky_noted() {
 red_beside_list() {
   local known said tries
   tries="$(tries_on_work "$1")" || return 1
-  known="$(jq -Rc 'fromjson? | objects | select((.test | type) == "string")' "$2" 2>/dev/null \
-    | jq -sc 'group_by([.platform, .test])
-        | map({platform: .[0].platform, test: .[0].test, times: length, last: last.time})')"
-  said="$(printf '%s' "$tries" | jq -c --argjson known "${known:-[]}" "$JQ_HIT"'
+  known="$(jq -Rc 'fromjson? | objects
+      | select([.test,.platform,.time,.run] | all(type == "string" and length > 0))' "$2" 2>/dev/null \
+    | flaky_owners | jq -sc 'group_by([.platform, .test])
+        | map({owners: .[0].owners, platform: .[0].platform, test: .[0].test, times: length, last: last.time})')"
+  said="$(printf '%s' "$tries" | jq -c --argjson known "${known:-[]}" "$JQ_HIT$JQ_FLAKY_TASK"'
     . as $tries | last // {} | select(.status == "red") | . as $newest
     | [.results | to_entries[] | .key as $platform
        | (.value | objects | (.failed // []) | arrays)[] | {platform: $platform, test: .}] as $red
@@ -2262,6 +2288,7 @@ red_beside_list() {
     | ([$listed[] | "\(.platform): failed: \(.test)"]
        + [$listed[] | "\(.platform): .review/e2e.sh exited "]) as $words
     | {again: (($listed | length) > 0 and ($listed | length) == ($red | length)
+         and all($listed[]; (.owners | length) > 0)
          and all(($newest.reasons // [])[]; . as $reason
                  | any($words[]; . as $word | $reason | startswith($word))
                    or ($reason | startswith("named but did not pass: ")
@@ -2269,7 +2296,7 @@ red_beside_list() {
                             | any($listed[].test; hit($mark)))))
          and ([$tries[] | select(.status == "red") | .time] | unique | length) == 1),
        lines: [$listed[] | "   flaky: \(.platform): \(.test) failed and then passed on the same "
-         + "work \(.times) time(s), last \(.last)"]}')" || return 1
+         + "work \(.times) time(s), last \(.last) — \(ownership)"]}')" || return 1
   [ -n "$said" ] || return 1
   printf '%s' "$said" | jq -r '.lines[]'
   [ "$(printf '%s' "$said" | jq '.again')" = true ]
