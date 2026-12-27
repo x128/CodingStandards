@@ -8,12 +8,18 @@ import sys
 def observe(script, arguments, receipt):
     sys.argv = [script, *arguments]
     sys.path[0] = str(Path(script).resolve().parent)
-    completed = []
+    completed, failures = [], []
 
     def observed(name, fn):
         def run(*args, **kwargs):
-            result = fn(*args, **kwargs)
-            if name != "files" or result == []:
+            try:
+                result = fn(*args, **kwargs)
+            except Exception:
+                failures.append(name)
+                raise
+            if name == "files" and result:
+                failures.append(name)
+            else:
                 completed.append(name)
             return result
         return run
@@ -27,15 +33,16 @@ def observe(script, arguments, receipt):
         module["halved"] = observed("files", module["halved"])
 
     # Observe startup only. The candidate runs its normal CLI, including its entry point.
+    code = 0
     sys.setprofile(entry)
     try:
         runpy.run_path(script, run_name="__main__")
     except SystemExit as error:
-        if error.code not in (0, None):
-            raise
+        code = error.code
     finally:
         sys.setprofile(None)
-    Path(receipt).write_text(json.dumps(sorted(completed)))
+    Path(receipt).write_text(json.dumps([sorted(completed), sorted(failures)]))
+    sys.exit(code)
 
 
 if __name__ == "__main__":

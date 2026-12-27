@@ -1,0 +1,136 @@
+"""Select candidate scenarios only when their dependencies are statically recoverable."""
+import ast
+import sys
+
+
+def changed_ways(previous, candidate, ways):
+    """Repeat only isolated scenario bodies and their callers. None means the full second pass."""
+    def names(node):
+        return {part.id for part in ast.walk(node) if isinstance(part, ast.Name)} | {
+            part.attr for part in ast.walk(node) if isinstance(part, ast.Attribute)}
+
+    def split(path):
+        with open(path, encoding="utf-8") as file:
+            module = ast.parse(file.read(), path)
+        if any(isinstance(item, ast.Constant) and item.value == "__main__"
+               for statement in module.body if not isinstance(statement, ast.If)
+               for item in ast.walk(statement)):
+            return None
+        # Indirect lookup can hide a second caller of a changed helper.
+        if names(module) & {"globals", "locals", "vars", "eval", "exec", "__import__"}:
+            return None
+        # A computed attribute can resolve a scenario or helper by name. Allow only
+        # static metadata reads used by the parser and the checker itself.
+        metadata = {node.func for node in ast.walk(module)
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id == "getattr" and len(node.args) >= 2
+                    and isinstance(node.args[1], ast.Constant)
+                    and node.args[1].value in {"attr", "SHELL_PROBES"}}
+        for node in ast.walk(module):
+            if isinstance(node, ast.Name) and node.id == "getattr" and node not in metadata:
+                return None
+            if isinstance(node, (ast.ImportFrom, ast.Import)):
+                # Only direct module-level standard library imports have known bindings.
+                modules = ([node.module] if isinstance(node, ast.ImportFrom)
+                           else [alias.name for alias in node.names])
+                if node not in module.body or any(
+                        not name or name.split(".")[0] not in getattr(sys, "stdlib_module_names", ())
+                        or name == "__main__" for name in modules):
+                    return None
+                if isinstance(node, ast.ImportFrom) and (node.level or node.module == "sys"):
+                    return None
+            if isinstance(node, ast.Attribute):
+                if node.attr in {"__dict__", "__globals__", "f_globals", "import_module",
+                                 "getmodule", "_getframe", "currentframe", "__getattribute__"}:
+                    return None
+                if node.attr in {"modules", "attrgetter", "methodcaller"}:
+                    return None
+        # Module self-reference lets a scenario dispatch by a computed name.
+        if any("__name__" in {node.id for node in ast.walk(part) if isinstance(node, ast.Name)}
+               for part in module.body if not isinstance(part, ast.If)):
+            return None
+        functions, imports, shared, order = {}, set(), [], []
+        # Preserve execution order, including the position of declarations relative to
+        # registry construction and main(). Only the import preamble may gain imports.
+        preamble = True
+        for index, part in enumerate(module.body):
+            if index and not isinstance(part, (ast.Import, ast.ImportFrom)):
+                preamble = False
+            if isinstance(part, ast.If) and part is not module.body[-1]:
+                return None
+            if isinstance(part, ast.FunctionDef) and not (part.decorator_list or part.returns
+                    or part.args.defaults or part.args.kwonlyargs or getattr(part, "type_params", ())
+                    or any(arg.annotation for arg in ast.walk(part.args) if isinstance(arg, ast.arg))):
+                if part.name in functions:
+                    return None
+                functions[part.name] = part
+                order.append(("binding", part.name))
+            elif (isinstance(part, ast.Assign) and len(part.targets) == 1
+                  and isinstance(part.targets[0], ast.Name) and isinstance(part.value, ast.Dict)
+                  and all(isinstance(item, (ast.Dict, ast.Tuple, ast.Constant, ast.Load))
+                          for item in ast.walk(part.value))):
+                key = part.targets[0].id
+                if key in functions:
+                    return None
+                functions[key] = part
+                order.append(("binding", key))
+            elif (isinstance(part, ast.Import) and len(part.names) == 1
+                  and not part.names[0].asname and part.names[0].name in sys.modules
+                  and part.names[0].name in getattr(sys, "stdlib_module_names", ())):
+                if not preamble or part.names[0].name in imports:
+                    return None
+                imports.add(part.names[0].name)
+                order.append(("import", part.names[0].name))
+            else:
+                shared.append(part)
+                order.append(("shared", ast.dump(part)))
+        return functions, imports, shared, order
+
+    old, new = split(previous), split(candidate)
+    if not old or not new:
+        return None
+    left, before, common, original = old
+    right, after, _, current = new
+    if not before <= after:
+        return None
+    existing = set(original)
+    if original != [entry for entry in current if entry[0] == "shared" or entry in existing]:
+        return None
+    changed = {k for k in right if k not in left or ast.dump(left[k]) != ast.dump(right[k])}
+    added = after - before
+    if added & (left.keys() | right.keys()) or not changed:
+        return None
+    changed.update(added)
+    # A new binding must not shadow a builtin or any global the old code read.
+    introduced = changed - left.keys()
+    if any(introduced & names(node) for node in [*common, *left.values()]):
+        return None
+    # A name reaching setup, the runner, or a factory cannot be isolated by scenario.
+    # Dispatch through a registry or another runner can hide any scenario as a callee.
+    runners = {"main", "try_way", "try_all", "gate", "prove"}
+    if any(names(fn) & (runners | {"WAYS", "SHELL_PROBES"}) for key, fn in right.items()
+           if key not in runners):
+        return None
+    direct = {fn.__name__ for fn in ways.values() if fn.__name__ in left}
+    while True:
+        callers = {k for k, fn in right.items() if names(fn) & changed}
+        if callers <= changed:
+            break
+        changed.update(callers)
+    if changed & {"main", "try_way", "try_all", "halved", "gate", "prove", "broken"}:
+        return None
+    for part in common:
+        if isinstance(part, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "WAYS"
+                                                for t in part.targets):
+            # A bare function value is a direct scenario. Factories and lambdas are shared.
+            if not isinstance(part.value, ast.Dict):
+                return None
+            for value in part.value.values:
+                if isinstance(value, ast.Name) and value.id in direct:
+                    continue
+                if names(value) & changed:
+                    return None
+        elif names(part) & changed:
+            return None
+    selected = [key for key, fn in ways.items() if fn.__name__ in changed]
+    return selected or None

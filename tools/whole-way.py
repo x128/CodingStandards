@@ -1289,20 +1289,19 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
             key = (way, tuple((path, (copy / path).read_bytes()) for path, _ in inputs))
             if key in shared:
                 return None
-            done = subprocess.run([sys.executable, check, "--standards", copy, "--shell-probe", way],
-                                  capture_output=True, text=True)
-            if done.returncode == 1 and done.stdout == f"FAIL  {way}\n":
-                shared.add(key)
-                return None
-            return f"not seen on: {way} {done.stderr[-300:]}"
-        copy = broken(standards, folder, faults[name])
-        if copy is None:
-            return "its text is not in the scripts any more: renew it in tools/faults.py"
-        done = subprocess.run([sys.executable, check, "--standards", copy, "--only",
-                               faults[name][0], "--quick"], capture_output=True, text=True,
-                              pass_fds=(fd,), env=dict(os.environ, STANDARDS_PROBE_FD=str(fd)))
-        seen = done.returncode == 1 and f"FAIL  {faults[name][0]}\n" in done.stdout
-        return None if seen else f"not seen on: {faults[name][0]} {done.stderr[-300:]}"
+            options = ["--shell-probe", way]
+        else:
+            key = None
+            copy = broken(standards, folder, faults[name])
+            if copy is None:
+                return "its text is not in the scripts any more: renew it in tools/faults.py"
+            options = ["--only", way, "--quick"]
+        command = [sys.executable, check, "--standards", copy, *options]
+        if run_candidate(command, [way], fd):
+            return f"not seen on: {way}"
+        if key is not None:
+            shared.add(key)
+        return None
 
     try:
         with concurrent.futures.ThreadPoolExecutor(workers["capacity"]()) as pool:
@@ -1352,149 +1351,30 @@ def says_why(result, case):
 
 
 def changed_ways(previous, candidate, ways):
-    """Repeat only isolated scenario bodies and their callers. None means the full second pass."""
-    def names(node):
-        return {part.id for part in ast.walk(node) if isinstance(part, ast.Name)} | {
-            part.attr for part in ast.walk(node) if isinstance(part, ast.Attribute)}
-
-    def split(path):
-        with open(path, encoding="utf-8") as file:
-            module = ast.parse(file.read(), path)
-        # Indirect lookup can hide a second caller of a changed helper.
-        if names(module) & {"globals", "locals", "vars", "eval", "exec", "__import__"}:
-            return None
-        # A computed attribute can resolve a scenario or helper by name. Allow only
-        # static metadata reads used by the parser and the checker itself.
-        metadata = {node.func for node in ast.walk(module)
-                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                    and node.func.id == "getattr" and len(node.args) >= 2
-                    and isinstance(node.args[1], ast.Constant)
-                    and node.args[1].value in {"attr", "type_params", "stdlib_module_names", "SHELL_PROBES"}}
-        membership = {node.comparators[0] for node in ast.walk(module)
-                      if isinstance(node, ast.Compare) and len(node.ops) == 1
-                      and isinstance(node.ops[0], ast.In)}
-        for node in ast.walk(module):
-            if isinstance(node, ast.Name) and node.id == "getattr" and node not in metadata:
-                return None
-            if isinstance(node, (ast.ImportFrom, ast.Import)):
-                # Only direct module-level standard library imports have known bindings.
-                modules = ([node.module] if isinstance(node, ast.ImportFrom)
-                           else [alias.name for alias in node.names])
-                if node not in module.body or any(
-                        not name or name.split(".")[0] not in getattr(sys, "stdlib_module_names", ())
-                        or name == "__main__" for name in modules):
-                    return None
-                if isinstance(node, ast.ImportFrom) and (node.level or node.module == "sys"):
-                    return None
-            if isinstance(node, ast.Attribute):
-                if node.attr in {"__dict__", "__globals__", "f_globals", "import_module",
-                                 "getmodule", "_getframe", "currentframe", "__getattribute__"}:
-                    return None
-                if node.attr == "modules" and node not in membership:
-                    return None
-        # Module self-reference lets a scenario dispatch by a computed name.
-        if any("__name__" in {node.id for node in ast.walk(part) if isinstance(node, ast.Name)}
-               for part in module.body if not isinstance(part, ast.If)):
-            return None
-        functions, imports, shared, order = {}, set(), [], []
-        # Preserve execution order, including the position of declarations relative to
-        # registry construction and main(). Only the import preamble may gain imports.
-        preamble = True
-        for index, part in enumerate(module.body):
-            if index and not isinstance(part, (ast.Import, ast.ImportFrom)):
-                preamble = False
-            if isinstance(part, ast.If) and part is not module.body[-1]:
-                return None
-            if isinstance(part, ast.FunctionDef) and not (part.decorator_list or part.returns
-                    or part.args.defaults or part.args.kwonlyargs or getattr(part, "type_params", ())
-                    or any(arg.annotation for arg in ast.walk(part.args) if isinstance(arg, ast.arg))):
-                if part.name in functions:
-                    return None
-                functions[part.name] = part
-                order.append(("binding", part.name))
-            elif (isinstance(part, ast.Assign) and len(part.targets) == 1
-                  and isinstance(part.targets[0], ast.Name) and isinstance(part.value, ast.Dict)
-                  and all(isinstance(item, (ast.Dict, ast.Tuple, ast.Constant, ast.Load))
-                          for item in ast.walk(part.value))):
-                key = part.targets[0].id
-                if key in functions:
-                    return None
-                functions[key] = part
-                order.append(("binding", key))
-            elif (isinstance(part, ast.Import) and len(part.names) == 1
-                  and not part.names[0].asname and part.names[0].name in sys.modules
-                  and part.names[0].name in getattr(sys, "stdlib_module_names", ())):
-                if not preamble or part.names[0].name in imports:
-                    return None
-                imports.add(part.names[0].name)
-                order.append(("import", part.names[0].name))
-            else:
-                shared.append(part)
-                order.append(("shared", ast.dump(part)))
-        return functions, imports, shared, order
-
-    old, new = split(previous), split(candidate)
-    if not old or not new:
-        return None
-    left, before, common, original = old
-    right, after, _, current = new
-    if not before <= after:
-        return None
-    existing = set(original)
-    if original != [entry for entry in current if entry[0] == "shared" or entry in existing]:
-        return None
-    changed = {k for k in right if k not in left or ast.dump(left[k]) != ast.dump(right[k])}
-    added = after - before
-    if added & (left.keys() | right.keys()) or not changed:
-        return None
-    changed.update(added)
-    # A new binding must not shadow a builtin or any global the old code read.
-    introduced = changed - left.keys()
-    if any(introduced & names(node) for node in [*common, *left.values()]):
-        return None
-    # A name reaching setup, the runner, or a factory cannot be isolated by scenario.
-    # Dispatch through a registry or another runner can hide any scenario as a callee.
-    runners = {"main", "try_way", "try_all", "gate", "prove"}
-    if any(names(fn) & (runners | {"WAYS", "SHELL_PROBES"}) for key, fn in right.items()
-           if key not in runners):
-        return None
-    direct = {fn.__name__ for fn in ways.values() if fn.__name__ in left}
-    while True:
-        callers = {k for k, fn in right.items() if names(fn) & changed}
-        if callers <= changed:
-            break
-        changed.update(callers)
-    if changed & {"main", "try_way", "try_all", "halved", "gate", "prove", "broken"}:
-        return None
-    for part in common:
-        if isinstance(part, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "WAYS"
-                                                for t in part.targets):
-            # A bare function value is a direct scenario. Factories and lambdas are shared.
-            if not isinstance(part.value, ast.Dict):
-                return None
-            for value in part.value.values:
-                if isinstance(value, ast.Name) and value.id in direct:
-                    continue
-                if names(value) & changed:
-                    return None
-        elif names(part) & changed:
-            return None
-    selected = [key for key, fn in ways.items() if fn.__name__ in changed]
-    return selected or None
+    planner = runpy.run_path(str(Path(__file__).with_name("check_reach.py")))
+    return planner["changed_ways"](previous, candidate, ways)
 
 
-def run_candidate(command, expected):
+def run_candidate(command, expected, probe_fd=None):
     """The base counts actual completed callbacks, independently of printed lines."""
     with tempfile.TemporaryDirectory() as tmp:
         receipt = Path(tmp, "completed.json")
         observer = Path(__file__).with_name("observe_checks.py").resolve()
-        result = subprocess.run([command[0], "-B", observer, receipt, *command[1:]])
-        if result.returncode or not receipt.is_file():
+        probe = probe_fd is not None
+        options = dict(capture_output=True, text=True, pass_fds=(probe_fd,),
+                       env=dict(os.environ, STANDARDS_PROBE_FD=str(probe_fd))) if probe else {}
+        result = subprocess.run([command[0], "-B", observer, receipt, *command[1:]], **options)
+        if not receipt.is_file():
             return 1
-        if json.loads(receipt.read_text()) != sorted(expected):
+        completed, failures = json.loads(receipt.read_text())
+        if probe:
+            # A stop can be detected inside the callback or by the runner's postcondition.
+            return int(result.returncode != 1 or completed + failures != expected
+                       or f"FAIL  {expected[0]}\n" not in result.stdout)
+        if result.returncode or failures or completed != sorted(expected):
             print("Incomplete, failed or duplicate scenario results", flush=True)
             return 1
-        return 0
+    return 0
 
 
 def gate(change, result="", progress=None):
@@ -1514,7 +1394,10 @@ def gate(change, result="", progress=None):
     absent = all(not os.path.exists(os.path.join(root, helper)) for root in (here, change))
     runner_same = unchanged("tools/stand-ins/gh") and (absent or unchanged(helper))
     shared = None
-    checker_changed = not runner_same or not unchanged("tools/whole-way.py")
+    original = Path(HERE, "whole-way.py")
+    checker_changed = (not runner_same or original.stat().st_mode != Path(its_check).stat().st_mode
+                       or ast.dump(ast.parse(original.read_bytes())) !=
+                       ast.dump(ast.parse(Path(its_check).read_bytes())))
     repeat = None
     if checker_changed:
         new = load(its_check, "new")
@@ -1536,7 +1419,8 @@ def gate(change, result="", progress=None):
     # Even a fault-only edit must still catch the old mutation. An unchanged checker
     # already tries identical mutations on the candidate below.
     prior = faults if checker_changed else {
-        key: fault for key, fault in faults.items() if its_faults.get(key) != fault}
+        key: fault for key, fault in faults.items()
+        if its_faults.get(key) != fault or not unchanged("templates/review/lib/" + fault[1])}
     if not checker_changed or (repeat and not SHELL_PROBES.intersection(repeat)
                                and getattr(new, "SHELL_PROBES", None) == SHELL_PROBES):
         shared = set()

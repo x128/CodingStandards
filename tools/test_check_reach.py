@@ -69,6 +69,31 @@ class Repeat(unittest.TestCase):
                 result = ways["run_candidate"]([sys.executable, str(script)], ["a", "b"])
                 self.assertEqual(result, int(names != ["a", "b"]))
 
+    def test_failure_line_without_callback_is_not_a_detected_fault(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, "checker.py")
+            script.write_text('WAYS = {"test": lambda: None}\ndef halved(): return []\n'
+                              'def main():\n    print("FAIL  test")\n    raise SystemExit(1)\n'
+                              'if __name__ == "__main__": main()\n')
+            with script.open() as handle:
+                self.assertEqual(ways["run_candidate"]([sys.executable, str(script)],
+                                                       ["test"], handle.fileno()), 1)
+
+    def test_comment_only_change_does_not_repeat_scenarios(self):
+        gate = ways["gate"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tools").mkdir()
+            (root / "templates").symlink_to(CHECK.parents[1] / "templates")
+            for name in ("stand-ins", "check_workers.py", "faults.py"):
+                (root / "tools" / name).symlink_to(CHECK.parent / name)
+            checker = root / "tools/whole-way.py"
+            checker.write_text(SOURCE + "\n# A spelling correction.\n")
+            checker.chmod(CHECK.stat().st_mode)
+            with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=lambda *_: [],
+                            run_candidate=lambda *_: self.fail("duplicate pass")):
+                self.assertFalse(gate(str(root)))
+
     def test_module_self_reference(self):
         old = 'import operator\n' + SOURCE.replace('def no_review(world):',
             'def no_review(world):\n    operator.attrgetter("modules")(sys)[__name__].failed_qa(world)')
