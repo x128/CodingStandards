@@ -86,6 +86,33 @@ class Repeat(unittest.TestCase):
             path.write_text('other')
             self.assertEqual(len({original, mode, key(), key('changed')}), 4)
 
+    def test_imported_alias_requires_full_pass(self):
+        old = SOURCE.replace('def no_review(world):',
+                             'def no_review(world):\n    from __main__ import failed_qa as run\n    run(world)')
+        new = old.replace('def failed_qa(world):', 'def failed_qa(world):\n    print(1)')
+        self.assertIsNone(self.plan(old, new))
+
+    def test_mutation_change_alone_preserves_old_fault(self):
+        gate = ways['gate']
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tools").mkdir()
+            (root / "templates").symlink_to(CHECK.parents[1] / "templates")
+            for name in ("stand-ins", "check_workers.py", "whole-way.py"):
+                (root / "tools" / name).symlink_to(CHECK.parent / name)
+            source = CHECK.with_name("faults.py").read_text()
+            (root / "tools/faults.py").write_text(source + '\nFAULTS[next(iter(FAULTS))] = ("changed",)*4\n')
+            calls = []
+            def prove(root, faults, *args):
+                calls.append(faults)
+                return []
+            with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=prove):
+                self.assertFalse(gate(str(root)))
+            original, candidate = calls
+            self.assertEqual(len(original), 1)
+            key = next(iter(original))
+            self.assertNotEqual(original[key], candidate[key])
+
     def test_shared_or_unknown(self):
         for old, replacement in [
             ('class World:', 'class World:\n    version = 2'),

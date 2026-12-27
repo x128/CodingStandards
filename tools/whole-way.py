@@ -32,6 +32,7 @@ import concurrent.futures
 import hashlib
 import importlib.util
 from pathlib import Path
+from types import SimpleNamespace
 import json
 import os
 import re
@@ -1374,8 +1375,16 @@ def changed_ways(previous, candidate, ways):
         for node in ast.walk(module):
             if isinstance(node, ast.Name) and node.id == "getattr" and node not in metadata:
                 return None
-            if isinstance(node, ast.ImportFrom) and node.module == "sys":
-                return None
+            if isinstance(node, (ast.ImportFrom, ast.Import)):
+                # Only direct module-level standard library imports have known bindings.
+                modules = ([node.module] if isinstance(node, ast.ImportFrom)
+                           else [alias.name for alias in node.names])
+                if node not in module.body or any(
+                        not name or name.split(".")[0] not in getattr(sys, "stdlib_module_names", ())
+                        or name == "__main__" for name in modules):
+                    return None
+                if isinstance(node, ast.ImportFrom) and (node.level or node.module == "sys"):
+                    return None
             if isinstance(node, ast.Attribute):
                 if node.attr in {"__dict__", "__globals__", "f_globals", "import_module",
                                  "getmodule", "_getframe", "currentframe", "__getattribute__"}:
@@ -1490,14 +1499,15 @@ def gate(change, result="", progress=None):
     absent = all(not os.path.exists(os.path.join(root, helper)) for root in (here, change))
     runner_same = unchanged("tools/stand-ins/gh") and (absent or unchanged(helper))
     shared = None
-    if not runner_same or not same(here, change, "tools/whole-way.py"):
+    checker_changed = not runner_same or not unchanged("tools/whole-way.py")
+    repeat = None
+    if checker_changed:
         new = load(its_check, "new")
         gone = [name for mine, its in ((WAYS, new.WAYS), (ACTS, new.ACTS), (NAMES, new.NAMES))
                 for name in mine if name not in its]
         if gone:
             against.append("the check tries less than before: " + ", ".join(gone))
         print("── the ways, by the changed check", flush=True)
-        repeat = None
         if not against and runner_same:
             repeat = changed_ways(os.path.join(HERE, "whole-way.py"), its_check, WAYS)
         if repeat:
@@ -1508,10 +1518,16 @@ def gate(change, result="", progress=None):
         expected = repeat or ["files", *new.WAYS]
         if checked(progress, "candidate checker", expected, lambda: run_candidate(command, expected), 0):
             against.append("the changed check does not pass its own standards")
+    # Even a fault-only edit must still catch the old mutation. An unchanged checker
+    # already tries identical mutations on the candidate below.
+    prior = faults if checker_changed else {
+        key: fault for key, fault in faults.items() if its_faults.get(key) != fault}
+    if not checker_changed or (repeat and not SHELL_PROBES.intersection(repeat)
+                               and getattr(new, "SHELL_PROBES", None) == SHELL_PROBES):
+        shared = set()
+    if prior:
         print("── the faults of before, by the changed check", flush=True)
-        if getattr(new, "SHELL_PROBES", None) == SHELL_PROBES:
-            shared = set()
-        missed = prove(here, faults, its_check, progress, "base faults", shared)
+        missed = prove(here, prior, its_check, progress, "base faults", shared)
         against += [f"the changed check does not see: {name}" for name in missed]
     # A fault goes only with its script.
     if gone := sorted(name for name in set(faults) - set(its_faults) if os.path.exists(
@@ -1545,7 +1561,6 @@ def main():
     options = parser.parse_args()
     standards = os.path.abspath(options.standards)
     if options.shell_probe:
-        from types import SimpleNamespace
         try:
             WAYS[options.shell_probe](SimpleNamespace(lib=os.path.join(standards, "templates/review/lib")))
         except Broken:
