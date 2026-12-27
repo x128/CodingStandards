@@ -25,6 +25,7 @@ trap 'git worktree remove --force "$work/merged" 2>/dev/null; rm -rf "$work"' EX
 
 IFS=$'\t' read -r head base <<<"$(gh pr view "$1" --json headRefOid,baseRefName \
   -q '[.headRefOid, .baseRefName] | @tsv')"
+target="$base"
 url="$(gh repo view --json url -q .url)"
 [ -n "$head" ] && [ -n "$base" ] && [ -n "$url" ] \
   && git fetch -q "$url" "$head" && git fetch -q "$url" "refs/heads/$base" \
@@ -67,15 +68,16 @@ fi \
   || stop "NOT MERGED — tools/whole-way.py says above what does not hold"
 
 check_step "$1"
-gh pr merge "$1" --squash --match-head-commit "$head" \
+repo="$(gh repo view --json nameWithOwner -q .nameWithOwner)" &&
+  PYTHONPATH=tools python3 -B -c 'import sys, stack; stack.merge_pr(*sys.argv[1:])' "$1" "$head" "$base" "$repo" "$target" \
   || stop "NOT MERGED — GitHub's reason is above"
 # The issue is closed from the merged commit: its number is the version the fix is in.
 merged="$(gh pr view "$1" --json mergeCommit -q .mergeCommit.oid)" \
   && git fetch -q "$url" "$merged" \
-  && { [ -z "${STACK_HEAD:-}" ] || {
+  && {
     [ "$(git rev-parse "$merged^")" = "$base" ] &&
     [ "$(git rev-parse "$merged^{tree}")" = "$(git rev-parse "$head^{tree}")" ]
-  }; } \
+  } \
   && git worktree add -q --detach "$work/merged" "$merged" \
   && "$work/merged/templates/review/lib/standards-issue.sh" --close "$2" "$result" \
   || stop "MERGED, and issue $2 is still open: on the merged commit, "\

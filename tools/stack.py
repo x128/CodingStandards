@@ -139,6 +139,99 @@ def land(root, base, head, branch, name, step):
                             STACK_BRANCH=branch, STACK_NAME=name))
 
 
+def native_stack(repo, number):
+    found = json.loads(output("gh", "api", f"repos/{repo}/stacks?pull_request={number}"))
+    current = [item["number"] for item in found if item["open"]]
+    require(len(current) <= 1, "Ambiguous stack membership")
+    return current[0] if current else None
+
+
+def merge_pr(number, head, base, repo, target=None):
+    """Submit only the verified bottom step. GitHub would include every open predecessor."""
+    def api(path, *args):
+        return json.loads(output("gh", "api", f"repos/{repo}/{path}", *args))
+
+    path = f"pulls/{number}"
+    pr = api(path)
+    require(str(pr["number"]) == number and pr["head"]["sha"] == head
+            and (target is None or pr["base"]["ref"] == target), "PR changed")
+    if pr["merged"]:
+        return  # merge.sh still checks the exact parent and tree before closing the issue.
+    require(pr["state"] == "open" and not pr["draft"] and pr["base"]["sha"] == base,
+            "PR is not ready or its base moved")
+    key = hashlib.sha256(f"{repo}/{number}".encode()).hexdigest()
+    folder = ROOT / output("git", "rev-parse", "--git-common-dir") / "stack-merges"
+    folder.mkdir(exist_ok=True)
+    record = folder / key
+    endpoint = path + "/merge-async"
+    if record.exists():
+        # A previous PUT can still be active even when the stack has disappeared.
+        fields = record.read_text().splitlines()
+        require(len(fields) == 3 and fields[:2] == [head, base],
+                f"Unknown merge outcome. Reconcile PR {number} and {record} before retrying.")
+        request = fields[2]
+        reply = {"status": "pending"}
+    else:
+        stack = native_stack(repo, number)
+        if stack is None:
+            subprocess.run(["gh", "pr", "merge", number, "--repo", repo, "--squash",
+                            "--match-head-commit", head], cwd=ROOT, check=True)
+            return
+        require(pr["head"]["repo"]["full_name"] == repo, "Unexpected stack fork")
+        chain = api(f"stacks/{stack}")
+        opened = [p for p in chain["pull_requests"] if p["state"] == "open"]
+        require(chain["open"] and opened and str(opened[0]["number"]) == number
+                and sum(str(p["number"]) == number for p in opened) == 1
+                and opened[0]["head"]["sha"] == head and opened[0]["base"]["sha"] == base
+                and chain["base"]["ref"] == pr["base"]["ref"], "Check the bottom of the stack first")
+        record.touch(exist_ok=False)
+        try:
+            result = subprocess.run(["gh", "api", f"repos/{repo}/{endpoint}", "--method", "PUT",
+                                     "-f", "sha=" + head, "-f", "merge_method=squash", "-F",
+                                     "bypass_rules=false"], cwd=ROOT, text=True, capture_output=True)
+            if result.returncode:
+                if any(f"(HTTP {code})" in result.stderr for code in (400, 403, 404, 422)):
+                    record.unlink()
+                    raise SystemExit(result.stderr.strip())
+                result.check_returncode()
+            reply = json.loads(result.stdout)
+        except (OSError, ValueError, subprocess.CalledProcessError):
+            reply = None
+        if reply is not None and reply["status"] == "pending":
+            details = reply["details"]
+            require(details["expected_head_sha"] == head, "Unexpected merge target")
+            request = details["uuid"]
+            record.write_text(f"{head}\n{base}\n{request}\n")
+    if reply is not None:
+        if reply["status"] == "pending":
+            for attempt in range(60):
+                time.sleep(2)
+                reply = api(endpoint + "/" + request)
+                if reply["status"] != "pending":
+                    break
+        if reply["status"] == "failed":
+            record.unlink(missing_ok=True)
+        require(reply["status"] == "merged", f"Check merge status before retrying: {reply}")
+    final = api(path)
+    require(final["merged"] and final["head"]["sha"] == head,
+            f"Merge unconfirmed. Reconcile PR {number} and {record} before retrying.")
+
+
+def retargeted(url, number, branch, name, old, merged, checks):
+    """Accept a host rewrite only after rechecking the new commit and all its checks."""
+    for attempt in range(30):
+        info = json.loads(output("gh", "pr", "view", number, "--json", "headRefOid,baseRefName"))
+        new = info["headRefOid"]
+        if new != old and info["baseRefName"] == branch:
+            subprocess.run(["git", "fetch", "-q", url, new], cwd=ROOT, check=True)
+            require(output("git", "merge-base", merged, new) == merged and tree(new) == tree(old),
+                    "The retargeted PR does not match the reviewed change")
+            require(pull(number, new, branch, expected_checks=checks)[0] == name, "Branch changed")
+            return new
+        time.sleep(2)
+    return None
+
+
 def link(numbers):
     require(len(numbers) >= 2 and len(set(numbers)) == len(numbers)
             and all(n.isascii() and n.isdecimal() and not n.startswith("0") for n in numbers),
@@ -212,10 +305,18 @@ def main(mode, *args):
     name, seen = pull(q, b, target, expected_checks=checks)
     require(pull(p, a, branch)[0] == first and name == second, "Branches changed")
     checks = checks or seen
+    repo = output("gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner")
+    native = native_stack(repo, q)
     land(ROOT, base, a, branch, first, (p, i, Path(f).resolve()))
     merged = output("gh", "pr", "view", p, "--json", "mergeCommit", "-q", ".mergeCommit.oid")
     require(tip(url, branch) == merged and rev(merged + "^") == base and tree(merged) == tree(a),
             "First PR merged. Recheck the second against the new base")
+    if native is not None:
+        joined = retargeted(url, q, branch, second, b, merged, checks)
+        require(joined, "Wait for GitHub to finish updating the remaining stack")
+        with tempfile.TemporaryDirectory() as tmp, checkout(Path(tmp), "base", merged) as root:
+            land(root, merged, joined, branch, second, (q, j, Path(g).resolve()))
+        return
     if target == first and output("gh", "pr", "view", q, "--json", "baseRefName",
                                   "-q", ".baseRefName") == first:
         name, seen = pull(q, b, first, expected_checks=checks)
