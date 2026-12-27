@@ -102,6 +102,7 @@ if __name__ == "__main__": main()
         new = SOURCE.replace("def records_stay(world):",
                              "def records_stay(world):\n    SETTINGS.clear()")
         self.assertIsNone(self.plan(SOURCE, new))
+        self.assertIsNone(self.plan(new, SOURCE))
 
     def test_missing_stop_postcondition_is_observed(self):
         with tempfile.TemporaryDirectory() as tmp:

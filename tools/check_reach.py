@@ -123,17 +123,17 @@ def changed_ways(previous, candidate, ways):
             if any(isinstance(part, ast.Name) and part.id in {"os", "sys"} and part not in paths
                    for part in ast.walk(body)):
                 return None
-        reads = {call.func.value for call in ast.walk(right[key])
-                 if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
-                 and call.func.attr in {"items", "keys", "values"}
-                 and isinstance(call.func.value, ast.Name) and call.func.value.id in flat}
-        for node in ast.walk(right[key]):
-            if isinstance(node, ast.Name) and node.id in globals_read and node not in reads:
-                return None
-            if isinstance(node, (ast.Global, ast.Nonlocal)):
-                return None
-            if isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(node.ctx, (ast.Store, ast.Del)):
-                return None
+            reads = {call.func.value for call in ast.walk(body)
+                     if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                     and call.func.attr in {"items", "keys", "values"}
+                     and isinstance(call.func.value, ast.Name) and call.func.value.id in flat}
+            for node in ast.walk(body):
+                if isinstance(node, ast.Name) and node.id in globals_read and node not in reads:
+                    return None
+                if isinstance(node, (ast.Global, ast.Nonlocal)):
+                    return None
+                if isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                    return None
     changed.update(added)
     # A new binding must not shadow a builtin or any global the old code read.
     introduced = changed - left.keys()
