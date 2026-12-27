@@ -57,3 +57,21 @@ mkdir -p "$(shared_records)"
 echo '{"extent":"whole","seconds":60,"missed":["pkg.Suite.open"]}' >"$(shared_records)/area.jsonl"
 "$lib/times.sh" >times
 grep -F 'outside the area: pkg.Suite.open' times
+mkdir -p .review/runs/failed/area
+echo 'Other.test' >.review/runs/failed/area/tests.ios
+jq '.extent={extent:"whole"}' .review/runs/failed/e2e.json >record
+cp record .review/runs/failed/e2e.json
+: >"$(shared_records)/area.jsonl"
+area_noted .review/runs/failed T-001 60 '[]' '[]'
+"$lib/times.sh" >times
+grep -F 'outside the area: nothing' times
+grep -F 'tracked intermittent failures: ios: pkg.Suite.open (T-002)' times
+jq '.results.android=.results.ios' record >.review/runs/failed/e2e.json
+area_noted .review/runs/failed T-001 60 '[]' '[]'
+"$lib/times.sh" >times
+grep -F 'outside the area: pkg.Suite.open' times
+grep -F 'tracked intermittent failures: ios: pkg.Suite.open (T-002)' times
+link Suite.open T-003
+"$lib/times.sh" >times
+grep -F 'outside the area: pkg.Suite.open' times
+if grep -Fq 'tracked intermittent' times; then exit 1; fi

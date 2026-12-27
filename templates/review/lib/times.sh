@@ -41,14 +41,21 @@ times_table "$TIMES" | sed 's/^| //; s/ |$//; s/—/-/g' | grep -v '^|---' \
 # it did not take, less what that run took; and the tests a whole set found red outside the
 # area named. An observation alone cannot hide a missed test.
 [ $# -eq 0 ] && [ -s "$(shared_records)/area.jsonl" ] || exit 0
-jq -rs '
+jq -rs --slurpfile flaky <(flaky_history .review/decisions/flaky.jsonl) '
   def minutes: . / 60 | round;
   def usual: sort | if . == [] then null else .[(length / 2 | floor)] end;
   ([.[] | select(.extent == "whole" and .status == "pass") | .seconds] | usual) as $whole
   | "", "End-to-end tests by the area:",
     (group_by([.after, .estimate, .second])[]
      | [.[] | select(.extent == "area")] as $area
-     | ([.[].missed[]] | unique) as $missed
+     | [.[] | . as $run | .missed[] as $name
+        | [$run.missedByPlatform[]? | select(.test == $name)] as $matches
+        | if $matches == [] then {test: $name} else $matches[] end
+        | . as $miss
+        | .owners = ([$flaky[] | select(.platform == $miss.platform and .test == $miss.test)
+                     | .owners[]] | unique)] as $all
+     | ([$all[] | select(.owners == []) | .test] | unique) as $missed
+     | ([$all[] | select(.owners != []) | "\(.platform): \(.test) (\(.owners | join(", ")))"] | unique) as $tracked
      | "  WHOLE_SET_AFTER=\(.[0].after) AREA_ESTIMATE=\(.[0].estimate) AREA_SECOND=\(.[0].second): "
        + "\([.[].task] | unique | length) task(s), \(map(.seconds) | add | minutes) min",
        "    area alone: \($area | length) run(s), \([$area[].seconds] | add // 0 | minutes) min"
@@ -58,5 +65,6 @@ jq -rs '
           end)
        + "; whole set: \(length - ($area | length)) run(s)",
        "    found by a whole set outside the area: "
-       + (if $missed == [] then "nothing" else $missed | join(", ") end))' \
+       + (if $missed == [] then "nothing" else $missed | join(", ") end),
+       (if $tracked == [] then empty else "    tracked intermittent failures: " + ($tracked | join(", ")) end))' \
   "$(shared_records)/area.jsonl"

@@ -1886,12 +1886,14 @@ area_noted() {
   jq -c --arg task "$2" --argjson seconds "$3" --argjson affects "$4" --argjson added "$5" \
     --argjson asked "$asked" "$JQ_HIT$JQ_PLAIN"'
     select(.kept == null and .extent != null and (.status == "pass" or .status == "red"))
+    | (if .extent.extent == "area" or $asked == null then [] else
+         [.results // {} | to_entries[] | .key as $platform | .value.failed[]?
+          | select(plain as $id | any($asked[]; . as $test | $id | hit($test)) | not)
+          | {platform: $platform, test: .}] | unique end) as $misses
     | .extent + {time: (.time | floor), task: $task, status, seconds: ($seconds - (.waited // 0)),
         tests: ([.results[]? | .passed, .failed | length] | add // 0),
         cases: ($affects | length), added: ($added | length),
-        missed: (if .extent.extent == "area" or $asked == null then [] else
-          [.results[]?.failed[]? | select(plain as $id
-             | any($asked[]; . as $test | $id | hit($test)) | not)] | unique end)}' "$record" \
+        missed: ($misses | map(.test) | unique), missedByPlatform: $misses}' "$record" \
     2>/dev/null >>"$(mkdir -p "$(shared_records)" && shared_records)/area.jsonl" \
     || echo "   the area of $2 could not be noted for times.sh" >&2
 }
@@ -2261,6 +2263,12 @@ flaky_owners() {
                    | select(. as $id | $open | index($id) != null)] | unique)'
 }
 
+flaky_history() {
+  jq -Rc 'fromjson? | objects
+      | select([.test,.platform,.time,.run] | all(type == "string" and length > 0))' "$1" 2>/dev/null \
+    | flaky_owners
+}
+
 JQ_FLAKY_TASK='def ownership:
   if (.owners | length) == 0 then
     "no verified open task; link the test case to its open tracker task (— task: T-nnn)"
@@ -2274,9 +2282,7 @@ JQ_FLAKY_TASK='def ownership:
 red_beside_list() {
   local known said tries
   tries="$(tries_on_work "$1")" || return 1
-  known="$(jq -Rc 'fromjson? | objects
-      | select([.test,.platform,.time,.run] | all(type == "string" and length > 0))' "$2" 2>/dev/null \
-    | flaky_owners | jq -sc 'group_by([.platform, .test])
+  known="$(flaky_history "$2" | jq -sc 'group_by([.platform, .test])
         | map({owners: .[0].owners, platform: .[0].platform, test: .[0].test, times: length, last: last.time})')"
   said="$(printf '%s' "$tries" | jq -c --argjson known "${known:-[]}" "$JQ_HIT$JQ_FLAKY_TASK"'
     . as $tries | last // {} | select(.status == "red") | . as $newest
