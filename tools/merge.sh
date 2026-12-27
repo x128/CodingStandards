@@ -23,8 +23,18 @@ cd "$here" || exit 1
 work="$(mktemp -d)" || exit 1
 trap 'git worktree remove --force "$work/merged" 2>/dev/null; rm -rf "$work"' EXIT
 
+# Resolve a branch or URL once. Do not follow a moved branch to a different PR.
+if ! [[ "$1" =~ ^[1-9][0-9]*$ ]]; then
+  link="$(gh pr view "$1" --json url -q .url)" &&
+    project="$(gh repo view --json url -q .url)" &&
+    number="${link#"$project"/pull/}" &&
+    [[ "$number" =~ ^[1-9][0-9]*$ ]] || stop "Cannot identify a PR in this repository"
+  set -- "$number" "$2" "$3"
+fi
+
 IFS=$'\t' read -r head base <<<"$(gh pr view "$1" --json headRefOid,baseRefName \
   -q '[.headRefOid, .baseRefName] | @tsv')"
+target="$base"
 url="$(gh repo view --json url -q .url)"
 [ -n "$head" ] && [ -n "$base" ] && [ -n "$url" ] \
   && git fetch -q "$url" "$head" && git fetch -q "$url" "refs/heads/$base" \
@@ -67,12 +77,14 @@ fi \
   || stop "NOT MERGED — tools/whole-way.py says above what does not hold"
 
 check_step "$1"
-gh pr merge "$1" --squash --match-head-commit "$head" \
-  || stop "NOT MERGED — GitHub's reason is above"
+repo="$(gh repo view --json nameWithOwner -q .nameWithOwner)" &&
+  route="$(PYTHONPATH=tools python3 -B -c 'import sys, stack; print(stack.merge_pr(*sys.argv[1:]) or "stack")' \
+    "$1" "$head" "$base" "$repo" "$target")" \
+  || stop "MERGE NOT CONFIRMED — check GitHub's response above before retrying"
 # The issue is closed from the merged commit: its number is the version the fix is in.
 merged="$(gh pr view "$1" --json mergeCommit -q .mergeCommit.oid)" \
   && git fetch -q "$url" "$merged" \
-  && { [ -z "${STACK_HEAD:-}" ] || {
+  && { [ -z "${STACK_HEAD:-}" ] && [ "$route" = standalone ] || {
     [ "$(git rev-parse "$merged^")" = "$base" ] &&
     [ "$(git rev-parse "$merged^{tree}")" = "$(git rev-parse "$head^{tree}")" ]
   }; } \
