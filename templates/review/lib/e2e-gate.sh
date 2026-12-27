@@ -271,9 +271,15 @@ choose_tests() {
           | . as $mark | ($known + $new)[] | select(hit($mark))]
        | unique);
       (select(($required | length) > 0 and ($whole | length) == 0) | "discover\t\($platform)"),
-      ($required[] as $member
-       | [$member.files[] | . as $file | select($changed | index($file))] as $files
-       | select(selected($files; $member.affects) | length > 0)
+      # A class and a method can match files from different tasks. A shared
+      # name alone proves neither task. Explicit case links may credit both.
+      ([$required[] as $member
+        | [$member.files[] | . as $file | select($changed | index($file))] as $files
+        | {id:$member.id, named:selected($files; []), linked:selected([]; $member.affects)}] as $matches
+       | $matches[] as $member
+       | select(($member.linked | length) > 0 or
+                ($member.named - [$matches[] | select(.id != $member.id) | (.named[], .linked[])]
+                 | length) > 0)
        | "covered.\($platform)\t\($member.id)"),
       ((selected($changed; ($affects + [$required[].affects[]] | unique))
        + ([$ran[] | select(.task == $task)] | last // {}
