@@ -101,8 +101,12 @@ def changed_ways(previous, candidate, ways):
     if added & (left.keys() | right.keys()) or not changed:
         return None
     # A writer can change the behaviour of readers that never call it.
+    globals_read = {target.id for part in common if isinstance(part, ast.Assign)
+                    for target in part.targets if isinstance(target, ast.Name)}
     for key in changed:
         for node in ast.walk(right[key]):
+            if isinstance(node, ast.Name) and node.id in globals_read:
+                return None
             if isinstance(node, (ast.Global, ast.Nonlocal)):
                 return None
             if isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(node.ctx, (ast.Store, ast.Del)):

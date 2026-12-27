@@ -43,19 +43,43 @@ class Repeat(unittest.TestCase):
                              "def failed_qa(world):\n    global goes\n    goes = None")
         self.assertIsNone(self.plan(SOURCE, new))
 
+    def test_mutating_shared_table_needs_full_pass(self):
+        new = SOURCE.replace("def records_stay(world):",
+                             "def records_stay(world):\n    ACTS.update(edit=None)")
+        self.assertIsNone(self.plan(SOURCE, new))
+
     def test_file_list_must_reach_callback_intact(self):
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp, "checker.py")
-            for work, expected in (("items", 0), ("[]", 1), ("items[:1]", 1)):
-                script.write_text(f"""WAYS = {{}}
-def every_file(world): return ["first", "second"]
+            from types import SimpleNamespace
+            required = ways["every_file"](SimpleNamespace(shell=lambda _: ""))
+            for generated, work, expected in ((required, "items", 0), (required, "[]", 1),
+                                              (required, "items[:1]", 1), (required[:1], "items", 1)):
+                script.write_text(f"""from types import SimpleNamespace
+WAYS = {{}}
+def every_file(world): return {generated!r}
 def halved(root, folder, work): return []
 def main():
-    items = every_file(None)
+    items = every_file(SimpleNamespace(shell=lambda _: ""))
     halved(".", ".", {work})
 if __name__ == "__main__": main()
 """)
                 self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], ["files"]), expected)
+            marker = Path(tmp, "isolated")
+            script.write_text(f"""from types import SimpleNamespace
+from pathlib import Path
+WAYS = {{}}
+def every_file(world): return {required!r}
+def halved(root, folder, work):
+    if len(work) > 1: return halved(root, folder, work[:1])
+    Path({str(marker)!r}).write_text("isolated")
+    return ["bad file"]
+def main():
+    halved(".", ".", every_file(SimpleNamespace(shell=lambda _: "")))
+if __name__ == "__main__": main()
+""")
+            self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], ["files"]), 1)
+            self.assertTrue(marker.exists())
 
     def test_isolated_function(self):
         new = SOURCE.replace('def failed_qa(world):', 'def failed_qa(world):\n    raise Broken("new")')

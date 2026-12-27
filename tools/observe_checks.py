@@ -1,4 +1,5 @@
 """Run a candidate's own entry point, recording callbacks that actually returned."""
+from collections import Counter
 from pathlib import Path
 import json
 import runpy
@@ -21,15 +22,23 @@ def observe(script, arguments, receipt):
         def generate(world):
             items = generator(world)
             expected.files = tuple(items)
+            expected.world = world
             return items
         return generate
 
     def observed(name, fn):
         def run(*args, **kwargs):
             if name == "files":
+                # Once the full list has failed, let the runner isolate the failing paths.
+                if getattr(expected, "bisecting", False):
+                    return fn(*args, **kwargs)
                 items = args[2] if len(args) > 2 else kwargs.get("work")
                 if not items or tuple(items) != getattr(expected, "files", None):
                     raise RuntimeError("file cases missing or changed")
+                base = runpy.run_path(str(Path(__file__).with_name("whole-way.py")))
+                if Counter(base["every_file"](expected.world)) - Counter(items):
+                    raise RuntimeError("candidate omitted required file cases")
+                expected.bisecting = True
             check_merge = "--quick" in arguments and name.startswith("stops")
             if check_merge:
                 before = args[0].merged_files()
@@ -38,6 +47,9 @@ def observe(script, arguments, receipt):
             except broken:
                 failures.append(name)
                 raise
+            finally:
+                if name == "files":
+                    expected.bisecting = False
             if (name == "files" and result) or (check_merge and args[0].merged_files() != before):
                 failures.append(name)
             else:
