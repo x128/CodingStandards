@@ -161,8 +161,12 @@ def main():
         return 1
     if target:
         path = Path(target)
-        with path.open("a", encoding="ascii") as output:
-            print(receipt(path.name, environment), file=output)
+        line = receipt(path.name, environment).encode("ascii") + b"\n"
+        with path.open("a+b") as output:
+            fcntl.flock(output, fcntl.LOCK_EX)
+            output.seek(0)
+            if line not in output:
+                output.write(line)
     return 0
 
 

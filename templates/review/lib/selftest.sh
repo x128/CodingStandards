@@ -10156,6 +10156,19 @@ EOF
   }
   EVAL_FALLBACK="${EVAL_FALLBACK:-}-other" record_pass; merges
   check "another environment cannot stand in for this one" 1 "selftest.sh" $? merge.log
+  EVAL_PROVIDER="" CODEX_THREAD_ID="" record_pass
+  EVAL_PROVIDER="" CODEX_THREAD_ID=first merges
+  check "implicit skill discovery needs its own pass" 1 "selftest.sh" $? merge.log
+  EVAL_PROVIDER="" CODEX_THREAD_ID=first record_pass
+  EVAL_PROVIDER="" CODEX_THREAD_ID=second merges
+  check "changing only the session keeps the pass" 1 "whole-way.py" $? merge.log
+  EVAL_PROVIDER=claude CODEX_THREAD_ID=first merges
+  check "explicit providers need their own pass" 1 "selftest.sh" $? merge.log
+  EVAL_PROVIDER=claude CODEX_THREAD_ID=first record_pass
+  EVAL_PROVIDER=claude CODEX_THREAD_ID="" merges
+  check "explicit providers ignore the session" 1 "whole-way.py" $? merge.log
+  EVAL_PROVIDER="" CODEX_THREAD_ID="" merges
+  check "the first environment still has its pass" 1 "whole-way.py" $? merge.log
   record_pass; merges
   check "nor whose steps do not agree" 1 "whole-way.py" $? merge.log
   rm gh-does/uneven; echo "# weaker" >>"$base_copy/tools/whole-way.py"; merges

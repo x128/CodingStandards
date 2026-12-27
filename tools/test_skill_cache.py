@@ -68,7 +68,7 @@ class Discovery(unittest.TestCase):
                 with patch.object(sys, "argv", ["groups", str(work)]):
                     self.assertEqual(groups.main(), 0)
                 receipts.add(groups.receipt(marker.name, groups.context()))
-                self.assertEqual(set(marker.read_text().splitlines()), receipts)
+                self.assertCountEqual(marker.read_text().splitlines(), receipts)
                 actual = work / "probe-work/observed"
                 # Use a private test directory and stand-ins for archive and integration.
                 with patch.object(subprocess, "check_output", return_value=b""), \
