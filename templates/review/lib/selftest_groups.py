@@ -25,6 +25,8 @@ STOP = threading.Event()
 
 
 def pieces():
+    if (ROOT / SCRIPT).resolve(strict=True) != ROOT.resolve() / SCRIPT:
+        raise ValueError("expected local self-test program")
     chunks = re.split(r"^# suite: (\w+)\n", (ROOT / SCRIPT).read_text(), flags=re.M)
     if chunks[1::2] != ["fixtures", *GROUPS, "finish"]:
         raise ValueError("unexpected self-test sections")
@@ -48,7 +50,11 @@ def sections(parts):
 
 
 def inputs(suite):
-    declarations = json.loads((ROOT / "templates/review/selftest-inputs.json").read_text())
+    manifest = Path("templates/review/selftest-inputs.json")
+    source = ROOT / manifest
+    if source.resolve(strict=True) != ROOT.resolve() / manifest or not source.is_file():
+        raise ValueError("expected local self-test suite declarations")
+    declarations = json.loads(source.read_text())
     if set(declarations) != set(GROUPS) or not isinstance(declarations[suite], list):
         raise ValueError("invalid self-test suite declarations")
     for name in declarations[suite]:
@@ -60,15 +66,16 @@ def inputs(suite):
 
 
 def prepare(group, root):
+    suite = group.split("-")[0]
+    files = list(inputs(suite))
     launcher, parts = pieces()
     # Give each worker only the files under test. Setup scans the complete suite.
-    suite = group.split("-")[0]
     excluded = [] if group == "setup" else ["selftest.sh"]
     if suite in ("review", "publish"):
         excluded.extend(["setup-check.sh", "setup.md", "pre-push", "permissions.py"])
     shutil.copytree(ROOT / LIB, root / LIB, symlinks=True,
                     ignore=shutil.ignore_patterns(*excluded))
-    for name in inputs(suite):
+    for name in files:
         target = root / name
         if target.parent.resolve() != root.resolve() / name.parent or target.is_symlink():
             raise ValueError(f"overlapping self-test input: {name}")
@@ -88,7 +95,7 @@ def prepare(group, root):
 
 def fingerprint(root, launcher, environment):
     shared = Path(selftest_context.__file__).read_text()
-    return tree_key(root, sorted(root.iterdir()), shared, launcher, environment)
+    return tree_key(root, sorted(root.iterdir()), shared, launcher, environment, worker_copy=True)
 
 
 def run(group, parent, cache, environment):

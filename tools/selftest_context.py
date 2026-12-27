@@ -25,7 +25,7 @@ def receipt(key, environment):
     return hashlib.sha256((key + ":" + environment).encode()).hexdigest()
 
 
-def tree_key(root, paths, *settings, archive=False):
+def tree_key(root, paths, *settings, worker_copy=False):
     """Use framed fields and lstat. Directory read errors must reach the caller."""
     digest = hashlib.sha256()
 
@@ -37,11 +37,17 @@ def tree_key(root, paths, *settings, archive=False):
         mode = path.lstat().st_mode
         add(os.fsencode(path.relative_to(root)))
         # git archive can change writable bits. Git records executable files.
-        recorded = stat.S_IFMT(mode) | (mode & stat.S_IXUSR) if archive else mode
+        recorded = stat.S_IFMT(mode) | (mode & stat.S_IXUSR)
+        # Only the disposable worker executes these files. Match Git modes without
+        # walking the copy a second time or changing the source checkout.
+        if worker_copy and (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+            wanted = 0o755 if stat.S_ISDIR(mode) or mode & stat.S_IXUSR else 0o644
+            if stat.S_IMODE(mode) != wanted:
+                path.chmod(wanted)
         add(str(recorded).encode())
         if stat.S_ISLNK(mode):
-            if not archive and not path.resolve(strict=True).is_relative_to(root.resolve()):
-                raise ValueError(f"self-test link leaves the worker: {path}")
+            if not path.resolve(strict=True).is_relative_to(root.resolve()):
+                raise ValueError(f"self-test link leaves the copy: {path}")
             add(os.fsencode(os.readlink(path)))
         elif stat.S_ISREG(mode):
             add(path.read_bytes())
@@ -61,6 +67,6 @@ def tree_key(root, paths, *settings, archive=False):
 if __name__ == "__main__":
     if sys.argv[1] == "--inputs":
         root = Path(sys.argv[2])
-        print(tree_key(root, (root / name for name in INPUT_ROOTS), archive=True))
+        print(tree_key(root, (root / name for name in INPUT_ROOTS)))
     else:
         print(receipt(sys.argv[1], context()))

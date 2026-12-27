@@ -1,5 +1,8 @@
-"""Small input fixtures. Never invoke a worker or read the real cache."""
+"""Small input fixtures. Use only synthetic workers and a temporary cache."""
+import contextlib
+import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -118,6 +121,53 @@ class Inputs(unittest.TestCase):
         (self.tree / "tools/one").chmod(0o755)
         after = self.keys()
         self.assertEqual([k for k in before if before[k] != after[k]], ["tools"])
+
+    def test_external_manifest(self):
+        external = self.folder / "outside"
+        self.inputs.rename(external)
+        self.inputs.symlink_to(external)
+        self.assertNotEqual(self.command().returncode, 0)
+        with self.assertRaises(ValueError):
+            self.keys()
+
+    def test_executions(self):
+        log = self.folder / "started"
+        script = self.tree / groups.SCRIPT
+        script.write_text("".join(f"# suite: {name}\necho {name} >> \"$TEST_LOG\"\n"
+                                  for name in ("fixtures", *groups.GROUPS, "finish")))
+        cache = self.folder / "cache"
+        cache.mkdir()
+        link = self.tree / "tools/link"
+        link.symlink_to("one")
+        self.declare(["tools/one", "tools/two", "tools/link"])
+        source = self.tree / "tools/one"
+        source.chmod(0o644)
+
+        def check(expected, environment="first"):
+            log.write_text("")
+            with tempfile.TemporaryDirectory() as work, patch.object(groups, "ROOT", self.tree), \
+                    patch.dict(os.environ, TEST_LOG=str(log)), contextlib.redirect_stdout(io.StringIO()):
+                for suite in groups.GROUPS:
+                    self.assertTrue(groups.run(suite, Path(work), cache, environment))
+            self.assertEqual(log.read_text().splitlines(),
+                             [line for suite in expected for line in ("fixtures", suite, "finish")])
+
+        check(groups.GROUPS)
+        check([])
+        source.write_text("revised")
+        check(["tools"])
+        source.chmod(0o755)
+        check(["tools"])
+        source.chmod(0o750)  # Git stores the same executable file in both cases.
+        check([])
+        self.assertEqual(source.stat().st_mode & 0o777, 0o750)
+        link.unlink()
+        link.symlink_to("two")
+        check(["tools"])
+        (self.tree / groups.LIB / "common.sh").touch()
+        check(groups.GROUPS)
+        check(groups.GROUPS, "second")
+        check([], "second")
 
     def test_invalid_input(self):
         (self.tree / "untracked-by-outer-key").touch()
