@@ -136,6 +136,19 @@ class Commands(unittest.TestCase):
                 with self.assertRaises(command_lease.Lost):
                     command_lease.guard("A", args + different)
 
+    def test_default_project_requires_a_hold(self):
+        import command_lease
+        self.holder.unlink()
+        with patch("command_lease.project_root", return_value=self.root):
+            with self.assertRaisesRegex(command_lease.Lost, "no current platform hold"):
+                command_lease.guard("A", ["xcrun", "simctl", "uninstall", "A", "app"])
+
+    def test_description_of_multiple_destinations_is_not_a_device(self):
+        with patch("command_lease.setting", return_value="off"), \
+                patch("subprocess.Popen", side_effect=AssertionError("launched two devices")):
+            args = ["xcodebuild", "test-without-building", "-destination", "id=A", "-destination", "id=B"]
+            self.assertEqual(device_time.run("iOS candidates: A, B", args), 75)
+
     def test_same_name_different_runtime(self):
         import command_lease
         args = ["xcodebuild", "test", "-destination", "name=Phone,OS=18",
@@ -144,7 +157,7 @@ class Commands(unittest.TestCase):
             command_lease.guard("Phone", args)
         self.holder.unlink()
         with patch("command_lease.setting", return_value="off"):
-            with self.assertRaisesRegex(command_lease.Lost, "ambiguous test destination"):
+            with self.assertRaisesRegex(command_lease.Lost, "single destination"):
                 command_lease.guard("Phone", args)
             self.assertIsNone(command_lease.guard("Phone", args[:4]))
 

@@ -2549,6 +2549,9 @@ never_says "a fourth test is not counted" "test3" "$WORK/launch-NLNN"
 test_stream EEE
 check "rapid stderr errors follow their starts" 75 "DEMO: device unavailable" $? "$WORK/stream"
 # Arrange a complete write and exit between a quiet select and the subsequent poll.
+(
+cd "$WORK/stream-fixture" || exit 1
+export DEVICE_LOCK_DIR="$WORK/stream-fixture/holds"
 STREAM=EEE PATH="$WORK/device-bin:$PATH" python3 -B - "$LIB_DIR" >"$WORK/exit-gap" 2>&1 <<'GAP'
 import selectors, subprocess, sys
 sys.path.insert(0, sys.argv[1])
@@ -2573,6 +2576,7 @@ subprocess.Popen = Runner
 selectors.DefaultSelector = Quiet
 sys.exit(device_time.run("DEMO", ["xcodebuild", "test-without-building"]))
 GAP
+)
 check "drain the last launch errors after a quiet select" 75 "DEMO: device unavailable" $? "$WORK/exit-gap"
 test_stream ROC
 check "quoted results cannot mask launch failures" 75 "DEMO: device unavailable" $? "$WORK/stream"
