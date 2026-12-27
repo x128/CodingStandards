@@ -51,7 +51,7 @@ class Schedule(unittest.TestCase):
             lock = (self.cache / "busy-key.lock").open("a")
             self.addCleanup(lock.close)
             fcntl.flock(lock, fcntl.LOCK_EX)
-            original = runner["run"]
+            original = runner["attempt"]
             attempts = []
             def execute(group, *args):
                 attempts.append(group)
@@ -60,7 +60,7 @@ class Schedule(unittest.TestCase):
                     lock.close()
                 return original(group, *args)
 
-            with patch.dict(runner["run_groups"].__globals__, {"run": execute}):
+            with patch.dict(runner["run_groups"].__globals__, {"attempt": execute}):
                 self.assertTrue(runner["run_groups"](["busy", "free", "later"], 1, Path(work), self.cache, ""))
             self.assertEqual(attempts, ["busy", "free", "busy", "later"])
             self.assertFalse((Path(work) / "busy-work").exists())
@@ -86,10 +86,31 @@ class Schedule(unittest.TestCase):
                 return slow.wait(3)
             return retried.is_set()
 
-        with patch.dict(runner["run_groups"].__globals__, {"run": execute}):
+        with patch.dict(runner["run_groups"].__globals__, {"attempt": execute}):
             self.assertTrue(runner["run_groups"](
                 ["retry", "short", "slow", "last"], 2, self.cache, self.cache, ""))
         self.assertEqual(attempts.count("retry"), 2)
+
+    def test_direct_call_never_returns_a_busy_key_as_success(self):
+        for interrupt in (False, True):
+            with self.subTest(interrupt=interrupt), tempfile.TemporaryDirectory() as work:
+                name = "stop" if interrupt else "retry"
+                record = self.cache / (name + "-key")
+                with record.with_suffix(".lock").open("a") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    def waiting(_):
+                        if not interrupt:
+                            record.write_text("key")
+                            fcntl.flock(lock, fcntl.LOCK_UN)
+                        return interrupt
+
+                    with patch.dict(runner["run"].__globals__, {
+                            "prepare": lambda *_: "launcher", "fingerprint": lambda *_: "key"}), \
+                            patch.object(runner["STOP"], "wait", side_effect=waiting) as wait:
+                        result = runner["run"](name, Path(work), self.cache, "env")
+                    self.assertIs(result, not interrupt)
+                    wait.assert_called_once()
+                    self.assertEqual(record.exists(), not interrupt)
 
     def test_interruption(self):
         def prepare(group, root):

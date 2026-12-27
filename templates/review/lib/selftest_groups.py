@@ -154,7 +154,7 @@ def run_groups(order, workers, parent, cache, environment):
                 tried.clear()
                 STOP.wait(0.2)
                 continue
-            result = run(group, parent, cache, environment, key)
+            result = attempt(group, parent, cache, environment, key)
             if isinstance(result, str):
                 # Skip this lock only for this worker's current scan. Other
                 # workers can retry at the original rank as soon as they finish.
@@ -171,7 +171,20 @@ def run_groups(order, workers, parent, cache, environment):
     return all(results) and not ready and not STOP.is_set()
 
 
-def run(group, parent, cache, environment, key=None):
+def run(group, parent, cache, environment):
+    """Single-group callers need a verdict even when another checkout runs first."""
+    key = None
+    while not STOP.is_set():
+        result = attempt(group, parent, cache, environment, key)
+        if not isinstance(result, str):
+            return result
+        key = result
+        if STOP.wait(0.2):
+            break
+    return False
+
+
+def attempt(group, parent, cache, environment, key):
     """Return the input key on contention, otherwise the completed verdict."""
     root, work = parent / group, parent / (group + "-work")
     if key is None:
