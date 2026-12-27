@@ -224,6 +224,21 @@ class Commands(unittest.TestCase):
                 simulators.manual_session()
             self.assertGreater(ps.call_args.kwargs["timeout"], 0)
 
+    def test_busy_stream_checks_by_time_and_at_exit(self):
+        from types import SimpleNamespace
+        with patch("subprocess.Popen") as start, patch("command_lease.guard") as guard, \
+                patch("selectors.DefaultSelector") as selector, patch("time.monotonic", return_value=10), \
+                patch("os.read", return_value=b"log\n"), patch("os.write", return_value=4) as output:
+            child = start.return_value
+            child.returncode = 1
+            key = SimpleNamespace(fd=9, fileobj=child.stdout)
+            stream = selector.return_value.__enter__.return_value
+            stream.select.side_effect = [[(key, 1)]] * 100 + [[], []]
+            args = ["adb", "-s", "A", "shell", "am", "instrument", "example.test"]
+            self.assertEqual(device_time.run("A", args), 1)
+            self.assertEqual(output.call_count, 100)
+            self.assertEqual(guard.return_value.call_count, 2)
+
     def test_running_stub_loses_reservation(self):
         import command_lease
         import shutil

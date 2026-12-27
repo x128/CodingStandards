@@ -522,17 +522,20 @@ def run_command(device, args, resources):
                 for pipe in (child.stdout, child.stderr):
                     if pipe is not None:
                         stream.register(pipe, selectors.EVENT_READ)
+            # Busy output should not cause a filesystem lookup for every chunk.
+            next_check = 0
             while not cancelled:
-                if verify:
+                if verify and time.monotonic() >= next_check:
                     try:
                         verify()
+                        next_check = time.monotonic() + .1
                     except command_lease.Lost as error:
                         diagnostic(str(error))
                         return 75
                 if events and events.poll():
                     return unavailable(target_hint or device, events.results)
                 if stream.get_map():
-                    ready = stream.select(.1)
+                    ready = stream.select(max(0, next_check - time.monotonic()) if verify else .1)
                     if not ready and child.poll() is not None:
                         # The runner can write and exit between select and poll.
                         ready = stream.select(0)
@@ -617,7 +620,7 @@ def run_command(device, args, resources):
                         result = child.wait(timeout=.1)
                         return finish(result)
                     except subprocess.TimeoutExpired:
-                        pass
+                        next_check = 0
                 # Give a complete buffered outcome one drain before declaring it missing.
                 if (not draining and stream.get_map() and not android and tests and ready
                         and time.monotonic() >= deadline
