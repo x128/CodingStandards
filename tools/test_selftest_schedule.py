@@ -20,7 +20,9 @@ class Schedule(unittest.TestCase):
         def order():
             return list(runner["schedule"](jobs, self.cache))
 
-        self.assertEqual(order(), ["long", "new", "short", "retry"])
+        self.assertEqual(order(), list(jobs))
+        tiny = {"text": "# notes" * 100, "calls": "run a\nrun b\n"}
+        self.assertEqual(runner["schedule"](tiny, self.cache, "run() { :; }"), ["calls", "text"])
         for name, duration in (("short", 80), ("long", 2), ("removed", 900), ("retry", 1)):
             runner["remember_time"](self.cache, name, duration)
         (self.cache / "retry.pending").touch()

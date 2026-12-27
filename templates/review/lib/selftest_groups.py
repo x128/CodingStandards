@@ -2,7 +2,6 @@
 import concurrent.futures
 import fcntl
 import hashlib
-import itertools
 import math
 import os
 from pathlib import Path
@@ -10,6 +9,7 @@ import platform
 import re
 import shutil
 import signal
+import statistics
 import threading
 import time
 import subprocess
@@ -93,27 +93,31 @@ def fingerprint(root, launcher, environment):
     return digest.hexdigest()
 
 
-def schedule(jobs, cache):
-    """Retry unfinished work first. Interleave new groups with the longest measured ones."""
-    pending, ordinary = [], []
+def schedule(jobs, cache, fixtures=""):
+    """Prioritize unfinished groups, then long runs. Estimate new groups at the median."""
+    known = {}
     for group in jobs:
-        bucket = pending if (cache / (group + ".pending")).exists() else ordinary
-        bucket.append(group)
-    for bucket in (pending, ordinary):
-        known, unknown = {}, []
-        for group in bucket:
-            try:
-                duration = float((cache / (group + ".seconds")).read_text())
-            except (OSError, ValueError):
-                duration = 0
-            if math.isfinite(duration) and duration > 0:
-                known[group] = duration
-            else:
-                unknown.append(group)
-        measured = sorted(known, key=known.get, reverse=True)
-        unknown.sort(key=lambda group: len(jobs[group]), reverse=True)
-        for pair in itertools.zip_longest(measured, unknown):
-            yield from (group for group in pair if group is not None)
+        try:
+            duration = float((cache / (group + ".seconds")).read_text())
+        except (OSError, ValueError):
+            continue
+        if math.isfinite(duration) and duration > 0:
+            known[group] = duration
+    typical = statistics.median(known.values()) if known else 0
+    definitions = re.compile(r"^[ \t]*([a-zA-Z_][\w-]*)\(\)", re.M)
+    shared = set(definitions.findall(fixtures))
+
+    def priority(group):
+        # Without measurements, count calls to test helpers. Comments and
+        # multi-line data can be large without adding any steps to the test.
+        body = jobs[group]
+        helpers = shared.union(definitions.findall(body))
+        commands = re.findall(r"^[ \t]*([a-zA-Z_][\w-]*) ", body, re.M)
+        calls = sum(word in helpers for word in commands)
+        pending = (cache / (group + ".pending")).exists()
+        return not pending, pending and group not in known, -known.get(group, typical), -calls
+
+    return sorted(jobs, key=priority)
 
 
 def remember_time(cache, group, seconds):
@@ -190,8 +194,9 @@ def main():
     environment = repr((platform.platform(), sys.version, versions, [
         (key, os.getenv(key)) for key in ("PATH", "HOME", "LANG", "LC_ALL", "EVAL_PROVIDER",
                                           "EVAL_FALLBACK", "CLAUDE_CONFIG_DIR")]))
-    jobs = sections(pieces()[1])
-    order = list(schedule(jobs, cache))
+    parts = pieces()[1]
+    jobs = sections(parts)
+    order = schedule(jobs, cache, parts["fixtures"])
     workers = min(8, max(3, (os.cpu_count() or 2) - 2))
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
         results = list(pool.map(lambda group: run(group, parent, cache, environment), order))
