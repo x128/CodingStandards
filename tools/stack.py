@@ -82,7 +82,10 @@ def verify(base, heads, land):
 
 def gate(head, result):
     """Reuse only a complete base-owned full gate for these two trees and this result."""
+    # common.sh selects skills by session only without an explicit provider.
+    implicit_codex = not os.getenv("EVAL_PROVIDER") and bool(os.getenv("CODEX_THREAD_ID"))
     inputs = [tree("HEAD"), tree(head), Path(result).read_text(), platform.platform(), sys.version,
+              implicit_codex,
               [output(tool, "--version").splitlines()[0] for tool in ("git", "bash", "jq")],
               [os.getenv(key) for key in ("PATH", "HOME", "LANG", "LC_ALL", "EVAL_PROVIDER",
                                            "EVAL_FALLBACK", "CLAUDE_CONFIG_DIR")]]
