@@ -2,10 +2,10 @@
 #
 # device.sh — targeted simulator leases share iOS. Untargeted drivers need the whole platform.
 #   device.sh take ios --simulator <device-type-id> <runtime-id> [--minutes <n>]
-#       prints the leased UDID. Repeat to extend. Release shuts it down for reuse across worktrees.
+#       prints the leased UDID. Repeat in this session to extend. Release shuts it down for reuse across worktrees.
 #   device.sh take <platform>... [--minutes <n>]
 #       waits, up to E2E_WAIT seconds, while another holds a platform, then holds each for
-#       this copy for <n> minutes (30). Taken again, the hold is made longer. Several
+#       this session in this copy for <n> minutes (30). Repeat to extend. Several
 #       platforms are taken in one order, android before ios; a take that cannot hold
 #       them all gives back again those it took.
 #   device.sh booted <platform> android <serial> | ios <udid>
@@ -14,27 +14,26 @@
 #       starts a stopped device and records the launch for this exclusive check.
 #   device.sh off ios <udid>     same as off ios ios <udid>
 #   device.sh off <platform> [android <serial> | ios <udid>]
-#       switches off now the devices this copy recorded as booted, or the one named among
-#       them (adb -s <serial> emu kill, xcrun simctl shutdown <udid>), only while a check of
-#       this copy holds the platform. A device this copy did not record is left as it is.
+#       stops one or all verified launches of this session in this checkout, under the
+#       current lease where locking is enabled. Never adopts an already running device.
 #   device.sh create ios <model> <runtime>
 #       creates a temporary simulator and prints its UDID.
 #   device.sh created ios <udid>
-#       checks creation by this copy without granting deletion rights.
+#       checks creation by this session in this copy without granting deletion rights.
 #   device.sh delete ios
-#       deletes the simulators this copy recorded as created (xcrun simctl delete <udid>),
-#       only while a check of this copy holds the platform; never one found by a name.
+#       deletes only idle temporary devices this session created here, under its platform
+#       hold where required. A matching name alone grants no control.
 #   device.sh release <platform>...
-#       cancels pending targeted iOS takes here before returning their lease. Otherwise
+#       cancels pending targeted iOS takes of this session before returning its lease. Otherwise
 #       gives the platform back where a check of this copy holds it, and leaves every take
 #       that waits alone: the next tester gets the platform. Where this copy does not hold it
-#       and a take of this copy still waits for it, ends that take: the process the take
+#       and a take of this session still waits for it, ends that take: the process the take
 #       recorded, never one found by a name.
 #   device.sh status
 #       one line for each platform that is held: who, of which copy, since when, until when.
 #       show queue positions, platform locks and iOS occupancy; outside use grants no control.
 # With E2E_LOCK=off in .review/land.conf each copy has devices of its own: nothing is
-# held, and off asks no hold.
+# held. Only the launching run, client session or interactive shell can switch it off.
 #
 # Exit codes:
 #   0  done
@@ -152,7 +151,7 @@ booted_here() {
   # A list from before launch proofs was never started under this hold.
   jq -r 'select(keys != ["devices","root"]) | .devices[]? | strings' "$record"
 }
-# Ends each take of this copy that still waits for <platform>: the process the take recorded,
+# Ends each take of this session in this copy that still waits for <platform>: the process the take recorded,
 # while it is still that process. 1, none waited.
 ticket_identity() {
   python3 -c 'import json, os, sys
@@ -162,11 +161,19 @@ w=os.stat(".")
 print(json.dumps([p,g.st_dev,g.st_ino,w.st_dev,w.st_ino]))' "$git_dir"
 }
 manual_ticket() {
-  ios_ticket "$1" "$2" "$request_checkout"
+  ios_ticket "$1" "$2" "$request_checkout" "$request_session"
 }
 
 case "$COMMAND" in
-  release|take) request_checkout="$(ticket_identity)" || exit 1 ;;
+  release|take)
+    request_checkout="$(ticket_identity)" || exit 1
+    request_session=null
+    if [ -z "${REVIEW_RUN_LEASE:-}" ]; then
+      identity="$(manual_owner)" || halt 75 "cannot verify the session or process start time" \
+        loop "continue other work and retry when process inspection is available"
+      request_session="$(jq -ce '.session' <<<"$identity")" || exit 1
+    fi
+    ;;
 esac
 end_waiting_takes() {
   local record pid started ended=1 tenths checkout
@@ -174,7 +181,8 @@ end_waiting_takes() {
     [ -f "$record" ] || continue
     is_this_copys "$record" || continue
     checkout="$(ticket_identity)" && [ "$checkout" = "$request_checkout" ] || continue
-    jq -e --argjson checkout "$checkout" '.checkout == $checkout' "$record" >/dev/null || continue
+    jq -e --argjson checkout "$checkout" --argjson session "$request_session" \
+      '.checkout == $checkout and $session != null and .session == $session' "$record" >/dev/null || continue
     if [ "${2:-}" = targeted ]; then
       jq -e '.simulator == true' "$record" >/dev/null || continue
     fi
@@ -182,7 +190,7 @@ end_waiting_takes() {
     case "$pid" in ''|*[!0-9]*) rm -f "$record"; continue ;; esac
     [ "$pid" -gt 1 ] && [ "$pid" != "$$" ] && [ "${record##*.}" = "$pid" ] || continue
     started="$(process_started "$pid")"
-    # The checkout may withdraw its own ticket even when ps cannot verify a signal target.
+    # The session may withdraw its own ticket even when ps cannot verify a signal target.
     if [ -z "$started" ]; then
       rm -f "$record" && ended=0
       continue
@@ -211,10 +219,10 @@ if [ "$COMMAND" = check-attach ]; then
   jq -e '.tool_input.action == "attach"' <<<"$input" >/dev/null || exit 0
   id="$(jq -r '.tool_input.device // ""' <<<"$input")"
   if [ -n "$id" ] && [ -z "${REVIEW_RUN_LEASE:-}" ] &&
-     simulators manual booted ios "$(record_of ios booted)" "$id" "" "$E2E_LOCK" >/dev/null 2>&1; then
+     simulators manual booted ios "$(record_of ios booted)" "$id" "" "$E2E_LOCK" >/dev/null; then
     exit 0
   fi
-  echo "No lease for that simulator here. Use CodingStandards/templates/review/lib/device.sh" \
+  echo "Cannot verify a lease for that simulator here. Use CodingStandards/templates/review/lib/device.sh" \
     "take ios --simulator <device-type-id> <runtime-id>. Use the returned UDID locally with" \
     "xcodebuild, XCUITest and simctl. Release with device.sh release ios. Continue other work" \
     "while busy. Do not retry interactive attachment." >&2
@@ -399,7 +407,7 @@ if [ "$E2E_LOCK" = off ]; then
   if [ "$COMMAND" = release ]; then
     for platform in $PLATFORMS; do
       if [ -n "$(booted_here "$platform")" ]; then
-        "$LIB_DIR/device.sh" off "$platform" || exit 1
+        simulators manual off "$platform" "$(record_of "$platform" booted)" "" "" off || exit 1
       fi
     done
   fi
