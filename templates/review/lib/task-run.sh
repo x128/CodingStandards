@@ -643,7 +643,8 @@ start_run() {
   jq -n --arg kind "$1" --argjson more "$2" --arg base "${BASE:-HEAD}" \
         --arg fingerprint "$FINGERPRINT" --arg task "$TASK_FILE" \
         --argjson delivery "$(if batch_task "$TASK_FILE"; then
-          jq -c '{batch:true, task_scope:.scope}' "$TASK_FILE"; else echo '{}'; fi)" \
+          jq -c --argjson group "$(shared_selection "$TASK_FILE")" '
+            {batch:true, task_scope:.scope} + (if $group then {shared:$group} else {} end)' "$TASK_FILE"; else echo '{}'; fi)" \
         --arg task_id "$TASK_ID" --argjson past_limit "$PAST_LIMIT" \
         --argjson epoch "$EPOCH" --arg limit_kind "$PAST_LIMIT_KIND" --arg stop "$STOP" \
         --arg because "$BECAUSE" \

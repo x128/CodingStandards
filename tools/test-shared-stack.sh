@@ -59,6 +59,19 @@ jq --arg b "$wrong" --arg c "$bad" '.pull_requests[1].head.sha=$b | .pull_reques
 if "$LIB_DIR/batch.sh" verify-stack 1; then exit 1;fi
 cp "$WORK/expected" "$WORK/stack"
 "$LIB_DIR/batch.sh" verify-stack 1
+# Membership is outside the Git tree. The same bytes must not cover other tasks.
+. "$LIB_DIR/common.sh"
+task="$PWD/.review/current-task.json"
+cp "$task" "$WORK/original"
+jq -n --arg task "$task" --argjson shared "$(shared_selection "$task")" \
+  '{task_file:$task,tree_fingerprint:"same",shared:$shared}' >"$WORK/meta.json"
+refuse() { exit "$1"; }
+run_reviewed_this_tree "$WORK" "$task" same
+for edit in '.members[1].task.id="other"' 'del(.members)' '.affects=[]' '.base="moved"'; do
+  jq "$edit" "$WORK/original" >"$task"
+  if (run_reviewed_this_tree "$WORK" "$task" same); then exit 1;fi
+done
+cp "$WORK/original" "$task"
 echo drift >>C
 if "$LIB_DIR/batch.sh" verify-stack 1; then exit 1;fi
 echo passed

@@ -2103,6 +2103,7 @@ autotests_lack() {
     elif .gates.script != $script then ".review/gates.sh has changed since they ran"
     elif .paths != $paths then "E2E_PATHS of .review/land.conf has changed since they ran"
     else "" end' "$run/meta.json" 2>/dev/null)" || lack="their record cannot be read"
+  [ -n "$lack" ] || same_selection "$run" "$2" || lack="the shared task selection changed"
   [ -n "$lack" ] || lack="$(why_not run_e2e_passed "$run" "$(tree_fingerprint)")"
   [ -z "$lack" ] || printf '%s (%s)\n' "$lack" "$(basename "$run")"
 }
@@ -3270,6 +3271,7 @@ run_reviewed_this_tree() {
   [ -n "$recorded" ] || \
     refuse 2 "this run was made without a task file — its triage never saw a scope"
   [ "$recorded" = "$task_file" ] || refuse 2 "this run reviewed $recorded, not $task_file"
+  same_selection "$run" "$task_file" || refuse 2 "the shared task selection changed after review"
   recorded="$(jq -r '.tree_fingerprint // ""' "$run/meta.json")"
   [ -n "$recorded" ] || refuse 2 "$run/meta.json has no tree fingerprint"
   [ "$recorded" = "$fingerprint" ] || \
@@ -4465,6 +4467,21 @@ hold_release() {
 
 # A new task opts into post-merge regression before review. Editing the task later
 # cannot turn a missing review or an existing QA failure into a pass.
+# The task file is outside the tree fingerprint. A shared result covers exactly this group.
+shared_selection() (
+  set -o pipefail
+  if [ -s "${1:-}" ] && jq -e 'has("members")' "$1" >/dev/null; then
+    jq -cS '{id,base,regression,scope,affects,members}' "$1" | git hash-object --stdin | jq -R .
+  else
+    echo null
+  fi
+)
+same_selection() {
+  local selection
+  selection="$(shared_selection "$2")" || return 1
+  jq -e --argjson selection "$selection" '.shared == $selection' "$1/meta.json" >/dev/null
+}
+
 batch_task() {
   [ -s "${1:-}" ] && jq -e '.regression == "after-merge"' "$1" >/dev/null
 }

@@ -208,6 +208,7 @@ if [ -n "$TASK_ID" ] && [ "$AGAIN" = false ]; then
   [ "$REPEAT" = "$(jq -r '.[-1].run // ""' <<<"$RUNS")" ] || REPEAT=""
 fi
 if [ -n "$REPEAT" ]; then
+  same_selection "$REPEAT" "$TASK_FILE" &&
   json_holds --arg fingerprint "$FINGERPRINT" --arg task "$TASK_FILE" \
     --arg from "$DIFF_FROM_COMMIT" --arg script "$GATES_SCRIPT" --arg paths "$PATHS" '
     .tree_fingerprint == $fingerprint and .task_file == $task and .diff_from == $from
