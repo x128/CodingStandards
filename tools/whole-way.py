@@ -1157,10 +1157,8 @@ def check_workers():
     return runpy.run_path(os.path.join(HERE, "check_workers.py"))
 
 
-def progress_for(directory, roots, report):
-    """Bind even direct invocations to the actual snapshots, independent of the directory name."""
-    if directory is None:
-        return None
+def snapshot_key(roots, report=""):
+    """Identify the files copied to the fixture, including modes and symlink targets."""
     digest = hashlib.sha256()
     def add(data):
         digest.update(len(data).to_bytes(8, "big"))
@@ -1183,8 +1181,27 @@ def progress_for(directory, roots, report):
                     add(os.fsencode(os.readlink(path)))
                 elif path.is_file():
                     add(path.read_bytes())
+    return digest.hexdigest()
+
+
+def progress_for(directory, roots, report):
+    if directory is None:
+        return None
     Path(directory).mkdir(exist_ok=True)
-    return Path(directory) / digest.hexdigest()
+    return Path(directory) / snapshot_key(roots, report)
+
+
+def fault_key(root, checker, faults):
+    # The fixture is a complete copy. The candidate runs the probes and the
+    # trusted base observes them. A report affects the gate, not these probes.
+    return snapshot_key([root, HERE, Path(checker).parent], json.dumps(faults, sort_keys=True))
+
+
+def verified_faults(cache, key):
+    if not cache:
+        return False
+    record = Path(cache) / key
+    return record.is_file() and record.read_bytes() == key.encode()
 
 
 def checked(progress, phase, name, job, passed):
@@ -1417,7 +1434,7 @@ def run_candidate(command, expected, probe_fd=None):
     return 0
 
 
-def gate(change, result="", progress=None):
+def gate(change, result="", progress=None, fault_cache=None):
     """What speaks against the changed standards, for the check that was there before them."""
     here, against = os.path.dirname(HERE), []
     progress = progress_for(progress, (here, change), result)
@@ -1462,11 +1479,20 @@ def gate(change, result="", progress=None):
                   and old == shell_inputs(change, way)}
     old_text = reference_inputs(here) if not checker_changed else None
     same_text = old_text is not None and old_text == reference_inputs(change)
+    same_fixture = snapshot_key([here]) == snapshot_key([change])
+    old_key = fault_key(here, its_check, faults)
+    new_key = fault_key(change, its_check, its_faults)
+    # A previous successful candidate often becomes the next base. Retain the
+    # earlier result only for that same fixture and pair of checker versions.
     prior = faults if checker_changed else {
         key: fault for key, fault in faults.items()
         if its_faults.get(key) != fault or not unchanged("templates/review/lib/" + fault[1])
         or (fault[0] in SHELL_PROBES and fault[0] not in same_shell)
-        or (fault[0] in TEXT_PROBES and not same_text)}
+        or (fault[0] in TEXT_PROBES and not same_text)
+        or (fault[0] not in SHELL_PROBES | TEXT_PROBES and not same_fixture)}
+    if prior and verified_faults(fault_cache, old_key):
+        print("Previous fixture passed these fault probes with this checker", flush=True)
+        prior = {}
     if not checker_changed or (repeat and not (SHELL_PROBES | TEXT_PROBES).intersection(repeat)
                                and getattr(new, "SHELL_PROBES", None) == SHELL_PROBES
                                and new.TEXT_PROBES == TEXT_PROBES):
@@ -1490,6 +1516,12 @@ def gate(change, result="", progress=None):
     if asks > USER_ASKS:
         against.append(f"the scripts turn to the user in {asks} places, and may in {USER_ASKS}: a "
                        "new stop is the loop's own, and says what the loop does next")
+    if not against and fault_cache and progress:
+        # Only stack.py publishes this staged receipt after the clean-tree check.
+        if new_key != fault_key(change, its_check, its_faults):
+            against.append("candidate changed during fault checks")
+        else:
+            (progress.parent / "candidate-faults").write_text(new_key)
     return against
 
 
@@ -1503,6 +1535,7 @@ def main():
     parser.add_argument("--gate")
     parser.add_argument("--result")
     parser.add_argument("--progress")
+    parser.add_argument("--fault-cache")
     parser.add_argument("--shell-probe", choices=sorted(SHELL_PROBES))
     parser.add_argument("--text-probe", choices=sorted(TEXT_PROBES))
     options = parser.parse_args()
@@ -1524,7 +1557,7 @@ def main():
         if options.result:
             with open(options.result, encoding="utf-8") as file:
                 result = file.read()
-        against = gate(os.path.abspath(options.gate), result, options.progress)
+        against = gate(os.path.abspath(options.gate), result, options.progress, options.fault_cache)
         print("\n".join(f"AGAINST  {line}" for line in against) or "THE WHOLE WAY HOLDS")
         sys.exit(1 if against else 0)
     for name in options.only or ():

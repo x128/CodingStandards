@@ -117,15 +117,27 @@ def gate(head, result, expected=None):
             snapshot = Path(tmp) / "result.md"
             snapshot.write_bytes(report)
             progress = record.with_suffix(".partial")
+            # Scope reusable fault results to the same runtime as the full gate.
+            runtime = hashlib.sha256(json.dumps([inputs[0], *inputs[4:]]).encode()).hexdigest()
+            cache = folder / ("faults-" + runtime)
+            staged = progress / "candidate-faults"
+            staged.unlink(missing_ok=True)
             try:
                 subprocess.run([sys.executable, "tools/whole-way.py", "--gate", change,
-                                "--result", snapshot, "--progress", progress], cwd=ROOT, check=True)
+                                "--result", snapshot, "--progress", progress,
+                                "--fault-cache", cache], cwd=ROOT, check=True)
             finally:
                 try:
                     unchanged()
                 except BaseException:
                     shutil.rmtree(progress, ignore_errors=True)
                     raise
+            if staged.is_file():
+                key = staged.read_text()
+                require(len(key) == 64 and all(c in "0123456789abcdef" for c in key),
+                        "Invalid fault receipt")
+                cache.mkdir(exist_ok=True)
+                os.replace(staged, cache / key)
         with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out:
             out.write(digest.encode())
         os.replace(out.name, record)

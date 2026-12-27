@@ -197,15 +197,8 @@ if __name__ == "__main__": main()
         gate = ways['gate']
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "tools").mkdir()
-            (root / "templates").symlink_to(CHECK.parents[1] / "templates")
-            (root / "tools/stand-ins").symlink_to(CHECK.parent / "stand-ins")
-            for name, data in ways["reference_inputs"](CHECK.parents[1]):
-                file = root / name
-                if not file.exists():
-                    file.parent.mkdir(parents=True, exist_ok=True)
-                    file.write_bytes(data)
-                    file.chmod((CHECK.parents[1] / name).stat().st_mode)
+            # Keep the actual input trees identical. Vary only the loaded definition.
+            root = CHECK.parents[1]
             def load(path, module):
                 result = ways["load"](path, module)
                 if module == "its":
@@ -221,6 +214,35 @@ if __name__ == "__main__": main()
             self.assertEqual(len(original), 1)
             key = next(iter(original))
             self.assertNotEqual(original[key], candidate[key])
+
+    def test_update_dependency_requires_previous_probe_until_verified(self):
+        from shutil import copytree, ignore_patterns
+        gate = ways["gate"]
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp, "cache")
+            cache.mkdir()
+            root = Path(tmp, "candidate")
+            copytree(CHECK.parents[1], root, symlinks=True, ignore=ignore_patterns(".git", "__pycache__"))
+            with (root / "update.sh").open("a") as out:
+                out.write("\n# changed input\n")
+            calls = []
+            def probe(source, faults, *args):
+                calls.append((source, faults))
+                return ["missed"] if Path(source) == CHECK.parents[1] else []
+            with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=probe):
+                self.assertTrue(gate(str(root), fault_cache=cache))
+                self.assertIn("an update of the standards", {f[0] for f in calls[0][1].values()})
+                key = ways["fault_key"](CHECK.parents[1], root / "tools/whole-way.py",
+                                        ways["load"](str(CHECK.with_name("faults.py")), "base").FAULTS)
+                (cache / key).write_text("broken")
+                self.assertTrue(gate(str(root), fault_cache=cache))
+                (cache / key).write_text(key)
+                calls.clear()
+                self.assertFalse(gate(str(root), fault_cache=cache))
+                self.assertEqual([path for path, _ in calls], [str(root)])
+                (root / "tools/check_workers.py").write_text("# changed runner")
+                with patch.dict(gate.__globals__, run_candidate=lambda *_: 0):
+                    self.assertTrue(gate(str(root), fault_cache=cache))
 
     def test_moving_imports_or_bindings_requires_full_pass(self):
         new = SOURCE.replace('def failed_qa(world):', 'def failed_qa(world):\n    print(1)')
@@ -407,6 +429,7 @@ class Resume(unittest.TestCase):
                 folder = command[command.index("--progress") + 1]
                 attempts.append(folder)
                 folder.mkdir(exist_ok=True)
+                (folder / "candidate-faults").write_text(str(len(attempts)) * 64)
                 if len(attempts) == 1:
                     raise InterruptedError
                 if len(attempts) == 5:
@@ -420,6 +443,7 @@ class Resume(unittest.TestCase):
                 with self.assertRaises(InterruptedError):
                     stack.gate("tip", report)
                 self.assertTrue(attempts[0].is_dir())
+                self.assertFalse(list(root.glob("stack-gates/faults-*/*")))
                 stack.gate("tip", report)
                 stack.gate("tip", report)
                 self.assertEqual(len(attempts), 2)
@@ -432,6 +456,8 @@ class Resume(unittest.TestCase):
                     stack.gate("other", report)
                 self.assertEqual(len(set(attempts)), 4)
                 self.assertFalse(attempts[-1].exists())
+                self.assertEqual({p.name for p in root.glob("stack-gates/faults-*/*")},
+                                 {"2"*64, "3"*64, "4"*64})
 
 
 class SharedLimit(unittest.TestCase):
