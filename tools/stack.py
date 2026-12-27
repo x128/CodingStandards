@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import platform
+import shutil
 import time
 from pathlib import Path
 import subprocess
@@ -81,9 +82,15 @@ def verify(base, heads, land):
             pending.unlink(missing_ok=True)
 
 
-def gate(head, result):
+def gate(head, result, expected=None):
     """Reuse only a complete base-owned full gate for these two trees and this result."""
-    inputs = [tree("HEAD"), tree(head), Path(result).read_text(), platform.platform(), sys.version,
+    base, head = rev("HEAD"), rev(head + "^{commit}")
+    require(expected is None or base == expected, "The checked base changed")
+    result = Path(result).absolute()
+    report = result.read_bytes()
+    require(report.strip(), "Expected a nonempty result")
+    implicit_codex = not os.getenv("EVAL_PROVIDER") and bool(os.getenv("CODEX_THREAD_ID"))
+    inputs = [implicit_codex, tree(base), tree(head), hashlib.sha256(report).hexdigest(), platform.platform(), sys.version,
               [output(tool, "--version").splitlines()[0] for tool in ("git", "bash", "jq")],
               [os.getenv(key) for key in ("PATH", "HOME", "LANG", "LC_ALL", "EVAL_PROVIDER",
                                            "EVAL_FALLBACK", "CLAUDE_CONFIG_DIR")]]
@@ -91,18 +98,30 @@ def gate(head, result):
     folder = ROOT / output("git", "rev-parse", "--git-common-dir") / "stack-gates"
     folder.mkdir(exist_ok=True)
     record = folder / digest
-    require(not output("git", "status", "--porcelain"), "Check from a clean base")
-    if record.is_file() and record.read_bytes() == digest.encode():
-        print(f"{head}: identical integration passed earlier")
-        return
-    with tempfile.TemporaryDirectory() as tmp:
-        archive = subprocess.check_output(["git", "archive", head], cwd=ROOT)
-        subprocess.run(["tar", "xf", "-", "-C", tmp], input=archive, check=True)
-        subprocess.run([sys.executable, "tools/whole-way.py", "--gate", tmp, "--result", result],
-                       cwd=ROOT, check=True)
-    with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out:
-        out.write(digest.encode())
-    os.replace(out.name, record)
+    def unchanged():
+        require(rev("HEAD") == base and not output("git", "status", "--porcelain")
+                and result.read_bytes() == report, "The base or result changed during integration")
+
+    # A retry can arrive while another session is checking the same inputs.
+    with record.with_suffix(".lock").open("a") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        unchanged()
+        if record.is_file() and record.read_bytes() == digest.encode():
+            print(f"{head}: identical integration passed earlier")
+            return
+        with tempfile.TemporaryDirectory() as tmp:
+            change = Path(tmp) / "change"
+            change.mkdir()
+            archive = subprocess.check_output(["git", "archive", head], cwd=ROOT)
+            subprocess.run(["tar", "xf", "-", "-C", change], input=archive, check=True)
+            snapshot = Path(tmp) / "result.md"
+            snapshot.write_bytes(report)
+            subprocess.run([sys.executable, "tools/whole-way.py", "--gate", change, "--result", snapshot],
+                           cwd=ROOT, check=True)
+            unchanged()
+        with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out:
+            out.write(digest.encode())
+        os.replace(out.name, record)
 
 
 def pull(number, head, branch, previous=None, expected_checks=False):
@@ -397,7 +416,9 @@ def main(mode, *args):
     if mode == "--link-stack":
         return link(args)
     base = rev("HEAD")
-    if mode == "--gate" and len(args) == 2:
+    if mode == "--gate" and len(args) == 3:
+        return gate(*args)
+    if mode in ("--gate", "--check-merge") and len(args) == 2:
         return gate(*args)
     if mode == "--check-stack" and len(args) in (1, 2):
         verify(base, [rev(arg + "^{commit}") for arg in args], False)
@@ -408,6 +429,31 @@ def main(mode, *args):
     require(all(x.isdecimal() and x == str(int(x)) for x in (p, q, i, j))
             and p != q and i != j and not Path(f).samefile(g)
             and all(Path(x).read_text().strip() for x in (f, g)), "Expected two distinct steps")
+    common = ROOT / output("git", "rev-parse", "--git-common-dir")
+    folder = Path(tempfile.mkdtemp(prefix="ordered-results-", dir=common))
+    first, second = folder / "first.md", folder / "second.md"
+    keep = False
+    try:
+        first.write_bytes(Path(f).read_bytes())
+        second.write_bytes(Path(g).read_bytes())
+        try:
+            ordered(base, p, a, i, first, q, b, j, second)
+        except (SystemExit, OSError, ValueError, subprocess.CalledProcessError, KeyboardInterrupt):
+            # A pending publication still needs the original reports to find its continuation.
+            try:
+                keep = (first.read_bytes() != Path(f).read_bytes()
+                        or second.read_bytes() != Path(g).read_bytes())
+            except OSError:
+                keep = True
+            if keep:
+                print(f"Retry with the original reports: {first} and {second}", file=sys.stderr)
+            raise
+    finally:
+        if not keep:
+            shutil.rmtree(folder)
+
+
+def ordered(base, p, a, i, f, q, b, j, g):
     branch = output("git", "symbolic-ref", "--short", "HEAD")
     url = output("gh", "repo", "view", "--json", "url", "-q", ".url")
     require(not output("git", "status", "--porcelain"), "Update the base")
@@ -445,7 +491,7 @@ def main(mode, *args):
     second, checks = pull(q, b, target, expected_checks=checks)
     require(first != second, "Expected distinct branches")
     verify(base, [a, b], True)
-    gate(a, f)
+    gate(a, f, base)
     with tempfile.TemporaryDirectory() as tmp, checkout(Path(tmp), "first", a) as root:
         subprocess.run([sys.executable, "-B", root / "tools/stack.py", "--gate", b, Path(g).resolve()],
                        cwd=root, check=True)
