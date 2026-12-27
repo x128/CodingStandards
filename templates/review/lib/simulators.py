@@ -814,6 +814,16 @@ def manual(action, platform, filename, key, avd, locking, *args):
                 current = android_launch(key) if platform == "android" else ios_identity(device_inventory(key)[key])
                 if not current or data["proof"].get(key) != current:
                     raise ValueError("device launch changed")
+                # Device discovery may outlive the reservation. A renewal can
+                # extend this holder, but cannot transfer the reply to its successor.
+                if locking == "platform":
+                    latest = json.loads((home / (platform + ".lock/holder")).read_text())
+                    until = latest["until"]
+                    if latest != dict(held, until=until):
+                        raise LeaseEnded("platform holder changed during device verification")
+                if json.loads(record.read_text()) != data:
+                    raise LeaseEnded("launch record changed during device verification")
+                require_current(until, run)
                 return
             for device in [key] if key else list(data["devices"]):
                 shutdown(platform, device, data["proof"].get(device),

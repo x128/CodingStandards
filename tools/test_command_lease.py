@@ -245,6 +245,53 @@ time.sleep(2)
             notice.return_value.side_effect = lambda timeout: self.publish(pid=9) or True
             self.assertEqual(device_time.run("A", args), 75)
 
+    def test_booted_rechecks_ownership_after_device_reply(self):
+        import simulators as sim
+        for platform, key in (("android", "emulator-5554"), ("ios", "12345678-1234-1234-1234-123456789012")):
+            holder = self.root / (platform + ".lock/holder")
+            holder.parent.mkdir(exist_ok=True)
+            record = self.root / (platform + ".booted.test")
+            lease = {k: self.entry[k] for k in ("pid", "pid_started", "since")}
+            launch = {"boot": "first", "tag": "original"}
+            ios = ("runtime", dict(state="Booted", lastBootedAt="first"))
+            proof = launch if platform == "android" else sim.ios_identity(ios)
+            saved = dict(root=sim.root, checkout=self.entry["checkout"], lease=lease,
+                         devices=[key], proof={key: proof})
+            for change in ("valid", "expiry", "transfer", "reboot", "renewal", "replacement", "handoff"):
+                record.write_text(json.dumps(saved))
+                with self.subTest(platform=platform, change=change):
+                    holder.write_text(json.dumps(self.entry))
+                    self.now = 100
+                    def reply(_):
+                        if change == "expiry":
+                            self.now = self.entry["until"]
+                        if change == "renewal":
+                            holder.write_text(json.dumps(dict(self.entry, until=180)))
+                            self.now = 140
+                        if change == "handoff":
+                            record.write_text(json.dumps(dict(saved, devices=[], proof={})))
+                        if change == "replacement":
+                            holder.write_text(json.dumps(dict(self.entry, since=110)))
+                        if change == "transfer":
+                            holder.write_text(json.dumps(dict(self.entry, session="other")))
+                        stamp = "second" if change == "reboot" else "first"
+                        if platform == "android":
+                            return dict(launch, boot=stamp)
+                        return {key: (ios[0], dict(ios[1], lastBootedAt=stamp))}
+                    with patch.multiple(sim, home=self.root, registry=self.root / "simulators.json",
+                                        android_launch=reply, device_inventory=reply), \
+                            patch.object(sim, "checkout_identity", return_value=self.entry["checkout"]), \
+                            patch("time.time", side_effect=lambda: self.now), \
+                            patch("subprocess.Popen", side_effect=AssertionError("unexpected device call")):
+                        args = ("booted", platform, record, key, "", "platform")
+                        if change in ("valid", "renewal"):
+                            sim.manual(*args)
+                        else:
+                            with self.assertRaises(ValueError):
+                                sim.manual(*args)
+                        after = dict(saved, devices=[], proof={}) if change == "handoff" else saved
+                        self.assertEqual(json.loads(record.read_text()), after)
+
     def test_manual_destination(self):
         import command_lease
         with patch("simulators.checkout_identity", return_value=self.entry["checkout"]), \
