@@ -136,6 +136,27 @@ class Commands(unittest.TestCase):
                 with self.assertRaises(command_lease.Lost):
                     command_lease.guard("A", args + different)
 
+    def test_same_name_different_runtime(self):
+        import command_lease
+        args = ["xcodebuild", "test", "-destination", "name=Phone,OS=18",
+                "-destination", "name=Phone,OS=19"]
+        with self.assertRaisesRegex(command_lease.Lost, "single destination"):
+            command_lease.guard("Phone", args)
+
+    def test_worktree_pointer_changed_while_original_metadata_still_exists(self):
+        import command_lease
+        marker = self.root / ".git"
+        marker.write_text("gitdir: old")
+        self.publish(root=str(self.root))
+        with patch("command_lease.project_root", return_value=self.root), patch("time.time", return_value=100), \
+                patch("simulators.checkout_identity", return_value=self.entry["checkout"]) as lookup:
+            verify = command_lease.guard("A", ["xcrun", "simctl", "uninstall", "A", "app"])
+            verify()
+            marker.write_text("gitdir: new")
+            with self.assertRaisesRegex(command_lease.Lost, "directory changed"):
+                verify()
+            lookup.assert_called_once()
+
     def test_multiple_candidates_are_not_one_reservation(self):
         import command_lease
         args = ["xcodebuild", "test", "-destination", "id=A", "-destination", "id=B"]
@@ -253,13 +274,15 @@ class Commands(unittest.TestCase):
         with patch("command_lease.setting", return_value="off"):
             args = ["xcrun", "simctl", "uninstall", "A", "app"]
             self.assertIsNone(command_lease.guard("A", args))
+            self.assertIsNone(command_lease.guard("A", ["xcodebuild", "test-without-building"]))
             (self.root / "simulators.json").write_text('{"A":{}}')
             with self.assertRaises(command_lease.Lost):
                 command_lease.guard("A", args)
 
-    def test_multiple_erase_operands_never_launch(self):
+    def test_multiple_devices_never_launch(self):
         with patch("subprocess.Popen", side_effect=AssertionError("unexpected erase")):
-            self.assertEqual(device_time.run("A", ["xcrun", "simctl", "erase", "A", "B"]), 75)
+            for operation in ("erase", "pair"):
+                self.assertEqual(device_time.run("A", ["xcrun", "simctl", operation, "A", "B"]), 75)
 
     def test_simctl_option_values_are_not_devices(self):
         import command_lease

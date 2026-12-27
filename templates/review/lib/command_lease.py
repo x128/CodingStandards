@@ -61,6 +61,8 @@ def watch_process(pid, started, resources):
 
 def simctl_address(operation, arguments):
     """Distinguish option operands from the simulator and the app's own options."""
+    require(operation not in ("pair", "unpair", "pair_activate", "clone", "create"),
+            "command needs more than a single device reservation")
     if operation in ("erase", "shutdown", "delete"):
         require(len(arguments) == 1, "expected exactly one simulator")
     words = iter(arguments)
@@ -104,26 +106,33 @@ def guard(device, args, resources=None):
     run = os.environ.get("REVIEW_COMMAND_RUN")
     gate = os.environ.get("REVIEW_COMMAND_GATE")
     require(not (gate and run), "ambiguous reservation")
+    dedicated = setting(config, "E2E_LOCK", "platform") == "off"
+    registered = platform == "ios" and registry.exists() and device in json.loads(registry.read_text())
+    managed = target or gate or run or registered or (not dedicated and holder.exists())
     if args[0] == "xcodebuild":
         from device_time import selected_device
         destination = selected_device(args)
-        managed = target or gate or run or holder.exists()
         if managed:
-            require(destination and not destination.startswith("iOS candidates: "),
+            specs = {args[i+1] for i, flag in enumerate(args[:-1]) if flag == "-destination"}
+            require(len(specs) == 1 and destination and not destination.startswith("iOS candidates: "),
                     "reservation needs a single destination")
         if destination or managed:
             require(destination == device, "different test destination")
-    if not (run or gate or target):
-        dedicated = setting(config, "E2E_LOCK", "platform") == "off"
-        registered = platform == "ios" and registry.exists() and device in json.loads(registry.read_text())
-        if not registered and (dedicated or not holder.exists()):
-            require(dedicated or not config.is_file(),
-                    "no current platform hold")
-            return None
+    if not managed:
+        require(dedicated or not config.is_file(), "no current platform hold")
+        return None
     checkout = session = alive = None
 
+    def git_pointer():
+        marker = root / ".git"
+        if marker.is_file():
+            return (marker.resolve(), marker.read_bytes())
+        return marker.resolve()
+
+    pointer = git_pointer()
     def snapshot():
         nonlocal checkout, session, alive
+        require(git_pointer() == pointer, "worktree git directory changed")
         data = json.loads(holder.read_text())
         now = time.time()
         require(data["until"] > now, "platform reservation expired")
