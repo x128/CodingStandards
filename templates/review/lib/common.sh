@@ -3523,7 +3523,7 @@ qa_failures_proven() {
          | [.failures[].case as $case | $kept[0][$was[$case] // $case] | strings
             | {($case): {digest: (if $was[$case] then $digests[$case] else . end), run: $run}}]
          | add // {}' || exit 1
-    done | jq -sc 'add // {}')" || \
+    done | jq -sc '.')" || \
     refuse 7 "a cases.json beside a qa.json of $task_id is unreadable — pr-post.sh qa writes it"
 
   for case_id in $(printf '%s' "$failures" | jq -r '.[]'); do
@@ -3533,7 +3533,7 @@ qa_failures_proven() {
     # not proven. A query that dies proves nothing.
     verdict="$(jq -rn --argjson tests "$tests" --argjson runs "$runs" --argjson now "$now" \
           --argjson records "$records" \
-          --argjson manual "$manual" --argjson digests "$digests" --argjson kept "$kept" \
+          --argjson manual "$manual" --argjson digests "$digests" --argjson snapshots "$kept" \
           --argjson moved "$moved" --arg case "$case_id" \
           "$JQ_HIT$JQ_OF_CASE"'
       def marked: .test as $test | any($tests[]; . as $id | $test | hit($id));
@@ -3572,12 +3572,13 @@ qa_failures_proven() {
       ([$runs[] | select((.landed | not) and (.qa | index($case)) != null)]
         | sort_by(.time)) as $history
       | ($history | map(select(any(.failed[]; marked)))) as $reds
+      | ($snapshots | add // {}) as $kept
       | ($kept[$case] // ($reds | first_snapshot)) as $said
       | if ($tests | length) == 0 and any($runs[]; any(.marks[]; .case == $case)) then "lost"
       elif ($moved | index($case)) != null then
-        ($kept[$case] // ($history | first_snapshot)) as $original
-        | if $original != null and $original.digest != $digests[$case] then "words \($original.run)"
-          else "proven" end
+        ([($snapshots[][$case], ($history[] | {digest: .cases[$case], run}))
+               | select(.digest != null and .digest != $digests[$case])] | first) as $changed
+        | if $changed != null then "words \($changed.run)" else "proven" end
       elif ($tests | length) > 0 then
         if ($reds | length) == 0 then
             if $kept[$case] != null and $digests[$case] != null

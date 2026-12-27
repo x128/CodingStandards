@@ -31,9 +31,17 @@ trial(){
 trial 'Title fits on iOS.' 'Preview.dismiss[0]' 7 TC-002
 trial 'Title fits on iOS.' 'Preview.dismiss[1]' 0
 trial 'Export finishes on Android.' 'Preview.dismiss[1]' 7 'words changed since /qa failed it: TC-001'
+# A later QA failure must not mask earlier evidence in either location.
+mkdir .review/runs/new
+echo '{"task":"T-001","time":2.5,"failures":[{"case":"TC-001"}]}' >.review/runs/new/qa.json
+write_cases 'Export finishes on Android.' ''
+case_digests >.review/runs/new/cases.json
+trial 'Export finishes on Android.' 'Preview.dismiss[1]' 7 'TC-001 (as recorded in failed)'
 mv .review/runs/failed/cases.json saved
 jq --slurpfile cases saved '.cases = $cases[0]' .review/runs/failed/e2e.json >tmp
 mv tmp .review/runs/failed/e2e.json
+trial 'Export finishes on Android.' 'Preview.dismiss[1]' 7 'TC-001 (as recorded in failed)'
+mv .review/runs/new newer
 trial 'Export finishes on Android.' 'Preview.dismiss[1]' 7 'words changed since /qa failed it: TC-001'
 trial 'Title fits on iOS.' 'Preview.dismiss[1]' 0
 # A change of automation alone must not change the scenario.
