@@ -2503,12 +2503,17 @@ print("suite finished")
 raise SystemExit(65)
 STUB
 chmod +x "$WORK/device-bin/xcodebuild"
-test_stream() {
+# The synthetic stream exercises log parsing outside a managed device reservation.
+mkdir -p "$WORK/stream-fixture/.review" || fail_setup "standalone stream fixture"
+printf 'E2E_LOCK=off\n' >"$WORK/stream-fixture/.review/land.conf"
+test_stream() (
   local sequence="$1"
   shift
+  cd "$WORK/stream-fixture" || exit 1
+  export DEVICE_LOCK_DIR="$WORK/stream-fixture/holds"
   STREAM="$sequence" PATH="$WORK/device-bin:$PATH" E2E_LAUNCH_FAILURE="$WORK/launch-$sequence" \
     python3 "$LIB_DIR/device_time.py" DEMO xcodebuild test-without-building "$@" >"$WORK/stream" 2>&1
-}
+)
 DEVICE_IDLE_TIMEOUT=2 DEVICE_CASE_TIMEOUT=3 test_stream split-duration
 check "a decimal point cannot terminate a split result" 75 "DEMO: device unavailable" $? "$WORK/stream"
 DEVICE_IDLE_TIMEOUT=1 DEVICE_CASE_TIMEOUT=6 test_stream noisy

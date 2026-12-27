@@ -700,7 +700,7 @@ def manual_session():
     pid = int(os.environ.get("REVIEW_DEVICE_CALLER", "0"))
     if pid > 1:
         started = sp.check_output(["ps", "-o", "lstart=", "-p", str(pid)], text=True,
-                                  env=dict(os.environ, LC_ALL="C")).strip()
+                                  env=dict(os.environ, LC_ALL="C"), timeout=3).strip()
         if started:
             return [pid, started]
     raise ValueError("cannot identify the launching session")

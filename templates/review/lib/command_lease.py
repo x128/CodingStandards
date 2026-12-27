@@ -12,8 +12,15 @@ class Lost(Exception):
     pass
 
 
-def setting(name, default):
-    file = Path(".review/land.conf")
+def project_root():
+    here = Path.cwd()
+    for folder in (here, *here.parents):
+        if (folder / ".review/land.conf").is_file() or (folder / ".git").exists():
+            return folder
+    return here
+
+
+def setting(file, name, default):
     value = ""
     if file.is_file():
         for line in file.read_text().splitlines():
@@ -43,24 +50,27 @@ def guard(device, args):
             address = args[3] if len(args) > 3 else None
         require(address == device and device not in ("booted", "all"),
                 "command does not address the declared simulator")
-    elif args[0] == "xcodebuild" and target:
-        from device_time import selected_device
-        require(selected_device(args) == device, "different test destination")
-    folder = Path(os.environ.get("DEVICE_LOCK_DIR") or
-                  setting("DEVICE_LOCK_DIR", f"/tmp/review-devices-{os.getuid()}")).resolve()
+    root = project_root()
+    config = root / ".review/land.conf"
+    place = os.environ.get("DEVICE_LOCK_DIR") or setting(
+        config, "DEVICE_LOCK_DIR", f"/tmp/review-devices-{os.getuid()}")
+    folder = (root / place).resolve()
     holder = folder / (platform + ".lock") / "holder"
     registry = folder / "simulators.json"
     run = os.environ.get("REVIEW_COMMAND_RUN")
     gate = os.environ.get("REVIEW_COMMAND_GATE")
     if not (run or gate or target) and not holder.exists():
         if platform != "ios" or not registry.exists() or device not in json.loads(registry.read_text()):
-            require(setting("E2E_LOCK", "platform") == "off" or not Path(".review/land.conf").is_file(),
+            require(setting(config, "E2E_LOCK", "platform") == "off" or not config.is_file(),
                     "no current platform hold")
             return None
-    checkout = None
+    if args[0] == "xcodebuild":
+        from device_time import selected_device
+        require(selected_device(args) == device, "different test destination")
+    checkout = session = None
 
     def snapshot():
-        nonlocal checkout
+        nonlocal checkout, session
         data = json.loads(holder.read_text())
         now = time.time()
         require(data["until"] > now, "platform reservation expired")
@@ -86,13 +96,15 @@ def guard(device, args):
                         "test gate changed")
             else:
                 require(data["kind"] == "agent" and not run, "platform holder changed")
-        require(Path(owner).resolve() == Path.cwd(), "another worktree holds the device")
+        require(Path(owner).resolve() == root, "another worktree holds the device")
         if not gate:
             if checkout is None:
-                checkout = simulators.checkout_identity(cutoff=time.monotonic_ns() + 5_000_000_000)
+                checkout = simulators.checkout_identity(owner=root, cutoff=time.monotonic_ns() + 5_000_000_000)
             require(entry["checkout"] == checkout, "checkout changed")
             if not run:
-                require(entry["session"] == simulators.manual_session(), "session changed")
+                if session is None:
+                    session = simulators.manual_session()
+                require(entry["session"] == session, "session changed")
         return tuple(entry.get(field) for field in
                      ("kind", "pid", "pid_started", "since", "gate_token", "run", "descriptor", "boot"))
 

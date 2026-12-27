@@ -16,7 +16,7 @@ class Commands(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve()
         env = patch.dict(os.environ, {"DEVICE_LOCK_DIR": tmp.name, "CODEX_SESSION_ID": "one"}, clear=True)
         env.start()
         self.addCleanup(env.stop)
@@ -123,6 +123,41 @@ class Commands(unittest.TestCase):
             self.assertEqual(device_time.run("A", args), 0)
             child.wait.side_effect = lambda **_: self.publish(pid=9) or 0
             self.assertEqual(device_time.run("A", args), 75)
+
+    def test_manual_destination(self):
+        import command_lease
+        with patch("simulators.checkout_identity", return_value=self.entry["checkout"]), \
+                patch("time.time", return_value=self.now):
+            args = ["xcodebuild", "test-without-building", "-destination"]
+            command_lease.guard("A", args + ["id=A"])()
+            for different in (["id=B"], ["id=A", "-destination", "id=B"]):
+                with self.assertRaises(command_lease.Lost):
+                    command_lease.guard("A", args + different)
+
+    def test_subdirectory_discovers_project_hold(self):
+        import command_lease
+        root = self.root / "project"
+        (root / ".review").mkdir(parents=True)
+        (root / ".review/land.conf").write_text("DEVICE_LOCK_DIR=..\n")
+        (root / "sub").mkdir()
+        self.publish(root=str(root))
+        with patch.dict(os.environ, DEVICE_LOCK_DIR=""), patch("pathlib.Path.cwd", return_value=root / "sub"), \
+                patch("simulators.checkout_identity", return_value=self.entry["checkout"]), \
+                patch("time.time", return_value=self.now):
+            args = ["xcrun", "simctl", "uninstall", "A", "test.app"]
+            command_lease.guard("A", args)()
+            self.publish(session="other")
+            with self.assertRaises(command_lease.Lost):
+                command_lease.guard("A", args)
+
+    def test_process_identity_has_deadline(self):
+        import subprocess
+        import simulators
+        with patch.dict(os.environ, {"REVIEW_DEVICE_CALLER": "42"}, clear=True), \
+                patch("subprocess.check_output", side_effect=subprocess.TimeoutExpired("ps", 3)) as ps:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                simulators.manual_session()
+            self.assertGreater(ps.call_args.kwargs["timeout"], 0)
 
     def test_inventory_and_normal_failure(self):
         with patch("subprocess.Popen") as start:
