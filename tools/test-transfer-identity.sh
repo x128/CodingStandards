@@ -50,6 +50,31 @@ trial 'Export finishes on Android.' 'Preview.dismiss[1]' 7 'TC-001 (as recorded 
 mv .review/runs/new newer
 trial 'Export finishes on Android.' 'Preview.dismiss[1]' 7 'words changed since /qa failed it: TC-001'
 trial 'Title fits on iOS.' 'Preview.dismiss[1]' 0
+# The current test name belonged to another case when the changed wording was recorded.
+mkdir .review/runs/middle
+write_cases 'Export finishes on Android.' ''
+sed 's/Preview.dismiss/Preview.renamed/' qa/test-cases.md >updated
+mv updated qa/test-cases.md
+middle_cases="$(case_digests)"
+middle_marks="$(case_marks | marks_json)"
+write_cases 'Title fits on iOS.' ' — task: T-002'
+sed 's/Preview.title/Preview.renamed/' qa/test-cases.md >updated
+mv updated qa/test-cases.md
+middle_trial() {
+  local rc=0
+  jq -n --argjson cases "$middle_cases" --argjson marks "$middle_marks" --argjson results "$1" \
+    '{task:"T-001",time:2.5,cases:$cases,marks:$marks,qa_failures:["TC-001"],results:$results}' \
+    >.review/runs/middle/e2e.json
+  (qa_failures_proven .review/runs/now T-001) >result 2>&1 || rc=$?
+  echo "middle $1 exit $rc"
+  cat result
+  test "$rc" = "$2"
+  [ "$rc" = 0 ] || grep -Fq 'TC-001 (as recorded in middle)' result
+}
+middle_trial '{"ios":{"passed":["Preview.title"]}}' 0
+middle_trial '{"ios":{"failed":["Preview.renamed"]}}' 0
+middle_trial '{"ios":{"failed":["pkg.Preview.title[2]"]}}' 7
+mv .review/runs/middle middle
 # A change of automation alone must not change the scenario.
 sed 's/Preview.title/Preview.renamed/' qa/test-cases.md >updated
 mv updated qa/test-cases.md

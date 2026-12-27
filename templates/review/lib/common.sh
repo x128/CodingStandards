@@ -3482,7 +3482,7 @@ qa_failures_proven() {
     done | jq -sc --arg id "$task_id" '[.[] | select(.task == $id)
       | {run, landed, time: (.time // 0), qa: (.qa_failures // []),
          failed: [(.results // {} | to_entries[]) as $p | $p.value.failed[]?
-                  | {platform: $p.key, test: .}], marks: (.marks // []), cases: (.cases // {})}]')" || \
+                  | {platform: $p.key, test: .}], marks, cases: (.cases // {})}]')" || \
     refuse 7 "an e2e.json is unreadable — refusing to read it as no failures"
   # What a run recorded as failed by /qa under a number the case no longer has is that
   # case's, unless a record fails the case that has the number now.
@@ -3536,7 +3536,11 @@ qa_failures_proven() {
           --argjson manual "$manual" --argjson digests "$digests" --argjson snapshots "$kept" \
           --argjson moved "$moved" --arg case "$case_id" \
           "$JQ_HIT$JQ_OF_CASE"'
-      def marked: .test as $test | any($tests[]; . as $id | $test | hit($id));
+      def matches($ids): .test as $test | any($ids[]; . as $id | $test | hit($id));
+      def marked: matches($tests);
+      def failed_then:
+        (if .marks == null then $tests else [.marks[] | select(.case == $case) | .test] end)
+        as $ids | any(.failed[]; matches($ids));
       def passed:
         .test as $test | $now[.platform]
         | any(.passed[]?; . == $test) and all(.skipped[]?, .failed[]?; . != $test);
@@ -3574,7 +3578,7 @@ qa_failures_proven() {
       | ($history | map(select((.landed | not) and any(.failed[]; marked)))) as $reds
       | ($snapshots | add // {}) as $kept
       | ($kept[$case] // ($reds | first_snapshot)) as $said
-      | if ($tests | length) == 0 and any($runs[]; any(.marks[]; .case == $case)) then "lost"
+      | if ($tests | length) == 0 and any($runs[]; any(.marks[]?; .case == $case)) then "lost"
       elif ($moved | index($case)) != null then
         # A passing run repeats outstanding IDs with the wording at run time.
         # Use the first known wording and every direct failure, not later passes.
@@ -3582,7 +3586,7 @@ qa_failures_proven() {
         | ([$records[].failures[] | select(.case == $case)] | length) as $count
         | ([($direct[], (if ($direct | length) < $count or $count == 0
                          then ($history | first_snapshot) else empty end),
-           ($history[] | select(any(.failed[]; marked)) | {digest: .cases[$case], run}))
+           ($history[] | select(failed_then) | {digest: .cases[$case], run}))
           | select(.digest != null and .digest != $digests[$case])] | first) as $changed
         | if $changed != null then "words \($changed.run)" else "proven" end
       elif ($tests | length) > 0 then
