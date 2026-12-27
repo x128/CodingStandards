@@ -1354,7 +1354,8 @@ def says_why(result, case):
 def changed_ways(previous, candidate, ways):
     """Repeat only isolated scenario bodies and their callers. None means the full second pass."""
     def names(node):
-        return {part.id for part in ast.walk(node) if isinstance(part, ast.Name)}
+        return {part.id for part in ast.walk(node) if isinstance(part, ast.Name)} | {
+            part.attr for part in ast.walk(node) if isinstance(part, ast.Attribute)}
 
     def split(path):
         with open(path, encoding="utf-8") as file:
@@ -1391,6 +1392,10 @@ def changed_ways(previous, candidate, ways):
                     return None
                 if node.attr == "modules" and node not in membership:
                     return None
+        # Module self-reference lets a scenario dispatch by a computed name.
+        if any("__name__" in {node.id for node in ast.walk(part) if isinstance(node, ast.Name)}
+               for part in module.body if not isinstance(part, ast.If)):
+            return None
         functions, imports, shared, order = {}, set(), [], []
         # Preserve execution order, including the position of declarations relative to
         # registry construction and main(). Only the import preamble may gain imports.
@@ -1479,21 +1484,17 @@ def changed_ways(previous, candidate, ways):
 
 
 def run_candidate(command, expected):
-    """Stream progress and verify that the runner accounted for each expected scenario once."""
-    completed = []
-    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as process:
-        for line in process.stdout:
-            print(line, end="", flush=True)
-            if line.startswith("ok    "):
-                completed.append(line[6:].rstrip("\n"))
-            elif line.startswith("FAIL  "):
-                completed.append(None)
-        if process.wait():
+    """The base counts actual completed callbacks, independently of printed lines."""
+    with tempfile.TemporaryDirectory() as tmp:
+        receipt = Path(tmp, "completed.json")
+        observer = Path(__file__).with_name("observe_checks.py").resolve()
+        result = subprocess.run([command[0], "-B", observer, receipt, *command[1:]])
+        if result.returncode or not receipt.is_file():
             return 1
-    if None in completed or sorted(completed) != sorted(expected):
-        print("Incomplete, failed or duplicate scenario results", flush=True)
-        return 1
-    return 0
+        if json.loads(receipt.read_text()) != sorted(expected):
+            print("Incomplete, failed or duplicate scenario results", flush=True)
+            return 1
+        return 0
 
 
 def gate(change, result="", progress=None):

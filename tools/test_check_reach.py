@@ -1,5 +1,6 @@
 """Test the repeat plan without executing a project's builds or a full gate."""
 import os
+import sys
 import threading
 import runpy
 import tempfile
@@ -55,12 +56,24 @@ class Repeat(unittest.TestCase):
         self.assertIsNone(self.plan(old, new))
 
     def test_exit_zero_is_not_a_complete_run(self):
-        with patch("subprocess.Popen") as cmd:
-            process = cmd.return_value.__enter__.return_value
-            process.wait.return_value = 0
-            for names in ([], ["a"], ["a", "a"], ["a", "wrong"]):
-                process.stdout = [f"ok    {name}\n" for name in names]
-                self.assertEqual(ways["run_candidate"]([], ["a", "b"]), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, "checker.py")
+            for names in ([], ["a"], ["a", "a"], ["a", "b"]):
+                script.write_text("WAYS = dict(a=lambda: None, b=lambda: None)\n"
+                                  "def halved(): return []\n"
+                                  "def main():\n"
+                                  "    print('ok    a\\nok    b')\n"
+                                  f"    for name in {names!r}: WAYS[name]()\n"
+                                  "    raise SystemExit(0)\n"
+                                  "if __name__ == '__main__': main()\n")
+                result = ways["run_candidate"]([sys.executable, str(script)], ["a", "b"])
+                self.assertEqual(result, int(names != ["a", "b"]))
+
+    def test_module_self_reference(self):
+        old = 'import operator\n' + SOURCE.replace('def no_review(world):',
+            'def no_review(world):\n    operator.attrgetter("modules")(sys)[__name__].failed_qa(world)')
+        new = old.replace('def failed_qa(world):', 'def failed_qa(world):\n    print(1)')
+        self.assertIsNone(self.plan(old, new))
 
     def test_computed_lookup_forces_full_repeat(self):
         old = SOURCE.replace('def no_review(world):',
@@ -146,9 +159,11 @@ class Repeat(unittest.TestCase):
             (root/'tools/faults.py').symlink_to(CHECK.with_name('faults.py'))
             (root/'templates').symlink_to(CHECK.parents[1]/'templates')
             gate = ways['gate']
+            from unittest.mock import Mock
+            cmd = Mock()
             with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=lambda *_: []), \
-                    patch('subprocess.Popen') as cmd:
-                cmd.return_value.__enter__.return_value.wait.return_value = 1
+                    patch.dict(gate.__globals__, run_candidate=cmd):
+                cmd.return_value = 1
                 self.assertTrue(gate(str(root)))
                 self.assertEqual(cmd.call_count, 1)
                 self.assertEqual(cmd.call_args.args[0][-2:], ['--only', 'stops: failed /qa'])
@@ -168,11 +183,11 @@ class Repeat(unittest.TestCase):
                 (root / 'tools' / name).symlink_to(CHECK.parent / name)
             (root / 'templates').symlink_to(CHECK.parents[1] / 'templates')
             gate = ways['gate']
+            from unittest.mock import Mock
+            cmd = Mock()
             with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=lambda *_: []), \
-                    patch('subprocess.Popen') as cmd:
-                child = cmd.return_value.__enter__.return_value
-                child.wait.return_value = 0
-                child.stdout = [f"ok    {name}\n" for name in names]
+                    patch.dict(gate.__globals__, run_candidate=cmd):
+                cmd.return_value = 0
                 self.assertFalse(gate(str(root)))
                 self.assertEqual(cmd.call_count, 1)
                 self.assertEqual(cmd.call_args.args[0][4:], ['--only', names[0], '--only', names[1]])
