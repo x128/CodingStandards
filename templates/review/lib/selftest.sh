@@ -10421,6 +10421,8 @@ LIB_DIR="$LIB_DIR" WORK="$WORK" bash -e <<'SHARE' || fail_setup "shared task bui
   jq -e '(.exit_criteria|length)==2 and (.affects|length)==3' .review/current-task.json
   test "$("$LIB_DIR/batch.sh" route TC-common | grep -c '^task/')" = 2
   test "$("$LIB_DIR/batch.sh" route TC-A | grep '^task/' | cut -d' ' -f1)" = task/A
+  unknown="$("$LIB_DIR/batch.sh" route TC-unrelated)"
+  [[ "$unknown" == Unassigned.* && "$unknown" != *task/* ]]
   source "$LIB_DIR/common.sh"
   refuse() { exit "$1"; }
   jq -c '.exit_criteria' .review/current-task.json
@@ -10440,6 +10442,11 @@ LIB_DIR="$LIB_DIR" WORK="$WORK" bash -e <<'SHARE' || fail_setup "shared task bui
   git -C ../C add C
   jq '.id="C" | .scope=["C"] | .affects=["TC-C"]' ../A/.review/current-task.json >../C/.review/current-task.json
   cd ../stack
+  git -C ../C rm -q A
+  if "$LIB_DIR/batch.sh" combine ../C ../A; then exit 1; fi
+  if "$LIB_DIR/batch.sh" combine ../A ../C; then exit 1; fi
+  test -z "$(git status --porcelain)" && test ! -e .review/current-task.json || exit 1
+  git -C ../C restore --staged --worktree A
   "$LIB_DIR/batch.sh" combine ../C ../A
   test -s A && test -s C || exit 1
   test "$("$LIB_DIR/batch.sh" route A | awk '/^task\//{print $1}')" = task/A

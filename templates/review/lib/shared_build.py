@@ -114,19 +114,24 @@ def combined_patch(folder, base, members):
 
 def attribute_paths(folder, base, members):
     """Keep the full snapshots for merging. Credit only changes beyond a participating parent."""
-    committed = [m for m in members if m["head"] != base and
-                 ref(folder, "rev-parse", m["head"] + "^{tree}") == m["tree"]]
+    committed = {m["head"]: ref(folder, "rev-parse", m["head"] + "^{tree}") for m in members}
     for m in members:
-        own = set(m["paths"])
-        for parent in committed:
-            if parent is m or (parent["head"] == m["head"] and parent["tree"] == m["tree"]):
-                continue
-            if ref(folder, "merge-base", parent["head"], m["head"]) != parent["head"]:
-                continue
-            changes = git(folder, "diff", "--no-renames", "--name-only", "-z",
-                          parent["tree"], m["tree"])
-            own.intersection_update(map(os.fsdecode, changes.split(b"\0")[:-1]))
-        require(own, "No distinct change on " + m["branch"])
+        parents = [p for p in members if p is not m and p["head"] != base and
+                   (p["head"] != m["head"] or p["tree"] == committed[p["head"]]) and
+                   ref(folder, "merge-base", p["head"], m["head"]) == p["head"]]
+        if not parents:
+            continue
+        for parent in parents:
+            require(committed[parent["head"]] == parent["tree"],
+                    "Ancestor has staged work outside the stack")
+        nearest = [p for p in parents if all(
+            ref(folder, "merge-base", p["head"], q["head"]) == q["head"] for q in parents)]
+        require(len(nearest) == 1, "Ambiguous parent for " + m["branch"])
+        changes = git(folder, "diff", "--no-renames", "--name-only", "-z",
+                      nearest[0]["tree"], m["tree"])
+        own = set(map(os.fsdecode, changes.split(b"\0")[:-1]))
+        # A reverted path disappears from the base diff. Combining the parent would restore it.
+        require(own and own.issubset(m["paths"]), "Empty or reverted change on " + m["branch"])
         m["paths"] = sorted(own)
 
 
@@ -202,8 +207,11 @@ def combine(folders):
 def route(key):
     members = json.loads(TASK.read_text())["members"]
     suspects = [m for m in members if key in m["paths"] or key in m["task"]["affects"]]
+    if not suspects:
+        print("Unassigned. Compare with the base and check interactions before assigning this failure.")
+        return
     print("Candidates only. Reproduce the failure on subsets, including interactions.")
-    for m in suspects or members:
+    for m in suspects:
         print(m["branch"], m["tree"])
 
 
