@@ -958,7 +958,7 @@ def reference_texts(standards):
 def texts_name_what_is_there(world):
     """A command that a text for agents names is there, with the word after it and its options: a
     text that orders what the script refuses stops the work as a script does."""
-    standards = os.path.join(world.project, "CodingStandards")
+    standards = str(Path(world.lib).parents[2])
     texts = reference_texts(standards)
     wrong = []
     for text in sorted(texts):
@@ -1421,6 +1421,8 @@ def run_candidate(command, expected, probe_fd=None):
         options = dict(capture_output=True, text=True, pass_fds=(probe_fd,),
                        env=dict(os.environ, STANDARDS_PROBE_FD=str(probe_fd))) if probe else {}
         result = subprocess.run([command[0], "-B", observer, receipt, *command[1:]], **options)
+        if probe and result.stderr:
+            print(result.stderr[-300:], file=sys.stderr, flush=True)
         if not receipt.is_file():
             return 1
         completed, failures = json.loads(receipt.read_text())

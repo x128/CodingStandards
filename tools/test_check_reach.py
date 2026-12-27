@@ -50,13 +50,43 @@ class Repeat(unittest.TestCase):
         new = SOURCE.replace(header, header + "\n    print(1)")
         self.assertEqual(self.plan(SOURCE, new), ['the texts name what is there'])
 
+    def test_real_source_checks_record_activity(self):
+        for name in ways["SHELL_PROBES"] | ways["TEXT_PROBES"]:
+            option = "--shell-probe" if name in ways["SHELL_PROBES"] else "--text-probe"
+            command = [sys.executable, str(CHECK), "--standards", str(CHECK.parents[1]), option, name]
+            self.assertEqual(ways["run_candidate"](command, [name]), 0, name)
+
     def test_deferred_callback_is_not_a_pass(self):
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp, "checker.py")
-            script.write_text('def check(): yield 1\nWAYS = {"test": check}\n'
-                              'def halved(): return []\ndef main(): WAYS["test"]()\n'
-                              'if __name__ == "__main__": main()\n')
-            self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], ["test"]), 1)
+            name = ways["TEXT_WAY"]
+            Path(tmp, "input.md").write_text("ok")
+            script.write_text(f"""from pathlib import Path
+def check():
+    assert Path(__file__).with_name("input.md").read_text() == "ok"
+    return (x for x in range(1))
+WAYS = {{"{name}": check}}
+def halved(): return []
+def main(): WAYS["{name}"]()
+if __name__ == "__main__": main()
+""")
+            self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], [name]), 1)
+
+    def test_indirect_shared_writes_need_full_pass(self):
+        for statement in ('setattr(World, "qa", None)', 'delattr(World, "qa")'):
+            header = "def failed_qa(world):"
+            new = SOURCE.replace(header, header + "\n    " + statement)
+            self.assertIsNone(self.plan(SOURCE, new))
+            self.assertIsNone(self.plan(new, SOURCE))
+
+    def test_callback_that_does_no_work_is_not_a_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, "checker.py")
+            for name in ("records stay", "the texts name what is there"):
+                script.write_text(f'WAYS = {{"{name}": lambda: None}}\ndef halved(): return []\n'
+                                  f'def main(): WAYS["{name}"]()\n'
+                                  'if __name__ == "__main__": main()\n')
+                self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], [name]), 1)
 
     def test_global_writer_needs_full_pass(self):
         new = SOURCE.replace("def failed_qa(world):",
@@ -76,9 +106,16 @@ class Repeat(unittest.TestCase):
     def test_missing_stop_postcondition_is_observed(self):
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp, "checker.py")
+            step = Path(tmp, "step.sh")
+            step.write_text("#!/bin/sh\nexit 0\n")
+            step.chmod(0o700)
             script.write_text("""from types import SimpleNamespace
+from pathlib import Path
+import subprocess
 world = SimpleNamespace(merged_files=lambda: {})
-def merge(world): world.merged_files = lambda: {"extra": "file"}
+def merge(world):
+    subprocess.run([str(Path(__file__).with_name("step.sh"))], check=True)
+    world.merged_files = lambda: {"extra": "file"}
 WAYS = {"stops: test": merge}
 def halved(*args): return []
 def main(): WAYS["stops: test"](world)
@@ -171,8 +208,13 @@ if __name__ == "__main__": main()
     def test_exit_zero_is_not_a_complete_run(self):
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp, "checker.py")
+            step = Path(tmp, "step.sh")
+            step.write_text("#!/bin/sh\nexit 0\n")
+            step.chmod(0o700)
             for names in ([], ["a"], ["a", "a"], ["a", "b"]):
-                script.write_text("WAYS = dict(a=lambda: None, b=lambda: None)\n"
+                script.write_text("import subprocess\n"
+                                  f"def check(): subprocess.run([{str(step)!r}], check=True)\n"
+                                  "WAYS = dict(a=check, b=check)\n"
                                   "def halved(): return []\n"
                                   "def main():\n"
                                   "    print('ok    a\\nok    b')\n"

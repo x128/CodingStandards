@@ -18,6 +18,21 @@ def observe(script, arguments, receipt):
     completed, failures = [], []
     expected = threading.local()
 
+    # Only this disposable child observes the candidate. Keep evidence local to
+    # the invoking worker and exclude setup and the observer's own postconditions.
+    def activity(event, args):
+        if event not in ("open", "subprocess.Popen") or not getattr(expected, "active", False):
+            return
+        if event == "open":
+            if isinstance(args[0], str) and args[0].endswith((".md", ".sh")) and args[1] in ("r", "rb"):
+                expected.read_source = True
+        elif str(args[0]).endswith(".sh"):
+            expected.ran_script = True
+
+    sys.addaudithook(activity)
+    base = runpy.run_path(str(Path(__file__).with_name("whole-way.py")))
+    source_checks = base["SHELL_PROBES"] | base["TEXT_PROBES"]
+
     def track(generator):
         def generate(world):
             items = generator(world)
@@ -41,7 +56,7 @@ def observe(script, arguments, receipt):
                 except broken:
                     expected.outcomes.append("failed")
                     raise
-                expected.base["is_whole"](world, tree)
+                base["is_whole"](world, tree)
                 expected.outcomes.append("passed")
             return world, check
         return prepare
@@ -55,23 +70,26 @@ def observe(script, arguments, receipt):
                 items = args[2] if len(args) > 2 else kwargs.get("work")
                 if not items or tuple(items) != getattr(expected, "files", None):
                     raise RuntimeError("file cases missing or changed")
-                base = runpy.run_path(str(Path(__file__).with_name("whole-way.py")))
                 if Counter(base["every_file"](expected.world)) - Counter(items):
                     raise RuntimeError("candidate omitted required file cases")
-                expected.base = base
                 expected.outcomes = []
                 expected.bisecting = True
             check_merge = name.startswith("stops")
             if check_merge:
                 before = args[0].merged_files()
+            expected.active = name != "files"
+            expected.read_source = expected.ran_script = False
             try:
                 result = fn(*args, **kwargs)
             except broken:
                 failures.append(name)
                 raise
             finally:
+                expected.active = False
                 if name == "files":
                     expected.bisecting = False
+                elif not (expected.read_source if name in source_checks else expected.ran_script):
+                    sys.exit(f"{name}: no source read or script execution for this check")
             # Scenario callbacks are synchronous assertions. A deferred computation
             # (including a generator or coroutine) has not performed its checks.
             if name != "files" and result is not None:

@@ -17,7 +17,8 @@ def changed_ways(previous, candidate, ways):
                for item in ast.walk(statement)):
             return None
         # Indirect lookup can hide a second caller of a changed helper.
-        if names(module) & {"globals", "locals", "vars", "eval", "exec", "__import__"}:
+        if names(module) & {"globals", "locals", "vars", "eval", "exec", "__import__",
+                            "setattr", "delattr"}:
             return None
         # A computed attribute can resolve a scenario or helper by name. Allow only
         # static metadata reads used by the parser and the checker itself.
