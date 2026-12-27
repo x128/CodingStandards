@@ -1,7 +1,7 @@
 """Run independent parts of the loop self-test on private copies of their inputs."""
 import concurrent.futures
 import fcntl
-import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -15,19 +15,12 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "tools"))
-from selftest_context import context, receipt
+import selftest_context
+from selftest_context import INPUT_ROOTS, context, receipt, tree_key
 
 LIB = Path("templates/review/lib")
 SCRIPT = LIB / "selftest.sh"
 GROUPS = ("review", "publish", "setup", "update", "tools")
-INPUTS = {
-    "review": (),
-    "publish": ("tools/stand-ins/gh",),
-    "setup": ("templates/review/project", "templates/agents", "update.sh"),
-    "update": ("update.sh", ".githooks", "VERSION"),
-    "tools": ("tools/evals", "tools/merge.sh", "tools/stack.py", "tools/preflight.py",
-              "tools/scripts-key.sh", "tools/selftest_context.py", ".claude/hooks", "VERSION"),
-}
 STOP = threading.Event()
 
 
@@ -54,6 +47,18 @@ def sections(parts):
     return jobs
 
 
+def inputs(suite):
+    declarations = json.loads((ROOT / "templates/review/selftest-inputs.json").read_text())
+    if set(declarations) != set(GROUPS) or not isinstance(declarations[suite], list):
+        raise ValueError("invalid self-test suite declarations")
+    for name in declarations[suite]:
+        path = Path(name)
+        if (not path.parts or path.parts[0] not in INPUT_ROOTS or ".." in path.parts
+                or (ROOT / path).parent.resolve() != ROOT.resolve() / path.parent):
+            raise ValueError(f"invalid self-test input: {name}")
+        yield path
+
+
 def prepare(group, root):
     launcher, parts = pieces()
     # Give each worker only the files under test. Setup scans the complete suite.
@@ -63,10 +68,14 @@ def prepare(group, root):
         excluded.extend(["setup-check.sh", "setup.md", "pre-push", "permissions.py"])
     shutil.copytree(ROOT / LIB, root / LIB, symlinks=True,
                     ignore=shutil.ignore_patterns(*excluded))
-    for name in INPUTS[suite]:
+    for name in inputs(suite):
         target = root / name
+        if target.parent.resolve() != root.resolve() / name.parent or target.is_symlink():
+            raise ValueError(f"overlapping self-test input: {name}")
         target.parent.mkdir(parents=True, exist_ok=True)
-        if (ROOT / name).is_dir():
+        if (ROOT / name).is_symlink():
+            shutil.copy2(ROOT / name, target, follow_symlinks=False)
+        elif (ROOT / name).is_dir():
             shutil.copytree(ROOT / name, target, symlinks=True)
         else:
             shutil.copy2(ROOT / name, target)
@@ -78,20 +87,8 @@ def prepare(group, root):
 
 
 def fingerprint(root, launcher, environment):
-    digest = hashlib.sha256()
-    def add(data):
-        digest.update(len(data).to_bytes(8, "big"))
-        digest.update(data)
-    add(launcher.encode())
-    add(environment.encode())
-    for path in sorted(root.rglob("*")):
-        add(os.fsencode(path.relative_to(root)))
-        add(str(path.lstat().st_mode).encode())
-        if path.is_symlink():
-            add(os.fsencode(os.readlink(path)))
-        elif path.is_file():
-            add(path.read_bytes())
-    return digest.hexdigest()
+    shared = Path(selftest_context.__file__).read_text()
+    return tree_key(root, sorted(root.iterdir()), shared, launcher, environment)
 
 
 def run(group, parent, cache, environment):

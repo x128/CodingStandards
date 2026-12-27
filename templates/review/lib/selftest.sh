@@ -50,22 +50,28 @@ if [ "${SELFTEST_RUN:-}" != "$$" ] || [ "${SELFTEST_COPY:-}" != "$STANDARDS" ] \
   }
   SELFTEST_COPY="$(cd "$(mktemp -d)" && pwd -P)" \
     || { echo "setup failed: no temporary folder"; exit 1; }
-  ( cd "$STANDARDS" || exit 1
+  if ! ( cd "$STANDARDS" || exit 1
     if git rev-parse --show-toplevel >/dev/null 2>&1; then
       git ls-files -co --exclude-standard -z
     else
-      find . -type f -not -path './.git/*' -print0
-    fi | tar cf - --null -T - 2>/dev/null ) | tar xf - -C "$SELFTEST_COPY" 2>/dev/null
-  [ -f "$SELFTEST_COPY/templates/review/lib/selftest.sh" ] || {
+      find . \( -type f -o -type l \) -not -path './.git/*' -print0
+    fi | tar cf - --null -T - 2>/dev/null ) | tar xf - -C "$SELFTEST_COPY" 2>/dev/null ||
+     [ ! -f "$SELFTEST_COPY/templates/review/lib/selftest.sh" ]; then
     rm -rf "$SELFTEST_COPY"
     echo "setup failed: no copy of $STANDARDS to test"
     exit 1
-  }
+  fi
   SELFTEST_RUN="$$"
   # Where a whole pass over these scripts is kept, for tools/merge.sh.
-  SELFTEST_PASS="$(cd "$STANDARDS" && cd "$(git rev-parse --git-common-dir 2>/dev/null)" && pwd)" \
-    && SELFTEST_PASS="$SELFTEST_PASS/selftest/$("$SELFTEST_COPY/tools/scripts-key.sh" \
-      "$SELFTEST_COPY")" || SELFTEST_PASS=""
+  SELFTEST_PASS=""
+  if common="$(cd "$STANDARDS" && cd "$(git rev-parse --git-common-dir 2>/dev/null)" && pwd)"; then
+    key="$("$SELFTEST_COPY/tools/scripts-key.sh" "$SELFTEST_COPY")" && [ -n "$key" ] || {
+      rm -rf "$SELFTEST_COPY"
+      echo "setup failed: cannot identify the self-test inputs" >&2
+      exit 1
+    }
+    SELFTEST_PASS="$common/selftest/$key"
+  fi
   export SELFTEST_COPY SELFTEST_LOCK SELFTEST_RUN SELFTEST_PASS
   exec bash "$SELFTEST_COPY/templates/review/lib/selftest.sh" "$@"
 fi
@@ -9938,7 +9944,7 @@ update "a revision the origin does not hold is not carried" 1 "the head of its o
 # suite: tools
 # A cached pass must come from a complete worker with the same inputs.
 python3 -B - "$LIB_DIR" "$WORK" <<'CACHE' || fail_setup "self-test group recovery"
-import sys, contextlib, io
+import sys, contextlib, io, json
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import selftest_groups as groups
@@ -9946,6 +9952,7 @@ import selftest_groups as groups
 parent = Path(sys.argv[2]) / "recovery"
 groups.ROOT = parent / "source"
 (groups.ROOT / groups.LIB).mkdir(parents=True)
+(groups.ROOT / "templates/review/selftest-inputs.json").write_text(json.dumps(dict.fromkeys(groups.GROUPS, [])))
 cache = parent / "records"
 cache.mkdir()
 count = parent / "starts"
@@ -10139,7 +10146,7 @@ if [ -x "$guard" ]; then
   # merge.sh in a checkout of the base branch, with a GitHub that knows one pull request.
   base_copy="$PWD/base-copy"
   ( git init -q --bare merged.git && git clone -q merged.git base-copy 2>/dev/null && cd base-copy \
-    && git checkout -q -b master && mkdir -p tools templates/review/lib .claude \
+    && git checkout -q -b master && mkdir -p tools templates/review/lib .claude .githooks && touch .githooks/probe VERSION \
     && cp "$lib/../../../tools/"{merge.sh,scripts-key.sh,stack.py,preflight.py,selftest_context.py} tools/ \
     && printf 'import os, sys\nsys.exit(os.path.exists(os.environ["GH_DOES"] + "/uneven"))\n' \
       >tools/whole-way.py \
