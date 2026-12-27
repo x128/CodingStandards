@@ -374,12 +374,12 @@ def close_late(merged, tracker, issue, result):
     require(output("git", "config", "--get", "standards.issues") == tracker,
             "The issue tracker changed")
     state = output("gh", "issue", "view", issue, "--repo", tracker, "--json", "state", "-q", ".state")
-    if state == "CLOSED":
-        return
-    require(state == "OPEN", "Issue state not confirmed")
+    require(state in ("OPEN", "CLOSED"), "Issue state not confirmed")
     with tempfile.TemporaryDirectory() as tmp, checkout(Path(tmp), "landed", merged) as root:
         subprocess.run([sys.executable, "-B", root / "tools/regression.py", "queue", merged],
                        cwd=root, check=True)
+        if state == "CLOSED":
+            return
         subprocess.run([root / "templates/review/lib/standards-issue.sh", "--close", issue,
                         Path(result).resolve()], cwd=root, check=True)
 
@@ -414,6 +414,22 @@ def recovery_parent(local, current, original, saved):
     return original
 
 
+@contextlib.contextmanager
+def landing(common):
+    """Only workers spawned by this stack wait for its last successful merge."""
+    with tempfile.NamedTemporaryFile(dir=common, prefix="landing-") as batch:
+        fcntl.flock(batch, fcntl.LOCK_EX)
+        previous = os.environ.get("STANDARDS_LANDING")
+        os.environ["STANDARDS_LANDING"] = Path(batch.name).name
+        try:
+            yield
+        finally:
+            if previous is None:
+                del os.environ["STANDARDS_LANDING"]
+            else:
+                os.environ["STANDARDS_LANDING"] = previous
+
+
 def main(mode, *args):
     if mode == "--link-stack":
         return link(args)
@@ -439,7 +455,8 @@ def main(mode, *args):
         first.write_bytes(Path(f).read_bytes())
         second.write_bytes(Path(g).read_bytes())
         try:
-            ordered(base, p, a, i, first, q, b, j, second)
+            with landing(common):
+                ordered(base, p, a, i, first, q, b, j, second)
         except (SystemExit, OSError, ValueError, subprocess.CalledProcessError, KeyboardInterrupt):
             # A pending publication still needs the original reports to find its continuation.
             try:

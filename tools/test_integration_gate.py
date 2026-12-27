@@ -26,8 +26,17 @@ class Integration(unittest.TestCase):
             shutil.copy2(Path(__file__).with_name(file), tools)
         (repo / "VERSION").write_text("1.0.0\n")
         (tools / "regression.py").write_text("""
-import os, sys
+import fcntl, os, subprocess, sys
 from pathlib import Path
+if os.environ.get("STACK_HEAD"):
+    common = subprocess.check_output(["git", "rev-parse", "--git-common-dir"], text=True).strip()
+    with (Path(common) / os.environ["STANDARDS_LANDING"]).open("rb") as batch:
+        try:
+            fcntl.flock(batch, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pass
+        else:
+            sys.exit("Stack released its batch before queueing")
 log = Path(os.environ["LOG"])
 log.with_suffix(".queued").write_text(" ".join(sys.argv[1:]))
 sys.exit(int(log.with_suffix(".busy").exists()))
