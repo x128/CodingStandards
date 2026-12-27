@@ -3583,9 +3583,15 @@ qa_failures_proven() {
         # A passing run repeats outstanding IDs with the wording at run time.
         # Use the first known wording and every direct failure, not later passes.
         ([$snapshots[][$case] | objects]) as $direct
-        | ([$records[].failures[] | select(.case == $case)] | length) as $count
-        | ([($direct[], (if ($direct | length) < $count or $count == 0
-                         then ($history | first_snapshot) else empty end),
+        | ($records | map(select(any(.failures[]; .case == $case)))) as $reports
+        | [if $reports == [] then ($history | first_snapshot) else
+             $reports | to_entries[] | .key as $i | .value as $report
+             | select(all($direct[]; .run != ($report.run | split("/") | last)))
+             | $history | map(select(.time >= ($report.time // 0)
+                 and ($reports[$i+1] == null or .time < $reports[$i+1].time)))
+             | first_snapshot
+           end] as $fallback
+        | ([($direct[], $fallback[],
            ($history[] | select(failed_then) | {digest: .cases[$case], run}))
           | select(.digest != null and .digest != $digests[$case])] | first) as $changed
         | if $changed != null then "words \($changed.run)" else "proven" end

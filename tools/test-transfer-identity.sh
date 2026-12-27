@@ -36,6 +36,10 @@ mkdir .review/runs/between
 write_cases 'Export finishes on Android.' ''
 jq -n --argjson cases "$(case_digests)" '{task:"T-001",time:2.5,cases:$cases,qa_failures:["TC-001"],status:"pass",results:{ios:{passed:["Preview.title"]}}}' >.review/runs/between/e2e.json
 trial 'Title fits on iOS.' 'Preview.dismiss[1]' 0
+mkdir .review/runs/legacy
+echo '{"task":"T-001","time":2.9,"failures":[{"case":"TC-001"}]}' >.review/runs/legacy/qa.json
+trial 'Title fits on iOS.' 'Preview.dismiss[1]' 0
+mv .review/runs/legacy legacy
 mv .review/runs/between intervening
 # A later QA failure must not mask earlier evidence in either location.
 mkdir .review/runs/new
