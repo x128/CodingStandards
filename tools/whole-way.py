@@ -1385,6 +1385,11 @@ def changed_ways(previous, candidate, ways):
     if any(introduced & names(node) for node in [*common, *left.values()]):
         return None
     # A name reaching setup, the runner, or a factory cannot be isolated by scenario.
+    # Dispatch through a registry or another runner can hide any scenario as a callee.
+    runners = {"main", "try_way", "try_all", "gate", "prove"}
+    if any(names(fn) & (runners | {"WAYS", "SHELL_PROBES"}) for key, fn in right.items()
+           if key not in runners):
+        return None
     direct = {fn.__name__ for fn in ways.values() if fn.__name__ in left}
     while True:
         callers = {k for k, fn in right.items() if names(fn) & changed}
@@ -1408,6 +1413,24 @@ def changed_ways(previous, candidate, ways):
             return None
     selected = [key for key, fn in ways.items() if fn.__name__ in changed]
     return selected or None
+
+
+def run_candidate(command, expected):
+    """Stream progress and verify that the runner accounted for each expected scenario once."""
+    completed = []
+    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as process:
+        for line in process.stdout:
+            print(line, end="", flush=True)
+            if line.startswith("ok    "):
+                completed.append(line[6:].rstrip("\n"))
+            elif line.startswith("FAIL  "):
+                completed.append(None)
+        if process.wait():
+            return 1
+    if None in completed or sorted(completed) != sorted(expected):
+        print("Incomplete, failed or duplicate scenario results", flush=True)
+        return 1
+    return 0
 
 
 def gate(change, result="", progress=None):
@@ -1441,7 +1464,8 @@ def gate(change, result="", progress=None):
         command = [sys.executable, its_check, "--standards", change]
         for name in repeat or ():
             command.extend(["--only", name])
-        if checked(progress, "candidate checker", repeat, lambda: subprocess.run(command).returncode, 0):
+        expected = repeat or ["files", *new.WAYS]
+        if checked(progress, "candidate checker", expected, lambda: run_candidate(command, expected), 0):
             against.append("the changed check does not pass its own standards")
         print("── the faults of before, by the changed check", flush=True)
         if getattr(new, "SHELL_PROBES", None) == SHELL_PROBES:
