@@ -2799,7 +2799,7 @@ fi
 check "a kind that is not the user's is refused" 1 "is neither loop nor user:" $? "$WORK/turn.log"
 printf '[{"finding_id": "TC-001", "resolution": "accepted-as-is", "by": "human"}]' \
   >"$run_of_t007/escalations-answered.json"
-e2e_land "a /qa failure the user answered lands" 0 "For the user to commit" \
+e2e_land "an answer alone never proves a /qa fix" 3 "seen red, then green: TC-001" \
   .review/T-007.json "$run_of_t007"
 rm "$run_of_t007/escalations-answered.json"
 sed 's/`AnswerE2E.shows42`/`AnswerE2E.shows42`, `AnswerE2E.shows43`/' "$WORK/test-cases.md" \
@@ -2833,8 +2833,8 @@ E2E_XML="$(xml shows42=failed starts)" \
 E2E_XML="$(xml shows42=skipped starts)" \
   e2e_review "the test of a deferred /qa failure is skipped" 0 "CLEAN — autotests green" \
   .review/T-004.json
-e2e_land "a /qa failure seen red and skipped for its own task lands" 0 \
-  "For the user to commit" .review/T-004.json "$last_run"
+e2e_land "a skipped test never proves a /qa fix" 3 \
+  "seen red, then green: TC-001" .review/T-004.json "$last_run"
 rm src/AnswerE2E.kt
 printf '{"task": "T-004", "failures": []}' >.review/runs/0-qa-T-004/qa.json
 

@@ -3408,7 +3408,7 @@ criteria_verified() {
 # 7, /qa. /qa checked the task, and each failure it recorded — in a qa.json, or in the
 #    qa_failures an e2e.json of this task took from one, which outlasts a qa.json rewritten or
 #    removed — is proven. For each failing case the first of these that holds decides:
-#    - the user answered it: proven. The loop never asks for that answer.
+#    A disposition or skipped test does not show the failure was fixed.
 #    - its case names a task of the tracker that takes the defect (case_tasks), open and
 #      none of this task's ids, and the case's mark was not taken off (below): proven. Its
 #      test and its fix are that task's, and so is taking the task off the case.
@@ -3416,9 +3416,9 @@ criteria_verified() {
 #      taken off a failing case, and nothing proves it.
 #    - it has a marked test: that test failed in a try of another run of this task made
 #      after /qa recorded the failure — the run's own or a repeat's (run_e2e_tries) —, and
-#      passes in the newest try of this run, or is skipped in it under a tag of the case for
-#      the task it belongs to — the red side may also be the tests of now run on the
-#      version /qa failed (e2e-before.json of e2e-gate.sh before, in any folder) —, and the
+#      passes on the same platform with the same parameters in the newest try of this run.
+#      The red side may also be the tests of now
+#      run on the version /qa failed (e2e-before.json of e2e-gate.sh before). The
 #      words of the case are those the newest /qa that failed it failed it with (cases.json
 #      beside its record, kept by pr-post.sh qa), or, where none was kept, those the oldest
 #      such red try recorded (cases in its e2e.json; a run made before they were recorded is
@@ -3441,7 +3441,7 @@ criteria_verified() {
 #    No test stays skipped for the task. Every record is read: an unreadable one refuses,
 #    never reads as "no failures".
 qa_failures_proven() {
-  local run="$1" task_id="$2" records record tags task still runs failures now answered
+  local run="$1" task_id="$2" records record tags task still runs failures now
   local case_id tests manual moved digests kept verdict reason folder
   local unproven="" unpassed="" lost="" reworded=""
   records="$(qa_records_of "$task_id")" || \
@@ -3481,7 +3481,8 @@ qa_failures_proven() {
       done || exit 1
     done | jq -sc --arg id "$task_id" '[.[] | select(.task == $id)
       | {run, landed, time: (.time // 0), qa: (.qa_failures // []),
-         failed: [.results[]?.failed[]?], marks: (.marks // []), cases: (.cases // {})}]')" || \
+         failed: [(.results // {} | to_entries[]) as $p | $p.value.failed[]?
+                  | {platform: $p.key, test: .}], marks: (.marks // []), cases: (.cases // {})}]')" || \
     refuse 7 "an e2e.json is unreadable — refusing to read it as no failures"
   # What a run recorded as failed by /qa under a number the case no longer has is that
   # case's, unless a record fails the case that has the number now.
@@ -3496,20 +3497,15 @@ qa_failures_proven() {
     refuse 7 "could not gather the /qa failures of $task_id"
   # A run that never got as far as its end-to-end tests saw nothing pass. What passed is
   # the newest try of the run's tests, a repeat of them included (run_e2e_record).
-  now='{"passed": [], "skipped": []}'
+  now='{}'
   if [ -f "$(run_e2e_record "$run")" ]; then
-    now="$(jq -c '{passed: [.results[]?.passed[]?], skipped: [.results[]?.skipped[]?]}' \
+    now="$(jq -c '.results // {}' \
       "$(run_e2e_record "$run")")" || refuse 7 "$(run_e2e_record "$run") is unreadable"
   fi
-  # Only the user's answer counts, and only one that lets the task land: `fixed` means review
-  # again.
-  answered="[]"
   if [ -f "$run/escalations-answered.json" ]; then
-    require_array_length "$run/escalations-answered.json" >/dev/null && \
-    answered="$(jq -c '[.[] | select(.by == "human"
-        and (.resolution == "accepted-as-is" or .resolution == "deferred"))
-      | .finding_id]' "$run/escalations-answered.json")" || \
-      refuse 7 "$run/escalations-answered.json is unreadable — refusing to assume an answer"
+    require_array_length "$run/escalations-answered.json" >/dev/null &&
+    jq -e 'all(.[]; type == "object")' "$run/escalations-answered.json" >/dev/null ||
+      refuse 7 "$run/escalations-answered.json is unreadable"
   fi
   manual="$(case_manual | cut -f1 | jq -R . | jq -sc .)" || \
     refuse 7 "could not read the cases of qa/test-cases.md"
@@ -3531,19 +3527,19 @@ qa_failures_proven() {
     refuse 7 "a cases.json beside a qa.json of $task_id is unreadable — pr-post.sh qa writes it"
 
   for case_id in $(printf '%s' "$failures" | jq -r '.[]'); do
-    tests="$(case_tests "$case_id" | while IFS= read -r test_id; do
-        tagged=false
-        skip_tag_on "$tags" "$case_id" "$test_id" && tagged=true
-        jq -nc --arg test "$test_id" --argjson tagged "$tagged" '{test: $test, tagged: $tagged}'
-      done | jq -sc .)"
+    tests="$(case_tests "$case_id" | jq -R . | jq -sc .)" ||
+      refuse 7 "could not read the tests of $case_id"
     # proven, lost, unpassed or `unpassed <the items>`, `words <run>`, or anything else:
     # not proven. A query that dies proves nothing.
     verdict="$(jq -rn --argjson tests "$tests" --argjson runs "$runs" --argjson now "$now" \
-          --argjson answered "$answered" --argjson records "$records" \
+          --argjson records "$records" \
           --argjson manual "$manual" --argjson digests "$digests" --argjson kept "$kept" \
           --argjson moved "$moved" --arg case "$case_id" \
           "$JQ_HIT$JQ_OF_CASE"'
-      def among($rows): . as $id | any($rows[]; hit($id));
+      def marked: .test as $test | any($tests[]; . as $id | $test | hit($id));
+      def passed:
+        .test as $test | $now[.platform]
+        | any(.passed[]?; . == $test) and all(.skipped[]?, .failed[]?; . != $test);
       def passed_later:
         ([$records[] | select(any(.failures[]; .case == $case))] | last) as $failed
         | ([$records[] | select(any(.items[]?; .id | of_case($case)))] | last) as $checked
@@ -3570,14 +3566,11 @@ qa_failures_proven() {
             | if $missing == [] then "proven" else "unpassed \($missing | join(", "))" end
           elif $plain != null then "proven"
           else "unpassed" end;
-      if ($answered | index($case)) != null then "proven"
-      elif ($tests | length) == 0 and any($runs[]; any(.marks[]; .case == $case)) then "lost"
+      if ($tests | length) == 0 and any($runs[]; any(.marks[]; .case == $case)) then "lost"
       elif ($moved | index($case)) != null then "proven"
       elif ($tests | length) > 0 then
-        [$tests[] | select(. as $mark | ($mark.test | among($now.passed))
-                           or ($mark.tagged and ($mark.test | among($now.skipped))))] as $green
-        | ([$runs[] | select((.landed | not) and (.qa | index($case)) != null)
-            | select(. as $run | any($green[]; .test | among($run.failed)))]
+        ([$runs[] | select((.landed | not) and (.qa | index($case)) != null)
+            | select(any(.failed[]; marked))]
            | sort_by(.time)) as $reds
         | ($kept[$case]
            // ([$reds[] | select(.cases[$case] != null)] | first
@@ -3591,6 +3584,7 @@ qa_failures_proven() {
                 elif startswith("unpassed ") then "unproven " + ltrimstr("unpassed ")
                 else "unproven" end
             end
+          elif any($reds[].failed[]; marked and (passed | not)) then "unproven"
           elif $said != null and $digests[$case] != null and $said.digest != $digests[$case]
             then "words \($said.run)"
           else "proven" end
