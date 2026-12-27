@@ -206,6 +206,10 @@ def changed_ways(previous, candidate, ways):
             body = inspected[body]
             # Imported modules can expose other modules and shared state. Only
             # direct reads through the parser and path APIs are confined here.
+            # Opening an integer borrows a process descriptor. A new read
+            # must not silently close a stream used by another scenario.
+            reads_in_context = {item.context_expr for item in ast.walk(body)
+                                if isinstance(item, ast.withitem)}
             permitted = set()
             for call in ast.walk(body):
                 if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
@@ -220,7 +224,7 @@ def changed_ways(previous, candidate, ways):
                             and path.func.id == "Path"):
                         permitted.add(path.func)
                 if (call.func.id == "open" and len(call.args) == 1
-                        and not isinstance(call.args[0], ast.Starred)
+                        and call in reads_in_context and isinstance(call.args[0], ast.Name)
                         and all(k.arg == "encoding" for k in call.keywords)):
                     permitted.add(call.func)
             for node in ast.walk(body):

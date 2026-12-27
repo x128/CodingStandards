@@ -41,6 +41,7 @@ class Repeat(unittest.TestCase):
     def test_process_effects_in_either_version_need_full_pass(self):
         for effect in ('os.environ.update(PATH="")', 'os.chdir("/")', 'sys.path.clear()',
                        'Path("shared").touch()', 'p = Path("file"); p.write_text("changed")',
+                       'open(0).close()', 'handle = 1; open(handle).close()',
                        'open("shared", "a")', 'Path("file").parents[0].mkdir()'):
             header = "def failed_qa(world):"
             new = SOURCE.replace(header, header + "\n    " + effect)
@@ -279,6 +280,10 @@ if __name__ == "__main__": main()
 """)
             self.assertEqual(ways["run_candidate"]([sys.executable, str(script)],
                                                    ["the level off", "the level pr"]), 0)
+
+            script.write_text(script.read_text().replace('level("pr")', 'level("off")'))
+            self.assertEqual(ways["run_candidate"]([sys.executable, str(script)],
+                                                   ["the level off", "the level pr"]), 1)
 
     def test_isolated_function(self):
         new = SOURCE.replace('def failed_qa(world):', 'def failed_qa(world):\n    raise Broken("new")')
@@ -544,7 +549,7 @@ if __name__ == "__main__": main()
             gate = ways['gate']
             from unittest.mock import Mock
             cmd = Mock()
-            with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=lambda *_: []), \
+            with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=lambda *_: self.fail()), \
                     patch.dict(gate.__globals__, run_candidate=cmd):
                 cmd.return_value = 1
                 self.assertTrue(gate(str(root)))
@@ -583,6 +588,14 @@ if __name__ == "__main__": main()
 
 
 class Mutation(unittest.TestCase):
+    def test_failed_clean_scenario_cannot_detect_two_faults(self):
+        prove = ways["prove"]
+        faults = {key: ("a second landing", "sample.sh", "ok", key) for key in ("a", "b")}
+        with patch.dict(prove.__globals__, run_candidate=lambda cmd, names: seen.append(names) or 1):
+            seen = []
+            self.assertEqual(prove(".", faults), ["a", "b"])
+            self.assertEqual(seen, [["a second landing"]])
+
     def test_opening_a_document_is_not_validation(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):
             root = Path(tmp)

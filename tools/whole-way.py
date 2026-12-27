@@ -1311,8 +1311,20 @@ def shell_inputs(standards, way):
 
 
 def prove(standards, faults, check=os.path.abspath(__file__), progress=None, phase="faults",
-          shared=None, changed_probes=()):
+          shared=None, changed_probes=(), clean_ways=()):
     """The faults that this copy of the check does not see when they are put back."""
+    # A Broken on an already broken fixture proves nothing. Reuse scenarios
+    # already green with this checker on this tree. Group missing controls
+    # by scenario, even when several mutations exercise the same one.
+    needed = sorted({fault[0] for fault in faults.values()} - SHELL_PROBES - TEXT_PROBES
+                    - set(clean_ways))
+    if needed:
+        command = [sys.executable, check, "--standards", standards]
+        for way in needed:
+            command.extend(["--only", way])
+        if checked(progress, phase + " clean", needed, lambda: run_candidate(command, needed), 0):
+            print("Clean scenarios failed before mutation testing", flush=True)
+            return list(faults)
     folder = os.path.realpath(tempfile.mkdtemp(prefix="whole-way-faults-"))
 
     workers = check_workers()
@@ -1486,6 +1498,10 @@ def gate(change, result="", progress=None, fault_cache=None):
         expected = repeat or ["files", *new.WAYS]
         if checked(progress, "candidate checker", expected, lambda: run_candidate(command, expected), 0):
             against.append("the changed check does not pass its own standards")
+    if against:
+        # Faults cannot establish sensitivity until the unmodified run passes.
+        return against
+    clean = {"files", *(new.WAYS if checker_changed else WAYS)}
     # Even a fault-only edit must still catch the old mutation. An unchanged checker
     # already tries identical mutations on the candidate below.
     same_shell = {way for way in SHELL_PROBES if (old := shell_inputs(here, way)) is not None
@@ -1512,7 +1528,8 @@ def gate(change, result="", progress=None, fault_cache=None):
         shared = set()
     if prior:
         print("── the faults of before, by the changed check", flush=True)
-        missed = prove(here, prior, its_check, progress, "base faults", shared, repeat or ())
+        missed = prove(here, prior, its_check, progress, "base faults", shared, repeat or (),
+                       clean if same_fixture else ())
         against += [f"the changed check does not see: {name}" for name in missed]
     # A fault goes only with its script.
     if gone := sorted(name for name in set(faults) - set(its_faults) if os.path.exists(
@@ -1524,7 +1541,8 @@ def gate(change, result="", progress=None, fault_cache=None):
                        "reason, <case> — <why>: " + "; ".join(silent))
     print("── the faults put back into the changed standards", flush=True)
     against += [f"a fault is not seen: {name}"
-                for name in prove(change, its_faults, its_check, progress, "candidate faults", shared, repeat or ())]
+                for name in prove(change, its_faults, its_check, progress, "candidate faults",
+                                  shared, repeat or (), clean)]
     asks = asks_of_user(change)
     if asks > USER_ASKS:
         against.append(f"the scripts turn to the user in {asks} places, and may in {USER_ASKS}: a "

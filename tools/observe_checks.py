@@ -27,6 +27,8 @@ def observe(script, arguments, receipt):
         if event not in ("open", "subprocess.Popen") or not getattr(expected, "active", False):
             return
         if event == "open":
+            if selected and isinstance(args[0], int) and sys._getframe(1).f_code.co_filename == script:
+                sys.exit("shared descriptor in a selective run")
             if isinstance(args[0], str) and args[0].endswith((".md", ".sh")) and args[1] in ("r", "rb"):
                 expected.opened.add(os.path.abspath(args[0]))
         elif str(args[0]).endswith(".sh"):
@@ -139,6 +141,13 @@ def observe(script, arguments, receipt):
 
     def observed(name, fn):
         def run(*args, **kwargs):
+            original = base["WAYS"].get(name)
+            if original and original.__closure__:
+                def bindings(callback):
+                    return {k: (type(c.cell_contents), c.cell_contents)
+                            for k, c in zip(callback.__code__.co_freevars, callback.__closure__ or ())}
+                if bindings(original) != bindings(fn):
+                    sys.exit(f"{name}: scenario parameters changed")
             if name == "files":
                 # Once the full list has failed, let the runner isolate the failing paths.
                 if getattr(expected, "bisecting", False):
@@ -193,7 +202,6 @@ def observe(script, arguments, receipt):
             if name != "files" and name not in source_checks and not any(
                     key in ("goes", "stopped") for key, label in expected.asserted):
                 sys.exit(f"{name}: no outcome checked")
-            original = base["WAYS"].get(name)
             if original and name not in source_checks:
                 # Factory callbacks can share a name while implementing different checks.
                 line = original.__code__.co_firstlineno
