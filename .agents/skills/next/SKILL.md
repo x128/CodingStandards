@@ -105,14 +105,18 @@ Use scripts in `CodingStandards/templates/review/lib/`.
 8. **Evidence**: each exit criterion gets what proves it: a test, what `/qa` saw, or what was
    checked by hand. Mark the task done in the tracker; what it showed about a later task goes into
    that task; a change the plan rests on: `/groom --change`. Land the records (step 3).
-9. **Merge**: `publish.sh --task-file .review/current-task.json --merge`. It merges or names missing
-   checks. At `LANDING=pr` use `--check` and resume after the user merges. If it prints
-   `OWED AFTER THE MERGE`, make those checks at once with `/qa --after-merge <task>` and post them
-   with `pr-post.sh after-merge <folder>`. Read PR comments (`pr-post.sh comments`), assess as
-   findings and answer (`pr-post.sh reply`). **After the batch merges**, run `batch.sh regression`
-   once on a clean merged base, then `/qa --full` once there for the batch. Record the base commit,
-   covered tasks and results. File each defect with evidence as a new task for the next batch. Keep
-   merged work closed. Resume interrupted checks from the recorded results.
+9. **Merge** a single PR with `publish.sh --task-file .review/current-task.json --merge`. For shared
+   checks at `LANDING=merge`, run `batch.sh merge-stack <number> <worktree> ...` from the group with
+   every member in stack order. Confirm each merge before recording delivery. A queued stack still
+   needs confirmation. At `LANDING=pr` use
+   `publish.sh --task-file .review/current-task.json --check` on each PR and resume after the user
+   merges. If the result includes `OWED AFTER THE MERGE`, make those checks at once with
+   `/qa --after-merge <task>` and post them with `pr-post.sh after-merge <folder>`. Read PR comments
+   (`pr-post.sh comments`), assess as findings and answer (`pr-post.sh reply`). **After the batch
+   merges**, run `batch.sh regression` once on a clean merged base, then `/qa --full` once there for
+   the batch. Record the base commit, covered tasks and results. File each defect with evidence as a
+   new task for the next batch. Keep merged work closed. Resume interrupted checks from the recorded
+   results.
 10. **Report** work, autotests, review, QA («автотесты», «ревью», «проверка»), checks pending and
     why, and the version from `review.sh`. Add one line to `.review/decisions/tasks.jsonl` (example
     in `templates/review/project/decisions/`) and after recording batch QA run

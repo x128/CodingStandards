@@ -56,16 +56,21 @@ names_next_step
 
 TASK_FILE=""
 MODE=publish
+STACK_PROOF=no
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --task-file) require_value "--task-file" $#; TASK_FILE="$2"; shift 2 ;;
+    --stack-proof) STACK_PROOF=yes; shift ;;
     --check)     MODE=check; shift ;;
     --merge)     MODE=merge; shift ;;
     *) echo "unknown argument: $1" >&2; exit 1 ;;
   esac
 done
 
+if [ "$STACK_PROOF" = yes ] && [ "$MODE" != check ]; then
+  echo "Use --stack-proof only with --check" >&2; exit 1
+fi
 [ -n "$TASK_FILE" ] || { echo "--task-file is required" >&2; exit 1; }
 [ -f "$TASK_FILE" ] || { echo "no such task file: $TASK_FILE" >&2; exit 1; }
 
@@ -815,6 +820,15 @@ AFTER_MERGE="$(qa_after_merge_items "$TASK_ID")" || \
   fail "the /qa records of $TASK_ID could not be read; the line before this one says which"
 
 if [ "$MODE" = check ]; then
+  if [ "$STACK_PROOF" = yes ]; then
+    [ "$LANDING" = merge ] || refuse M1 "automatic stack delivery requires LANDING=merge"
+    jq -ce --arg number "$PR_NUMBER" --arg repo "$REPOSITORY" --arg task "$TASK_ID" \
+      --arg sha "$HEAD_COMMIT" --arg target "$BASE" --arg start "$MERGE_BASE" '
+        select(.status=="shared") | .shared_build
+        | select(.repository == $repo and .task == $task and .target == $target
+          and .start == $start and .heads[.index] == $sha and (.numbers[.index]|tostring) == $number)
+      ' "$(run_e2e_record "$RUN")" >&3 || refuse M1 "no shared proof for this PR"
+  fi
   echo "ready to merge: $PR_URL — with squash; its description ends with the trailers"
   printf '%s' "$AFTER_MERGE" | jq -r 'select(length > 0)
     | "   after the merge /qa owes \(length) check(s): \(map(.id) | join("; "))"'

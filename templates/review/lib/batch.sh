@@ -8,6 +8,70 @@ LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 names_next_step
 
 case "${1:-}" in
+  merge-stack)
+    # The asynchronous endpoint merges the open stack through its requested head.
+    # Submit only after every member passed its own publish checks on the same group.
+    checked=$("$LIB_DIR/batch.sh" check-stack "${@:2}")
+    repository=$(jq -er '.repository | strings | select(length>0)' <<<"$checked")
+    head=$(jq -er '.heads[-1] | strings | select(test("^[a-f0-9]{40}([a-f0-9]{24})?$"))' <<<"$checked")
+    top=$(jq -er '.numbers[-1] | numbers | select(.>0 and floor==.)' <<<"$checked")
+    path="pulls/$top/merge-async"
+    response=$(gh_repo_api "$repository" "$path" --method PUT -f sha="$head" -f merge_action=default) || {
+      echo "Submission unconfirmed. Inspect stack $2 before retrying." >&2; exit 75
+    }
+    for delay in 1 2 4 8; do
+      [ "$(jq -er .status <<<"$response")" = pending ] || break
+      uuid=$(jq -er '.details.uuid | strings | select(test("^[0-9a-fA-F-]+$"))' <<<"$response")
+      echo "Stack $2 pending: $repository/$path/$uuid" >&2
+      sleep "$delay"
+      response=$(gh_repo_api "$repository" "$path/$uuid") || exit 75
+    done
+    case "$(jq -er .status <<<"$response")" in
+      merged)
+        for number in $(jq -er '.numbers[]' <<<"$checked"); do
+          gh_repo_api "$repository" "pulls/$number" |
+            jq -e --argjson proof "$checked" --argjson number "$number" '
+              .merged == true and .number == $number and
+              .head.sha == $proof.heads[($proof.numbers | index($number))]' >/dev/null || {
+                echo "Merge reported. Verify PR #$number before recording delivery." >&2; exit 75
+              }
+        done
+        echo "Stack $2 merged. Reconcile each PR and run the outstanding post-merge checks." ;;
+      pending|enqueued)
+        echo "Stack $2 is pending or queued. Check the PRs before recording delivery." >&2; exit 75 ;;
+      failed) jq -r '.details.message // "Stack merge failed"' <<<"$response" >&2; exit 1 ;;
+      *) echo "Unknown merge result. Verify the stack before retrying." >&2; exit 75 ;;
+    esac
+    exit 0 ;;
+  check-stack)
+    [[ $# -ge 4 && $2 =~ ^[1-9][0-9]*$ ]] || {
+      echo "Use batch.sh check-stack <number> <member-worktree> ..." >&2; exit 1
+    }
+    number=$2
+    shift 2
+    group=$(pwd -P)
+    complete=""
+    index=0
+    for folder in "$@"; do
+      member=$(cd "$folder" && pwd -P)
+      proof=$(cd "$member" && "$LIB_DIR/publish.sh" --check --stack-proof \
+        --task-file .review/current-task.json 3>&1 1>&2)
+      identity=$(jq -ces --arg group "$group" --arg stack "$number" --argjson count "$#" \
+        --argjson position "$index" '
+          select(length == 1) | .[0] | select(.group == $group and .stack == $stack
+            and .index == $position and (.heads | length) == $count)
+          | del(.task,.index,.start,.target)' <<<"$proof")
+      if [ -n "$complete" ] && [ "$complete" != "$identity" ]; then
+        echo "The shared result changed between PR checks." >&2; exit 1
+      fi
+      complete=$identity
+      index=$((index+1))
+    done
+    # Re-read the complete stack after the last PR check. A stale local receipt is insufficient.
+    live=$("$LIB_DIR/batch.sh" verify-stack "$number" --member "$1")
+    jq -ce --argjson expected "$complete" '
+      .shared_build | del(.task,.index,.start,.target) | select(. == $expected)' <<<"$live"
+    exit 0 ;;
   verify-stack)
     [[ ( $# == 2 || ( $# == 4 && $3 == --member && -d $4 ) ) && ${2:-} =~ ^[1-9][0-9]*$ ]] || {
       echo "Use batch.sh verify-stack <stack-number> [--member <worktree>]" >&2; exit 1
