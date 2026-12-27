@@ -485,6 +485,39 @@ if __name__ == "__main__": main()
             key = next(iter(original))
             self.assertNotEqual(original[key], candidate[key])
 
+    def test_report_checked_before_work_even_after_a_pass(self):
+        from shutil import copytree, ignore_patterns
+        gate = ways["gate"]
+        with tempfile.TemporaryDirectory() as tmp:
+            cache, progress, root = (Path(tmp, name) for name in ("cache", "progress", "tree"))
+            cache.mkdir()
+            copytree(CHECK.parents[1], root, symlinks=True, ignore=ignore_patterns(".git", "__pycache__"))
+            test = root / "templates/review/lib/selftest.sh"
+            case = sorted(ways["cases_of"](root))[0]
+            test.write_text(test.read_text().replace(case, "renamed case"))
+            reason = case + " — covered under another name"
+            calls = []
+            def run(*args):
+                calls.append("run")
+                return []
+            with patch.dict(gate.__globals__, try_all=run, prove=lambda *_: []):
+                self.assertIn(case, gate(str(root), "missing", progress, cache)[0])
+                self.assertFalse(calls)
+                self.assertFalse(gate(str(root), reason, progress, cache))
+                staged = progress / "verified-inputs"
+                key = staged.read_text()
+                record = cache / ("inputs-" + key)
+                staged.replace(record)
+                self.assertIn(case, gate(str(root), "missing", progress, cache)[0])
+                self.assertFalse(gate(str(root), reason + " revised", progress, cache))
+                self.assertEqual(calls, ["run"])
+                record.write_text("partial")
+                self.assertFalse(gate(str(root), reason, progress, cache))
+                record.write_text(key)
+                test.write_text(test.read_text() + "\n# another revision\n")
+                self.assertFalse(gate(str(root), reason, progress, cache))
+                self.assertEqual(len(calls), 3)
+
     def test_update_dependency_requires_previous_probe_until_verified(self):
         from shutil import copytree, ignore_patterns
         gate = ways["gate"]
@@ -742,7 +775,8 @@ class Resume(unittest.TestCase):
                 folder = command[command.index("--progress") + 1]
                 attempts.append(folder)
                 folder.mkdir(exist_ok=True)
-                (folder / "candidate-faults").write_text(str(len(attempts)) * 64)
+                for name in ("candidate-faults", "verified-inputs"):
+                    (folder / name).write_text(str(len(attempts)) * 64)
                 if len(attempts) == 1:
                     raise InterruptedError
                 if len(attempts) == 5:
@@ -770,7 +804,8 @@ class Resume(unittest.TestCase):
                 self.assertEqual(len(set(attempts)), 4)
                 self.assertFalse(attempts[-1].exists())
                 self.assertEqual({p.name for p in root.glob("stack-gates/faults-*/*")},
-                                 {"2"*64, "3"*64, "4"*64})
+                                 {prefix + digit * 64 for prefix in ("", "inputs-")
+                                  for digit in "234"})
 
 
 class SharedLimit(unittest.TestCase):

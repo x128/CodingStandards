@@ -103,7 +103,9 @@ def gate(head, result, expected=None):
                 and result.read_bytes() == report, "The base or result changed during integration")
 
     # A retry can arrive while another session is checking the same inputs.
-    with record.with_suffix(".lock").open("a") as guard:
+    # Different reports for the same trees share execution, never publication.
+    execution = hashlib.sha256(json.dumps(inputs[:3] + inputs[4:]).encode()).hexdigest()
+    with (folder / (execution + ".lock")).open("a") as guard:
         fcntl.flock(guard, fcntl.LOCK_EX)
         unchanged()
         if record.is_file() and record.read_bytes() == digest.encode():
@@ -120,8 +122,9 @@ def gate(head, result, expected=None):
             # Scope reusable fault results to the same runtime as the full gate.
             runtime = hashlib.sha256(json.dumps([inputs[0], *inputs[4:]]).encode()).hexdigest()
             cache = folder / ("faults-" + runtime)
-            staged = progress / "candidate-faults"
-            staged.unlink(missing_ok=True)
+            receipts = [(progress / "candidate-faults", ""), (progress / "verified-inputs", "inputs-")]
+            for staged, _ in receipts:
+                staged.unlink(missing_ok=True)
             try:
                 subprocess.run([sys.executable, "tools/whole-way.py", "--gate", change,
                                 "--result", snapshot, "--progress", progress,
@@ -132,12 +135,14 @@ def gate(head, result, expected=None):
                 except BaseException:
                     shutil.rmtree(progress, ignore_errors=True)
                     raise
-            if staged.is_file():
+            for staged, prefix in receipts:
+                if not staged.is_file():
+                    continue
                 key = staged.read_text()
                 require(len(key) == 64 and all(c in "0123456789abcdef" for c in key),
-                        "Invalid fault receipt")
+                        "Invalid integration receipt")
                 cache.mkdir(exist_ok=True)
-                os.replace(staged, cache / key)
+                os.replace(staged, cache / (prefix + key))
         with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out:
             out.write(digest.encode())
         os.replace(out.name, record)
