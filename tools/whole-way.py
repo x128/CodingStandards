@@ -1391,14 +1391,22 @@ def changed_ways(previous, candidate, ways):
                     return None
                 if node.attr == "modules" and node not in membership:
                     return None
-        functions, imports, shared = {}, set(), []
-        for part in module.body:
+        functions, imports, shared, order = {}, set(), [], []
+        # Preserve execution order, including the position of declarations relative to
+        # registry construction and main(). Only the import preamble may gain imports.
+        preamble = True
+        for index, part in enumerate(module.body):
+            if index and not isinstance(part, (ast.Import, ast.ImportFrom)):
+                preamble = False
+            if isinstance(part, ast.If) and part is not module.body[-1]:
+                return None
             if isinstance(part, ast.FunctionDef) and not (part.decorator_list or part.returns
                     or part.args.defaults or part.args.kwonlyargs or getattr(part, "type_params", ())
                     or any(arg.annotation for arg in ast.walk(part.args) if isinstance(arg, ast.arg))):
                 if part.name in functions:
                     return None
                 functions[part.name] = part
+                order.append(("binding", part.name))
             elif (isinstance(part, ast.Assign) and len(part.targets) == 1
                   and isinstance(part.targets[0], ast.Name) and isinstance(part.value, ast.Dict)
                   and all(isinstance(item, (ast.Dict, ast.Tuple, ast.Constant, ast.Load))
@@ -1407,22 +1415,28 @@ def changed_ways(previous, candidate, ways):
                 if key in functions:
                     return None
                 functions[key] = part
+                order.append(("binding", key))
             elif (isinstance(part, ast.Import) and len(part.names) == 1
                   and not part.names[0].asname and part.names[0].name in sys.modules
                   and part.names[0].name in getattr(sys, "stdlib_module_names", ())):
+                if not preamble or part.names[0].name in imports:
+                    return None
                 imports.add(part.names[0].name)
+                order.append(("import", part.names[0].name))
             else:
                 shared.append(part)
-        return functions, imports, shared
+                order.append(("shared", ast.dump(part)))
+        return functions, imports, shared, order
 
     old, new = split(previous), split(candidate)
     if not old or not new:
         return None
-    left, before, common = old
-    right, after, other = new
-    if list(map(ast.dump, common)) != list(map(ast.dump, other)) or not before <= after:
+    left, before, common, original = old
+    right, after, _, current = new
+    if not before <= after:
         return None
-    if list(left) != [key for key in right if key in left]:
+    existing = set(original)
+    if original != [entry for entry in current if entry[0] == "shared" or entry in existing]:
         return None
     changed = {k for k in right if k not in left or ast.dump(left[k]) != ast.dump(right[k])}
     added = after - before

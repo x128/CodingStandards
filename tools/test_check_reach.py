@@ -113,6 +113,14 @@ class Repeat(unittest.TestCase):
             key = next(iter(original))
             self.assertNotEqual(original[key], candidate[key])
 
+    def test_moving_imports_or_bindings_requires_full_pass(self):
+        new = SOURCE.replace('def failed_qa(world):', 'def failed_qa(world):\n    print(1)')
+        for line in ('import shlex', 'import os'):
+            moved = new.replace(line + '\n', '', 1) + '\n' + line + '\n'
+            self.assertIsNone(self.plan(SOURCE, moved))
+        reordered = new.replace('import ast\nimport shlex', 'import shlex\nimport ast')
+        self.assertIsNone(self.plan(SOURCE, reordered))
+
     def test_shared_or_unknown(self):
         for old, replacement in [
             ('class World:', 'class World:\n    version = 2'),
