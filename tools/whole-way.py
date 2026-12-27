@@ -1356,7 +1356,15 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
                 return "its text is not in the scripts any more: renew it in tools/faults.py"
             options = ["--only", way, "--quick"]
         command = [sys.executable, check, "--standards", copy, *options]
-        if run_candidate(command, [way], fd, script):
+        control = ""
+        if way in SHELL_PROBES | TEXT_PROBES:
+            # Give the same callback a pristine control in the same disposable run.
+            clean = Path(tempfile.mkdtemp(dir=folder)) / "CodingStandards"
+            shutil.copytree(copy, clean, symlinks=True)
+            relative = Path("templates/review/lib") / script
+            shutil.copyfile(Path(standards) / relative, clean / relative)
+            control = str(clean)
+        if run_candidate(command, [way], fd, script, control):
             return f"not seen on: {way}"
         if key is not None:
             shared.add(key)
@@ -1414,7 +1422,7 @@ def changed_ways(previous, candidate, ways):
     return planner["changed_ways"](previous, candidate, ways)
 
 
-def run_candidate(command, expected, probe_fd=None, target=""):
+def run_candidate(command, expected, probe_fd=None, target="", control=""):
     """The base counts actual completed callbacks, independently of printed lines."""
     with tempfile.TemporaryDirectory() as tmp:
         receipt = Path(tmp, "completed.json")
@@ -1422,7 +1430,7 @@ def run_candidate(command, expected, probe_fd=None, target=""):
         probe = probe_fd is not None
         options = dict(capture_output=True, text=True, pass_fds=(probe_fd,),
                        env=dict(os.environ, STANDARDS_PROBE_FD=str(probe_fd),
-                                STANDARDS_PROBE_TARGET=target)) if probe else {}
+                                STANDARDS_PROBE_TARGET=target, STANDARDS_PROBE_CONTROL=control)) if probe else {}
         result = subprocess.run([command[0], "-B", observer, receipt, *command[1:]], **options)
         if probe and result.stderr:
             print(result.stderr[-300:], file=sys.stderr, flush=True)

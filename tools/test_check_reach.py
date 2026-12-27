@@ -202,6 +202,40 @@ def no_review(world):""").replace("def failed_qa(world):",
         self.assertIsNone(self.plan(SOURCE, changed))
         self.assertIsNone(self.plan(changed, SOURCE))
 
+    def test_unchanged_caller_can_publish_a_changed_value(self):
+        old = SOURCE.replace("def failed_qa(world):", """def instruction():
+    return "true"
+
+def failed_qa(world):
+    world.shell(instruction())""")
+        new = old.replace('return "true"', 'return "touch /tmp/shared-marker"')
+        self.assertIsNone(self.plan(old, new))
+        self.assertIsNone(self.plan(new, old))
+
+    def test_second_landing_must_reach_the_final_helper(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, "checker.py")
+            step = Path(tmp, "land.sh")
+            step.write_text("#!/bin/sh\nexit 0\n")
+            step.chmod(0o700)
+            script.write_text(f"""import subprocess
+def goes(step, result): assert result[0] == 0
+def again(world):
+    done = subprocess.run([{str(step)!r}])
+    goes("the landing", (done.returncode, ""))
+    goes("the check of the work", (0, ""))
+WAYS = {{"a second landing": again}}
+def halved(): return []
+def main(): WAYS["a second landing"](None)
+if __name__ == "__main__": main()
+""")
+            self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], ["a second landing"]), 1)
+
+            script.write_text(script.read_text().replace("WAYS =", """    whole(world)
+def whole(world): pass
+WAYS ="""))
+            self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], ["a second landing"]), 1)
+
     def test_partial_nested_scenario_is_not_a_pass(self):
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp, "checker.py")
@@ -577,6 +611,11 @@ class Mutation(unittest.TestCase):
     Path(world.lib).parents[2].joinpath("AGENTS.md").read_text()
     raise Broken("unrelated")"""))
             issue = {"missing": (ways["TEXT_WAY"], "sample.sh", "--check", "--other")}
+            self.assertEqual(ways["prove"](tmp, issue, str(checker), shared=set()), ["missing"])
+
+            checker.write_text(SOURCE.replace(header, header + """
+    Path(world.lib, "sample.sh").read_text()
+    raise Broken("sample.sh: unrelated")"""))
             self.assertEqual(ways["prove"](tmp, issue, str(checker), shared=set()), ["missing"])
 
     def test_reference_probe_compares_documents_and_scripts(self):

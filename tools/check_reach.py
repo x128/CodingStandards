@@ -1,5 +1,6 @@
 """Select candidate scenarios only when their dependencies are statically recoverable."""
 import ast
+import copy
 import sys
 import symtable
 
@@ -131,14 +132,35 @@ def changed_ways(previous, candidate, ways):
                 and all(isinstance(n, ast.Pass) or isinstance(n, ast.Expr)
                         and isinstance(n.value, ast.Constant) for n in part.body)):
             opaque.discard(part.name)
-    effects = changed - tables
+    # A caller can pass a changed return value to an otherwise unchanged
+    # command. Include its effects before deciding which scenarios are isolated.
+    edited = changed.copy()
+    changed.update(added)
+    while True:
+        callers = {k for k, fn in right.items() if names(fn) & changed}
+        if callers <= changed:
+            break
+        changed.update(callers)
+    effects = changed - tables - added
+    inspected = {}
     pending = list(effects)
     while pending:
         key = pending.pop()
         for revision in (left, right):
             if key not in revision:
                 continue
-            scope = symtable.symtable(ast.unparse(revision[key]), "<scenario>", "exec")
+            definition = revision[key]
+            if key in changed - edited:
+                # The caller is unchanged. Initial setup before its first use
+                # of the changed value cannot depend on that value. Keep the
+                # entire containing statement (including loops and handlers).
+                start = next((i for i, stmt in enumerate(definition.body)
+                              if not isinstance(stmt, ast.Expr) or names(stmt) & changed
+                              or any(isinstance(n, ast.NamedExpr) for n in ast.walk(stmt))), 0)
+                definition = copy.copy(definition)
+                definition.body = definition.body[start:]
+            inspected[revision[key]] = definition
+            scope = symtable.symtable(ast.unparse(definition), "<scenario>", "exec")
             refs = referenced(scope)
             if refs & opaque:
                 return None
@@ -181,6 +203,7 @@ def changed_ways(previous, candidate, ways):
         for body in (left.get(key), right[key]):
             if body is None:
                 continue
+            body = inspected[body]
             # Imported modules can expose other modules and shared state. Only
             # direct reads through the parser and path APIs are confined here.
             permitted = set()
@@ -228,7 +251,6 @@ def changed_ways(previous, candidate, ways):
                     return None
                 if isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(node.ctx, (ast.Store, ast.Del)):
                     return None
-    changed.update(added)
     # A new binding must not shadow a builtin or any global the old code read.
     introduced = changed - left.keys()
     if any(introduced & names(node) for node in [*common, *left.values()]):
@@ -240,11 +262,6 @@ def changed_ways(previous, candidate, ways):
            if key not in runners):
         return None
     direct = {fn.__name__ for fn in ways.values() if fn.__name__ in left}
-    while True:
-        callers = {k for k, fn in right.items() if names(fn) & changed}
-        if callers <= changed:
-            break
-        changed.update(callers)
     if changed & {"main", "try_way", "try_all", "halved", "gate", "prove", "broken"}:
         return None
     for part in common:

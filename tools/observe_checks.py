@@ -1,6 +1,7 @@
 """Run a candidate's own entry point, recording callbacks that actually returned."""
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 import ast
 import json
 import os
@@ -85,6 +86,8 @@ def observe(script, arguments, receipt):
     required = {}
     conditions = {}
     source = ast.parse(Path(__file__).with_name("whole-way.py").read_bytes())
+    helpers = {fn.name for fn in source.body if isinstance(fn, ast.FunctionDef)
+               and fn.args.args and fn.args.args[0].arg == "world"}
     for fn in ast.walk(source):
         if not isinstance(fn, ast.FunctionDef):
             continue
@@ -94,12 +97,32 @@ def observe(script, arguments, receipt):
                 continue
             call = statement.value
             key = getattr(call.func, "id", None)
+            if key in helpers:
+                steps[key, None] += 1
             if key in ("goes", "stopped") and len(call.args) == 2:
                 label = call.args[int(key == "stopped")]
                 if isinstance(label, ast.Constant):
                     steps[key, label.value] += 1
         required[fn.lineno] = steps
         conditions[fn.lineno] = guards(fn), sum(isinstance(n, ast.Return) for n in ast.walk(fn))
+
+    # A helper call is evidence only when its own required steps ran inside it.
+    # A prior assertion in the parent cannot satisfy a second landing.
+    calls = {key for steps in required.values() for key, label in steps if key in helpers}
+
+    def checked_helper(key, check):
+        steps = required[base[key].__code__.co_firstlineno]
+
+        def verify(*args, **kwargs):
+            if not getattr(expected, "active", False):
+                return check(*args, **kwargs)
+            prior = expected.asserted.copy()
+            result = check(*args, **kwargs)
+            if steps - (expected.asserted - prior):
+                sys.exit(f"{key}: required helper steps missing")
+            expected.asserted[key, None] += 1
+            return result
+        return verify
 
     def assertion(key, check):
         def verify(*args, **kwargs):
@@ -143,6 +166,17 @@ def observe(script, arguments, receipt):
                     target = os.environ.get("STANDARDS_PROBE_TARGET")
                     if not target or os.path.abspath(Path(args[0].lib) / target) not in expected.opened:
                         sys.exit(f"{name}: failure before reading the injected fault")
+                    control = os.environ.get("STANDARDS_PROBE_CONTROL")
+                    if not control:
+                        sys.exit(f"{name}: no clean source control")
+                    expected.active = False
+                    world = SimpleNamespace(lib=os.path.join(control, "templates/review/lib"),
+                                            project=os.path.dirname(control))
+                    try:
+                        if fn(world) is not None:
+                            sys.exit(f"{name}: incomplete source control")
+                    except broken:
+                        sys.exit(f"{name}: failure also present without the fault")
                 failures.append(name)
                 raise
             finally:
@@ -156,7 +190,8 @@ def observe(script, arguments, receipt):
                     sys.exit(f"{name}: required source inputs missing")
             # Scenario callbacks are synchronous assertions. A deferred computation
             # (including a generator or coroutine) has not performed its checks.
-            if name != "files" and name not in source_checks and not expected.asserted:
+            if name != "files" and name not in source_checks and not any(
+                    key in ("goes", "stopped") for key, label in expected.asserted):
                 sys.exit(f"{name}: no outcome checked")
             original = base["WAYS"].get(name)
             if original and name not in source_checks:
@@ -189,6 +224,8 @@ def observe(script, arguments, receipt):
         sys.setprofile(None)
         module = frame.f_globals
         broken = module.get("Broken", ())
+        for key in calls.intersection(module):
+            module[key] = checked_helper(key, module[key])
         for key in ("goes", "stopped"):
             if key in module:
                 module[key] = assertion(key, module[key])
