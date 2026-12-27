@@ -15,7 +15,7 @@ import uuid
 
 from device_time import seconds
 
-home = Path(sys.argv[1]).resolve()
+home = Path(sys.argv[1]).resolve() if __name__ == "__main__" else Path.cwd()
 gate = home / "ios.lock"
 registry = home / "simulators.json"
 root = str(Path.cwd())
@@ -23,11 +23,11 @@ root = str(Path.cwd())
 
 # The gate and its harness inherit an open descriptor. No time-based renewal
 # can revive the reservation of a previous run of the same copy.
-def in_use(name):
+def in_use(name, folder=None):
     if not name or not re.fullmatch(r"ios\.run\.[A-Za-z0-9]+", name):
         return False
     try:
-        with (home / name).open("r") as marker:
+        with ((folder or home) / name).open("r") as marker:
             fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         return True
@@ -43,10 +43,10 @@ def descriptor_identity():
     return hashlib.sha256(str(position).encode()).hexdigest() if position else None
 
 
-def owns_run(name):
+def owns_run(name, folder=None):
     """Only the gate's locked description on fd 9 may control its launch."""
     try:
-        if not in_use(name) or not os.path.samestat(os.fstat(9), (home / name).stat()):
+        if not in_use(name, folder) or not os.path.samestat(os.fstat(9), ((folder or home) / name).stat()):
             return False
         fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return descriptor_identity() is not None

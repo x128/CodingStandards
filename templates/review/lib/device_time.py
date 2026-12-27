@@ -453,6 +453,12 @@ def run_command(device, args, resources):
         return 75
 
     def finish(result):
+        if verify:
+            try:
+                verify()
+            except command_lease.Lost as error:
+                diagnostic(str(error))
+                return 75
         if events and events.poll(final=True):
             return unavailable(target_hint or device, events.results)
         if runner:
@@ -477,6 +483,12 @@ def run_command(device, args, resources):
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGALRM):
         signal.signal(sig, stop)
 
+    import command_lease
+    try:
+        verify = command_lease.guard(device, args)
+    except (command_lease.Lost, OSError, ValueError, TypeError) as error:
+        diagnostic(str(error))
+        return 75
     events = None
     if tests and not android:
         from xctest_events import attach
@@ -511,6 +523,12 @@ def run_command(device, args, resources):
                     if pipe is not None:
                         stream.register(pipe, selectors.EVENT_READ)
             while not cancelled:
+                if verify:
+                    try:
+                        verify()
+                    except command_lease.Lost as error:
+                        diagnostic(str(error))
+                        return 75
                 if events and events.poll():
                     return unavailable(target_hint or device, events.results)
                 if stream.get_map():

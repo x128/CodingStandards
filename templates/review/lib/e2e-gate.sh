@@ -503,7 +503,13 @@ call_harness() {
       E2E_TESTS="$(cat "$RUN_DIR/tests.$platform")" || exit 1
       export E2E_TESTS
     fi
-    if [ "$platform" = ios ] && [ -n "$IOS_UDID" ]; then export E2E_IOS_UDID="$IOS_UDID"; fi
+    unset REVIEW_COMMAND_GATE REVIEW_COMMAND_RUN
+    export DEVICE_LOCK_DIR="$HOLD_PLACE"
+    if [ "$platform" = ios ] && [ -n "$IOS_UDID" ]; then
+      export E2E_IOS_UDID="$IOS_UDID" REVIEW_COMMAND_RUN="${IOS_RUN##*/}"
+    elif [ -n "$HELD" ]; then
+      export REVIEW_COMMAND_GATE="$$:$HOLD_PROCESS_START"
+    fi
     if [ "$platform" = ios ] && [ -z "$IOS_UDID" ] && type -P xcodebuild >/dev/null; then
       export PATH="$LIB_DIR/ios-bin:$PATH"
     fi
