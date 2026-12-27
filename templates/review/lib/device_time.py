@@ -438,6 +438,12 @@ def run_command(device, args, resources):
             pass
 
     def timeout(reason, seconds):
+        # The final wait can cross both a handoff and a deadline.
+        if verify:
+            try:
+                verify()
+            except command_lease.Lost as error:
+                return lost(error)
         diagnostic(f"{reason} after {seconds:g}s")
         return 124
 

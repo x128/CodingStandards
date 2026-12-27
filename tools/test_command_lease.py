@@ -77,6 +77,28 @@ class Commands(unittest.TestCase):
             self.assertEqual([call.args for call in kill.call_args_list],
                              [(1234, signal.SIGTERM), (1234, signal.SIGKILL)])
 
+    def test_transfer_during_final_wait_takes_precedence_over_timeout(self):
+        marker = self.root / "interruption"
+        with patch("simulators.checkout_identity", return_value=self.entry["checkout"]), \
+                patch("time.time", return_value=self.now), patch("time.sleep"), \
+                patch("time.monotonic", side_effect=lambda: self.now), \
+                patch.dict(os.environ, E2E_LAUNCH_FAILURE=str(marker), DEVICE_COMMAND_TIMEOUT="1"), \
+                patch("subprocess.Popen") as start, patch("os.killpg"), \
+                patch("command_lease.exit_notice") as notice:
+            child = start.return_value
+            child.pid = 1234
+            child.returncode = child.stdout = child.stderr = None
+
+            def transfer(timeout):
+                self.publish(session="other")
+                self.now += 1
+                return False
+
+            notice.return_value.side_effect = transfer
+            result = device_time.run("A", ["xcrun", "simctl", "uninstall", "A", "app"])
+            self.assertEqual(result, 75)
+            self.assertEqual(marker.read_text().strip(), "A: session changed")
+
     def test_targeted_transfer_keeps_old_commands_out(self):
         import command_lease
         ticket = self.root / "simulators.json"
