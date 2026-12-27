@@ -240,9 +240,16 @@ choose_tests() {
       new_names . ':(exclude).review'
     } | sed 's|.*/||; s|\..*||' | sort -u | as_json_array)" || return 1
   MARKED="$(case_marks | marks_json)" || return 1
-  local required='[]'
+  local required='[]' available
+  available="$(platforms | as_json_array)" || return 1
   if [ "${E2E_CHOSEN:-false}" = false ] && [[ "$EXTENT" == *'"required":'* ]]; then
-    required="$(jq -c '.required // []' <<<"$EXTENT")" || return 1
+    required="$(jq -ce --argjson available "$available" '
+      .required | map(if .platforms == null then .platforms=$available else . end)
+      | select(all(.[]; (.platforms | type=="array" and length>0) and
+                         (.platforms - $available | length)==0))' <<<"$EXTENT")" || {
+      echo "Check affected_platforms against the platforms this project ships." >&2
+      return 1
+    }
   fi
   for record in "$REVIEW_DIR"/runs/*/e2e.json "$REVIEW_DIR"/runs/*/e2e-again/*/e2e.json \
       "$REVIEW_DIR"/runs/*/chosen/e2e.json "$REVIEW_DIR"/runs/*/area/e2e.json \
@@ -253,7 +260,7 @@ choose_tests() {
       "$record" 2>/dev/null
   done | jq -sc --arg task "$TASK_ID" --argjson changed "$CHANGED" --argjson marks "$MARKED" \
     --argjson affects "$AFFECTS" --argjson required "$required" \
-    --argjson platforms "$(platforms | as_json_array)" "$JQ_HIT$JQ_PLAIN$JQ_AREA_PASSED"'
+    --argjson platforms "$available" "$JQ_HIT$JQ_PLAIN$JQ_AREA_PASSED"'
     sort_by(.time) as $records
     | $platforms[] as $platform
     | [$records[] | select((.results[$platform].all // []) != []
@@ -277,14 +284,13 @@ choose_tests() {
       (select(($required | length) > 0 and ($whole | length) == 0) | "discover\t\($platform)"),
       # A class and a method can match files from different tasks. A shared
       # name alone proves neither task. Explicit case links may credit both.
-      ([$required[] as $member
+      ([$required[] | select(.platforms | index($platform)) | . as $member
         | [$member.files[] | . as $file | select($changed | index($file))] as $files
         | {id:$member.id, named:selected($files; []), linked:selected([]; $member.affects)}] as $matches
        | $matches[] as $member
-       | select(($member.linked | length) > 0 or
-                ($member.named - [$matches[] | select(.id != $member.id) | (.named[], .linked[])]
-                 | length) > 0)
-       | "covered.\($platform)\t\($member.id)"),
+       | ($member.linked + ($member.named -
+            [$matches[] | select(.id != $member.id) | (.named[], .linked[])] ) | unique) as $tests
+       | "members\t\({id:$member.id, platform:$platform, tests:$tests} | tojson)"),
       ((selected($changed; $cases)
        + ([$ran[] | select(.task == $task)] | last // {}
           | [.results[$platform].failed[]? | plain]
@@ -302,13 +308,12 @@ choose_tests() {
     return 0
   fi
   if [ "$required" != '[]' ]; then
-    local id
-    while IFS= read -r id; do
-      grep -Fxq -- "$id" "$CHOSEN_DIR"/covered.* 2>/dev/null || {
-        echo "No end-to-end test selected for $id. Link its case or deliver separately." >&2
-        return 1
-      }
-    done < <(jq -r '.[].id' <<<"$required")
+    jq -es --argjson required "$required" '
+      INDEX(.[]; [.id,.platform]|tojson) as $seen
+      | all($required[]; .id as $id | all(.platforms[]; . as $p |
+          if ($seen[[$id,$p]|tojson].tests | length)>0 then true
+          else error("No end-to-end test selected for \($id) on \($p). Link its case or deliver separately.") end))' \
+      "$CHOSEN_DIR/members" >/dev/null || return 1
   fi
 }
 # Whether each test asked for passed: on every platform that has run it before ($owed), and a new
@@ -323,7 +328,8 @@ JQ_AREA_PASSED='
     ($area | INDEX(.)) as $requested
     | (.results // {} | map_values([.passed[]? | credit($requested)] | INDEX(.))) as $passed
     | all($area[]; . as $test | any($passed[]; has($test)))
-      and all($owed[]; . as {$platform, $test} | $passed[$platform][$test] != null);
+      and all($owed[]; .platform as $p |
+        any((.tests // [.test])[]; . as $id | $passed[$p][$id] != null));
 '
 # run_chosen <mode>: runs the tests of <run-dir>/<mode>. `status` is the exit code of the run,
 # FAILED the tests asked for that failed; where there are some, the record of the run is red.
@@ -645,10 +651,14 @@ fi
 # have no test of the area.
 read_area() {
   AREA="$(cat "$RUN_DIR"/area/tests.* 2>/dev/null | jq -R . | jq -sc unique)"
-  OWED="$(for platform in $PLATFORMS; do
+  OWED="$( { if [ "$GROUP" = true ] && [ -f "$RUN_DIR/area/members" ]; then
+      cat "$RUN_DIR/area/members"
+    fi
+    for platform in $PLATFORMS; do
       [ ! -f "$RUN_DIR/area/owed.$platform" ] \
         || jq -Rc --arg platform "$platform" '{$platform, test: .}' "$RUN_DIR/area/owed.$platform"
-    done | jq -sc .)"
+    done
+    } | jq -sc .)"
 }
 DISCOVER=false
 if [ "$E2E_CHOSEN" = false ] && [ -n "$TASK_ID" ] && [ -n "${4:-}" ] \

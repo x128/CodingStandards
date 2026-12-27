@@ -71,8 +71,9 @@ Use scripts in `CodingStandards/templates/review/lib/`.
    from the bottom up. Base each later task on the preceding published head and set `stack_after`
    in its task file to that task ID. Create the GitHub Stack and confirm its membership.
 4. **Autotests** via `autotests.sh --task-file .review/current-task.json`. Test changes end to end
-   per affected platform. Restore or replace missing devices. Fix failures and prove fixes. Check
-   possible data loss independently before delivery.
+   per affected platform. For shared tests each task covers all platforms unless its
+   `affected_platforms` lists a subset. Restore missing devices. Fix and verify failures.
+   Check possible data loss independently before delivery.
 
    For a shared run, from the common base run `batch.sh copy task/<group-id>`. In that copy run
    `batch.sh combine <worktree> ...` in stack order and commit the combined tree.

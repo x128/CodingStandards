@@ -4579,7 +4579,8 @@ batch_extent() (
            as $members
          | ([$members[].files[]] | group_by(.) | map(select(length > 1) | first)) as $shared
          | {required:[$members[]
-             | {id:.task.id, paths, files:(.files - $shared), affects:.task.affects}]}
+             | {id:.task.id, paths, files:(.files - $shared), affects:.task.affects,
+                platforms:.task.affected_platforms}]}
        else {} end)' "$1")" || exit 1
   if [[ "$extent" == *'"required":'* ]]; then
     if ! harness_takes_tests; then
