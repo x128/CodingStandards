@@ -3569,9 +3569,9 @@ qa_failures_proven() {
       def first_snapshot:
         map(select(.cases[$case] != null)) | first
         | if . != null then {digest: .cases[$case], run} else null end;
-      ([$runs[] | select((.landed | not) and (.qa | index($case)) != null)]
+      ([$runs[] | select((.qa | index($case)) != null)]
         | sort_by(.time)) as $history
-      | ($history | map(select(any(.failed[]; marked)))) as $reds
+      | ($history | map(select((.landed | not) and any(.failed[]; marked)))) as $reds
       | ($snapshots | add // {}) as $kept
       | ($kept[$case] // ($reds | first_snapshot)) as $said
       | if ($tests | length) == 0 and any($runs[]; any(.marks[]; .case == $case)) then "lost"
