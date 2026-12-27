@@ -10447,7 +10447,23 @@ LIB_DIR="$LIB_DIR" WORK="$WORK" bash -e <<'SHARE' || fail_setup "shared task bui
   if "$LIB_DIR/batch.sh" combine ../A ../C; then exit 1; fi
   test -z "$(git status --porcelain)" && test ! -e .review/current-task.json || exit 1
   git -C ../C restore --staged --worktree A
-  "$LIB_DIR/batch.sh" combine ../C ../A
+  git worktree add -q -b task/D ../D HEAD
+  echo D >../D/D
+  git -C ../D add D
+  jq '.id="D" | .scope=["D"] | .affects=["TC-D"]' ../C/.review/current-task.json >../D/.review/current-task.json
+  "$LIB_DIR/batch.sh" combine ../C ../A ../D
+  git worktree add -q -b task/rest ../rest HEAD
+  cd ../rest
+  if "$LIB_DIR/batch.sh" without ../stack A; then exit 1; fi
+  echo drift >>../C/C
+  git -C ../C add C
+  if "$LIB_DIR/batch.sh" without ../stack D; then exit 1; fi
+  test -z "$(git status --porcelain)" && test ! -e .review/current-task.json || exit 1
+  echo C >../C/C
+  git -C ../C add C
+  "$LIB_DIR/batch.sh" without ../stack D
+  test ! -e D && test -s ../stack/D && test -s ../D/D || exit 1
+  jq -e '([.members[].task.id] == ["C","A"]) and (.affects | index("TC-D") == null)' .review/current-task.json
   test -s A && test -s C || exit 1
   test "$("$LIB_DIR/batch.sh" route A | awk '/^task\//{print $1}')" = task/A
   test "$("$LIB_DIR/batch.sh" route C | awk '/^task\//{print $1}')" = task/C

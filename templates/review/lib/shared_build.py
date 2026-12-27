@@ -158,7 +158,47 @@ def group_category(tasks):
     return "feature" if "feature" in categories else min(categories)
 
 
-def combine(folders):
+def without(previous, omitted):
+    """Rebuild the remaining tasks from their source worktrees, never from a failed index."""
+    folder = Path(previous).resolve()
+    here = Path.cwd()
+    require(repository(folder) == repository(here), "Different repository")
+    group = json.loads((folder / TASK).read_text())
+    base = group["base"]
+    require(base == ref(here, "rev-parse", "HEAD"), "The group base changed")
+    excluded = [m for m in group["members"] if m["task"]["id"] in omitted]
+    kept = [m for m in group["members"] if m not in excluded]
+    require(kept and omitted and len(excluded) == len(set(omitted)), "Check excluded task IDs")
+    worktrees = {}
+    for entry in git(here, "worktree", "list", "--porcelain", "-z").split(b"\0\0"):
+        fields = dict(field.split(b" ", 1) for field in entry.split(b"\0") if b" " in field)
+        if b"branch" in fields:
+            worktrees[os.fsdecode(fields[b"branch"])] = Path(os.fsdecode(fields[b"worktree"]))
+    folders = []
+    for m in kept:
+        source = worktrees.get("refs/heads/" + m["branch"])
+        require(source, "Missing source for " + m["branch"])
+        for dropped in excluded:
+            shared = set(m["paths"]).intersection(dropped["paths"])
+            if shared:
+                changed = git(here, "diff", "--no-renames", "--name-only", "-z",
+                              dropped["tree"], m["tree"])
+                require(shared.issubset(map(os.fsdecode, changed.split(b"\0")[:-1])),
+                        "Excluded changes also present on " + m["branch"])
+            head = dropped["head"]
+            if head != base and ref(here, "merge-base", head, m["head"]) == head:
+                require(head == m["head"] and dropped["tree"] != ref(here, "rev-parse", head + "^{tree}"),
+                        "Separate dependent work first on " + m["branch"])
+        folders.append(source)
+    if len(kept) == 1:
+        current = member(folders[0], base, repository(here))
+        require(current == kept[0], "Source changed. Check the remaining task afresh")
+        print("Run the single remaining task through its own gates in", folders[0])
+        return
+    combine(folders, kept)
+
+
+def combine(folders, expected=None):
     here = Path.cwd()
     branch = ref(here, "branch", "--show-current")
     require(len(folders) >= 2 and branch.startswith("task/") and not TASK.exists()
@@ -186,6 +226,8 @@ def combine(folders):
                  base=base, members=members)
     delta = combined_patch(here, base, members)
     attribute_paths(here, base, members)
+    if expected is not None:
+        require(members == expected, "Source changed. Reassess the remaining tasks")
     for folder, source in zip(folders, members):
         check_scope(Path(folder).resolve(), source)
     git(here, "apply", "--check", "--index", data=delta)
@@ -219,6 +261,9 @@ if __name__ == "__main__":
     try:
         if sys.argv[1] == "combine":
             combine(sys.argv[2:])
+        elif sys.argv[1] == "without":
+            require(len(sys.argv) >= 4, "Use batch.sh without <group-worktree> <task-id> ...")
+            without(sys.argv[2], sys.argv[3:])
         elif len(sys.argv) == 3:
             route(sys.argv[2])
         else:

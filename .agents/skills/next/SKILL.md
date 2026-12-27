@@ -71,7 +71,10 @@ Use scripts in `CodingStandards/templates/review/lib/`.
    `task/<id>`. From their base run `batch.sh copy task/<group-id>`, then
    `batch.sh combine <worktree> ...` there. Check and review each task. On failure run
    `batch.sh route <case-id-or-path>`, test suspects alone and together, fix at source and rebuild.
-   Merge the tested group intact. Ship unaffected tasks separately with their own proof if blocked.
+   For a known minor fix, file a follow-up. For a critical fault return the responsible work. In a
+   fresh copy from the same base run `batch.sh without <group-worktree> <task-id> ...`. Check the
+   remaining tasks together, or a lone task in its own copy. Recheck affected cases and
+   interactions. Merge only what passed on the resulting tree.
 3. **Publish** via `land.sh --task-file .review/current-task.json` (scope, build, fast gates, commit
    on `task/<id>`, push, PR).
 4. **Autotests** via `autotests.sh --task-file .review/current-task.json`. Test changes end to end

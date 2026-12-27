@@ -8,7 +8,7 @@ LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 names_next_step
 
 case "${1:-}" in
-  combine|route) exec python3 -B "$LIB_DIR/shared_build.py" "$@" ;;
+  combine|route|without) exec python3 -B "$LIB_DIR/shared_build.py" "$@" ;;
 esac
 
 config=.review/land.conf
