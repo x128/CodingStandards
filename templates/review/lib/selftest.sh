@@ -9955,7 +9955,9 @@ def attempt(number, command):
     (groups.ROOT / groups.SCRIPT).write_text(
         f'# suite: fixtures\necho run >>"{count}"\n{command}\n{sections}# suite: finish\ntrue\n')
     with contextlib.redirect_stdout(io.StringIO()):
-        return groups.run("review", parent / str(number), cache, "fixture")
+        # This fixture already runs inside the setup worker.
+        return groups.run("review", parent / str(number), cache, "fixture",
+                          lambda _: contextlib.nullcontext(True))
 
 assert attempt(1, "true") and attempt(2, "true")
 assert count.read_text() == "run\n"

@@ -1,5 +1,6 @@
 """Run independent parts of the loop self-test on private copies of their inputs."""
 import concurrent.futures
+from contextlib import ExitStack
 import fcntl
 import hashlib
 import os
@@ -93,12 +94,12 @@ def fingerprint(root, launcher, environment):
     return digest.hexdigest()
 
 
-def run(group, parent, cache, environment):
+def run(group, parent, cache, environment, worker):
     root, work = parent / group, parent / (group + "-work")
     launcher = prepare(group, root)
     key = fingerprint(root, launcher, environment)
     record = cache / f"{group}-{key}"
-    with record.with_suffix(".lock").open("a") as lock:
+    with record.with_suffix(".lock").open("a") as lock, ExitStack() as slots:
         while not STOP.is_set():
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -110,6 +111,9 @@ def run(group, parent, cache, environment):
         if record.is_file() and record.read_bytes() == key.encode():
             print(f"── {group}: identical inputs passed earlier", flush=True)
             return True
+        # Only the process doing new work needs a shared slot.
+        if not slots.enter_context(worker(STOP)):
+            return False
         print(f"── {group}: running", flush=True)
         started = time.monotonic()
         interrupted = cache / (group + ".pending")
@@ -160,8 +164,7 @@ def main():
     workers = runpy.run_path(str(ROOT / "tools/check_workers.py"))
 
     def checked(group):
-        with workers["worker"](STOP) as acquired:
-            return acquired and run(group, parent, cache, environment)
+        return run(group, parent, cache, environment, workers["worker"])
 
     with concurrent.futures.ThreadPoolExecutor(workers["capacity"]()) as pool:
         results = list(pool.map(checked, order))

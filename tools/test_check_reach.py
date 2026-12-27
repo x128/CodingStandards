@@ -13,6 +13,23 @@ ways = runpy.run_path(str(CHECK))
 SOURCE = CHECK.read_text()
 
 
+class SharedSlots(unittest.TestCase):
+    def test_waiting_for_identical_work_needs_no_slot(self):
+        run = runpy.run_path(str(CHECK.parents[1] / "templates/review/lib/selftest_groups.py"))["run"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            record = root / "setup-key"
+            stop = threading.Event()
+            def finish_elsewhere(_):
+                record.write_bytes(b"key")
+            with patch.dict(run.__globals__, {"prepare": lambda *_: "test",
+                                              "fingerprint": lambda *_: "key", "STOP": stop}), \
+                    patch("fcntl.flock", side_effect=[BlockingIOError(), None, None]), \
+                    patch.object(stop, "wait", side_effect=finish_elsewhere):
+                for _ in range(2):
+                    self.assertTrue(run("setup", root, root, "", self.fail))
+
+
 class Repeat(unittest.TestCase):
     def plan(self, old, new):
         with tempfile.TemporaryDirectory() as tmp:
