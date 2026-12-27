@@ -4468,6 +4468,41 @@ hold_release() {
 batch_task() {
   [ -s "${1:-}" ] && jq -e '.regression == "after-merge"' "$1" >/dev/null
 }
+
+# A fix can reach the app without listing any cases. Check every member by its own paths.
+batch_extent() (
+  set -o pipefail
+  local extent required paths member
+  extent="$(jq -c '
+    def needs: .category == "feature" or ((.affects // []) | length) > 0;
+    {extent:"area",why:"regression after merge",needs_test:needs}
+    + (if .members then
+         # Two members may change the same file or different files with the same name.
+         # Only a case link can credit both for a test named after that file.
+         (.members | map(.files = ([.paths[] | split("/") | last | split(".") | first] | unique)))
+           as $members
+         | ([$members[].files[]] | group_by(.) | map(select(length > 1) | first)) as $shared
+         | {required:[$members[]
+             | {id:.task.id, paths, files:(.files - $shared), affects:.task.affects}]}
+       else {} end)' "$1")" || exit 1
+  if [[ "$extent" == *'"required":'* ]]; then
+    if ! harness_takes_tests; then
+      extent="$(jq -c '.extent="whole" | .why="the harness cannot run chosen tests"' \
+        <<<"$extent")" || exit 1
+    fi
+    # A member that would not reach the app on its own owes no device test.
+    required="$(jq -c '.required[]' <<<"$extent" | while IFS= read -r member; do
+      paths="$(jq -r '.paths[]' <<<"$member")" || exit 1
+      if change_reaches_app "$2" "$3" "$paths"; then
+        printf '%s\n' "$member"
+      fi
+    done | jq -sc .)" || exit 1
+    extent="$(jq -c --argjson required "$required" '
+      .required=$required | .needs_test=($required | length > 0)' <<<"$extent")" || exit 1
+  fi
+  printf '%s\n' "$extent"
+)
+
 batch_review() {
   [ -s "$1/meta.json" ] && batch_task "$2" &&
     jq -e --slurpfile task "$2" '.batch and .task == $task[0].id

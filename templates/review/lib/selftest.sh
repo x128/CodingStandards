@@ -10468,6 +10468,11 @@ LIB_DIR="$LIB_DIR" WORK="$WORK" bash -e <<'SHARE' || fail_setup "shared task bui
   test "$("$LIB_DIR/batch.sh" route A | awk '/^task\//{print $1}')" = task/A
   test "$("$LIB_DIR/batch.sh" route C | awk '/^task\//{print $1}')" = task/C
 
+  jq '.category="fix" | .affects=[] | .members[].task |= (.category="fix" | .affects=[])' \
+    .review/current-task.json >"$WORK/fixes.json"
+  batch_extent "$WORK/fixes.json" .review/land.conf HEAD |
+    jq -e '.needs_test and ([.required[].id] == ["C","A"])' || exit 1
+
 SHARE
 # A cached pass must come from a complete worker with the same inputs.
 python3 -B - "$LIB_DIR" "$WORK" <<'CACHE' || fail_setup "self-test group recovery"
