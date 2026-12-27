@@ -6,19 +6,29 @@ import platform
 import stat
 import subprocess
 import sys
+import tempfile
 
 
 INPUT_ROOTS = ("templates", "tools", ".claude", "update.sh", ".githooks", "VERSION")
 
 
+SETTINGS = ("PATH", "HOME", "LANG", "LC_ALL", "EVAL_PROVIDER", "EVAL_FALLBACK", "CLAUDE_CONFIG_DIR")
+
+
+def worker_environment():
+    """Only inherit inputs represented in the receipt. Never pass a real session ID."""
+    env = {key: os.environ[key] for key in SETTINGS if key in os.environ}
+    if not env.get("EVAL_PROVIDER") and os.getenv("CODEX_THREAD_ID"):
+        env["CODEX_THREAD_ID"] = "selftest"
+    return env
+
+
 def context():
-    versions = [subprocess.check_output([tool, "--version"], text=True).splitlines()[0]
+    env = dict(worker_environment(), TMPDIR=tempfile.gettempdir())
+    versions = [subprocess.check_output([tool, "--version"], text=True, env=env).splitlines()[0]
                 for tool in ("git", "bash", "jq")]
-    # common.sh selects skills by session only without an explicit provider.
-    implicit_codex = not os.getenv("EVAL_PROVIDER") and bool(os.getenv("CODEX_THREAD_ID"))
-    return repr((platform.platform(), sys.version, versions, implicit_codex, [
-        (key, os.getenv(key)) for key in ("PATH", "HOME", "LANG", "LC_ALL", "EVAL_PROVIDER",
-                                          "EVAL_FALLBACK", "CLAUDE_CONFIG_DIR")]))
+    return repr((platform.platform(), sys.version, versions, "CODEX_THREAD_ID" in env,
+                 [(key, env.get(key)) for key in SETTINGS]))
 
 
 def receipt(key, environment):
