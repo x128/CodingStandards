@@ -73,7 +73,15 @@ def observe(script, arguments, receipt):
 
     # Keep every unconditional, named assertion of the original scenario.
     # A successful setup step alone cannot stand in for the remaining work.
+    def guards(fn):
+        return Counter(ast.dump(stmt) for stmt in fn.body
+                       if isinstance(stmt, ast.Assert) or isinstance(stmt, ast.If)
+                       and any(isinstance(n, ast.Raise) for n in ast.walk(stmt)))
+
+    candidate = {fn.lineno: fn for fn in ast.parse(Path(script).read_bytes()).body
+                 if isinstance(fn, ast.FunctionDef)}
     required = {}
+    conditions = {}
     source = ast.parse(Path(__file__).with_name("whole-way.py").read_bytes())
     for fn in source.body:
         if not isinstance(fn, ast.FunctionDef):
@@ -89,6 +97,7 @@ def observe(script, arguments, receipt):
                 if isinstance(label, ast.Constant):
                     steps[key, label.value] += 1
         required[fn.name] = steps
+        conditions[fn.name] = guards(fn)
 
     def assertion(key, check):
         def verify(*args, **kwargs):
@@ -144,6 +153,11 @@ def observe(script, arguments, receipt):
             original = base["WAYS"].get(name)
             if original and required.get(original.__name__, Counter()) - expected.asserted:
                 sys.exit(f"{name}: required scenario steps missing")
+            if original and name not in source_checks and conditions.get(original.__name__):
+                definition = candidate.get(getattr(getattr(fn, "__code__", None), "co_firstlineno", None))
+                if (not definition or conditions[original.__name__] - guards(definition)
+                        or any(isinstance(n, ast.Return) for n in ast.walk(definition))):
+                    sys.exit(f"{name}: required postconditions missing or skipped")
             if name != "files" and result is not None:
                 failures.append(name)
                 return result

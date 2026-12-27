@@ -185,6 +185,17 @@ if __name__ == "__main__": main()
             self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], ["files"]), 1)
             self.assertTrue(marker.exists())
 
+    def test_opaque_helper_can_share_state_across_scenarios(self):
+        old = SOURCE.replace("def no_review(world):", """def share(state=[]):
+    state.append(1)
+    return len(state)
+
+def no_review(world):""").replace("def failed_qa(world):",
+                                    "def failed_qa(world):\n    assert share() == 1")
+        new = old.replace("def no_review(world):", "def no_review(world):\n    share()")
+        self.assertIsNone(self.plan(old, new))
+        self.assertIsNone(self.plan(new, old))
+
     def test_isolated_function(self):
         new = SOURCE.replace('def failed_qa(world):', 'def failed_qa(world):\n    raise Broken("new")')
         self.assertEqual(self.plan(SOURCE, new), ['stops: failed /qa'])
@@ -243,6 +254,11 @@ def halved(): return []
 def main(): WAYS["records stay"]()
 if __name__ == "__main__": main()
 """)
+            self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], ["records stay"]), 1)
+
+            script.write_text(script.read_text().replace("    return\n", """    goes("the check of the work", (0, ""))
+    goes("the merge", (0, ""))
+"""))
             self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], ["records stay"]), 1)
 
     def test_exit_zero_is_not_a_complete_run(self):
@@ -531,7 +547,7 @@ class Mutation(unittest.TestCase):
 
             def run(bad):
                 faults = {"example": (way, "sample.sh", "echo ok", bad)}
-                return ways["prove"](tmp, faults, shared=shared)
+                return ways["prove"](tmp, faults, shared=shared, changed_probes=ways["TEXT_PROBES"])
 
             with patch("subprocess.run", wraps=subprocess.run) as called:
                 self.assertEqual(run("git diff --name-only"), [])

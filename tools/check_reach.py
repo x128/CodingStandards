@@ -122,6 +122,15 @@ def changed_ways(previous, candidate, ways):
             refs.update(referenced(child))
         return refs
 
+    opaque = {part.name for part in common
+              if isinstance(part, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+    # An empty Exception subclass is only a signal, with no user-defined effects.
+    for part in common:
+        if (isinstance(part, ast.ClassDef) and not part.decorator_list and not part.keywords
+                and len(part.bases) == 1 and getattr(part.bases[0], "id", None) == "Exception"
+                and all(isinstance(n, ast.Pass) or isinstance(n, ast.Expr)
+                        and isinstance(n.value, ast.Constant) for n in part.body)):
+            opaque.discard(part.name)
     effects = changed - tables
     pending = list(effects)
     while pending:
@@ -130,7 +139,10 @@ def changed_ways(previous, candidate, ways):
             if key not in revision:
                 continue
             scope = symtable.symtable(ast.unparse(revision[key]), "<scenario>", "exec")
-            reached = (referenced(scope) & revision.keys()) - effects - tables
+            refs = referenced(scope)
+            if refs & opaque:
+                return None
+            reached = (refs & revision.keys()) - effects - tables
             effects.update(reached)
             pending.extend(reached)
     imported = after | {alias.asname or alias.name.split(".")[0]

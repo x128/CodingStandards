@@ -1311,7 +1311,7 @@ def shell_inputs(standards, way):
 
 
 def prove(standards, faults, check=os.path.abspath(__file__), progress=None, phase="faults",
-          shared=None):
+          shared=None, changed_probes=()):
     """The faults that this copy of the check does not see when they are put back."""
     folder = os.path.realpath(tempfile.mkdtemp(prefix="whole-way-faults-"))
 
@@ -1320,6 +1320,8 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
     sources = {}
     if shared is not None:
         for way in {fault[0] for fault in faults.values()}:
+            if way in changed_probes:
+                continue
             if way in SHELL_PROBES:
                 sources[way] = shell_inputs(standards, way)
             elif way in TEXT_PROBES:
@@ -1495,13 +1497,13 @@ def gate(change, result="", progress=None, fault_cache=None):
     if prior and verified_faults(fault_cache, old_key):
         print("Previous fixture passed these fault probes with this checker", flush=True)
         prior = {}
-    if not checker_changed or (repeat and not (SHELL_PROBES | TEXT_PROBES).intersection(repeat)
+    if not checker_changed or (repeat
                                and getattr(new, "SHELL_PROBES", None) == SHELL_PROBES
                                and new.TEXT_PROBES == TEXT_PROBES):
         shared = set()
     if prior:
         print("── the faults of before, by the changed check", flush=True)
-        missed = prove(here, prior, its_check, progress, "base faults", shared)
+        missed = prove(here, prior, its_check, progress, "base faults", shared, repeat or ())
         against += [f"the changed check does not see: {name}" for name in missed]
     # A fault goes only with its script.
     if gone := sorted(name for name in set(faults) - set(its_faults) if os.path.exists(
@@ -1513,7 +1515,7 @@ def gate(change, result="", progress=None, fault_cache=None):
                        "reason, <case> — <why>: " + "; ".join(silent))
     print("── the faults put back into the changed standards", flush=True)
     against += [f"a fault is not seen: {name}"
-                for name in prove(change, its_faults, its_check, progress, "candidate faults", shared)]
+                for name in prove(change, its_faults, its_check, progress, "candidate faults", shared, repeat or ())]
     asks = asks_of_user(change)
     if asks > USER_ASKS:
         against.append(f"the scripts turn to the user in {asks} places, and may in {USER_ASKS}: a "
