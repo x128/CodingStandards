@@ -4656,7 +4656,14 @@ merged_change() {
 
 publish() {
   local name="$1" expected_exit="$2" expected_line="$3"; shift 3
-  "$LIB_DIR/publish.sh" --task-file .review/task.json "$@" >"$WORK/publish.log" 2>&1
+  set -- "$LIB_DIR/publish.sh" --task-file .review/task.json "$@"
+  if [ "${scripted_polls:-}" = yes ]; then
+    # Limit real time too, even if a defect removes sleep from the polling loop.
+    local BASH_ENV="$WORK/poll-clock"
+    export BASH_ENV
+    set -- python3 -c 'import os, signal, sys; signal.alarm(300); os.execv(sys.argv[1], sys.argv[1:])' "$@"
+  fi
+  "$@" >"$WORK/publish.log" 2>&1
   check "$name" "$expected_exit" "$expected_line" $? "$WORK/publish.log"
 }
 
@@ -7143,16 +7150,32 @@ published_project origin
 printf 'skipped\n' >"$GH_STATE/checks"
 merged_change "skipped checks do not stop a merge" 0 "merged T-001"
 
+# The stand-in advances on each query. Advance time on each sleep too, so a
+# loaded test host cannot spend the whole polling budget reading the first reply.
+cat >"$WORK/poll-clock" <<'CLOCK'
+unset BASH_ENV SECONDS
+SECONDS=0
+sleep() {
+  case "$1" in ''|0|*[!0-9]*) exit 98 ;; esac
+  SECONDS=$((SECONDS + $1))
+  [ "$SECONDS" -le 60 ] || exit 98
+  printf '%s\n' "$SECONDS" >>"$GH_STATE/polls"
+}
+CLOCK
+
 published_project origin
 printf 'none\npending\n' >"$GH_STATE/checks"
-merged_change "checks still pending after CHECKS_WAIT stop the merge" 5 \
+scripted_polls=yes merged_change "checks still pending after CHECKS_WAIT stop the merge" 5 \
   "checks are pending" CHECKS_WAIT=3
 holds "a merge never beats the checks to it" not gh_called "pr merge"
+holds "polling stops at the deadline" gh_count_is "pr checks" 3
+holds "the retries used the configured budget" test "$(cat "$GH_STATE/polls")" = "$(printf '1\n3')"
 
 published_project origin
 printf 'none\npending\npassed\n' >"$GH_STATE/checks"
-merged_change "checks that appear and finish within CHECKS_WAIT merge in one run" 0 \
+scripted_polls=yes merged_change "checks that appear and finish within CHECKS_WAIT merge in one run" 0 \
   "merged T-001" CHECKS_WAIT=5
+holds "it waited through both states" gh_count_is "pr checks" 3
 
 published_project origin
 printf 'none\nnone\npassed\n' >"$GH_STATE/checks"
@@ -7160,7 +7183,7 @@ printf 'THRESHOLD=major\nASK_AFTER_RUNS=100\nLANDING=merge\n' >.review/land.conf
 pr_work
 step "the landing of the work" "$WORK/land.log" "$LIB_DIR/land.sh" --task-file .review/task.json
 pr_review_quietly && qa_checked
-publish "a land.conf with no CHECKS_WAIT still gives checks time to appear" 0 "merged T-001" \
+scripted_polls=yes publish "a land.conf with no CHECKS_WAIT still gives checks time to appear" 0 "merged T-001" \
   --merge
 holds "it asked until they did" gh_count_is "pr checks" 3
 
@@ -7461,7 +7484,7 @@ publish "a repository with no checks is still told from one that cannot be read"
 
 published_project origin
 printf 'unread\npassed\n' >"$GH_STATE/checks"
-merged_change "checks that could not be read at first are asked for again within CHECKS_WAIT" 0 \
+scripted_polls=yes merged_change "checks that could not be read at first are asked for again within CHECKS_WAIT" 0 \
   "merged T-001" CHECKS_WAIT=5
 holds "it asked until gh answered" gh_count_is "pr checks" 2
 
