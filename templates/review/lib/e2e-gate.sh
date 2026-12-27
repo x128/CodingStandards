@@ -310,9 +310,16 @@ choose_tests() {
 # Whether each test asked for passed: on every platform that has run it before ($owed), and a new
 # one, which is asked of all since nobody knows yet whose it is, on one of them at least.
 JQ_AREA_PASSED='
-  def area_passed($area; $owed): (.results // {} | map_values([.passed[]? | plain])) as $passed
-    | all($area[]; . as $test | any($passed[][]; hit($test)))
-      and all($owed[]; . as {$platform, $test} | any($passed[$platform][]?; hit($test)));
+  # Reports may prepend a package. Credit each result to the most specific requested ID.
+  def area_passed($area; $owed):
+    ($area | INDEX(.)) as $requested
+    | def credit:
+        plain | split(".") as $parts
+        | first(range(0; $parts | length) as $i
+                | $requested[$parts[$i:] | join(".")] | values);
+      (.results // {} | map_values([.passed[]? | credit] | INDEX(.))) as $passed
+    | all($area[]; . as $test | any($passed[]; has($test)))
+      and all($owed[]; . as {$platform, $test} | $passed[$platform][$test] != null);
 '
 # run_chosen <mode>: runs the tests of <run-dir>/<mode>. `status` is the exit code of the run,
 # FAILED the tests asked for that failed; where there are some, the record of the run is red.

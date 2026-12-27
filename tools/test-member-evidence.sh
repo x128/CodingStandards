@@ -31,3 +31,15 @@ check pass '[{"case":"first","test":"A.opens"},{"case":"second","test":"A.opens"
 check pass '[]' '["A.opens","A.saves","B.opens"]'
 check pass '[{"case":"first","test":"A.opens"}]' '["A.opens","B.opens"]'
 echo "Member evidence passed"
+sed -n "/^JQ_AREA_PASSED='/,/^'$/p" "$LIB_DIR/e2e-gate.sh" >"$REVIEW_DIR/area.sh"
+. "$REVIEW_DIR/area.sh"
+area() {
+  jq -en --argjson area "$1" --argjson passed "$2" --argjson owed "$3" \
+    "$JQ_HIT$JQ_PLAIN$JQ_AREA_PASSED"'{results:{ios:{passed:$passed}}} | area_passed($area; $owed)' >/dev/null
+}
+both='["A.opens","pkg.A.opens"]'
+if area "$both" '["pkg.A.opens"]' '[]'; then echo "one result satisfied two test IDs";exit 1;fi
+area "$both" "$both" '[]'
+area '["A.opens"]' '["pkg.A.opens"]' '[]'
+area "$both" '["other.A.opens","pkg.A.opens"]' '[{"platform":"ios","test":"A.opens"}]'
+echo "Distinct test results passed"
