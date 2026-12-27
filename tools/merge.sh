@@ -65,9 +65,10 @@ mkdir "$work/change" "$work/base" && git archive "$head" | tar -x -C "$work/chan
 if [ -f tools/faults.py ]; then
   python3 -B tools/preflight.py "$work/change" || stop "NOT MERGED — correct the source errors above"
 fi
-key="$(tools/scripts-key.sh "$work/change")" || stop "NOT MERGED — cannot identify change"
-original="$(tools/scripts-key.sh "$work/base")" || stop "NOT MERGED — cannot identify base"
-if [ "$key" != "$original" ]; then
+key="$(tools/scripts-key.sh "$work/change")" && [ -n "$key" ] \
+  || stop "NOT MERGED — cannot identify change"
+# A repair can remove a broken input. Require its own pass if the base cannot be compared.
+if ! original="$(tools/scripts-key.sh "$work/base")" || [ "$key" != "$original" ]; then
   pass="$(cd "$(git rev-parse --git-common-dir)" && pwd)/selftest/$key" || exit 1
   expected="$(python3 -B tools/selftest_context.py "$key")" && [ -n "$expected" ] \
     && grep -Fqx "$expected" "$pass" 2>/dev/null \
