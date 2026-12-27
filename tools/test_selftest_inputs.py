@@ -122,6 +122,33 @@ class Inputs(unittest.TestCase):
         after = self.keys()
         self.assertEqual([k for k in before if before[k] != after[k]], ["tools"])
 
+    def test_relative_link_chain_inside_copy(self):
+        (self.tree / "tools/indirect").symlink_to("one")
+        (self.tree / "tools/link").symlink_to("indirect")
+        self.assertNotEqual(self.start, self.key())
+
+    def test_link_cannot_leave_and_return(self):
+        (self.folder / "outside").mkdir()
+        (self.tree / "tools/link").symlink_to("../../outside/../src/tools/one")
+        self.assertNotEqual(self.command().returncode, 0)
+
+    def test_non_executable_guard_cannot_skip_merge_tests(self):
+        source = (ROOT / groups.SCRIPT).read_text()
+        start = source.index('guard="$lib/../../../.claude/hooks/by-self-improve.sh"')
+        end = source.index("# suite: finish", start)
+        probe = source[start:source.index("  guarded()", start)]
+        probe += "  exit 42\n" + source[source.rindex("\nfi\n", start, end):end]
+        probe = 'lib=$1\nfail_setup() { exit 1; }\n' + probe
+        guard = self.tree / ".claude/hooks/by-self-improve.sh"
+        guard.parent.mkdir()
+        for mode, expected in ((None, 1), (0o644, 1), (0o755, 42)):
+            if mode:
+                guard.touch()
+                guard.chmod(mode)
+            with self.subTest(mode=mode):
+                result = subprocess.run(["bash", "-c", probe, "test", self.tree / groups.LIB])
+                self.assertEqual(result.returncode, expected)
+
     def test_external_manifest(self):
         external = self.folder / "outside"
         self.inputs.rename(external)
@@ -131,11 +158,13 @@ class Inputs(unittest.TestCase):
             self.keys()
 
     def test_shell_startup_is_private(self):
+        self.addCleanup(os.umask, os.umask(0o077))
         startup = self.folder / "startup"
         startup.write_text("exit 7\n")
         script = self.tree / groups.SCRIPT
         script.write_text(script.read_text().replace(
             "# suite: fixtures", "# suite: fixtures\n"
+            '[[ $(umask) == 0022 ]] || exit 1\n'
             '[[ -z ${GIT_INDEX_FILE+x} && -z ${PYTHONPATH+x} && -z ${UNKEYED+x} ]] || exit 1'))
         cache = self.folder / "cache"
         cache.mkdir()

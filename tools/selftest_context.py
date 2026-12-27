@@ -35,6 +35,32 @@ def receipt(key, environment):
     return hashlib.sha256((key + ":" + environment).encode()).hexdigest()
 
 
+def checked_link(root, path):
+    """Check each hop, including paths that leave the copy and lead back inside."""
+    def follow(directory, target, active):
+        if target.is_absolute():
+            raise ValueError(f"absolute self-test link: {path}")
+        for part in target.parts:
+            if part == "..":
+                if directory == root:
+                    raise ValueError(f"self-test link leaves the copy: {path}")
+                directory = directory.parent
+            else:
+                child = directory / part
+                if child in active:
+                    raise ValueError(f"cyclic self-test link: {path}")
+                if child.is_symlink():
+                    directory = follow(directory, child.readlink(), active | {child})
+                else:
+                    directory = child
+        return directory
+
+    raw = os.readlink(path)
+    follow(path.parent, Path(raw), {path})
+    path.resolve(strict=True)
+    return os.fsencode(raw)
+
+
 def tree_key(root, paths, *settings, worker_copy=False):
     """Use framed fields and lstat. Directory read errors must reach the caller."""
     digest = hashlib.sha256()
@@ -56,9 +82,7 @@ def tree_key(root, paths, *settings, worker_copy=False):
                 path.chmod(wanted)
         add(str(recorded).encode())
         if stat.S_ISLNK(mode):
-            if not path.resolve(strict=True).is_relative_to(root.resolve()):
-                raise ValueError(f"self-test link leaves the copy: {path}")
-            add(os.fsencode(os.readlink(path)))
+            add(checked_link(root, path))
         elif stat.S_ISREG(mode):
             add(path.read_bytes())
         elif stat.S_ISDIR(mode):
