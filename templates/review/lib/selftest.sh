@@ -2509,6 +2509,9 @@ printf 'E2E_LOCK=off\n' >"$WORK/stream-fixture/.review/land.conf"
 test_stream() (
   local sequence="$1" declared="${STREAM_DEVICE:-DEMO}"
   shift
+  if [[ " $* " != *" -destination "* ]]; then
+    set -- -destination "id=$declared" "$@"
+  fi
   cd "$WORK/stream-fixture" || exit 1
   export DEVICE_LOCK_DIR="$WORK/stream-fixture/holds"
   STREAM="$sequence" PATH="$WORK/device-bin:$PATH" E2E_LAUNCH_FAILURE="$WORK/launch-$sequence" \
@@ -2574,7 +2577,7 @@ class Quiet(selectors.DefaultSelector):
 
 subprocess.Popen = Runner
 selectors.DefaultSelector = Quiet
-sys.exit(device_time.run("DEMO", ["xcodebuild", "test-without-building"]))
+sys.exit(device_time.run("DEMO", ["xcodebuild", "test-without-building", "-destination", "id=DEMO"]))
 GAP
 )
 check "drain the last launch errors after a quiet select" 75 "DEMO: device unavailable" $? "$WORK/exit-gap"

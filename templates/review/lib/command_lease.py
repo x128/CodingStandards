@@ -144,17 +144,16 @@ def guard(device, args, resources=None):
     if args[0] == "xcodebuild":
         specs = {args[i+1] if i+1 < len(args) else "" for i, flag in enumerate(args)
                  if flag == "-destination"}
-        if managed or entries or specs:
-            require(len(specs) == 1, "reservation needs a single destination")
-            selectors = []
-            for part in next(iter(specs)).split(","):
-                key, _, value = part.partition("=")
-                if key.strip().casefold() in ("id", "name"):
-                    selectors.append((key.strip(), value.strip()))
-            require(len(selectors) == 1, "ambiguous test destination")
-            require(selectors[0][1] == device, "different test destination")
-            if managed:
-                require(selectors[0][0] == "id", "use id= for a reserved destination")
+        require(len(specs) == 1, "reservation needs a single destination")
+        selectors = []
+        for part in next(iter(specs)).split(","):
+            key, _, value = part.partition("=")
+            if key.strip().casefold() in ("id", "name"):
+                selectors.append((key.strip(), value.strip()))
+        require(len(selectors) == 1, "ambiguous test destination")
+        require(selectors[0][1] == device, "different test destination")
+        if managed:
+            require(selectors[0][0] == "id", "use id= for a reserved destination")
     if not managed:
         require(dedicated, "no current platform hold")
         return None

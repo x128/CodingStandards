@@ -355,7 +355,10 @@ class Commands(unittest.TestCase):
         with patch("command_lease.setting", return_value="off"):
             args = ["xcrun", "simctl", "uninstall", "A", "app"]
             self.assertIsNone(command_lease.guard("A", args))
-            self.assertIsNone(command_lease.guard("A", ["xcodebuild", "test-without-building"]))
+            test = ["xcodebuild", "test-without-building"]
+            with self.assertRaises(command_lease.Lost):
+                command_lease.guard("A", test)
+            self.assertIsNone(command_lease.guard("A", test + ["-destination", "id=A"]))
             (self.root / "simulators.json").write_text('{"A":{}}')
             with self.assertRaises(command_lease.Lost):
                 command_lease.guard("A", args)
