@@ -101,12 +101,15 @@ def matches(key, entry, devices):
 
 def relinquish(key, entry, devices, until=None, run=None):
     if not matches(key, entry, devices):
-        raise ValueError(f"{key}: identity changed, left untouched")
+        raise ValueError(f"{key}: cannot verify simulator identity")
     if devices[key][1]["state"] != "Shutdown":
-        if entry.get("boot") and entry["boot"] == ios_identity(devices[key]):
-            sim("shutdown", key, until=until, run=run)
-        else:
-            print(f"{key}: launch changed, left untouched", file=sys.stderr)
+        if not entry.get("boot") or entry["boot"] != ios_identity(devices[key]):
+            raise ValueError(f"{key}: cannot verify simulator launch")
+        sim("shutdown", key, until=until, run=run)
+    clear_owner(entry)
+
+
+def clear_owner(entry):
     entry.pop("boot", None)
     entry.pop("retry", None)
     entry.pop("failures", None)
@@ -299,11 +302,23 @@ def step(action, args, cutoff=0):
             if mine or max(expiry, e.get("retry", 0)) <= time.time():
                 try:
                     devices = inventory()
-                    if not original_checkout(e["owner"], e.get("checkout")) or not matches(key, e, devices):
-                        print(f"{key}: no longer matches, left untouched", file=sys.stderr)
-                        del entries[key]
+                    if not original_checkout(e["owner"], e.get("checkout")):
+                        raise ValueError(f"{key}: cannot verify original checkout")
+                    relinquish(key, e, devices, e["until"] if mine else None, run if mine else None)
+                except ValueError as error:
+                    # Missing evidence must never authorize shutdown. The holder can
+                    # retry until expiry. Keep the last unresolved launch for diagnosis
+                    # without allowing an expired reservation to occupy a slot forever.
+                    print(f"{error}, left untouched", file=sys.stderr)
+                    if mine:
+                        failed = True
+                        e["error"] = str(error)
                     else:
-                        relinquish(key, e, devices, e["until"] if mine else None, run if mine else None)
+                        e["unresolved"] = dict(owner=e["owner"], checkout=e.get("checkout"),
+                                               boot=e.get("boot"), error=str(error))
+                        clear_owner(e)
+                    save(registry, entries)
+                    continue
                 except (OSError, sp.SubprocessError) as error:
                     failed |= mine
                     e["until"] = 0

@@ -23,7 +23,7 @@ class Release(unittest.TestCase):
         s.sp.DEVNULL = subprocess.DEVNULL
         s.sp.run = Mock()
         s.sp.Popen = Mock()
-        s.sp.check_output = Mock(return_value="List of devices attached\\n")
+        s.sp.check_output = Mock(return_value="List of devices attached\n")
         s.checkout_identity = Mock(return_value=["dir", 1, 2])
         s.manual_session = Mock(return_value="mine")
         s.time = Mock()
@@ -89,6 +89,36 @@ class Release(unittest.TestCase):
         self.assertEqual(s.sp.run.call_args.args[0], ["xcrun", "simctl", "shutdown", a])
         self.assertFalse(manual.exists())
         self.assertNotIn("boot", json.loads(s.registry.read_text())[b])
+
+    def test_unverified_lease_expires_without_controlling_replacement(self):
+        s = self.s
+        key = "00000000-0000-0000-0000-000000000001"
+        entry = dict(owner=s.root, checkout=s.checkout_identity(), gate_token="same",
+                     session="mine", since=1, until=20, boot=["ios","one","model","old"],
+                     name="one", runtime="ios", model="model")
+        s.save(s.registry, {key:entry})
+        s.gate.mkdir()
+        s.save(s.gate / "holder", dict(token="same", kind="simulators"))
+        s.sim = Mock()
+        item = ("ios", dict(name="one", deviceTypeIdentifier="model", state="Booted"))
+        s.inventory = Mock(return_value={})
+        for state in ("absent", "missing", "replacement"):
+            if state == "missing":
+                s.inventory.return_value = {key:item}
+            if state == "replacement":
+                item[1]["lastBootedAt"] = "new"
+            self.assertEqual(s.step("release", []), 1)
+            saved = json.loads(s.registry.read_text())[key]
+            self.assertEqual(saved["boot"], entry["boot"])
+            self.assertEqual(saved["owner"], s.root)
+            self.assertIn("error", saved)
+        s.time.time.return_value = 21
+        self.assertEqual(s.step("watch", []), 3)
+        saved = json.loads(s.registry.read_text())[key]
+        self.assertNotIn("owner", saved)
+        self.assertEqual(saved["unresolved"]["boot"], entry["boot"])
+        self.assertFalse(s.gate.exists())
+        s.sim.assert_not_called()
 
     def test_missing_and_changed_proof(self):
         s = self.s
