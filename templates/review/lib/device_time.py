@@ -323,7 +323,7 @@ class LaunchFailures:
                 self.completed.append((name.decode(errors="replace"), state.decode(), failed))
 
 
-def start_xctest(args, resources):
+def start_xctest(args, resources, launch):
     """Two opens of one FIFO preserve write order and distinguish stdout from stderr."""
     with tempfile.TemporaryDirectory() as directory:
         path = os.path.join(directory, "output")
@@ -348,7 +348,7 @@ def start_xctest(args, resources):
                 return False
             return True
 
-    child = subprocess.Popen(args, start_new_session=True, stdout=stdout, stderr=stderr)
+    child = launch(stdout, stderr)
     if sys.platform != "darwin":
         stdout.close()
     stderr.close()
@@ -496,21 +496,29 @@ def run_command(device, args, resources):
     except (command_lease.Lost, OSError, ValueError, TypeError) as error:
         diagnostic(str(error))
         return 75
-    events = None
-    if tests and not android:
-        from xctest_events import attach
 
-        args = list(args)
-        events = attach(args, resources, LaunchFailures)
-        child, lost_stdout = start_xctest(args, resources)
-    else:
-        errors = subprocess.PIPE
-        child = subprocess.Popen(args, start_new_session=True,
-                                 stdout=subprocess.PIPE if tests else None,
-                                 stderr=errors if tests else None)
-        for pipe in (child.stdout, child.stderr):
-            if pipe is not None:
-                resources.enter_context(pipe)
+    def launch(stdout, stderr):
+        # Ownership may have changed during checkout lookup, event setup or FIFO creation.
+        if verify:
+            verify()
+        return subprocess.Popen(args, start_new_session=True, stdout=stdout, stderr=stderr)
+
+    events = None
+    try:
+        if tests and not android:
+            from xctest_events import attach
+
+            args = list(args)
+            events = attach(args, resources, LaunchFailures)
+            child, lost_stdout = start_xctest(args, resources, launch)
+        else:
+            child = launch(subprocess.PIPE if tests else None, subprocess.PIPE if tests else None)
+            for pipe in (child.stdout, child.stderr):
+                if pipe is not None:
+                    resources.enter_context(pipe)
+    except command_lease.Lost as error:
+        diagnostic(str(error))
+        return 75
 
     try:
         until = time.monotonic() + limit

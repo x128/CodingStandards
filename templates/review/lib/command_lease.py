@@ -61,6 +61,8 @@ def watch_process(pid, started, resources):
 
 def simctl_address(operation, arguments):
     """Distinguish option operands from the simulator and the app's own options."""
+    if operation in ("erase", "shutdown", "delete"):
+        require(len(arguments) == 1, "expected exactly one simulator")
     words = iter(arguments)
     if operation in ("launch", "spawn"):
         for word in words:
@@ -111,9 +113,11 @@ def guard(device, args, resources=None):
                     "reservation needs a single destination")
         if destination or managed:
             require(destination == device, "different test destination")
-    if not (run or gate or target) and not holder.exists():
-        if platform != "ios" or not registry.exists() or device not in json.loads(registry.read_text()):
-            require(setting(config, "E2E_LOCK", "platform") == "off" or not config.is_file(),
+    if not (run or gate or target):
+        dedicated = setting(config, "E2E_LOCK", "platform") == "off"
+        registered = platform == "ios" and registry.exists() and device in json.loads(registry.read_text())
+        if not registered and (dedicated or not holder.exists()):
+            require(dedicated or not config.is_file(),
                     "no current platform hold")
             return None
     checkout = session = alive = None

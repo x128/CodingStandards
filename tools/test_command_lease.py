@@ -237,7 +237,29 @@ class Commands(unittest.TestCase):
             args = ["adb", "-s", "A", "shell", "am", "instrument", "example.test"]
             self.assertEqual(device_time.run("A", args), 1)
             self.assertEqual(output.call_count, 100)
-            self.assertEqual(guard.return_value.call_count, 2)
+            self.assertEqual(guard.return_value.call_count, 3)
+
+    def test_transfer_during_checkout_prevents_launch(self):
+        def transfer(**kwargs):
+            self.publish(session="other")
+            return self.entry["checkout"]
+        with patch("simulators.checkout_identity", side_effect=transfer), patch("time.time", return_value=100), \
+                patch("subprocess.Popen", side_effect=AssertionError("started after transfer")):
+            self.assertEqual(device_time.run("A", ["xcrun", "simctl", "uninstall", "A", "app"]), 75)
+
+    def test_dedicated_device_ignores_unrelated_platform_holder(self):
+        import command_lease
+        self.publish(root="/other", session="other")
+        with patch("command_lease.setting", return_value="off"):
+            args = ["xcrun", "simctl", "uninstall", "A", "app"]
+            self.assertIsNone(command_lease.guard("A", args))
+            (self.root / "simulators.json").write_text('{"A":{}}')
+            with self.assertRaises(command_lease.Lost):
+                command_lease.guard("A", args)
+
+    def test_multiple_erase_operands_never_launch(self):
+        with patch("subprocess.Popen", side_effect=AssertionError("unexpected erase")):
+            self.assertEqual(device_time.run("A", ["xcrun", "simctl", "erase", "A", "B"]), 75)
 
     def test_simctl_option_values_are_not_devices(self):
         import command_lease
