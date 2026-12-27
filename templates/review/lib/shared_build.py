@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess as sp
 import sys
+import tempfile
 
 LIB = Path(__file__).resolve().parent
 TASK = Path(".review/current-task.json")
@@ -243,7 +244,56 @@ def combine(folders, expected=None):
         TASK.unlink()
         raise
     print("Run land.sh, autotests.sh and review.sh on this candidate only. Check each member."
-          " Merge the whole PR. Keep review repairs here. Never use a group pass for a subset.")
+          " Keep one PR or verify the entire stack before delivery. Never use a group pass for a subset.")
+
+
+def verify_stack(number, target):
+    """Match each pinned PR head with the exact prefix of the shared candidate."""
+    here = Path.cwd()
+    group = json.loads(TASK.read_text())
+    base, members = group["base"], group["members"]
+    stack = json.load(sys.stdin)
+    require(stack["open"] and str(stack["number"]) == number, "Expected the open GitHub stack")
+    heads = []
+    branches = {target}
+    for pr in stack["pull_requests"]:
+        if pr["state"] != "open":
+            continue
+        start, end = pr["base"], pr["head"]
+        require(start["ref"] == target and start["sha"] == (heads[-1] if heads else base),
+                "A PR no longer targets its expected predecessor")
+        require(start["repo"]["id"] and start["repo"]["id"] == end["repo"]["id"]
+                and end["ref"] not in branches, "Unexpected PR source")
+        target = end["ref"]
+        branches.add(target)
+        heads.append(end["sha"])
+    require(len(heads) == len(members) >= 2 and len(set(heads)) == len(heads),
+            "Supply one distinct PR head per task in build order")
+    require(not git(here, "status", "--porcelain") and ref(here, "merge-base", base, "HEAD") == base,
+            "Commit the shared candidate and keep its worktree clean")
+    previous = base
+    prefix = []
+    with tempfile.TemporaryDirectory() as scratch:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(scratch) / "index"))
+        for item, head in zip(members, heads):
+            require(len(head) == len(base) and all(c in "0123456789abcdef" for c in head),
+                    "Use full commit IDs from the PRs")
+            require(ref(here, "merge-base", previous, head) == previous and previous != head,
+                    "PR heads do not form a stack")
+            # Routing stores only owned paths. Rebuild from the complete source snapshots.
+            names = git(here, "diff", "--no-renames", "--name-only", "-z", base, item["tree"])
+            prefix.append(dict(item, paths=list(map(os.fsdecode, names.split(b"\0")[:-1]))))
+            delta = combined_patch(here, base, prefix)
+            sp.run(["git", "read-tree", base], env=env, check=True)
+            sp.run(["git", "apply", "--cached"], input=delta, env=env, check=True)
+            tree = sp.check_output(["git", "write-tree"], env=env, text=True).strip()
+            require(tree == ref(here, "rev-parse", head + "^{tree}"),
+                    "Unexpected changes at " + item["branch"])
+            require(tree != ref(here, "rev-parse", previous + "^{tree}"), "Empty PR in stack")
+            previous = head
+    require(tree == ref(here, "rev-parse", "HEAD^{tree}"), "Stack differs from the shared candidate")
+    print("GitHub stack", number, "matches tree", tree, "at", previous, "from", base)
+    print("Share the device result only for this complete stack. Keep each PR's review and gates.")
 
 
 def route(key):
@@ -261,6 +311,8 @@ if __name__ == "__main__":
     try:
         if sys.argv[1] == "combine":
             combine(sys.argv[2:])
+        elif sys.argv[1] == "verify-stack":
+            verify_stack(sys.argv[2], sys.argv[3])
         elif sys.argv[1] == "without":
             require(len(sys.argv) >= 4, "Use batch.sh without <group-worktree> <task-id> ...")
             without(sys.argv[2], sys.argv[3:])

@@ -8,6 +8,13 @@ LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 names_next_step
 
 case "${1:-}" in
+  verify-stack)
+    [[ $# == 2 && ${2:-} =~ ^[1-9][0-9]*$ ]] || { echo "Use batch.sh verify-stack <stack-number>" >&2; exit 1; }
+    remote=$(resolve_remote .review/land.conf)
+    base=$(resolve_base_branch .review/land.conf "$remote")
+    repository=$(remote_repository "$remote")
+    gh_repo_api "$repository" "stacks/$2" | python3 -B "$LIB_DIR/shared_build.py" verify-stack "$2" "$base"
+    exit 0 ;;
   combine|route|without) exec python3 -B "$LIB_DIR/shared_build.py" "$@" ;;
 esac
 
