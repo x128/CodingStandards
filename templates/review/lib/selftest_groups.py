@@ -146,7 +146,7 @@ def run(group, parent, cache, environment):
         env = dict(selftest_context.worker_environment(), TMPDIR=str(scratch.resolve()),
                    HOME=str(home), CLAUDE_CONFIG_DIR=str(claude), GIT_CONFIG_NOSYSTEM="1")
         with subprocess.Popen(["bash", root / "run-group", work], cwd=work,
-                              env=env, start_new_session=True) as result:
+                              env=env, umask=0o022, start_new_session=True) as result:
             while result.poll() is None:
                 if STOP.wait(0.2):
                     try:
