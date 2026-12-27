@@ -159,6 +159,35 @@ class Commands(unittest.TestCase):
                 simulators.manual_session()
             self.assertGreater(ps.call_args.kwargs["timeout"], 0)
 
+    def test_running_stub_loses_reservation(self):
+        import command_lease
+        import shutil
+        # A local executable updates only its synthetic reservation. No real device
+        # executable is in the timer's search path.
+        fake = self.root / "xcrun"
+        fake.write_text("#!" + sys.executable + "\n" + """
+import json, os, time
+from pathlib import Path
+holder = Path(os.environ["DEVICE_LOCK_DIR"]) / 'ios.lock/holder'
+data = json.loads(holder.read_text())
+data.update(session="new session", since=data["since"] + 1)
+other = holder.with_suffix('.next')
+other.write_text(json.dumps(data))
+other.replace(holder)
+time.sleep(4)
+holder.with_suffix('.late').touch()
+""")
+        fake.chmod(0o700)
+        self.publish(until=9999999999)
+        with patch("simulators.checkout_identity", return_value=self.entry["checkout"]), \
+                patch.dict(os.environ, PATH=str(self.root), DEVICE_COMMAND_TIMEOUT="3"):
+            self.assertEqual(shutil.which("xcrun"), str(fake))
+            args = ["xcrun", "simctl", "uninstall", "A", "example.test"]
+            self.assertEqual(device_time.run("A", args), 75)
+            self.assertFalse(self.holder.with_suffix(".late").exists())
+            with self.assertRaises(command_lease.Lost):
+                command_lease.guard("A", args)
+
     def test_inventory_and_normal_failure(self):
         with patch("subprocess.Popen") as start:
             start.return_value.wait.return_value = 1
