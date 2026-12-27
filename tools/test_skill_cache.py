@@ -4,6 +4,7 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -33,11 +34,15 @@ class Discovery(unittest.TestCase):
             return text
 
         (root / "fixture").mkdir()
+        workers = Path(__file__).with_name("check_workers.py")
+        if workers.is_file():
+            (root / "tools").mkdir()
+            shutil.copy2(workers, root / "tools")
         report = root / "report"
         report.write_text("unchanged")
         with contextlib.ExitStack() as edits:
             enter = edits.enter_context
-            enter(patch.dict(os.environ, SELFTEST_COPY=str(root), SELFTEST_PASS=str(root / "sample")))
+            enter(patch.dict(os.environ, HOME=str(root), SELFTEST_COPY=str(root), SELFTEST_PASS=str(root / "sample")))
             if provider is None:
                 os.environ.pop("EVAL_PROVIDER", None)
             else:
