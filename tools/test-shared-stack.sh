@@ -8,7 +8,14 @@ mkdir "$WORK/shared"
 cd "$WORK/shared"
 git init -q
 mkdir .review
-echo LANDING=off >.review/land.conf
+# Repeat with --pr to exercise the temporary build in a project requiring PRs.
+case ${1:-} in
+  --pr) echo LANDING=pr ;;
+  "") echo LANDING=off ;;
+  *) exit 2 ;;
+esac >.review/land.conf
+# The fixture writes only a tiny XML report and uses no SDK or device.
+echo MIN_FREE_GB=1 >>.review/land.conf
 export DEVICE_LOCK_DIR="$WORK/locks"
 cat >.review/gates.sh <<'GATES'
 #!/bin/bash
@@ -48,7 +55,17 @@ git worktree add -q -b task/prefix ../prefix "$base"
 second=$(git commit-tree "$(git -C ../prefix write-tree)" -p "$first" -m B)
 last=$(git commit-tree HEAD^{tree} -p "$second" -m C)
 bad=$(git commit-tree HEAD^{tree} -p "$wrong" -m C)
+if [ "${1:-}" = --pr ]; then
+  # The exception for the temporary group must never apply to a single task.
+  if (cd ../A && "$LIB_DIR/autotests.sh" --base "$base" --task-file .review/current-task.json) \
+      >"$WORK/refusal" 2>&1; then exit 1;fi
+  grep -Fq 'at LANDING=pr' "$WORK/refusal" || { cat "$WORK/refusal" >&2; exit 1; }
+fi
 "$LIB_DIR/autotests.sh" --base "$base" --task-file .review/current-task.json
+if [ "${1:-}" = --pr ]; then
+  jq -e '.end=="passed" and .pr_url==null' .review/runs/*/meta.json
+  exit 0
+fi
 if E2E_EXTENT='{"extent":"whole","required":[{"id":"A"}]}' \
   "$LIB_DIR/e2e-gate.sh" run .review/runs/no-base trio >"$WORK/no-base" 2>&1; then exit 1;fi
 grep -Fq 'comparison base' "$WORK/no-base"
@@ -66,7 +83,8 @@ def part($ref;$sha): {$ref,$sha,repo:{id:1}};
 def pr($from;$to): {state:"open",base:$from,head:$to};
 {number:1,open:true,pull_requests:[
 pr(part("main";$base);part("A";$a)),pr(part("A";$a);part("B";$b)),pr(part("B";$b);part("C";$c))]}' >"$WORK/expected"
-for change in '.open=false' '.pull_requests[1].base.ref="main"' '.pull_requests[2].head.repo.id=2' 'del(.pull_requests[2])'; do
+for change in '.open=false' '.pull_requests[1].base.ref="main"' '.pull_requests[2].head.repo.id=2' \
+  '.pull_requests[1] |= (.base.repo.id=3 | .head.repo.id=3)' 'del(.pull_requests[2])'; do
   jq "$change" "$WORK/expected" >"$WORK/stack"
   if "$LIB_DIR/batch.sh" verify-stack 1;then exit 1;fi
 done
@@ -80,6 +98,34 @@ mv "${meta[0]}" "$WORK/hidden"
 if "$LIB_DIR/batch.sh" verify-stack 1; then echo "accepted an untested stack";exit 1;fi
 mv "$WORK/hidden" "${meta[0]}"
 "$LIB_DIR/batch.sh" verify-stack 1
+# The middle PR runs its own fast gates and refers to the tested stack for device results.
+for id in A B C; do
+  git -C "../$id" branch -m "source/$id"
+done
+git worktree add -q -b task/B ../memberB "$second"
+cp ../B/.review/current-task.json ../memberB/.review/
+jq '.pull_requests |= (to_entries | map(.key as $k | .value | .number=($k+1)
+    | .head.ref=("task/"+.head.ref) | if $k>0 then .base.ref=("task/"+.base.ref) else . end))' \
+  "$WORK/expected" >"$WORK/numbered"
+cp "$WORK/numbered" "$WORK/stack"
+(
+  cd -P ../memberB
+  "$LIB_DIR/autotests.sh" --base "$first" --task-file .review/current-task.json \
+    --shared-stack 1 "$WORK/shared"
+  . "$LIB_DIR/common.sh"
+  test "$(stack_target B main)" = task/A
+  test "$(stack_target A main)" = main
+  runs=(.review/runs/*)
+  test "${#runs[@]}" = 1
+  jq -e '.status=="shared" and .task=="B" and .shared_build.index==1' "${runs[0]}/e2e.json"
+  check_member() { autotests_lack "${runs[0]}" "$PWD/.review/current-task.json" "$first"; }
+  test -z "$(check_member)"
+  jq '.pull_requests[1].number=42' "$WORK/numbered" >"$WORK/stack"
+  [[ "$(check_member)" == *"shared run or stack changed"* ]]
+  if stack_target B main; then exit 1;fi
+  cp "$WORK/numbered" "$WORK/stack"
+  test -z "$(check_member)"
+)
 # Membership is outside the Git tree. The same bytes must not cover other tasks.
 . "$LIB_DIR/common.sh"
 task="$PWD/.review/current-task.json"

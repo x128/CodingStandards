@@ -8,7 +8,7 @@
 # never whether they count.
 #
 # Usage, from your project root:
-#   autotests.sh [--base <ref>] [--task-file <task.json>]
+#   autotests.sh [--base <ref>] [--task-file <task.json>] [--shared-stack <number> <group>]
 #                [--past-limit [--because <why>]] [--again] [--dry-run]
 #
 # The work is the one review.sh reviews with the same --base, --task-file and --dry-run: the
@@ -203,7 +203,7 @@ fi
 GATES_SCRIPT="$(git hash-object "$REVIEW_DIR/gates.sh")" || exit 1
 PATHS="$(read_conf "$REVIEW_DIR/land.conf" E2E_PATHS "")"
 REPEAT=""
-if [ -n "$TASK_ID" ] && [ "$AGAIN" = false ]; then
+if [ -n "$TASK_ID" ] && [ "$AGAIN" = false ] && [ -z "$SHARED_STACK" ]; then
   REPEAT="$(autotests_run_of "$TASK_ID")"
   [ "$REPEAT" = "$(jq -r '.[-1].run // ""' <<<"$RUNS")" ] || REPEAT=""
 fi
@@ -217,7 +217,7 @@ if [ -n "$REPEAT" ]; then
 fi
 if [ -n "$REPEAT" ]; then
   case "$(jq -r '.status // ""' "$(run_e2e_record "$REPEAT")" 2>/dev/null)" in
-    pass | unreached | '') REPEAT="" ;;
+    pass | shared | unreached | '') REPEAT="" ;;
   esac
 fi
 
@@ -478,6 +478,17 @@ fi
 # few tests the work changed and those that failed last run apart, where the harness can run
 # chosen ones (e2e-gate.sh chosen): red, the work goes back at once. The area holds them all.
 STAGE=e2e
+if [ -n "$SHARED_STACK" ]; then
+  proof=$(shared_result "$SHARED_ROOT" "$SHARED_STACK" "$TASK_FILE" "$DIFF_FROM_COMMIT") || {
+    echo "The shared run does not cover this task, base and stack." >&2
+    exit 1
+  }
+  printf '%s\n' "$proof" >"$RUN_DIR/e2e.json" || exit 1
+  [ -z "$(why_not run_e2e_checked_now "$RUN_DIR")" ] || exit 1
+  echo "Device tests verified on the complete stack $SHARED_STACK."
+  END=passed
+  exit 0
+fi
 if [ "$E2E_REACHED" = false ]; then
   "$LIB_DIR/e2e-gate.sh" unreached "$RUN_DIR" "$TASK_ID"
   e2e_came_to $? "$RUN_DIR"

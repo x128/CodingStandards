@@ -9,11 +9,14 @@ names_next_step
 
 case "${1:-}" in
   verify-stack)
-    [[ $# == 2 && ${2:-} =~ ^[1-9][0-9]*$ ]] || { echo "Use batch.sh verify-stack <stack-number>" >&2; exit 1; }
+    [[ ( $# == 2 || ( $# == 4 && $3 == --member && -d $4 ) ) && ${2:-} =~ ^[1-9][0-9]*$ ]] || {
+      echo "Use batch.sh verify-stack <stack-number> [--member <worktree>]" >&2; exit 1
+    }
     remote=$(resolve_remote .review/land.conf)
     base=$(resolve_base_branch .review/land.conf "$remote")
     repository=$(remote_repository "$remote")
-    gh_repo_api "$repository" "stacks/$2" | python3 -B "$LIB_DIR/shared_build.py" verify-stack "$2" "$base"
+    identity=$(gh_repo_api "$repository" "stacks/$2" |
+      python3 -B "$LIB_DIR/shared_build.py" verify-stack "$2" "$base" "${@:4}")
     task=$(abspath .review/current-task.json)
     group=$(jq -er '.id' "$task")
     from=$(jq -er '.base' "$task")
@@ -23,7 +26,17 @@ case "${1:-}" in
       echo "Cannot share tests for $group: $lack. Run autotests.sh on the group." >&2
       exit 1
     fi
-    echo "Shared checks passed in $run for the complete stack. Keep each PR's review and gates."
+    if [ "$#" = 4 ]; then
+      record=$(run_e2e_record "$run")
+      jq -ce --argjson member "$identity" --arg repository "$repository" \
+        --arg run "$record" --arg proof "$(git hash-object "$record")" '
+        select(.status=="pass" and .shared_build==null and (.extent.required | type=="array"))
+        | {status:"shared",task:$member.task,platforms,harness,marks,
+           shared_build:($member + {repository:$repository,run:$run,proof:$proof})}' "$record"
+    else
+      echo "$identity"
+      echo "Shared checks passed in $run for the complete stack. Keep each PR's review and gates."
+    fi
     exit 0 ;;
   combine|route|without) exec python3 -B "$LIB_DIR/shared_build.py" "$@" ;;
 esac

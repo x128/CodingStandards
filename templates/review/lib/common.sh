@@ -3288,9 +3288,57 @@ run_reviewed_this_tree() {
 #    A change that reached none of E2E_PATHS ran no test (e2e-gate.sh unreached): its record
 #    holds while the tree and E2E_PATHS are as the review found them. So does the record of a
 #    pass that was kept, since only documents had changed after it (`kept`, e2e-gate.sh).
+# Read through the same repository's checked-out helper. Never execute a helper
+# from the path supplied by a test record, or let a group refer to another group.
+# Only an existing stack can change a PR's comparison base. Never use a saved ref alone.
+stack_target() (
+  local id=$1 default=$2 root=${3:-} number=${4:-} run record="" proof
+  if [ -z "$number" ]; then
+    run=$(autotests_run_of "$id") || run=""
+    if [ -z "$run" ] || ! jq -e '.status == "shared"' "$(run_e2e_record "$run")" >/dev/null 2>&1; then
+      printf '%s' "$default"
+      return 0
+    fi
+    record=$(run_e2e_record "$run")
+    root=$(jq -er .shared_build.group "$record") || return 1
+    number=$(jq -er .shared_build.stack "$record") || return 1
+  fi
+  proof=$(shared_result "$root" "$number" "$(pwd -P)/.review/current-task.json") || return 1
+  if [ -n "${record:-}" ]; then
+    jq -e --argjson now "$proof" '. == $now' "$record" >/dev/null || return 1
+  fi
+  jq -er --arg task "$id" 'select(.task == $task) | .shared_build.target' <<<"$proof"
+)
+shared_result() (
+  local root=$1 number=$2 member task=$3 from=${4:-} proof remote repo
+  [ "$#" = 3 ] || [[ "$from" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || return 1
+  member=$(pwd -P)
+  [ -d "$root" ] && [ "$root" != "$member" ] &&
+    [ "$task" = "$member/.review/current-task.json" ] &&
+    [ "$(git rev-parse --path-format=absolute --git-common-dir)" = \
+      "$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)" ] &&
+    [ -z "${VERIFYING_GROUP:-}" ] || return 1
+  export VERIFYING_GROUP=yes
+  proof=$(cd "$root" && "$LIB_DIR/batch.sh" verify-stack "$number" --member "$member") || return 1
+  remote=$(resolve_remote .review/land.conf) || return 1
+  repo=$(remote_repository "$remote") || return 1
+  jq -ce --arg from "$from" --arg repo "$repo" --argjson need "$(platforms | jq -R . | jq -sc .)" '
+    select(.shared_build.repository == $repo and ($from == "" or .shared_build.start == $from)
+           and (($need - .platforms) | length == 0))' <<<"$proof"
+)
 run_e2e_passed() {
   local run="$1" fingerprint="$2" platforms_now record
   record="$(run_e2e_record "$run")"
+  if jq -e '.status == "shared"' "$record" >/dev/null 2>&1; then
+    local proof
+    proof=$(shared_result "$(jq -er .shared_build.group "$record")" \
+      "$(jq -er .shared_build.stack "$record")" "$(jq -er .task_file "$run/meta.json")" \
+      "$(jq -er .diff_from "$run/meta.json")") &&
+      jq -e --argjson now "$proof" '. == $now' "$record" >/dev/null ||
+      refuse 3 "the shared run or stack changed; check the complete group again"
+    run_e2e_checked_now "$run"
+    return 0
+  fi
   if jq -e '.status == "unreached"' "$record" >/dev/null 2>&1; then
     jq -e --arg fingerprint "$fingerprint" \
       --arg paths "$(read_conf .review/land.conf E2E_PATHS "")" \

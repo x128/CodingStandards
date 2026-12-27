@@ -69,15 +69,16 @@ Use scripts in `CodingStandards/templates/review/lib/`.
    Share the device run across ready tasks. Stage each on `task/<id>`. From their base run
    `batch.sh copy task/<group-id>`, then `batch.sh combine <worktree> ...` there in dependency
    order. Keep separate PRs in a GitHub Stack on the same base, each targeting its predecessor.
-   After checking the committed candidate and before merging, fetch the PR heads and run
-   `batch.sh verify-stack <stack-number>` there. Share its device result only across the complete
-   verified stack. Keep each PR's review and merge checks. Recheck after any head or base changes.
-   For a single joint PR check each member too. On failure run `batch.sh route <case-id-or-path>`,
-   test suspects alone and together, fix at source and rebuild. For a known minor fix, file a
-   follow-up. For a critical fault return the responsible work. In a fresh copy from the same base
-   run `batch.sh without <group-worktree> <task-id> ...`. Check the remaining tasks together, or a
-   lone task in its own copy. Recheck affected cases and interactions. Merge only what passed on the
-   resulting tree.
+   Commit the combined tree once. Run `autotests.sh --base <base-sha>` there, fetch the PR heads,
+   then run `batch.sh verify-stack <number>`. In each PR run
+   `autotests.sh --shared-stack <number> <group-worktree>`. Pass
+   `--task-file .review/current-task.json` to both autotest commands. Review each PR. Recheck the
+   stack after any head or base changes. For a single joint PR check each member too. On failure run
+   `batch.sh route <case-id-or-path>`, test suspects alone and together, fix at source and rebuild.
+   For a known minor fix, file a follow-up. For a critical fault return the responsible work. In a
+   fresh copy from the same base run `batch.sh without <group-worktree> <task-id> ...`. Check the
+   remaining tasks together, or a lone task in its own copy. Recheck affected cases and
+   interactions. Merge only what passed on the resulting tree.
 3. **Publish** via `land.sh --task-file .review/current-task.json` (scope, build, fast gates, commit
    on `task/<id>`, push, PR).
 4. **Autotests** via `autotests.sh --task-file .review/current-task.json`. Test changes end to end

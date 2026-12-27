@@ -154,6 +154,9 @@ say_after_merge_unsettled "$CONFIG"
 CURRENT_FINGERPRINT="$(tree_fingerprint)"
 if [ -n "$RUN_DIR" ]; then
   run_is_complete "$RUN_DIR"
+  if jq -e '.status=="shared"' "$(run_e2e_record "$RUN_DIR")" >/dev/null; then
+    refuse 3 "shared device coverage is for delivery of the complete stack only"
+  fi
   if batch_repair "$RUN_DIR" "$TASK_FILE" "$CURRENT_FINGERPRINT" "$(git rev-parse HEAD)"; then
     REVIEWED=$(jq -er .tree_fingerprint "$RUN_DIR/meta.json") || exit 1
     run_reviewed_this_tree "$RUN_DIR" "$TASK_FILE" "$REVIEWED"

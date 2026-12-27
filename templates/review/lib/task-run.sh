@@ -18,6 +18,8 @@ BECAUSE=""
 BECAUSE_GIVEN=false
 AGAIN=false
 DRY_RUN=false
+SHARED_ROOT=""
+SHARED_STACK=""
 
 while [ $# -gt 0 ]; do
   case "$SCRIPT:$1" in
@@ -26,6 +28,13 @@ while [ $# -gt 0 ]; do
     *:--task-file) require_value "--task-file" $#; TASK_FILE="$2"; shift 2 ;;
     *:--past-limit) PAST_LIMIT=true; shift ;;
     *:--because) require_value "--because" $#; BECAUSE_GIVEN=true; BECAUSE="$2"; shift 2 ;;
+    autotests.sh:--shared-stack)
+      [[ $# -ge 3 && $2 =~ ^[1-9][0-9]*$ && -d $3 ]] || {
+        echo "Use --shared-stack <number> <group-worktree>" >&2; exit 1
+      }
+      SHARED_STACK=$2
+      SHARED_ROOT=$(abspath "$3") || exit 1
+      shift 3 ;;
     autotests.sh:--again) AGAIN=true; shift ;;
     *:--dry-run) DRY_RUN=true; shift ;;
     *) echo "unknown argument: $1" >&2; exit 1 ;;
@@ -36,6 +45,10 @@ done
 # the blanks around it, so one made of blanks is none.
 BECAUSE="${BECAUSE#"${BECAUSE%%[![:space:]]*}"}"
 BECAUSE="${BECAUSE%"${BECAUSE##*[![:space:]]}"}"
+if [ -n "$SHARED_STACK" ] && [ "$AGAIN" = true ]; then
+  echo "To repeat device tests, run --again on the group before sharing its new result." >&2
+  exit 1
+fi
 if [ "$PAST_LIMIT" = false ]; then
   [ "$BECAUSE_GIVEN" = false ] || { echo "--because goes with --past-limit" >&2; exit 1; }
 fi
@@ -495,7 +508,15 @@ PR_URL=""
 MERGE_BASE=""
 OFFLINE=""
 REMOTE_SILENT=0
-if landing_opens_pull_request "$LANDING" && [ "$DRY_RUN" = false ]; then
+# A temporary group has no PR. Its run is usable only through verify-stack on every member.
+if landing_opens_pull_request "$LANDING" && [ "$SCRIPT" = autotests.sh ] && [ -n "$BASE" ] && [ -z "$SHARED_STACK" ] &&
+   [ "$TASK_FILE" = "$PROJECT_ROOT/.review/current-task.json" ] &&
+   jq -e --arg base "$BASE" '.base == $base and (.members | type == "array" and length > 1)' \
+     "$TASK_FILE" >/dev/null 2>&1; then
+  [ "$(current_branch)" = "task/$TASK_ID" ] && [ -z "$(git status --porcelain)" ] &&
+    [ "$(git rev-parse --verify HEAD^)" = "$BASE" ] ||
+    pr_refuse "check the clean, committed group on its recorded base"
+elif landing_opens_pull_request "$LANDING" && [ "$DRY_RUN" = false ]; then
   [ -n "$TASK_ID" ] || \
     pr_refuse "at LANDING=$LANDING the run is of the task's pull request: --task-file"
   [ -z "$BASE" ] || \
@@ -519,6 +540,10 @@ if landing_opens_pull_request "$LANDING" && [ "$DRY_RUN" = false ]; then
           fi ;;
       *) pr_refuse "$PROBLEM" ;;
     esac
+  fi
+  if [ -n "$SHARED_STACK" ] || [ "$SCRIPT" = review.sh ]; then
+    BASE_BRANCH=$(stack_target "$TASK_ID" "$BASE_BRANCH" "$SHARED_ROOT" "$SHARED_STACK") ||
+      pr_refuse "the shared run no longer identifies this PR and its base"
   fi
   BRANCH="$(current_branch)"
   [ -n "$BRANCH" ] || pr_refuse "HEAD is detached — there is no pull request to look at"
@@ -552,7 +577,7 @@ if [ -n "$OFFLINE" ]; then
   echo "── $OFFLINE gives no answer: going on here, from $BASE_BRANCH as last fetched "\
 "($(git rev-parse --short "refs/remotes/$REMOTE/$BASE_BRANCH")); the run is posted when it "\
 "answers (publish.sh alone)"
-elif landing_opens_pull_request "$LANDING" && [ "$DRY_RUN" = false ]; then
+elif [ -z "$BASE" ] && landing_opens_pull_request "$LANDING" && [ "$DRY_RUN" = false ]; then
   PR_URL="$(printf '%s' "$PULL_REQUEST" | jq -r '.url // ""')"
   PR_HEAD="$(printf '%s' "$PULL_REQUEST" | jq -r '.headRefOid // ""')"
   case "$(printf '%s' "$PULL_REQUEST" | jq -r '.state // ""')" in

@@ -247,7 +247,7 @@ def combine(folders, expected=None):
           " Keep one PR or verify the entire stack before delivery. Never use a group pass for a subset.")
 
 
-def verify_stack(number, target):
+def verify_stack(number, target, folder=None):
     """Match each pinned PR head with the exact prefix of the shared candidate."""
     here = Path.cwd()
     group = json.loads(TASK.read_text())
@@ -256,13 +256,16 @@ def verify_stack(number, target):
     require(stack["open"] and str(stack["number"]) == number, "Expected the open GitHub stack")
     heads = []
     branches = {target}
+    repo_id = None
     for pr in stack["pull_requests"]:
         if pr["state"] != "open":
             continue
         start, end = pr["base"], pr["head"]
         require(start["ref"] == target and start["sha"] == (heads[-1] if heads else base),
                 "A PR no longer targets its expected predecessor")
-        require(start["repo"]["id"] and start["repo"]["id"] == end["repo"]["id"]
+        if repo_id is None:
+            repo_id = start["repo"]["id"]
+        require(repo_id and repo_id == start["repo"]["id"] == end["repo"]["id"]
                 and end["ref"] not in branches, "Unexpected PR source")
         target = end["ref"]
         branches.add(target)
@@ -292,7 +295,30 @@ def verify_stack(number, target):
             require(tree != ref(here, "rev-parse", previous + "^{tree}"), "Empty PR in stack")
             previous = head
     require(tree == ref(here, "rev-parse", "HEAD^{tree}"), "Stack differs from the shared candidate")
-    print("GitHub stack", number, "matches tree", tree, "at", previous, "from", base)
+    if folder is None:
+        print("GitHub stack", number, "matches tree", tree, "at", previous, "from", base)
+        return
+    folder = Path(folder).resolve()
+    require(repository(folder) == repository(here) and not git(folder, "status", "--porcelain"),
+            "Use a clean member of this repository")
+    prs = [pr for pr in stack["pull_requests"] if pr["state"] == "open"]
+    branch = ref(folder, "branch", "--show-current")
+    numbers = [pr["number"] for pr in prs]
+    require(len(set(numbers)) == len(prs) and all(type(n) is int and n > 0 for n in numbers),
+            "Expected distinct pull requests")
+    for item, pr in zip(members, prs):
+        require(item["branch"] == "task/" + item["task"]["id"] == pr["head"]["ref"],
+                "PR branch does not match its task")
+    require(branch in [m["branch"] for m in members], "Branch is outside the group")
+    index = [m["branch"] for m in members].index(branch)
+    task = json.loads((folder / TASK).read_text())
+    require(task == members[index]["task"] and ref(folder, "rev-parse", "HEAD") == heads[index],
+            "Task or local revision changed since the group was assembled")
+    check_history(folder, task["id"])
+    print(json.dumps(dict(group=str(here), group_head=ref(here, "rev-parse", "HEAD"),
+                          stack=number, base=base, heads=heads, numbers=numbers, index=index,
+                          task=task["id"], target=prs[index]["base"]["ref"],
+                          start=prs[index]["base"]["sha"])))
 
 
 def route(key):
@@ -311,7 +337,7 @@ if __name__ == "__main__":
         if sys.argv[1] == "combine":
             combine(sys.argv[2:])
         elif sys.argv[1] == "verify-stack":
-            verify_stack(sys.argv[2], sys.argv[3])
+            verify_stack(*sys.argv[2:])
         elif sys.argv[1] == "without":
             require(len(sys.argv) >= 4, "Use batch.sh without <group-worktree> <task-id> ...")
             without(sys.argv[2], sys.argv[3:])

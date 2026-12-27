@@ -177,6 +177,9 @@ TASK_COMMIT="$(git rev-list -1 --no-merges --first-parent HEAD)"
 
 HEAD_COMMIT="$(git rev-parse HEAD)"
 
+if [ "$MODE" = check ]; then
+  BASE=$(stack_target "$TASK_ID" "$BASE") || refuse "the stack changed; verify its members again"
+fi
 # What the merge would take is measured against the base branch as it is now.
 if [ "$LANDING" = "merge" ] || [ "$MODE" != publish ]; then
   git fetch -q "$REMOTE" "+refs/heads/$BASE:refs/remotes/$REMOTE/$BASE" || remote_waits || \
@@ -550,6 +553,9 @@ jq -e --arg url "$PR_URL" '.pr_url == $url' "$RUN/pr-review.json" >/dev/null 2>&
   refuse M1 "$(basename "$RUN") is not posted on $PR_URL — publish.sh alone sends it, with "\
 "everything owed, in order"
 run_e2e_passed "$RUN" "$REVIEWED"
+if [ "$MODE" = merge ] && jq -e '.status=="shared"' "$(run_e2e_record "$RUN")" >/dev/null; then
+  refuse M1 "merge the verified stack together; its device run cannot qualify one PR alone"
+fi
 TRACKER_AT_REVIEW="$(git hash-object TASK_TRACKER.md 2>/dev/null || echo missing)"
 if [ "$REPAIRED" = yes ]; then
   transfers_still_open "$RUN" || refuse M3 "an earlier transfer changed"
