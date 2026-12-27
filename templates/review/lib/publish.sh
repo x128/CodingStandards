@@ -559,7 +559,7 @@ jq -e --arg url "$PR_URL" '.pr_url == $url' "$RUN/pr-review.json" >/dev/null 2>&
 "everything owed, in order"
 run_e2e_passed "$RUN" "$REVIEWED"
 if [ "$MODE" = merge ] && jq -e '.status=="shared"' "$(run_e2e_record "$RUN")" >/dev/null; then
-  refuse M1 "merge the verified stack together; its device run cannot qualify one PR alone"
+  refuse M1 "use batch.sh merge-stack from the shared build with --through and the last ready PR number"
 fi
 TRACKER_AT_REVIEW="$(git hash-object TASK_TRACKER.md 2>/dev/null || echo missing)"
 if [ "$REPAIRED" = yes ]; then

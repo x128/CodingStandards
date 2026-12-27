@@ -10,7 +10,7 @@ names_next_step
 case "${1:-}" in
   merge-stack)
     # The asynchronous endpoint merges the open stack through its requested head.
-    # Submit only after every member passed its own publish checks on the same group.
+    # Check every member to be delivered against the complete group before submitting.
     checked=$("$LIB_DIR/batch.sh" check-stack "${@:2}")
     repository=$(jq -er '.repository | strings | select(length>0)' <<<"$checked")
     head=$(jq -er '.heads[-1] | strings | select(test("^[a-f0-9]{40}([a-f0-9]{24})?$"))' <<<"$checked")
@@ -36,7 +36,11 @@ case "${1:-}" in
                 echo "Merge reported. Verify PR #$number before recording delivery." >&2; exit 75
               }
         done
-        echo "Stack $2 merged. Reconcile each PR and run the outstanding post-merge checks." ;;
+        if [ "${3:-}" = --through ]; then
+          echo "Stack $2 merged through PR #$top. Refresh the remaining stack before delivery."
+        else
+          echo "Stack $2 merged. Reconcile each PR and run the outstanding post-merge checks."
+        fi ;;
       pending|enqueued)
         echo "Stack $2 is pending or queued. Check the PRs before recording delivery." >&2; exit 75 ;;
       failed) jq -r '.details.message // "Stack merge failed"' <<<"$response" >&2; exit 1 ;;
@@ -44,11 +48,18 @@ case "${1:-}" in
     esac
     exit 0 ;;
   check-stack)
-    [[ $# -ge 4 && $2 =~ ^[1-9][0-9]*$ ]] || {
-      echo "Use batch.sh check-stack <number> <member-worktree> ..." >&2; exit 1
-    }
-    number=$2
-    shift 2
+    number=${2:-}
+    through=null
+    if [[ ${3:-} == --through && ${4:-} =~ ^[1-9][0-9]*$ && $# -ge 5 ]]; then
+      through=$4
+      shift 4
+    elif [[ $# -ge 4 && $3 != --through ]]; then
+      shift 2
+    else
+      echo "Use batch.sh check-stack <number> [--through <last-PR>] <member-worktree> ..." >&2
+      exit 1
+    fi
+    [[ $number =~ ^[1-9][0-9]*$ ]] || exit 1
     group=$(pwd -P)
     complete=""
     index=0
@@ -57,9 +68,11 @@ case "${1:-}" in
       proof=$(cd "$member" && "$LIB_DIR/publish.sh" --check --stack-proof \
         --task-file .review/current-task.json 3>&1 1>&2)
       identity=$(jq -ces --arg group "$group" --arg stack "$number" --argjson count "$#" \
-        --argjson position "$index" '
+        --argjson position "$index" --argjson through "$through" '
           select(length == 1) | .[0] | select(.group == $group and .stack == $stack
-            and .index == $position and (.heads | length) == $count)
+            and .index == $position and (.heads | length) == (.numbers | length)
+            and (if $through == null then (.heads | length) == $count
+                 else .numbers[$count - 1] == $through end))
           | del(.task,.index,.start,.target)' <<<"$proof")
       if [ -n "$complete" ] && [ "$complete" != "$identity" ]; then
         echo "The shared result changed between PR checks." >&2; exit 1
@@ -69,8 +82,9 @@ case "${1:-}" in
     done
     # Re-read the complete stack after the last PR check. A stale local receipt is insufficient.
     live=$("$LIB_DIR/batch.sh" verify-stack "$number" --member "$1")
-    jq -ce --argjson expected "$complete" '
-      .shared_build | del(.task,.index,.start,.target) | select(. == $expected)' <<<"$live"
+    jq -ce --argjson expected "$complete" --argjson count "$#" '
+      .shared_build | del(.task,.index,.start,.target) | select(. == $expected)
+      | .heads = .heads[:$count] | .numbers = .numbers[:$count]' <<<"$live"
     exit 0 ;;
   verify-stack)
     [[ ( $# == 2 || ( $# == 4 && $3 == --member && -d $4 ) ) && ${2:-} =~ ^[1-9][0-9]*$ ]] || {
