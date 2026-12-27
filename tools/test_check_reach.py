@@ -74,6 +74,122 @@ class Repeat(unittest.TestCase):
                 self.assertEqual(cmd.call_args.args[0][-2:], ['--only', 'stops: failed /qa'])
 
 
+    def test_multiple_changes_run_together(self):
+        names = ["stops: a red check", "stops: a red test"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'tools').mkdir()
+            source = SOURCE
+            for fn in ('red_gate', 'red_test'):
+                header = f'def {fn}(world):'
+                source = source.replace(header, header + '\n    print(1)')
+            (root / 'tools/whole-way.py').write_text(source)
+            for name in ('stand-ins', 'check_workers.py', 'faults.py'):
+                (root / 'tools' / name).symlink_to(CHECK.parent / name)
+            (root / 'templates').symlink_to(CHECK.parents[1] / 'templates')
+            gate = ways['gate']
+            with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=lambda *_: []), \
+                    patch('subprocess.run') as cmd:
+                cmd.return_value.returncode = 0
+                self.assertFalse(gate(str(root)))
+                self.assertEqual(cmd.call_count, 1)
+                self.assertEqual(cmd.call_args.args[0][4:], ['--only', names[0], '--only', names[1]])
+            main = ways['main']
+            with patch.dict(main.__globals__, try_all=lambda _, selected, quick: self.assertEqual(
+                    selected, names) or []), patch('sys.argv', cmd.call_args.args[0][1:]):
+                with self.assertRaises(SystemExit) as result:
+                    main()
+                self.assertEqual(result.exception.code, 0)
+
+
+class Resume(unittest.TestCase):
+    def test_only_completed_scenarios_survive_interruption(self):
+        run = ways["try_all"]
+        calls = []
+        def execute(root, folder, name):
+            calls.append(name)
+            if calls == ["a", "b"]:
+                raise InterruptedError
+            return []
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp), \
+                patch.dict(run.__globals__, WAYS={"a": None, "b": None}, try_way=execute), \
+                patch("os.cpu_count", return_value=1):
+            progress = Path(tmp) / "same.partial"
+            with self.assertRaises(InterruptedError):
+                run(tmp, ["a", "b"], progress=progress)
+            self.assertEqual(run(tmp, ["a", "b"], progress=progress), [])
+            self.assertEqual(calls, ["a", "b", "b"])
+            self.assertEqual(run(tmp, ["a", "b"], progress=Path(tmp) / "new.partial"), [])
+            self.assertEqual(calls[-2:], ["a", "b"])
+
+    def test_corrupt_misplaced_and_failed_results_never_pass(self):
+        checked = ways["checked"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'first.partial'
+            args = root, "base faults", "same name"
+            self.assertEqual(checked(*args, lambda: "missed", None), "missed")
+            self.assertIsNone(checked(*args, lambda: None, None))
+            self.assertIsNone(checked(*args, lambda: self.fail("duplicate"), None))
+            record, = root.iterdir()
+            other = Path(tmp) / 'other.partial'
+            other.mkdir()
+            (other / record.name).write_bytes(record.read_bytes())
+            self.assertEqual(checked(other, *args[1:], lambda: "missed", None), "missed")
+            self.assertEqual(checked(root, "candidate faults", args[2], lambda: "new", None), "new")
+            record.write_bytes(record.read_bytes()[:-1])
+            self.assertEqual(checked(*args, lambda: "damaged", None), "damaged")
+
+
+    def test_stack_reuses_only_exact_inputs_and_drops_dirty_progress(self):
+        import stack
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report = root / 'report'
+            report.write_text("pass")
+            attempts = []
+            dirty = False
+
+            def output(*args):
+                if args[1] == "status":
+                    return "dirty" if dirty else ""
+                if args[1] == "rev-parse":
+                    return "." if args[-1] == "--git-common-dir" else args[-1]
+                return "version"
+
+            def launch(command, **kwargs):
+                if command[0] == "tar":
+                    return
+                folder = command[command.index("--progress") + 1]
+                attempts.append(folder)
+                folder.mkdir(exist_ok=True)
+                if len(attempts) == 1:
+                    raise InterruptedError
+                if len(attempts) == 5:
+                    nonlocal dirty
+                    dirty = True
+
+            with patch.object(stack, "ROOT", root), patch.object(stack, "output", output), \
+                    patch("platform.platform", return_value="test"), \
+                    patch("subprocess.check_output", return_value=b""), \
+                    patch("subprocess.run", side_effect=launch):
+                with self.assertRaises(InterruptedError):
+                    stack.gate("tip", report)
+                self.assertTrue(attempts[0].is_dir())
+                stack.gate("tip", report)
+                stack.gate("tip", report)
+                self.assertEqual(len(attempts), 2)
+                self.assertEqual(attempts[0], attempts[1])
+                self.assertFalse(attempts[0].exists())
+                stack.gate("other", report)
+                report.write_text("different report")
+                stack.gate("other", report)
+                with patch.dict(os.environ, LANG="synthetic-locale"), self.assertRaises(SystemExit):
+                    stack.gate("other", report)
+                self.assertEqual(len(set(attempts)), 4)
+                self.assertFalse(attempts[-1].exists())
+
+
 class SharedLimit(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

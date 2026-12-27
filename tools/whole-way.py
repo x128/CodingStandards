@@ -20,7 +20,7 @@ every fault of tools/faults.py on the standards as they were, and sees its own o
 change cannot so weaken what judges it, nor drop a case of the self-test in silence, nor may its
 scripts ask the user in more places.
 
-Usage: tools/whole-way.py [--only <way>] [--full] [--quick] [--standards <folder>]
+Usage: tools/whole-way.py [--only <way>]... [--full] [--quick] [--standards <folder>]
        tools/whole-way.py --prove [--standards <folder>]
        tools/whole-way.py --gate <folder of the changed standards> [--result <result.md>]
 Exit: 0 all hold; 1 one does not
@@ -29,7 +29,9 @@ import argparse
 import ast
 import shlex
 import concurrent.futures
+import hashlib
 import importlib.util
+from pathlib import Path
 import json
 import os
 import re
@@ -1144,17 +1146,38 @@ def check_workers():
     return runpy.run_path(os.path.join(HERE, "check_workers.py"))
 
 
-def try_all(standards, only=None, quick=False):
+def checked(progress, phase, name, job, passed):
+    """Only stack.py supplies a directory bound to both trees, the report and the environment."""
+    if progress is None:
+        return job()
+    root = Path(progress)
+    root.mkdir(exist_ok=True)
+    identity = json.dumps([root.name, phase, name]).encode()
+    record = root / hashlib.sha256(identity).hexdigest()
+    if record.is_file() and record.read_bytes() == identity:
+        print(f"Resuming: {phase} already passed: {name}", flush=True)
+        return passed
+    result = job()
+    if result == passed:
+        with tempfile.NamedTemporaryFile(dir=root, delete=False) as out:
+            out.write(identity)
+        os.replace(out.name, record)
+    return result
+
+
+def try_all(standards, only=None, quick=False, progress=None):
     """Every way, side by side; what does not hold, as (what, why, the output of its steps)."""
     folder = os.path.realpath(tempfile.mkdtemp(prefix="whole-way-"))
     workers = check_workers()
 
-    def run(job, *args):
+    def run(name, job, *args):
         # A fault probe's --only --quick child runs inside its parent's slot.
-        if quick and only is not None and workers["inherited"]():
+        if quick and only and len(only) == 1 and workers["inherited"]():
             return job(*args)
-        with workers["worker"]():
-            return job(*args)
+        def execute():
+            with workers["worker"]():
+                return job(*args)
+        return checked(progress, "base checker", name, execute, [])
 
     def files():
         sample = World(standards, tempfile.mkdtemp(dir=folder))
@@ -1163,11 +1186,11 @@ def try_all(standards, only=None, quick=False):
     try:
         with concurrent.futures.ThreadPoolExecutor(workers["capacity"]()) as pool:
             tries = {}
-            if only in (None, "files"):
-                tries[pool.submit(run, files)] = "files"
+            if only is None or "files" in only:
+                tries[pool.submit(run, "files", files)] = "files"
             for name in WAYS:
-                if only in (None, name):
-                    tries[pool.submit(run, try_way, standards, folder, name)] = name
+                if only is None or name in only:
+                    tries[pool.submit(run, name, try_way, standards, folder, name)] = name
             found = []
             for done in concurrent.futures.as_completed(tries):
                 result = done.result()
@@ -1193,15 +1216,17 @@ def broken(standards, folder, fault):
     return copy
 
 
-def prove(standards, faults, check=os.path.abspath(__file__)):
+def prove(standards, faults, check=os.path.abspath(__file__), progress=None, phase="faults"):
     """The faults that this copy of the check does not see when they are put back."""
     folder = os.path.realpath(tempfile.mkdtemp(prefix="whole-way-faults-"))
 
     workers = check_workers()
 
     def unseen(name):
-        with workers["worker"]() as slot:
-            return probe(name, slot.fileno())
+        def execute():
+            with workers["worker"]() as slot:
+                return probe(name, slot.fileno())
+        return checked(progress, phase, name, execute, None)
 
     def probe(name, fd):
         copy = broken(standards, folder, faults[name])
@@ -1343,14 +1368,14 @@ def changed_ways(previous, candidate, ways):
     return selected or None
 
 
-def gate(change, result=""):
+def gate(change, result="", progress=None):
     """What speaks against the changed standards, for the check that was there before them."""
     here, against = os.path.dirname(HERE), []
     faults = load(os.path.join(HERE, "faults.py"), "mine").FAULTS
     its_faults = load(os.path.join(change, "tools/faults.py"), "its").FAULTS
     its_check = os.path.join(change, "tools/whole-way.py")
     print("── the ways, by the check as it was", flush=True)
-    against += [f"{what}: {why}" for what, why, _ in try_all(change)]
+    against += [f"{what}: {why}" for what, why, _ in try_all(change, None, False, progress)]
     def unchanged(name):
         return (os.path.isfile(os.path.join(here, name))
                 and os.path.isfile(os.path.join(change, name)) and same(here, change, name))
@@ -1370,15 +1395,14 @@ def gate(change, result=""):
             repeat = changed_ways(os.path.join(HERE, "whole-way.py"), its_check, WAYS)
         if repeat:
             print(f"Repeat {len(repeat)} of {len(WAYS)+1} ways: {', '.join(repeat)}", flush=True)
-        for name in repeat or [None]:
-            command = [sys.executable, its_check, "--standards", change]
-            if name is not None:
-                command.extend(["--only", name])
-            if subprocess.run(command).returncode:
-                against.append("the changed check does not pass its own standards")
+        command = [sys.executable, its_check, "--standards", change]
+        for name in repeat or ():
+            command.extend(["--only", name])
+        if checked(progress, "candidate checker", repeat, lambda: subprocess.run(command).returncode, 0):
+            against.append("the changed check does not pass its own standards")
         print("── the faults of before, by the changed check", flush=True)
         against += [f"the changed check does not see: {name}"
-                    for name in prove(here, faults, its_check)]
+                    for name in prove(here, faults, its_check, progress, "base faults")]
     # A fault goes only with its script.
     if gone := sorted(name for name in set(faults) - set(its_faults) if os.path.exists(
             os.path.join(change, "templates/review/lib", faults[name][1]))):
@@ -1388,7 +1412,7 @@ def gate(change, result=""):
         against.append("the self-test has lost cases; the result of the change names each with its "
                        "reason, <case> — <why>: " + "; ".join(silent))
     print("── the faults put back into the changed standards", flush=True)
-    against += [f"a fault is not seen: {name}" for name in prove(change, its_faults, its_check)]
+    against += [f"a fault is not seen: {name}" for name in prove(change, its_faults, its_check, progress, "candidate faults")]
     asks = asks_of_user(change)
     if asks > USER_ASKS:
         against.append(f"the scripts turn to the user in {asks} places, and may in {USER_ASKS}: a "
@@ -1399,12 +1423,13 @@ def gate(change, result=""):
 def main():
     parser = argparse.ArgumentParser(usage=__doc__.split("Usage: ")[1].split("Exit:")[0])
     parser.add_argument("--standards", default=os.path.dirname(HERE))
-    parser.add_argument("--only")
+    parser.add_argument("--only", action="append")
     parser.add_argument("--full", action="store_true")
     parser.add_argument("--quick", action="store_true")
     parser.add_argument("--prove", action="store_true")
     parser.add_argument("--gate")
     parser.add_argument("--result")
+    parser.add_argument("--progress")
     options = parser.parse_args()
     standards = os.path.abspath(options.standards)
     if options.prove:
@@ -1415,11 +1440,12 @@ def main():
         if options.result:
             with open(options.result, encoding="utf-8") as file:
                 result = file.read()
-        against = gate(os.path.abspath(options.gate), result)
+        against = gate(os.path.abspath(options.gate), result, options.progress)
         print("\n".join(f"AGAINST  {line}" for line in against) or "THE WHOLE WAY HOLDS")
         sys.exit(1 if against else 0)
-    if options.only and options.only != "files" and options.only not in WAYS:
-        sys.exit(f"no such way: {options.only}; there are: files, {', '.join(WAYS)}")
+    for name in options.only or ():
+        if name != "files" and name not in WAYS:
+            sys.exit(f"no such way: {name}; there are: files, {', '.join(WAYS)}")
     found = try_all(standards, options.only, options.quick)
     for what, why, log in found:
         print(f"\n{what}\n  {why}")

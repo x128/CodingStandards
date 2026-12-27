@@ -116,12 +116,20 @@ def gate(head, result, expected=None):
             subprocess.run(["tar", "xf", "-", "-C", change], input=archive, check=True)
             snapshot = Path(tmp) / "result.md"
             snapshot.write_bytes(report)
-            subprocess.run([sys.executable, "tools/whole-way.py", "--gate", change, "--result", snapshot],
-                           cwd=ROOT, check=True)
-            unchanged()
+            progress = record.with_suffix(".partial")
+            try:
+                subprocess.run([sys.executable, "tools/whole-way.py", "--gate", change,
+                                "--result", snapshot, "--progress", progress], cwd=ROOT, check=True)
+            finally:
+                try:
+                    unchanged()
+                except BaseException:
+                    shutil.rmtree(progress, ignore_errors=True)
+                    raise
         with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out:
             out.write(digest.encode())
         os.replace(out.name, record)
+        shutil.rmtree(progress, ignore_errors=True)
 
 
 def pull(number, head, branch, previous=None, expected_checks=False):
