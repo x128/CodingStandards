@@ -35,16 +35,24 @@ def pieces():
 
 def sections(parts):
     """Split only at declared project boundaries. Each worker gets its own fixtures."""
+    def require_body(key, body):
+        if not any(line.strip() and not line.lstrip().startswith("#") for line in body.splitlines()):
+            raise ValueError(f"empty self-test section: {key}")
+
+    for name in ("fixtures", "finish"):
+        require_body(name, parts[name])
     jobs = {}
     for group in GROUPS:
         blocks = re.split(r"^# part: (\w+)\n", parts[group], flags=re.M)
         if len(blocks) == 1:
+            require_body(group, blocks[0])
             jobs[group] = blocks[0]
             continue
         for name, body in zip(blocks[1::2], blocks[2::2]):
             key = group + "-" + name
-            if key in jobs or not body.strip():
-                raise ValueError(f"duplicate or empty self-test section: {key}")
+            require_body(key, body)
+            if key in jobs:
+                raise ValueError(f"duplicate self-test section: {key}")
             jobs[key] = blocks[0] + body
     return jobs
 
