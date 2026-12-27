@@ -86,6 +86,20 @@ def combined_patch(folder, base, members):
     names = [name for member in members for name in member["paths"]]
     paths = set(names)
     require(len(paths) == len({p.casefold() for p in paths}), "Case-colliding paths")
+    # Published heads already contain their predecessors. Reapplying each
+    # cumulative diff would turn an intentional later edit into a conflict.
+    if any("stack_after" in m["task"] for m in members):
+        prior = None
+        for item in members:
+            require(item["task"].get("stack_after") == prior, "Check the declared PR order")
+            head = item["head"]
+            require(head != base and ref(folder, "rev-parse", head + "^{tree}") == item["tree"],
+                    "Publish the staged work before combining a declared stack")
+            if prior is not None:
+                require(previous != head and ref(folder, "merge-base", previous, head) == previous,
+                        "A published head does not contain its predecessor")
+            previous, prior = head, item["task"]["id"]
+        return patch(folder, base, members[-1]["tree"])
     if len(paths) == len(names):
         return b"".join(patch(folder, base, m["tree"]) for m in members)
 

@@ -66,26 +66,24 @@ Use scripts in `CodingStandards/templates/review/lib/`.
 2. **Work** within scope. Read requirements and stack checklists first. Ask before widening scope.
    Update requirements and tests with code. Number each point. Mark open choices
    `Decided by: agent`. Record affected uses, shared state and visible risks. Preserve required PRs.
-   Share the device run across compatible tasks. Stage each on `task/<id>`. Before combining,
-   set `stack_after` in each later task file to the preceding task ID. From their base run
-   `batch.sh copy task/<group-id>`, then `batch.sh combine <worktree> ...` there in dependency
-   order. Keep separate PRs in a GitHub Stack on the same base, each targeting its predecessor.
-   Commit the combined tree once. Land each task in order on its predecessor’s published head.
-   Run `autotests.sh --base <base-sha>` on the group, fetch the PR heads,
-   then run `batch.sh verify-stack <number>`. In each PR run
-   `autotests.sh --shared-stack <number> <group-worktree>`. Pass
-   `--task-file .review/current-task.json` to both autotest commands. Review each PR. Recheck the
-   stack after any head or base changes. On failure run
+3. **Publish** via `land.sh --task-file .review/current-task.json` (scope, build, fast gates, commit
+   on `task/<id>`, push, PR). For compatible tasks sharing device checks, publish separate PRs
+   from the bottom up. Base each later task on the preceding published head and set `stack_after`
+   in its task file to that task ID. Create the GitHub Stack and confirm its membership.
+4. **Autotests** via `autotests.sh --task-file .review/current-task.json`. Test changes end to end
+   per affected platform. Restore or replace missing devices. Fix failures and prove fixes. Check
+   possible data loss independently before delivery.
+
+   For a shared run, from the common base run `batch.sh copy task/<group-id>`. In that copy run
+   `batch.sh combine <worktree> ...` in stack order and commit the combined tree. Run autotests
+   once there with `--base <base-sha>`, then `batch.sh verify-stack <number>`. Each PR uses the
+   autotests command **with** `--shared-stack <number> <group-worktree>`. Pass the task file in
+   both places. Recheck after a head or base changes. On failure run
    `batch.sh route <case-id-or-path>`, test suspects alone and together, fix at source and rebuild.
    For a known minor fix, file a follow-up. For a critical fault return the responsible work. In a
    fresh copy from the same base run `batch.sh without <group-worktree> <task-id> ...`. Check the
    remaining tasks together, or a lone task in its own copy. Recheck affected cases and
    interactions. Merge only what passed on the resulting tree.
-3. **Publish** via `land.sh --task-file .review/current-task.json` (scope, build, fast gates, commit
-   on `task/<id>`, push, PR).
-4. **Autotests** via `autotests.sh --task-file .review/current-task.json`. Test changes end to end
-   per affected platform. Restore or replace missing devices. Fix failures and prove fixes. Check
-   possible data loss independently before delivery.
 5. **Review** via `review.sh --task-file .review/current-task.json` after green tests.
 6. **Resolve findings.** Relay the handoff verbatim. Reproduce accepted defects with a focused test,
    fix and retest. For a faulty test, test that test independently. Name extra files with `--also`.
