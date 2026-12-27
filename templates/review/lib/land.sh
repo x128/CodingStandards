@@ -793,6 +793,7 @@ fi
   refuse 2 "the tree changed while the gates ran — run the autotests and the review again "\
 "before landing"
 if [ -n "$RUN_DIR" ]; then
+  same_selection "$RUN_DIR" "$TASK_FILE" || refuse 2 "the shared task selection changed during checks"
   marks_checked_by_run "$RUN_DIR"
   if [ "$GATES_SCRIPT" = focused-repair ]; then
     batch_repair "$RUN_DIR" "$TASK_FILE" "$CURRENT_FINGERPRINT" "$CHANGE_FROM" &&

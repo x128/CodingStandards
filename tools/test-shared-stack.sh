@@ -8,13 +8,24 @@ mkdir "$WORK/shared"
 cd "$WORK/shared"
 git init -q
 mkdir .review
-echo LANDING=merge >.review/land.conf
+echo LANDING=off >.review/land.conf
+export DEVICE_LOCK_DIR="$WORK/locks"
+cat >.review/gates.sh <<'GATES'
+#!/bin/bash
+echo '{"build":{"status":"pass","blocking":true,"command":"true","output":""}}' >"$1"
+GATES
+cat >.review/e2e.sh <<'DRIVER'
+#!/bin/bash
+# E2E_TESTS cannot: this fixture runs a single fixed suite.
+echo '<testsuite><testcase classname="A" name="opens"/><testcase classname="B" name="opens"/><testcase classname="C" name="opens"/></testsuite>' >"$2/test.xml"
+DRIVER
+chmod +x .review/{gates,e2e}.sh
 echo BASE_BRANCH=main >>.review/land.conf
 printf ".review/current-task.json\n.review/runs/\n" >.gitignore
 git config commit.gpgsign false
 git config user.name Tester
 git config user.email test@example.org
-git add .review/land.conf .gitignore
+git add .review .gitignore
 git -c user.name=Tester -c user.email=test@example.org commit -qm base
 for id in A B C; do
   git worktree add -q -b "task/$id" "../$id" HEAD
@@ -37,6 +48,10 @@ git worktree add -q -b task/prefix ../prefix "$base"
 second=$(git commit-tree "$(git -C ../prefix write-tree)" -p "$first" -m B)
 last=$(git commit-tree HEAD^{tree} -p "$second" -m C)
 bad=$(git commit-tree HEAD^{tree} -p "$wrong" -m C)
+"$LIB_DIR/autotests.sh" --base "$base" --task-file .review/current-task.json
+if E2E_EXTENT='{"extent":"whole","required":[{"id":"A"}]}' \
+  "$LIB_DIR/e2e-gate.sh" run .review/runs/no-base trio >"$WORK/no-base" 2>&1; then exit 1;fi
+grep -Fq 'comparison base' "$WORK/no-base"
 git remote add origin https://github.com/example/example.git
 mkdir -p "$WORK/bin"
 cat > "$WORK/bin/gh" <<'STUB'
@@ -58,6 +73,12 @@ done
 jq --arg b "$wrong" --arg c "$bad" '.pull_requests[1].head.sha=$b | .pull_requests[2].base.sha=$b | .pull_requests[2].head.sha=$c' "$WORK/expected" >"$WORK/stack"
 if "$LIB_DIR/batch.sh" verify-stack 1; then exit 1;fi
 cp "$WORK/expected" "$WORK/stack"
+meta=(.review/runs/*/meta.json)
+test "${#meta[@]}" = 1
+jq -e '.task=="trio" and .kind=="autotests" and .end=="passed" and .shared!=null' "${meta[0]}"
+mv "${meta[0]}" "$WORK/hidden"
+if "$LIB_DIR/batch.sh" verify-stack 1; then echo "accepted an untested stack";exit 1;fi
+mv "$WORK/hidden" "${meta[0]}"
 "$LIB_DIR/batch.sh" verify-stack 1
 # Membership is outside the Git tree. The same bytes must not cover other tasks.
 . "$LIB_DIR/common.sh"
@@ -71,6 +92,14 @@ for edit in '.members[1].task.id="other"' 'del(.members)' '.affects=[]' '.base="
   jq "$edit" "$WORK/original" >"$task"
   if (run_reviewed_this_tree "$WORK" "$task" same); then exit 1;fi
 done
+jq 'del(.members)' "$WORK/original" >"$task"
+echo '{"batch":true}' >"$WORK/meta.json"
+for required in '[]' '[{"id":"A"}]'; do
+  jq -n --argjson list "$required" '{extent:{required:$list}}' >"$WORK/e2e.json"
+  if same_selection "$WORK" "$task"; then exit 1;fi
+done
+echo '{"extent":{"extent":"area"}}' >"$WORK/e2e.json"
+same_selection "$WORK" "$task"
 cp "$WORK/original" "$task"
 echo drift >>C
 if "$LIB_DIR/batch.sh" verify-stack 1; then exit 1;fi

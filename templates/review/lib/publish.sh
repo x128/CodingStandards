@@ -836,6 +836,7 @@ fi
 if [ "$TRACKER_AT_REVIEW" != "$(git hash-object TASK_TRACKER.md 2>/dev/null || echo missing)" ]; then
   qa_left_nothing_open "$TASK_ID" "refs/remotes/$REMOTE/$BASE"
 fi
+same_selection "$RUN" "$TASK_FILE" || refuse M1 "the shared task selection changed before merge"
 if ! MERGE_OUTPUT="$(gh pr merge "$PR_URL" "${MERGE_ARGUMENTS[@]}" 2>&1)"; then
   # gh tidies up after the merge, and can fail there with the pull request already
   # merged. The question is what happened to it, and, where it is not merged, whether it

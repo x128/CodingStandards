@@ -293,7 +293,6 @@ def verify_stack(number, target):
             previous = head
     require(tree == ref(here, "rev-parse", "HEAD^{tree}"), "Stack differs from the shared candidate")
     print("GitHub stack", number, "matches tree", tree, "at", previous, "from", base)
-    print("Share the device result only for this complete stack. Keep each PR's review and gates.")
 
 
 def route(key):

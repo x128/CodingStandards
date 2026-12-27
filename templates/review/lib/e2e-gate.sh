@@ -246,7 +246,7 @@ choose_tests() {
   fi
   for record in "$REVIEW_DIR"/runs/*/e2e.json "$REVIEW_DIR"/runs/*/e2e-again/*/e2e.json \
       "$REVIEW_DIR"/runs/*/chosen/e2e.json "$REVIEW_DIR"/runs/*/area/e2e.json \
-      "$(shared_records)/whole-set.json"; do
+      "$(shared_records)/whole-set.json" "${5:-}"; do
     [ -f "$record" ] || continue
     jq -c 'select((.results // {}) != {}) | {time, task, chosen, status, results: (.results
       | map_values({outcome, failed, all: (.passed + .failed + .skipped)}))}' \
@@ -270,6 +270,7 @@ choose_tests() {
        + [$marks[] | select(.case as $case | any($affects[]; . == $case)) | .test | plain
           | . as $mark | ($known + $new)[] | select(hit($mark))]
        | unique);
+      (select(($required | length) > 0 and ($whole | length) == 0) | "discover\t\($platform)"),
       ($required[] as $member
        | [$member.files[] | . as $file | select($changed | index($file))] as $files
        | select(selected($files; $member.affects) | length > 0)
@@ -286,6 +287,10 @@ choose_tests() {
     | while IFS=$'\t' read -r list tests; do
         printf '%s\n' "$tests" | tr '\t' '\n' >>"$CHOSEN_DIR/$list" || return 1
       done || return 1
+  if [ -f "$CHOSEN_DIR/discover" ] && [ "${4:-}" = discover ]; then
+    DISCOVER=true
+    return 0
+  fi
   if [ "$required" != '[]' ]; then
     local id
     while IFS= read -r id; do
@@ -556,7 +561,15 @@ call_harness() {
 }
 EXTENT="${E2E_EXTENT:-null}"
 GROUP=false
-if [ "${E2E_CHOSEN:-false}" = false ] && [[ "$EXTENT" == *'"required":'* ]]; then GROUP=true; fi
+if [ "${E2E_CHOSEN:-false}" = false ] && [[ "$EXTENT" == *'"required":'* ]]; then
+  GROUP=true
+  if [ "$MODE" = run ]; then
+    [ -n "$TASK_ID" ] && [ -n "${4:-}" ] && git merge-base --is-ancestor "$4" HEAD || {
+      echo "A shared run needs the group id and its comparison base." >&2
+      exit 1
+    }
+  fi
+fi
 START="$(date +%s)"
 FINGERPRINT="$(tree_fingerprint)"
 # The loop's own files are outside the fingerprint, and qa/test-cases.md is one of
@@ -613,17 +626,25 @@ fi
 # only listed, so that a red one says what the estimate missed (area_noted). The record of
 # the area alone is a pass as the whole set's is, `chosen`, with every platform, since one may
 # have no test of the area.
+read_area() {
+  AREA="$(cat "$RUN_DIR"/area/tests.* 2>/dev/null | jq -R . | jq -sc unique)"
+  OWED="$(for platform in $PLATFORMS; do
+      [ ! -f "$RUN_DIR/area/owed.$platform" ] \
+        || jq -Rc --arg platform "$platform" '{$platform, test: .}' "$RUN_DIR/area/owed.$platform"
+    done | jq -sc .)"
+}
+DISCOVER=false
 if [ "$E2E_CHOSEN" = false ] && [ -n "$TASK_ID" ] && [ -n "${4:-}" ] \
    && { [ "$GROUP" = true ] || harness_takes_tests; }; then
-  choose_tests "$RUN_DIR/area" "$4" \
-    "$(jq -nc --argjson affects "${E2E_AFFECTS:-[]}" --argjson qa "$QA_KNOWN" \
-      '$affects + $qa | unique')" || exit 1
+  affected="$(jq -nc --argjson affects "${E2E_AFFECTS:-[]}" --argjson qa "$QA_KNOWN" \
+    '$affects + $qa | unique')" || exit 1
+  choose_tests "$RUN_DIR/area" "$4" "$affected" discover || exit 1
+  if [ "$DISCOVER" = true ]; then
+    MODE=run
+    EXTENT="$(jq -c '.extent="whole" | .why="first group test inventory"' <<<"$EXTENT")" || exit 1
+  fi
 fi
-AREA="$(cat "$RUN_DIR"/area/tests.* 2>/dev/null | jq -R . | jq -sc unique)"
-OWED="$(for platform in $PLATFORMS; do
-    [ ! -f "$RUN_DIR/area/owed.$platform" ] \
-      || jq -Rc --arg platform "$platform" '{$platform, test: .}' "$RUN_DIR/area/owed.$platform"
-  done | jq -sc .)"
+read_area
 
 # Only documents changed since the tests passed: the newest try of this task's tests on the
 # same files (tested_fingerprint, common.sh) and the same harness, the environment's tries
@@ -631,7 +652,7 @@ OWED="$(for platform in $PLATFORMS; do
 # there is now, with every failure of /qa known to it, and of the area each of its tests. The record is written from that one,
 # bound to this tree, and no device is waited for. A newest try that is red keeps nothing.
 TESTED="$(tested_fingerprint "$CONF")" || TESTED=""
-if [ "$E2E_CHOSEN" = false ] && [ -n "$TESTED" ] && [ -n "$TASK_ID" ] \
+if [ "$DISCOVER" = false ] && [ "$E2E_CHOSEN" = false ] && [ -n "$TESTED" ] && [ -n "$TASK_ID" ] \
    && [ "${E2E_AGAIN:-false}" != true ]; then
   MARKED="$(printf '%s\n' "$MARKS" | marks_json)" || exit 1
   PASSED="$(for record in "$REVIEW_DIR"/runs/*/e2e.json \
@@ -861,6 +882,12 @@ REQUIRED="$(printf '%s\n' "$MARKS" | awk -F'\t' '$2 != ""' \
 # it too. A parameterized row (shows42(int)[1]) counts for its method. A report
 # whose testsuite says it ran more than a day before this run — a day, since
 # time zones differ — is an old one copied over.
+# Never expose a provisional pass before verifying coverage of every member.
+report="$RUN_DIR/e2e.json"
+if [ "$GROUP" = true ]; then
+  report="$RUN_DIR/group-pending.json"
+  : >"$RUN_DIR/e2e.json" || exit 1
+fi
 jq -n --arg task "$TASK_ID" --arg fingerprint "$FINGERPRINT" --arg harness "$HARNESS_BEFORE" \
       --argjson start "$START" --argjson qa "$QA_KNOWN" --argjson cases "$CASE_COUNT" \
       --argjson platforms "$(printf '%s\n' "$PLATFORMS" | as_json_array)" \
@@ -959,14 +986,21 @@ jq -n --arg task "$TASK_ID" --arg fingerprint "$FINGERPRINT" --arg harness "$HAR
                                     and (.reason | prefixed($platform))) then "no-harness"
                            elif any($faults[]; .reason | prefixed($platform)) then "no-test"
                            elif any($red[]; prefixed($platform)) then "red"
-                           else "pass" end)))}' >"$RUN_DIR/e2e.json" || exit 1
+                           else "pass" end)))}' >"$report" || exit 1
 
 # A fallback full run must also include the selected tests before it can count.
 if [ "$GROUP" = true ]; then
-  jq --argjson area "$AREA" --argjson owed "$OWED" "$JQ_HIT$JQ_PLAIN$JQ_AREA_PASSED"'
-    if .status == "pass" and (area_passed($area; $owed) | not)
+  # The first full run provides the inventory. Check each task before granting a pass.
+  covered=true
+  if [ "$DISCOVER" = true ] && jq -e '.status == "pass"' "$report" >/dev/null; then
+    choose_tests "$RUN_DIR/area" "$4" "$affected" verify "$report" || covered=false
+    read_area
+  fi
+  jq --argjson covered "$covered" --argjson area "$AREA" --argjson owed "$OWED" "$JQ_HIT$JQ_PLAIN$JQ_AREA_PASSED"'
+    if .status == "pass" and (($covered and area_passed($area; $owed)) | not)
     then .status="no-test" | .reasons=["Missing required group tests"] else . end' \
-    "$RUN_DIR/e2e.json" >"$RUN_DIR/covered.json" && mv "$RUN_DIR/covered.json" "$RUN_DIR/e2e.json" || exit 1
+    "$report" >"$RUN_DIR/covered.json" && mv "$RUN_DIR/covered.json" "$RUN_DIR/e2e.json" || exit 1
+  rm -f "$report"
 fi
 STATUS="$(jq -r '.status' "$RUN_DIR/e2e.json")"
 

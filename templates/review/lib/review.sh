@@ -550,6 +550,11 @@ start_run review "$(jq -n --arg threshold "$THRESHOLD" --arg models "$MODELS" \
   '{threshold: $threshold, transfers: $transfers, review_kind: $review_kind, changed_lines: $changed,
     since_full_lines: $since_full, whole_lines: $whole, models: $models, reviewer: $reviewer,
     maintainer: $maintainer, autotests: $autotests, gates: $gates}')"
+same_selection "$AUTOTESTS" "$TASK_FILE" && same_selection "$RUN_DIR" "$TASK_FILE" || {
+  record_end 1
+  echo "The shared task selection changed before review. Run autotests.sh again." >&2
+  exit 1
+}
 cp "$AUTOTESTS/gates.json" "$RUN_DIR/gates.json" \
   && cp "$(run_e2e_record "$AUTOTESTS")" "$RUN_DIR/e2e.json" \
   && the_change >"$RUN_DIR/diff.patch" || exit 1

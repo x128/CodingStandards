@@ -4479,7 +4479,15 @@ shared_selection() (
 same_selection() {
   local selection
   selection="$(shared_selection "$2")" || return 1
-  jq -e --argjson selection "$selection" '.shared == $selection' "$1/meta.json" >/dev/null
+  jq -e --argjson selection "$selection" '.shared == $selection' "$1/meta.json" >/dev/null || return 1
+  # Older group runs only identified their members in the test extent. Losing the
+  # group in the current task file must not turn such a run into a single-task pass.
+  if [ "$selection" = null ] && jq -e '.batch' "$1/meta.json" >/dev/null; then
+    local record
+    while IFS= read -r record; do
+      jq -e '(.extent // {}) | has("required") | not' "$record" >/dev/null || return 1
+    done < <(run_e2e_tries "$1")
+  fi
 }
 
 batch_task() {

@@ -5284,6 +5284,18 @@ holds "a mark refused after the gates creates no branch" not local_has task/T-00
 published_project origin
 set_level push
 reviewed_change
+cat >.review/gates.sh <<'EOF'
+#!/usr/bin/env bash
+jq '.regression="after-merge" | .members=[{"task":{"id":"other"}}]' .review/task.json >"$1.task"
+mv "$1.task" .review/task.json
+echo '{"build":{"status":"pass","blocking":true,"command":"true","output":""}}' >"$1"
+EOF
+land_run "a gate cannot add a task to reviewed work" 3 "the shared task selection changed"
+holds "a changed group creates no branch" not local_has task/T-001
+
+published_project origin
+set_level push
+reviewed_change
 printf '#!/usr/bin/env bash\nexit 1\n' >.git/hooks/pre-commit
 chmod +x .git/hooks/pre-commit
 land_run "a commit that fails on the new branch fails" 1 "commit failed"
