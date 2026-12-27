@@ -19,6 +19,10 @@ class Release(unittest.TestCase):
         with patch.object(sys, "argv", ["test", tmp.name]):
             with patch.object(sys, "path", [str(path.parent), *sys.path]):
                 spec.loader.exec_module(s)
+        # Importing the CLI as a module must never use the caller's checkout for locks.
+        s.home = Path(tmp.name).resolve()
+        s.gate = s.home / "ios.lock"
+        s.registry = s.home / 'simulators.json'
         s.sp = Mock(TimeoutExpired=subprocess.TimeoutExpired)
         s.sp.SubprocessError = subprocess.SubprocessError
         s.sp.DEVNULL = subprocess.DEVNULL

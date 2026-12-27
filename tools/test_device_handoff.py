@@ -25,6 +25,10 @@ class Handoff(unittest.TestCase):
         with patch.object(sys, "argv", ["test", tmp.name]):
             with patch.object(sys, "path", [str(LIB), *sys.path]):
                 spec.loader.exec_module(s)
+        # Importing the CLI as a module must never use the caller's checkout for locks.
+        s.home = Path(tmp.name).resolve()
+        s.gate = s.home / "ios.lock"
+        s.registry = s.home / 'simulators.json'
         self.holder = s.home / "android.lock/holder"
         self.holder.parent.mkdir()
         self.record = s.home / "android.booted.test"
@@ -251,7 +255,7 @@ raise SystemExit(1)
         script = fragment + """
 set -u
 HELD="" IOS_RUN=ios.run.test IOS_UDID=test E2E_CHOSEN=false E2E_TIMEOUT=0
-RUN_DIR=$PWD HARNESS=$PWD/check LIB_DIR="$1"
+RUN_DIR=$PWD HARNESS=$PWD/check LIB_DIR="$1" HOLD_PLACE=$PWD
 mkdir e2e
 touch "$IOS_RUN"
 exec 9<"$IOS_RUN"
