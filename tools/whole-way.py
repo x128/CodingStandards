@@ -942,16 +942,21 @@ def command_spans(text):
             yield f"{script} {switch}"
 
 
-def texts_name_what_is_there(world):
-    """A command that a text for agents names is there, with the word after it and its options: a
-    text that orders what the script refuses stops the work as a script does."""
-    standards = os.path.join(world.project, "CodingStandards")
+def reference_texts(standards):
     texts = [os.path.join(standards, "AGENTS.md")]
     for folder in ("standards", ".agents/skills", "templates/agents", "templates/review/lib/prompts",
                    "templates/review/lib"):
         for top, _, names in os.walk(os.path.join(standards, folder)):
             texts += [os.path.join(top, name) for name in names if name.endswith(".md")
                       and (folder != "templates/review/lib" or top.endswith("/lib"))]
+    return texts
+
+
+def texts_name_what_is_there(world):
+    """A command that a text for agents names is there, with the word after it and its options: a
+    text that orders what the script refuses stops the work as a script does."""
+    standards = os.path.join(world.project, "CodingStandards")
+    texts = reference_texts(standards)
     wrong = []
     for text in sorted(texts):
         with open(text, encoding="utf-8") as file:
@@ -1099,9 +1104,10 @@ def other_work(world):
     stopped(to_merge(world), "work that is not what was asked:")
 
 
+TEXT_WAY = "the texts name what is there"
 WAYS = {
     "every stop names a next step": every_stop, "one source of names": one_source_of_names,
-    "the texts name what is there": texts_name_what_is_there,
+    TEXT_WAY: texts_name_what_is_there,
     **{f"the level {name}": level(name) for name in ("off", "on", "push", "pr")},
     **{f"the level {name}, other settings": level(name, True)
        for name in ("off", "on", "push", "pr")},
@@ -1252,6 +1258,28 @@ def broken(standards, folder, fault):
 SHELL_PROBES = {key for key, fn in WAYS.items() if fn in (every_stop, one_source_of_names)}
 
 
+TEXT_PROBES = {TEXT_WAY}
+
+
+def reference_inputs(standards):
+    """Include every agent text, script search location and sourced shell option file."""
+    root = Path(standards)
+    paths = {Path(path) for path in reference_texts(standards)}
+    folders = {root / place for place in ("templates/review/lib", "templates/review/project",
+               "tools", "tools/evals", "", ".claude/hooks", "templates/self-improve",
+               "templates/self-improve/tools")}
+    for path in paths:
+        folders.update((path.parent, path.parent / "scripts"))
+    for folder in folders:
+        if folder.is_symlink():
+            return None
+        paths.update(folder.glob("*.sh"))
+        paths.update(folder.glob("*.py"))
+    if any(path.is_symlink() or not path.is_file() for path in paths):
+        return None
+    return tuple((str(path.relative_to(root)), path.read_bytes()) for path in sorted(paths))
+
+
 def shell_inputs(standards):
     lib = Path(standards, "templates/review/lib")
     paths = [Path(standards, "update.sh"), *sorted(lib.glob("*.sh"))]
@@ -1267,7 +1295,12 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
 
     workers = check_workers()
 
-    inputs = shell_inputs(standards) if shared is not None else None
+    sources = {}
+    if shared is not None:
+        for group, collect in ((SHELL_PROBES, shell_inputs), (TEXT_PROBES, reference_inputs)):
+            if any(fault[0] in group for fault in faults.values()):
+                snapshot = collect(standards)
+                sources.update(dict.fromkeys(group, snapshot))
 
     def unseen(name):
         def execute():
@@ -1277,8 +1310,9 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
 
     def probe(name, fd):
         way, script, right, wrong = faults[name]
-        if inputs and way in SHELL_PROBES and Path(script).name == script and script.endswith(".sh"):
-            copy = Path(tempfile.mkdtemp(dir=folder))
+        inputs = sources.get(way)
+        if inputs and Path(script).name == script and script.endswith(".sh"):
+            copy = Path(tempfile.mkdtemp(dir=folder)) / "CodingStandards"
             for path, data in inputs:
                 (copy / path).parent.mkdir(parents=True, exist_ok=True)
                 (copy / path).write_bytes(data)
@@ -1289,7 +1323,7 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
             key = (way, tuple((path, (copy / path).read_bytes()) for path, _ in inputs))
             if key in shared:
                 return None
-            options = ["--shell-probe", way]
+            options = ["--shell-probe" if way in SHELL_PROBES else "--text-probe", way]
         else:
             key = None
             copy = broken(standards, folder, faults[name])
@@ -1420,12 +1454,16 @@ def gate(change, result="", progress=None):
     # already tries identical mutations on the candidate below.
     old_shell = shell_inputs(here)
     same_shell = old_shell is not None and old_shell == shell_inputs(change)
+    old_text = reference_inputs(here) if not checker_changed else None
+    same_text = old_text is not None and old_text == reference_inputs(change)
     prior = faults if checker_changed else {
         key: fault for key, fault in faults.items()
         if its_faults.get(key) != fault or not unchanged("templates/review/lib/" + fault[1])
-        or (fault[0] in SHELL_PROBES and not same_shell)}
-    if not checker_changed or (repeat and not SHELL_PROBES.intersection(repeat)
-                               and getattr(new, "SHELL_PROBES", None) == SHELL_PROBES):
+        or (fault[0] in SHELL_PROBES and not same_shell)
+        or (fault[0] in TEXT_PROBES and not same_text)}
+    if not checker_changed or (repeat and not (SHELL_PROBES | TEXT_PROBES).intersection(repeat)
+                               and getattr(new, "SHELL_PROBES", None) == SHELL_PROBES
+                               and new.TEXT_PROBES == TEXT_PROBES):
         shared = set()
     if prior:
         print("── the faults of before, by the changed check", flush=True)
@@ -1460,13 +1498,16 @@ def main():
     parser.add_argument("--result")
     parser.add_argument("--progress")
     parser.add_argument("--shell-probe", choices=sorted(SHELL_PROBES))
+    parser.add_argument("--text-probe", choices=sorted(TEXT_PROBES))
     options = parser.parse_args()
     standards = os.path.abspath(options.standards)
-    if options.shell_probe:
+    source_probe = options.shell_probe or options.text_probe
+    if source_probe:
         try:
-            WAYS[options.shell_probe](SimpleNamespace(lib=os.path.join(standards, "templates/review/lib")))
+            WAYS[source_probe](SimpleNamespace(lib=os.path.join(standards, "templates/review/lib"),
+                                               project=os.path.dirname(standards)))
         except Broken:
-            print(f"FAIL  {options.shell_probe}")
+            print(f"FAIL  {source_probe}")
             sys.exit(1)
         sys.exit(0)
     if options.prove:

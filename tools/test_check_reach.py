@@ -180,16 +180,23 @@ if __name__ == "__main__": main()
             root = Path(tmp)
             (root / "tools").mkdir()
             (root / "templates").symlink_to(CHECK.parents[1] / "templates")
-            for name in ("stand-ins", "check_workers.py", "whole-way.py"):
-                (root / "tools" / name).symlink_to(CHECK.parent / name)
-            (root / "update.sh").write_bytes((CHECK.parents[1] / "update.sh").read_bytes())
-            source = CHECK.with_name("faults.py").read_text()
-            (root / "tools/faults.py").write_text(source + '\nFAULTS[next(iter(FAULTS))] = ("changed",)*4\n')
+            (root / "tools/stand-ins").symlink_to(CHECK.parent / "stand-ins")
+            for name, data in ways["reference_inputs"](CHECK.parents[1]):
+                file = root / name
+                if not file.exists():
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_bytes(data)
+                    file.chmod((CHECK.parents[1] / name).stat().st_mode)
+            def load(path, module):
+                result = ways["load"](path, module)
+                if module == "its":
+                    result.FAULTS[next(iter(result.FAULTS))] = ("changed",) * 4
+                return result
             calls = []
             def prove(root, faults, *args):
                 calls.append(faults)
                 return []
-            with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=prove):
+            with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=prove, load=load):
                 self.assertFalse(gate(str(root)))
             original, candidate = calls
             self.assertEqual(len(original), 1)
@@ -270,6 +277,26 @@ if __name__ == "__main__": main()
 
 
 class Mutation(unittest.TestCase):
+    def test_reference_probe_compares_documents_and_scripts(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):
+            root = Path(tmp)
+            lib = root / "templates/review/lib"
+            lib.mkdir(parents=True)
+            (root / "AGENTS.md").write_text("Run `sample.sh --check`")
+            (lib / "sample.sh").write_text("case $1 in --check) ;; esac")
+            shared = set()
+            faults = {"example": (ways["TEXT_WAY"], "sample.sh", "--check", "--check-long")}
+            with patch("subprocess.run", wraps=subprocess.run) as called:
+                self.assertEqual(ways["prove"](tmp, faults, shared=shared), [])
+                (root / "README.md").write_text("outside agent texts")
+                self.assertEqual(ways["prove"](tmp, faults, shared=shared), [])
+                self.assertEqual(called.call_count, 1)
+                (root / "AGENTS.md").write_text("No command")
+                self.assertEqual(ways["prove"](tmp, faults, shared=shared), ["example"])
+                self.assertEqual(called.call_count, 2)
+
+
     def test_only_identical_detected_mutations_are_shared(self):
         import subprocess
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):
