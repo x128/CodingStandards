@@ -490,7 +490,8 @@ trap 'CODE=$?; release_platform; say_next_step "$CODE"' EXIT
 # gone: a gate killed at any moment leaves no harness, or one whose group the taker stops.
 # 1, the group could not be recorded, and no harness ran.
 call_harness() {
-  local platform="$1" directory="$2" watcher="" go="$RUN_DIR/e2e/$platform.go"
+  local platform="$1" directory="$2" watcher=""
+  local go="$RUN_DIR/e2e/$platform.go"
   local -x E2E_IOS_LOG_TOKEN="ios-timer-$$-$RANDOM-$RANDOM"
   rm -f "$RUN_DIR/e2e/$platform.timed-out" "$RUN_DIR/e2e/$platform.launch-failure" "$go"
   set -m
