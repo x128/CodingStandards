@@ -130,6 +130,19 @@ class Inputs(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.keys()
 
+    def test_shell_startup_is_private(self):
+        startup = self.folder / "startup"
+        marker = self.folder / "called"
+        startup.write_text('echo started >> "$MARKER"\n')
+        cache = self.folder / "cache"
+        cache.mkdir()
+        with patch.object(groups, "ROOT", self.tree), contextlib.redirect_stdout(io.StringIO()), \
+                patch.dict(os.environ, BASH_ENV=str(startup), MARKER=str(marker)):
+            self.assertTrue(groups.run("tools", self.folder / "first", cache, "same"))
+            self.assertFalse(marker.exists())
+            startup.write_text("exit 7\n")
+            self.assertTrue(groups.run("tools", self.folder / "fresh", cache, "different"))
+
     def test_executions(self):
         log = self.folder / "started"
         script = self.tree / groups.SCRIPT
