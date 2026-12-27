@@ -10254,6 +10254,21 @@ for case in ("success", "failed", "lost", "below", "changed", "moved", "conflict
                 assert pr["merged"]
             assert len(writes) == int(case not in ("below", "changed", "moved"))
 
+# Later steps may wait above the pair, but none may be inserted between them.
+for memberships, sequence in (((7, 7), [1, 2, 3]), ((7, 7), [1, 3, 2]), ((7, 8), [1, 2])):
+    steps = [dict(number=n, state="open", head=dict(ref=str(n), sha=str(n)),
+                  base=dict(ref=str(n-1), sha=str(n-1))) for n in sequence]
+    data = dict(number=7, open=True, base=dict(ref="0"), pull_requests=steps)
+    with patch.object(stack, "native_stack", side_effect=memberships), \
+            patch.object(stack, "output", return_value=json.dumps(data)):
+        expected = memberships == (7, 7) and sequence[:2] == [1, 2]
+        try:
+            pair = stack.native_pair("a/b", "0", "0", ("1", "1", "1"), ("2", "2", "2"))
+        except SystemExit:
+            assert not expected
+        else:
+            assert expected and pair == 7
+
 # A late result must identify the checked head and its exact squash.
 for state, parents, same in (("MERGED", "base", True), ("OPEN", "base", True),
                              ("MERGED", "base extra", True), ("MERGED", "base", False)):

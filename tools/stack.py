@@ -147,6 +147,25 @@ def native_stack(repo, number):
     return current[0] if current else None
 
 
+def native_pair(repo, branch, base, lower, upper):
+    """Both reviewed steps must be the first two open members, in that order."""
+    stack = native_stack(repo, lower[0])
+    require(stack == native_stack(repo, upper[0]), "The two PRs belong to different stacks")
+    if stack is None:
+        return None
+    chain = json.loads(output("gh", "api", f"repos/{repo}/stacks/{stack}"))
+    opened = [p for p in chain["pull_requests"] if p["state"] == "open"]
+    numbers = [str(p["number"]) for p in opened]
+    require(chain["number"] == stack and chain["open"] and chain["base"]["ref"] == branch
+            and len(opened) >= 2 and len(numbers) == len(set(numbers)), "Stack changed")
+    for pr, expected in zip(opened, (lower, upper)):
+        require((str(pr["number"]), pr["head"]["ref"], pr["head"]["sha"]) == expected
+                and (pr["base"]["ref"], pr["base"]["sha"]) == (branch, base),
+                "Reviewed PRs no longer match the bottom of the stack")
+        _, branch, base = expected
+    return stack
+
+
 def merge_pr(number, head, base, repo, target=None):
     """Submit only the verified bottom step. GitHub would include every open predecessor."""
     key = hashlib.sha256(f"{repo}/{number}".encode()).hexdigest()
@@ -434,7 +453,7 @@ def main(mode, *args):
     require(pull(p, a, branch)[0] == first and name == second, "Branches changed")
     checks = checks or seen
     repo = output("gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner")
-    native = native_stack(repo, q)
+    native = native_pair(repo, branch, base, (p, first, a), (q, second, b))
     if native is not None:
         tracker = output("git", "config", "--get", "standards.issues")
         with saved.with_suffix(".lock").open("a") as record:
