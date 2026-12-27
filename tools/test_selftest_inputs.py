@@ -37,8 +37,8 @@ class Inputs(unittest.TestCase):
         self.start = self.key()
 
     def declare(self, tools):
-        table = dict.fromkeys(groups.GROUPS, [])
-        table["tools"] = tools
+        table = {name: dict(files=[], exclude=[]) for name in groups.GROUPS}
+        table["tools"]["files"] = tools
         self.inputs.write_text(json.dumps(table))
 
     def command(self):
@@ -164,8 +164,13 @@ class Inputs(unittest.TestCase):
         link.unlink()
         link.symlink_to("two")
         check(["tools"])
+        (self.tree / groups.LIB / "helper.sh").touch()
         (self.tree / groups.LIB / "common.sh").touch()
         check(groups.GROUPS)
+        table = json.loads(self.inputs.read_text())
+        table["review"]["exclude"] = ["common.sh"]
+        self.inputs.write_text(json.dumps(table))
+        check(["review"])
         check(groups.GROUPS, "second")
         check([], "second")
 

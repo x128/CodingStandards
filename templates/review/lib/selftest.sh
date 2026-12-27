@@ -9952,7 +9952,8 @@ import selftest_groups as groups
 parent = Path(sys.argv[2]) / "recovery"
 groups.ROOT = parent / "source"
 (groups.ROOT / groups.LIB).mkdir(parents=True)
-(groups.ROOT / "templates/review/selftest-inputs.json").write_text(json.dumps(dict.fromkeys(groups.GROUPS, [])))
+table = {name: dict(files=[], exclude=[]) for name in groups.GROUPS}
+(groups.ROOT / "templates/review/selftest-inputs.json").write_text(json.dumps(table))
 cache = parent / "records"
 cache.mkdir()
 count = parent / "starts"
