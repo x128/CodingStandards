@@ -1146,8 +1146,38 @@ def check_workers():
     return runpy.run_path(os.path.join(HERE, "check_workers.py"))
 
 
+def progress_for(directory, roots, report):
+    """Bind even direct invocations to the actual snapshots, independent of the directory name."""
+    if directory is None:
+        return None
+    digest = hashlib.sha256()
+    def add(data):
+        digest.update(len(data).to_bytes(8, "big"))
+        digest.update(data)
+    def failed(error):
+        raise error
+    add(report.encode())
+    add(sys.version.encode())
+    for root in roots:
+        add(b"root")
+        for parent, directories, files in os.walk(root, onerror=failed):
+            directories[:] = sorted(set(directories) - {".git", "__pycache__"})
+            for name in sorted(directories + files):
+                if name in {".git", "__pycache__"}:
+                    continue
+                path = Path(parent, name)
+                add(os.fsencode(path.relative_to(root)))
+                add(str(path.lstat().st_mode).encode())
+                if path.is_symlink():
+                    add(os.fsencode(os.readlink(path)))
+                elif path.is_file():
+                    add(path.read_bytes())
+    Path(directory).mkdir(exist_ok=True)
+    return Path(directory) / digest.hexdigest()
+
+
 def checked(progress, phase, name, job, passed):
-    """Only stack.py supplies a directory bound to both trees, the report and the environment."""
+    """Store completed steps separately from the whole gate verdict."""
     if progress is None:
         return job()
     root = Path(progress)
@@ -1305,7 +1335,8 @@ def load(path, name):
 
 def same(one, other, name):
     with open(os.path.join(one, name), "rb") as first, open(os.path.join(other, name), "rb") as two:
-        return first.read() == two.read()
+        return (os.fstat(first.fileno()).st_mode == os.fstat(two.fileno()).st_mode
+                and first.read() == two.read())
 
 
 def cases_of(standards):
@@ -1330,10 +1361,19 @@ def changed_ways(previous, candidate, ways):
         # Indirect lookup can hide a second caller of a changed helper.
         if names(module) & {"globals", "locals", "vars", "eval", "exec", "__import__"}:
             return None
+        # A computed attribute can resolve a scenario or helper by name. Allow only
+        # static metadata reads used by the parser and the checker itself.
+        metadata = {node.func for node in ast.walk(module)
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id == "getattr" and len(node.args) >= 2
+                    and isinstance(node.args[1], ast.Constant)
+                    and node.args[1].value in {"attr", "type_params", "stdlib_module_names", "SHELL_PROBES"}}
         membership = {node.comparators[0] for node in ast.walk(module)
                       if isinstance(node, ast.Compare) and len(node.ops) == 1
                       and isinstance(node.ops[0], ast.In)}
         for node in ast.walk(module):
+            if isinstance(node, ast.Name) and node.id == "getattr" and node not in metadata:
+                return None
             if isinstance(node, ast.ImportFrom) and node.module == "sys":
                 return None
             if isinstance(node, ast.Attribute):
@@ -1436,6 +1476,7 @@ def run_candidate(command, expected):
 def gate(change, result="", progress=None):
     """What speaks against the changed standards, for the check that was there before them."""
     here, against = os.path.dirname(HERE), []
+    progress = progress_for(progress, (here, change), result)
     faults = load(os.path.join(HERE, "faults.py"), "mine").FAULTS
     its_faults = load(os.path.join(change, "tools/faults.py"), "its").FAULTS
     its_check = os.path.join(change, "tools/whole-way.py")

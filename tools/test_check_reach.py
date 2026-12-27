@@ -62,6 +62,30 @@ class Repeat(unittest.TestCase):
                 process.stdout = [f"ok    {name}\n" for name in names]
                 self.assertEqual(ways["run_candidate"]([], ["a", "b"]), 1)
 
+    def test_computed_lookup_forces_full_repeat(self):
+        old = SOURCE.replace('def no_review(world):',
+                             'def no_review(world):\n    getattr(getattr(sys, "modules")[__name__], "failed_qa")(world)')
+        new = old.replace('def failed_qa(world):', 'def failed_qa(world):\n    print(1)')
+        self.assertIsNone(self.plan(old, new))
+
+    def test_execution_mode_and_progress_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / 'progress'
+            roots = [Path(tmp) / name for name in ('base', 'candidate')]
+            for root in roots:
+                root.mkdir()
+                (root / 'gh').write_text('stub')
+            def key(result="first"):
+                return ways['progress_for'](directory, roots, result)
+            original = key()
+            self.assertTrue(ways['same'](*roots, 'gh'))
+            path = roots[1] / 'gh'
+            path.chmod(0o755)
+            self.assertFalse(ways['same'](*roots, 'gh'))
+            mode = key()
+            path.write_text('other')
+            self.assertEqual(len({original, mode, key(), key('changed')}), 4)
+
     def test_shared_or_unknown(self):
         for old, replacement in [
             ('class World:', 'class World:\n    version = 2'),
