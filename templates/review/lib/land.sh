@@ -361,6 +361,8 @@ fi
 #    branch as the remote has it now, which is also where the change the gates
 #    measure starts (REVIEW_BASE).
 if landing_opens_pull_request "$LANDING"; then
+  BASE_BRANCH=$(publication_base "$TASK_FILE" "$BASE_BRANCH" "$REMOTE") ||
+    refuse 8 "check stack_after: the preceding task must be open and included in HEAD"
   BASE_REF="refs/remotes/$REMOTE/$BASE_BRANCH"
   # Offline, the base is the one last fetched.
   if [ "$REMOTE_SILENT" -eq 1 ] || \

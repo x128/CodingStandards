@@ -182,7 +182,10 @@ TASK_COMMIT="$(git rev-list -1 --no-merges --first-parent HEAD)"
 
 HEAD_COMMIT="$(git rev-parse HEAD)"
 
-if [ "$MODE" = check ]; then
+if [ "$MODE" = publish ] && landing_opens_pull_request "$LANDING"; then
+  BASE=$(publication_base "$TASK_FILE" "$BASE" "$REMOTE") ||
+    refuse "check stack_after: the preceding task must be open and included in HEAD"
+elif [ "$MODE" = check ]; then
   BASE=$(stack_target "$TASK_ID" "$BASE") || refuse "the stack changed; verify its members again"
 fi
 # What the merge would take is measured against the base branch as it is now.

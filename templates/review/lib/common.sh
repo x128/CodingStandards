@@ -3290,12 +3290,35 @@ run_reviewed_this_tree() {
 #    pass that was kept, since only documents had changed after it (`kept`, e2e-gate.sh).
 # Read through the same repository's checked-out helper. Never execute a helper
 # from the path supplied by a test record, or let a group refer to another group.
-# Only an existing stack can change a PR's comparison base. Never use a saved ref alone.
+# Before there is a shared result, an explicitly named predecessor may be the PR
+# target. It must already be an open PR of this repository, at an ancestor of
+# this work. This never grants permission to merge into the predecessor.
+publication_base() (
+  local task=$1 default=$2 remote=$3 prior head repo
+  prior=$(jq -er 'if has("stack_after") then .stack_after | strings | select(test("^[A-Za-z0-9._-]+$") and (contains("\n")|not))
+                  else "" end' "$task") || return 1
+  if [ -z "$prior" ]; then printf '%s' "$default"; return 0; fi
+  task_id_names_branch "$prior" && [ "$prior" != "$(jq -er .id "$task")" ] || return 1
+  repo=$(remote_repository "$remote") || return 1
+  head=$(gh pr list --repo "$repo" --head "task/$prior" --state open \
+    --json headRefName,headRefOid,isCrossRepository |
+    jq -er --arg branch "task/$prior" '
+      map(select(.isCrossRepository == false and .headRefName == $branch))
+      | select(length==1) | .[0].headRefOid | select(test("^[a-f0-9]{40}([a-f0-9]{24})?$"))') || return 1
+  git merge-base --is-ancestor "$head" HEAD && [ "$(task_id_of "$head")" = "$prior" ] || return 1
+  printf 'task/%s' "$prior"
+)
+
 stack_target() (
   local id=$1 default=$2 root=${3:-} number=${4:-} run record="" proof
   if [ -z "$number" ]; then
     run=$(autotests_run_of "$id") || run=""
     if [ -z "$run" ] || ! jq -e '.status == "shared"' "$(run_e2e_record "$run")" >/dev/null 2>&1; then
+      if [ -f .review/current-task.json ] &&
+         jq -e --arg id "$id" '.id==$id and has("stack_after")' .review/current-task.json >/dev/null; then
+        publication_base .review/current-task.json "$default" "$REMOTE"
+        return $?
+      fi
       printf '%s' "$default"
       return 0
     fi
@@ -3725,7 +3748,7 @@ qa_records_marked() {
     fi
     whole="$whole$run"$'\n'
   done < <(printf '%s' "$records" | jq -r '
-    .[] | [.run, (.since, .head | if type == "string" and . != "" then . else "-" end)] | @tsv')
+    .[] | [.run, (.since, .head | if type == "string" and . != "" then . else "" end)] | @tsv')
   printf '%s' "$records" | jq -c --arg whole "$whole" '
     ($whole | split("\n")) as $whole | map(.run as $run | . + {whole: any($whole[]; . == $run)})'
 }
@@ -3739,7 +3762,7 @@ qa_records_marked() {
 qa_came_since() {
   local run head base tree changed own
   IFS=$'\t' read -r run head < <(printf '%s' "$1" | jq -r '
-    last // empty | [.run, (.head | if type == "string" and . != "" then . else "-" end)] | @tsv')
+    last // empty | [.run, (.head | if type == "string" and . != "" then . else "" end)] | @tsv')
   case "$head" in "" | *[!0-9a-f]*) return 0 ;; esac
   git merge-base --is-ancestor "$head" HEAD 2>/dev/null || return 0
   base="$(git merge-base "$3" "$head" 2>/dev/null)" || return 0

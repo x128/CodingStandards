@@ -66,10 +66,12 @@ Use scripts in `CodingStandards/templates/review/lib/`.
 2. **Work** within scope. Read requirements and stack checklists first. Ask before widening scope.
    Update requirements and tests with code. Number each point. Mark open choices
    `Decided by: agent`. Record affected uses, shared state and visible risks. Preserve required PRs.
-   Share the device run across ready tasks. Stage each on `task/<id>`. From their base run
+   Share the device run across compatible tasks. Stage each on `task/<id>`. Before combining,
+   set `stack_after` in each later task file to the preceding task ID. From their base run
    `batch.sh copy task/<group-id>`, then `batch.sh combine <worktree> ...` there in dependency
    order. Keep separate PRs in a GitHub Stack on the same base, each targeting its predecessor.
-   Commit the combined tree once. Run `autotests.sh --base <base-sha>` there, fetch the PR heads,
+   Commit the combined tree once. Land each task in order on its predecessor’s published head.
+   Run `autotests.sh --base <base-sha>` on the group, fetch the PR heads,
    then run `batch.sh verify-stack <number>`. In each PR run
    `autotests.sh --shared-stack <number> <group-worktree>`. Pass
    `--task-file .review/current-task.json` to both autotest commands. Review each PR. Recheck the
