@@ -1,6 +1,7 @@
 """Select candidate scenarios only when their dependencies are statically recoverable."""
 import ast
 import sys
+import symtable
 
 
 def changed_ways(previous, candidate, ways):
@@ -112,7 +113,27 @@ def changed_ways(previous, candidate, ways):
             for value in right[key].value.values for item in ast.walk(value))}
     # A process-wide change can affect later workers even without a call edge.
     # Inspect removed effects too. Path calculations do not alter process state.
-    for key in changed - tables:
+    # A new or removed call can activate a previously unused writer. Follow
+    # helpers in both revisions, without treating unchanged helpers as edits.
+    def referenced(scope):
+        refs = {item.get_name() for item in scope.get_symbols()
+                if item.is_global() and item.is_referenced()}
+        for child in scope.get_children():
+            refs.update(referenced(child))
+        return refs
+
+    effects = changed - tables
+    pending = list(effects)
+    while pending:
+        key = pending.pop()
+        for revision in (left, right):
+            if key not in revision:
+                continue
+            scope = symtable.symtable(ast.unparse(revision[key]), "<scenario>", "exec")
+            reached = (referenced(scope) & revision.keys()) - effects - tables
+            effects.update(reached)
+            pending.extend(reached)
+    for key in effects:
         for body in (left.get(key), right[key]):
             if body is None:
                 continue

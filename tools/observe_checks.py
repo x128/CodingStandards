@@ -61,6 +61,16 @@ def observe(script, arguments, receipt):
             return world, check
         return prepare
 
+    def assertion(key, check):
+        def verify(*args, **kwargs):
+            result = check(*args, **kwargs)
+            # An exit code alone is not a verdict. Recheck the asserted outcome
+            # with the base version before accepting a successful scenario.
+            base[key](*args, **kwargs)
+            expected.asserted = True
+            return result
+        return verify
+
     def observed(name, fn):
         def run(*args, **kwargs):
             if name == "files":
@@ -78,7 +88,7 @@ def observe(script, arguments, receipt):
             if check_merge:
                 before = args[0].merged_files()
             expected.active = name != "files"
-            expected.read_source = expected.ran_script = False
+            expected.read_source = expected.ran_script = expected.asserted = False
             try:
                 result = fn(*args, **kwargs)
             except broken:
@@ -92,6 +102,8 @@ def observe(script, arguments, receipt):
                     sys.exit(f"{name}: no source read or script execution for this check")
             # Scenario callbacks are synchronous assertions. A deferred computation
             # (including a generator or coroutine) has not performed its checks.
+            if name != "files" and name not in source_checks and not expected.asserted:
+                sys.exit(f"{name}: no outcome checked")
             if name != "files" and result is not None:
                 failures.append(name)
                 return result
@@ -112,6 +124,9 @@ def observe(script, arguments, receipt):
         sys.setprofile(None)
         module = frame.f_globals
         broken = module.get("Broken", ())
+        for key in ("goes", "stopped"):
+            if key in module:
+                module[key] = assertion(key, module[key])
         if selected:
             original = module["try_all"]
             def subset(standards, only, quick):

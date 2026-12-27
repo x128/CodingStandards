@@ -88,6 +88,19 @@ if __name__ == "__main__": main()
                                   'if __name__ == "__main__": main()\n')
                 self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], [name]), 1)
 
+    def test_transitive_writer_requires_full_pass(self):
+        old = SOURCE.replace("def records_stay(world):", """def reset():
+    global stopped
+    stopped = None
+
+def helper():
+    reset()
+
+def records_stay(world):""")
+        new = old.replace("def records_stay(world):", "def records_stay(world):\n    helper()")
+        self.assertIsNone(self.plan(old, new))
+        self.assertIsNone(self.plan(new, old))
+
     def test_global_writer_needs_full_pass(self):
         new = SOURCE.replace("def failed_qa(world):",
                              "def failed_qa(world):\n    global goes\n    goes = None")
@@ -114,8 +127,11 @@ if __name__ == "__main__": main()
 from pathlib import Path
 import subprocess
 world = SimpleNamespace(merged_files=lambda: {})
+def goes(step, result):
+    assert result[0] == 0
 def merge(world):
-    subprocess.run([str(Path(__file__).with_name("step.sh"))], check=True)
+    done = subprocess.run([str(Path(__file__).with_name("step.sh"))], check=True)
+    goes("script", (done.returncode, ""))
     world.merged_files = lambda: {"extra": "file"}
 WAYS = {"stops: test": merge}
 def halved(*args): return []
@@ -214,7 +230,10 @@ if __name__ == "__main__": main()
             step.chmod(0o700)
             for names in ([], ["a"], ["a", "a"], ["a", "b"]):
                 script.write_text("import subprocess\n"
-                                  f"def check(): subprocess.run([{str(step)!r}], check=True)\n"
+                                  "def goes(step, result): assert result[0] == 0\n"
+                                  "def check():\n"
+                                  f"    done = subprocess.run([{str(step)!r}])\n"
+                                  "    goes('script', (done.returncode, ''))\n"
                                   "WAYS = dict(a=check, b=check)\n"
                                   "def halved(): return []\n"
                                   "def main():\n"
@@ -224,6 +243,9 @@ if __name__ == "__main__": main()
                                   "if __name__ == '__main__': main()\n")
                 result = ways["run_candidate"]([sys.executable, str(script)], ["a", "b"])
                 self.assertEqual(result, int(names != ["a", "b"]))
+
+            script.write_text(script.read_text().replace("goes('script', (done.returncode, ''))", "pass"))
+            self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], ["a", "b"]), 1)
 
     def test_failure_line_without_callback_is_not_a_detected_fault(self):
         with tempfile.TemporaryDirectory() as tmp:
