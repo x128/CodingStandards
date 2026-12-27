@@ -758,14 +758,17 @@ def level(name, otherwise=False):
     return way
 
 
+STOP_EXCLUDED = ("common.sh", "task-run.sh", "selftest.sh", "standstill.sh", "update.sh")
+NAMES_EXCLUDED = ("common.sh", "selftest.sh")
+
+
 def every_stop(world):
     """No script may end with an error and no next step: read in the scripts, for the ends no way
     comes to. Each that the loop runs calls names_next_step, and a trap of its own keeps it."""
     for name in [*sorted(os.listdir(world.lib)), "../../../update.sh"]:
         # Read by others, called by none: common.sh and task-run.sh. Not of the loop: its own test,
         # a hook that always ends with 0, and the hand-over to update.sh.
-        if not name.endswith(".sh") or name in ("common.sh", "task-run.sh", "selftest.sh",
-                                                "standstill.sh", "update.sh"):
+        if not name.endswith(".sh") or name in STOP_EXCLUDED:
             continue
         with open(os.path.join(world.lib, name), encoding="utf-8") as file:
             text = file.read()
@@ -781,7 +784,7 @@ def one_source_of_names(world):
     """The names of changed files come from common.sh: a script that asks git itself gets a quoted
     name, or half of a renamed file, where the others do not."""
     for name in [*sorted(os.listdir(world.lib)), "../../../update.sh"]:
-        if not name.endswith(".sh") or name in ("common.sh", "selftest.sh"):
+        if not name.endswith(".sh") or name in NAMES_EXCLUDED:
             continue
         with open(os.path.join(world.lib, name), encoding="utf-8") as file:
             found = re.search(r"\bgit\b[^\n|]*\b(diff(-tree)?\b[^\n|]*--(name-only|name-status|"
@@ -1104,9 +1107,10 @@ def other_work(world):
     stopped(to_merge(world), "work that is not what was asked:")
 
 
+STOP_WAY = "every stop names a next step"
 TEXT_WAY = "the texts name what is there"
 WAYS = {
-    "every stop names a next step": every_stop, "one source of names": one_source_of_names,
+    STOP_WAY: every_stop, "one source of names": one_source_of_names,
     TEXT_WAY: texts_name_what_is_there,
     **{f"the level {name}": level(name) for name in ("off", "on", "push", "pr")},
     **{f"the level {name}, other settings": level(name, True)
@@ -1280,9 +1284,10 @@ def reference_inputs(standards):
     return tuple((str(path.relative_to(root)), path.read_bytes()) for path in sorted(paths))
 
 
-def shell_inputs(standards):
+def shell_inputs(standards, way):
     lib = Path(standards, "templates/review/lib")
-    paths = [Path(standards, "update.sh"), *sorted(lib.glob("*.sh"))]
+    excluded = STOP_EXCLUDED if way == STOP_WAY else NAMES_EXCLUDED
+    paths = [Path(standards, "update.sh"), *(p for p in sorted(lib.glob("*.sh")) if p.name not in excluded)]
     if any(path.is_symlink() or not path.is_file() for path in paths):
         return None
     return tuple((str(path.relative_to(standards)), path.read_bytes()) for path in paths)
@@ -1297,10 +1302,11 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
 
     sources = {}
     if shared is not None:
-        for group, collect in ((SHELL_PROBES, shell_inputs), (TEXT_PROBES, reference_inputs)):
-            if any(fault[0] in group for fault in faults.values()):
-                snapshot = collect(standards)
-                sources.update(dict.fromkeys(group, snapshot))
+        for way in {fault[0] for fault in faults.values()}:
+            if way in SHELL_PROBES:
+                sources[way] = shell_inputs(standards, way)
+            elif way in TEXT_PROBES:
+                sources[way] = reference_inputs(standards)
 
     def unseen(name):
         def execute():
@@ -1317,7 +1323,7 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
                 (copy / path).parent.mkdir(parents=True, exist_ok=True)
                 (copy / path).write_bytes(data)
             target = copy / "templates/review/lib" / script
-            if not right or target.read_text().count(right) != 1:
+            if not target.is_file() or not right or target.read_text().count(right) != 1:
                 return "fault target is missing or ambiguous"
             target.write_text(target.read_text().replace(right, wrong))
             key = (way, tuple((path, (copy / path).read_bytes()) for path, _ in inputs))
@@ -1452,14 +1458,14 @@ def gate(change, result="", progress=None):
             against.append("the changed check does not pass its own standards")
     # Even a fault-only edit must still catch the old mutation. An unchanged checker
     # already tries identical mutations on the candidate below.
-    old_shell = shell_inputs(here)
-    same_shell = old_shell is not None and old_shell == shell_inputs(change)
+    same_shell = {way for way in SHELL_PROBES if (old := shell_inputs(here, way)) is not None
+                  and old == shell_inputs(change, way)}
     old_text = reference_inputs(here) if not checker_changed else None
     same_text = old_text is not None and old_text == reference_inputs(change)
     prior = faults if checker_changed else {
         key: fault for key, fault in faults.items()
         if its_faults.get(key) != fault or not unchanged("templates/review/lib/" + fault[1])
-        or (fault[0] in SHELL_PROBES and not same_shell)
+        or (fault[0] in SHELL_PROBES and fault[0] not in same_shell)
         or (fault[0] in TEXT_PROBES and not same_text)}
     if not checker_changed or (repeat and not (SHELL_PROBES | TEXT_PROBES).intersection(repeat)
                                and getattr(new, "SHELL_PROBES", None) == SHELL_PROBES

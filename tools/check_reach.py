@@ -100,6 +100,13 @@ def changed_ways(previous, candidate, ways):
     added = after - before
     if added & (left.keys() | right.keys()) or not changed:
         return None
+    # A writer can change the behaviour of readers that never call it.
+    for key in changed:
+        for node in ast.walk(right[key]):
+            if isinstance(node, (ast.Global, ast.Nonlocal)):
+                return None
+            if isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                return None
     changed.update(added)
     # A new binding must not shadow a builtin or any global the old code read.
     introduced = changed - left.keys()

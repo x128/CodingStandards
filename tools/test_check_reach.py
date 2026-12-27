@@ -38,6 +38,25 @@ class Repeat(unittest.TestCase):
             after.write_text(new)
             return ways['changed_ways'](str(before), str(after), ways['WAYS'])
 
+    def test_global_writer_needs_full_pass(self):
+        new = SOURCE.replace("def failed_qa(world):",
+                             "def failed_qa(world):\n    global goes\n    goes = None")
+        self.assertIsNone(self.plan(SOURCE, new))
+
+    def test_file_list_must_reach_callback_intact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, "checker.py")
+            for work, expected in (("items", 0), ("[]", 1), ("items[:1]", 1)):
+                script.write_text(f"""WAYS = {{}}
+def every_file(world): return ["first", "second"]
+def halved(root, folder, work): return []
+def main():
+    items = every_file(None)
+    halved(".", ".", {work})
+if __name__ == "__main__": main()
+""")
+                self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], ["files"]), expected)
+
     def test_isolated_function(self):
         new = SOURCE.replace('def failed_qa(world):', 'def failed_qa(world):\n    raise Broken("new")')
         self.assertEqual(self.plan(SOURCE, new), ['stops: failed /qa'])
@@ -315,6 +334,8 @@ class Mutation(unittest.TestCase):
             with patch("subprocess.run", wraps=subprocess.run) as called:
                 self.assertEqual(run("git diff --name-only"), [])
                 (root / "README.md").write_text("outside the probe")
+                (lib / "common.sh").write_text("not read by this check")
+                (lib / "selftest.sh").write_text("not read either")
                 self.assertEqual(run("git diff --name-only"), [])
                 self.assertEqual(called.call_count, 1)
                 (root / "update.sh").write_text("echo changed")

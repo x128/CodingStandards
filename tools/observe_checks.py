@@ -3,6 +3,7 @@ from pathlib import Path
 import json
 import runpy
 import sys
+import threading
 
 
 def observe(script, arguments, receipt):
@@ -14,9 +15,21 @@ def observe(script, arguments, receipt):
     sys.argv = [script, *arguments]
     sys.path[0] = str(Path(script).resolve().parent)
     completed, failures = [], []
+    expected = threading.local()
+
+    def track(generator):
+        def generate(world):
+            items = generator(world)
+            expected.files = tuple(items)
+            return items
+        return generate
 
     def observed(name, fn):
         def run(*args, **kwargs):
+            if name == "files":
+                items = args[2] if len(args) > 2 else kwargs.get("work")
+                if not items or tuple(items) != getattr(expected, "files", None):
+                    raise RuntimeError("file cases missing or changed")
             check_merge = "--quick" in arguments and name.startswith("stops")
             if check_merge:
                 before = args[0].merged_files()
@@ -46,6 +59,8 @@ def observe(script, arguments, receipt):
                 return original(standards, selected, quick)
             module["try_all"] = subset
         module["WAYS"] = {name: observed(name, fn) for name, fn in module["WAYS"].items()}
+        if "every_file" in module:
+            module["every_file"] = track(module["every_file"])
         module["halved"] = observed("files", module["halved"])
 
     # Observe startup only. The candidate runs its normal CLI, including its entry point.
