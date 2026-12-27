@@ -278,6 +278,59 @@ class Evaluations(unittest.TestCase):
                 unseen.main()
             self.assertFalse(dispatch.call_args.args[0].public)
 
+    def test_local_gaps_for_each_input_mode(self):
+        import unseen
+        for public in (True, False):
+            with self.subTest(public=public):
+                issue = self.root / ("demo.public.json" if public else "demo.md")
+                issue.write_text(json.dumps(dict(cause="a", behaviour="b", criteria="c")))
+                folder = unseen.scope(self.root / "public" if public else self.root, issue, "base", False)
+                folder.mkdir(parents=True)
+                cases = folder / (issue.stem + ".01.json")
+                (folder / "base.current").write_text(cases.name)
+                rows = [{"id": name, "say": "synthetic marker"} for name in
+                        ("current", "missing", "legacy", "passing", "other")]
+                cases.write_text(json.dumps(rows))
+                records = cases.with_suffix(".records")
+                records.mkdir()
+                for row in rows:
+                    for n in range(3):
+                        right = row["id"] == "passing" and n > 0
+                        verdict = dict(type="verdict", verdict="right" if right else "wrong")
+                        (records / f"{row['id']}.HEAD.{n+1}.jsonl").write_text(json.dumps(verdict))
+                argv = ["unseen", "--why", "--provider", "claude", str(issue)]
+                local = argv if public else argv + ["--private-inputs", "--recorded"]
+                with patch.object(unseen, "unseen_folder", return_value=self.root), \
+                        patch.object(unseen, "git", return_value="base"), \
+                        patch.object(overfit, "model", return_value=("claude", {"why": "the case"})) as model, \
+                        patch("sys.argv", argv + ["--private-inputs"]), patch("sys.stdout", io.StringIO()):
+                    unseen.main()
+                    self.assertEqual(model.call_count, 4)
+                    saved = cases.with_suffix(".diagnoses")
+                    first = next(iter(json.loads(saved.read_text())))
+                    legacy = unseen.reader_key(model.call_args_list[2].args[0])
+                    saved.write_text(json.dumps({first: "the case", legacy: ["claude", "the grade"]}))
+                    model.reset_mock()
+                    bad = '{"type":"assistant","message":{"content":[{"type":"text"}]}}'
+                    for incomplete in (None, None, "", "invalid", bad):
+                        if incomplete is not None:
+                            verdict = '{"type":"verdict","verdict":"wrong"}'
+                            (records / "other.HEAD.3.jsonl").write_text(
+                                incomplete + "\n" + verdict if incomplete else "")
+                        before = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+                        with patch("sys.argv", local), patch("sys.stderr", io.StringIO()) as err, \
+                                patch("sys.stdout", io.StringIO()) as out, self.assertRaises(overfit.NoVerdict):
+                            unseen.main()
+                        model.assert_not_called()
+                        self.assertEqual(before, {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()})
+                        self.assertIn("current: the case", out.getvalue())
+                        self.assertIn("legacy: the grade", err.getvalue())
+                        self.assertIn("Missing diagnosis: missing", err.getvalue())
+                        self.assertIn(("Incomplete records" if incomplete is not None else "Missing diagnosis") + ": other",
+                                      err.getvalue())
+                        self.assertNotIn("passing", err.getvalue())
+                        self.assertNotIn("synthetic marker", out.getvalue() + err.getvalue())
+
     def test_diagnosis_reuse_and_local_inspection(self):
         import unseen
         issue = self.root / "sample.public.json"
