@@ -441,15 +441,27 @@ def run_command(device, args, resources):
         diagnostic(f"{reason} after {seconds:g}s")
         return 124
 
-    def unavailable(target, cases):
-        reason = launches.reason()
+    marker = os.environ.get("E2E_LAUNCH_FAILURE")
+    launches = LaunchFailures(bool(marker))
+    events = None
+
+    def unavailable(target, cases, reason=None):
+        reason = reason or launches.reason()
         diagnostic(reason, target)
-        marker = os.environ.get("E2E_LAUNCH_FAILURE")
         if marker:
             try:
                 save_interruption(marker, target, reason, cases)
+            except FileExistsError:
+                pass  # The first interruption is authoritative.
             except OSError as error:
-                diagnostic(f"could not save launch failure: {error}")
+                diagnostic(f"could not save interruption: {error}")
+        return 75
+
+    def lost(error):
+        # The harness may swallow the exit code and leave a passing report.
+        # Publish only after the finally block has stopped our command group.
+        cases = events.results if events else launches.completed
+        resources.callback(unavailable, device, cases, str(error))
         return 75
 
     def finish(result):
@@ -457,8 +469,7 @@ def run_command(device, args, resources):
             try:
                 verify()
             except command_lease.Lost as error:
-                diagnostic(str(error))
-                return 75
+                return lost(error)
         if events and events.poll(final=True):
             return unavailable(target_hint or device, events.results)
         if runner:
@@ -494,8 +505,7 @@ def run_command(device, args, resources):
     try:
         verify = command_lease.guard(device, args, resources)
     except (command_lease.Lost, OSError, ValueError, TypeError) as error:
-        diagnostic(str(error))
-        return 75
+        return lost(error)
 
     def launch(stdout, stderr):
         # Ownership may have changed during checkout lookup, event setup or FIFO creation.
@@ -503,7 +513,6 @@ def run_command(device, args, resources):
             verify()
         return subprocess.Popen(args, start_new_session=True, stdout=stdout, stderr=stderr)
 
-    events = None
     try:
         if tests and not android:
             from xctest_events import attach
@@ -517,14 +526,12 @@ def run_command(device, args, resources):
                 if pipe is not None:
                     resources.enter_context(pipe)
     except command_lease.Lost as error:
-        diagnostic(str(error))
-        return 75
+        return lost(error)
 
     try:
         until = time.monotonic() + limit
         active = defaultdict(list)
         case_limit = seconds("DEVICE_CASE_TIMEOUT", 1800) if tests else None
-        launches = LaunchFailures(bool(os.environ.get("E2E_LAUNCH_FAILURE")))
         requested = selected_device(args) if tests and not android else None
         candidates = requested if requested and requested.startswith("iOS candidates: ") else None
         target_hint = None if candidates else requested or device
@@ -545,8 +552,7 @@ def run_command(device, args, resources):
                         verify()
                         next_check = time.monotonic() + .1
                     except command_lease.Lost as error:
-                        diagnostic(str(error))
-                        return 75
+                        return lost(error)
                 if events and events.poll():
                     return unavailable(target_hint or device, events.results)
                 if stream.get_map():
@@ -585,8 +591,7 @@ def run_command(device, args, resources):
                                     while pending:
                                         pending = pending[os.write(output.fileno(), pending):]
                                 except command_lease.Lost as error:
-                                    diagnostic(str(error))
-                                    return 75
+                                    return lost(error)
                                 except TimeoutError:
                                     if cancelled:
                                         return 128 + cancelled

@@ -43,7 +43,8 @@
 # says that its device or a tool was not there. The platform then runs once
 # more, after E2E_REPEAT_PAUSE seconds (15; the environment only), and a second
 # 75 is the environment's: its reports are not read, since nothing is known of
-# the code.
+# the code. A recorded interruption (lost reservation or repeated launch failures)
+# ends this attempt immediately, even when the harness ignores the command status.
 #
 # Android and iOS are held while their harness runs: one run of the tests on a
 # platform at a time, in every copy of every project of the user on this machine
@@ -779,7 +780,7 @@ else
           UNMADE="$(add_platform "$UNMADE")" || exit 1
           break
         }
-        if [ "$platform" = ios ] && [ -s "$RUN_DIR/e2e/$platform.launch-failure" ]; then
+        if [ -s "$RUN_DIR/e2e/$platform.launch-failure" ]; then
           exit_code=75
           interruption="$RUN_DIR/e2e/$platform.launch-failure"
           absent="$(head -1 "$interruption")"

@@ -389,12 +389,15 @@ holder.with_suffix('.late').touch()
 """)
         fake.chmod(0o700)
         self.publish(until=9999999999)
+        marker = self.root / "ios.launch-failure"
         with patch("simulators.checkout_identity", return_value=self.entry["checkout"]), \
-                patch.dict(os.environ, PATH=str(self.root), DEVICE_COMMAND_TIMEOUT="3"):
+                patch.dict(os.environ, PATH=str(self.root), DEVICE_COMMAND_TIMEOUT="3",
+                           E2E_LAUNCH_FAILURE=str(marker)):
             self.assertEqual(shutil.which("xcrun"), str(fake))
             args = ["xcrun", "simctl", "uninstall", "A", "example.test"]
             self.assertEqual(device_time.run("A", args), 75)
             self.assertFalse(self.holder.with_suffix(".late").exists())
+            self.assertEqual(marker.read_text().strip(), "A: session changed")
             with self.assertRaises(command_lease.Lost):
                 command_lease.guard("A", args)
 
