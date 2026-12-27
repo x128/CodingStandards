@@ -107,15 +107,31 @@ def guard(device, args, resources=None):
     gate = os.environ.get("REVIEW_COMMAND_GATE")
     require(not (gate and run), "ambiguous reservation")
     dedicated = setting(config, "E2E_LOCK", "platform") == "off"
-    registered = platform == "ios" and registry.exists() and device in json.loads(registry.read_text())
+    entries = json.loads(registry.read_text()) if platform == "ios" and registry.exists() else {}
+    require(isinstance(entries, dict), "invalid simulator registry")
+    registered = device in entries
     managed = target or gate or run or registered or (not dedicated and holder.exists())
+    if not managed and entries:
+        # Dedicated projects can use unrelated devices, but a display name is
+        # not proof that the selected simulator is outside the shared pool.
+        for udid, entry in entries.items():
+            require(isinstance(entry, dict), "invalid simulator entry")
+            require(device.casefold() not in (udid.casefold(), str(entry.get("name", "")).casefold()),
+                    "use the reserved simulator UDID")
     if args[0] == "xcodebuild":
-        from device_time import device_name
         specs = {args[i+1] if i+1 < len(args) else "" for i, flag in enumerate(args)
                  if flag == "-destination"}
-        if managed or specs:
+        if managed or entries or specs:
             require(len(specs) == 1, "reservation needs a single destination")
-            require(device_name(next(iter(specs))) == device, "different test destination")
+            selectors = []
+            for part in next(iter(specs)).split(","):
+                key, _, value = part.partition("=")
+                if key.strip().casefold() in ("id", "name"):
+                    selectors.append((key.strip(), value.strip()))
+            require(len(selectors) == 1, "ambiguous test destination")
+            require(selectors[0][1] == device, "different test destination")
+            if managed:
+                require(selectors[0][0] == "id", "use id= for a reserved destination")
     if not managed:
         require(dedicated, "no current platform hold")
         return None

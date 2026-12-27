@@ -132,7 +132,8 @@ class Commands(unittest.TestCase):
                 patch("time.time", return_value=self.now):
             args = ["xcodebuild", "test-without-building", "-destination"]
             command_lease.guard("A", args + ["id=A"])()
-            for different in (["id=B"], ["id=A", "-destination", "id=B"]):
+            for different in (["id=B"], ["id=A", "-destination", "id=B"], ["name=A"],
+                              ["id=B,id=A"], ["name=Phone,id=A"], ["id=A,name=B"]):
                 with self.assertRaises(command_lease.Lost):
                     command_lease.guard("A", args + different)
 
@@ -296,6 +297,22 @@ class Commands(unittest.TestCase):
             (self.root / "simulators.json").write_text('{"A":{}}')
             with self.assertRaises(command_lease.Lost):
                 command_lease.guard("A", args)
+
+    def test_dedicated_mode_cannot_address_reserved_device_by_alias(self):
+        import command_lease
+        ticket = self.root / "simulators.json"
+        ticket.write_text(json.dumps({"ABCD": {"name": "Shared phone", "owner": "/other"}}))
+        with patch("command_lease.setting", return_value="off"):
+            for label in ("Shared phone", "shared PHONE", "abcd"):
+                commands = [["xcrun", "simctl", "uninstall", label, "app"],
+                            ["xcodebuild", "test-without-building", "-destination", "name=" + label]]
+                for command in commands:
+                    with self.subTest(command=command), self.assertRaises(command_lease.Lost):
+                        command_lease.guard(label, command)
+            with self.assertRaises(command_lease.Lost):
+                command_lease.guard("OTHER", ["xcodebuild", "test-without-building"])
+            dedicated = ["xcodebuild", "test", "-destination", "platform=iOS Simulator,id=OTHER"]
+            self.assertIsNone(command_lease.guard("OTHER", dedicated))
 
     def test_multiple_devices_never_launch(self):
         with patch("subprocess.Popen", side_effect=AssertionError("unexpected erase")):
