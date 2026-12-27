@@ -38,6 +38,26 @@ class Repeat(unittest.TestCase):
             after.write_text(new)
             return ways['changed_ways'](str(before), str(after), ways['WAYS'])
 
+    def test_process_effects_in_either_version_need_full_pass(self):
+        for effect in ('os.environ.update(PATH="")', 'os.chdir("/")', 'sys.path.clear()'):
+            header = "def failed_qa(world):"
+            new = SOURCE.replace(header, header + "\n    " + effect)
+            self.assertIsNone(self.plan(SOURCE, new))
+            self.assertIsNone(self.plan(new, SOURCE))
+
+    def test_read_only_file_discovery_keeps_text_checks_local(self):
+        header = "def texts_name_what_is_there(world):"
+        new = SOURCE.replace(header, header + "\n    print(1)")
+        self.assertEqual(self.plan(SOURCE, new), ['the texts name what is there'])
+
+    def test_deferred_callback_is_not_a_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, "checker.py")
+            script.write_text('def check(): yield 1\nWAYS = {"test": check}\n'
+                              'def halved(): return []\ndef main(): WAYS["test"]()\n'
+                              'if __name__ == "__main__": main()\n')
+            self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], ["test"]), 1)
+
     def test_global_writer_needs_full_pass(self):
         new = SOURCE.replace("def failed_qa(world):",
                              "def failed_qa(world):\n    global goes\n    goes = None")

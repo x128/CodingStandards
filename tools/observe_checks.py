@@ -72,6 +72,11 @@ def observe(script, arguments, receipt):
             finally:
                 if name == "files":
                     expected.bisecting = False
+            # Scenario callbacks are synchronous assertions. A deferred computation
+            # (including a generator or coroutine) has not performed its checks.
+            if name != "files" and result is not None:
+                failures.append(name)
+                return result
             if name == "files" and expected.outcomes != ["failed" if result else "passed"]:
                 raise RuntimeError("file checks did not execute or their outcome was lost")
             if (name == "files" and result) or (check_merge and args[0].merged_files() != before):

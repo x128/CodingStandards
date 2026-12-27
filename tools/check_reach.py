@@ -109,7 +109,19 @@ def changed_ways(previous, candidate, ways):
     # Iterating a literal table with immutable entries cannot mutate it.
     flat = {key for key in tables if not any(isinstance(item, ast.Dict)
             for value in right[key].value.values for item in ast.walk(value))}
+    # A process-wide change can affect later workers even without a call edge.
+    # Inspect removed effects too. Path calculations do not alter process state.
     for key in changed - tables:
+        for body in (left.get(key), right[key]):
+            if body is None:
+                continue
+            paths = {part.value for part in ast.walk(body) if isinstance(part, ast.Attribute)
+                     and part.attr in {"path", "walk", "listdir", "stat", "getcwd"}
+                     and isinstance(part.value, ast.Name)
+                     and part.value.id == "os"}
+            if any(isinstance(part, ast.Name) and part.id in {"os", "sys"} and part not in paths
+                   for part in ast.walk(body)):
+                return None
         reads = {call.func.value for call in ast.walk(right[key])
                  if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
                  and call.func.attr in {"items", "keys", "values"}
