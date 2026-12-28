@@ -3011,7 +3011,7 @@ qa_items_with() {
   landed_at="$(task_landed_at "$2")" || return 1
   records="$(qa_records_of "$2")" || return 1
   printf '%s' "$records" | jq -c --argjson after "$landed_at" --arg verdict "$1" --arg expected "${3:-}" \
-    --arg case_id "$CASE_ID_RE" "$JQ_LANDED_SINCE$JQ_QA_WORK"'
+    "$JQ_LANDED_SINCE$JQ_QA_WORK"'
     qa_work as $work
     | [.[] | select(landed_since($after)) | .run as $from | (.time // 0) as $time
        | ($work != null and ($expected == "" or $expected == $work) and .work == $work) as $current
@@ -3021,15 +3021,12 @@ qa_items_with() {
           | select($verdict == "current" or any(.[]; .verdict == $verdict))
           | if (map(del(.from,.position)) | unique | length) != 1 then error("conflicting /qa results for " + .[0].id)
             else last end)
-    | def case_number: [.id | match("^" + $case_id + "(?=[^A-Za-z0-9-]|$)") | .string] | first;
-    [ .[] | select(.current and .verdict == "regression") | case_number | strings ] as $active
     | map(if $verdict == "current" then del(.time)
-            elif $verdict == "regression" and (.current | not) then
-              case_number as $case
-              | if ($active | index($case)) != null then empty
-                else error("refresh /qa for " + .id + " on the current work") end
-            elif (.reason | test("\\S")) and (.check | test("\\S")) then del(.verdict,.time,.current)
-            else error("empty /qa reason or check for " + .id) end)
+          elif $verdict == "regression" and $work == null then error("refresh /qa for " + .id)
+          elif (.reason | test("\\S")) and (.check | test("\\S")) then
+            (if $verdict == "regression" and (.current | not) then .earlier = true else . end)
+            | del(.verdict,.time,.current)
+          else error("empty /qa reason or check for " + .id) end)
     | sort_by(.position) | map(del(.position))'
 }
 
@@ -4090,7 +4087,8 @@ squash_trailers() {
 regression_trailers() {
   # One trailer for each check that waits for the user: the history lists them across tasks.
   printf '%s' "$1" | jq -r '
-    .[] | "Regression-Testing: \(.id) — \(.check)" | gsub("\\s+"; " ")' 2>/dev/null
+    .[] | ("Regression-Testing: \(.id) — \(.check)"
+           + (if .earlier then " (still open from earlier work)" else "" end)) | gsub("\\s+"; " ")' 2>/dev/null
 }
 
 # What a merged task owes: the checks /qa put off until after its merge, written down by

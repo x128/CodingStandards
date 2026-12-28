@@ -6075,7 +6075,7 @@ manual_case() (
   code=0
   (criteria_verified explicit) || code=$?
   test "$code" = 7
-  if qa_regression_items T-001 >/dev/null 2>&1; then exit 1; fi
+  qa_regression_items T-001 | jq -e 'length == 1 and .[0].earlier' >/dev/null
   for claim in "TC-004 (scan succeeded in recording.mp4), TC-005" \
                "manual: TC-004: showed red for TC-004, TC-005" \
                "manual: TC-004 showed red for TC-004, TC-005, and TC-006 in the recording" \
@@ -6100,7 +6100,10 @@ manual_case() (
   task_for_review task | jq -e '.exit_criteria[0].verified_by == "regression: TC-004 (tablet)"' >/dev/null
   jq '.items[0].id="TC-004 on Android" | .work="old" | .time=21' "$folder/qa.json" >.review/runs/b/qa.json
   criteria_verified task
-  qa_regression_items T-001 | jq -e 'map(.id) == ["TC-004 (tablet)"]' >/dev/null
+  pending="$(qa_regression_items T-001)"
+  jq -e 'length == 2 and (map(select(.earlier).id) == ["TC-004 on Android"])
+    and (map(select(.earlier | not).id) == ["TC-004 (tablet)"])' <<<"$pending" >/dev/null
+  regression_trailers "$pending" | grep -q 'TC-004 on Android .*still open from earlier work'
   jq '.work="new"' .review/runs/b/qa.json >next
   mv next .review/runs/b/qa.json
   code=0
