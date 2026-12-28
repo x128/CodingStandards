@@ -1172,7 +1172,8 @@ def pending_identity(platform, key, nonce):
 
 def manual(action, platform, filename, key, avd, locking, *args, caller=None):
     record = record_path(filename)
-    run = os.environ.get("REVIEW_RUN_LEASE")
+    marker = os.environ.get("REVIEW_RUN_LEASE")
+    run = marker or None
     if run and not owns_run(run):
         raise ValueError("the calling test no longer holds the run lock")
     if platform == "ios" and key and not re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", key):
@@ -1200,7 +1201,7 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
         entry = entries.get(key, {})
         if entry.get("owner"):
             if (not same_checkout(entry) or entry["until"] <= time.time() or entry.get("error")
-                    or entry.get("run") != os.environ.get("REVIEW_RUN_LEASE") or action == "boot"
+                    or entry.get("run") != run or action == "boot"
                     or (not run and entry.get("session") != manual_session())
                     or (run and entry.get("descriptor") != descriptor_identity())):
                 raise ValueError("simulator belongs to another lease")
@@ -1241,7 +1242,8 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
             elif locking == "off":
                 # Even without a platform hold, a launch belongs to one session or run
                 # in this checkout. A replacement at the same path cannot inherit it.
-                lease = dict(checkout=checkout_identity(), run=run)
+                # Preserve the exact marker in standalone receipts written by earlier clients.
+                lease = dict(checkout=checkout_identity(), run=marker)
                 if run:
                     lease["descriptor"] = descriptor_identity()
                 if not run and action in ("boot", "booted", "off"):

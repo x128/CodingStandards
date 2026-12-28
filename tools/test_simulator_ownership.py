@@ -822,6 +822,27 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
         self.assertFalse((self.root / 'started').exists())
         self.assertNotIn('owner', json.loads(self.registry.read_text())[DEVICE])
 
+    def test_empty_run_marker_keeps_manual_session_across_commands(self):
+        self.take(None)
+        review = self.root / '.review'
+        review.mkdir()
+        (review / 'land.conf').write_text('E2E_LOCK=platform\n')
+        env = dict(self.env, HOME=str(self.root), DEVICE_LOCK_DIR=str(self.home), REVIEW_RUN_LEASE='')
+
+        def device(*args, **changes):
+            return sp.run([SCRIPT.with_name('device.sh'), *args], cwd=self.root, timeout=10,
+                          env=dict(env, **changes), capture_output=True, text=True)
+
+        refused = device('off', 'ios', DEVICE, CODEX_THREAD_ID='another')
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertFalse((self.root / 'stopped').exists())
+        for args in [('booted', 'ios', 'ios', DEVICE), ('off', 'ios'), ('off', 'ios', DEVICE),
+                     ('release', 'ios')]:
+            result = device(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((self.root / 'stopped').exists(), args[0] != 'booted', args)
+        self.assertNotIn('owner', json.loads(self.registry.read_text())[DEVICE])
+
     def test_targeted_confirmation_rechecks_gate_after_discovery(self):
         self.env.pop('REVIEW_RUN_LEASE', None)
         self.take(None)
