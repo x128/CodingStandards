@@ -297,6 +297,32 @@ def changed_ways(previous, candidate, ways, text_probes=()):
     # Scenario objects expose commands with effects outside their own worktree.
     # An indirect reference can escape too. Compare uses in both directions.
     scenarios = {fn.__name__ for fn in ways.values()}
+    # A scenario may depend on the checker as data, including through a
+    # module alias, a helper, or a method. Such a read crosses call boundaries.
+    for revision in (left, right):
+        sources = {"__file__"}
+        dependencies = {key: names(fn) for key, fn in revision.items()}
+        for part in common:
+            if isinstance(part, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                dependencies.setdefault(part.name, set()).update(names(part))
+            elif isinstance(part, ast.ClassDef):
+                for member in part.body:
+                    if isinstance(member, ast.FunctionDef):
+                        dependencies.setdefault(member.name, set()).update(names(member))
+                    elif names(member) & {"__file__"}:
+                        return None
+            else:
+                for binding in ast.walk(part):
+                    if isinstance(binding, ast.Name) and isinstance(binding.ctx, ast.Store):
+                        dependencies.setdefault(binding.id, set()).update(names(part))
+        while True:
+            readers = {key for key, refs in dependencies.items() if refs & sources}
+            if readers <= sources:
+                break
+            sources.update(readers)
+        if sources & (scenarios | {"WAYS", "ACTS", "every_file", "files_way"}):
+            return None
+
     methods = {method.name for cls in common if isinstance(cls, ast.ClassDef)
                for method in cls.body if isinstance(method, ast.FunctionDef)}
 

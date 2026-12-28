@@ -452,6 +452,11 @@ def every_file(world):
     return work
 
 
+def apply_actions(world, work):
+    for act, path in work:
+        world.put(path, "new\n") if act == "add" else ACTS[act](world, path)
+
+
 def files_way(standards, root, work):
     world = World(standards, root)
     for act, path in work:
@@ -462,8 +467,7 @@ def files_way(standards, root, work):
         world.git("commit", "-qm", "the files")
         world.git("push", "-q", "origin", "main")
     world.put("src/app.txt", "two\n")
-    for act, path in work:
-        world.put(path, "new\n") if act == "add" else ACTS[act](world, path)
+    apply_actions(world, work)
     return world, lambda: whole(world)
 
 

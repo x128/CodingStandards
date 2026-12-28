@@ -68,6 +68,26 @@ class Repeat(unittest.TestCase):
                 self.assertIsNone(self.plan(old, new))
                 self.assertIsNone(self.plan(new, old))
 
+    def test_unchanged_callback_reading_the_checker_depends_on_every_edit(self):
+        for reader in ("Path(__file__).read_text()", "source()", "Path(location).stat()"):
+            old = f"""from pathlib import Path
+location: str = __file__
+def source(): return Path(location).read_bytes()
+def no_review(world): assert {reader}
+def failed_qa(world): pass
+WAYS = {{"first": no_review, "second": failed_qa}}
+"""
+            new = old.replace("pass", "print(1)")
+            with self.subTest(reader=reader):
+                self.assertIsNone(self.plan(old, new))
+                self.assertIsNone(self.plan(new, old))
+
+    def test_factory_can_capture_the_checker_before_dispatch(self):
+        old = SOURCE.replace("def level(name, otherwise=False):",
+                             "def level(name, otherwise=False):\n    snapshot = Path(__file__).read_bytes()")
+        self.assertIsNone(self.plan(old, old.replace("def failed_qa(world):",
+                                                      "def failed_qa(world):\n    print(1)")))
+
     def test_omitted_file_writer_requires_full_repeat(self):
         old = """import os
 from pathlib import Path
@@ -301,6 +321,18 @@ if __name__ == "__main__": main()
 """)
             self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], ["stops: test"]), 1)
 
+    def test_each_required_path_keeps_both_git_states(self):
+        verify = runpy.run_path(str(CHECK.with_name("observe_checks.py")))["require_changes"]
+        start = {"tool": "100644 blob x", "old": "a", "edit": "one"}
+        staged = dict(start, edit="two")
+        files = {"tool": "100755 blob x", "new": "a", "edit": "three"}
+        verify(start, staged, files, staged, files)
+        for index, tree in ((start, files), (files, files), (staged, dict(files, tool=start["tool"])),
+                            (staged, dict(files, old="a")), (staged, dict(files, edit="two")),
+                            (dict(staged, new="a"), files), (staged, {**files, "new": None})):
+            with self.assertRaisesRegex(RuntimeError, "file operation"):
+                verify(start, staged, files, index, tree)
+
     def test_file_list_must_reach_callback_intact(self):
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp, "checker.py")
@@ -311,12 +343,30 @@ if __name__ == "__main__": main()
                     (required, "[]", True, 1), (required, "items[:1]", True, 1),
                     (required[:1], "items", True, 1)):
                 script.write_text(f"""from types import SimpleNamespace
+import os, runpy, tempfile
+base = runpy.run_path({str(CHECK)!r})
 WAYS = {{}}
 def every_file(world): return {generated!r}
 def files_way(root, folder, work):
     merged = {{}}
-    world = SimpleNamespace(tree=lambda: dict(work), merged_files=lambda: merged, git=lambda *_: "")
-    return world, lambda: merged.update(work)
+    world = object.__new__(base["World"])
+    world.root = tempfile.mkdtemp(dir={tmp!r})
+    world.project = os.path.join(world.root, "project")
+    os.mkdir(world.project)
+    world.env = {{k:v for k,v in os.environ.items() if not k.startswith("GIT_")}}
+    world.git("init", "-q")
+    for act, path in work:
+        if act != "add":
+            world.put(path + ("/in.txt" if act == "file again" else ""), path)
+    world.git("add", "-A")
+    world.git("-c", "user.name=fixture", "-c", "user.email=fixture@example.test",
+              "commit", "-qm", "before")
+    base["apply_actions"](world, work)
+    world.merged_files = lambda: merged
+    def execute():
+        merged.update(world.tree())
+        world.git = lambda *_: ""
+    return world, execute
 def halved(root, folder, work):
     if {execute}: files_way(root, folder, work)[1]()
     return []

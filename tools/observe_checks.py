@@ -8,6 +8,7 @@ import os
 import runpy
 import sys
 import threading
+import tempfile
 
 
 def preserves_steps(before, after):
@@ -90,6 +91,32 @@ def source_guards(fn, reference=None):
     return found
 
 
+def require_changes(start, staged, files, actual_index, actual_files):
+    # Compare both states even when only one was supposed to change.
+    for path in start.keys() | staged.keys() | files.keys():
+        expected = staged.get(path), files.get(path)
+        if expected != (start.get(path),) * 2 and expected != (actual_index.get(path), actual_files.get(path)):
+            raise RuntimeError(f"file operation missing or changed: {path}")
+
+
+def verify_file_changes(base, world, work, tree):
+    """Replay only the file operations, never the build or the merge."""
+    # A disposable index and checkout share the fixture's objects, not its
+    # staged state. A staged edit and a worktree edit can have the same end tree.
+    with tempfile.TemporaryDirectory() as root:
+        reference = object.__new__(base["World"])
+        reference.root = root
+        reference.project = os.path.join(root, "files")
+        os.mkdir(reference.project)
+        reference.env = dict(world.env, GIT_DIR=world.git("rev-parse", "--absolute-git-dir"),
+                             GIT_WORK_TREE=reference.project, GIT_INDEX_FILE=os.path.join(root, "staged"))
+        reference.git("read-tree", "HEAD")
+        reference.git("checkout-index", "--all")
+        base["apply_actions"](reference, work)
+        require_changes(reference.files("HEAD"), reference.files(reference.git("write-tree")),
+                        reference.tree(), world.files(world.git("write-tree")), tree)
+
+
 def observe(script, arguments, receipt):
     selected = None
     if "--only" in arguments and "--quick" not in arguments:
@@ -164,6 +191,7 @@ def observe(script, arguments, receipt):
                 tree = world.tree()
                 if not tree or tree == world.merged_files():
                     raise RuntimeError("no file changes to check")
+                verify_file_changes(base, world, expected.required_files, tree)
                 try:
                     execute()
                 except broken:
@@ -255,7 +283,8 @@ def observe(script, arguments, receipt):
                 items = args[2] if len(args) > 2 else kwargs.get("work")
                 if not items or tuple(items) != getattr(expected, "files", None):
                     raise RuntimeError("file cases missing or changed")
-                if Counter(base["every_file"](expected.world)) - Counter(items):
+                expected.required_files = base["every_file"](expected.world)
+                if Counter(expected.required_files) - Counter(items):
                     raise RuntimeError("candidate omitted required file cases")
                 expected.outcomes = []
                 expected.bisecting = True
