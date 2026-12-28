@@ -1,7 +1,7 @@
 """Fault checks report as completed, but the final list stays reproducible."""
 import importlib.util
 from pathlib import Path
-import subprocess
+import tempfile
 import threading
 import unittest
 from unittest.mock import patch
@@ -13,6 +13,16 @@ spec.loader.exec_module(ways)
 
 
 class Progress(unittest.TestCase):
+    def setUp(self):
+        workers = {"capacity": lambda: 2, "worker": tempfile.TemporaryFile, "inherited": lambda: False}
+        mock = patch.object(ways, "check_workers", return_value=workers)
+        mock.start()
+        self.addCleanup(mock.stop)
+
+    def probes(self, names):
+        faults = {name: (name, "script", "right", "wrong") for name in names}
+        return ways.prove("fixture", faults, clean_ways=names)
+
     def exercise(self, names, fast_failure=False, broken=False):
         reported = threading.Event()
         output = []
@@ -23,7 +33,7 @@ class Progress(unittest.TestCase):
             folders.append(Path(folder))
             return "copy"
 
-        def run(args, **kwargs):
+        def run(args, *unused):
             name = args[args.index("--only") + 1]
             calls.append(name)
             if broken:
@@ -31,8 +41,8 @@ class Progress(unittest.TestCase):
             if name == "slow":
                 self.assertTrue(reported.wait(3), "fast result still hidden")
             if name == "slow" or fast_failure:
-                return subprocess.CompletedProcess(args, 0, "", "details for " + name)
-            return subprocess.CompletedProcess(args, 1, "FAIL  " + name + "\n", "")
+                return 1
+            return 0
 
         def report(line, *, flush):
             self.assertTrue(flush)
@@ -40,10 +50,10 @@ class Progress(unittest.TestCase):
             if "fast" in line:
                 reported.set()
 
-        with patch.object(ways, "broken", copy), patch.object(ways.subprocess, "run", run), \
-                patch("builtins.print", report), patch.object(ways.os, "cpu_count", return_value=2):
+        with patch.object(ways, "broken", copy), patch.object(ways, "run_candidate", run), \
+                patch("builtins.print", report):
             try:
-                missed = ways.prove("fixture", {name: [name] for name in names})
+                missed = self.probes(names)
             finally:
                 self.assertFalse(any(folder.exists() for folder in folders))
         self.assertCountEqual(calls, names)
@@ -55,7 +65,7 @@ class Progress(unittest.TestCase):
         self.assertEqual(missed, ["slow", "fast"])
         for name, line in zip(["fast", "slow"], output):
             self.assertIn("FAIL  seen when put back: " + name, line)
-            self.assertIn("details for " + name, line)
+            self.assertIn("not seen on: " + name, line)
 
     def test_fast_success_visible_before_slow_miss(self):
         missed, output = self.exercise(["slow", "fast"])
@@ -66,11 +76,11 @@ class Progress(unittest.TestCase):
         announced = threading.Event()
         output = []
 
-        def run(args, **kwargs):
+        def run(args, *unused):
             if "fast" in args:
                 raise OSError("no process")
             self.assertTrue(announced.wait(3))
-            return subprocess.CompletedProcess(args, 0, "", "slow evidence")
+            return 1
 
         def report(line, *, flush):
             self.assertTrue(flush)
@@ -79,18 +89,18 @@ class Progress(unittest.TestCase):
                 announced.set()
 
         with patch.object(ways, "broken", return_value="copy"), \
-                patch.object(ways.subprocess, "run", run), patch("builtins.print", report):
+                patch.object(ways, "run_candidate", run), patch("builtins.print", report):
             with self.assertRaisesRegex(OSError, "no process"):
-                ways.prove("fixture", {"slow": ["slow"], "fast": ["fast"]})
+                self.probes(["slow", "fast"])
         self.assertEqual(len(output), 2)
         self.assertIn("fast", output[0])
-        self.assertIn("slow evidence", output[1])
+        self.assertIn("not seen on: slow", output[1])
 
     def test_multiple_exceptions_propagate_in_original_order(self):
         second = threading.Event()
         output = []
 
-        def run(args, **kwargs):
+        def run(args, *unused):
             if "slow" in args:
                 self.assertTrue(second.wait(3))
                 raise ValueError("first fault")
@@ -101,9 +111,9 @@ class Progress(unittest.TestCase):
             second.set()
 
         with patch.object(ways, "broken", return_value="copy"), \
-                patch.object(ways.subprocess, "run", run), patch("builtins.print", report):
+                patch.object(ways, "run_candidate", run), patch("builtins.print", report):
             with self.assertRaisesRegex(ValueError, "first fault"):
-                ways.prove("fixture", {"slow": ["slow"], "fast": ["fast"]})
+                self.probes(["slow", "fast"])
         self.assertEqual(len(output), 2)
         self.assertIn("OSError", output[0])
         self.assertIn("second fault", output[0])
@@ -178,6 +188,41 @@ class Progress(unittest.TestCase):
             self.assertEqual(ways.try_all("fixture", only="absent"), [])
             run.assert_not_called()
             report.assert_not_called()
+
+    def test_retry_order_does_not_change_which_error_propagates(self):
+        calls = []
+        def run(name):
+            calls.append(name)
+            if name != "ok":
+                raise ValueError(name)
+            return []
+
+        with tempfile.TemporaryDirectory() as history, patch("builtins.print"), \
+                ways.concurrent.futures.ThreadPoolExecutor(1) as pool:
+            ways.retry_hint(history, "phase", "second", True)
+            stream = ways.completed(pool, ["first", "second", "ok"], run, history, "phase")
+            self.assertEqual(next(stream), ("ok", []))
+            with self.assertRaisesRegex(ValueError, "first"):
+                next(stream)
+            self.assertEqual(calls, ["second", "first", "ok"])
+            self.assertTrue(ways.retry_hint(history, "phase", "first"))
+            self.assertTrue(ways.retry_hint(history, "phase", "second"))
+            self.assertFalse(ways.retry_hint(history, "phase", "ok"))
+
+    def test_retry_environment_only_changes_dispatch(self):
+        calls = []
+        def run(standards, folder, name):
+            calls.append(name)
+            raise ValueError(name)
+
+        workers = {"capacity": lambda: 1, "worker": tempfile.TemporaryFile, "inherited": lambda: False}
+        with patch.object(ways, "check_workers", return_value=workers), \
+                patch.dict(ways.os.environ, STANDARDS_RETRY_FIRST="second"), \
+                patch.object(ways, "WAYS", dict.fromkeys(["first", "second"])), \
+                patch.object(ways, "try_way", run), patch("builtins.print"):
+            with self.assertRaisesRegex(ValueError, "first"):
+                ways.try_all("fixture", only=["first", "second"])
+        self.assertEqual(calls, ["second", "first"])
 
     def test_empty(self):
         self.assertEqual(self.exercise([]), ([], []))

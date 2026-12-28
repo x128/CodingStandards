@@ -1,11 +1,14 @@
 """One ordered check of trusted local changes. Only merge.sh lands a PR."""
 import contextlib
 import fcntl
+import functools
 import hashlib
+import io
 import json
 import os
 import platform
 import shutil
+import stat
 import time
 from pathlib import Path
 import subprocess
@@ -16,8 +19,23 @@ from preflight import early
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@functools.lru_cache(maxsize=1)
+def local_names():
+    return subprocess.check_output(["git", "rev-parse", "--local-env-vars"],
+                                   cwd=ROOT, text=True).splitlines()
+
+
+def git_environment():
+    env = os.environ.copy()
+    for key in local_names():
+        env.pop(key, None)
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    return env
+
+
 def output(*args):
-    return subprocess.check_output(args, cwd=ROOT, text=True).strip()
+    env = git_environment() if args[0] == "git" else None
+    return subprocess.check_output(args, cwd=ROOT, text=True, env=env).strip()
 
 
 def require(ok, why):
@@ -26,22 +44,66 @@ def require(ok, why):
 
 
 def rev(name):
-    return output("git", "rev-parse", "--verify", "--end-of-options", name)
+    return output("git", "--no-replace-objects", "rev-parse", "--verify", "--end-of-options", name)
 
 
 def tree(name):
     return rev(name + "^{tree}")
 
 
+def unpack(commit, destination):
+    """Read the actual Git blobs, without checkout filters or archive substitutions."""
+    def git_bytes(*args, data=None):
+        return subprocess.check_output(["git", "--no-replace-objects", *args], cwd=ROOT, input=data,
+                                       env=git_environment())
+
+    listing = git_bytes("ls-tree", "-rz", commit)
+    require(listing.endswith(b"\0"), "Missing or incomplete Git tree")
+    entries = []
+    for row in listing[:-1].split(b"\0"):
+        header, name = row.split(b"\t", 1)
+        mode, kind, oid = header.split()
+        require(kind == b"blob" and mode in (b"100644", b"100755", b"120000"),
+                f"Unsupported entry: {name!r}")
+        entries.append((mode, oid, os.fsdecode(name)))
+    request = b"".join(oid + b"\n" for _, oid, _ in entries)
+    blobs = io.BytesIO(git_bytes("cat-file", "--batch", data=request))
+    for mode, oid, name in entries:
+        actual, kind, size = blobs.readline().split()
+        require((actual, kind) == (oid, b"blob"), f"Unexpected Git object for {name}")
+        content = blobs.read(int(size))
+        require(len(content) == int(size) and blobs.read(1) == b"\n", f"Incomplete blob: {name}")
+        relative = Path(name)
+        require(not relative.is_absolute() and ".." not in relative.parts, f"Bad Git path: {name}")
+        parent = Path(destination)
+        for part in relative.parts[:-1]:
+            parent /= part
+            require(not parent.is_symlink(), f"Linked directory: {parent}")
+            parent.mkdir(exist_ok=True)
+        path = parent / relative.name
+        if mode == b"120000":
+            path.symlink_to(os.fsdecode(content))
+        else:
+            with path.open("xb") as stream:
+                stream.write(content)
+            path.chmod(0o755 if mode == b"100755" else 0o644)
+    require(not blobs.read(1), "Unexpected trailing Git data")
+
+
 @contextlib.contextmanager
 def checkout(parent, name, commit):
     root = parent / name / "CodingStandards"
     root.parent.mkdir()
-    subprocess.run(["git", "worktree", "add", "-q", "--detach", root, commit], cwd=ROOT, check=True)
+    subprocess.run(["git", "--no-replace-objects", "worktree", "add", "-q", "--detach",
+                    "--no-checkout", root, commit], cwd=ROOT, check=True, env=git_environment())
     try:
+        # Keep a real worktree for receipts, but use the same bytes as admission.
+        output("git", "--no-replace-objects", "-C", root, "read-tree", commit)
+        unpack(commit, root)
         yield root
     finally:
-        subprocess.run(["git", "worktree", "remove", "--force", root], cwd=ROOT, check=True)
+        subprocess.run(["git", "worktree", "remove", "--force", root], cwd=ROOT, check=True,
+                       env=git_environment())
 
 
 def receipt(common, previous, head):
@@ -82,6 +144,24 @@ def verify(base, heads, land):
             pending.unlink(missing_ok=True)
 
 
+def checkout_stamp(root):
+    """Notice writes to the disposable checkout even when the child is killed."""
+    def failed(error):
+        raise error
+
+    files = {}
+    for parent, directories, names in os.walk(root, onerror=failed):
+        directories[:] = [name for name in directories if name != "__pycache__"]
+        for name in directories + names:
+            path = Path(parent, name)
+            info = path.lstat()
+            # Cache creation can change directory timestamps. File replacement,
+            # edits, link changes and mode changes must invalidate partial work.
+            files[path] = (info.st_ino, info.st_mode, None if stat.S_ISDIR(info.st_mode)
+                           else info.st_ctime_ns)
+    return files
+
+
 def gate(head, result, expected=None):
     """Reuse only a complete base-owned full gate for these two trees and this result."""
     base, head = rev("HEAD"), rev(head + "^{commit}")
@@ -98,30 +178,64 @@ def gate(head, result, expected=None):
     folder = ROOT / output("git", "rev-parse", "--git-common-dir") / "stack-gates"
     folder.mkdir(exist_ok=True)
     record = folder / digest
-    def unchanged():
-        require(rev("HEAD") == base and not output("git", "status", "--porcelain")
-                and result.read_bytes() == report, "The base or result changed during integration")
+    def clean_base():
+        require(rev("HEAD") == base and not output("git", "status", "--porcelain"),
+                "The base changed during integration")
+
+    def current_report():
+        require(result.read_bytes() == report, "The result changed during integration")
 
     # A retry can arrive while another session is checking the same inputs.
-    with record.with_suffix(".lock").open("a") as guard:
+    # Different reports for the same trees share execution, never publication.
+    execution = hashlib.sha256(json.dumps(inputs[:3] + inputs[4:]).encode()).hexdigest()
+    with (folder / (execution + ".lock")).open("a") as guard:
         fcntl.flock(guard, fcntl.LOCK_EX)
-        unchanged()
+        clean_base()
+        current_report()
         if record.is_file() and record.read_bytes() == digest.encode():
             print(f"{head}: identical integration passed earlier")
             return
         with tempfile.TemporaryDirectory() as tmp:
             change = Path(tmp) / "change"
             change.mkdir()
-            archive = subprocess.check_output(["git", "archive", head], cwd=ROOT)
-            subprocess.run(["tar", "xf", "-", "-C", change], input=archive, check=True)
+            unpack(head, change)
+            original = checkout_stamp(change)
             snapshot = Path(tmp) / "result.md"
             snapshot.write_bytes(report)
-            subprocess.run([sys.executable, "tools/whole-way.py", "--gate", change, "--result", snapshot],
-                           cwd=ROOT, check=True)
-            unchanged()
+            progress = folder / (execution + ".partial")
+            # Scope reusable fault results to the same runtime as the full gate.
+            runtime = hashlib.sha256(json.dumps([inputs[0], *inputs[4:]]).encode()).hexdigest()
+            cache = folder / ("faults-" + runtime)
+            receipts = [(progress / "candidate-faults", ""), (progress / "verified-inputs", "inputs-")]
+            for staged, _ in receipts:
+                staged.unlink(missing_ok=True)
+            try:
+                subprocess.run([sys.executable, "tools/whole-way.py", "--gate", change,
+                                "--result", snapshot, "--progress", progress,
+                                "--fault-cache", cache], cwd=ROOT, check=True)
+            finally:
+                try:
+                    clean_base()
+                    require(checkout_stamp(change) == original, "The candidate changed during integration")
+                except BaseException:
+                    if progress.exists():
+                        shutil.rmtree(progress)
+                    raise
+                # A changed report invalidates publication only. The checker
+                # used its own snapshot and the same two clean trees.
+                current_report()
+            for staged, prefix in receipts:
+                if not staged.is_file():
+                    continue
+                key = staged.read_text()
+                require(len(key) == 64 and all(c in "0123456789abcdef" for c in key),
+                        "Invalid integration receipt")
+                cache.mkdir(exist_ok=True)
+                os.replace(staged, cache / (prefix + key))
         with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out:
             out.write(digest.encode())
         os.replace(out.name, record)
+        shutil.rmtree(progress, ignore_errors=True)
 
 
 def pull(number, head, branch, previous=None, expected_checks=False):
@@ -531,6 +645,9 @@ def ordered(base, p, a, i, f, q, b, j, g):
 
 
 if __name__ == "__main__":
+    for key in local_names():
+        os.environ.pop(key, None)
+    os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
     try:
         main(*sys.argv[1:])
     except (OSError, ValueError, subprocess.CalledProcessError) as error:

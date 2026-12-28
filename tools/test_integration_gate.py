@@ -28,6 +28,8 @@ class Integration(unittest.TestCase):
 import os, sys, time
 from pathlib import Path
 log = Path(os.environ["LOG"])
+if os.getenv("EXPECT_INPUT"):
+    assert (Path(sys.argv[2]) / "input").read_text() == "a"
 with log.open("a") as out:
     print("gate", file=out)
 time.sleep(0.2)
@@ -37,7 +39,10 @@ sys.exit(int(log.with_suffix(".fail").exists()))
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("#!/bin/sh\n" + body)
             path.chmod(0o755)
-        script(tools / "scripts-key.sh", "echo same")
+        script(tools / "scripts-key.sh", """
+if test -n "$EXPECT_INPUT" && test "$1" != "${1%/change}"; then test -f "$1/input" || exit 1; fi
+echo same
+""")
         script(repo / "templates/review/lib/standards-issue.sh", 'test ! -f "$LOG.reject" || exit 1; cat "$3" >"$LOG.closed"; echo closed >>"$LOG"')
         script(home / "gh", r"""
 case "$*" in
@@ -93,6 +98,82 @@ esac
         (folder / "steps" / name).write_text(json.dumps(dict(
             base=self.git("rev-parse", base + "^{tree}"), tree=name, receipt=receipt,
             task=hashlib.sha256(task.read_bytes()).hexdigest())))
+
+    def export(self, succeeds=True):
+        target = self.repo.parent / "export"
+        target.mkdir()
+        self.invoke("python3", "-B", "-c",
+                    "import sys; sys.path.insert(0, 'tools'); import stack; stack.unpack(*sys.argv[1:])",
+                    self.env["HEAD_ID"], str(target), succeeds=succeeds)
+        return target
+
+    def test_replaced_commit_uses_original_tree(self):
+        head = self.env["HEAD_ID"]
+        expected = self.git("rev-parse", head + "^{tree}")
+        self.git("replace", head, "main")
+        self.assertEqual((self.export() / "input").read_text(), "a")
+        self.invoke("python3", "-B", "-c",
+                    "import sys; sys.path.insert(0, 'tools'); import stack; "
+                    "assert stack.tree(sys.argv[1]) == sys.argv[2]", head, expected)
+
+    def test_export_refuses_link_parent(self):
+        target = self.repo.parent / "export"
+        target.mkdir()
+        (target / "tools").symlink_to(self.repo.parent)
+        self.invoke("python3", "-B", "-c",
+                    "import sys; sys.path.insert(0, 'tools'); import stack; stack.unpack(*sys.argv[1:])",
+                    self.env["HEAD_ID"], str(target), succeeds=False)
+        self.assertFalse((self.repo.parent / "stack.py").exists())
+
+    def test_archive_mode_ignores_personal_settings(self):
+        self.git("config", "tar.umask", "0100")
+        target = self.export()
+        self.assertTrue((target / "tools/merge.sh").stat().st_mode & 0o100)
+
+    def test_archive_ignores_personal_tar_options(self):
+        tar = self.repo.parent / "tar"
+        tar.write_text('#!/bin/sh\ntest -z "$TAR_OPTIONS" || exit 1\n'
+                       f'exec "{shutil.which("tar")}" "$@"\n')
+        tar.chmod(0o700)
+        self.env["TAR_OPTIONS"] = "--exclude=input"
+        self.assertEqual((self.export() / "input").read_text(), "a")
+
+    def test_export_preserves_blob_bytes(self):
+        expected = (self.repo / "tools/merge.sh").read_bytes()
+        self.git("config", "core.autocrlf", "true")
+        self.assertEqual((self.export() / "tools/merge.sh").read_bytes(), expected)
+
+    def test_checkout_preserves_blob_bytes(self):
+        self.git("config", "core.autocrlf", "true")
+        alternate = self.repo.parent / "caller-index"
+        self.env["GIT_INDEX_FILE"] = str(alternate)
+        self.invoke("python3", "-B", "-c", """
+import sys
+from pathlib import Path
+sys.path.insert(0, 'tools')
+import stack
+with stack.checkout(Path.cwd().parent, 'trial', sys.argv[1]) as root:
+    assert (root / 'tools/merge.sh').read_bytes() == Path('tools/merge.sh').read_bytes()
+    assert not stack.output('git', '-C', root, 'status', '--porcelain')
+""", self.env["HEAD_ID"])
+        self.assertFalse(alternate.exists())
+
+    def test_incomplete_export(self):
+        git = self.repo.parent / "git"
+        git.write_text('#!/bin/sh\ncase " $* " in *" cat-file "*) exit 0;; esac\n'
+                       f'exec "{shutil.which("git")}" "$@"\n')
+        git.chmod(0o700)
+        self.export(succeeds=False)
+
+    def test_personal_attributes_cannot_drop_inputs(self):
+        attributes = self.repo.parent / "attributes"
+        attributes.write_text("input export-ignore\n")
+        config = self.repo.parent / "config"
+        config.write_text(f'[core]\n    attributesFile = "{attributes}"\n')
+        (self.repo / ".git/info/attributes").write_text("input export-ignore\n")
+        self.env.update(GIT_CONFIG_GLOBAL=str(config), EXPECT_INPUT="1")
+        self.invoke(*self.merge)
+        self.assertIn("gate", self.log.read_text())
 
     def test_ordered_landing_reuses_both_steps_after_interruption(self):
         lower = self.env["HEAD_ID"]

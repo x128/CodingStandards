@@ -1,0 +1,61 @@
+{
+  "review": {
+    "files": [],
+    "exclude": [
+      "selftest.sh",
+      "setup-check.sh",
+      "setup.md",
+      "pre-push",
+      "permissions.py",
+      "standards-issue.sh",
+      "standstill.sh"
+    ]
+  },
+  "publish": {
+    "files": [
+      "tools/stand-ins/gh"
+    ],
+    "exclude": [
+      "selftest.sh",
+      "setup-check.sh",
+      "setup.md",
+      "pre-push",
+      "permissions.py",
+      "standards-issue.sh",
+      "standstill.sh"
+    ]
+  },
+  "setup": {
+    "files": [
+      "templates/review/project",
+      "templates/agents",
+      "update.sh"
+    ],
+    "exclude": []
+  },
+  "update": {
+    "files": [
+      "update.sh",
+      ".githooks",
+      "VERSION"
+    ],
+    "exclude": [
+      "selftest.sh"
+    ]
+  },
+  "tools": {
+    "files": [
+      "tools/evals",
+      "tools/merge.sh",
+      "tools/stack.py",
+      "tools/preflight.py",
+      "tools/scripts-key.sh",
+      "tools/selftest_context.py",
+      ".claude/hooks",
+      "VERSION"
+    ],
+    "exclude": [
+      "selftest.sh"
+    ]
+  }
+}
