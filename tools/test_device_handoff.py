@@ -27,8 +27,8 @@ class Handoff(unittest.TestCase):
         self.holder = s.home / "android.lock/holder"
         self.holder.parent.mkdir()
         self.record = s.home / "android.booted.test"
-        self.lease = dict(pid=42, pid_started="then", since=1)
-        self.initial = dict(root=s.root, checkout=["same"], session="one",
+        self.lease = dict(pid=42, pid_started="then", since=1, session="one")
+        self.initial = dict(root=s.root, checkout=["same"],
                             kind="agent", until=12, **self.lease)
         s.manual_session = Mock(return_value="one")
         self.token = b"a"*64
@@ -854,12 +854,12 @@ hold_holder() { cat "$1/holder"; }
 hold_is_this_copys_check() { return 0; }
 json_holds() { jq -e "$1" >/dev/null; }
 record="android.booted.$(printf '%s' "$(pwd)" | cksum | cut -d ' ' -f 1)"
-jq -n --argjson left "$1" '{pid:42,pid_started:"then",since:1,kind:"agent",until:(now+$left),
+jq -n --argjson left "$1" '{pid:42,pid_started:"then",since:1,session:"one",kind:"agent",until:(now+$left),
     root:"fixture",checkout:[1],watched:{device:"boot"}}' >android.lock/holder
 jq '.until' android.lock/holder >expected
-jq '{root,checkout,lease:{pid,pid_started,since},devices:["device"],proof:.watched}' android.lock/holder >"$record"
+jq '{root,checkout,lease:{pid,pid_started,since,session},devices:["device"],proof:.watched}' android.lock/holder >"$record"
 hold_take android tests run 120 0
-jq -e --slurpfile deadline expected '.shutdown_until == $deadline[0] and .until == .since+120 and .launches == {device:"boot"}' android.lock/holder
+jq -e --slurpfile deadline expected '.inherited.session == "one" and .shutdown_until == $deadline[0] and .until == .since+120 and .launches == {device:"boot"}' android.lock/holder
 """
             source = (LIB / "common.sh").read_text()
             start = source.index("hold_take() {")
@@ -878,6 +878,15 @@ test -f android.lock/holder && test ! -d android.lock.taking
 """
         subprocess.run(["bash", "-c", source[start:source.index("\n}", start)+2] + "\n" + script],
                        cwd=self.s.home, check=True)
+
+    def test_inherited_lease_cannot_authorize_successor_session(self):
+        self.tick(1)
+        self.initial.update(session="other", shutdown_until=20)
+        self.s.manual_session.return_value = "other"
+        self.s.save(self.holder, self.initial)
+        self.assertEqual(self.s.exclusive("android", self.record, "recover", self.initial), 3)
+        self.s.shutdown.assert_not_called()
+        self.assertTrue(self.record.exists())
 
     def test_dead_runner_allows_original_session_only(self):
         self.tick(1)
@@ -1511,7 +1520,7 @@ test -f android.lock/holder && test ! -d android.lock.taking
         s = self.s
         key = "emulator-5554"
         old = dict(boot=str(s.uuid.UUID(int=1)), tag="a"*32)
-        data = dict(root=s.root, checkout=["same"], lease=dict(self.lease, pid=1),
+        data = dict(root=s.root, checkout=["same"], lease=dict(pid=1, pid_started="then", since=1),
                     devices=[key], proof={key: old})
         s.sp = fake_driver()
         s.sp.Popen.return_value.pid = 6543

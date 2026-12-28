@@ -133,7 +133,7 @@ give_back() {
   elif [ -n "$(booted_here "$1")" ] && ! jq -e --argjson held "$holder" \
        --slurpfile prior "$(record_of "$1" pending)" '
        .lease != null and .lease == $prior[0].inherited and
-       .lease != ($held | {pid,pid_started,since}) and
+       .lease != ($held | {pid,pid_started,since,session}) and
        .checkout == $held.checkout and .root == $held.root' "$(record_of "$1" booted)" >/dev/null 2>&1; then
     echo "$1 started a device during release, retry release" >&2
   elif rm -rf "$lock"; then
@@ -489,7 +489,7 @@ if [ "$COMMAND" = release ]; then
       if hold_is_this_copys_check "$holder"; then
         # A verified replacement may still have the prior receipt after a crash.
         if [ "$platform" = android ] && jq -e --argjson held "$holder" \
-          '.replaced_receipt and .lease == ($held | {pid,pid_started,since})' \
+          '.replaced_receipt and .lease == ($held | {pid,pid_started,since,session})' \
           "$(record_of "$platform" booted)" >/dev/null 2>&1; then
           simulators exclusive "$platform" "$(record_of "$platform" booted)" now ||
             { refused=yes; continue; }

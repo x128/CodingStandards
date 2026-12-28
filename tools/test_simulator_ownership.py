@@ -1,5 +1,6 @@
 """Only a private, simulated iOS registry is used here."""
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -608,7 +609,21 @@ else:
         self.assertFalse(record.exists())
         self.assertFalse((self.home / 'android.lock.taking').exists())
 
-    def check_transfer(self, action):
+    def test_manual_launch_respects_outside_occupancy(self):
+        self.env['REVIEW_IOS_SLOTS'] = '1'
+        for marker in ('outside', 'second-list', 'continue'):
+            (self.root / marker).touch()
+        record = self.home / 'ios.booted.test'
+        proc = self.invoke('manual', 'boot', 'ios', str(record), DEVICE, '', 'off')
+        _, err = proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, 75, err)
+        self.assertFalse((self.root / 'started').exists())
+        self.assertFalse(record.exists())
+
+    def test_transfer_before_cleanup(self):
+        self.check_transfer('off', before=True)
+
+    def check_transfer(self, action, before=False):
         lock = self.home / 'ios.lock'
         lock.mkdir()
         git = self.root / '.git'
@@ -618,7 +633,8 @@ else:
         session = json.loads(sp.check_output([sys.executable, SCRIPT, self.home, 'manual-owner'],
                                              cwd=self.root, env=self.env))['session']
         deadline = 2 if action == 'watch' else time.time() + 120
-        holder = dict(**owner, **lease, session=session, kind='agent', until=deadline)
+        lease['session'] = session
+        holder = dict(**owner, **lease, kind='agent', until=deadline)
         (lock / 'holder').write_text(json.dumps(holder))
         path = self.root / 'state'
         path.write_text(json.dumps(dict(json.loads(path.read_text()), state='Booted',
@@ -626,13 +642,31 @@ else:
         record = self.home / 'ios.booted.test'
         proof = [RUNTIME, 'QA', MODEL, 'original', 'ours']
         record.write_text(json.dumps(dict(**owner, lease=lease, devices=[DEVICE], proof={DEVICE: proof})))
-        (self.root / 'transfer').touch()
+        if before:
+            self.env['CODEX_THREAD_ID'] = 'replacement'
+            replacement = json.loads(sp.check_output([sys.executable, SCRIPT, self.home, 'manual-owner'],
+                                                     cwd=self.root, env=self.env))['session']
+            self.assertNotEqual(session, replacement)
+            (lock / 'holder').write_text(json.dumps(dict(holder, session=replacement)))
+        else:
+            replacement = 'replacement'
+            (self.root / 'transfer').touch()
+        token = None
         if action == 'watch':
-            proc = self.invoke('exclusive', 'ios', str(record), 'watch')
+            token = 'a' * 64
+            holder.update(watched={DEVICE: proof}, watch_key=hashlib.sha256(token.encode()).hexdigest())
+            (lock / 'holder').write_text(json.dumps(holder))
+            identity = [owner['root'], checkout, session, lease]
+            def digest(value):
+                return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+            expected = digest(identity) + ':' + digest([identity, DEVICE, proof])
+            proc = sp.Popen([sys.executable, '-B', SCRIPT, self.home, 'exclusive', 'ios', record,
+                             'watch', expected], cwd=self.root, env=self.env, stdin=sp.PIPE,
+                            stdout=sp.DEVNULL, stderr=sp.PIPE, text=True)
         else:
             proc = self.invoke('manual', action, 'ios', str(record), DEVICE, '', 'platform')
-        _, err = proc.communicate(timeout=10)
-        self.assertEqual(json.loads((lock / 'holder').read_text())['session'], 'replacement', err)
+        _, err = proc.communicate(input=token, timeout=10)
+        self.assertEqual(json.loads((lock / 'holder').read_text())['session'], replacement, err)
         self.assertNotEqual(proc.returncode, 0)
         self.assertFalse((self.root / 'stopped').exists())
         self.assertTrue(record.exists())

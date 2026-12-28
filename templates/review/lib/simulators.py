@@ -140,6 +140,17 @@ def verify_reservation(key, entry):
         raise LeaseEnded(f"{key}: reservation changed during device discovery")
 
 
+class CapacityBusy(ValueError):
+    pass
+
+
+def slot_limit():
+    slots = int(os.environ.get("REVIEW_IOS_SLOTS", "2"))
+    if slots < 1:
+        raise ValueError("REVIEW_IOS_SLOTS must be positive")
+    return slots
+
+
 def has_capacity(inventory, entries, slots, mine=None):
     running = {key for key, (runtime, device) in inventory.items()
                if runtime.startswith("com.apple.CoreSimulator.SimRuntime.iOS-")
@@ -458,9 +469,7 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
         ticket = Path(args[3]) if len(args) == 4 else None
         validate_target(model, runtime, minutes)
         owners = [e["owner"] for e in entries.values() if "owner" in e]
-        slots = int(os.environ.get("REVIEW_IOS_SLOTS", "2"))
-        if slots < 1:
-            raise ValueError("REVIEW_IOS_SLOTS must be positive")
+        slots = slot_limit()
         if owners:
             ensure_watcher()
         if any(e.get("owner") == root and e.get("run") != run for e in entries.values()):
@@ -673,9 +682,13 @@ def android_launch(key):
 
 def launch(platform, key, avd, until, run, prepare):
     if platform == "ios":
-        item = inventory().get(key)
-        if not item or item[1]["state"] != "Shutdown":
+        raw = inventory(all_devices=True)
+        item = raw.get(key)
+        if not item or not item[1].get("isAvailable") or item[1]["state"] != "Shutdown":
             raise ValueError("simulator must be stopped before this check boots it")
+        entries = json.loads(registry.read_text()) if registry.exists() else {}
+        if not has_capacity(raw, entries, slot_limit()):
+            raise CapacityBusy(f"ios: no free slot to boot {key}")
         return boot_ios(key, until, run, tag=prepare())
     port = key.removeprefix("emulator-")
     if not (5554 <= int(port) <= 5682 and int(port) % 2 == 0 and re.fullmatch(r"[\w.-]+", avd)):
@@ -1120,7 +1133,7 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
                         or Path(held["root"]).resolve() != Path(root)
                         or held["until"] <= time.time()):
                     raise ValueError("a current platform hold is required")
-                lease = {k: held.get(k) for k in ("pid", "pid_started", "since")}
+                lease = {k: held.get(k) for k in ("pid", "pid_started", "since", "session")}
             elif locking == "off":
                 # Even without a platform hold, a launch belongs to one session or run
                 # in this checkout. A replacement at the same path cannot inherit it.
@@ -1181,7 +1194,7 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
                 # the new boot. Never adopt or stop the previous launch.
                 if (action == "boot" and platform == "android" and locking == "platform"
                         and path == record and isinstance(old, dict)
-                        and set(old) == {"pid", "pid_started", "since"} and old != lease
+                        and set(old) - {"session"} == {"pid", "pid_started", "since"} and old != lease
                         and old_android_port(previous, key, data["checkout"])):
                     if prior is not None:
                         if (not lease_only(prior) or prior.get("kind") != "run"
@@ -1191,7 +1204,7 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
                         data["replaced_receipt"] = prior
                     continue
                 if (action == "boot" and locking == "platform" and isinstance(old, dict)
-                        and set(old) == {"pid", "pid_started", "since"} and old != lease
+                        and set(old) - {"session"} == {"pid", "pid_started", "since"} and old != lease
                         and can_retire(platform, previous, prior)):
                     path.unlink()
                     # A verified stopped boot no longer needs a recovery receipt.
@@ -1619,7 +1632,10 @@ def release_record(platform, record, mode, expected, lock, path):
     if Path(owner).resolve() != Path(root):
         return 3
 
-    lease = inherited or {k: initial[k] for k in ("pid", "pid_started", "since")}
+    if inherited and (not isinstance(inherited, dict) or not inherited.get("session")
+                      or inherited["session"] != initial.get("session")):
+        return 3
+    lease = inherited or {k: initial[k] for k in ("pid", "pid_started", "since", "session")}
 
     def shutdown_deadline(held):
         return min(held["until"], held.get("shutdown_until", held["until"]))
@@ -2052,5 +2068,8 @@ def main(action, *args):
 if __name__ == "__main__":
     try:
         sys.exit(main(*sys.argv[2:]))
+    except CapacityBusy as error:
+        print(error, file=sys.stderr)
+        sys.exit(75)
     except (ValueError, KeyError, OSError, sp.SubprocessError) as error:
         sys.exit(f"simulator check: {error}")

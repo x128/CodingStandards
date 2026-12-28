@@ -4425,7 +4425,7 @@ hold_take() {
             if [ -f "$record" ] && [ ! -L "$record" ] && [ "$(hold_holder "$lock")" = "$holder" ] &&
                jq -e --argjson pid "$$" --arg started "$HOLD_PROCESS_START" --arg who "$who" \
                  --slurpfile launch "$record" --argjson lease "$lease" 'now as $at | select(.until > $at) |
-                 .inherited = {pid,pid_started,since} |
+                 .inherited = {pid,pid_started,since,session} |
                  select(($launch | length) == 1 and $launch[0].lease == .inherited
                    and $launch[0].checkout == .checkout and $launch[0].root == .root
                    and ($launch[0].proof | type) == "object" and ($launch[0].proof | length) > 0
