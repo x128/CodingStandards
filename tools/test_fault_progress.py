@@ -1,6 +1,7 @@
 """Fault checks report as completed, but the final list stays reproducible."""
 import importlib.util
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import threading
@@ -151,12 +152,12 @@ class Progress(unittest.TestCase):
         self.assertCountEqual(calls, ["early", "late", "ok"])
         self.assertFalse(any(folder.exists() for folder in folders))
         self.assertCountEqual(output, ["ok    files", "FAIL  late", "ok    ok", "\nlate\n  failed",
-                                        "FAIL  check raised: early — OSError('cannot read fixture')"])
+                                        "FAIL  check raised OSError: early — cannot read fixture"])
 
     def test_ordinary_errors_after_success_and_failure(self):
         reported = threading.Event()
         output, calls, folders = [], [], []
-        first, second = ValueError("first"), OSError("second")
+        first, second = ValueError("first"), subprocess.CalledProcessError(returncode=17, cmd="synthetic")
 
         def run(standards, folder, name):
             folders.append(Path(folder))
@@ -187,8 +188,8 @@ class Progress(unittest.TestCase):
         self.assertCountEqual(output, ["ok    files", "ok    ready", "FAIL  missed",
                                        "\nmissed\n  failed", "    first log\n    second log",
                                        "FAIL  another", "\nanother\n  other", "    third log",
-                                       "FAIL  check raised: error1 — ValueError('first')",
-                                       "FAIL  check raised: error2 — OSError('second')"])
+                                       "FAIL  check raised ValueError: error1 — first",
+                                       f"FAIL  check raised CalledProcessError: error2 — {second}"])
 
     def test_selected_success(self):
         for flags in ([], ["--full"]):

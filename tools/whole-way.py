@@ -1295,11 +1295,8 @@ def completed(pool, names, run, history, phase, priority=()):
         except Exception as error:
             errors[name] = error
             retry_hint(history, phase, name, True)
-            message = repr(error)
-            if isinstance(error, OSError) and error.filename:
-                message = f"{type(error).__name__}: {error}"
-            detail = " ".join(message.splitlines())[:300]
-            print(f"FAIL  check raised: {name} — {detail}", flush=True)
+            detail = " ".join(str(error).splitlines())[:300]
+            print(f"FAIL  check raised {type(error).__name__}: {name} — {detail}", flush=True)
         else:
             retry_hint(history, phase, name, bool(result))
             yield name, result
