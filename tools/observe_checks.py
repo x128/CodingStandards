@@ -95,6 +95,7 @@ def observe(script, arguments, receipt):
     required = {}
     conditions = {}
     source = ast.parse(Path(__file__).with_name("whole-way.py").read_bytes())
+    base_sources = {fn.lineno: fn for fn in source.body if isinstance(fn, ast.FunctionDef)}
     helpers = {fn.name for fn in source.body if isinstance(fn, ast.FunctionDef)
                and fn.args.args and fn.args.args[0].arg == "world"}
     for fn in ast.walk(source):
@@ -125,6 +126,24 @@ def observe(script, arguments, receipt):
         if checks and (not definition or checks - guards(definition)
                 or sum(isinstance(n, ast.Return) for n in ast.walk(definition)) > returns):
             sys.exit(f"{name}: required postconditions missing or skipped")
+
+    def source_guards(fn):
+        # A check inside a loop applies separately to every matching file.
+        found = Counter()
+
+        def walk(node, scope):
+            if isinstance(node, (ast.Assert, ast.Raise)):
+                found[scope, ast.dump(node)] += 1
+            if isinstance(node, (ast.If, ast.For, ast.While)):
+                condition = node.iter if isinstance(node, ast.For) else node.test
+                for field in ("body", "orelse"):
+                    for child in getattr(node, field):
+                        walk(child, scope + ((field, ast.dump(condition)),))
+            else:
+                for child in ast.iter_child_nodes(node):
+                    walk(child, scope)
+        walk(fn, ())
+        return found
 
     def checked_helper(key, check):
         line = base[key].__code__.co_firstlineno
@@ -158,6 +177,11 @@ def observe(script, arguments, receipt):
     def observed(name, fn):
         def run(*args, **kwargs):
             original = base["WAYS"].get(name)
+            if original and name in source_checks:
+                before = base_sources[original.__code__.co_firstlineno]
+                after = candidate.get(fn.__code__.co_firstlineno)
+                if not after or source_guards(before) - source_guards(after):
+                    sys.exit(f"{name}: required source assertions missing")
             if original and original.__closure__:
                 def bindings(callback):
                     return {k: (type(c.cell_contents), c.cell_contents)

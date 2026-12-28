@@ -22,6 +22,22 @@ def changed_ways(previous, candidate, ways):
         # process state for the changed case. Inspect both entire modules.
         if names(module) & {"chdir", "fchdir", "putenv", "unsetenv", "umask", "chroot", "dup2"}:
             return None
+        # Interpreter settings survive between callbacks. Allow the checker's
+        # direct metadata reads, diagnostics and exit, but no escaping module.
+        runtime = {a.asname or a.name for stmt in module.body if isinstance(stmt, ast.Import)
+                   for a in stmt.names if a.name == "sys"}
+        safe = {node.value for node in ast.walk(module) if isinstance(node, ast.Attribute)
+                and isinstance(node.ctx, ast.Load)
+                and node.attr in {"version", "executable", "exit"}}
+        safe.update(kw.value.value for call in ast.walk(module) if isinstance(call, ast.Call)
+                    and getattr(call.func, "id", None) == "print" for kw in call.keywords
+                    if kw.arg == "file" and isinstance(kw.value, ast.Attribute)
+                    and kw.value.attr == "stderr")
+        safe.update(node.targets[0].value for node in ast.walk(module)
+                    if isinstance(node, ast.Assign) and len(node.targets) == 1
+                    and isinstance(node.targets[0], ast.Attribute)
+                    and node.targets[0].attr == "dont_write_bytecode"
+                    and isinstance(node.value, ast.Constant) and node.value.value is True)
         # Treat aliases as possible writers. These direct reads cannot leak the mapping.
         reads = set()
         for node in ast.walk(module):
@@ -51,6 +67,8 @@ def changed_ways(previous, candidate, ways):
             if isinstance(node, ast.Name) and node.id.startswith("__") and node.id not in {
                     "__name__", "__file__", "__doc__"}:
                 return None
+            if isinstance(node, ast.Name) and node.id in runtime and node not in safe:
+                return None
             if isinstance(node, ast.Name) and node.id == "getattr" and node not in metadata:
                 return None
             if isinstance(node, (ast.ImportFrom, ast.Import)):
@@ -67,7 +85,7 @@ def changed_ways(previous, candidate, ways):
                 if node.attr.startswith("__") or node.attr in {
                         "f_globals", "import_module", "getmodule", "_getframe", "currentframe"}:
                     return None
-                if node.attr in {"modules", "attrgetter", "methodcaller"}:
+                if node.attr in {"sys", "modules", "attrgetter", "methodcaller"}:
                     return None
         # Module self-reference lets a scenario dispatch by a computed name.
         if any("__name__" in {node.id for node in ast.walk(part) if isinstance(node, ast.Name)}

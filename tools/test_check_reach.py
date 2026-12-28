@@ -2,6 +2,7 @@
 import os
 import sys
 import threading
+import textwrap
 import runpy
 import tempfile
 import unittest
@@ -59,6 +60,21 @@ class Repeat(unittest.TestCase):
             option = "--shell-probe" if name in ways["SHELL_PROBES"] else "--text-probe"
             command = [sys.executable, str(CHECK), "--standards", str(CHECK.parents[1]), option, name]
             self.assertEqual(ways["run_candidate"](command, [name]), 0, name)
+
+    def test_source_reads_do_not_replace_a_nested_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, CHECK.name)
+            read = SOURCE.index("            text = file.read()", SOURCE.index("def every_stop("))
+            start = SOURCE.index("        if ", read)
+            end = SOURCE.index("        for trap ", start)
+            tail = SOURCE.index("def one_source_of_names(", end)
+            moved = textwrap.indent(textwrap.dedent(SOURCE[start:end]), "    ")
+            name = ways["STOP_WAY"]
+            command = [sys.executable, str(script), "--standards", str(CHECK.parents[1]),
+                       "--shell-probe", name]
+            for replacement in ("", moved):
+                script.write_text(SOURCE[:start] + SOURCE[end:tail] + replacement + "\n" + SOURCE[tail:])
+                self.assertEqual(ways["run_candidate"](command, [name]), 1)
 
     def test_deferred_callback_is_not_a_pass(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -291,9 +307,18 @@ if __name__ == "__main__": main()
         self.assertEqual(self.plan(SOURCE, new), ['stops: failed /qa'])
 
     def test_omitted_scenario_changes_process_state(self):
-        for write in ('os.chdir("/")', 'os.environ["TEST_MARKER"] = "changed"', 'os.umask(18)'):
-            old = SOURCE.replace('def no_review(world):', 'def no_review(world):\n    ' + write)
-            new = old.replace('def failed_qa(world):', 'def failed_qa(world):\n    print(os.getcwd())')
+        source = SOURCE.replace("import sys\n", "import sys\nimport sys as runtime\n")
+        header = "def failed_qa(world):"
+        def change(text):
+            return text.replace(header, header + "\n    print(os.getcwd())")
+
+        self.assertEqual(self.plan(source, change(source)), ["stops: failed /qa"])
+        for write in ('os.chdir("/")', 'os.environ["TEST_MARKER"] = "changed"', 'os.umask(18)',
+                      'sys.set_int_max_str_digits(640)', 'sys.setrecursionlimit(500)',
+                      'runtime.setswitchinterval(0.1)', 'sys.stderr.close()', 'sys.dont_write_bytecode = False',
+                      'os.sys.setrecursionlimit(500)'):
+            old = source.replace('def no_review(world):', 'def no_review(world):\n    ' + write)
+            new = change(old)
             self.assertIsNone(self.plan(old, new))
             self.assertIsNone(self.plan(new, old))
 
