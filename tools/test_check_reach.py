@@ -1128,6 +1128,57 @@ if __name__ == "__main__": main()
 
 
 class Mutation(unittest.TestCase):
+    def test_unavailable_target_keeps_the_other_probes_running(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):
+            root = Path(tmp, "input")
+            lib = root / "templates/review/lib"
+            lib.mkdir(parents=True)
+            (lib / "present.sh").write_text("ok")
+            outside = Path(tmp, "unrelated")
+            outside.write_text("ok")
+            (lib / "link.sh").symlink_to(outside)
+            faults = {key: ("files", key, "ok", "broken")
+                      for key in ("missing.py", "link.sh", "present.sh")}
+            from unittest.mock import Mock
+            run = Mock(return_value=0)
+            with patch.dict(ways["prove"].__globals__, run_candidate=run):
+                self.assertEqual(ways["prove"](str(root), faults, clean_ways={"files"}),
+                                 ["missing.py", "link.sh"])
+                self.assertEqual(run.call_count, 1)
+                self.assertEqual(outside.read_text(), "ok")
+
+    def test_clean_and_mutated_projects_use_the_same_mode(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):
+            lib = Path(tmp, "templates/review/lib")
+            lib.mkdir(parents=True)
+            (lib / "sample.sh").write_text("ok")
+            modes = []
+
+            def run(command, names, *args, **kwargs):
+                modes.append("--quick" in command)
+                # The checker ignores the injection. Only quick mode fails.
+                return int(bool(args) != modes[-1])
+
+            with patch.dict(ways["prove"].__globals__, run_candidate=run):
+                for name in ("files", "stops: failed /qa"):
+                    faults = {"example": (name, "sample.sh", "ok", "broken")}
+                    self.assertEqual(ways["prove"](tmp, faults), ["example"])
+                    self.assertEqual(modes[-2:], [False, False])
+
+    def test_python_option_probe_detects_vacuous_parser(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):
+            root = Path(tmp)
+            lib = root / "templates/review/lib"
+            lib.mkdir(parents=True)
+            (root / "AGENTS.md").write_text("Run `sample.py --check`")
+            (lib / "sample.py").write_text('parser.add_argument("--check")')
+            faults = {"option": (ways["TEXT_WAY"], "sample.py", "--check", "--other")}
+            checker = root / CHECK.name
+            checker.write_text(SOURCE)
+            self.assertEqual(ways["prove"](tmp, faults, str(checker), shared=set()), [])
+            checker.write_text(SOURCE.replace("return option in python_options", "return True or option in python_options"))
+            self.assertEqual(ways["prove"](tmp, faults, str(checker), shared=set()), ["option"])
+
     def test_failed_clean_scenario_cannot_detect_two_faults(self):
         prove = ways["prove"]
         faults = {key: ("a second landing", "sample.sh", "ok", key) for key in ("a", "b")}
@@ -1440,6 +1491,18 @@ class SharedLimit(unittest.TestCase):
             stop.clear()
             with other["worker"](stop) as slot:
                 self.assertIsNotNone(slot)
+
+    def test_normal_mode_single_probe_uses_its_parent_slot(self):
+        run = ways["try_all"]
+        seen = []
+        def check(standards, folder, name):
+            seen.append(name)
+            return []
+        with self.pool["worker"]() as slot, patch.dict(os.environ, STANDARDS_PROBE_FD=str(slot.fileno())):
+            with patch.dict(self.pool, worker=lambda: self.fail("attempted to reacquire the only slot")), \
+                    patch.dict(run.__globals__, try_way=check, check_workers=lambda: self.pool):
+                self.assertEqual(run(".", ["stops: failed /qa"]), [])
+        self.assertEqual(seen, ["stops: failed /qa"])
 
     def test_probe_needs_open_slot(self):
         with self.pool["worker"]() as slot:

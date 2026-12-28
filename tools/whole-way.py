@@ -475,7 +475,9 @@ def halved(standards, folder, work, quick=False):
         way()
         return []
     except Broken as broken:
-        if quick:
+        # A failed mutation is already identified. Only real failures need
+        # bisection. Run the initial check in the same mode as its control.
+        if quick or check_workers()["inherited"]():
             return [("files", str(broken), world.log)]
         if len(work) == 1:
             return [("files", f"{work[0][0]}: {work[0][1]}: {broken}", world.log)]
@@ -1243,8 +1245,8 @@ def try_all(standards, only=None, quick=False, progress=None):
     workers = check_workers()
 
     def run(name, job, *args):
-        # A fault probe's --only --quick child runs inside its parent's slot.
-        if quick and only and len(only) == 1 and workers["inherited"]():
+        # A fault probe's single-scenario child runs inside its parent's slot.
+        if only and len(only) == 1 and workers["inherited"]():
             return job(*args)
         def execute():
             with workers["worker"]():
@@ -1279,9 +1281,10 @@ def broken(standards, folder, fault):
     copy = tempfile.mkdtemp(dir=folder)
     shutil.copytree(standards, copy, symlinks=True, dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns(".git", "__pycache__"))
-    path = os.path.join(copy, "templates/review/lib", script)
-    with Path(path).open(encoding="utf-8") as file:
-        text = file.read()
+    path = Path(copy, "templates/review/lib", script)
+    if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(Path(copy).resolve()):
+        return None
+    text = path.read_text(encoding="utf-8")
     if text.count(right) != 1:
         return None
     write(path, text.replace(right, wrong))
@@ -1412,7 +1415,8 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
     def probe(name, fd):
         way, script, right, wrong = faults[name]
         inputs = sources.get(way)
-        if inputs and Path(script).name == script and script.endswith(".sh"):
+        if inputs and Path(script).name == script and (
+                script.endswith(".sh") or way in TEXT_PROBES and script.endswith(".py")):
             copy = Path(tempfile.mkdtemp(dir=folder)) / "CodingStandards"
             for path, data in inputs:
                 (copy / path).parent.mkdir(parents=True, exist_ok=True)
@@ -1440,7 +1444,7 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
                 key = (way, script, snapshot_key([copy]))
                 if key in shared:
                     return None
-            options = ["--only", way, "--quick"]
+            options = ["--only", way]
         command = [sys.executable, check, "--standards", copy, *options]
         control = ""
         if way in SHELL_PROBES | TEXT_PROBES:

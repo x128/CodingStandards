@@ -109,7 +109,7 @@ def observe(script, arguments, receipt):
         if event == "open":
             if selected and isinstance(args[0], int) and sys._getframe(1).f_code.co_filename == script:
                 sys.exit("shared descriptor in a selective run")
-            if isinstance(args[0], str) and args[0].endswith((".md", ".sh")) and args[1] in ("r", "rb"):
+            if isinstance(args[0], str) and args[0].endswith((".md", ".sh", ".py")) and args[1] in ("r", "rb"):
                 expected.opened.add(os.path.abspath(args[0]))
         elif str(args[0]).endswith(".sh"):
             expected.ran_script = True
