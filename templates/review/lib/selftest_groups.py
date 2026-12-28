@@ -304,9 +304,13 @@ def main():
     environment, group_environment = selftest_context.contexts()
     parts = pieces()[1]
     jobs = sections(parts)
-    order = schedule(jobs, cache, parts["fixtures"])
+    expected = set(jobs)
+    order = tuple(schedule(jobs, cache, parts["fixtures"]))
+    if not expected or len(order) != len(expected) or set(order) != expected:
+        print("FAIL  schedule must include each declared group exactly once", file=sys.stderr)
+        return 1
     workers = runpy.run_path(str(ROOT / "tools/check_workers.py"))
-    if not order or not run_groups(order, workers["capacity"](), parent, cache, group_environment, workers["worker"]):
+    if not run_groups(order, workers["capacity"](), parent, cache, group_environment, workers["worker"]):
         return 1
     if target:
         path = Path(target)
