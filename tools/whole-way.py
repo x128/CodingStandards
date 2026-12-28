@@ -426,10 +426,12 @@ def empty(world, path):
     world.put(path, "")
 
 
-def staged(world, path):
-    edit(world, path)
-    world.git("add", "--", path)
-    edit(world, path)
+def staged(world, *paths):
+    for path in paths:
+        edit(world, path)
+    world.git("--literal-pathspecs", "add", "--", *paths)
+    for path in paths:
+        edit(world, path)
 
 
 ACTS = {"edit": edit, "delete": delete, "rename": rename, "staged rename": staged_rename,
@@ -453,8 +455,19 @@ def every_file(world):
 
 
 def apply_actions(world, work):
+    # Generated cases each own a path. Keep sequential semantics for repeated paths.
+    work = list(work)
+    independent = len({path for _, path in work}) == len(work)
+    batch = []
     for act, path in work:
-        world.put(path, "new\n") if act == "add" else ACTS[act](world, path)
+        if independent and act == "staged":
+            batch.append(path)
+        elif act == "add":
+            world.put(path, "new\n")
+        else:
+            ACTS[act](world, path)
+    if batch:
+        ACTS["staged"](world, *batch)
 
 
 def prepare_files(world, work):

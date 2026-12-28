@@ -622,6 +622,38 @@ if __name__ == "__main__": main()
 """)
             self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], [name]), 1)
 
+    def test_batch_stages_only_first_edit_of_literal_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            world = object.__new__(ways["World"])
+            world.project = tmp
+            world.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            world.git("init", "-q")
+            paths = ["[a]*.txt", "two words", "-dash"]
+            for name in paths + ["also.txt"]:
+                Path(tmp, name).write_text("start")
+            world.git("add", "-A")
+            work = [("edit", "also.txt"), *(("staged", name) for name in paths)]
+            with patch.object(world, "git", wraps=world.git) as commands:
+                ways["apply_actions"](world, work)
+                self.assertEqual(commands.call_count, 1)
+            self.assertEqual(world.git("show", ":also.txt"), "start")
+            for name in paths:
+                self.assertEqual(world.git("show", ":" + name), "start\nmore")
+                self.assertEqual(Path(tmp, name).read_text(), "start\nmore\n\nmore\n")
+
+    def test_repeated_path_keeps_edit_order(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as tmp:
+            world = object.__new__(ways["World"])
+            world.project = tmp
+            world.git = Mock()
+            file = Path(tmp, "same")
+            file.write_text("before")
+            world.git.side_effect = lambda *_: self.assertEqual(file.read_text(), "before\nmore\n")
+            ways["apply_actions"](world, [("staged", "same"), ("empty", "same")])
+            world.git.assert_called_once()
+            self.assertEqual(file.read_text(), "")
+
     def test_one_project_per_file_scenario(self):
         from unittest.mock import Mock
         check = ways["try_way"]
