@@ -2606,20 +2606,30 @@ done
 (
   set -e
   git clone -q "$repository" "$WORK/launch-gate"
-  cp .review/land.conf .review/T-102.json "$WORK/launch-gate/.review/"
+  cp .review/T-102.json "$WORK/launch-gate/.review/"
   cd "$WORK/launch-gate"
+  printf 'E2E_LOCK=platform\nE2E_WAIT=0\n' >.review/land.conf
   printf 'SDKROOT = iphoneos;\nproductType = "com.apple.product-type.application";\n' >Demo.pbxproj
-  printf '#!/bin/bash\nexec xcodebuild test -destination id=SIM42\n' >.review/e2e.sh
+  printf '#!/bin/bash\nexec xcodebuild test -destination "id=$TEST_DEVICE"\n' >.review/e2e.sh
   chmod +x .review/e2e.sh
-  export PATH="$WORK/device-bin:$PATH" STREAM=ANNN
+  export PATH="$WORK/device-bin:$PATH" STREAM=ANNN CODEX_SESSION_ID=launch-fixture
+  export DEVICE_LOCK_DIR="$WORK/launch/leases" DEVICE_LOG="$WORK/launch/device.log"
+  export TEST_DEVICE=00000000-0000-0000-0000-000000000042
+  mkdir -p "$DEVICE_LOCK_DIR"
+  jq -n --arg id "$TEST_DEVICE" '[{udid:$id,name:"Demo",deviceTypeIdentifier:"phone",
+    state:"Shutdown",lastBootedAt:"fixture",isAvailable:true}]' >"$DEVICE_LOCK_DIR/devices"
+  "$LIB_DIR/device.sh" take ios --minutes 5
+  "$LIB_DIR/device.sh" boot ios "$TEST_DEVICE"
   run=.review/runs/launch
   "$LIB_DIR/e2e-gate.sh" run "$run" T-102 || code=$?
   [ "${code:-0}" = 75 ] || exit 1
-  jq -e '.status == "environment" and .results.ios.exit == 75
+  jq -e --arg device "$TEST_DEVICE" '.status == "environment" and .results.ios.exit == 75
          and .results.ios.passed == [] and (.results.ios.interrupted | length) == 4
          and .results.ios.interrupted[0] == {test:"-[Demo test0]",outcome:"failed",launch:false}
          and ([.results.ios.interrupted[] | select(.launch)] | length) == 3
-         and (.reasons[0] | contains("SIM42"))' "$run/e2e.json"
+         and (.reasons[0] | contains($device))' "$run/e2e.json"
+  jq -e '.[0].state == "Shutdown"' "$DEVICE_LOCK_DIR/devices"
+  [ ! -e "$DEVICE_LOCK_DIR/ios.lock" ]
 ) >"$WORK/launch-gate.log" 2>&1
 check "interruption preserves earlier failures in the gate report" 0 \
   "Failed before interruption: -[Demo test0]" $? "$WORK/launch-gate.log"
