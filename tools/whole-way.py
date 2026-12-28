@@ -470,12 +470,12 @@ def halved(standards, folder, work, quick=False):
         if quick:
             return [("files", str(broken), world.log)]
         if len(work) == 1:
-            return [(f"{work[0][0]}: {work[0][1]}", str(broken), world.log)]
+            return [("files", f"{work[0][0]}: {work[0][1]}: {broken}", world.log)]
         middle = len(work) // 2
         # Both halves already run inside the files scenario's one worker.
         found = [fault for half in (work[:middle], work[middle:])
                  for fault in halved(standards, folder, half)]
-        return found or [(f"{len(work)} files together", str(broken), world.log)]
+        return found or [("files", f"{len(work)} files together: {broken}", world.log)]
 
 
 def update(world):
@@ -516,6 +516,10 @@ def next_task(world):
     world.task("src/*", name="T-002")
     world.put("src/app.txt", "three\n")
     whole(world)
+
+
+def take_in_base(world):
+    base_moves(world, taken_in=True)
 
 
 def base_moves(world, taken_in=False):
@@ -1116,7 +1120,7 @@ WAYS = {
     **{f"findings, {threshold}, {name}": finding(threshold, name)
        for threshold in SEVERITIES for name in ("merge", "push")},
     "the base moves": base_moves,
-    "the base is taken in": lambda world: base_moves(world, taken_in=True),
+    "the base is taken in": take_in_base,
     "no network at the landing": no_network("landing"),
     "no network at the check": no_network("check"), "no network at the merge": no_network("merge"),
     "stops: another task's file": outside_scope, "stops: a setting by hand": setting_by_hand,

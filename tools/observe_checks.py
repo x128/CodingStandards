@@ -81,8 +81,9 @@ def observe(script, arguments, receipt):
         # of an earlier successful result under the next operation's name.
         def direct_check(stmt):
             return (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
-                    and getattr(stmt.value.func, "id", None) in ("goes", "stopped")
-                    and any(isinstance(arg, ast.Call) for arg in stmt.value.args))
+                    and (getattr(stmt.value.func, "id", None) in helpers
+                         or getattr(stmt.value.func, "id", None) in ("goes", "stopped")
+                         and any(isinstance(arg, ast.Call) for arg in stmt.value.args)))
 
         return Counter(ast.dump(stmt) for stmt in fn.body
                        if direct_check(stmt) or isinstance(stmt, ast.Assert) or isinstance(stmt, ast.If)

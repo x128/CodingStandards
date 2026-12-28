@@ -341,6 +341,53 @@ if __name__ == "__main__": main()
             self.assertIsNone(self.plan(old, new))
             self.assertIsNone(self.plan(new, old))
 
+    def test_fixture_name_does_not_prove_ownership(self):
+        for write in ("def mark(world): world.marker = 1\n    mark(Broken)",
+                      "world = Broken; world.marker = 1",
+                      "match Broken:\n        case world: world.marker = 1",
+                      "import sys as world; world.marker = 1"):
+            old = SOURCE.replace("def no_review(world):", "def no_review(world):\n    " + write)
+            new = old.replace("def failed_qa(world):", "def failed_qa(world):\n    print(Broken.marker)")
+            with self.subTest(write=write):
+                self.assertIsNone(self.plan(old, new))
+
+    def test_default_argument_is_not_a_private_fixture(self):
+        for params, args in (("*, world=Broken", ""), ("world=Broken", ""), ("x, /, world", "0, Broken")):
+            old = SOURCE.replace("def no_review(world):",
+                                 f"def mark({params}): world.marker = 1\n\ndef no_review(world):\n    mark({args})")
+            new = old.replace("def failed_qa(world):", "def failed_qa(world):\n    print(Broken.marker)")
+            self.assertIsNone(self.plan(old, new))
+
+    def test_file_diagnostics_preserve_control_name(self):
+        from types import SimpleNamespace
+        def fail():
+            raise ways["Broken"]("failed")
+        def setup(root, folder, work):
+            return SimpleNamespace(log=[]), fail if len(work) == 2 or singles else lambda: None
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+                ways["halved"].__globals__, files_way=setup):
+            for singles in (True, False):
+                result = ways["halved"](".", tmp, [("edit", "a"), ("add", "b")])
+                self.assertEqual([x[0] for x in result], ["files"] * (2 if singles else 1))
+                self.assertIn("edit: a" if singles else "2 files together", result[0][1])
+
+    def test_scenario_must_delegate_to_base_update(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, "checker.py")
+            step = Path(tmp, "step.sh")
+            step.write_text("#!/bin/sh\nexit 0\n")
+            step.chmod(0o700)
+            script.write_text(f"""import subprocess
+def goes(step, result): assert result[0] == 0
+def pretend(world):
+    goes("the landing", (subprocess.run([{str(step)!r}]).returncode, ""))
+WAYS = {{"the base is taken in": pretend}}
+def halved(): return []
+def main(): WAYS["the base is taken in"](None)
+if __name__ == "__main__": main()
+""")
+            self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], ["the base is taken in"]), 1)
+
     def test_omitted_global_writer_can_affect_changed_reader(self):
         old = SOURCE.replace("def no_review(world):", "def no_review(world):\n    global flag\n    flag = True")
         new = old.replace("def failed_qa(world):", "def failed_qa(world):\n    if flag: raise Broken('flag')")

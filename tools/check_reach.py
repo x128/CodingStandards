@@ -13,7 +13,8 @@ def changed_ways(previous, candidate, ways):
 
     def split(path):
         with open(path, encoding="utf-8") as file:
-            module = ast.parse(file.read(), path)
+            source = file.read()
+        module = ast.parse(source, path)
         if any(isinstance(item, ast.Constant) and item.value == "__main__"
                for statement in module.body if not isinstance(statement, ast.If)
                for item in ast.walk(statement)):
@@ -40,17 +41,29 @@ def changed_ways(previous, candidate, ways):
                     and isinstance(node.value, ast.Constant) and node.value.value is True)
         # Writes in an omitted callback can affect every later callback.
         # Only the fixture passed to that function is private to the scenario.
-        for fn in module.body:
-            definitions = fn.body if isinstance(fn, ast.ClassDef) else [fn]
-            for definition in definitions:
-                if not isinstance(definition, ast.FunctionDef):
-                    continue
-                private = {a.arg for a in definition.args.args if a.arg in {"self", "world"}}
-                for target in ast.walk(definition):
-                    if not isinstance(target, ast.Attribute) or isinstance(target.ctx, ast.Load):
-                        continue
-                    if target.value not in safe and getattr(target.value, "id", None) not in private:
-                        return None
+        scopes = symtable.symtable(source, str(path), "exec").get_children()
+        scopes += [method for cls in scopes if cls.get_type() == "class"
+                   for method in cls.get_children()]
+        fixtures = {(scope.get_lineno(), scope.get_name()): {
+            symbol.get_name() for symbol in scope.get_symbols()
+            if symbol.is_parameter() and symbol.get_name() in {"self", "world"}
+            and not symbol.is_assigned() and not symbol.is_imported()} for scope in scopes}
+
+        def private_writes(node, private=()):
+            # A nested helper can shadow the fixture or receive shared state.
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                private = ()
+                if (isinstance(node, ast.FunctionDef) and not node.args.posonlyargs
+                        and len(node.args.args) > len(node.args.defaults)):
+                    first = node.args.args[0].arg
+                    if first in fixtures.get((node.lineno, node.name), ()):
+                        private = (first,)
+            if isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load):
+                return node.value in safe or getattr(node.value, "id", None) in private
+            return all(private_writes(child, private) for child in ast.iter_child_nodes(node))
+
+        if not private_writes(module):
+            return None
         # Treat aliases as possible writers. These direct reads cannot leak the mapping.
         reads = set()
         for node in ast.walk(module):
