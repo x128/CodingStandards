@@ -977,8 +977,10 @@ if __name__ == "__main__": main()
             with (root / "update.sh").open("a") as out:
                 out.write("\n# changed input\n")
             calls = []
+            separate = []
             def probe(source, faults, *args):
                 calls.append((source, faults))
+                separate.append(args[-2])
                 return ["missed"] if Path(source) == CHECK.parents[1] else []
             with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=probe):
                 self.assertTrue(gate(str(root), fault_cache=cache))
@@ -991,6 +993,10 @@ if __name__ == "__main__": main()
                 calls.clear()
                 self.assertFalse(gate(str(root), fault_cache=cache))
                 self.assertEqual([path for path, _ in calls], [str(root)])
+                # A verified base leaves no counterpart to hash project copies for.
+                projects = {f[0] for f in calls[0][1].values()} - ways["SHELL_PROBES"] - ways["TEXT_PROBES"]
+                self.assertTrue(projects)
+                self.assertLessEqual(projects, separate[-1])
                 (root / "tools/check_workers.py").write_text("# changed runner")
                 with patch.dict(gate.__globals__, run_candidate=lambda *_, **kw: 0):
                     self.assertTrue(gate(str(root), fault_cache=cache))
@@ -1219,6 +1225,46 @@ main()
                 self.assertEqual(ways["prove"](tmp, faults, shared=shared), ["example"])
                 self.assertEqual(called.call_count, 2)
 
+
+    def test_identical_broken_script_does_not_certify_another_control(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):
+            root = Path(tmp)
+            lib = root / "templates/review/lib"
+            lib.mkdir(parents=True)
+            (root / "update.sh").write_text("true")
+            shared = set()
+
+            def run(clean):
+                (lib / "sample.sh").write_text(clean)
+                fault = ("one source of names", "sample.sh", clean, "git diff --name-only")
+                return ways["prove"](tmp, {"example": fault}, shared=shared)
+
+            self.assertEqual(run("echo ok"), [])
+            self.assertEqual(run("git diff --name-only HEAD"), ["example"])
+
+    def test_repeat_only_the_control_when_full_mutations_converge(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):
+            lib = Path(tmp, "templates/review/lib")
+            lib.mkdir(parents=True)
+            shared = set()
+            calls = []
+
+            def run(clean):
+                (lib / "sample.sh").write_text(clean)
+                fault = ("stops: failed /qa", "sample.sh", clean, "broken")
+                return ways["prove"](tmp, {"example": fault}, shared=shared)
+
+            def candidate(command, names, *args, **kwargs):
+                calls.append("probe" if args else "control")
+                return 0
+
+            with patch.dict(ways["prove"].__globals__, run_candidate=candidate):
+                self.assertEqual(run("first"), [])
+                self.assertEqual(run("second"), [])
+                self.assertEqual(calls, ["control", "probe", "control"])
+                (lib / "peer.sh").write_text("different")
+                self.assertEqual(run("second"), [])
+                self.assertEqual(calls[-2:], ["control", "probe"])
 
     def test_only_identical_detected_mutations_are_shared(self):
         import subprocess

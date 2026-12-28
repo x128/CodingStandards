@@ -1421,7 +1421,9 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
             if not target.is_file() or not right or target.read_text().count(right) != 1:
                 return "fault target is missing or ambiguous"
             target.write_text(target.read_text().replace(right, wrong))
-            key = (way, tuple((path, (copy / path).read_bytes()) for path, _ in inputs))
+            # Source probes certify the clean control and the mutation together.
+            # The same broken text can come from different pristine scripts.
+            key = (way, script, inputs, target.read_bytes())
             if key in shared:
                 return None
             options = ["--shell-probe" if way in SHELL_PROBES else "--text-probe", way]
@@ -1430,6 +1432,14 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
             copy = broken(standards, folder, faults[name])
             if copy is None:
                 return "its text is not in the scripts any more: renew it in tools/faults.py"
+            # Project probes already passed their separate pristine controls.
+            # World commits the entire copy to git, so compare the actual
+            # mutated trees, including modes and links, not just the script.
+            if (shared is not None and way not in changed_probes
+                    and way not in SHELL_PROBES | TEXT_PROBES):
+                key = (way, script, snapshot_key([copy]))
+                if key in shared:
+                    return None
             options = ["--only", way, "--quick"]
         command = [sys.executable, check, "--standards", copy, *options]
         control = ""
@@ -1641,15 +1651,25 @@ def gate(change, result="", progress=None, fault_cache=None):
                                and getattr(new, "SHELL_PROBES", None) == SHELL_PROBES
                                and new.TEXT_PROBES == TEXT_PROBES):
         shared = set()
+    separate = set(repeat or ())
+    if shared is not None:
+        # Only paired probes can share a result. When the target is identical
+        # but the trees differ, the mutation cannot remove that difference.
+        paired = {(way, script) for way, script, *_ in prior.values()} & {
+            (way, script) for way, script, *_ in its_faults.values()}
+        reusable = {way for way, script in paired if way not in SHELL_PROBES | TEXT_PROBES
+                    and (same_fixture or not unchanged("templates/review/lib/" + script))}
+        separate.update(way for way, *_ in (*prior.values(), *its_faults.values())
+                        if way not in SHELL_PROBES | TEXT_PROBES and way not in reusable)
     if prior:
         print("── the faults of before, by the changed check", flush=True)
-        missed = prove(here, prior, its_check, progress, "base faults", shared, repeat or (),
+        missed = prove(here, prior, its_check, progress, "base faults", shared, separate,
                        clean if same_fixture else ())
         against += [f"the changed check does not see: {name}" for name in missed]
     print("── the faults put back into the changed standards", flush=True)
     against += [f"a fault is not seen: {name}"
                 for name in prove(change, its_faults, its_check, progress, "candidate faults",
-                                  shared, repeat or (), clean)]
+                                  shared, separate, clean)]
     if not against and fault_cache and progress:
         # Only stack.py publishes this staged receipt after the clean-tree check.
         if inputs != snapshot_key([here, change]) or new_key != fault_key(change, its_check, its_faults):
