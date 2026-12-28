@@ -65,10 +65,14 @@ mkdir "$work/change" "$work/base" && git archive "$head" | tar -x -C "$work/chan
 if [ -f tools/faults.py ]; then
   python3 -B tools/preflight.py "$work/change" || stop "NOT MERGED — correct the source errors above"
 fi
-key="$(tools/scripts-key.sh "$work/change")"
-[ "$key" = "$(tools/scripts-key.sh "$work/base")" ] \
-  || [ -f "$(cd "$(git rev-parse --git-common-dir)" && pwd)/selftest/$key" ] \
-  || stop "NOT MERGED — these scripts have not passed templates/review/lib/selftest.sh"
+key="$(tools/scripts-key.sh "$work/change")" || stop "NOT MERGED — cannot identify change"
+original="$(tools/scripts-key.sh "$work/base")" || stop "NOT MERGED — cannot identify base"
+if [ "$key" != "$original" ]; then
+  pass="$(cd "$(git rev-parse --git-common-dir)" && pwd)/selftest/$key" || exit 1
+  expected="$(python3 -B tools/selftest_context.py "$key")" && [ -n "$expected" ] \
+    && grep -Fqx "$expected" "$pass" 2>/dev/null \
+    || stop "NOT MERGED — run templates/review/lib/selftest.sh in this environment"
+fi
 # What a release would refuse is refused here, while the change is still open.
 last="$(git fetch -q --tags "$url" 2>/dev/null; git tag --sort=-v:refname --list 'v*' | head -n 1)"
 [ -z "$last" ] || tools/promised.sh "$last" "$head" "$(cat "$work/change/VERSION")" \

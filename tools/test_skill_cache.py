@@ -54,6 +54,8 @@ class Discovery(unittest.TestCase):
                                  output=lambda *args: "" if "status" in args else "fixture"))
             enter(contextlib.redirect_stdout(io.StringIO()))
             seen = set()
+            receipts = set()
+            marker = root / "sample"
             os.environ.pop("EVAL_FALLBACK", None)
             for index, session in enumerate((None, "", "first", "second", None, None, "third")):
                 if index == 5:
@@ -70,6 +72,8 @@ class Discovery(unittest.TestCase):
                     cwd=work, text=True).strip()
                 with patch.object(sys, "argv", ["groups", str(work)]):
                     self.assertEqual(groups.main(), 0)
+                receipts.add(groups.receipt(marker.name, groups.context()))
+                self.assertCountEqual(marker.read_text().splitlines(), receipts)
                 actual = work / "probe-work/observed"
                 # Use a private test directory and stand-ins for archive and integration.
                 with patch.object(subprocess, "check_output", return_value=b""), \
@@ -79,6 +83,11 @@ class Discovery(unittest.TestCase):
                 if actual.exists():
                     self.assertEqual(actual.read_text().strip(), expected)
                 seen.add(expected)
+            before = marker.read_bytes()
+            with patch.object(sys, "argv", ["groups", str(work)]), \
+                    patch.object(groups, "run", return_value=False):
+                self.assertEqual(groups.main(), 1)
+            self.assertEqual(marker.read_bytes(), before)
 
 
 if __name__ == "__main__":

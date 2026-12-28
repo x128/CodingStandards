@@ -88,7 +88,6 @@ stop_groups() {
 trap stop_groups HUP INT TERM
 wait "$worker" || exit 1
 trap - HUP INT TERM
-[ -z "${SELFTEST_PASS:-}" ] || { mkdir -p "${SELFTEST_PASS%/*}" && : >"$SELFTEST_PASS"; }
 echo "all cases behaved"
 exit 0
 
@@ -10141,7 +10140,7 @@ if [ -x "$guard" ]; then
   base_copy="$PWD/base-copy"
   ( git init -q --bare merged.git && git clone -q merged.git base-copy 2>/dev/null && cd base-copy \
     && git checkout -q -b master && mkdir -p tools templates/review/lib .claude \
-    && cp "$lib/../../../tools/"{merge.sh,scripts-key.sh,stack.py,preflight.py} tools/ \
+    && cp "$lib/../../../tools/"{merge.sh,scripts-key.sh,stack.py,preflight.py,selftest_context.py} tools/ \
     && printf 'import os, sys\nsys.exit(os.path.exists(os.environ["GH_DOES"] + "/uneven"))\n' \
       >tools/whole-way.py \
     && printf '#!/bin/sh\necho "$@" >"$GH_DOES/closed"\n' >templates/review/lib/standards-issue.sh \
@@ -10193,6 +10192,29 @@ EOF
   kept_for unseen; merges
   check "nor whose scripts did not pass this test" 1 "selftest.sh" $? merge.log
   kept_for selftest; touch gh-does/uneven; merges
+  check "an unqualified pass is insufficient" 1 "selftest.sh" $? merge.log
+  record_pass() {
+    local key
+    key="$("$base_copy/tools/scripts-key.sh" gh-tree)" || return 1
+    PATH="$PWD/gh-merge:$PATH" python3 -B "$base_copy/tools/selftest_context.py" "$key" \
+      >>"$base_copy/.git/selftest/$key"
+  }
+  EVAL_FALLBACK="${EVAL_FALLBACK:-}-other" record_pass; merges
+  check "another environment cannot stand in for this one" 1 "selftest.sh" $? merge.log
+  EVAL_PROVIDER="" CODEX_THREAD_ID="" record_pass
+  EVAL_PROVIDER="" CODEX_THREAD_ID=first merges
+  check "implicit skill discovery needs its own pass" 1 "selftest.sh" $? merge.log
+  EVAL_PROVIDER="" CODEX_THREAD_ID=first record_pass
+  EVAL_PROVIDER="" CODEX_THREAD_ID=second merges
+  check "changing only the session keeps the pass" 1 "whole-way.py" $? merge.log
+  EVAL_PROVIDER=claude CODEX_THREAD_ID=first merges
+  check "explicit providers need their own pass" 1 "selftest.sh" $? merge.log
+  EVAL_PROVIDER=claude CODEX_THREAD_ID=first record_pass
+  EVAL_PROVIDER=claude CODEX_THREAD_ID="" merges
+  check "explicit providers ignore the session" 1 "whole-way.py" $? merge.log
+  EVAL_PROVIDER="" CODEX_THREAD_ID="" merges
+  check "the first environment still has its pass" 1 "whole-way.py" $? merge.log
+  record_pass; merges
   check "nor whose steps do not agree" 1 "whole-way.py" $? merge.log
   rm gh-does/uneven; echo "# weaker" >>"$base_copy/tools/whole-way.py"; merges
   check "nor by checks that are not those of the base branch" 1 "are not those of" $? merge.log
