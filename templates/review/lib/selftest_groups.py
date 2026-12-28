@@ -142,17 +142,19 @@ def schedule(jobs, cache, fixtures=""):
         times = [value for group, value in known.items() if (group in pending) == retry]
         typical[retry] = statistics.median(times) if times else 0
     definitions = re.compile(r"^[ \t]*([a-zA-Z_][\w-]*)\(\)", re.M)
-    shared = set(definitions.findall(fixtures))
+    shared = set(definitions.findall(fixtures)) if len(known) < len(jobs) else set()
 
     def priority(group):
         # Without measurements, count calls to test helpers. Comments and
         # multi-line data can be large without adding any steps to the test.
+        retry = group in pending
+        if group in known:
+            return not retry, -known[group], False, 0
         body = jobs[group]
         helpers = shared.union(definitions.findall(body))
         commands = re.findall(r"^[ \t]*([a-zA-Z_][\w-]*) ", body, re.M)
         calls = sum(word in helpers for word in commands)
-        retry = group in pending
-        return not retry, -known.get(group, typical[retry]), group not in known, -calls
+        return not retry, -typical[retry], True, -calls
 
     return sorted(jobs, key=priority)
 
