@@ -150,7 +150,9 @@ def main():
     cache.mkdir(parents=True, exist_ok=True)
     versions = [subprocess.check_output([tool, "--version"], text=True).splitlines()[0]
                 for tool in ("git", "bash", "jq")]
-    environment = repr((platform.platform(), sys.version, versions, [
+    # common.sh selects skills by session only without an explicit provider.
+    implicit_codex = not os.getenv("EVAL_PROVIDER") and bool(os.getenv("CODEX_THREAD_ID"))
+    environment = repr((platform.platform(), sys.version, versions, implicit_codex, [
         (key, os.getenv(key)) for key in ("PATH", "HOME", "LANG", "LC_ALL", "EVAL_PROVIDER",
                                           "EVAL_FALLBACK", "CLAUDE_CONFIG_DIR")]))
     jobs = sections(pieces()[1])
