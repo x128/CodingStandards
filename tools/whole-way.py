@@ -29,6 +29,7 @@ import argparse
 import ast
 import shlex
 import concurrent.futures
+from contextvars import ContextVar
 import hashlib
 import importlib.util
 from pathlib import Path
@@ -1305,6 +1306,10 @@ def completed(pool, names, run, history, phase, priority=()):
         raise next(errors[name] for name in names if name in errors)
 
 
+# The observer wraps try_all with its original three positional arguments.
+full_report = ContextVar("full_report", default=False)
+
+
 def report_failures(found, full):
     for what, why, log in found:
         print(f"\n{what}\n  {why}", flush=True)
@@ -1343,7 +1348,7 @@ def try_all(standards, only=None, quick=False, progress=None, history=None):
                     print(f"{'ok  ' if not result else 'FAIL'}  {name}", flush=True)
                     found += result
             except Exception:
-                report_failures(found, log_options().parse_known_args()[0].full)
+                report_failures(found, full_report.get())
                 raise
             return found
     finally:
@@ -1777,17 +1782,11 @@ def gate(change, result="", progress=None, fault_cache=None):
     return against
 
 
-def log_options():
-    parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--full", action="store_true")
-    return parser
-
-
 def main():
-    parser = argparse.ArgumentParser(parents=[log_options()],
-                                     usage=__doc__.split("Usage: ")[1].split("Exit:")[0])
+    parser = argparse.ArgumentParser(usage=__doc__.split("Usage: ")[1].split("Exit:")[0])
     parser.add_argument("--standards", default=os.path.dirname(HERE))
     parser.add_argument("--only", action="append")
+    parser.add_argument("--full", action="store_true")
     parser.add_argument("--quick", action="store_true")
     parser.add_argument("--prove", action="store_true")
     parser.add_argument("--gate")
@@ -1818,7 +1817,11 @@ def main():
     for name in options.only or ():
         if name != "files" and name not in WAYS:
             sys.exit(f"no such way: {name}; there are: files, {', '.join(WAYS)}")
-    found = try_all(standards, options.only, options.quick)
+    token = full_report.set(options.full)
+    try:
+        found = try_all(standards, options.only, options.quick)
+    finally:
+        full_report.reset(token)
     report_failures(found, options.full)
     sys.exit(1 if found else 0)
 

@@ -134,7 +134,7 @@ class Progress(unittest.TestCase):
             if name == "early":
                 raise error
             self.assertTrue(announced.wait(3))
-            return [(name, "failed", "")] if name == "late" else []
+            return [(name, "failed", ["private output"])] if name == "late" else []
 
         def report(line, *, flush):
             self.assertTrue(flush)
@@ -147,7 +147,8 @@ class Progress(unittest.TestCase):
                 patch.object(ways, "WAYS", dict.fromkeys(["early", "late", "ok"])), \
                 patch("builtins.print", report):
             with self.assertRaises(OSError) as caught:
-                ways.try_all("fixture")
+                with patch.object(sys, "argv", ["unrelated", "--full"]):
+                    ways.try_all("fixture")
         self.assertIs(caught.exception, error)
         self.assertCountEqual(calls, ["early", "late", "ok"])
         self.assertFalse(any(folder.exists() for folder in folders))
@@ -181,7 +182,7 @@ class Progress(unittest.TestCase):
                 patch.object(ways, "WAYS", dict.fromkeys(names)), patch("builtins.print", report):
             with self.assertRaises(ValueError) as caught:
                 with patch.object(sys, "argv", ["checker", "--ful"]):
-                    ways.try_all("fixture")
+                    ways.main()
         self.assertIs(caught.exception, first)
         self.assertCountEqual(calls, names)
         self.assertFalse(any(folder.exists() for folder in folders))
