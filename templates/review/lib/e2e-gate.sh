@@ -415,6 +415,7 @@ HELD=""
 RENEWER=""
 HARNESS_PID=""
 HARNESS_STARTED=""
+CLEANUP_PENDING=false
 
 IOS_RUN=""
 IOS_UDID=""
@@ -469,6 +470,12 @@ renew_hold() {
 }
 release_platform() {
   local result
+  if [ "$CLEANUP_PENDING" = true ]; then
+    # Leave the group record and the inherited iOS lock with the remaining workers.
+    [ -z "$RENEWER" ] || kill "$RENEWER" 2>/dev/null
+    RENEWER=""
+    return 1
+  fi
   if [ -n "$IOS_RUN" ]; then
     REVIEW_RUN_LEASE="${IOS_RUN##*/}" python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" release
     result=$?
@@ -486,7 +493,8 @@ release_platform() {
 # gives the platform back at once.
 stop_gate() {
   trap '' TERM INT
-  [ -z "$HARNESS_PID" ] || terminate_harness_group "$HARNESS_PID" "$HARNESS_STARTED"
+  [ -z "$HARNESS_PID" ] || terminate_harness_group "$HARNESS_PID" "$HARNESS_STARTED" ||
+    CLEANUP_PENDING=true
 
   release_platform
   exit "$1"
@@ -500,9 +508,9 @@ trap 'CODE=$?; release_platform; say_next_step "$CODE"' EXIT
 # exit_code; a harness that E2E_TIMEOUT stopped leaves the file <platform>.timed-out. The
 # harness starts only once its group is recorded with the hold, and never once the gate is
 # gone: a gate killed at any moment leaves no harness, or one whose group its renewal worker stops.
-# 1, the group could not be recorded, and no harness ran.
+# 1, no group recorded and no harness ran. 75, group cleanup is pending.
 call_harness() {
-  local platform="$1" directory="$2" watcher=""
+  local platform="$1" directory="$2" watcher="" timer_code=0
   local go="$RUN_DIR/e2e/$platform.go"
   rm -f "$RUN_DIR/e2e/$platform.timed-out" "$go"
   set -m
@@ -550,13 +558,20 @@ call_harness() {
   fi
   wait "$HARNESS_PID" 2>/dev/null
   exit_code=$?
-  HARNESS_PID=""
   rm -f "$go"
   if [ -n "$watcher" ]; then
     # The recorder may release the harness while the timer still has workers to stop.
     [ -f "$RUN_DIR/e2e/$platform.timed-out" ] || kill "$watcher" 2>/dev/null
-    wait "$watcher" 2>/dev/null
+    wait "$watcher" 2>/dev/null || timer_code=$?
   fi
+  if [ -f "$RUN_DIR/e2e/$platform.timed-out" ]; then
+    # A slow writer has already received INT. Never interrupt its final write again.
+    [ "$timer_code" = 0 ] || return 75
+  elif kill -0 -- "-$HARNESS_PID" 2>/dev/null; then
+    # The launcher's exit does not prove that the private group is empty.
+    terminate_harness_group "$HARNESS_PID" "$HARNESS_STARTED" || return 75
+  fi
+  HARNESS_PID=""
   return 0
 }
 EXTENT="${E2E_EXTENT:-null}"
@@ -777,6 +792,11 @@ else
         rm -rf "$directory" && mkdir -p "$directory" || exit 1
         echo "── e2e $platform" >&2
         call_harness "$platform" "$directory" || {
+          if [ "$?" = 75 ]; then
+            CLEANUP_PENDING=true
+            echo "$platform: group $HARNESS_PID cleanup pending. Retry after the workers finish." >&2
+            exit 75
+          fi
           absent="$platform: the hold cannot be made at $HOLD_PLACE/$platform.lock"
           UNMADE="$(add_platform "$UNMADE")" || exit 1
           break

@@ -2416,9 +2416,10 @@ DEVICE_LOCK_DIR="$WORK/a-file/devices" held_review "$repository" "$WORK/run.log"
 check "E2E_LOCK=off runs without a hold" 0 "── e2e: pass on android" $? "$WORK/run.log"
 # A harness that ends by itself within E2E_TIMEOUT is read by what it left, held or not.
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nE2E_TIMEOUT=30\n' >.review/land.conf
-held_review "$repository" "$WORK/run.log" --again
+E2E_VIDEO="$WORK/gate-video/normal" held_review "$repository" "$WORK/run.log" --again
 check "a harness that ends within E2E_TIMEOUT passes" 0 "── e2e: pass on android" $? \
   "$WORK/run.log"
+holds "a recorder that outlives a successful harness finishes" grep -qx SIGINT "$WORK/gate-video/normal"
 never_says "and its platform is not one whose hold cannot be made" "the hold cannot be made" \
   "$WORK/run.log"
 E2E_XML="$(xml shows42=failed starts)" held_review "$repository" "$WORK/run.log" --again
