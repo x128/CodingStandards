@@ -133,22 +133,56 @@ class SlotSetup(unittest.TestCase):
 
     def test_ios_example_uses_only_assigned_id(self):
         template = (SCRIPT.parent.parent / 'project/e2e.sh').read_text()
-        body = template.split('#     ios)\n', 1)[1].split('#       status=$?', 1)[0]
-        harness = '\n'.join(line[2:] for line in body.splitlines())
-        devices = [{'name': '{App} Tests', 'udid': key} for key in ('one', 'two')]
-        stubs = """xcrun() { echo "$DEVICES"; }
-xcodebuild() { while [ "$1" != -destination ]; do shift || exit 1; done; echo "$2"; }
-"""
-        tools = tempfile.TemporaryDirectory()
-        self.addCleanup(tools.cleanup)
-        Path(tools.name, 'jq').symlink_to(shutil.which('jq'))
-        for key in ('one', 'two', 'missing'):
-            with self.subTest(key=key):
-                env = dict(PATH=tools.name, REPORTS='reports',
-                           DEVICES=json.dumps({'devices': {'runtime': devices}}), E2E_IOS_UDID=key)
-                run = sp.run(['/bin/bash', '-uc', stubs + harness], env=env, text=True, capture_output=True)
-                self.assertEqual(run.returncode, 75 if key == 'missing' else 0, run.stderr)
-                self.assertEqual(run.stdout.strip(), '' if key == 'missing' else f'id={key}')
+        devices = [{'name': 'Lab Tests', 'udid': key} for key in ('one', 'two')]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ('jq', 'grep', 'mkdir'):
+                (root / name).symlink_to(shutil.which(name))
+
+            def tool(name, body):
+                path = root / name
+                path.write_text('#!/bin/bash\nset -eu\n' + body)
+                path.chmod(0o700)
+
+            tool('python3', """
+[[ "$1" == */device_time.py ]] || exit 81
+echo "$2" >> timers
+shift 2
+exec "$@"
+""")
+            tool('xcrun', """
+case "$*" in
+    "simctl list devices booted -j") echo "$DEVICES" ;;
+    "simctl list devices booted") echo "$DEVICES" ;;
+    "xcresulttool get "*) echo '{"testNodes":[]}' ;;
+    *) exit 82 ;;
+esac
+""")
+            tool('xcodebuild', """
+echo "$1" >> destinations
+while (( $# )); do
+    if [[ "$1" == -destination ]]; then echo "$2" >> destinations; fi
+    shift
+done
+""")
+            harness = root / 'e2e.sh'
+            harness.write_text(template.replace("ios_app=''", "ios_app='Lab'", 1))
+            for key, available in [('one', devices), ('two', devices), ('missing', devices),
+                                   ('one', devices * 2)]:
+                with self.subTest(key=key, count=len(available)):
+                    for name in ('timers', 'destinations'):
+                        (root / name).write_text('')
+                    env = dict(PATH=tmp, E2E_IOS_UDID=key,
+                               DEVICES=json.dumps({'devices': {'runtime': available}}))
+                    run = sp.run(['/bin/bash', harness, 'ios', 'reports'], cwd=root, env=env,
+                                 text=True, capture_output=True)
+                    found = sum(d['udid'] == key for d in available) == 1
+                    self.assertEqual(run.returncode, 0 if found else 75, run.stderr)
+                    wanted = ['build-for-testing', f'id={key}', 'test-without-building', f'id={key}']
+                    self.assertEqual((root / 'destinations').read_text().splitlines(),
+                                     wanted if found else [])
+                    self.assertEqual((root / 'timers').read_text().splitlines(),
+                                     [key] * (3 if found else 1))
 
     def test_only_unconfigured_ios_project_gets_upgrade_steps(self):
         with tempfile.TemporaryDirectory() as tmp:
