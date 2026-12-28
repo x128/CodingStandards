@@ -3,12 +3,14 @@ import concurrent.futures
 from contextlib import ExitStack
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import re
 import shutil
 import runpy
 import signal
+import statistics
 import threading
 import time
 import subprocess
@@ -125,25 +127,120 @@ def fingerprint(root, launcher, environment):
     return tree_key(root, sorted(root.iterdir()), shared, launcher, environment, worker_copy=True)
 
 
-def run(group, parent, cache, environment, worker):
+def schedule(jobs, cache, fixtures=""):
+    """Prioritize unfinished groups, then long runs. Estimate new groups at the median."""
+    known = {}
+    for group in jobs:
+        try:
+            duration = float((cache / (group + ".seconds")).read_text())
+        except (OSError, ValueError):
+            continue
+        if math.isfinite(duration) and duration > 0:
+            known[group] = duration
+    pending = {group for group in jobs if (cache / (group + ".pending")).exists()}
+    typical = {}
+    for retry in (True, False):
+        times = [value for group, value in known.items() if (group in pending) == retry]
+        typical[retry] = statistics.median(times) if times else 0
+    definitions = re.compile(r"^[ \t]*([a-zA-Z_][\w-]*)\(\)", re.M)
+    shared = set(definitions.findall(fixtures))
+
+    def priority(group):
+        # Without measurements, count calls to test helpers. Comments and
+        # multi-line data can be large without adding any steps to the test.
+        body = jobs[group]
+        helpers = shared.union(definitions.findall(body))
+        commands = re.findall(r"^[ \t]*([a-zA-Z_][\w-]*) ", body, re.M)
+        calls = sum(word in helpers for word in commands)
+        retry = group in pending
+        return not retry, -known.get(group, typical[retry]), group not in known, -calls
+
+    return sorted(jobs, key=priority)
+
+
+def remember_time(cache, group, seconds):
+    """Timing is a scheduling hint only. Never change a verdict if it cannot be saved."""
+    try:
+        with tempfile.TemporaryDirectory(dir=cache) as tmp:
+            sample = Path(tmp) / "seconds"
+            sample.write_text(str(seconds))
+            os.replace(sample, cache / (group + ".seconds"))
+    except OSError as error:
+        print(f"Timing unavailable for {group}: {error}", file=sys.stderr)
+
+
+def run_groups(order, workers, parent, cache, environment, acquire):
+    """Return busy jobs to the queue without occupying a worker or copying inputs again."""
+    ready = dict.fromkeys(order)
+    guard = threading.Lock()
+
+    def worker():
+        passed = True
+        tried = set()
+        while not STOP.is_set():
+            with guard:
+                if not ready:
+                    return passed
+                group = next((name for name in order if name in ready and name not in tried), None)
+                if group is not None:
+                    key = ready.pop(group)
+            if group is None:
+                tried.clear()
+                STOP.wait(0.2)
+                continue
+            try:
+                result = attempt(group, parent, cache, environment, key, acquire)
+            except Exception as error:
+                print(f"FAIL  {group}: {error}", file=sys.stderr, flush=True)
+                result = False
+            if isinstance(result, str):
+                # Skip this lock only for this worker's current scan. Other
+                # workers can retry at the original rank as soon as they finish.
+                tried.add(group)
+                with guard:
+                    ready[group] = result
+            else:
+                passed = passed and result
+                tried.clear()
+        return False
+
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        results = list(pool.map(lambda _: worker(), range(workers)))
+    return all(results) and not ready and not STOP.is_set()
+
+
+def run(group, parent, cache, environment, acquire):
+    """Single-group callers need a verdict even when another checkout runs first."""
+    key = None
+    while not STOP.is_set():
+        result = attempt(group, parent, cache, environment, key, acquire)
+        if not isinstance(result, str):
+            return result
+        key = result
+        if STOP.wait(0.2):
+            break
+    return False
+
+
+def attempt(group, parent, cache, environment, key, acquire):
+    """Return the input key on contention, otherwise the completed verdict."""
     root, work = parent / group, parent / (group + "-work")
-    launcher = prepare(group, root)
-    key = fingerprint(root, launcher, environment)
+    if key is None:
+        launcher = prepare(group, root)
+        key = fingerprint(root, launcher, environment)
     record = cache / f"{group}-{key}"
     with record.with_suffix(".lock").open("a") as lock, ExitStack() as slots:
-        while not STOP.is_set():
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                STOP.wait(0.2)
-        else:
+        if STOP.is_set():
             return False
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return key
         if record.is_file() and record.read_bytes() == key.encode():
             print(f"── {group}: identical inputs passed earlier", flush=True)
             return True
         # Only the process doing new work needs a shared slot.
-        if not slots.enter_context(worker(STOP)):
+        if not slots.enter_context(acquire(STOP)):
             return False
         print(f"── {group}: running", flush=True)
         started = time.monotonic()
@@ -178,7 +275,9 @@ def run(group, parent, cache, environment, worker):
             out.write(key.encode())
         os.replace(out.name, record)
         interrupted.unlink(missing_ok=True)
-        print(f"── {group}: passed in {time.monotonic()-started:.1f}s", flush=True)
+        seconds = time.monotonic() - started
+        remember_time(cache, group, seconds)
+        print(f"── {group}: passed in {seconds:.1f}s", flush=True)
         return True
 
 
@@ -192,17 +291,11 @@ def main():
     cache = (Path(target).parent if target else parent) / "groups"
     cache.mkdir(parents=True, exist_ok=True)
     environment = context()
-    jobs = sections(pieces()[1])
-    order = sorted(jobs, key=lambda group: (not (cache / (group + ".pending")).exists(),
-                                            -len(jobs[group])))
+    parts = pieces()[1]
+    jobs = sections(parts)
+    order = schedule(jobs, cache, parts["fixtures"])
     workers = runpy.run_path(str(ROOT / "tools/check_workers.py"))
-
-    def checked(group):
-        return run(group, parent, cache, environment, workers["worker"])
-
-    with concurrent.futures.ThreadPoolExecutor(workers["capacity"]()) as pool:
-        results = list(pool.map(checked, order))
-    if not results or not all(results) or STOP.is_set():
+    if not order or not run_groups(order, workers["capacity"](), parent, cache, environment, workers["worker"]):
         return 1
     if target:
         path = Path(target)
@@ -213,6 +306,7 @@ def main():
             if line not in output:
                 output.write(line)
     return 0
+
 
 
 if __name__ == "__main__":

@@ -9979,6 +9979,23 @@ assert started() == ["1"]
 assert attempt(3, "true") and started() == ["1", "3"]
 assert not attempt(4, "exit 0") and not attempt(5, "exit 0")
 assert started() == ["1", "3", "4", "5"]
+
+# With one worker a busy peer must not delay an independent group.
+from unittest.mock import patch
+seen = []
+def fixture(group, root):
+    root.mkdir(parents=True)
+    (root / "run-group").write_text('echo ' + group + ' >>../order\necho passed >"$1/finished"\n')
+    return ""
+def lock_once(file, flags):
+    seen.append(Path(file.name).name.split("-")[0])
+    if len(seen) == 1:
+        raise BlockingIOError
+with patch.object(groups, "prepare", fixture), patch.object(groups.fcntl, "flock", lock_once):
+    assert groups.run_groups(["busy", "ready"], 1, parent / "shared", cache, "fixture",
+                             lambda _: contextlib.nullcontext(True))
+assert seen == ["busy", "ready", "busy"]
+assert (parent / "shared/order").read_text().splitlines() == ["ready", "busy"]
 CACHE
 # --- what notices that the work goes wrong, and where it is filed ---------------------------
 lib="$LIB_DIR"

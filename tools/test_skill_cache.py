@@ -47,7 +47,7 @@ class Discovery(unittest.TestCase):
                 os.environ.pop("EVAL_PROVIDER", None)
             else:
                 os.environ["EVAL_PROVIDER"] = provider
-            enter(patch.multiple(groups, ROOT=root, prepare=prepare, pieces=lambda: ("", ""),
+            enter(patch.multiple(groups, ROOT=root, prepare=prepare, pieces=lambda: ("", {"fixtures": ""}),
                                  sections=lambda _: {"probe": ""}))
             enter(patch.object(groups.signal, "signal"))
             enter(patch.multiple(stack, ROOT=root, tree=lambda rev: rev,
@@ -85,7 +85,7 @@ class Discovery(unittest.TestCase):
                 seen.add(expected)
             before = marker.read_bytes()
             with patch.object(sys, "argv", ["groups", str(work)]), \
-                    patch.object(groups, "run", return_value=False):
+                    patch.object(groups, "attempt", return_value=False):
                 self.assertEqual(groups.main(), 1)
             self.assertEqual(marker.read_bytes(), before)
 
