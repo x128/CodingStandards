@@ -166,8 +166,8 @@ def problems(data, hook, revoked=()):
 def revoked_grants(data, *prior):
     """The first installation sets up delivery. Later repairs restore only device grants."""
     allowed = data.get("permissions", {}).get("allow", [])
-    installed = any(HOOK in profile.get("hooks", {}).get("PreToolUse", [])
-                    for profile in (data, *prior))
+    installed = any(rule in (HOOK, OLD_HOOK) for profile in (data, *prior)
+                    for rule in profile.get("hooks", {}).get("PreToolUse", []))
     previous = {rule for profile in prior
                 for rule in profile.get("permissions", {}).get("allow", [])}
     return {r for r in GRANTS if (installed or r in previous) and r not in allowed
