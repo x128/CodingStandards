@@ -145,6 +145,8 @@ esac
 
     def test_checkout_preserves_blob_bytes(self):
         self.git("config", "core.autocrlf", "true")
+        alternate = self.repo.parent / "caller-index"
+        self.env["GIT_INDEX_FILE"] = str(alternate)
         self.invoke("python3", "-B", "-c", """
 import sys
 from pathlib import Path
@@ -154,6 +156,7 @@ with stack.checkout(Path.cwd().parent, 'trial', sys.argv[1]) as root:
     assert (root / 'tools/merge.sh').read_bytes() == Path('tools/merge.sh').read_bytes()
     assert not stack.output('git', '-C', root, 'status', '--porcelain')
 """, self.env["HEAD_ID"])
+        self.assertFalse(alternate.exists())
 
     def test_incomplete_export(self):
         git = self.repo.parent / "git"

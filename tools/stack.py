@@ -1,6 +1,7 @@
 """One ordered check of trusted local changes. Only merge.sh lands a PR."""
 import contextlib
 import fcntl
+import functools
 import hashlib
 import io
 import json
@@ -17,8 +18,23 @@ from preflight import early
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@functools.lru_cache(maxsize=1)
+def local_names():
+    return subprocess.check_output(["git", "rev-parse", "--local-env-vars"],
+                                   cwd=ROOT, text=True).splitlines()
+
+
+def git_environment():
+    env = os.environ.copy()
+    for key in local_names():
+        env.pop(key, None)
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    return env
+
+
 def output(*args):
-    return subprocess.check_output(args, cwd=ROOT, text=True).strip()
+    env = git_environment() if args[0] == "git" else None
+    return subprocess.check_output(args, cwd=ROOT, text=True, env=env).strip()
 
 
 def require(ok, why):
@@ -37,7 +53,8 @@ def tree(name):
 def unpack(commit, destination):
     """Read the actual Git blobs, without checkout filters or archive substitutions."""
     def git_bytes(*args, data=None):
-        return subprocess.check_output(["git", "--no-replace-objects", *args], cwd=ROOT, input=data)
+        return subprocess.check_output(["git", "--no-replace-objects", *args], cwd=ROOT, input=data,
+                                       env=git_environment())
 
     listing = git_bytes("ls-tree", "-rz", commit)
     require(listing.endswith(b"\0"), "Missing or incomplete Git tree")
@@ -77,14 +94,15 @@ def checkout(parent, name, commit):
     root = parent / name / "CodingStandards"
     root.parent.mkdir()
     subprocess.run(["git", "--no-replace-objects", "worktree", "add", "-q", "--detach",
-                    "--no-checkout", root, commit], cwd=ROOT, check=True)
+                    "--no-checkout", root, commit], cwd=ROOT, check=True, env=git_environment())
     try:
         # Keep a real worktree for receipts, but use the same bytes as admission.
         output("git", "--no-replace-objects", "-C", root, "read-tree", commit)
         unpack(commit, root)
         yield root
     finally:
-        subprocess.run(["git", "worktree", "remove", "--force", root], cwd=ROOT, check=True)
+        subprocess.run(["git", "worktree", "remove", "--force", root], cwd=ROOT, check=True,
+                       env=git_environment())
 
 
 def receipt(common, previous, head):
@@ -573,6 +591,8 @@ def ordered(base, p, a, i, f, q, b, j, g):
 
 
 if __name__ == "__main__":
+    for key in local_names():
+        os.environ.pop(key, None)
     os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
     try:
         main(*sys.argv[1:])
