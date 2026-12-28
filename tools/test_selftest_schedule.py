@@ -1,7 +1,10 @@
 """Exercise selection and real group processes in a disposable self-test cache."""
 from contextlib import nullcontext
 from pathlib import Path
+import heapq
+import random
 import runpy
+import statistics
 import fcntl
 import tempfile
 import threading
@@ -41,6 +44,36 @@ class Schedule(unittest.TestCase):
         (self.cache / "new.pending").unlink()
         jobs["short"] = jobs.pop("short")
         self.assertEqual(order()[0], "short")
+
+    def test_replay_measured_groups_without_rescanning_sources(self):
+        # Synthetic costs in arbitrary units. The longest source is cheapest.
+        jobs = {str(n): "x" * (10 - n) for n in range(1, 10)}
+        costs = {name: int(name) ** 2 for name in jobs}
+        for name, cost in costs.items():
+            runner["remember_time"](self.cache, name, cost)
+
+        def finish(order):
+            self.assertCountEqual(order, jobs)
+            slots = [0] * 3
+            for name in order:
+                heapq.heapreplace(slots, slots[0] + costs[name])
+            return max(slots)
+
+        by_length = sorted(jobs, key=lambda n: -len(jobs[n]))
+        shuffled = [finish(random.Random(seed).sample(list(jobs), len(jobs)))
+                    for seed in range(31)]
+        # No source text is needed when every group has an observation.
+        measured = runner["schedule"](dict.fromkeys(jobs), self.cache)
+        self.assertLess(finish(measured), finish(by_length))
+        self.assertLess(finish(measured), statistics.median(shuffled))
+        (self.cache / "1.pending").touch()
+        self.assertEqual(runner["schedule"](jobs, self.cache)[0], "1")
+
+    def test_equal_observations_keep_the_declared_order(self):
+        for name in ("simple", "many"):
+            runner["remember_time"](self.cache, name, 5)
+        jobs = {"simple": "true", "many": "run a\nrun b\n"}
+        self.assertEqual(runner["schedule"](jobs, self.cache, "run() { :; }"), list(jobs))
 
     def test_contended_groups_leave_workers_available(self):
         def prepare(group, root):
