@@ -503,9 +503,13 @@ call_harness() {
       E2E_TESTS="$(cat "$RUN_DIR/tests.$platform")" || exit 1
       export E2E_TESTS
     fi
-    if [ "$platform" = ios ] && [ -n "$IOS_UDID" ]; then export E2E_IOS_UDID="$IOS_UDID"; fi
-    if [ "$platform" = ios ] && [ -z "$IOS_UDID" ] && type -P xcodebuild >/dev/null; then
-      export PATH="$LIB_DIR/ios-bin:$PATH"
+    if [ "$platform" = ios ]; then
+      if [ -n "$IOS_UDID" ]; then
+        python3 -B "$LIB_DIR/simulators.py" "$HOLD_PLACE" verify-run "$IOS_UDID" "${IOS_RUN##*/}" || exit 75
+        export E2E_IOS_UDID="$IOS_UDID"
+      elif type -P xcodebuild >/dev/null; then
+        export PATH="$LIB_DIR/ios-bin:$PATH"
+      fi
     fi
     export E2E_LAUNCH_FAILURE="$RUN_DIR/e2e/$platform.launch-failure"
     exec "$HARNESS" "$platform" "$directory"
@@ -724,9 +728,7 @@ else
     absent=""
     interruption=/dev/null
     if [ "$E2E_LOCK" = platform ] && [ "$platform" = ios ] &&
-       [ "$(read_conf "$CONF" E2E_IOS_TARGETED no)" = yes ] &&
-       [ -n "$(read_conf "$CONF" E2E_IOS_MODEL "")" ] &&
-       [ -n "$(read_conf "$CONF" E2E_IOS_RUNTIME "")" ]; then
+       ios_targeted "$CONF"; then
       began=$SECONDS
       take_target "$(read_conf "$CONF" E2E_IOS_MODEL "")" "$(read_conf "$CONF" E2E_IOS_RUNTIME "")"
       held=$?
