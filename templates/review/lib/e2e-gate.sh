@@ -713,9 +713,7 @@ else
     rm -f "$RUN_DIR/e2e/$platform.log"
     absent=""
     if [ "$E2E_LOCK" = platform ] && [ "$platform" = ios ] &&
-       [ "$(read_conf "$CONF" E2E_IOS_TARGETED no)" = yes ] &&
-       [ -n "$(read_conf "$CONF" E2E_IOS_MODEL "")" ] &&
-       [ -n "$(read_conf "$CONF" E2E_IOS_RUNTIME "")" ]; then
+       ios_targeted "$CONF"; then
       began=$SECONDS
       take_target "$(read_conf "$CONF" E2E_IOS_MODEL "")" "$(read_conf "$CONF" E2E_IOS_RUNTIME "")"
       held=$?

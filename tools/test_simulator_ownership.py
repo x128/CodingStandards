@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import shutil
 import subprocess as sp
 import sys
 import tempfile
@@ -67,6 +68,48 @@ elif sys.argv[2] == 'shutdown':
 else:
     sys.exit(3)
 """
+
+
+class SlotSetup(unittest.TestCase):
+    def test_ios_example_uses_only_assigned_id(self):
+        template = (SCRIPT.parent.parent / 'project/e2e.sh').read_text()
+        body = template.split('#     ios)\n', 1)[1].split('#       status=$?', 1)[0]
+        harness = '\n'.join(line[2:] for line in body.splitlines())
+        devices = [{'name': '{App} Tests', 'udid': key} for key in ('one', 'two')]
+        stubs = """xcrun() { echo "$DEVICES"; }
+xcodebuild() { while [ "$1" != -destination ]; do shift || exit 1; done; echo "$2"; }
+"""
+        tools = tempfile.TemporaryDirectory()
+        self.addCleanup(tools.cleanup)
+        Path(tools.name, 'jq').symlink_to(shutil.which('jq'))
+        for key in ('one', 'two', 'missing'):
+            with self.subTest(key=key):
+                env = dict(PATH=tools.name, REPORTS='reports',
+                           DEVICES=json.dumps({'devices': {'runtime': devices}}), E2E_IOS_UDID=key)
+                run = sp.run(['/bin/bash', '-uc', stubs + harness], env=env, text=True, capture_output=True)
+                self.assertEqual(run.returncode, 75 if key == 'missing' else 0, run.stderr)
+                self.assertEqual(run.stdout.strip(), '' if key == 'missing' else f'id={key}')
+
+    def test_only_unconfigured_ios_project_gets_upgrade_steps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sp.run(['git', 'init', '-q'], cwd=root, check=True)
+            conf = root / 'land.conf'
+
+            def hint(settings):
+                conf.write_text(settings)
+                result = sp.check_output(['bash', '-uc', '. "$1"; ios_setup_hint land.conf',
+                                          'setup', SCRIPT.parent / 'common.sh'], cwd=root, text=True)
+                self.assertEqual(conf.read_text(), settings)
+                return result
+
+            self.assertEqual(hint(''), '')
+            (root / 'app.pbxproj').write_text('SDKROOT = iphoneos; com.apple.product-type.application')
+            self.assertIn('E2E_IOS_UDID', hint(''))
+            self.assertEqual(hint('E2E_LOCK=off'), '')
+            partial = f'E2E_IOS_TARGETED=yes\nE2E_IOS_MODEL={MODEL}\n'
+            self.assertIn('E2E_IOS_RUNTIME', hint(partial))
+            self.assertEqual(hint(partial + f'E2E_IOS_RUNTIME={RUNTIME}'), '')
 
 
 class SimulatorOwnership(unittest.TestCase):
