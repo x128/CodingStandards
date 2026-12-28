@@ -355,7 +355,27 @@ def reservations():
         return None
     if not isinstance(holder, dict) or not isinstance(entries, dict):
         return None
-    current = holder.get("token") if holder.get("kind") == "simulators" else None
+    # A partial entry cannot establish availability. Keep the queue readable.
+    for entry in entries.values():
+        if not isinstance(entry, dict):
+            return None
+        fields = ("model", "runtime")
+        if "owner" in entry or "gate_token" in entry:
+            fields += ("owner", "gate_token")
+        if any(not isinstance(entry.get(k), str) or not entry[k] for k in fields):
+            return None
+        if "until" in entry:
+            if type(entry["until"]) not in (int, float):
+                return None
+            try:
+                datetime.fromtimestamp(entry["until"], timezone.utc)
+            except (ValueError, OverflowError, OSError):
+                return None
+    current = None
+    if holder.get("kind") == "simulators":
+        current = holder.get("token")
+        if not isinstance(current, str) or not current:
+            return None
     return {k: e for k, e in entries.items()
             if "owner" not in e or (current and e.get("gate_token") == current)}
 
