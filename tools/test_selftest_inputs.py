@@ -341,6 +341,15 @@ git init -q -b main && git -c user.email=test@example.com -c user.name=test comm
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("probe same", result.stdout, result.stderr)
 
+        # A tracked file remains an input even when ignored for new files.
+        subprocess.run(["git", "add", "-f", "tools/one"], cwd=self.tree, env=env, check=True)
+        with (self.tree / ".gitignore").open("a") as stream:
+            stream.write("\ntools/one\n")
+        env["GIT_INDEX_FILE"] = str(self.folder / "empty-index")
+        result = subprocess.run([script], cwd=self.tree, env=env, capture_output=True,
+                                text=True, timeout=15)
+        self.assertIn("probe same", result.stdout, result.stderr)
+
     def test_invalid_input(self):
         (self.tree / "untracked-by-outer-key").touch()
         for name in ("../outside", "/tmp/outside", "tools/missing", "untracked-by-outer-key",
