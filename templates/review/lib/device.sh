@@ -180,9 +180,6 @@ end_waiting_takes() {
     checkout="$(ticket_identity)" && [ "$checkout" = "$request_checkout" ] || continue
     jq -e --argjson checkout "$checkout" --argjson session "$request_session" \
       '.checkout == $checkout and $session != null and .session == $session' "$record" >/dev/null || continue
-    if [ "${2:-}" = targeted ]; then
-      jq -e '.simulator == true' "$record" >/dev/null || continue
-    fi
     pid="$(jq -r '.pid // "" | tostring' "$record" 2>/dev/null)"
     case "$pid" in ''|*[!0-9]*) rm -f "$record"; continue ;; esac
     [ "$pid" -gt 1 ] && [ "$pid" != "$$" ] && [ "${record##*.}" = "$pid" ] || continue
@@ -396,7 +393,7 @@ esac
 if [ "$COMMAND" = release ]; then export REVIEW_RELEASING_COPY="$request_checkout"; fi
 returned_ios=no
 if [ "$COMMAND" = release ] && [[ " $PLATFORMS " = *" ios "* ]]; then
-  if end_waiting_takes ios targeted; then returned_ios=yes; fi
+  if end_waiting_takes ios; then returned_ios=yes; fi
   if [ "$returned_ios" = yes ] || [ -f "$HOLD_PLACE/simulators.json" ]; then
     simulators release
     case $? in 0) returned_ios=yes ;; 3) ;; *) exit 1 ;; esac
