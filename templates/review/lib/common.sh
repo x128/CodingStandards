@@ -4379,7 +4379,7 @@ hold_take() {
             if [ "$(hold_holder "$lock")" = "$holder" ] &&
                jq -e --argjson pid "$$" --arg started "$HOLD_PROCESS_START" --arg who "$who" \
                  --argjson lease "$lease" 'now as $at | select(.until > $at) |
-                 .inherited = {pid,pid_started,since} |
+                 .inherited = {pid,pid_started,since,session} |
                  .pid=$pid | .pid_started=$started | .kind="run" | .who=$who |
                  .since=($at|floor) | .until=(.since+$lease)' "$lock/holder" >"$lock/holder.$$" &&
                mv "$lock/holder.$$" "$lock/holder"; then
