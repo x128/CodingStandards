@@ -4305,7 +4305,7 @@ hold_take_over() {
     echo "── $platform: the hold at $lock names no holder and is over a minute old — taking over" >&2
   fi
   rm -rf "$aside"
-}
+} 8</dev/null
 
 # Publish complete tickets only. A gate uses a separate name so release cannot cancel it.
 ios_ticket() {
@@ -4390,8 +4390,29 @@ PYTHON
 
 # Distinguish a live taker from an unusable guard, including a full volume.
 hold_guard() {
-  hold_create "$1" && return 0
-  if [ "$?" = 75 ] && ! hold_path_invalid "$1" lock; then
+  # The caller scopes descriptor 8 to its own invocation. The lock survives
+  # the helper until the shell finishes the transfer, even on an early return.
+  if hold_create "$1"; then
+    if ! exec 8<"$1"; then
+      [ -d "$1" ] || return 75
+      HOLD_SAID="$platform: cannot open $1"
+      return 1
+    fi
+    python3 - "$1" <<'PYTHON'
+import fcntl
+import os
+import sys
+try:
+    fcntl.flock(8, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if not os.path.samestat(os.fstat(8), os.lstat(sys.argv[1])):
+        sys.exit(75)
+except (FileNotFoundError, BlockingIOError):
+    sys.exit(75)
+except OSError:
+    sys.exit(1)
+PYTHON
+    return $?
+  elif [ "$?" = 75 ] && ! hold_path_invalid "$1" lock; then
     hold_retire "$1" || return 1
     return 75
   fi
@@ -4580,7 +4601,7 @@ hold_take() {
     waited=$((waited + 1))
     HOLD_WAITED="$waited"
   done
-}
+} 8</dev/null
 
 # Whose turn it is where no hold could be made: the user's. e2e-gate.sh says it, and
 # autotests.sh says it again as the last line of its run (turn_unmade <e2e.json>, which says
