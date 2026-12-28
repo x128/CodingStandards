@@ -1197,7 +1197,7 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
                 raise ValueError("unknown device locking mode")
             until = held["until"] if locking == "platform" else None
 
-            def verify_holder(checkout):
+            def verify_holder(checkout, *, registering=False):
                 if not os.path.samestat(directory, taking.stat()) or checkout != checkout_identity():
                     raise LeaseEnded("launch location changed")
                 if locking == "platform":
@@ -1208,7 +1208,7 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
                         raise LeaseEnded("platform holder changed during device verification")
                 # shutdown checks the lease immediately before the driver call.
                 # A confirmed stop can outlast it and still needs its receipt.
-                if action != "off":
+                if action != "off" and not registering:
                     require_current(deadline if locking == "platform" else None, run)
 
             if action in ("create", "created", "delete"):
@@ -1327,23 +1327,23 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
                             save(record, draft)
                             pending = json.dumps(draft).encode()
 
-                    def verify_boot():
+                    def verify_boot(*, registering=False):
                         check_releasing_copy()
-                        verify_holder(data["checkout"])
+                        verify_holder(data["checkout"], registering=registering)
                         if snapshot() != expected:
                             raise LeaseEnded("ownership changed before the launch could be recorded")
 
                     def rollback(proof):
-                        verify_boot()
                         try:
+                            verify_boot()
                             shutdown(platform, key, proof, until, run, verify_boot)
                         except ReplacedLaunch:
                             pass
                         except (KeyError, OSError, ValueError, sp.SubprocessError):
-                            # A new serial can go offline before it reports its boot ID.
-                            # Keep its nonce retryable without hiding older launches.
-                            verify_boot()
+                            # An expired lease cannot stop a device. Leave recovery to
+                            # the watcher bound to this exact holder and launch proof.
                             if locking == "platform" and expected != before:
+                                verify_boot(registering=True)
                                 start_watch(platform, record, held, lease, json.loads(expected)["proof"])
                             raise
                         if expected != before:

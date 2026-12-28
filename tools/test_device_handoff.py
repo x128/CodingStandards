@@ -1645,6 +1645,57 @@ test -f android.lock/holder && test ! -d android.lock.taking
         self.assertEqual(s.json.loads(self.record.read_text())["devices"], [first])
         self.assertEqual(s.sp.run.call_count, 1)
 
+    def expired_boot(self, replace):
+        s = self.s
+        key = "00000000-0000-0000-0000-000000000001"
+        record = s.home / "ios.booted.test"
+        holder = s.home / "ios.lock/holder"
+        holder.parent.mkdir()
+        s.save(holder, self.initial)
+        s.inventory = Mock(return_value={key: ("runtime", dict(state="Shutdown", isAvailable=True))})
+        s.check_temporary_owner = Mock()
+        s.has_capacity = Mock(return_value=True)
+        s.sp = fake_driver()
+
+        def during_boot(cmd, **kwargs):
+            self.assertEqual(cmd, ["xcrun", "simctl", "boot", key])
+            self.now = 13
+            if replace:
+                s.save(holder, dict(self.initial, session="other", until=25))
+
+        s.sp.run.side_effect = during_boot
+        with self.assertRaises(s.LeaseEnded):
+            s.manual("boot", "ios", record, key, "", "platform")
+        s.shutdown.assert_not_called()
+        s.sp.run.assert_called_once()
+        held = s.json.loads(holder.read_text())
+        if replace:
+            s.sp.Popen.assert_not_called()
+            self.assertEqual(held, dict(self.initial, session="other", until=25))
+        else:
+            s.sp.Popen.assert_called_once()
+            data = s.json.loads(record.read_text())
+            self.assertTrue(s.matches_watch(held, data))
+            self.assertEqual(held["until"], 12)
+            tag = data["proof"][key]["pending"]
+            self.assertEqual(tag, s.sp.run.call_args.kwargs["env"]["SIMCTL_CHILD_REVIEW_BOOT_ID"])
+            s.inventory.return_value[key][1].update(state="Booted", udid=key, name="Phone",
+                                                    deviceTypeIdentifier="Model", lastBootedAt="stamp")
+            s.boot_tag = Mock(return_value=tag)
+            s.shutdown = self.shutdown
+            s.sp.run.reset_mock(side_effect=True)
+            watcher = s.sp.Popen.call_args.args[0][-1]
+            token = s.sp.Popen.return_value.stdin.write.call_args.args[0]
+            self.assertEqual(s.exclusive("ios", record, "watch", (watcher, token)), 0)
+            s.sp.run.assert_called_once()
+            self.assertEqual(s.sp.run.call_args.args[0], ["xcrun", "simctl", "shutdown", key])
+
+    def test_expired_boot_registers_recovery(self):
+        self.expired_boot(False)
+
+    def test_expired_boot_cannot_register_for_another_holder(self):
+        self.expired_boot(True)
+
     def test_unreachable_second_boot_preserves_cleanup_of_first(self):
         s = self.s
         first, second = "emulator-5554", "emulator-5556"
