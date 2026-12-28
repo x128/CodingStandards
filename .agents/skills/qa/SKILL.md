@@ -43,9 +43,9 @@ test replaces manual QA, never unit or integration tests. Where none can observe
 `.review/runs/batch-<commit>/`. File defects for the next batch without reopening merged tasks. Skip
 PR-only steps.
 
-Before testing, write the report list privately. Lead with extent and reason from this
-task’s latest `e2e.json` (`.extent.extent`). For `area` or none use `reachable` (affected cases). For
-`whole` or `--full` use `full` (all cases).
+Before testing, write the report list privately. Lead with extent and reason from this task’s latest
+`e2e.json` (`.extent.extent`). For `area` or none use `reachable` (affected cases). For `whole` or
+`--full` use `full` (all cases).
 
 1. **The change**: the uncommitted work, or `--base <ref>`; the task and its exit criteria from the
    tracker, each seen in the product, whatever tests cover it. At `LANDING=pr` and `merge`
@@ -62,9 +62,10 @@ task’s latest `e2e.json` (`.extent.extent`). For `area` or none use `reachable
    old numeric ids) when editing or merging cases. A case covered by an end-to-end test is not
    walked by hand, except a few chosen anew each run to check the tests themselves; a case that
    fails by hand while its test passes is reported as a fault of that test or its environment.
-   Verify defect links (including `— task: T-…`) in the live tracker. List reproductions owned
-   by another open task in `report.md` with task and platform, outside verdicts and counts.
-   Keep other actions, platforms and acceptance checks. Test repairs and uncertain links normally.
+   Verify defect links (including `— task: T-…`) in the live tracker. List reproductions assigned on
+   that platform to another open task in `report.md` with task and platform, outside verdicts and
+   counts. Keep other actions, platforms and acceptance checks. Test repairs and uncertain links
+   normally.
 3. **The numbers the requirements set** for these behaviours — time, memory, size — and where each
    is written: `/qa` has each measured.
 4. **The time the run has**, set by what is at stake, and the share of each tester.
@@ -88,13 +89,13 @@ on every shipped platform. Withhold the list, suggested actions, developer reaso
 testers’ observations. Each acts as an intended user, choosing what, how and how much to explore,
 and reports actions, observations and every defect or requirement mismatch encountered.
 
-Assign each verdict from observations. Before giving uncovered items to another tester, recheck
-ownership. Omit only manual repeats of the same defect still assigned elsewhere.
-Every observed defect fails, even known or unlisted ones. Write its case and add it to `failures`.
-Give a distinct defect on a linked case its own case ID without inheriting the old task.
-For intact behaviour outside requirements, exit criteria and cases, report actions, results and
-location separately. Leave the verdict and case unwritten until expectations are settled
-(`/next`, "What goes to the user").
+Assign each verdict from observations. Recheck ownership and give another tester every uncovered
+item except manual repeats of the same defect still assigned elsewhere on that platform. Every
+observed defect fails, even known or unlisted ones. Write its case and add it to `failures`. Give a
+distinct defect on a linked case its own case ID without inheriting the old task. For intact
+behaviour outside requirements, exit criteria and cases, report actions, results and location
+separately. Leave the verdict and case unwritten until expectations are settled (`/next`, "What goes
+to the user").
 
 An item is after the merge only when nothing can check it while the pull request is open. Its reason
 says why, and its `check` says what will be looked at then. An item that needs the user — their
