@@ -6,7 +6,7 @@
 #
 # Runs FROM THE SUBMODULE. A run records itself when it starts and takes the record away when
 # it ends (start_run and record_end, task-run.sh): <run>/running.json, with its process, when
-# that process started, and the copy of the project. This script ends the process of each such
+# that process started, its checkout and its session. This script ends the process of each matching
 # record and the processes that descend from it, found from parent to child and never by a name:
 # first with INT for simctl video recorders, then TERM for other processes, so that the run ends by its own way out — it records its end, gives back the
 # platform it holds and says its next step — and after 10 seconds with KILL what is still
@@ -39,6 +39,7 @@ PROJECT_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || {
   exit 1
 }
 cd "$PROJECT_ROOT" || exit 1
+run_owner="$(manual_owner)" || exit 1
 
 if [ $# -eq 2 ]; then
   case "$2" in ''|*[!0-9]*) usage ;; esac
@@ -52,7 +53,8 @@ if [ $# -eq 2 ]; then
     halt 1 "STOP — $2 is not a child of the launching shell" loop \
       "record the background process in the same shell that started it"
   mkdir -p ".review/runs/started-$2" && jq -n --argjson pid "$2" --arg started "$began" \
-    --arg root "$PROJECT_ROOT" '{pid: $pid, pid_started: $started, root: $root}' \
+    --arg root "$PROJECT_ROOT" --argjson owner "$run_owner" \
+    '{pid: $pid, pid_started: $started, root: $root, owner: $owner}' \
     >".review/runs/started-$2/running.json" || exit 1
   echo "── process $2 is recorded as started by this copy (stop.sh ends it)"
   exit 0
@@ -89,6 +91,7 @@ stopped=0
 left=0
 recorders=""
 count=0
+skipped=0
 for record in .review/runs/*/running.json; do
   [ -f "$record" ] && [ ! -L "$record" ] || continue
   json_holds --arg root "$PROJECT_ROOT" '.root == $root' "$record" 2>/dev/null || continue
@@ -98,6 +101,11 @@ for record in .review/runs/*/running.json; do
   if [ "$pid" -le 1 ] || [ "$pid" = "$$" ] || ! is_still "$pid" "$started"; then
     rm -f "$record"
     rmdir "${record%/running.json}" 2>/dev/null
+    continue
+  fi
+  # Legacy records cannot establish ownership of a live process.
+  if ! json_holds --argjson owner "$run_owner" '.owner == $owner' "$record" 2>/dev/null; then
+    skipped=$((skipped + 1))
     continue
   fi
   family="$(printf '%s\t%s\n' "$pid" "$started"; descendants "$pid")"
@@ -152,6 +160,10 @@ for ((i=0; i<count; i++)); do
 done
 [ "$left" -eq 0 ] || halt 1 "STOP — $left run(s) of this copy could not be ended" loop \
   "go on: what is left is named above, and the report says so in one line"
+if [ "$skipped" -gt 0 ]; then
+  echo "── left $skipped live record(s) with a different or unknown owner"
+  [ "$stopped" -gt 0 ] || exit 0
+fi
 if [ "$stopped" -eq 0 ]; then
   echo "── no run of the autotests or the review that this copy started goes on: nothing is stopped"
   exit 0

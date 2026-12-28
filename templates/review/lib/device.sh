@@ -183,9 +183,6 @@ end_waiting_takes() {
     checkout="$(ticket_identity)" && [ "$checkout" = "$request_checkout" ] || continue
     jq -e --argjson checkout "$checkout" --argjson session "$request_session" \
       '.checkout == $checkout and $session != null and .session == $session' "$record" >/dev/null || continue
-    if [ "${2:-}" = targeted ]; then
-      jq -e '.simulator == true' "$record" >/dev/null || continue
-    fi
     pid="$(jq -r '.pid // "" | tostring' "$record" 2>/dev/null)"
     case "$pid" in ''|*[!0-9]*) rm -f "$record"; continue ;; esac
     [ "$pid" -gt 1 ] && [ "$pid" != "$$" ] && [ "${record##*.}" = "$pid" ] || continue
@@ -362,13 +359,14 @@ if [ "$COMMAND" = boot ] || [ "$COMMAND" = booted ] || [ "$COMMAND" = off ]; the
     echo "── $platform: this copy recorded no device as booted: nothing is switched off"
     exit 0
   fi
+  if [ "$COMMAND" = boot ]; then
+    # Keep the caller PID visible to the detached worker until the launch is recorded.
+    exec python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" manual boot "$platform" "$record" "$id" "$avd" "$E2E_LOCK"
+  fi
   if ! simulators manual "$COMMAND" "$platform" "$record" "$id" "$avd" "$E2E_LOCK"; then
     if [ "$platform" = ios ]; then ios_off_refused; fi
     turn loop "go on: it is not this run's device and is left as it is — whoever booted it switches it off"
     exit 1
-  fi
-  if [ "$COMMAND" = boot ] && held_here "$platform"; then
-    nohup python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" exclusive "$platform" "$record" watch </dev/null >/dev/null 2>&1 &
   fi
   if [ "$COMMAND" != off ]; then echo "── $platform: $id is recorded as booted by this copy"; fi
   exit 0
@@ -397,7 +395,7 @@ esac
 if [ "$COMMAND" = release ]; then export REVIEW_RELEASING_COPY="$request_checkout"; fi
 returned_ios=no
 if [ "$COMMAND" = release ] && [[ " $PLATFORMS " = *" ios "* ]]; then
-  if end_waiting_takes ios targeted; then returned_ios=yes; fi
+  if end_waiting_takes ios; then returned_ios=yes; fi
   if [ "$returned_ios" = yes ] || [ -f "$HOLD_PLACE/simulators.json" ]; then
     simulators release
     case $? in 0) returned_ios=yes ;; 3) ;; *) exit 1 ;; esac
