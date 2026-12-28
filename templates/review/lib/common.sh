@@ -4104,7 +4104,7 @@ say_after_merge_unsettled() {
 # `group`, {group, group_started}, is the process group of the harness and when its leader
 # started: a file of its own, since the holder's renewal writes `holder` meanwhile. The hold is a lease: it holds until `until`, and only
 # a holder that lives renews it, so a run that was killed frees the platform by itself, and
-# whoever takes it over stops the process group it left running. A run that still lives
+# its own renewal worker stops the process group it left running. A run that still lives
 # keeps its hold when it renewed late, as after a machine that slept. A check's hold (kind
 # agent) runs out by its lease alone: the check takes the platform again to keep it, and a
 # run of the same copy of the project takes it over at once. HOLD_PLACE is the place
@@ -4372,9 +4372,9 @@ hold_ran_out() {
   [ -n "$recorded" ] && [ "$started" != "$recorded" ]
 }
 
-# Stop only the recorded group while the hold still excludes a new owner. An
+# Only the original gate’s renewal worker may end a group. Waiters only check for exit. An
 # unreadable live leader keeps the slot; a reused PID belongs to another group.
-stop_held_group() {
+held_group_finished() {
   local record="$1" group leader expected
   [ -f "$record" ] || return 0
   group="$(jq -r '.group // "" | tostring' "$record")" || return 1
@@ -4388,19 +4388,19 @@ stop_held_group() {
   else
     process_gone "$group" || return 1
   fi
-  terminate_harness_group "$group" "$expected" || return 1
-  stopped="its tests, process group $group"
+  [ "${2:-}" = owner ] && hold_is_mine "${record%/*}" &&
+    jq -e --arg root "$PWD" '.kind == "run" and .root == $root' "${record%/*}/holder" >/dev/null &&
+    terminate_harness_group "$group" "$expected"
 }
 
 # Takes over the hold <lock> of <platform> that ran out, or that a check of this copy held
-# (<why>: is this copy's own): moves it aside, so that one taker alone does it, and stops
-# the process group it recorded — unless another process has the group's number now — then
-# says so on stderr. One taker at a time, while it makes the folder <lock>.taking, and only
+# (<why>: is this copy's own). A waiter leaves an active group to its original owner.
+# One taker at a time, while it makes the folder <lock>.taking, and only
 # while the hold is still the one <holder> read; a <lock>.taking over a minute old is of a
 # taker that was killed, and is removed. 1, it did not take the hold over.
 hold_take_over() {
   local platform="$1" lock="$2" holder="$3" why="${4:-ran out}" aside="$2.taken.$$"
-  local stopped="" whose
+  local whose
   # A waiting taker may reach an expired agent before its watchdog wakes.
   if [ "$why" = "ran out" ] && [ -n "$holder" ] &&
      jq -e '(.kind=="agent" or .inherited) and (.root | type=="string")' <<<"$holder" >/dev/null; then
@@ -4419,7 +4419,7 @@ hold_take_over() {
   fi
   if [ "$(hold_holder "$lock")" != "$holder" ] ||
      { [ -z "$holder" ] && ! hold_ran_out "$lock" ""; } ||
-     { [ -n "$holder" ] && ! stop_held_group "$lock/group"; } ||
+     { [ -n "$holder" ] && ! held_group_finished "$lock/group"; } ||
      ! mv "$lock" "$aside" 2>/dev/null
   then
     rmdir "$lock.taking"
@@ -4428,7 +4428,7 @@ hold_take_over() {
   rmdir "$lock.taking"
   if [ -n "$holder" ]; then
     whose="the hold of $(printf '%s' "$holder" | jq -r '"\(.who // "?") of \(.root // "?")"')"
-    echo "── $platform: $whose $why — taking over${stopped:+; stopped what it left running: $stopped}" >&2
+    echo "── $platform: $whose $why — taking over" >&2
   else
     echo "── $platform: the hold at $lock names no holder and is over a minute old — taking over" >&2
   fi
@@ -4548,8 +4548,13 @@ hold_take() {
       if hold_ran_out "$lock" "$holder"; then
         hold_take_over "$platform" "$lock" "$holder" && continue
         holder="$(hold_holder "$lock")"
+        held_by="$(hold_named "$holder")"
+        if ! held_group_finished "$lock/group"; then
+          held_by+=" (expired with a pending group; finish the run in its original checkout)"
+        fi
+      else
+        held_by="$(hold_named "$holder")"
       fi
-      held_by="$(hold_named "$holder")"
       if [ "$waited" -ge "$wait" ]; then
         HOLD_SAID="$platform: busy — held by $held_by; waited $waited s (E2E_WAIT)"
         return 75
@@ -4598,7 +4603,7 @@ hold_extend() {
   rmdir "$1.taking"
   return "$result"
 }
-# hold_group <platform> <pgid>: the process group of the harness, which a taker stops.
+# hold_group <platform> <pgid>: the process group of the harness, stopped by its own checkout.
 hold_group() {
   local lock="$HOLD_PLACE/$1.lock"
   hold_is_mine "$lock" || return 1

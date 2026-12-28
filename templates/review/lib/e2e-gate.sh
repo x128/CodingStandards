@@ -447,13 +447,24 @@ os.lseek(9, secrets.randbits(61) + 1, os.SEEK_SET)' || return 1
 # only while the gate lives: a gate that is killed stops renewing, and the platform is free
 # again once the lease has run out.
 renew_hold() {
-  local ticks=0
+  local ticks=0 current
   while sleep 1; do
-    kill -0 "$$" 2>/dev/null || exit 0
+    if ! kill -0 "$$" 2>/dev/null; then
+      process_gone "$$" && held_group_finished "$HOLD_PLACE/$1.lock/group" owner
+      exit
+    fi
     ticks=$((ticks + 1))
     [ "$ticks" -ge "$HOLD_RENEW" ] || continue
     ticks=0
-    hold_renew "$1" "$HOLD_LEASE" || exit 0
+    if ! hold_renew "$1" "$HOLD_LEASE"; then
+      # Death between the liveness check and renewal, including PID reuse.
+      if process_gone "$$" || { current="$(process_started "$$")" &&
+           [ -n "$current" ] && [ "$current" != "$HOLD_PROCESS_START" ]; }; then
+        held_group_finished "$HOLD_PLACE/$1.lock/group" owner
+        exit
+      fi
+      hold_is_mine "$HOLD_PLACE/$1.lock" || exit 0
+    fi
   done
 }
 release_platform() {
@@ -485,10 +496,10 @@ trap 'stop_gate 130' INT
 trap 'CODE=$?; release_platform; say_next_step "$CODE"' EXIT
 
 # One call of the harness, in a process group of its own, so that a stop of the gate, the
-# taker of a hold that ran out and E2E_TIMEOUT reach every process it started. Sets
+# original renewal worker and E2E_TIMEOUT reach every process it started. Sets
 # exit_code; a harness that E2E_TIMEOUT stopped leaves the file <platform>.timed-out. The
 # harness starts only once its group is recorded with the hold, and never once the gate is
-# gone: a gate killed at any moment leaves no harness, or one whose group the taker stops.
+# gone: a gate killed at any moment leaves no harness, or one whose group its renewal worker stops.
 # 1, the group could not be recorded, and no harness ran.
 call_harness() {
   local platform="$1" directory="$2" watcher=""

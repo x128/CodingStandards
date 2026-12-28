@@ -2170,12 +2170,6 @@ arrives "$holds/android.lock/group" || fail_setup "the run to be killed recorded
 harness_pid="$(awk '$2 == "start" { print $3; exit }' "$WORK/stamps")"
 gate_pid="$(jq -r '.pid' "$holds/android.lock/holder" 2>/dev/null)"
 case "$gate_pid" in ''|*[!0-9]*) gate_pid="" ;; esac
-[ -z "$gate_pid" ] || kill -9 "$gate_pid"
-HOLD_LEASE=3 HOLD_RENEW=1 gate_wait "$copy" "$WORK/second.log"
-check "a gate killed while its tests run gives the platform back" 0 \
-  "ran out — taking over" $? "$WORK/second.log"
-says "and whoever takes it over stops the tests it left running" \
-  "; stopped what it left running: " "$WORK/second.log"
 # The harness, whose gate is gone, is no child of this test: once stopped it may stay a
 # zombie until the system reaps it.
 runs_still() {
@@ -2183,6 +2177,22 @@ runs_still() {
     '' | *Z*) return 1 ;;
   esac
 }
+if (cd "$copy" && . "$LIB_DIR/common.sh" && held_group_finished "$holds/android.lock/group"); then
+  fail_setup "a different checkout must wait for a live group"
+fi
+holds "the waiting checkout leaves the group alone" runs_still "$harness_pid"
+[ -z "$gate_pid" ] || kill -9 "$gate_pid"
+# Only the original worker can clean up. Verify that before starting the next run.
+for ((i=0; i<60; i++)); do
+  runs_still "$harness_pid" || break
+  sleep 0.1
+done
+if runs_still "$harness_pid"; then
+  fail_setup "the owner did not stop its own abandoned harness"
+fi
+HOLD_LEASE=3 HOLD_RENEW=1 gate_wait "$copy" "$WORK/second.log"
+check "a gate killed while its tests run gives the platform back" 0 \
+  "ran out — taking over" $? "$WORK/second.log"
 sleep 1
 if runs_still "$harness_pid"; then
   echo "FAIL  the first harness is gone: process $harness_pid still runs"
