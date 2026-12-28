@@ -135,7 +135,9 @@ def observe(script, arguments, receipt):
             # A new early exit can bypass an unchanged assertion after the read.
             if isinstance(node, (ast.Break, ast.Continue, ast.Return)):
                 exits.append((scope, ast.dump(node)))
-            if isinstance(node, (ast.Assert, ast.Raise)):
+            # Source probes can accumulate diagnostics and raise once at the end.
+            if isinstance(node, (ast.Assert, ast.Raise)) or (
+                    isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)):
                 found[scope, tuple(exits), ast.dump(node)] += 1
             if isinstance(node, (ast.If, ast.For, ast.While)):
                 condition = node.iter if isinstance(node, ast.For) else node.test

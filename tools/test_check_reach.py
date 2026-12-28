@@ -82,6 +82,18 @@ class Repeat(unittest.TestCase):
                               + SOURCE[start:])
             self.assertEqual(ways["run_candidate"](command, [name]), 1)
 
+    def test_missing_diagnostic_cannot_pass_on_clean_texts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checker = Path(tmp, CHECK.name)
+            lines = SOURCE.splitlines(keepends=True)
+            index, = [i for i, line in enumerate(lines) if "and there is no such script" in line]
+            del lines[index]
+            checker.write_text("".join(lines))
+            name = ways["TEXT_WAY"]
+            command = [sys.executable, str(checker), "--standards", str(CHECK.parents[1]),
+                       "--text-probe", name]
+            self.assertEqual(ways["run_candidate"](command, [name]), 1)
+
     def test_deferred_callback_is_not_a_pass(self):
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp, "checker.py")
@@ -322,7 +334,8 @@ if __name__ == "__main__": main()
         for write in ('os.chdir("/")', 'os.environ["TEST_MARKER"] = "changed"', 'os.umask(18)',
                       'sys.set_int_max_str_digits(640)', 'sys.setrecursionlimit(500)',
                       'runtime.setswitchinterval(0.1)', 'sys.stderr.close()', 'sys.dont_write_bytecode = False',
-                      'os.sys.setrecursionlimit(500)'):
+                      'os.sys.setrecursionlimit(500)', 'Broken.marker = True', 're.M = 0',
+                      'alias = Broken; alias.marker = True'):
             old = source.replace('def no_review(world):', 'def no_review(world):\n    ' + write)
             new = change(old)
             self.assertIsNone(self.plan(old, new))
@@ -720,12 +733,19 @@ if __name__ == "__main__": main()
             gate = ways['gate']
             from unittest.mock import Mock
             cmd = Mock()
-            with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=lambda *_: self.fail()), \
+            controls = []
+            def probe(tree, faults, *args):
+                if str(tree) == str(root):
+                    controls.extend(args[-1])
+                    self.assertNotIn("stops: failed /qa", {item[0] for item in faults.values()})
+                return []
+            with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=probe), \
                     patch.dict(gate.__globals__, run_candidate=cmd):
                 cmd.return_value = 1
                 self.assertTrue(gate(str(root)))
                 self.assertEqual(cmd.call_count, 1)
                 self.assertEqual(cmd.call_args.args[0][-2:], ['--only', 'stops: failed /qa'])
+                self.assertIn('stops: a red check', controls)
 
 
     def test_multiple_changes_run_together(self):

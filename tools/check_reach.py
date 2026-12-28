@@ -38,6 +38,19 @@ def changed_ways(previous, candidate, ways):
                     and isinstance(node.targets[0], ast.Attribute)
                     and node.targets[0].attr == "dont_write_bytecode"
                     and isinstance(node.value, ast.Constant) and node.value.value is True)
+        # Writes in an omitted callback can affect every later callback.
+        # Only the fixture passed to that function is private to the scenario.
+        for fn in module.body:
+            definitions = fn.body if isinstance(fn, ast.ClassDef) else [fn]
+            for definition in definitions:
+                if not isinstance(definition, ast.FunctionDef):
+                    continue
+                private = {a.arg for a in definition.args.args if a.arg in {"self", "world"}}
+                for target in ast.walk(definition):
+                    if not isinstance(target, ast.Attribute) or isinstance(target.ctx, ast.Load):
+                        continue
+                    if target.value not in safe and getattr(target.value, "id", None) not in private:
+                        return None
         # Treat aliases as possible writers. These direct reads cannot leak the mapping.
         reads = set()
         for node in ast.walk(module):

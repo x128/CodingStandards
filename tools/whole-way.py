@@ -1544,7 +1544,7 @@ def gate(change, result="", progress=None, fault_cache=None):
     # Do not credit an unattributed failure or a failed batch with no
     # confirmed controls. Other failures remain in the final verdict.
     clean = {"files", *(new.WAYS if checker_changed else WAYS)}
-    if failed - clean or (checker_changed and (gone_callbacks or failed == set(expected))):
+    if failed - clean or (checker_changed and (gone_callbacks or failed == clean)):
         return diagnostics + against
     against = diagnostics + against
     clean -= failed
