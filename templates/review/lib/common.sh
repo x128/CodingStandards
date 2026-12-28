@@ -4111,6 +4111,22 @@ hold_lock_setting() {
     *) echo "E2E_LOCK in $1 must be platform or off, not '$value'" >&2; return 1 ;;
   esac
 }
+ios_targeted() {
+  [ "$(read_conf "$1" E2E_IOS_TARGETED no)" = yes ] &&
+    [ -n "$(read_conf "$1" E2E_IOS_MODEL "")" ] &&
+    [ -n "$(read_conf "$1" E2E_IOS_RUNTIME "")" ]
+}
+
+ios_setup_hint() {
+  [ "$(hold_lock_setting "$1")" = platform ] || return 0
+  ios_targeted "$1" && return 0
+  platforms | grep -Fxq ios || return 0
+  echo "── iOS holds the whole platform. During this update, verify that .review/e2e.sh"
+  echo "   uses only E2E_IOS_UDID and exits 75 if absent (setup.md step 4, simulated IDs)."
+  echo "   Once verified, set E2E_IOS_TARGETED=yes in $1 with compatible E2E_IOS_MODEL"
+  echo "   and E2E_IOS_RUNTIME identifiers from xcrun simctl list -j. Otherwise keep exclusive use."
+}
+
 hold_seconds() {
   local value
   value="$(read_conf "$1" "$2" "$3")"
@@ -4164,7 +4180,7 @@ holder_is_mine() {
 
 # A check belongs to its session and checkout. A new copy at the same path cannot inherit it.
 manual_owner() {
-  python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" manual-owner
+  python3 "$LIB_DIR/simulators.py" "${HOLD_PLACE:-.}" manual-owner
 }
 
 hold_is_this_copys_check() {

@@ -550,7 +550,10 @@ call_harness() {
       E2E_TESTS="$(cat "$RUN_DIR/tests.$platform")" || exit 1
       export E2E_TESTS
     fi
-    if [ "$platform" = ios ] && [ -n "$IOS_UDID" ]; then export E2E_IOS_UDID="$IOS_UDID"; fi
+    if [ "$platform" = ios ] && [ -n "$IOS_UDID" ]; then
+      python3 -B "$LIB_DIR/simulators.py" "$HOLD_PLACE" verify-run "$IOS_UDID" "${IOS_RUN##*/}" || exit 75
+      export E2E_IOS_UDID="$IOS_UDID"
+    fi
     if [ -n "$IOS_RUN" ]; then
       # The coordinator retains the lease. Workers inherit only the attempt lock
       # on the same descriptor, so retries and cleanup see the same survivors.
@@ -779,9 +782,7 @@ else
     rm -f "$RUN_DIR/e2e/$platform.log"
     absent=""
     if [ "$E2E_LOCK" = platform ] && [ "$platform" = ios ] &&
-       [ "$(read_conf "$CONF" E2E_IOS_TARGETED no)" = yes ] &&
-       [ -n "$(read_conf "$CONF" E2E_IOS_MODEL "")" ] &&
-       [ -n "$(read_conf "$CONF" E2E_IOS_RUNTIME "")" ]; then
+       ios_targeted "$CONF"; then
       began=$SECONDS
       take_target "$(read_conf "$CONF" E2E_IOS_MODEL "")" "$(read_conf "$CONF" E2E_IOS_RUNTIME "")"
       held=$?

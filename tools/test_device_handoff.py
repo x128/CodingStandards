@@ -193,6 +193,11 @@ hold_take_over ios ios.lock "" && test ! -d ios.lock
         source = (LIB / "e2e-gate.sh").read_text()
         start = source.index("call_harness() {")
         fragment = source[start:source.index("\n}", start)+2]
+        (self.s.home / "simulators.py").write_text("""import os, sys
+assert sys.argv[1:] == [os.getcwd(), "verify-run", "test", "ios.run.test"]
+assert os.path.samestat(os.fstat(9), os.stat("ios.run.test"))
+open("verified", "w").close()
+""")
         harness = self.s.home / "check"
         harness.write_text("""#!/usr/bin/env python3
 import fcntl, os
@@ -202,6 +207,8 @@ with open("ios.run.test.group") as probe:
     try:
         fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
+        assert os.path.exists("verified")
+        open("attempted", "w").close()
         raise SystemExit(75)
 raise SystemExit(1)
 """)
@@ -209,16 +216,16 @@ raise SystemExit(1)
         script = fragment + """
 set -u
 HELD="" IOS_RUN=ios.run.test IOS_UDID=test E2E_CHOSEN=false E2E_TIMEOUT=0
-RUN_DIR=$PWD HARNESS=$PWD/check LIB_DIR="$1"
+RUN_DIR=$PWD HARNESS=$PWD/check LIB_DIR=$PWD HOLD_PLACE=$PWD
 mkdir e2e
 touch "$IOS_RUN"
 exec 9<"$IOS_RUN"
 python3 -c 'import os; os.lseek(9, 323, os.SEEK_SET)'
 call_harness ios e2e || exit 1
-test "$exit_code" = 75 || exit 2
+test "$exit_code" = 75 && test -f attempted || exit 2
 python3 -c 'import os; assert os.path.samestat(os.fstat(9), os.stat("ios.run.test"))'
 """
-        result = subprocess.run(["bash", "-c", script, "test", str(LIB)], cwd=self.s.home,
+        result = subprocess.run(["bash", "-c", script], cwd=self.s.home,
                                 check=True, timeout=15, stderr=subprocess.PIPE, text=True)
         self.assertEqual(result.stderr, "")
 
@@ -624,6 +631,31 @@ exit "$1"
             self.assertEqual(result.returncode, expected)
             self.assertEqual(result.stdout.strip(), str(expected))
 
+    def test_dispatch_rechecks_boot_and_reservation_after_discovery(self):
+        s = self.s
+        key, run = "test", "ios.run.test"
+        s.gate.mkdir()
+        s.save(s.gate / "holder", dict(kind="simulators", token="test", until=20))
+        device = ("runtime", dict(udid=key, name="test", state="Booted", lastBootedAt="now"))
+        s.boot_tag = Mock(return_value="original")
+        s.inventory = Mock(return_value={key: device})
+        s.owns_run = Mock(return_value=True)
+        s.descriptor_identity = Mock(return_value=123)
+        entry = dict(run=run, owner=s.root, descriptor=123, checkout=["same"],
+                     gate_token="test", until=20, boot=s.ios_identity(device))
+        s.save(s.registry, {key: entry})
+        self.assertEqual(s.main("verify-run", key, run), 0)
+        s.boot_tag.return_value = "replacement"
+        with self.assertRaises(s.LeaseEnded):
+            s.main("verify-run", key, run)
+        def transfer():
+            s.save(s.registry, {key: dict(entry, descriptor=456)})
+            return {key: device}
+        s.boot_tag.return_value = "original"
+        s.inventory.side_effect = transfer
+        with self.assertRaises(s.LeaseEnded):
+            s.main("verify-run", key, run)
+
     def test_targeted_retry_respects_original_deadline(self):
         self.targeted_retry(True)
 
@@ -647,7 +679,8 @@ exit "$1"
         key = "00000000-0000-0000-0000-000000000001"
         s.gate.mkdir()
         s.save(s.gate / "holder", dict(kind="simulators", token="test", until=20))
-        device = ("runtime", dict(name="test", state="Booted", lastBootedAt="now",
+        s.boot_tag = lambda device: "fixture" if device == key else None
+        device = ("runtime", dict(udid=key, name="test", state="Booted", lastBootedAt="now",
                                   deviceTypeIdentifier="model"))
         s.inventory = Mock(return_value={key: device})
         s.owns_run = Mock(return_value=True)
@@ -1779,7 +1812,8 @@ test -f android.lock/holder && test ! -d android.lock.taking
         s.save(holder, self.initial)
         record = s.home / "ios.booted.test"
         a, b = [str(uuid.UUID(int=i)) for i in (1, 2)]
-        inventory = {k: ("runtime", dict(name=k, state="Booted", lastBootedAt="stamp"))
+        s.boot_tag = lambda device: "tag-" + device
+        inventory = {k: ("runtime", dict(udid=k, name=k, state="Booted", lastBootedAt="stamp"))
                      for k in (a, b)}
         data = s.json.loads(self.record.read_text())
         data.update(devices=[a, b], proof={k: s.ios_identity(v) for k, v in inventory.items()})

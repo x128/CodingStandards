@@ -21,6 +21,7 @@ class Release(unittest.TestCase):
                 spec.loader.exec_module(s)
         s.sp = Mock(TimeoutExpired=subprocess.TimeoutExpired)
         s.sp.SubprocessError = subprocess.SubprocessError
+        s.sp.CalledProcessError = subprocess.CalledProcessError
         s.sp.DEVNULL = subprocess.DEVNULL
         s.sp.run = Mock()
         s.sp.Popen = Mock()
@@ -42,7 +43,7 @@ class Release(unittest.TestCase):
             return {"tag": s.sp.Popen.call_args.args[0][-1].split("=")[1]}
         s.android_launch = identify
         with self.assertRaises(s.LeaseEnded):
-            s.launch("android", "emulator-5554", "Test", 20, None)
+            s.launch("android", "emulator-5554", "Test", 20, None, lambda: "a" * 32)
         child.terminate.assert_called_once()
         self.assertEqual(len(s.sp.run.call_args_list), 1)
 
@@ -79,7 +80,7 @@ class Release(unittest.TestCase):
         s.save(manual, dict(**owner, lease=lease, devices=[a], proof={a:"first"}))
         s.save(s.registry, {b:dict(owner=s.root, **lease, gate_token="same", until=20, boot="second")})
         s.gate.mkdir()
-        s.save(s.gate / "holder", dict(token="same", kind="simulators"))
+        s.save(s.gate / "holder", dict(token="same", kind="simulators", until=900))
         s.inventory = Mock(return_value={a:("ios", {"state":"Booted", "lastBootedAt":"first"}),
                                          b:("ios", {"state":"Booted", "lastBootedAt":"second"})})
         s.matches = Mock(return_value=True)
@@ -95,13 +96,14 @@ class Release(unittest.TestCase):
         s = self.s
         key = "00000000-0000-0000-0000-000000000001"
         entry = dict(owner=s.root, checkout=s.checkout_identity(), gate_token="same",
-                     session="mine", since=1, until=20, boot=["ios","one","model","old"],
+                     session="mine", since=1, until=20, boot=["ios","one","model","tag","old"],
                      name="one", runtime="ios", model="model")
         s.save(s.registry, {key:entry})
         s.gate.mkdir()
-        s.save(s.gate / "holder", dict(token="same", kind="simulators"))
+        s.save(s.gate / "holder", dict(token="same", kind="simulators", until=900))
         s.sim = Mock()
-        item = ("ios", dict(name="one", deviceTypeIdentifier="model", state="Booted"))
+        s.boot_tag = Mock(return_value="tag")
+        item = ("ios", dict(udid=key, name="one", deviceTypeIdentifier="model", state="Booted"))
         s.inventory = Mock(return_value={})
         for state in ("absent", "missing", "replacement"):
             if state == "missing":
@@ -126,7 +128,7 @@ class Release(unittest.TestCase):
         data = {"devices":["wanted"], "proof":{"wanted":"old"}}
         record = s.home / "ios.booted.test"
         s.save(record, data)
-        for details in ({"state":"Booted"}, {"state":"Booted", "lastBootedAt":"new"}):
+        for details in ({"state":"Booted"}, {"udid":"wanted", "state":"Booted", "lastBootedAt":"new"}):
             s.inventory = Mock(return_value={"wanted": ("ios", details)})
             with self.assertRaises(ValueError):
                 s.stop_recorded("ios", record, data, 20, None)
