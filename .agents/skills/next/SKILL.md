@@ -215,10 +215,10 @@ Use `stop.sh` for hung tests, reviews and jobs registered by `stop.sh --started 
 Names, IDs and past leases prove nothing. Use `take ios --simulator` or, under an exclusive hold,
 `boot ios <udid>` or `boot android <avd> <port>` on stopped devices. `booted` only verifies. Restart
 only this lease’s launch. Run `off ios <udid>` or `off android android <serial>` alone, then repeat
-take or boot. Leave refused devices alone. Finish with `release <platform>`. Keep `update.sh`
-grants. Repair local loss in the active full-cycle checkout with
-`python3 CodingStandards/templates/review/lib/permissions.py --refresh`. Preserve staged edits and
-unrelated restrictions. Report pending repairs and continue other work.
+take or boot. Leave refused devices alone. Finish with `release <platform>`. Do not reacquire the
+platform to switch off a device. Keep `update.sh` grants. Repair local loss in the active full-cycle
+checkout with `python3 CodingStandards/templates/review/lib/permissions.py --refresh`. Preserve
+staged edits and unrelated restrictions. Report pending repairs and continue other work.
 
 ### Rules
 

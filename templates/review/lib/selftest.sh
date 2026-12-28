@@ -2837,6 +2837,13 @@ else
   sed 's/^/      /' "$WORK/device-release.log"
   FAILURES=$((FAILURES + 1))
 fi
+cp "$WORK/device.log" "$WORK/device.log.before"
+device "$repository" "$WORK/device-off.log" off ios 00000000-0000-0000-0000-000000000000
+check "cleanup after release needs no new iOS lease" 1 "Do not take a new lease for cleanup" \
+  $? "$WORK/device-off.log"
+never_says "cleanup never queues again" "device.sh take" "$WORK/device-off.log"
+never_says "a returned lease is not a missing file error" "No such file" "$WORK/device-off.log"
+holds "cleanup after release leaves devices alone" cmp -s "$WORK/device.log" "$WORK/device.log.before"
 start_holder
 cp "$WORK/device.log" "$WORK/device.log.before"
 device "$repository" "$WORK/device-off.log" off android android emulator-5554

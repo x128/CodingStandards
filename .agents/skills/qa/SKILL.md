@@ -114,8 +114,8 @@ simulators. Only the creating checkout can delete stopped temporary simulators f
 Leave unverified legacy records untouched.
 
 Never shut down directly. Restart your own launch with `device.sh off ios <udid>` or
-`device.sh off android android <serial>` alone, then repeat take or boot. Unsure whose launch?
-Check `device.sh status` and leave it running.
+`device.sh off android android <serial>` alone, then repeat take or boot. Unsure whose launch? Check
+`device.sh status` and leave it running. Do not reacquire the platform to switch off a device.
 
 Register processes in the launching shell (`stop.sh --started $!`). End them with `stop.sh`. Save
 settings before changes (network, permissions, appearance, text size, rotation). Restore them on

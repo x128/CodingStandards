@@ -296,8 +296,9 @@ if [ "$COMMAND" = status ]; then
 fi
 
 ios_off_refused() {
-  turn loop "leave the simulator alone. Check device.sh status. If the launch changed,"\
-" finish this copy's checks and run device.sh release ios before taking another slot"
+  turn loop "leave the simulator alone. Do not take a new lease for cleanup."\
+" Check device.sh status. After your checks, run device.sh release ios for any remaining lease"\
+" before requesting another slot. Continue other work."
   exit 1
 }
 

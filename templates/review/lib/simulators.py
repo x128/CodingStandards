@@ -1105,7 +1105,7 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
         directory = taking.stat()
         try:
             if locking == "platform":
-                held = json.loads((home / (platform + ".lock/holder")).read_text())
+                held = read_snapshot(home / (platform + ".lock/holder"))
                 if (held.get("kind") != "agent" or held.get("checkout") != checkout_identity() or held.get("session") != manual_session()
                         or Path(held["root"]).resolve() != Path(root)
                         or held["until"] <= time.time()):
