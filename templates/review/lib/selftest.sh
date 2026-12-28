@@ -1806,6 +1806,7 @@ with patch("os.mkdir", side_effect=OSError(errno.ENOSPC, "volume full")):
     if [ "${2:-}" = "$lock.taking" ]; then
       case "$scenario" in
         release) mv "$lock" "$HOLD_PLACE/released" || exit 1 ;;
+        damaged_transfer) echo '{"until":4000000000}' >"$lock/holder" ;;
         successor|transferred) jq '.root="/other"' "$lock/holder" >"$lock/next" &&
           mv "$lock/next" "$lock/holder" || exit 1
           [ "$scenario" != transferred ] || return 75 ;;
@@ -1839,7 +1840,7 @@ with patch("json.dump", transfer):
           ;;
         gone|handoff)
           SCENARIO="$scenario" command python3 -c '
-import os, sys
+import json, os, sys
 from unittest.mock import patch
 replace = os.replace
 def change(*args, **kwargs):
@@ -1851,7 +1852,7 @@ def change(*args, **kwargs):
         os.rename(folder, folder + ".old")
         os.mkdir(folder)
         with open(path, "w") as new:
-            new.write("successor")
+            new.write(json.dumps(dict(kind="simulators", token="successor", until=4000000000)))
     replace(*args, **kwargs)
 with patch("os.replace", change):
     exec(sys.stdin.read())
@@ -1886,8 +1887,8 @@ with patch("os.replace", side_effect=OSError("replacement failed")):
     changed|successor|transferred) jq -e '.root=="/other" and .until < now+700' "$lock/holder" ;;
     vanished) [ ! -e "$lock" ] ;;
     gone|released_guard) [ ! -e "$lock.taking" ] ;;
-    handoff) [ -d "$lock.taking" ] && grep -qx successor "$lock/holder" ;;
-    ownerless) jq -e 'keys == ["until"]' "$lock/holder" ;;
+    handoff) [ -d "$lock.taking" ] && jq -e '.token=="successor"' "$lock/holder" ;;
+    damaged_transfer|ownerless) jq -e 'keys == ["until"]' "$lock/holder" ;;
     full) [ ! -e "$lock" ] ;;
     fractional) jq -e '.pid==1.5' "$lock/holder" ;;
     expired_guard) [ -f "$lock.taking" ] ;;
@@ -1914,7 +1915,7 @@ with patch("os.replace", side_effect=OSError("replacement failed")):
   esac
 )
 for renewal in "release 1 0" "successor 1 75" "transferred 0 75" "gone 0 75" "busy 0 75" "busy 1 75" "storage 0 1" "replace 0 1" "unreadable 0 1" "installing 0 75" "guardfile 0 1" "vanished 0 75" \
-  "missing_session 0 1" "badcheckout 0 1" "badsession 0 1" "fractional 0 1" "expired_guard 0 1" "expired_busy 0 75" "changed 0 75" "trailing 0 1" "starting 0 75" "ownerless 0 1" "full 0 1" "handoff 0 75" "released_guard 0 75" "invalid 0 1" "stale 0 1" "notdir 0 1" "pipe 0 1"; do
+  "damaged_transfer 0 1" "missing_session 0 1" "badcheckout 0 1" "badsession 0 1" "fractional 0 1" "expired_guard 0 1" "expired_busy 0 75" "changed 0 75" "trailing 0 1" "starting 0 75" "ownerless 0 1" "full 0 1" "handoff 0 75" "released_guard 0 75" "invalid 0 1" "stale 0 1" "notdir 0 1" "pipe 0 1"; do
   read -r event seconds result <<<"$renewal"
   renew_race "$event" "$seconds" "$result" >"$WORK/race.log" 2>&1
   check "renew during $event with $seconds s to wait" 0 "$event: $result after $seconds s" $? "$WORK/race.log"

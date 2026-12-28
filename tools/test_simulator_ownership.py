@@ -132,7 +132,8 @@ hold_extend() {
                 ios = locks / 'ios.lock'
                 ios.mkdir()
                 peer = json.loads((android / 'holder').read_text())
-                peer.update(root='/other', pid=1, pid_started='', session='peer', checkout=[])
+                peer.update(root='/other', pid=1, pid_started='', session='peer',
+                            checkout=['/other/.git', 1, 2])
                 (ios / 'holder').write_text(json.dumps(peer))
                 both = take('android', 'ios')
                 self.assertEqual(both.returncode, 75, both.stderr)

@@ -4349,6 +4349,33 @@ hold_guard() {
   return 1
 }
 
+# Validate stable records both on arrival and after a concurrent transfer.
+hold_check_record() {
+  local lock="$1" holder="$2"
+  if [ -f "$lock/holder" ] &&
+     { [ -s "$lock/holder" ] || [ -n "$(find "$lock/holder" -mmin +1 2>/dev/null)" ]; } &&
+     ! json_holds '(.until | type) == "number" and
+       (if .kind == "simulators" then (.token | type == "string" and length > 0)
+        else (.kind == "run" or .kind == "agent") and
+          (.root | type == "string" and length > 0) and
+          (.pid | type == "number" and . > 0 and . == floor) and
+          (.kind != "agent" or .until <= now or
+            (.session != null and
+             (.checkout | type == "array" and length == 3 and
+               (.[0] | type == "string" and length > 0) and
+               (.[1:] | all(.[]; type == "number" and . >= 0 and . == floor))))) and
+          (.session | . == null or (type == "string" and length > 0) or
+            (type == "array" and length == 2 and
+             (.[0] | type == "number" and . > 1 and . == floor) and
+             (.[1] | type == "string" and length > 0)))
+        end)' <<<"$holder" &&
+     [ -f "$lock/holder" ] && [ "$(hold_holder "$lock")" = "$holder" ]; then
+    HOLD_SAID="$platform: invalid reservation at $lock"
+    return 1
+  fi
+  return 0
+}
+
 # hold_take <platform> <who> <kind> <lease> <wait> <ticket>: holds the platform for <lease> seconds,
 # waiting while another holds it, up to <wait> seconds, and naming the holder on change and every
 # minute. 0, held; 75, still held by another after the wait; 1, the hold cannot be made at all.
@@ -4427,27 +4454,7 @@ hold_take() {
         return 1
       fi
       holder="$(hold_holder "$lock")"
-      if [ -f "$lock/holder" ] &&
-         { [ -s "$lock/holder" ] || [ -n "$(find "$lock/holder" -mmin +1 2>/dev/null)" ]; } &&
-         ! json_holds '(.until | type) == "number" and
-           (if .kind == "simulators" then (.token | type == "string" and length > 0)
-            else (.kind == "run" or .kind == "agent") and
-              (.root | type == "string" and length > 0) and
-              (.pid | type == "number" and . > 0 and . == floor) and
-              (.kind != "agent" or .until <= now or
-                (.session != null and
-                 (.checkout | type == "array" and length == 3 and
-                   (.[0] | type == "string" and length > 0) and
-                   (.[1:] | all(.[]; type == "number" and . >= 0 and . == floor))))) and
-              (.session | . == null or (type == "string" and length > 0) or
-                (type == "array" and length == 2 and
-                 (.[0] | type == "number" and . > 1 and . == floor) and
-                 (.[1] | type == "string" and length > 0)))
-            end)' <<<"$holder" &&
-         [ -f "$lock/holder" ] && [ "$(hold_holder "$lock")" = "$holder" ]; then
-        HOLD_SAID="$platform: invalid reservation at $lock"
-        return 1
-      fi
+      hold_check_record "$lock" "$holder" || return 1
       transfer=""
       if hold_is_this_copys_check "$holder" && json_holds '(.until // 0) > now' <<<"$holder"; then
         if [ -n "${6:-}" ] && ! python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" current-request "$6"; then
@@ -4461,6 +4468,7 @@ hold_take() {
           # A release or handoff won the race. Keep the ticket and the original wait budget.
           if [ "$renewal" = 75 ]; then
             if [ "$waited" -ge "$wait" ]; then
+              hold_check_record "$lock" "$(hold_holder "$lock")" || return 1
               HOLD_SAID="$platform: ownership changed or is being transferred"
               return 75
             fi
