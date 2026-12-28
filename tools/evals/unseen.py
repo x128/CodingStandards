@@ -447,23 +447,27 @@ def of_scripts_right(kept, base):
     return right_by_reading(base, kept) if cured >= 2 else dict.fromkeys(new, False), new
 
 
-def diagnosis_trials(current):
+def diagnosis_trials(current, *, local=False):
     """Validate all three trials of each case before asking about any of them."""
     rows = []
     for case in json.loads(current.read_text()):
         records = [current.with_suffix(".records") / f"{case['id']}.HEAD.{n}.jsonl"
                    for n in range(1, 4)]
         wrong = []
-        for record in records:
-            try:
+        try:
+            for record in records:
                 result = json.loads(record.read_text().splitlines()[-1])
-            except (OSError, ValueError, IndexError):
+                if (not isinstance(result, dict) or result.get("type") != "verdict"
+                        or result.get("verdict") not in ("right", "wrong", "cannot be shown")):
+                    raise ValueError("missing final trial verdict")
+                if result["verdict"] != "right":
+                    wrong.append(record)
+            if len(wrong) * 2 > len(records):
+                wrong = [evals.said_in(record) for record in wrong]
+        except (OSError, ValueError, IndexError, KeyError, TypeError, AttributeError):
+            if not local:
                 overfit.no_verdict("incomplete trial records")
-            if (not isinstance(result, dict) or result.get("type") != "verdict"
-                    or result.get("verdict") not in ("right", "wrong", "cannot be shown")):
-                overfit.no_verdict("missing final trial verdict")
-            if result["verdict"] != "right":
-                wrong.append(record)
+            wrong = None
         rows.append((case, wrong, records))
     if not rows:
         overfit.no_verdict("empty trial records")
@@ -509,12 +513,16 @@ def why_wrong(folder, issue, *, local=False):
               file=sys.stderr)
         return True
 
-    for case, wrong, records in diagnosis_trials(current):
+    for case, wrong, records in diagnosis_trials(current, local=local):
+        if wrong is None:
+            print(f"Incomplete records: {case['id']}", file=sys.stderr)
+            missing = True
+            continue
         if len(wrong) * 2 <= len(records):
             continue
         question = ASK_WHY.format(
             issue=issue.read_text(), case=json.dumps(case, ensure_ascii=False),
-            records="\n\n".join(f"<record>\n{evals.said_in(record)}\n</record>"
+            records="\n\n".join(f"<record>\n{record}\n</record>"
                                 for record in wrong))
         identity = json.dumps([client, model, WHY, question])
         key = hashlib.sha256(identity.encode()).hexdigest()
@@ -530,6 +538,7 @@ def why_wrong(folder, issue, *, local=False):
             continue
         if category not in WHY["properties"]["why"]["enum"]:
             if local:
+                print(f"Missing diagnosis: {case['id']}", file=sys.stderr)
                 missing = True
                 continue
             # Reserve only this request. Other models can work and local readers never wait.
