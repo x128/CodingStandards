@@ -50,6 +50,16 @@ class Repeat(unittest.TestCase):
             self.assertIsNone(self.plan(SOURCE, new))
             self.assertIsNone(self.plan(new, SOURCE))
 
+    def test_shared_interpreter_services_are_not_local_inputs(self):
+        local = SOURCE.replace("def failed_qa(world):",
+                               "def failed_qa(world):\n    if isinstance(1, complex): raise KeyError()")
+        self.assertEqual(self.plan(SOURCE, local), ["stops: failed /qa"])
+        for effect in ("input()", "read = input; read()", "breakpoint()", "help()"):
+            changed = SOURCE.replace("def failed_qa(world):", "def failed_qa(world):\n    " + effect)
+            with self.subTest(effect=effect):
+                self.assertIsNone(self.plan(SOURCE, changed))
+                self.assertIsNone(self.plan(changed, SOURCE))
+
     def test_read_only_file_discovery_keeps_text_checks_local(self):
         header = "def texts_name_what_is_there(world):"
         new = SOURCE.replace(header, header + "\n    print(1)")

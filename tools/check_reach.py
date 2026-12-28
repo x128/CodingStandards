@@ -1,5 +1,6 @@
 """Select candidate scenarios only when their dependencies are statically recoverable."""
 import ast
+import builtins
 import copy
 import sys
 import symtable
@@ -224,6 +225,19 @@ def changed_ways(previous, candidate, ways):
         changed.update(callers)
     effects = changed - tables - added
     inspected = {}
+    # Unknown interpreter services may consume stdin or enter an interactive
+    # session. Inspect references, including aliases, without invoking them.
+    local_builtins = {
+        "abs", "all", "any", "bool", "bytes", "chr", "complex", "dict", "enumerate", "filter",
+        "float", "format", "frozenset", "int", "isinstance", "issubclass", "iter",
+        "len", "list", "map", "max", "min", "next", "ord", "range", "repr", "reversed",
+        "round", "set", "slice", "sorted", "str", "sum", "tuple", "zip",
+        # File, metadata and diagnostic access are checked separately.
+        "getattr", "open", "print",
+    }
+    exceptions = {name for name, value in vars(builtins).items()
+                  if isinstance(value, type) and issubclass(value, BaseException)}
+    external = vars(builtins).keys() - local_builtins - exceptions
     pending = list(effects)
     while pending:
         key = pending.pop()
@@ -243,7 +257,7 @@ def changed_ways(previous, candidate, ways):
             inspected[revision[key]] = definition
             scope = symtable.symtable(ast.unparse(definition), "<scenario>", "exec")
             refs = referenced(scope)
-            if refs & opaque:
+            if refs & (opaque | external):
                 return None
             reached = (refs & revision.keys()) - effects - tables
             effects.update(reached)
