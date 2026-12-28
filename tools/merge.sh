@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
 #
 # merge.sh — merges a change of these standards and closes its issue, so that neither is left to
 # memory: a merged issue that stays open is taken for work, and one closed by hand loses its
@@ -12,6 +12,7 @@
 # Optional early integration only: tools/merge.sh --check-merge <commit> <result.md>
 # Exit: 0 — merged and closed; 1 — not merged, or merged and the issue still open, and why
 
+unset BASH_ENV ENV
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 stop() { echo "$1" >&2; exit 1; }
@@ -60,8 +61,15 @@ git merge-base --is-ancestor "$base" "$head" \
   || stop "NOT MERGED — the base branch moved: take it into the branch, then run this again"
 [ -f "$(cd "$(git rev-parse --git-common-dir)" && pwd)/unseen/$(git rev-parse "$head^{tree}")" ] \
   || stop "NOT MERGED — this change has not passed tools/evals/unseen.py <issue.md>"
-mkdir "$work/change" "$work/base" && git archive "$head" | tar -x -C "$work/change" \
-  && git archive "$base" | tar -x -C "$work/base" || stop "NOT MERGED — the change was not copied"
+mkdir "$work/change" "$work/base" && PYTHONPATH=tools python3 -B - "$head" "$base" "$work" <<'PYTHON' || stop "NOT MERGED — the change was not copied"
+from pathlib import Path
+import sys
+import stack
+
+head, base, work = sys.argv[1:]
+stack.unpack(head, Path(work) / "change")
+stack.unpack(base, Path(work) / "base")
+PYTHON
 if [ -f tools/faults.py ]; then
   python3 -B tools/preflight.py "$work/change" || stop "NOT MERGED — correct the source errors above"
 fi

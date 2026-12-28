@@ -57,7 +57,7 @@ def checked_link(root, path):
 
     raw = os.readlink(path)
     follow(path.parent, Path(raw), {path})
-    path.resolve(strict=True)
+    path.stat()  # Let the OS enforce trailing slashes and directory components.
     return os.fsencode(raw)
 
 
