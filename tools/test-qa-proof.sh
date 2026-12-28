@@ -54,3 +54,28 @@ trial "explicit transfer" 0 "$red" "$mixed" T-002 ""
 trial "closed transfer" 7 "$red" "$mixed" T-003 ""
 trial "unknown transfer" 7 "$red" "$mixed" T-999 ""
 trial "self transfer" 7 "$red" "$mixed" T-001 ""
+# A test may have belonged to a different case at the time it failed.
+echo '- **TC-001 Open.** Open a page. — e2e: `Suite.open`' >qa/test-cases.md
+echo '{"task":"T-001","time":3,"results":{"ios":{"passed":["Suite.open"]}}}' >.review/runs/now/e2e.json
+marked_trial() {
+  local rc=0
+  jq -n --argjson marks "$1" --argjson failed "$2" \
+    '{task:"T-001",time:2,qa_failures:["TC-001"],marks:$marks,results:{ios:{failed:$failed}}}' \
+    >.review/runs/failed/e2e.json
+  (qa_failures_proven .review/runs/now T-001) >result 2>&1 || rc=$?
+  if [ "$rc" != "$3" ]; then cat result; echo "FAIL $4 got $rc"; exit 1; fi
+  echo "ok    $4"
+}
+marked_trial '[{"case":"TC-002","test":"Suite.open"}]' '["Suite.open"]' 7 "foreign failure"
+marked_trial '[]' '["Suite.open"]' 7 "no recorded match"
+marked_trial '[{"case":"TC-001","test":"Suite.open"}]' '["Suite.open"]' 0 "same case"
+marked_trial 'null' '["Suite.open"]' 0 "legacy run"
+# The current case now lists both tests, but only one failure belonged to it.
+echo '- **TC-001 Open.** Open a page. — e2e: `Suite.open`, `Suite.close`' >qa/test-cases.md
+test "$(case_tests TC-001 | wc -l)" -eq 2
+marked_trial '[{"case":"TC-001","test":"Suite.open"},{"case":"TC-002","test":"Suite.close"}]' \
+  '["Suite.open","Suite.close"]' 0 "separate failures"
+case_digests >.review/runs/failed/cases.json
+sed 's/TC-001/TC-003/' qa/test-cases.md >updated
+mv updated qa/test-cases.md
+marked_trial '[{"case":"TC-001","test":"Suite.open"}]' '["Suite.open"]' 0 "renumbered case"

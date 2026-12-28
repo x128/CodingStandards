@@ -3489,9 +3489,11 @@ qa_failures_proven() {
   runs="$(jq -nc --argjson records "$records" --argjson runs "$runs" \
     '([$records[].renumbered // {}] | add // {}) as $now
      | [$records[].failures[].case] as $failing
-     | [$runs[] | .qa |= (map(. as $was
-          | if $now[$was] != null and ($failing | index($was)) == null then $now[$was]
-            else . end) | unique)]')" || refuse 7 "could not gather the /qa failures of $task_id"
+     | def current: . as $was
+       | if $now[$was] != null and ($failing | index($was)) == null then $now[$was]
+         else . end;
+     [$runs[] | .qa |= (map(current) | unique)
+       | if .marks == null then . else .marks |= map(.case |= current) end]')" || refuse 7 "could not gather the /qa failures of $task_id"
   failures="$(jq -nc --argjson records "$records" --argjson runs "$runs" \
     '[$records[].failures[].case] + [$runs[].qa[]] | unique')" || \
     refuse 7 "could not gather the /qa failures of $task_id"
@@ -3538,9 +3540,11 @@ qa_failures_proven() {
           "$JQ_HIT$JQ_OF_CASE"'
       def matches($ids): .test as $test | any($ids[]; . as $id | $test | hit($id));
       def marked: matches($tests);
-      def failed_then:
+      # A later edit cannot assign another case’s old failure to this case.
+      # Older runs without a map still rely on the current test list.
+      def case_failures:
         (if .marks == null then $tests else [.marks[] | select(.case == $case) | .test] end)
-        as $ids | any(.failed[]; matches($ids));
+        as $ids | .failed |= map(select(matches($ids)));
       def passed:
         .test as $test | $now[.platform]
         | any(.passed[]?; . == $test) and all(.skipped[]?, .failed[]?; . != $test);
@@ -3573,7 +3577,7 @@ qa_failures_proven() {
       def first_snapshot:
         map(select(.cases[$case] != null)) | first
         | if . != null then {digest: .cases[$case], run} else null end;
-      ([$runs[] | select((.qa | index($case)) != null)]
+      ([$runs[] | select((.qa | index($case)) != null) | case_failures]
         | sort_by(.time)) as $history
       | ($history | map(select((.landed | not) and any(.failed[]; marked)))) as $reds
       | ($snapshots | add // {}) as $kept
@@ -3592,7 +3596,7 @@ qa_failures_proven() {
              | first_snapshot
            end] as $fallback
         | ([($direct[], $fallback[],
-           ($history[] | select(failed_then) | {digest: .cases[$case], run}))
+           ($history[] | select(.failed | length > 0) | {digest: .cases[$case], run}))
           | select(.digest != null and .digest != $digests[$case])] | first) as $changed
         | if $changed != null then "words \($changed.run)" else "proven" end
       elif ($tests | length) > 0 then
