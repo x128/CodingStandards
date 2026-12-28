@@ -828,6 +828,26 @@ holds "the recorder outlives its launching shell" test -f "$WORK/direct.signal"
 stop "the recorder keeps its own registration" 0 "── stopped .review/runs/started-$direct_pid"
 holds "the orphaned recorder can finish writing" grep -qx SIGINT "$WORK/direct.signal"
 holds "only the registered recorder ends" kill -0 "$unrecorded_pid"
+# A third-party launcher cannot register a worker before exiting.
+python3 "$LIB_DIR/run-owned.py" bash -c '
+  python3 "$1/Xcode Beta.app/simctl" io lab recordVideo "$1/session.signal" &
+  echo "$$" >"$1/session.launcher"
+' bash "$WORK" >"$WORK/session.log" 2>&1 &
+supervisor=$!
+for ((i=0; i<100; i++)); do
+  if [ -f "$WORK/session.signal" ] && [ -s "$WORK/session.launcher" ] &&
+      ! kill -0 "$(cat "$WORK/session.launcher")" 2>/dev/null; then break; fi
+  sleep 0.1
+done
+holds "the private recorder started" test -f "$WORK/session.signal"
+if kill -0 "$(cat "$WORK/session.launcher")" 2>/dev/null; then fail_setup "launcher still alive"; fi
+CODEX_THREAD_ID="${CODEX_THREAD_ID:-}-peer" "$LIB_DIR/stop.sh" >"$WORK/session-peer.log" 2>&1 ||
+  fail_setup "check other session"
+holds "another session leaves the private recorder alone" test ! -s "$WORK/session.signal"
+stop "the private group retains the late recorder" 0 "── stopped"
+wait "$supervisor" || true
+holds "the unmodified launcher leaves a finishable recording" grep -qx SIGINT "$WORK/session.signal"
+holds "unrelated processes survive group discovery" kill -0 "$unrecorded_pid"
 # The wrapper exits before stop. The child cannot be found by walking its parent then.
 (
   sleep 120 &

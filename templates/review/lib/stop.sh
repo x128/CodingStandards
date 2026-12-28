@@ -34,7 +34,7 @@ LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 names_next_step
 
 usage() { echo "usage: stop.sh [--started <pid>]" >&2; exit 1; }
-[ $# -eq 0 ] || { [ $# -eq 2 ] && [ "$1" = --started ]; } || usage
+[ $# -eq 0 ] || { [ $# -eq 2 ] && [[ "$1" = --started || "$1" = --session ]]; } || usage
 PROJECT_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || {
   echo "stop.sh: $(pwd) is not inside a git repository" >&2
   exit 1
@@ -64,16 +64,22 @@ if [ $# -eq 2 ]; then
     [ "$(process_started "$2")" = "$began" ] ||
     halt 1 "STOP — $2 is not a child of the launching shell" loop \
       "record the background process in the same shell that started it"
+  session=false
+  if [ "$1" = --session ]; then
+    python3 -c 'import os, sys; pid = int(sys.argv[1]); sys.exit(os.getsid(pid) != pid)' "$2" || exit 1
+    session=true
+  fi
   # Once a wrapper exits, the process table loses the link to its helpers.
   helpers="$(descendants "$2" "$began")"
   [ -n "$helpers" ] || [ "$(process_started "$2")" = "$began" ] ||
     halt 1 "STOP — no process $2 remains to register" loop "register the worker itself at startup"
   mkdir -p ".review/runs/started-$2" && jq -n --argjson pid "$2" --arg started "$began" \
-    --arg root "$PROJECT_ROOT" --argjson owner "$run_owner" --arg helpers "$helpers" \
-    '{pid: $pid, pid_started: $started, root: $root, owner: $owner,
+    --arg root "$PROJECT_ROOT" --argjson owner "$run_owner" --arg helpers "$helpers" --argjson session "$session" \
+    '{pid: $pid, pid_started: $started, root: $root, owner: $owner, session: $session,
       helpers: ($helpers | split("\n") | map(split("\t") | {pid: .[0], pid_started: .[1]}))}' \
     >".review/runs/started-$2/running.json" || exit 1
   echo "── process $2 is recorded as started by this copy (stop.sh ends it)"
+  [ "$session" = false ] || exit 0
   echo 'Before exiting, a launcher must register each new worker with stop.sh --started "$!" or exec its only worker.'
   exit 0
 fi
@@ -156,12 +162,35 @@ left=0
 recorders=""
 count=0
 skipped=0
+protected=" "
 for record in .review/runs/*/running.json; do
   [ -f "$record" ] && [ ! -L "$record" ] || continue
   json_holds --arg root "$PROJECT_ROOT" '.root == $root' "$record" 2>/dev/null || continue
   pid="$(jq -r '.pid // "" | tostring' "$record" 2>/dev/null)"
   case "$pid" in ''|*[!0-9]*) forget_record "$record"; continue ;; esac
+  # Only run-owned.py registers a private session. A group number alone may be reused.
+  workers=""
+  if [ "${record%/*}" = ".review/runs/started-$pid" ] && [ "$pid" -gt 1 ] &&
+     jq -e --argjson owner "$run_owner" '.owner == $owner and .session == true' "$record" >/dev/null; then
+    began="$(jq -r '.pid_started' "$record")"
+    if is_still "$pid" "$began"; then
+      workers="$(LC_ALL=C ps -axo pid=,pgid=,lstart= |
+        awk -v group="$pid" '$2 == group {
+          pid=$1
+          sub(/[[:space:]]+$/, "")
+          sub(/^[[:space:]]*[0-9]+[[:space:]]+[0-9]+[[:space:]]+/, "")
+          print pid "\t" $0
+          if (pid == group) found=1
+        } END {exit !found}')" &&
+        is_still "$pid" "$began" &&
+        python3 -c 'import os, sys; pid = int(sys.argv[1]); sys.exit(os.getsid(pid) != pid)' "$pid" ||
+        { echo "Cannot verify session $pid. Retry stop.sh." >&2; exit 1; }
+      # Its supervisor exits only after the group drains, including any late forks.
+      protected+="$pid "
+    fi
+  fi
   family="$(
+    { printf '%s\n' "$workers"
     while IFS=$'\t' read -r member born; do
       [[ "$member" =~ ^[1-9][0-9]*$ ]] || continue
       [ "$member" -gt 1 ] && [ "$member" != "$$" ] && is_still "$member" "$born" || continue
@@ -170,8 +199,8 @@ for record in .review/runs/*/running.json; do
     done < <(jq -r --arg dir "${record%/running.json}" '
       (., (select($dir == (".review/runs/started-" + (.pid | tostring)))
            | .helpers | arrays | .[] | objects))
-      | [.pid, .pid_started] | @tsv' "$record") |
-      awk '!seen[$1]++'
+      | [.pid, .pid_started] | @tsv' "$record"); } |
+      awk 'NF && !seen[$1]++'
   )"
   if [ -z "$family" ]; then
     forget_record "$record"
@@ -224,19 +253,26 @@ for ((i=0; i<count; i++)); do
     left=$((left + 1))
     continue
   fi
-  signal TERM "$family"
+  targets="$family"
+  if [ "$protected" != " " ]; then
+    # A registered parent may have captured the same leader among its descendants.
+    targets="$(awk -v leaders="$protected" '!index(leaders, " " $1 " ")' <<<"$family")"
+  fi
+  pending="$targets"
+  [[ "$protected" != *" $pid "* ]] || pending="$family"
+  signal TERM "$targets"
   tenths=0
-  while any_left "$family" && [ "$tenths" -lt 100 ]; do
+  while any_left "$pending" && [ "$tenths" -lt 100 ]; do
     sleep 0.1
     tenths=$((tenths + 1))
   done
-  if any_left "$family"; then
-    signal KILL "$family"
+  if any_left "$targets"; then
+    signal KILL "$targets"
     sleep 0.5
   fi
   run="${record%/running.json}"
-  if any_left "$family"; then
-    echo "$run: process $pid or one that descends from it is still there after KILL" >&2
+  if any_left "$pending"; then
+    echo "$run: process $pid or a worker is still running. Retry stop.sh." >&2
     left=$((left + 1))
     continue
   fi

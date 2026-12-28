@@ -21,11 +21,11 @@ or a test (`policy.qa-from-outside`, `CodingStandards/requirements/L0-policies.m
 anything: the report goes to whoever does the work. A defect that gets past it is a defect of this
 skill too, and the skill is corrected and replayed on that defect ("When a defect got past").
 
-Read the project's requirements and tracker where available. Without a tracker use the user's
-exit criteria, recorded in the pull request description at PR levels. For each shipping platform
-use a simulator, emulator or device (`device.sh take` and `device.sh release`), `ffmpeg` and
-the platform tools (`xcrun simctl`, `adb`). Report missing evidence as unchecked. For checks possible
-only after merge (base builds, PR closure jobs), say why and what will be checked then.
+Read the project's requirements and tracker where available. Without a tracker use the user's exit
+criteria, recorded in the pull request description at PR levels. For each shipping platform use a
+simulator, emulator or device (`device.sh take` and `device.sh release`), `ffmpeg` and the platform
+tools (`xcrun simctl`, `adb`). Report missing evidence as unchecked. For checks possible only after
+merge (base builds, PR closure jobs), say why and what will be checked then.
 
 ## Instructions
 
@@ -120,14 +120,14 @@ Never shut down directly. Restart your own launch with `device.sh off ios <udid>
 `device.sh off android android <serial>` alone, then repeat take or boot. Unsure whose launch?
 Check `device.sh status` and leave it running.
 
-Register each background worker in the shell that starts it (`stop.sh --started "$!"`).
-A launcher that exits can hide later children. Have it register each child before exiting, or
-use `exec` to replace the registered launcher with its single worker. End them with `stop.sh`.
-Save settings before changes (network, permissions, appearance, text size, rotation). Restore them
-on exit, interruption and before handoff.
-After the last check use `device.sh release <platform>` to stop owned devices or cancel this copy’s
-wait. After an outside restart release the stale lease before taking another slot. Leave the new
-launch running.
+Register workers with `stop.sh --started "$!"` in the shell that starts them. Before exiting, a
+launcher must register its workers or `exec` its only worker. For an unmodifiable launcher use
+`python3 CodingStandards/templates/review/lib/run-owned.py command args... &`. Workers leaving its
+group need separate registration. End them with `stop.sh`. Save settings before changes (network,
+permissions, appearance, text size, rotation). Restore them on exit, interruption and before
+handoff. After the last check use `device.sh release <platform>` to stop owned devices or cancel
+this copy’s wait. After an outside restart release the stale lease before taking another slot. Leave
+the new launch running.
 
 **A device of the user's own**, not one the project keeps for checks, is theirs: installing,
 recording and driving each need their yes, given for a term — this once, this session, today — that
@@ -140,11 +140,11 @@ required scenario and worst load (cold cache, unseen data, fastest gestures) wit
 **Recording.** Record transitions. A final screenshot misses what happens along the way.
 
 - iOS: find the recorder with `simctl="$(xcrun --find simctl)"`. Start it directly with
-  `"$simctl" io <device> recordVideo --codec=h264 <file> &` and register it in that shell
-  with `stop.sh --started "$!"`. Wait for `Recording started`, touch, wait
-  until nothing moves, then `kill -INT` the recorder and `wait` for it. Drive touches with the
-  project's end-to-end harness. Use screen control only for explicit interactive work. Only `INT`
-  lets the recorder finish. Other signals may block recording until simulator restart.
+  `"$simctl" io <device> recordVideo --codec=h264 <file> &` and register it in that shell with
+  `stop.sh --started "$!"`. Wait for `Recording started`, touch, wait until nothing moves, then
+  `kill -INT` the recorder and `wait` for it. Drive touches with the project's end-to-end harness.
+  Use screen control only for explicit interactive work. Only `INT` lets the recorder finish. Other
+  signals may block recording until simulator restart.
 - Android: target the leased serial with `adb -s <serial>` throughout. Save the original
   `show_touches` value (including absence) and enable it for the recording. Run
   `shell screenrecord --time-limit <seconds> /sdcard/<unique>.mp4` in the background, tap with
