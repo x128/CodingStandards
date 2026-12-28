@@ -1312,11 +1312,11 @@ def shell_inputs(standards, way):
     return tuple((str(path.relative_to(standards)), path.read_bytes()) for path in paths)
 
 
-def failed_controls(progress, phase, command, names):
+def failed_controls(progress, phase, command, names, confirmed=None):
     """Reuse a full pass. On failure retain only individually confirmed controls."""
     passed = set()
     def execute():
-        return run_candidate(command, names, passed_controls=passed)
+        return run_candidate(command, names, passed_controls=passed, confirmed=confirmed)
     if checked(progress, phase, names, execute, 0):
         return set(names) - passed
     return set()
@@ -1449,7 +1449,7 @@ def changed_ways(previous, candidate, ways):
     return planner["changed_ways"](previous, candidate, ways)
 
 
-def run_candidate(command, expected, probe_fd=None, target="", control="", *, passed_controls=None):
+def run_candidate(command, expected, probe_fd=None, target="", control="", *, passed_controls=None, confirmed=None):
     """The base counts actual completed callbacks, independently of printed lines."""
     with tempfile.TemporaryDirectory() as tmp:
         receipt = Path(tmp, "completed.json")
@@ -1473,6 +1473,8 @@ def run_candidate(command, expected, probe_fd=None, target="", control="", *, pa
         if (passed_controls is not None and result.returncode == 1 and failures
                 and sorted(completed + failures) == sorted(expected)):
             passed_controls.update(completed)
+            if confirmed is not None:
+                confirmed.update(failures)
             return 1
         if result.returncode or failures or completed != sorted(expected):
             print("Incomplete, failed or duplicate scenario results", flush=True)
@@ -1509,6 +1511,7 @@ def gate(change, result="", progress=None, fault_cache=None):
     print("── the ways, by the check as it was", flush=True)
     failures = try_all(change, None, False, progress)
     failed = {name for name, _, _ in failures}
+    confirmed = set()
     against += [f"{what}: {why}" for what, why, _ in failures]
     def unchanged(name):
         return (os.path.isfile(os.path.join(here, name))
@@ -1538,17 +1541,16 @@ def gate(change, result="", progress=None, fault_cache=None):
         for name in repeat or ():
             command.extend(["--only", name])
         expected = repeat or ["files", *new.WAYS]
-        failed = failed_controls(progress, "candidate checker", command, expected)
+        failed = failed_controls(progress, "candidate checker", command, expected, confirmed)
         if failed:
             against.append("the changed check does not pass its own standards: " + ", ".join(sorted(failed)))
     # A fault goes only with its script.
     if gone := sorted(name for name in set(faults) - set(its_faults) if os.path.exists(
             os.path.join(change, "templates/review/lib", faults[name][1]))):
         diagnostics.append("faults are no longer looked for: " + ", ".join(gone))
-    # Do not credit an unattributed failure or a failed batch with no
-    # confirmed controls. Other failures remain in the final verdict.
+    # An unattributed failure leaves the entire batch unverified.
     clean = {"files", *(new.WAYS if checker_changed else WAYS)}
-    if failed - clean or (checker_changed and failed == clean):
+    if failed - clean:
         return diagnostics + against
     against = diagnostics + against
     clean -= failed
@@ -1575,11 +1577,14 @@ def gate(change, result="", progress=None, fault_cache=None):
         prior = {key: fault for key, fault in prior.items() if fault[0] not in absent_ways}
         its_faults = {key: fault for key, fault in its_faults.items() if fault[0] not in absent_ways}
     if failed:
-        # A failed control on this tree cannot detect a fault. It says
-        # nothing about the previous tree, which runs its own controls.
+        # A source probe has its own pristine control. Use it for missing
+        # batch results, never to retry a confirmed failure on the same tree.
+        unavailable = failed
+        if checker_changed:
+            unavailable = confirmed | (failed - SHELL_PROBES - TEXT_PROBES)
         if same_fixture:
-            prior = {key: fault for key, fault in prior.items() if fault[0] not in failed}
-        its_faults = {key: fault for key, fault in its_faults.items() if fault[0] not in failed}
+            prior = {key: fault for key, fault in prior.items() if fault[0] not in unavailable}
+        its_faults = {key: fault for key, fault in its_faults.items() if fault[0] not in unavailable}
     if prior and verified_faults(fault_cache, old_key):
         print("Previous fixture passed these fault probes with this checker", flush=True)
         prior = {}

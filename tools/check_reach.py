@@ -24,6 +24,11 @@ def changed_ways(previous, candidate, ways):
         # process state for the changed case. Inspect both entire modules.
         if names(module) & {"chdir", "fchdir", "putenv", "unsetenv", "umask", "chroot", "dup2"}:
             return None
+        # A file descriptor belongs to the entire interpreter. An omitted
+        # callback can close or move it even when the changed callback only reads.
+        if names(module) & {"close", "closerange", "dup", "fdopen", "lseek", "set_inheritable",
+                            "set_blocking", "ftruncate", "readv", "writev"}:
+            return None
         # Interpreter settings survive between callbacks. Allow the checker's
         # direct metadata reads, diagnostics and exit, but no escaping module.
         runtime = {a.asname or a.name for stmt in module.body if isinstance(stmt, ast.Import)
@@ -292,7 +297,7 @@ def changed_ways(previous, candidate, ways):
         "shlex": {"join", "split"},
         "ast": {"parse", "walk", "dump"} | {name for name, value in vars(ast).items()
                                             if isinstance(value, type) and issubclass(value, ast.AST)},
-        "os": {"walk", "listdir", "stat", "getcwd"},
+        "os": {"walk", "listdir", "getcwd"},
     }
     for key in effects:
         for body in (left.get(key), right[key]):

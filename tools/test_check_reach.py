@@ -60,6 +60,14 @@ class Repeat(unittest.TestCase):
                 self.assertIsNone(self.plan(SOURCE, changed))
                 self.assertIsNone(self.plan(changed, SOURCE))
 
+    def test_omitted_callback_may_invalidate_a_process_descriptor(self):
+        for write in ("os.close(0)", "close = os.close; close(0)", "os.dup2(1, 0)"):
+            old = SOURCE.replace("def no_review(world):", "def no_review(world):\n    " + write)
+            new = old.replace("def failed_qa(world):", "def failed_qa(world):\n    print(os.stat(0))")
+            with self.subTest(write=write):
+                self.assertIsNone(self.plan(old, new))
+                self.assertIsNone(self.plan(new, old))
+
     def test_read_only_file_discovery_keeps_text_checks_local(self):
         header = "def texts_name_what_is_there(world):"
         new = SOURCE.replace(header, header + "\n    print(1)")
@@ -84,6 +92,9 @@ class Repeat(unittest.TestCase):
                        "--shell-probe", name]
             script.write_text(SOURCE[:start] + '        assert isinstance(text, str)\n' + SOURCE[start:])
             self.assertEqual(ways["run_candidate"](command, [name]), 0)
+            hidden = "        def skipped():\n" + textwrap.indent(SOURCE[start:end], "    ")
+            script.write_text(SOURCE[:start] + hidden + SOURCE[end:])
+            self.assertEqual(ways["run_candidate"](command, [name]), 1)
             for replacement in ("", moved):
                 script.write_text(SOURCE[:start] + SOURCE[end:tail] + replacement + "\n" + SOURCE[tail:])
                 self.assertEqual(ways["run_candidate"](command, [name]), 1)
@@ -531,6 +542,35 @@ if __name__ == "__main__": main()
                 self.assertIsNone(self.plan(old, new))
                 self.assertIsNone(self.plan(new, old))
 
+    def test_failed_candidate_batch_keeps_independent_controls(self):
+        from shutil import copytree, ignore_patterns
+        gate = ways["gate"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp, "tree")
+            copytree(CHECK.parents[1], root, symlinks=True, ignore=ignore_patterns(".git", "__pycache__"))
+            (root / "tools" / CHECK.name).write_text(SOURCE + "\nEXTRA = 1\n")
+            attempted = {}
+            def probe(tree, faults, *args):
+                attempted[args[2]] = {item[0] for item in faults.values()}
+                return ["missing detection"]
+            with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=probe,
+                            run_candidate=lambda *_, **kw: 1):
+                result = gate(str(root))
+            self.assertTrue(any("does not pass" in line for line in result))
+            self.assertIn("a fault is not seen: missing detection", result)
+            self.assertIn("the changed check does not see: missing detection", result)
+            self.assertTrue(attempted["candidate faults"])
+            self.assertLessEqual(attempted["candidate faults"], ways["SHELL_PROBES"] | ways["TEXT_PROBES"])
+
+            def mixed(command, names, *, passed_controls, confirmed):
+                confirmed.add(ways["STOP_WAY"])
+                passed_controls.update(set(names) - confirmed)
+                return 1
+            with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=probe, run_candidate=mixed):
+                gate(str(root))
+            self.assertNotIn(ways["STOP_WAY"], attempted["candidate faults"])
+            self.assertIn("one source of names", attempted["candidate faults"])
+
     def test_dropped_callback_preserves_independent_faults(self):
         from shutil import copytree, ignore_patterns
         gate = ways["gate"]
@@ -918,9 +958,10 @@ if __name__ == "__main__": main()
                 self.assertFalse(gate(str(root)))
                 self.assertEqual(cmd.call_count, 1)
                 self.assertEqual(cmd.call_args.args[0][4:], ['--only', names[0], '--only', names[1]])
-            def mixed(command, selected, *, passed_controls):
+            def mixed(command, selected, *, passed_controls, confirmed):
                 self.assertEqual(selected, names)
                 passed_controls.add(names[0])
+                confirmed.add(names[1])
                 return 1
             attempts = []
             def probe(tree, faults, *args):
@@ -991,9 +1032,10 @@ def main():
 
 main()
 """)
-            passed = set()
+            passed, confirmed = set(), set()
             result = ways["run_candidate"]([sys.executable, str(checker)],
-                                           sorted(ways["SHELL_PROBES"]), passed_controls=passed)
+                                           sorted(ways["SHELL_PROBES"]), passed_controls=passed, confirmed=confirmed)
+            self.assertEqual(confirmed, {ways["STOP_WAY"]})
             self.assertEqual(result, 1)
             self.assertEqual(passed, {"one source of names"})
 

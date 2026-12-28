@@ -144,6 +144,10 @@ def observe(script, arguments, receipt):
         found, prefix = Counter(), []
 
         def walk(node, scope):
+            # Defining deferred code does not execute its assertions.
+            if node is not fn and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                                    ast.Lambda, ast.GeneratorExp)):
+                return
             # A branch may skip the assertion or overwrite the value it checks.
             if isinstance(node, (ast.Break, ast.Continue, ast.Return, ast.Assign,
                                  ast.AnnAssign, ast.AugAssign, ast.NamedExpr, ast.Delete)):
