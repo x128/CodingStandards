@@ -260,6 +260,48 @@ git init -q -b main && git -c user.email=test@example.com -c user.name=test comm
             with self.subTest(text=text), self.assertRaises(ValueError):
                 self.keys()
 
+    def test_duplicate_entries(self):
+        for field, names in (("files", ["tools/one", "tools/./one"]),
+                             ("exclude", ["common.sh", "common.sh"])):
+            table = json.loads(self.inputs.read_text())
+            table["tools"][field] = names
+            self.inputs.write_text(json.dumps(table))
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.keys()
+            self.declare(["tools/one"])
+
+    def test_launcher_uses_project_inputs(self):
+        # Stop at preflight. The private copy has no live test bodies.
+        script = self.tree / groups.SCRIPT
+        shutil.copy2(ROOT / ".gitignore", self.tree / ".gitignore")
+        (self.tree / "tools/.DS_Store").touch()
+        for folder in (".claude", ".githooks"):
+            (self.tree / folder / "sample").touch()
+        shutil.copy2(ROOT / groups.SCRIPT, script)
+        for name in ("scripts-key.sh", "selftest_context.py"):
+            shutil.copy2(ROOT / "tools" / name, self.tree / "tools" / name)
+        (self.tree / "tools/preflight.py").write_text(
+            'from pathlib import Path\n'
+            'tools = Path(__file__).parent\n'
+            'assert not (tools / ".DS_Store").exists()\n'
+            'print("probe", (tools / "one").read_text())\n'
+            'raise SystemExit(1)\n')
+        startup = self.folder / "startup"
+        startup.write_text("exit 0\n")
+        ignore = self.folder / "ignore"
+        ignore.write_text("tools/one\n")
+        config = self.folder / "config"
+        config.write_text(f'[core]\n    excludesFile = "{ignore}"\n')
+        env = dict(PATH=os.environ["PATH"], HOME=str(self.folder), TMPDIR=str(self.folder))
+        subprocess.run(["git", "init", "-q"], env=env, cwd=self.tree, check=True)
+        (self.tree / ".git/info/exclude").write_text("tools/one\n")
+        for setting in (dict(BASH_ENV=str(startup)), dict(GIT_CONFIG_GLOBAL=str(config))):
+            with self.subTest(setting=setting):
+                result = subprocess.run([script], cwd=self.tree, env=dict(env, **setting),
+                                        capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("probe same", result.stdout, result.stderr)
+
     def test_invalid_input(self):
         (self.tree / "untracked-by-outer-key").touch()
         for name in ("../outside", "/tmp/outside", "tools/missing", "untracked-by-outer-key"):
