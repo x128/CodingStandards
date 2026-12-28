@@ -120,7 +120,9 @@ Never shut down directly. Restart your own launch with `device.sh off ios <udid>
 `device.sh off android android <serial>` alone, then repeat take or boot. Unsure whose launch?
 Check `device.sh status` and leave it running.
 
-Register processes in the launching shell (`stop.sh --started $!`). End them with `stop.sh`.
+Register each background worker in the shell that starts it (`stop.sh --started "$!"`).
+A launcher that exits can hide later children. Have it register each child before exiting, or
+use `exec` to replace the registered launcher with its single worker. End them with `stop.sh`.
 Save settings before changes (network, permissions, appearance, text size, rotation). Restore them
 on exit, interruption and before handoff.
 After the last check use `device.sh release <platform>` to stop owned devices or cancel this copy’s

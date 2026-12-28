@@ -74,6 +74,7 @@ if [ $# -eq 2 ]; then
       helpers: ($helpers | split("\n") | map(split("\t") | {pid: .[0], pid_started: .[1]}))}' \
     >".review/runs/started-$2/running.json" || exit 1
   echo "── process $2 is recorded as started by this copy (stop.sh ends it)"
+  echo 'Before exiting, a launcher must register each new worker with stop.sh --started "$!" or exec its only worker.'
   exit 0
 fi
 

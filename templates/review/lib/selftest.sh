@@ -803,13 +803,22 @@ with sp.Popen([sys.executable, work / "xcrun", "simctl", "io", "lab", "recordVid
             proc.terminate()
 RECORDER
 check "stop accepts a finished recorder before its parent collects it" 0 "── stopped" $? "$WORK/unreaped.log"
-# Register the recorder itself in the launching shell before that shell exits.
+# Register the launcher before its recorder exists. The child needs its own record.
 bash -c '
+  for ((i=0; i<100; i++)); do
+    [ ! -f "$1/launch-recorder" ] || break
+    sleep 0.1
+  done
+  [ -f "$1/launch-recorder" ] || exit 1
   python3 "$1/Xcode Beta.app/simctl" io lab recordVideo --codec=h264 "$1/direct.signal" &
   recorder=$!
   "$2/stop.sh" --started "$!" || exit 1
   echo "$recorder" >"$1/direct.pid"
-' bash "$WORK" "$LIB_DIR" >"$WORK/direct.log" 2>&1 || fail_setup "register the direct recorder"
+' bash "$WORK" "$LIB_DIR" >"$WORK/direct.log" 2>&1 &
+launcher=$!
+"$LIB_DIR/stop.sh" --started "$launcher" >"$WORK/launcher.log" 2>&1 || fail_setup "register launcher"
+touch "$WORK/launch-recorder"
+wait "$launcher" || fail_setup "register the direct recorder"
 direct_pid="$(cat "$WORK/direct.pid")"
 for ((i=0; i<100; i++)); do
   [ ! -f "$WORK/direct.signal" ] || break
