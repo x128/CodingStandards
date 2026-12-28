@@ -57,6 +57,10 @@ if sys.argv[2] == 'list':
 elif Path('peer').is_symlink() and sys.argv[3] != data['udid']:
     sys.exit('wrong simulator')
 elif sys.argv[2] == 'getenv':
+    if Path('replace-checkout').exists():
+        Path('.git').rename('.git-old')
+        Path('.git').mkdir()
+        Path('replace-checkout').unlink()
     if Path('replace-entry').exists():
         registry = Path('registry/simulators.json')
         entries = json.loads(registry.read_text())
@@ -745,6 +749,30 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
 
     def test_manual_confirmation_cannot_follow_session_transfer(self):
         self.check_transfer('booted')
+
+    def test_targeted_release_rechecks_checkout_after_boot_lookup(self):
+        self.take(None)
+        (self.root / 'replace-checkout').touch()
+        release = self.invoke('release')
+        _, err = release.communicate(timeout=10)
+        self.assertTrue((self.root / '.git-old').exists())
+        self.assertNotEqual(release.returncode, 0, err)
+        self.assertFalse((self.root / 'stopped').exists())
+
+    def test_failed_inspection_keeps_peer_record(self):
+        record = self.root / '.review/runs/peer/running.json'
+        record.parent.mkdir(parents=True)
+        data = dict(root=str(self.root), owner=dict(session='other'),
+                    pid=os.getpid(), pid_started='unknown')
+        record.write_text(json.dumps(data))
+        ps = self.root / 'ps'
+        ps.write_text('#!/bin/sh\nexit 1\n')
+        ps.chmod(0o700)
+        proc = sp.run([SCRIPT.with_name('stop.sh')], cwd=self.root, env=self.env,
+                      capture_output=True, timeout=10)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(record.exists())
+        self.assertEqual(json.loads(record.read_text()), data)
 
     def test_targeted_release_rechecks_owner_after_discovery(self):
         self.take(None)

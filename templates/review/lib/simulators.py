@@ -161,6 +161,12 @@ def verify_reservation(key, entry):
         raise LeaseEnded(f"{key}: reservation changed during device discovery")
 
 
+def verify_launch_owner(key, entry):
+    if not original_checkout(entry["owner"], entry.get("checkout")):
+        raise LeaseEnded(f"{key}: cannot verify original checkout")
+    verify_reservation(key, entry)
+
+
 class CapacityBusy(ValueError):
     pass
 
@@ -194,7 +200,7 @@ def relinquish(key, entry, devices, until=None, run=None):
             raise ValueError(f"{key}: cannot verify simulator launch")
         if current != expected:
             raise ReplacedLaunch(f"{key}: simulator was restarted outside this lease")
-        verify_reservation(key, entry)
+        verify_launch_owner(key, entry)
         sim("shutdown", key, until=until, run=run)
     if entry.get("closing") and entry.get("run"):
         # The watcher can win the race after the gate closes its descriptor.
@@ -446,9 +452,7 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
             if mine or max(expiry, e.get("retry", 0)) <= time.time():
                 try:
                     devices = inventory()
-                    verify_reservation(key, e)
-                    if not original_checkout(e["owner"], e.get("checkout")):
-                        raise ValueError(f"{key}: cannot verify original checkout")
+                    verify_launch_owner(key, e)
                     marker = e.get("run")
                     if marker and targeted_busy(marker):
                         if mine:
@@ -604,10 +608,9 @@ def ios_identity(device, tag=None):
             stamp = launches[0]
     if stamp and details["state"] != "Shutdown":
         if tag is None:
-            try:
-                tag = boot_tag(details["udid"])
-            except sp.CalledProcessError as error:
-                raise ValueError("cannot verify boot tag") from error
+            # A failed command cannot tell us whether this boot was replaced.
+            # Keep the launch proof for the same retry path as a timeout.
+            tag = boot_tag(details["udid"])
         if tag:
             return [runtime, details.get("name"), details.get("deviceTypeIdentifier"), tag, stamp]
     return None
@@ -736,10 +739,14 @@ def launch(platform, key, avd, until, run, prepare, started=None):
     process = sp.Popen(["emulator", "-avd", avd, "-port", port, "-prop", "qemu.review=" + nonce],
                        start_new_session=True,
                        stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+    verify = None
     try:
         if started:
-            started(process.pid)
-        sp.run(["adb", "-s", key, "wait-for-device"], timeout=90, check=True)
+            verify = started(process.pid)
+        now = require_current(until, run)
+        wait = 90 if until is None else min(90, until - now)
+        sp.run(["adb", "-s", key, "wait-for-device"], timeout=wait, check=True)
+        require_current(until, run)
         identity = android_launch(key)
         if identity["tag"] != nonce:
             raise ValueError("the device on this port is not the emulator just launched")
@@ -752,7 +759,12 @@ def launch(platform, key, avd, until, run, prepare, started=None):
             identity["pgid"] = process.pid
         return identity
     except (OSError, ValueError, sp.SubprocessError):
-        if process.poll() is None:
+        # A transferred or expired reservation belongs to recovery. Never
+        # terminate a launcher on the strength of the old reservation alone.
+        if process.poll() is None and (not started or verify):
+            if verify:
+                verify()
+            require_current(until, run)
             process.terminate()
         raise
 
@@ -1164,7 +1176,7 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
             if (guard().get("kind") != "simulators" or not matches(key, entry, {key: item} if item else {})
                     or not entry.get("boot") or entry["boot"] != ios_identity(item)):
                 raise ValueError("simulator launch not verified")
-            verify_reservation(key, entry)
+            verify_launch_owner(key, entry)
             require_current(entry["until"], run)
             if action == "off":
                 sim("shutdown", key, until=entry["until"], run=run)
@@ -1321,11 +1333,15 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
                         spawned = True
                         if type(group) is int:
                             expected = pending
-                            verify_boot()
+                            # Recording a child for recovery is safe after expiry
+                            # only while the same holder still owns this record.
+                            verify_boot(registering=True)
                             draft = json.loads(pending)
                             draft["proof"][key]["pgid"] = group
                             save(record, draft)
                             pending = json.dumps(draft).encode()
+                        expected = pending
+                        return verify_boot
 
                     def verify_boot(*, registering=False):
                         check_releasing_copy()
