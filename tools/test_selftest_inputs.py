@@ -91,6 +91,13 @@ class Inputs(unittest.TestCase):
                 result[suite] = groups.fingerprint(root, launcher, environment)
             return result
 
+    def test_runner_is_always_shared(self):
+        table = json.loads(self.inputs.read_text())
+        table["review"]["exclude"] = [self.runner.name]
+        self.inputs.write_text(json.dumps(table))
+        with self.assertRaises(ValueError):
+            self.keys()
+
     def test_scope(self):
         first = self.keys()
         self.declare(["tools/one", "tools/two"])

@@ -143,6 +143,18 @@ esac
         self.git("config", "core.autocrlf", "true")
         self.assertEqual((self.export() / "tools/merge.sh").read_bytes(), expected)
 
+    def test_checkout_preserves_blob_bytes(self):
+        self.git("config", "core.autocrlf", "true")
+        self.invoke("python3", "-B", "-c", """
+import sys
+from pathlib import Path
+sys.path.insert(0, 'tools')
+import stack
+with stack.checkout(Path.cwd().parent, 'trial', sys.argv[1]) as root:
+    assert (root / 'tools/merge.sh').read_bytes() == Path('tools/merge.sh').read_bytes()
+    assert not stack.output('git', '-C', root, 'status', '--porcelain')
+""", self.env["HEAD_ID"])
+
     def test_incomplete_export(self):
         git = self.repo.parent / "git"
         git.write_text('#!/bin/sh\ncase " $* " in *" cat-file "*) exit 0;; esac\n'
