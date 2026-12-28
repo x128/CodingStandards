@@ -37,16 +37,24 @@ if sys.argv[2] == 'list':
         Path('request').unlink(missing_ok=True)
     Path('listed').touch()
     devices = [data]
+    if Path('outside').exists() and Path('second-list').exists():
+        devices.append(dict(data, udid='outside', state='Booted', isAvailable=False))
+    Path('second-list').touch()
     if Path('peer').is_symlink():
         devices.append(json.loads(Path('peer').read_text()))
     print(json.dumps({'devices': {data['runtime']: devices}}))
 elif Path('peer').is_symlink() and sys.argv[3] != data['udid']:
     sys.exit('wrong simulator')
 elif sys.argv[2] == 'getenv':
+    if Path('replace-entry').exists():
+        registry = Path('registry/simulators.json')
+        entries = json.loads(registry.read_text())
+        entries[data['udid']]['session'] = 'another'
+        registry.write_text(json.dumps(entries))
     if Path('transfer').exists():
         holder = Path('registry/ios.lock/holder')
         previous = json.loads(holder.read_text())
-        holder.write_text(json.dumps(dict(previous, session='replacement')))
+        holder.write_text(json.dumps(dict(previous, **{('token' if 'token' in previous else 'session'): 'replacement'})))
     if data['state'] == 'Booting':
         Path('premature').touch()
         sys.exit(1)
@@ -567,6 +575,40 @@ else:
 
     def test_manual_confirmation_cannot_follow_session_transfer(self):
         self.check_transfer('booted')
+
+    def test_targeted_release_rechecks_owner_after_discovery(self):
+        self.take(None)
+        (self.root / 'replace-entry').touch()
+        release = self.invoke('release')
+        _, err = release.communicate(timeout=10)
+        self.assertNotEqual(release.returncode, 0, err)
+        self.assertFalse((self.root / 'stopped').exists())
+        self.assertEqual(json.loads(self.registry.read_text())[DEVICE]['session'], 'another')
+
+    def test_outside_launch_consumes_last_slot_before_boot(self):
+        self.env['REVIEW_IOS_SLOTS'] = '1'
+        (self.root / 'outside').touch()
+        (self.root / 'continue').touch()
+        take = self.invoke('take', MODEL, RUNTIME, '1')
+        _, err = take.communicate(timeout=10)
+        self.assertEqual(take.returncode, 75, err)
+        self.assertFalse((self.root / 'started').exists())
+        self.assertNotIn('owner', json.loads(self.registry.read_text())[DEVICE])
+
+    def test_targeted_confirmation_rechecks_gate_after_discovery(self):
+        self.env.pop('REVIEW_RUN_LEASE', None)
+        self.take(None)
+        args = ('manual', 'booted', 'ios', str(self.home / 'ios.booted.test'), DEVICE, '', 'platform')
+        current = self.invoke(*args)
+        self.assertEqual(current.communicate(timeout=10)[1], '')
+        self.assertEqual(current.returncode, 0)
+        (self.root / 'transfer').touch()
+        stale = self.invoke(*args)
+        _, err = stale.communicate(timeout=10)
+        holder = json.loads((self.home / 'ios.lock/holder').read_text())
+        self.assertEqual(holder['token'], 'replacement', err)
+        self.assertNotEqual(stale.returncode, 0, err)
+        self.assertFalse((self.root / 'stopped').exists())
 
     def test_success(self):
         entry = self.take(None)
