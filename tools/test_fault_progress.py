@@ -164,15 +164,17 @@ class Progress(unittest.TestCase):
             if name in ("error1", "error2"):
                 self.assertTrue(reported.wait(3))
                 raise first if name == "error1" else second
-            return [(name, "failed", ["first log", "second log"])] if name == "missed" else []
+            if name == "missed":
+                return [(name, "failed", ["first log", "second log"])]
+            return [(name, "other", ["third log"])] if name == "another" else []
 
         def report(line, *, flush):
             self.assertTrue(flush)
             output.append(line)
-            if "ok    ready" in output and "FAIL  missed" in output:
+            if {"ok    ready", "FAIL  missed", "FAIL  another"}.issubset(output):
                 reported.set()
 
-        names = ["ready", "missed", "error1", "error2"]
+        names = ["ready", "missed", "another", "error1", "error2"]
         with patch.object(ways, "World"), patch.object(ways, "every_file"), \
                 patch.object(ways, "halved", return_value=[]), patch.object(ways, "try_way", run), \
                 patch.object(ways, "WAYS", dict.fromkeys(names)), patch("builtins.print", report):
@@ -184,16 +186,19 @@ class Progress(unittest.TestCase):
         self.assertFalse(any(folder.exists() for folder in folders))
         self.assertCountEqual(output, ["ok    files", "ok    ready", "FAIL  missed",
                                        "\nmissed\n  failed", "    first log\n    second log",
+                                       "FAIL  another", "\nanother\n  other", "    third log",
                                        "FAIL  check raised: error1 — ValueError('first')",
                                        "FAIL  check raised: error2 — OSError('second')"])
 
-    def test_observed_selection(self):
-        check = Path(ways.__file__).resolve()
-        name = "one source of names"
+    def test_selected_success(self):
         for flags in ([], ["--full"]):
-            command = [sys.executable, str(check), "--standards", str(check.parents[1]),
-                       *flags, "--only", name]
-            self.assertEqual(ways.run_candidate(command, [name]), 0)
+            with patch.object(ways, "WAYS", {"included": None, "excluded": None}), \
+                    patch.object(ways, "try_way", return_value=[]) as run, \
+                    patch.object(sys, "argv", ["checker", *flags]), patch("builtins.print") as report:
+                self.assertEqual(ways.try_all("fixture", only=["included"]), [])
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[-1], "included")
+            report.assert_called_once_with("ok    included", flush=True)
 
     def test_no_matching_ordinary_scenarios(self):
         with patch.object(ways, "WAYS", {}), patch.object(ways, "try_way") as run, \
