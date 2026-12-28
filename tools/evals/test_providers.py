@@ -351,12 +351,25 @@ class Evaluations(unittest.TestCase):
                         model.assert_not_called()
                         self.assertEqual(before, {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()})
                         self.assertIn("current: the case", out.getvalue())
-                        self.assertIn("legacy: the grade", err.getvalue())
+                        self.assertIn("Historical only (claude, unknown model): legacy: the grade", err.getvalue())
+                        self.assertNotIn("legacy:", out.getvalue())
                         self.assertIn("Missing diagnosis: missing", err.getvalue())
                         self.assertIn(("Incomplete records" if incomplete is not None else "Missing diagnosis") + ": other",
                                       err.getvalue())
                         self.assertNotIn("passing", err.getvalue())
                         self.assertNotIn("synthetic marker", out.getvalue() + err.getvalue())
+
+                    cases.write_text(json.dumps([rows[2]]))
+                    with patch("sys.argv", local), patch("sys.stderr", io.StringIO()) as err, \
+                            patch("sys.stdout", io.StringIO()) as out, self.assertRaises(overfit.NoVerdict):
+                        unseen.main()
+                    self.assertIn("Historical only (claude, unknown model): legacy: the grade", err.getvalue())
+                    self.assertNotIn("legacy:", out.getvalue())
+                    (records / "legacy.HEAD.3.jsonl").write_text("{}")
+                    with patch("sys.stderr", io.StringIO()) as err, self.assertRaises(overfit.NoVerdict):
+                        unseen.main()
+                    self.assertIn("missing final trial verdict", err.getvalue())
+                    model.assert_not_called()
 
     def test_diagnosis_reuse_and_local_inspection(self):
         import unseen

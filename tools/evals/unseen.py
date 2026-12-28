@@ -459,6 +459,8 @@ def diagnosis_trials(current, *, local=False):
                 result = json.loads(record.read_text().splitlines()[-1])
                 if (not isinstance(result, dict) or result.get("type") != "verdict"
                         or result.get("verdict") not in ("right", "wrong", "cannot be shown")):
+                    if not local:
+                        overfit.no_verdict("missing final trial verdict")
                     raise ValueError("missing final trial verdict")
                 if result["verdict"] != "right":
                     wrong.append(record)
