@@ -227,6 +227,32 @@ class Progress(unittest.TestCase):
             run.assert_not_called()
             report.assert_not_called()
 
+    def test_retry_reuses_only_successes_and_reports_each_failed_attempt(self):
+        calls, output = [], []
+        error = RuntimeError("interrupted")
+        def run(standards, folder, name):
+            calls.append(name)
+            if name == "broken":
+                raise error
+            if name == "failed":
+                return [(name, f"reason {calls.count(name)}", ["log"])]
+            return []
+        workers = {"capacity": lambda: 1, "worker": tempfile.TemporaryFile, "inherited": lambda: False}
+        names = ["ok", "broken", "failed"]
+        with tempfile.TemporaryDirectory() as history, tempfile.TemporaryDirectory() as progress, \
+                patch.object(ways, "check_workers", return_value=workers), \
+                patch.object(ways, "WAYS", dict.fromkeys(names)), patch.object(ways, "try_way", run), \
+                patch("builtins.print", side_effect=lambda line, **kw: output.append(line)):
+            for attempt in (1, 2):
+                with self.assertRaises(RuntimeError) as caught:
+                    ways.try_all("fixture", names, progress=progress, history=history)
+                self.assertIs(caught.exception, error)
+                self.assertTrue(ways.retry_hint(history, "base checker", "broken"))
+                self.assertTrue(ways.retry_hint(history, "base checker", "failed"))
+                self.assertEqual(output.count(f"\nfailed\n  reason {attempt}"), 1)
+        self.assertEqual(calls, names + ["broken", "failed"])
+        self.assertEqual(output.count("Resuming: base checker already passed: ok"), 1)
+
     def test_retry_order_does_not_change_which_error_propagates(self):
         calls = []
         def run(name):
