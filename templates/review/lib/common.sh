@@ -4282,29 +4282,6 @@ hold_take_over() {
   fi
   hold_guard "$lock.taking" || {
     [ "$?" = 75 ] || return 2
-    # A slow writer still owns an old guard. Retire only an abandoned one.
-    if ! python3 - "$lock.taking" <<'PYTHON'
-import fcntl
-import os
-import sys
-import time
-
-path = sys.argv[1]
-try:
-    fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW)
-    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    guard = os.fstat(fd)
-    if time.time() - guard.st_mtime > 60 and os.path.samestat(guard, os.lstat(path)):
-        os.rmdir(path)
-except (FileNotFoundError, BlockingIOError):
-    pass
-except OSError:
-    sys.exit(1)
-PYTHON
-    then
-      HOLD_SAID="$platform: cannot retire $lock.taking"
-      return 2
-    fi
     return 1
   }
   if [ "$(hold_holder "$lock")" != "$holder" ] ||
@@ -4382,10 +4359,40 @@ sys.exit(int(stat.S_ISREG(mode) and os.access(path, os.R_OK)))
 PYTHON
 }
 
+hold_retire() {
+  local platform="${1##*/}"
+  platform="${platform%.lock.taking}"
+  # A slow writer still owns an old guard. Retire only an abandoned one.
+  if ! python3 - "$1" <<'PYTHON'
+import fcntl
+import os
+import sys
+import time
+
+path = sys.argv[1]
+try:
+    fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    guard = os.fstat(fd)
+    if time.time() - guard.st_mtime > 60 and os.path.samestat(guard, os.lstat(path)):
+        os.rmdir(path)
+except (FileNotFoundError, BlockingIOError):
+    pass
+except OSError:
+    sys.exit(1)
+PYTHON
+  then
+    HOLD_SAID="$platform: cannot retire $1"
+    return 1
+  fi
+  return 0
+}
+
 # Distinguish a live taker from an unusable guard, including a full volume.
 hold_guard() {
   hold_create "$1" && return 0
   if [ "$?" = 75 ] && ! hold_path_invalid "$1" lock; then
+    hold_retire "$1" || return 1
     return 75
   fi
   HOLD_SAID="$platform: cannot reserve $1"
@@ -4598,7 +4605,8 @@ hold_renew() {
 # A repeated check holds <lease> seconds from now,
 # or as long as it held already when that is longer.
 hold_extend() {
-  python3 - "$1.taking" "$1/holder" "$3" "$2" "$1/holder.$$" <<'PYTHON'
+  local status=0
+  python3 - "$1.taking" "$1/holder" "$3" "$2" "$1/holder.$$" <<'PYTHON' || status=$?
 import fcntl
 import json
 import os
@@ -4619,7 +4627,7 @@ except FileExistsError:
         sys.exit(75)
     except OSError:
         sys.exit(1)
-    sys.exit(75 if stat.S_ISDIR(mode) and os.access(guard, os.X_OK) else 1)
+    sys.exit(76 if stat.S_ISDIR(mode) and os.access(guard, os.X_OK) else 1)
 except OSError:
     sys.exit(1)
 
@@ -4686,6 +4694,10 @@ finally:
         except FileNotFoundError:
             pass
 PYTHON
+  # Only an existing guard needs inspection. Other races use the original wait budget.
+  [ "$status" = 76 ] || return "$status"
+  hold_retire "$1.taking" || return 1
+  return 75
 }
 # hold_group <platform> <pgid>: the process group of the harness, which a taker stops.
 hold_group() {
