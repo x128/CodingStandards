@@ -3,11 +3,36 @@ import concurrent.futures
 import hashlib
 import json
 import os
+import runpy
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
+
+
+class SkillPreflight(unittest.TestCase):
+    def test_candidate_qa_matchers(self):
+        check = runpy.run_path(str(Path(__file__).with_name("preflight.py")))["qa_gate"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skill = root / ".agents/skills/qa/SKILL.md"
+            skill.parent.mkdir(parents=True)
+            header = "---\nhooks:\n    PreToolUse:\n      # gate\n"
+            valid = '      - matcher: "^(Workflow|Agent|Task|mcp__Claude_Code_iOS_Simulator__.*)$"\n'
+            command = "        hooks:\n          - type: command\n            command: ./e2e-gate.sh check\n"
+            valid += command
+            skill.write_text(header + valid + "---\n")
+            check(root)
+            skill.write_text(header + valid + "      - matcher: 'Task'\n" + command + "---\n")
+            with self.assertRaisesRegex(ValueError, "blocks TaskList"):
+                check(root)
+            other = "      - matcher: 'Task'\n" + command.replace("e2e-gate", "other")
+            skill.write_text(header + valid + other + "---\n")
+            check(root)
+            skill.write_text(header + valid.replace("Task|", "") + other + "---\n" + valid)
+            with self.assertRaisesRegex(ValueError, "missed Task"):
+                check(root)
 
 
 class Integration(unittest.TestCase):
