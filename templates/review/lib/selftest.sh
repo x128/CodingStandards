@@ -2429,6 +2429,24 @@ printf 'E2E_LOCK=off\n' >>.review/land.conf
 held_review "$repository" "$WORK/run.log" --again
 check "and with E2E_LOCK=off one that ends within E2E_TIMEOUT passes" 0 \
   "── e2e: pass on android" $? "$WORK/run.log"
+# Model a writer still draining after the harness exits, without a real grace-period wait.
+mkdir -p "$WORK/pending"
+ln -s "$LIB_DIR/common.sh" "$WORK/pending/common.sh"
+sed '/^call_harness() {$/a\
+  HARNESS_PID=fixture exit_code=0\
+  "$HARNESS" "$1" "$2" || exit_code=$?\
+  if [ "$pending_timeout" = yes ]; then touch "$RUN_DIR/e2e/$1.timed-out"; fi\
+  return 75
+' "$LIB_DIR/e2e-gate.sh" >"$WORK/pending/gate.sh"
+pending_timeout=no E2E_XML="$(xml shows42=failed starts)" E2E_AGAIN=true \
+  bash "$WORK/pending/gate.sh" run "$WORK/pending/red" T-102 >"$WORK/pending/log" 2>&1
+check "pending cleanup preserves a failed test" 2 "android: failed: AnswerE2E.shows42" \
+  $? "$WORK/pending/log"
+pending_timeout=yes E2E_AGAIN=true \
+  bash "$WORK/pending/gate.sh" run "$WORK/pending/timeout" T-102 >"$WORK/pending/log" 2>&1
+check "pending cleanup preserves a deadline" 75 "E2E_TIMEOUT" $? "$WORK/pending/log"
+record_holds "unfinished video cannot pass" "$WORK/pending/timeout/e2e.json" \
+  '.status == "environment" and .results.android.outcome == "environment"'
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nE2E_TIMEOUT=2\n' >.review/land.conf
 : >"$WORK/stamps"
 E2E_VIDEO="$WORK/gate-video/timeout" E2E_STAMPS="$WORK/stamps" E2E_SLEEP=60 held_start "$repository" "$WORK/run.log" --again

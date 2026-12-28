@@ -737,7 +737,7 @@ RESULTS="{}"
 ENVIRONMENT="{}"
 BUSY="[]"
 UNMADE="[]"
-TIMED_OUT="{}"
+INTERRUPTED="{}"
 WAITED=0
 add_platform() { jq -c --arg platform "$platform" '. + [$platform]' <<<"$1"; }
 if [ ! -x "$HARNESS" ]; then
@@ -748,7 +748,9 @@ else
     rm -rf "$directory" && mkdir -p "$directory" || exit 1
     rm -f "$RUN_DIR/e2e/$platform.log"
     absent=""
-    if [ "$E2E_LOCK" = platform ] && [ "$platform" = ios ] &&
+    if [ "$CLEANUP_PENDING" = true ]; then
+      absent="$platform: skipped while $pending"
+    elif [ "$E2E_LOCK" = platform ] && [ "$platform" = ios ] &&
        ios_targeted "$CONF"; then
       began=$SECONDS
       take_target "$(read_conf "$CONF" E2E_IOS_MODEL "")" "$(read_conf "$CONF" E2E_IOS_RUNTIME "")"
@@ -794,8 +796,9 @@ else
         call_harness "$platform" "$directory" || {
           if [ "$?" = 75 ]; then
             CLEANUP_PENDING=true
-            echo "$platform: group $HARNESS_PID cleanup pending. Retry after the workers finish." >&2
-            exit 75
+            pending="group $HARNESS_PID cleanup pending"
+            echo "$platform: $pending. Retry after the workers finish." >&2
+            break
           fi
           absent="$platform: the hold cannot be made at $HOLD_PLACE/$platform.lock"
           UNMADE="$(add_platform "$UNMADE")" || exit 1
@@ -806,13 +809,22 @@ else
 "$platform runs once more in $REPEAT_PAUSE s" >&2
         sleep "$REPEAT_PAUSE"
       done
-      release_platform || absent="ios: simulator release pending"
-      [ "$exit_code" -ne 75 ] || \
-        absent="$platform: .review/e2e.sh says the device or a tool was not there (exit 75), twice"
+      reason=""
       if [ -f "$RUN_DIR/e2e/$platform.timed-out" ]; then
-        TIMED_OUT="$(jq -c --arg platform "$platform" --arg reason "$platform: .review/e2e.sh "\
-"did not end in $E2E_TIMEOUT s (E2E_TIMEOUT) and was stopped" '. + {($platform): $reason}' \
-          <<<"$TIMED_OUT")" || exit 1
+        reason="$platform: .review/e2e.sh did not end in $E2E_TIMEOUT s (E2E_TIMEOUT) and was stopped"
+      fi
+      # Preserve reports even if a recording is still being finalized. The EXIT trap
+      # retains the lease and no later platform may overwrite the pending group.
+      if [ "$CLEANUP_PENDING" = true ]; then
+        reason="${reason:-$platform: harness ended}, $pending"
+      else
+        release_platform || absent="ios: simulator release pending"
+        [ "$exit_code" -ne 75 ] || \
+          absent="$platform: .review/e2e.sh says the device or a tool was not there (exit 75), twice"
+      fi
+      if [ -n "$reason" ]; then
+        INTERRUPTED="$(jq -c --arg platform "$platform" --arg reason "$reason" \
+          '. + {($platform): $reason}' <<<"$INTERRUPTED")" || exit 1
       fi
     fi
     reports=()
@@ -886,7 +898,7 @@ jq -n --arg task "$TASK_ID" --arg fingerprint "$FINGERPRINT" --arg harness "$HAR
       --argjson results "$RESULTS" --argjson named "$NAMED" --argjson required "$REQUIRED" \
       --argjson marks "$MARKED" --argjson words "$CASE_DIGESTS" \
       --argjson preset "$PRESET_REASONS" --argjson unrun "$ENVIRONMENT" --argjson busy "$BUSY" \
-      --argjson unmade "$UNMADE" --argjson stopped "$TIMED_OUT" --arg tested "$TESTED" \
+      --argjson unmade "$UNMADE" --argjson stopped "$INTERRUPTED" --arg tested "$TESTED" \
       --argjson extent "$EXTENT" \
       --argjson chosen "$E2E_CHOSEN" --argjson waited "$WAITED" "$JQ_HIT"'
   def class: base | if test("\\.") then sub("\\.[^.]*$"; "") else null end;
