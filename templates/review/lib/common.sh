@@ -4627,7 +4627,15 @@ hold_renew() {
 # or as long as it held already when that is longer.
 hold_extend() {
   local status=0
-  python3 - "$1.taking" "$1/holder" "$3" "$2" "$1/holder.$$" <<'PYTHON' || status=$?
+  hold_write_renewal "$@" || status=$?
+  # Only an existing guard needs inspection. Other races use the original wait budget.
+  [ "$status" = 76 ] || return "$status"
+  hold_retire "$1.taking" || return 1
+  return 75
+}
+
+hold_write_renewal() {
+  python3 - "$1.taking" "$1/holder" "$3" "$2" "$1/holder.$$" <<'PYTHON'
 import fcntl
 import json
 import os
@@ -4715,10 +4723,6 @@ finally:
         except FileNotFoundError:
             pass
 PYTHON
-  # Only an existing guard needs inspection. Other races use the original wait budget.
-  [ "$status" = 76 ] || return "$status"
-  hold_retire "$1.taking" || return 1
-  return 75
 }
 # hold_group <platform> <pgid>: the process group of the harness, which a taker stops.
 hold_group() {
