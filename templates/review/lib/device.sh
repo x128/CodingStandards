@@ -133,7 +133,7 @@ give_back() {
   elif [ -n "$(booted_here "$1")" ] && ! jq -e --argjson held "$holder" \
        --slurpfile prior "$(record_of "$1" pending)" '
        .lease != null and .lease == $prior[0].inherited and
-       .lease != ($held | {pid,pid_started,since}) and
+       .lease != ($held | {pid,pid_started,since,session}) and
        .checkout == $held.checkout and .root == $held.root' "$(record_of "$1" booted)" >/dev/null 2>&1; then
     echo "$1 started a device during release, retry release" >&2
   elif rm -rf "$lock"; then
@@ -191,9 +191,6 @@ end_waiting_takes() {
     checkout="$(ticket_identity)" && [ "$checkout" = "$request_checkout" ] || continue
     jq -e --argjson checkout "$checkout" --argjson session "$request_session" \
       '.checkout == $checkout and $session != null and .session == $session' "$record" >/dev/null || continue
-    if [ "${2:-}" = targeted ]; then
-      jq -e '.simulator == true' "$record" >/dev/null || continue
-    fi
     pid="$(jq -r '.pid // "" | tostring' "$record" 2>/dev/null)"
     case "$pid" in ''|*[!0-9]*) rm -f "$record"; continue ;; esac
     [ "$pid" -gt 1 ] && [ "$pid" != "$$" ] && [ "${record##*.}" = "$pid" ] || continue
@@ -412,6 +409,10 @@ if [ "$COMMAND" = boot ] || [ "$COMMAND" = booted ] || [ "$COMMAND" = off ]; the
     echo "── $platform: this copy recorded no device as booted: nothing is switched off"
     exit 0
   fi
+  if [ "$COMMAND" = boot ]; then
+    # Keep the caller PID visible to the detached worker until the launch is recorded.
+    exec python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" manual boot "$platform" "$record" "$id" "$avd" "$E2E_LOCK"
+  fi
   if ! simulators manual "$COMMAND" "$platform" "$record" "$id" "$avd" "$E2E_LOCK"; then
     if [ "$platform" = ios ]; then ios_off_refused; fi
     turn loop "go on: it is not this run's device and is left as it is — whoever booted it switches it off"
@@ -445,10 +446,11 @@ MINUTES=$((10#$MINUTES))
 
 # Revoke a waiting take before synchronizing with any acquisition already in flight.
 if [ "$COMMAND" = release ]; then export REVIEW_RELEASING_COPY="$request_checkout"; fi
+cancelled_ios=no
 returned_ios=no
 if [ "$COMMAND" = release ] && [[ " $PLATFORMS " = *" ios "* ]]; then
-  if end_waiting_takes ios targeted; then returned_ios=yes; fi
-  if [ "$returned_ios" = yes ] || [ -f "$HOLD_PLACE/simulators.json" ]; then
+  if end_waiting_takes ios; then cancelled_ios=yes; fi
+  if [ "$cancelled_ios" = yes ] || [ -f "$HOLD_PLACE/simulators.json" ]; then
     simulators release
     case $? in 0) returned_ios=yes ;; 3) ;; *) exit 1 ;; esac
   fi
@@ -473,7 +475,8 @@ if [ "$COMMAND" = release ]; then
     if [ "$platform" = ios ] && [ "$returned_ios" = yes ] &&
        ! hold_is_this_copys_check "$holder"; then continue; fi
     # A previous release may still be running while this ticket waits.
-    if ! hold_is_this_copys_check "$holder" && end_waiting_takes "$platform"; then
+    if ! hold_is_this_copys_check "$holder" &&
+       { [ "$platform:$cancelled_ios" = ios:yes ] || end_waiting_takes "$platform"; }; then
       # Revoking a ticket does not return a boot inherited by an earlier test.
       # Re-read after cancellation. A different owner only loses our waiter.
       holder="$(hold_holder "$(lock_of "$platform")")"
@@ -488,7 +491,7 @@ if [ "$COMMAND" = release ]; then
       if hold_is_this_copys_check "$holder"; then
         # A verified replacement may still have the prior receipt after a crash.
         if [ "$platform" = android ] && jq -e --argjson held "$holder" \
-          '.replaced_receipt and .lease == ($held | {pid,pid_started,since})' \
+          '.replaced_receipt and .lease == ($held | {pid,pid_started,since,session})' \
           "$(record_of "$platform" booted)" >/dev/null 2>&1; then
           simulators exclusive "$platform" "$(record_of "$platform" booted)" now ||
             { refused=yes; continue; }

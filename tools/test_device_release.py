@@ -25,6 +25,7 @@ class Release(unittest.TestCase):
         s.registry = s.home / 'simulators.json'
         s.sp = Mock(TimeoutExpired=subprocess.TimeoutExpired)
         s.sp.SubprocessError = subprocess.SubprocessError
+        s.sp.CalledProcessError = subprocess.CalledProcessError
         s.sp.DEVNULL = subprocess.DEVNULL
         s.sp.run = Mock()
         s.sp.Popen = Mock()
@@ -46,7 +47,7 @@ class Release(unittest.TestCase):
             return {"tag": s.sp.Popen.call_args.args[0][-1].split("=")[1]}
         s.android_launch = identify
         with self.assertRaises(s.LeaseEnded):
-            s.launch("android", "emulator-5554", "Test", 20, None)
+            s.launch("android", "emulator-5554", "Test", 20, None, lambda: "a" * 32)
         child.terminate.assert_called_once()
         self.assertEqual(len(s.sp.run.call_args_list), 1)
 
@@ -56,9 +57,9 @@ class Release(unittest.TestCase):
         record = s.home / "android.booted.test"
         gate = s.home / "android.lock"
         gate.mkdir()
-        lease = dict(pid=123, pid_started="then", since=1)
+        lease = dict(pid=123, pid_started="then", since=1, session="mine")
         owner = dict(root=s.root, checkout=s.checkout_identity())
-        s.save(gate / "holder", dict(**owner, **lease, session="mine", kind="agent", until=20))
+        s.save(gate / "holder", dict(**owner, **lease, kind="agent", until=20))
         s.save(record, dict(**owner, lease=lease, devices=[a,b], proof={a:"a",b:"b"}))
         s.android_launch = Mock(side_effect=[subprocess.CalledProcessError(1, "adb"), "b"])
         def release():
@@ -83,7 +84,7 @@ class Release(unittest.TestCase):
         s.save(manual, dict(**owner, lease=lease, devices=[a], proof={a:"first"}))
         s.save(s.registry, {b:dict(owner=s.root, **lease, gate_token="same", until=20, boot="second")})
         s.gate.mkdir()
-        s.save(s.gate / "holder", dict(token="same", kind="simulators"))
+        s.save(s.gate / "holder", dict(token="same", kind="simulators", until=900))
         s.inventory = Mock(return_value={a:("ios", {"state":"Booted", "lastBootedAt":"first"}),
                                          b:("ios", {"state":"Booted", "lastBootedAt":"second"})})
         s.matches = Mock(return_value=True)
@@ -95,30 +96,39 @@ class Release(unittest.TestCase):
         self.assertFalse(manual.exists())
         self.assertNotIn("boot", json.loads(s.registry.read_text())[b])
 
+    def test_verified_restart_frees_slot_immediately(self):
+        self.check_unverified_lease(True)
+
     def test_unverified_lease_expires_without_controlling_replacement(self):
+        self.check_unverified_lease(False)
+
+    def check_unverified_lease(self, restarted):
         s = self.s
         key = "00000000-0000-0000-0000-000000000001"
         entry = dict(owner=s.root, checkout=s.checkout_identity(), gate_token="same",
-                     session="mine", since=1, until=20, boot=["ios","one","model","old"],
+                     session="mine", since=1, until=20, boot=["ios","one","model","tag","old"],
                      name="one", runtime="ios", model="model")
         s.save(s.registry, {key:entry})
         s.gate.mkdir()
-        s.save(s.gate / "holder", dict(token="same", kind="simulators"))
+        s.save(s.gate / "holder", dict(token="same", kind="simulators", until=900))
         s.sim = Mock()
-        item = ("ios", dict(name="one", deviceTypeIdentifier="model", state="Booted"))
+        s.boot_tag = Mock(return_value="tag")
+        item = ("ios", dict(udid=key, name="one", deviceTypeIdentifier="model", state="Booted"))
         s.inventory = Mock(return_value={})
-        for state in ("absent", "missing", "replacement"):
+        for state in ("absent", "missing"):
             if state == "missing":
                 s.inventory.return_value = {key:item}
-            if state == "replacement":
-                item[1]["lastBootedAt"] = "new"
             self.assertEqual(s.step("release", []), 1)
             saved = json.loads(s.registry.read_text())[key]
             self.assertEqual(saved["boot"], entry["boot"])
             self.assertEqual(saved["owner"], s.root)
             self.assertIn("error", saved)
-        s.time.time.return_value = 21
-        self.assertEqual(s.step("watch", []), 3)
+        if restarted:
+            item[1]["lastBootedAt"] = "new"
+            self.assertEqual(s.step("release", []), 1)
+        else:
+            s.time.time.return_value = 21
+            self.assertEqual(s.step("watch", []), 3)
         saved = json.loads(s.registry.read_text())[key]
         self.assertNotIn("owner", saved)
         self.assertEqual(saved["unresolved"]["boot"], entry["boot"])
@@ -130,7 +140,7 @@ class Release(unittest.TestCase):
         data = {"devices":["wanted"], "proof":{"wanted":"old"}}
         record = s.home / "ios.booted.test"
         s.save(record, data)
-        for details in ({"state":"Booted"}, {"state":"Booted", "lastBootedAt":"new"}):
+        for details in ({"state":"Booted"}, {"udid":"wanted", "state":"Booted", "lastBootedAt":"new"}):
             s.inventory = Mock(return_value={"wanted": ("ios", details)})
             with self.assertRaises(ValueError):
                 s.stop_recorded("ios", record, data, 20, None)

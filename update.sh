@@ -121,6 +121,7 @@ if [ "$NEW" = "$OLD" ]; then
   if [ "$NEW" = "$OLD" ]; then
     link_skills "$HERE" || die "could not link skills"
     check_delivery_permissions
+    ios_setup_hint .review/land.conf
     echo "── the standards in $HERE/ are at the head of their origin; nothing to update in $HERE/"
     [ -z "$LACKS" ] || printf '%s\n' "── but one task comes before any other, since until it is"\
 " done every change waits for all the end-to-end tests:" "$LACKS"
@@ -340,6 +341,7 @@ for file in "${RETIRED[@]}"; do
 " with the task"
 done
 check_delivery_permissions
+ios_setup_hint .review/land.conf
 PERMISSIONS=templates/review/project/settings.example.json
 if [ "$DELIVERY_INSTALLED" != yes ] \
    && ! git -C "$HERE" diff --quiet "$OLD" "$NEW" -- "$PERMISSIONS" 2>/dev/null \

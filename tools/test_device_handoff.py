@@ -32,8 +32,8 @@ class Handoff(unittest.TestCase):
         self.holder = s.home / "android.lock/holder"
         self.holder.parent.mkdir()
         self.record = s.home / "android.booted.test"
-        self.lease = dict(pid=42, pid_started="then", since=1)
-        self.initial = dict(root=s.root, checkout=["same"], session="one",
+        self.lease = dict(pid=42, pid_started="then", since=1, session="one")
+        self.initial = dict(root=s.root, checkout=["same"],
                             kind="agent", until=12, **self.lease)
         s.manual_session = Mock(return_value="one")
         self.token = b"a"*64
@@ -239,6 +239,11 @@ echo "$$"
         source = (LIB / "e2e-gate.sh").read_text()
         start = source.index("call_harness() {")
         fragment = source[start:source.index("\n}", start)+2]
+        (self.s.home / "simulators.py").write_text("""import os, sys
+assert sys.argv[1:] == [os.getcwd(), "verify-run", "test", "ios.run.test"]
+assert os.path.samestat(os.fstat(9), os.stat("ios.run.test"))
+open("verified", "w").close()
+""")
         harness = self.s.home / "check"
         harness.write_text("""#!/usr/bin/env python3
 import fcntl, os
@@ -248,6 +253,8 @@ with open("ios.run.test.group") as probe:
     try:
         fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
+        assert os.path.exists("verified")
+        open("attempted", "w").close()
         raise SystemExit(75)
 raise SystemExit(1)
 """)
@@ -255,16 +262,16 @@ raise SystemExit(1)
         script = fragment + """
 set -u
 HELD="" IOS_RUN=ios.run.test IOS_UDID=test E2E_CHOSEN=false E2E_TIMEOUT=0
-RUN_DIR=$PWD HARNESS=$PWD/check LIB_DIR="$1" HOLD_PLACE=$PWD
+RUN_DIR=$PWD HARNESS=$PWD/check LIB_DIR=$PWD HOLD_PLACE=$PWD
 mkdir e2e
 touch "$IOS_RUN"
 exec 9<"$IOS_RUN"
 python3 -c 'import os; os.lseek(9, 323, os.SEEK_SET)'
 call_harness ios e2e || exit 1
-test "$exit_code" = 75 || exit 2
+test "$exit_code" = 75 && test -f attempted || exit 2
 python3 -c 'import os; assert os.path.samestat(os.fstat(9), os.stat("ios.run.test"))'
 """
-        result = subprocess.run(["bash", "-c", script, "test", str(LIB)], cwd=self.s.home,
+        result = subprocess.run(["bash", "-c", script], cwd=self.s.home,
                                 check=True, timeout=15, stderr=subprocess.PIPE, text=True)
         self.assertEqual(result.stderr, "")
 
@@ -670,6 +677,31 @@ exit "$1"
             self.assertEqual(result.returncode, expected)
             self.assertEqual(result.stdout.strip(), str(expected))
 
+    def test_dispatch_rechecks_boot_and_reservation_after_discovery(self):
+        s = self.s
+        key, run = "test", "ios.run.test"
+        s.gate.mkdir()
+        s.save(s.gate / "holder", dict(kind="simulators", token="test", until=20))
+        device = ("runtime", dict(udid=key, name="test", state="Booted", lastBootedAt="now"))
+        s.boot_tag = Mock(return_value="original")
+        s.inventory = Mock(return_value={key: device})
+        s.owns_run = Mock(return_value=True)
+        s.descriptor_identity = Mock(return_value=123)
+        entry = dict(run=run, owner=s.root, descriptor=123, checkout=["same"],
+                     gate_token="test", until=20, boot=s.ios_identity(device))
+        s.save(s.registry, {key: entry})
+        self.assertEqual(s.main("verify-run", key, run), 0)
+        s.boot_tag.return_value = "replacement"
+        with self.assertRaises(s.LeaseEnded):
+            s.main("verify-run", key, run)
+        def transfer():
+            s.save(s.registry, {key: dict(entry, descriptor=456)})
+            return {key: device}
+        s.boot_tag.return_value = "original"
+        s.inventory.side_effect = transfer
+        with self.assertRaises(s.LeaseEnded):
+            s.main("verify-run", key, run)
+
     def test_targeted_retry_respects_original_deadline(self):
         self.targeted_retry(True)
 
@@ -693,7 +725,8 @@ exit "$1"
         key = "00000000-0000-0000-0000-000000000001"
         s.gate.mkdir()
         s.save(s.gate / "holder", dict(kind="simulators", token="test", until=20))
-        device = ("runtime", dict(name="test", state="Booted", lastBootedAt="now",
+        s.boot_tag = lambda device: "fixture" if device == key else None
+        device = ("runtime", dict(udid=key, name="test", state="Booted", lastBootedAt="now",
                                   deviceTypeIdentifier="model"))
         s.inventory = Mock(return_value={key: device})
         s.owns_run = Mock(return_value=True)
@@ -867,12 +900,12 @@ hold_holder() { cat "$1/holder"; }
 hold_is_this_copys_check() { return 0; }
 json_holds() { jq -e "$1" >/dev/null; }
 record="android.booted.$(printf '%s' "$(pwd)" | cksum | cut -d ' ' -f 1)"
-jq -n --argjson left "$1" '{pid:42,pid_started:"then",since:1,kind:"agent",until:(now+$left),
+jq -n --argjson left "$1" '{pid:42,pid_started:"then",since:1,session:"one",kind:"agent",until:(now+$left),
     root:"fixture",checkout:[1],watched:{device:"boot"}}' >android.lock/holder
 jq '.until' android.lock/holder >expected
-jq '{root,checkout,lease:{pid,pid_started,since},devices:["device"],proof:.watched}' android.lock/holder >"$record"
+jq '{root,checkout,lease:{pid,pid_started,since,session},devices:["device"],proof:.watched}' android.lock/holder >"$record"
 hold_take android tests run 120 0
-jq -e --slurpfile deadline expected '.shutdown_until == $deadline[0] and .until == .since+120 and .launches == {device:"boot"}' android.lock/holder
+jq -e --slurpfile deadline expected '.inherited.session == "one" and .shutdown_until == $deadline[0] and .until == .since+120 and .launches == {device:"boot"}' android.lock/holder
 """
             source = (LIB / "common.sh").read_text()
             start = source.index("hold_take() {")
@@ -891,6 +924,15 @@ test -f android.lock/holder && test ! -d android.lock.taking
 """
         subprocess.run(["bash", "-c", source[start:source.index("\n}", start)+2] + "\n" + script],
                        cwd=self.s.home, check=True)
+
+    def test_inherited_lease_cannot_authorize_successor_session(self):
+        self.tick(1)
+        self.initial.update(session="other", shutdown_until=20)
+        self.s.manual_session.return_value = "other"
+        self.s.save(self.holder, self.initial)
+        self.assertEqual(self.s.exclusive("android", self.record, "recover", self.initial), 3)
+        self.s.shutdown.assert_not_called()
+        self.assertTrue(self.record.exists())
 
     def test_dead_runner_allows_original_session_only(self):
         self.tick(1)
@@ -1524,7 +1566,7 @@ test -f android.lock/holder && test ! -d android.lock.taking
         s = self.s
         key = "emulator-5554"
         old = dict(boot=str(s.uuid.UUID(int=1)), tag="a"*32)
-        data = dict(root=s.root, checkout=["same"], lease=dict(self.lease, pid=1),
+        data = dict(root=s.root, checkout=["same"], lease=dict(pid=1, pid_started="then", since=1),
                     devices=[key], proof={key: old})
         s.sp = fake_driver()
         s.sp.Popen.return_value.pid = 6543
@@ -1611,6 +1653,145 @@ test -f android.lock/holder && test ! -d android.lock.taking
             self.s.save(self.record, {"devices": []})
         self.assertEqual(self.record.read_bytes(), before)
         self.assertEqual(list(self.s.home.glob("android.booted.*")), [self.record])
+
+    def test_missing_emulator_binary_restores_inventory_without_probing_port(self):
+        s = self.s
+        s.sp = fake_driver()
+        s.sp.check_output.return_value = "List of devices attached\n"
+        s.sp.Popen.side_effect = FileNotFoundError("emulator")
+        before = self.record.read_bytes()
+        with self.assertRaises(FileNotFoundError):
+            s.manual("boot", "android", self.record, "emulator-5556", "Test", "platform")
+        self.assertEqual(self.record.read_bytes(), before)
+        s.shutdown.assert_not_called()
+        s.sp.check_output.assert_called_once()
+
+    def test_failed_emulator_retires_only_after_its_group_and_serial_disappear(self):
+        s = self.s
+        s.shutdown = self.shutdown
+        s.sp = fake_driver()
+        s.sp.Popen.return_value.pid = 6543
+        s.sp.Popen.return_value.poll.return_value = 1
+        s.sp.run.side_effect = OSError("boot timeout")
+        first, second = "emulator-5554", "emulator-5556"
+        s.save(self.holder, dict(self.initial, watched={first: "old"}))
+        s.sp.check_output.return_value = "List of devices attached\n"
+        with patch.object(s.os, "killpg") as group, \
+                patch.object(s, "android_launch", side_effect=OSError("offline")):
+            with self.assertRaises(OSError):
+                s.manual("boot", "android", self.record, second, "Test", "platform")
+            data = s.json.loads(self.record.read_text())
+            self.assertEqual(data["proof"][second]["pgid"], 6543)
+            group.side_effect = ProcessLookupError
+            s.sp.check_output.return_value += second + " offline\n"
+            with self.assertRaises(ValueError):
+                s.manual("off", "android", self.record, second, "", "platform")
+            s.sp.check_output.return_value = "List of devices attached\n"
+            s.manual("off", "android", self.record, second, "", "platform")
+        self.assertEqual(s.json.loads(self.record.read_text())["devices"], [first])
+        self.assertEqual(s.sp.run.call_count, 1)
+
+    def expired_boot(self, replace):
+        s = self.s
+        key = "00000000-0000-0000-0000-000000000001"
+        record = s.home / "ios.booted.test"
+        holder = s.home / "ios.lock/holder"
+        holder.parent.mkdir()
+        s.save(holder, self.initial)
+        s.inventory = Mock(return_value={key: ("runtime", dict(state="Shutdown", isAvailable=True))})
+        s.check_temporary_owner = Mock()
+        s.has_capacity = Mock(return_value=True)
+        s.sp = fake_driver()
+
+        def during_boot(cmd, **kwargs):
+            self.assertEqual(cmd, ["xcrun", "simctl", "boot", key])
+            self.now = 13
+            if replace:
+                s.save(holder, dict(self.initial, session="other", until=25))
+
+        s.sp.run.side_effect = during_boot
+        with self.assertRaises(s.LeaseEnded):
+            s.manual("boot", "ios", record, key, "", "platform")
+        s.shutdown.assert_not_called()
+        s.sp.run.assert_called_once()
+        held = s.json.loads(holder.read_text())
+        if replace:
+            s.sp.Popen.assert_not_called()
+            self.assertEqual(held, dict(self.initial, session="other", until=25))
+        else:
+            s.sp.Popen.assert_called_once()
+            data = s.json.loads(record.read_text())
+            self.assertTrue(s.matches_watch(held, data))
+            self.assertEqual(held["until"], 12)
+            tag = data["proof"][key]["pending"]
+            self.assertEqual(tag, s.sp.run.call_args.kwargs["env"]["SIMCTL_CHILD_REVIEW_BOOT_ID"])
+            s.inventory.return_value[key][1].update(state="Booted", udid=key, name="Phone",
+                                                    deviceTypeIdentifier="Model", lastBootedAt="stamp")
+            s.boot_tag = Mock(return_value=tag)
+            s.shutdown = self.shutdown
+            s.sp.run.reset_mock(side_effect=True)
+            watcher = s.sp.Popen.call_args.args[0][-1]
+            token = s.sp.Popen.return_value.stdin.write.call_args.args[0]
+            self.assertEqual(s.exclusive("ios", record, "watch", (watcher, token)), 0)
+            s.sp.run.assert_called_once()
+            self.assertEqual(s.sp.run.call_args.args[0], ["xcrun", "simctl", "shutdown", key])
+
+    def test_expired_boot_registers_recovery(self):
+        self.expired_boot(False)
+
+    def test_expired_boot_cannot_register_for_another_holder(self):
+        self.expired_boot(True)
+
+    def test_unreachable_second_boot_preserves_cleanup_of_first(self):
+        s = self.s
+        first, second = "emulator-5554", "emulator-5556"
+        s.save(self.holder, dict(self.initial, watched={first: "old"}))
+        s.sp = fake_driver()
+        def fail(*args):
+            args[-2]()
+            args[-1](None)
+            raise OSError("boot failed")
+        s.shutdown = self.shutdown
+        with patch.object(s, "launch", side_effect=fail), \
+                patch.object(s, "android_launch", side_effect=OSError("offline")), \
+                self.assertRaises(OSError):
+            s.manual("boot", "android", self.record, second, "Test", "platform")
+        data = s.json.loads(self.record.read_text())
+        held = s.json.loads(self.holder.read_text())
+        self.assertTrue(s.matches_watch(held, data))
+        self.assertIn("pending", data["proof"][second])
+        s.sp.run.assert_not_called()
+        s.shutdown = Mock()
+        s.manual("off", "android", self.record, first, "", "platform")
+        self.assertEqual(s.shutdown.call_args.args[:3], ("android", first, "old"))
+        self.assertEqual(s.json.loads(self.record.read_text())["devices"], [second])
+        # A replacement serial must not receive the old shutdown.
+        s.shutdown = self.shutdown
+        with patch.object(s, "android_launch", return_value={"tag": "replacement"}):
+            s.manual("off", "android", self.record, second, "", "platform")
+        s.sp.run.assert_not_called()
+        self.assertFalse(self.record.exists())
+
+    def test_watch_retries_offline_launch_without_repeating_first_stop(self):
+        s = self.s
+        first, second = "emulator-5554", "emulator-5556"
+        s.save(self.holder, dict(self.initial, watched={first: "old"}))
+        s.sp = fake_driver()
+        def fail(*args):
+            args[-2]()
+            args[-1](None)
+            raise OSError("boot failed")
+        s.shutdown.side_effect = OSError("offline")
+        with patch.object(s, "launch", side_effect=fail), self.assertRaises(OSError):
+            s.manual("boot", "android", self.record, second, "Test", "platform")
+        self.expected = s.sp.Popen.call_args.args[0][-1]
+        self.token = s.sp.Popen.return_value.stdin.write.call_args.args[0]
+        self.now = 13
+        s.shutdown.reset_mock()
+        s.shutdown.side_effect = [None, OSError("offline"), None]
+        self.assertEqual(self.watch(), 0)
+        self.assertEqual([call.args[1] for call in s.shutdown.call_args_list], [first, second, second])
+        self.assertFalse(self.record.exists())
 
     def test_watch_registration_failure_restores_previous_launch_and_watcher(self):
         s = self.s
@@ -1825,7 +2006,8 @@ test -f android.lock/holder && test ! -d android.lock.taking
         s.save(holder, self.initial)
         record = s.home / "ios.booted.test"
         a, b = [str(uuid.UUID(int=i)) for i in (1, 2)]
-        inventory = {k: ("runtime", dict(name=k, state="Booted", lastBootedAt="stamp"))
+        s.boot_tag = lambda device: "tag-" + device
+        inventory = {k: ("runtime", dict(udid=k, name=k, state="Booted", lastBootedAt="stamp"))
                      for k in (a, b)}
         data = s.json.loads(self.record.read_text())
         data.update(devices=[a, b], proof={k: s.ios_identity(v) for k, v in inventory.items()})
