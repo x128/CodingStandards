@@ -1,0 +1,845 @@
+"""Test the repeat plan without executing a project's builds or a full gate."""
+import os
+import sys
+import threading
+import runpy
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+CHECK = Path(__file__).with_name('whole-way.py').resolve()
+ways = runpy.run_path(str(CHECK))
+SOURCE = CHECK.read_text()
+
+
+class SharedSlots(unittest.TestCase):
+    def test_waiting_for_identical_work_needs_no_slot(self):
+        run = runpy.run_path(str(CHECK.parents[1] / "templates/review/lib/selftest_groups.py"))["run"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            record = root / "setup-key"
+            stop = threading.Event()
+            def finish_elsewhere(_):
+                record.write_bytes(b"key")
+            with patch.dict(run.__globals__, {"prepare": lambda *_: "test",
+                                              "fingerprint": lambda *_: "key", "STOP": stop}), \
+                    patch("fcntl.flock", side_effect=[BlockingIOError(), None, None]), \
+                    patch.object(stop, "wait", side_effect=finish_elsewhere):
+                for _ in range(2):
+                    self.assertTrue(run("setup", root, root, "", self.fail))
+
+
+class Repeat(unittest.TestCase):
+    def plan(self, old, new):
+        with tempfile.TemporaryDirectory() as tmp:
+            before, after = Path(tmp)/'old.py', Path(tmp)/'new.py'
+            before.write_text(old)
+            after.write_text(new)
+            return ways['changed_ways'](str(before), str(after), ways['WAYS'])
+
+    def test_process_effects_in_either_version_need_full_pass(self):
+        for effect in ('os.environ.update(PATH="")', 'os.chdir("/")', 'sys.path.clear()',
+                       'Path("shared").touch()', 'p = Path("file"); p.write_text("changed")',
+                       'open(0).close()', 'handle = 1; open(handle).close()',
+                       'open("shared", "a")', 'Path("file").parents[0].mkdir()'):
+            header = "def failed_qa(world):"
+            new = SOURCE.replace(header, header + "\n    " + effect)
+            self.assertIsNone(self.plan(SOURCE, new))
+            self.assertIsNone(self.plan(new, SOURCE))
+
+    def test_read_only_file_discovery_keeps_text_checks_local(self):
+        header = "def texts_name_what_is_there(world):"
+        new = SOURCE.replace(header, header + "\n    print(1)")
+        self.assertEqual(self.plan(SOURCE, new), ['the texts name what is there'])
+
+    def test_real_source_checks_record_activity(self):
+        for name in ways["SHELL_PROBES"] | ways["TEXT_PROBES"]:
+            option = "--shell-probe" if name in ways["SHELL_PROBES"] else "--text-probe"
+            command = [sys.executable, str(CHECK), "--standards", str(CHECK.parents[1]), option, name]
+            self.assertEqual(ways["run_candidate"](command, [name]), 0, name)
+
+    def test_deferred_callback_is_not_a_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, "checker.py")
+            name = ways["TEXT_WAY"]
+            Path(tmp, "input.md").write_text("ok")
+            script.write_text(f"""from pathlib import Path
+def check():
+    assert Path(__file__).with_name("input.md").read_text() == "ok"
+    return (x for x in range(1))
+WAYS = {{"{name}": check}}
+def halved(): return []
+def main(): WAYS["{name}"]()
+if __name__ == "__main__": main()
+""")
+            self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], [name]), 1)
+
+    def test_indirect_shared_writes_need_full_pass(self):
+        for statement in ('setattr(World, "qa", None)', 'delattr(World, "qa")',
+                          'type.__setattr__(World, "qa", None)', 'subprocess.os.environ.clear()',
+                          'shlex.os.environ.clear()', 'ast.sys.path.clear()'):
+            header = "def failed_qa(world):"
+            new = SOURCE.replace(header, header + "\n    " + statement)
+            self.assertIsNone(self.plan(SOURCE, new))
+            self.assertIsNone(self.plan(new, SOURCE))
+
+    def test_callback_that_does_no_work_is_not_a_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, "checker.py")
+            for name in ("records stay", "the texts name what is there"):
+                script.write_text(f'WAYS = {{"{name}": lambda: None}}\ndef halved(): return []\n'
+                                  f'def main(): WAYS["{name}"]()\n'
+                                  'if __name__ == "__main__": main()\n')
+                self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], [name]), 1)
+
+    def test_transitive_writer_requires_full_pass(self):
+        old = SOURCE.replace("def records_stay(world):", """def reset():
+    global stopped
+    stopped = None
+
+def helper():
+    reset()
+
+def records_stay(world):""")
+        new = old.replace("def records_stay(world):", "def records_stay(world):\n    helper()")
+        self.assertIsNone(self.plan(old, new))
+        self.assertIsNone(self.plan(new, old))
+
+    def test_global_writer_needs_full_pass(self):
+        new = SOURCE.replace("def failed_qa(world):",
+                             "def failed_qa(world):\n    global goes\n    goes = None")
+        self.assertIsNone(self.plan(SOURCE, new))
+
+    def test_mutating_shared_table_needs_full_pass(self):
+        new = SOURCE.replace("def records_stay(world):",
+                             "def records_stay(world):\n    ACTS.update(edit=None)")
+        self.assertIsNone(self.plan(SOURCE, new))
+
+    def test_mutating_literal_dictionary_needs_full_pass(self):
+        new = SOURCE.replace("def records_stay(world):",
+                             "def records_stay(world):\n    SETTINGS.clear()")
+        self.assertIsNone(self.plan(SOURCE, new))
+        self.assertIsNone(self.plan(new, SOURCE))
+
+    def test_missing_stop_postcondition_is_observed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, "checker.py")
+            step = Path(tmp, "step.sh")
+            step.write_text("#!/bin/sh\nexit 0\n")
+            step.chmod(0o700)
+            script.write_text("""from types import SimpleNamespace
+from pathlib import Path
+import subprocess
+world = SimpleNamespace(merged_files=lambda: {})
+def goes(step, result):
+    assert result[0] == 0
+def merge(world):
+    done = subprocess.run([str(Path(__file__).with_name("step.sh"))], check=True)
+    goes("script", (done.returncode, ""))
+    world.merged_files = lambda: {"extra": "file"}
+WAYS = {"stops: test": merge}
+def halved(*args): return []
+def main(): WAYS["stops: test"](world)
+if __name__ == "__main__": main()
+""")
+            self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], ["stops: test"]), 1)
+
+    def test_file_list_must_reach_callback_intact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, "checker.py")
+            from types import SimpleNamespace
+            required = ways["every_file"](SimpleNamespace(shell=lambda _: ""))
+            for generated, work, execute, expected in (
+                    (required, "items", True, 0), (required, "items", False, 1),
+                    (required, "[]", True, 1), (required, "items[:1]", True, 1),
+                    (required[:1], "items", True, 1)):
+                script.write_text(f"""from types import SimpleNamespace
+WAYS = {{}}
+def every_file(world): return {generated!r}
+def files_way(root, folder, work):
+    merged = {{}}
+    world = SimpleNamespace(tree=lambda: dict(work), merged_files=lambda: merged, git=lambda *_: "")
+    return world, lambda: merged.update(work)
+def halved(root, folder, work):
+    if {execute}: files_way(root, folder, work)[1]()
+    return []
+def main():
+    items = every_file(SimpleNamespace(shell=lambda _: ""))
+    halved(".", ".", {work})
+if __name__ == "__main__": main()
+""")
+                self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], ["files"]), expected)
+            marker = Path(tmp, "isolated")
+            script.write_text(f"""from types import SimpleNamespace
+from pathlib import Path
+WAYS = {{}}
+def every_file(world): return {required!r}
+def halved(root, folder, work):
+    if len(work) > 1: return halved(root, folder, work[:1])
+    Path({str(marker)!r}).write_text("isolated")
+    return ["bad file"]
+def main():
+    halved(".", ".", every_file(SimpleNamespace(shell=lambda _: "")))
+if __name__ == "__main__": main()
+""")
+            self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], ["files"]), 1)
+            self.assertTrue(marker.exists())
+
+    def test_opaque_helper_can_share_state_across_scenarios(self):
+        old = SOURCE.replace("def no_review(world):", """def share(state=[]):
+    state.append(1)
+    return len(state)
+
+def no_review(world):""").replace("def failed_qa(world):",
+                                    "def failed_qa(world):\n    assert share() == 1")
+        new = old.replace("def no_review(world):", "def no_review(world):\n    share()")
+        self.assertIsNone(self.plan(old, new))
+        self.assertIsNone(self.plan(new, old))
+
+    def test_scenario_command_can_affect_other_workers(self):
+        intro = "def failed_qa(world):"
+        changed = SOURCE.replace(intro, intro + '\n    world.shell("touch /tmp/shared-marker")')
+        self.assertIsNone(self.plan(SOURCE, changed))
+        self.assertIsNone(self.plan(changed, SOURCE))
+
+    def test_unchanged_caller_can_publish_a_changed_value(self):
+        old = SOURCE.replace("def failed_qa(world):", """def instruction():
+    return "true"
+
+def failed_qa(world):
+    world.shell(instruction())""")
+        new = old.replace('return "true"', 'return "touch /tmp/shared-marker"')
+        self.assertIsNone(self.plan(old, new))
+        self.assertIsNone(self.plan(new, old))
+
+    def test_second_landing_must_reach_the_final_helper(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, "checker.py")
+            step = Path(tmp, "land.sh")
+            step.write_text("#!/bin/sh\nexit 0\n")
+            step.chmod(0o700)
+            script.write_text(f"""import subprocess
+def goes(step, result): assert result[0] == 0
+def again(world):
+    done = subprocess.run([{str(step)!r}])
+    goes("the landing", (done.returncode, ""))
+    goes("the check of the work", (0, ""))
+WAYS = {{"a second landing": again}}
+def halved(): return []
+def main(): WAYS["a second landing"](None)
+if __name__ == "__main__": main()
+""")
+            self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], ["a second landing"]), 1)
+
+            script.write_text(script.read_text().replace("WAYS =", """    whole(world)
+def whole(world): pass
+WAYS ="""))
+            self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], ["a second landing"]), 1)
+
+    def test_partial_nested_scenario_is_not_a_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, "checker.py")
+            step = Path(tmp, "step.sh")
+            step.write_text("#!/bin/sh\nexit 0\n")
+            step.chmod(0o700)
+            script.write_text(f"""import subprocess
+def goes(step, result): assert result[0] == 0
+def level():
+    def way(world):
+        done = subprocess.run([{str(step)!r}])
+        goes("the landing", (done.returncode, ""))
+    return way
+WAYS = {{"the level pr": level()}}
+def halved(): return []
+def main(): WAYS["the level pr"](None)
+if __name__ == "__main__": main()
+""")
+            self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], ["the level pr"]), 1)
+
+            # The original factory has a legitimate early return for the off mode.
+            # Exercise both paths without invoking a project or a remote.
+            factory = SOURCE[SOURCE.index("def level("):SOURCE.index("STOP_EXCLUDED =")]
+            script.write_text(f"""import subprocess
+from unittest.mock import Mock
+def goes(step, result): assert result[0] == 0
+NAMES = ("a", "b", "c")
+{factory}
+world = Mock(remote_branch="origin/main")
+world.git.return_value = "same"
+world.tree.side_effect = lambda: {{"PLAN.md": "plan"}}
+world.files.return_value = {{}}
+def run(*args):
+    return subprocess.run([{str(step)!r}]).returncode, ""
+world.land = world.check_work = world.step = run
+WAYS = {{"the level pr": level("pr"), "the level off": level("off")}}
+def halved(): return []
+def main():
+    for check in WAYS.values(): check(world)
+if __name__ == "__main__": main()
+""")
+            self.assertEqual(ways["run_candidate"]([sys.executable, str(script)],
+                                                   ["the level off", "the level pr"]), 0)
+
+            script.write_text(script.read_text().replace('level("pr")', 'level("off")'))
+            self.assertEqual(ways["run_candidate"]([sys.executable, str(script)],
+                                                   ["the level off", "the level pr"]), 1)
+
+    def test_isolated_function(self):
+        new = SOURCE.replace('def failed_qa(world):', 'def failed_qa(world):\n    raise Broken("new")')
+        self.assertEqual(self.plan(SOURCE, new), ['stops: failed /qa'])
+
+    def test_shared_helper(self):
+        new = SOURCE.replace('def to_merge(world):', 'def to_merge(world):\n    print(1)')
+        expected = ["stops: another task's file", "stops: a red check", "stops: a red test",
+                    "stops: not what was asked"]
+        self.assertEqual(self.plan(SOURCE, new), expected)
+
+    def test_new_literal_table_and_reader_only_repeat_their_scenario(self):
+        old = SOURCE
+        candidate = old.replace('def command_spans(text):',
+                                'NEW_OPTIONS = {"a": ("b",)}\ndef command_spans(text):')
+        candidate = candidate.replace('SHARED_ARGUMENTS.items()', 'NEW_OPTIONS.items()')
+        self.assertEqual(self.plan(old, candidate), ['the texts name what is there'])
+
+    def test_indirect_call(self):
+        new = SOURCE.replace('def command_spans(text):', 'def command_spans(text):\n    print(1)')
+        self.assertEqual(self.plan(SOURCE, new), ['the texts name what is there'])
+
+    def test_dynamic_lookup_forces_full_repeat(self):
+        old = SOURCE.replace('def no_review(world):',
+                             'def no_review(world):\n    globals()["to_merge"](world)')
+        new = old.replace('def failed_qa(world):', 'def failed_qa(world):\n    print(1)')
+        new = new.replace('def to_merge(world):', 'def to_merge(world):\n    raise Broken("changed")')
+        self.assertIsNone(self.plan(old, new))
+
+    def test_module_lookup_forces_full_repeat(self):
+        old = SOURCE.replace('def no_review(world):',
+                             'def no_review(world):\n    getattr(sys.modules.get(__name__), "to_merge")(world)')
+        new = old.replace('def failed_qa(world):', 'def failed_qa(world):\n    print(1)')
+        new = new.replace('def to_merge(world):', 'def to_merge(world):\n    raise Broken("changed")')
+        self.assertIsNone(self.plan(old, new))
+
+    def test_registry_dispatch_forces_full_repeat(self):
+        old = SOURCE.replace('def no_review(world):',
+                             'def no_review(world):\n    WAYS["stops: failed /qa"](world)')
+        new = old.replace('def failed_qa(world):', 'def failed_qa(world):\n    print(1)')
+        self.assertIsNone(self.plan(old, new))
+
+    def test_partial_scenario_cannot_supply_a_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, "checker.py")
+            step = Path(tmp, "land.sh")
+            step.write_text("#!/bin/sh\nexit 0\n")
+            step.chmod(0o700)
+            script.write_text(f"""import subprocess
+def goes(step, result): assert result[0] == 0
+def check():
+    done = subprocess.run([{str(step)!r}])
+    goes("the landing", (done.returncode, ""))
+    return
+WAYS = {{"records stay": check}}
+def halved(): return []
+def main(): WAYS["records stay"]()
+if __name__ == "__main__": main()
+""")
+            self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], ["records stay"]), 1)
+
+            script.write_text(script.read_text().replace("    return\n", """    goes("the check of the work", (0, ""))
+    goes("the merge", (0, ""))
+"""))
+            self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], ["records stay"]), 1)
+
+    def test_exit_zero_is_not_a_complete_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, "checker.py")
+            step = Path(tmp, "step.sh")
+            step.write_text("#!/bin/sh\nexit 0\n")
+            step.chmod(0o700)
+            for names in ([], ["a"], ["a", "a"], ["a", "b"]):
+                script.write_text("import subprocess\n"
+                                  "def goes(step, result): assert result[0] == 0\n"
+                                  "def check():\n"
+                                  f"    done = subprocess.run([{str(step)!r}])\n"
+                                  "    goes('script', (done.returncode, ''))\n"
+                                  "WAYS = dict(a=check, b=check)\n"
+                                  "def halved(): return []\n"
+                                  "def main():\n"
+                                  "    print('ok    a\\nok    b')\n"
+                                  f"    for name in {names!r}: WAYS[name]()\n"
+                                  "    raise SystemExit(0)\n"
+                                  "if __name__ == '__main__': main()\n")
+                result = ways["run_candidate"]([sys.executable, str(script)], ["a", "b"])
+                self.assertEqual(result, int(names != ["a", "b"]))
+
+            script.write_text(script.read_text().replace("goes('script', (done.returncode, ''))", "pass"))
+            self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], ["a", "b"]), 1)
+
+    def test_failure_line_without_callback_is_not_a_detected_fault(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, "checker.py")
+            script.write_text('WAYS = {"test": lambda: None}\ndef halved(): return []\n'
+                              'def main():\n    print("FAIL  test")\n    raise SystemExit(1)\n'
+                              'if __name__ == "__main__": main()\n')
+            with script.open() as handle:
+                self.assertEqual(ways["run_candidate"]([sys.executable, str(script)],
+                                                       ["test"], handle.fileno()), 1)
+
+    def test_successful_callback_with_fabricated_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, "checker.py")
+            script.write_text('WAYS = {"test": lambda: None}\ndef halved(): return []\n'
+                              'def main():\n    WAYS["test"]()\n    print("FAIL  test")\n    raise SystemExit(1)\n'
+                              'if __name__ == "__main__": main()\n')
+            with script.open() as handle:
+                self.assertEqual(ways["run_candidate"]([sys.executable, str(script)],
+                                                       ["test"], handle.fileno()), 1)
+
+    def test_selective_repeat_preserves_normal_arguments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, "checker.py")
+            script.write_text("""import sys
+class Broken(Exception): pass
+def check():
+    if "--only" not in sys.argv: raise Broken("normal invocation failed")
+WAYS = {"test": check}
+def halved(): return []
+def try_all(root, names, quick):
+    try: WAYS[names[0]]()
+    except Broken: raise SystemExit(1)
+def main(): try_all(".", None, False)
+if __name__ == "__main__": main()
+""")
+            self.assertEqual(ways["run_candidate"]([sys.executable, str(script), "--only", "test"], ["test"]), 1)
+
+    def test_comment_only_change_does_not_repeat_scenarios(self):
+        gate = ways["gate"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tools").mkdir()
+            (root / "templates").symlink_to(CHECK.parents[1] / "templates")
+            for name in ("stand-ins", "check_workers.py", "faults.py"):
+                (root / "tools" / name).symlink_to(CHECK.parent / name)
+            checker = root / "tools/whole-way.py"
+            checker.write_text(SOURCE + "\n# A spelling correction.\n")
+            checker.chmod(CHECK.stat().st_mode)
+            with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=lambda *_: [],
+                            run_candidate=lambda *_: self.fail("duplicate pass")):
+                self.assertFalse(gate(str(root)))
+
+    def test_module_self_reference(self):
+        old = 'import operator\n' + SOURCE.replace('def no_review(world):',
+            'def no_review(world):\n    operator.attrgetter("modules")(sys)[__name__].failed_qa(world)')
+        new = old.replace('def failed_qa(world):', 'def failed_qa(world):\n    print(1)')
+        self.assertIsNone(self.plan(old, new))
+
+    def test_computed_lookup_forces_full_repeat(self):
+        old = SOURCE.replace('def no_review(world):',
+                             'def no_review(world):\n    getattr(getattr(sys, "modules")[__name__], "failed_qa")(world)')
+        new = old.replace('def failed_qa(world):', 'def failed_qa(world):\n    print(1)')
+        self.assertIsNone(self.plan(old, new))
+
+    def test_execution_mode_and_progress_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / 'progress'
+            roots = [Path(tmp) / name for name in ('base', 'candidate')]
+            for root in roots:
+                root.mkdir()
+                (root / 'gh').write_text('stub')
+            def key(result="first"):
+                return ways['progress_for'](directory, roots, result)
+            original = key()
+            self.assertTrue(ways['same'](*roots, 'gh'))
+            path = roots[1] / 'gh'
+            path.chmod(0o755)
+            self.assertFalse(ways['same'](*roots, 'gh'))
+            mode = key()
+            path.write_text('other')
+            self.assertEqual(len({original, mode, key(), key('changed')}), 4)
+
+    def test_imported_alias_requires_full_pass(self):
+        old = SOURCE.replace('def no_review(world):',
+                             'def no_review(world):\n    from __main__ import failed_qa as run\n    run(world)')
+        new = old.replace('def failed_qa(world):', 'def failed_qa(world):\n    print(1)')
+        self.assertIsNone(self.plan(old, new))
+
+    def test_mutation_change_alone_preserves_old_fault(self):
+        gate = ways['gate']
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Keep the actual input trees identical. Vary only the loaded definition.
+            root = CHECK.parents[1]
+            def load(path, module):
+                result = ways["load"](path, module)
+                if module == "its":
+                    result.FAULTS[next(iter(result.FAULTS))] = ("changed",) * 4
+                return result
+            calls = []
+            def prove(root, faults, *args):
+                calls.append(faults)
+                return []
+            with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=prove, load=load):
+                self.assertFalse(gate(str(root)))
+            original, candidate = calls
+            self.assertEqual(len(original), 1)
+            key = next(iter(original))
+            self.assertNotEqual(original[key], candidate[key])
+
+    def test_report_checked_before_work_even_after_a_pass(self):
+        from shutil import copytree, ignore_patterns
+        gate = ways["gate"]
+        with tempfile.TemporaryDirectory() as tmp:
+            cache, progress, root = (Path(tmp, name) for name in ("cache", "progress", "tree"))
+            cache.mkdir()
+            copytree(CHECK.parents[1], root, symlinks=True, ignore=ignore_patterns(".git", "__pycache__"))
+            test = root / "templates/review/lib/selftest.sh"
+            case = sorted(ways["cases_of"](root))[0]
+            test.write_text(test.read_text().replace(case, "renamed case"))
+            reason = case + " — covered under another name"
+            calls = []
+            def run(*args):
+                calls.append("run")
+                return []
+            with patch.dict(gate.__globals__, try_all=run, prove=lambda *_: []):
+                self.assertIn(case, gate(str(root), "missing", progress, cache)[0])
+                self.assertFalse(calls)
+                self.assertFalse(gate(str(root), reason, progress, cache))
+                staged = progress / "verified-inputs"
+                key = staged.read_text()
+                record = cache / ("inputs-" + key)
+                staged.replace(record)
+                self.assertIn(case, gate(str(root), "missing", progress, cache)[0])
+                self.assertFalse(gate(str(root), reason + " revised", progress, cache))
+                self.assertEqual(calls, ["run"])
+                record.write_text("partial")
+                self.assertFalse(gate(str(root), reason, progress, cache))
+                record.write_text(key)
+                test.write_text(test.read_text() + "\n# another revision\n")
+                self.assertFalse(gate(str(root), reason, progress, cache))
+                self.assertEqual(len(calls), 3)
+
+    def test_update_dependency_requires_previous_probe_until_verified(self):
+        from shutil import copytree, ignore_patterns
+        gate = ways["gate"]
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp, "cache")
+            cache.mkdir()
+            root = Path(tmp, "candidate")
+            copytree(CHECK.parents[1], root, symlinks=True, ignore=ignore_patterns(".git", "__pycache__"))
+            with (root / "update.sh").open("a") as out:
+                out.write("\n# changed input\n")
+            calls = []
+            def probe(source, faults, *args):
+                calls.append((source, faults))
+                return ["missed"] if Path(source) == CHECK.parents[1] else []
+            with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=probe):
+                self.assertTrue(gate(str(root), fault_cache=cache))
+                self.assertIn("an update of the standards", {f[0] for f in calls[0][1].values()})
+                key = ways["fault_key"](CHECK.parents[1], root / "tools/whole-way.py",
+                                        ways["load"](str(CHECK.with_name("faults.py")), "base").FAULTS)
+                (cache / key).write_text("broken")
+                self.assertTrue(gate(str(root), fault_cache=cache))
+                (cache / key).write_text(key)
+                calls.clear()
+                self.assertFalse(gate(str(root), fault_cache=cache))
+                self.assertEqual([path for path, _ in calls], [str(root)])
+                (root / "tools/check_workers.py").write_text("# changed runner")
+                with patch.dict(gate.__globals__, run_candidate=lambda *_: 0):
+                    self.assertTrue(gate(str(root), fault_cache=cache))
+
+    def test_moving_imports_or_bindings_requires_full_pass(self):
+        new = SOURCE.replace('def failed_qa(world):', 'def failed_qa(world):\n    print(1)')
+        for line in ('import shlex', 'import os'):
+            moved = new.replace(line + '\n', '', 1) + '\n' + line + '\n'
+            self.assertIsNone(self.plan(SOURCE, moved))
+        reordered = new.replace('import ast\nimport shlex', 'import shlex\nimport ast')
+        self.assertIsNone(self.plan(SOURCE, reordered))
+
+    def test_shared_or_unknown(self):
+        for old, replacement in [
+            ('class World:', 'class World:\n    version = 2'),
+            ('def main():', 'def main():\n    print(1)'),
+            ('def try_way(', '@decorator\ndef try_way('),
+            ('def try_all(', 'def other('),
+            ('def finding(threshold, level):', 'def finding(threshold, level):\n    print(1)'),
+            ('def try_way(standards, folder, name):', 'def try_way(standards, folder, name):\n    print(1)'),
+            ('"stops: failed /qa": failed_qa', '"stops: failed /qa": no_review'),
+        ]:
+            with self.subTest(old=old):
+                self.assertIn(old, SOURCE)
+                self.assertIsNone(self.plan(SOURCE, SOURCE.replace(old, replacement)))
+
+    def test_same_name_changed_callback_is_not_a_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'tools').mkdir()
+            (root/'tools/whole-way.py').write_text(SOURCE.replace(
+                'def failed_qa(world):', 'def failed_qa(world):\n    raise Broken("new")'))
+            (root/'tools/stand-ins').symlink_to(CHECK.parent/'stand-ins')
+            (root/'tools/check_workers.py').symlink_to(CHECK.with_name('check_workers.py'))
+            (root/'tools/faults.py').symlink_to(CHECK.with_name('faults.py'))
+            (root/'templates').symlink_to(CHECK.parents[1]/'templates')
+            gate = ways['gate']
+            from unittest.mock import Mock
+            cmd = Mock()
+            with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=lambda *_: self.fail()), \
+                    patch.dict(gate.__globals__, run_candidate=cmd):
+                cmd.return_value = 1
+                self.assertTrue(gate(str(root)))
+                self.assertEqual(cmd.call_count, 1)
+                self.assertEqual(cmd.call_args.args[0][-2:], ['--only', 'stops: failed /qa'])
+
+
+    def test_multiple_changes_run_together(self):
+        names = ["stops: a red check", "stops: a red test"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'tools').mkdir()
+            source = SOURCE
+            for fn in ('red_gate', 'red_test'):
+                header = f'def {fn}(world):'
+                source = source.replace(header, header + '\n    print(1)')
+            (root / 'tools/whole-way.py').write_text(source)
+            for name in ('stand-ins', 'check_workers.py', 'faults.py'):
+                (root / 'tools' / name).symlink_to(CHECK.parent / name)
+            (root / 'templates').symlink_to(CHECK.parents[1] / 'templates')
+            gate = ways['gate']
+            from unittest.mock import Mock
+            cmd = Mock()
+            with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=lambda *_: []), \
+                    patch.dict(gate.__globals__, run_candidate=cmd):
+                cmd.return_value = 0
+                self.assertFalse(gate(str(root)))
+                self.assertEqual(cmd.call_count, 1)
+                self.assertEqual(cmd.call_args.args[0][4:], ['--only', names[0], '--only', names[1]])
+            main = ways['main']
+            with patch.dict(main.__globals__, try_all=lambda _, selected, quick: self.assertEqual(
+                    selected, names) or []), patch('sys.argv', cmd.call_args.args[0][1:]):
+                with self.assertRaises(SystemExit) as result:
+                    main()
+                self.assertEqual(result.exception.code, 0)
+
+
+class Mutation(unittest.TestCase):
+    def test_failed_clean_scenario_cannot_detect_two_faults(self):
+        prove = ways["prove"]
+        faults = {key: ("a second landing", "sample.sh", "ok", key) for key in ("a", "b")}
+        with patch.dict(prove.__globals__, run_candidate=lambda cmd, names: seen.append(names) or 1):
+            seen = []
+            self.assertEqual(prove(".", faults), ["a", "b"])
+            self.assertEqual(seen, [["a second landing"]])
+
+    def test_opening_a_document_is_not_validation(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):
+            root = Path(tmp)
+            lib = root / "templates/review/lib"
+            lib.mkdir(parents=True)
+            (root / "AGENTS.md").write_text("Run `sample.sh --check`")
+            (lib / "sample.sh").write_text("case $1 in --check) ;; esac")
+            checker = root / "reader.py"
+            header = "def texts_name_what_is_there(world):"
+            checker.write_text(SOURCE.replace(header, header + """
+    Path(world.lib).parents[2].joinpath("AGENTS.md").read_text()
+    return"""))
+            issue = {"missing": (ways["TEXT_WAY"], "sample.sh", "--check", "--other")}
+            self.assertEqual(ways["prove"](tmp, issue, str(checker), shared=set()), ["missing"])
+
+    def test_unrelated_failure_cannot_detect_a_mutation(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):
+            root = Path(tmp)
+            lib = root / "templates/review/lib"
+            lib.mkdir(parents=True)
+            (root / "AGENTS.md").write_text("Run `sample.sh --check`")
+            (lib / "sample.sh").write_text("case $1 in --check) ;; esac")
+            checker = root / "reader.py"
+            header = "def texts_name_what_is_there(world):"
+            checker.write_text(SOURCE.replace(header, header + """
+    Path(world.lib).parents[2].joinpath("AGENTS.md").read_text()
+    raise Broken("unrelated")"""))
+            issue = {"missing": (ways["TEXT_WAY"], "sample.sh", "--check", "--other")}
+            self.assertEqual(ways["prove"](tmp, issue, str(checker), shared=set()), ["missing"])
+
+            checker.write_text(SOURCE.replace(header, header + """
+    Path(world.lib, "sample.sh").read_text()
+    raise Broken("sample.sh: unrelated")"""))
+            self.assertEqual(ways["prove"](tmp, issue, str(checker), shared=set()), ["missing"])
+
+    def test_reference_probe_compares_documents_and_scripts(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):
+            root = Path(tmp)
+            lib = root / "templates/review/lib"
+            lib.mkdir(parents=True)
+            (root / "AGENTS.md").write_text("Run `sample.sh --check`")
+            (lib / "sample.sh").write_text("case $1 in --check) ;; esac")
+            shared = set()
+            faults = {"example": (ways["TEXT_WAY"], "sample.sh", "--check", "--check-long")}
+            with patch("subprocess.run", wraps=subprocess.run) as called:
+                self.assertEqual(ways["prove"](tmp, faults, shared=shared), [])
+                (root / "README.md").write_text("outside agent texts")
+                self.assertEqual(ways["prove"](tmp, faults, shared=shared), [])
+                self.assertEqual(called.call_count, 1)
+                (root / "AGENTS.md").write_text("No command")
+                self.assertEqual(ways["prove"](tmp, faults, shared=shared), ["example"])
+                self.assertEqual(called.call_count, 2)
+
+
+    def test_only_identical_detected_mutations_are_shared(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):
+            root = Path(tmp)
+            lib = root / "templates/review/lib"
+            lib.mkdir(parents=True)
+            (root / "update.sh").write_text("true")
+            (lib / "sample.sh").write_text("echo ok")
+            way = "one source of names"
+            shared = set()
+
+            def run(bad):
+                faults = {"example": (way, "sample.sh", "echo ok", bad)}
+                return ways["prove"](tmp, faults, shared=shared, changed_probes=ways["TEXT_PROBES"])
+
+            with patch("subprocess.run", wraps=subprocess.run) as called:
+                self.assertEqual(run("git diff --name-only"), [])
+                (root / "README.md").write_text("outside the probe")
+                (lib / "common.sh").write_text("not read by this check")
+                (lib / "selftest.sh").write_text("not read either")
+                self.assertEqual(run("git diff --name-only"), [])
+                self.assertEqual(called.call_count, 1)
+                (root / "update.sh").write_text("echo changed")
+                self.assertEqual(run("git diff --name-only"), [])
+                self.assertEqual(called.call_count, 2)
+                self.assertEqual(run("true"), ["example"])
+                self.assertEqual(run("true"), ["example"])
+                self.assertEqual(called.call_count, 4)
+
+
+class Resume(unittest.TestCase):
+    def test_only_completed_scenarios_survive_interruption(self):
+        run = ways["try_all"]
+        calls = []
+        def execute(root, folder, name):
+            calls.append(name)
+            if calls == ["a", "b"]:
+                raise InterruptedError
+            return []
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp), \
+                patch.dict(run.__globals__, WAYS={"a": None, "b": None}, try_way=execute), \
+                patch("os.cpu_count", return_value=1):
+            progress = Path(tmp) / "same.partial"
+            with self.assertRaises(InterruptedError):
+                run(tmp, ["a", "b"], progress=progress)
+            self.assertEqual(run(tmp, ["a", "b"], progress=progress), [])
+            self.assertEqual(calls, ["a", "b", "b"])
+            self.assertEqual(run(tmp, ["a", "b"], progress=Path(tmp) / "new.partial"), [])
+            self.assertEqual(calls[-2:], ["a", "b"])
+
+    def test_corrupt_misplaced_and_failed_results_never_pass(self):
+        checked = ways["checked"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'first.partial'
+            args = root, "base faults", "same name"
+            self.assertEqual(checked(*args, lambda: "missed", None), "missed")
+            self.assertIsNone(checked(*args, lambda: None, None))
+            self.assertIsNone(checked(*args, lambda: self.fail("duplicate"), None))
+            record, = root.iterdir()
+            other = Path(tmp) / 'other.partial'
+            other.mkdir()
+            (other / record.name).write_bytes(record.read_bytes())
+            self.assertEqual(checked(other, *args[1:], lambda: "missed", None), "missed")
+            self.assertEqual(checked(root, "candidate faults", args[2], lambda: "new", None), "new")
+            record.write_bytes(record.read_bytes()[:-1])
+            self.assertEqual(checked(*args, lambda: "damaged", None), "damaged")
+
+
+    def test_stack_reuses_only_exact_inputs_and_drops_dirty_progress(self):
+        import stack
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report = root / 'report'
+            report.write_text("pass")
+            attempts = []
+            dirty = False
+
+            def output(*args):
+                if args[1] == "status":
+                    return "dirty" if dirty else ""
+                if args[1] == "rev-parse":
+                    return "." if args[-1] == "--git-common-dir" else args[-1]
+                return "version"
+
+            def launch(command, **kwargs):
+                if command[0] == "tar":
+                    return
+                folder = command[command.index("--progress") + 1]
+                attempts.append(folder)
+                folder.mkdir(exist_ok=True)
+                for name in ("candidate-faults", "verified-inputs"):
+                    (folder / name).write_text(str(len(attempts)) * 64)
+                if len(attempts) == 1:
+                    raise InterruptedError
+                if len(attempts) == 5:
+                    nonlocal dirty
+                    dirty = True
+
+            with patch.object(stack, "ROOT", root), patch.object(stack, "output", output), \
+                    patch("platform.platform", return_value="test"), \
+                    patch("subprocess.check_output", return_value=b""), \
+                    patch("subprocess.run", side_effect=launch):
+                with self.assertRaises(InterruptedError):
+                    stack.gate("tip", report)
+                self.assertTrue(attempts[0].is_dir())
+                self.assertFalse(list(root.glob("stack-gates/faults-*/*")))
+                stack.gate("tip", report)
+                stack.gate("tip", report)
+                self.assertEqual(len(attempts), 2)
+                self.assertEqual(attempts[0], attempts[1])
+                self.assertFalse(attempts[0].exists())
+                stack.gate("other", report)
+                report.write_text("different report")
+                stack.gate("other", report)
+                with patch.dict(os.environ, LANG="synthetic-locale"), self.assertRaises(SystemExit):
+                    stack.gate("other", report)
+                self.assertEqual(len(set(attempts)), 4)
+                self.assertFalse(attempts[-1].exists())
+                self.assertEqual({p.name for p in root.glob("stack-gates/faults-*/*")},
+                                 {prefix + digit * 64 for prefix in ("", "inputs-")
+                                  for digit in "234"})
+
+
+class SharedLimit(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = patch.dict(os.environ, HOME=tmp.name)
+        home.start()
+        self.addCleanup(home.stop)
+        self.pool = ways["check_workers"]()
+        self.pool["capacity"].__globals__["capacity"] = lambda: 1
+
+    def test_limit_across_copies_and_interruption(self):
+        other = ways["check_workers"]()
+        other["capacity"].__globals__["capacity"] = lambda: 1
+        stop = threading.Event()
+        with patch.object(stop, "wait", side_effect=lambda _: stop.set()):
+            with self.assertRaises(KeyboardInterrupt):
+                with self.pool["worker"]():
+                    with other["worker"](stop) as slot:
+                        self.assertIsNone(slot)
+                    self.assertTrue(stop.is_set())
+                    raise KeyboardInterrupt
+            stop.clear()
+            with other["worker"](stop) as slot:
+                self.assertIsNotNone(slot)
+
+    def test_probe_needs_open_slot(self):
+        with self.pool["worker"]() as slot:
+            with patch.dict(os.environ, STANDARDS_PROBE_FD=str(slot.fileno())):
+                self.assertTrue(self.pool["inherited"]())
+            with patch.dict(os.environ, STANDARDS_PROBE_FD="0"):
+                self.assertFalse(self.pool["inherited"]())
+
+
+if __name__ == '__main__':
+    unittest.main()

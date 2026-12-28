@@ -1,0 +1,285 @@
+"""Select candidate scenarios only when their dependencies are statically recoverable."""
+import ast
+import copy
+import sys
+import symtable
+
+
+def changed_ways(previous, candidate, ways):
+    """Repeat only isolated scenario bodies and their callers. None means the full second pass."""
+    def names(node):
+        return {part.id for part in ast.walk(node) if isinstance(part, ast.Name)} | {
+            part.attr for part in ast.walk(node) if isinstance(part, ast.Attribute)}
+
+    def split(path):
+        with open(path, encoding="utf-8") as file:
+            module = ast.parse(file.read(), path)
+        if any(isinstance(item, ast.Constant) and item.value == "__main__"
+               for statement in module.body if not isinstance(statement, ast.If)
+               for item in ast.walk(statement)):
+            return None
+        # Indirect lookup can hide a second caller of a changed helper.
+        if names(module) & {"globals", "locals", "vars", "eval", "exec", "__import__",
+                            "setattr", "delattr"}:
+            return None
+        # A computed attribute can resolve a scenario or helper by name. Allow only
+        # static metadata reads used by the parser and the checker itself.
+        metadata = {node.func for node in ast.walk(module)
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id == "getattr" and len(node.args) >= 2
+                    and isinstance(node.args[1], ast.Constant)
+                    and node.args[1].value in {"attr", "SHELL_PROBES"}}
+        for node in ast.walk(module):
+            if isinstance(node, ast.Name) and node.id == "getattr" and node not in metadata:
+                return None
+            if isinstance(node, (ast.ImportFrom, ast.Import)):
+                # Only direct module-level standard library imports have known bindings.
+                modules = ([node.module] if isinstance(node, ast.ImportFrom)
+                           else [alias.name for alias in node.names])
+                if node not in module.body or any(
+                        not name or name.split(".")[0] not in getattr(sys, "stdlib_module_names", ())
+                        or name == "__main__" for name in modules):
+                    return None
+                if isinstance(node, ast.ImportFrom) and (node.level or node.module == "sys"):
+                    return None
+            if isinstance(node, ast.Attribute):
+                if node.attr.startswith("__") or node.attr in {
+                        "f_globals", "import_module", "getmodule", "_getframe", "currentframe"}:
+                    return None
+                if node.attr in {"modules", "attrgetter", "methodcaller"}:
+                    return None
+        # Module self-reference lets a scenario dispatch by a computed name.
+        if any("__name__" in {node.id for node in ast.walk(part) if isinstance(node, ast.Name)}
+               for part in module.body if not isinstance(part, ast.If)):
+            return None
+        functions, imports, shared, order = {}, set(), [], []
+        # Preserve execution order, including the position of declarations relative to
+        # registry construction and main(). Only the import preamble may gain imports.
+        preamble = True
+        for index, part in enumerate(module.body):
+            if index and not isinstance(part, (ast.Import, ast.ImportFrom)):
+                preamble = False
+            if isinstance(part, ast.If) and part is not module.body[-1]:
+                return None
+            if isinstance(part, ast.FunctionDef) and not (part.decorator_list or part.returns
+                    or part.args.defaults or part.args.kwonlyargs or getattr(part, "type_params", ())
+                    or any(arg.annotation for arg in ast.walk(part.args) if isinstance(arg, ast.arg))):
+                if part.name in functions:
+                    return None
+                functions[part.name] = part
+                order.append(("binding", part.name))
+            elif (isinstance(part, ast.Assign) and len(part.targets) == 1
+                  and isinstance(part.targets[0], ast.Name) and isinstance(part.value, ast.Dict)
+                  and all(isinstance(item, (ast.Dict, ast.Tuple, ast.Constant, ast.Load))
+                          for item in ast.walk(part.value))):
+                key = part.targets[0].id
+                if key in functions:
+                    return None
+                functions[key] = part
+                order.append(("binding", key))
+            elif (isinstance(part, ast.Import) and len(part.names) == 1
+                  and not part.names[0].asname and part.names[0].name in sys.modules
+                  and part.names[0].name in getattr(sys, "stdlib_module_names", ())):
+                if not preamble or part.names[0].name in imports:
+                    return None
+                imports.add(part.names[0].name)
+                order.append(("import", part.names[0].name))
+            else:
+                shared.append(part)
+                order.append(("shared", ast.dump(part)))
+        return functions, imports, shared, order
+
+    old, new = split(previous), split(candidate)
+    if not old or not new:
+        return None
+    left, before, common, original = old
+    right, after, _, current = new
+    if not before <= after:
+        return None
+    existing = set(original)
+    if original != [entry for entry in current if entry[0] == "shared" or entry in existing]:
+        return None
+    changed = {k for k in right if k not in left or ast.dump(left[k]) != ast.dump(right[k])}
+    added = after - before
+    if added & (left.keys() | right.keys()) or not changed:
+        return None
+    # A writer can change the behaviour of readers that never call it.
+    globals_read = {target.id for part in common if isinstance(part, ast.Assign)
+                    and not isinstance(part.value, ast.Constant)
+                    for target in part.targets if isinstance(target, ast.Name)}
+    tables = {key for key, binding in right.items() if isinstance(binding, ast.Assign)}
+    globals_read.update(tables)
+    # Iterating a literal table with immutable entries cannot mutate it.
+    flat = {key for key in tables if not any(isinstance(item, ast.Dict)
+            for value in right[key].value.values for item in ast.walk(value))}
+    # A process-wide change can affect later workers even without a call edge.
+    # Inspect removed effects too. Path calculations do not alter process state.
+    # A new or removed call can activate a previously unused writer. Follow
+    # helpers in both revisions, without treating unchanged helpers as edits.
+    def referenced(scope):
+        refs = {item.get_name() for item in scope.get_symbols()
+                if item.is_global() and item.is_referenced()}
+        for child in scope.get_children():
+            refs.update(referenced(child))
+        return refs
+
+    opaque = {part.name for part in common
+              if isinstance(part, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+    # An empty Exception subclass is only a signal, with no user-defined effects.
+    for part in common:
+        if (isinstance(part, ast.ClassDef) and not part.decorator_list and not part.keywords
+                and len(part.bases) == 1 and getattr(part.bases[0], "id", None) == "Exception"
+                and all(isinstance(n, ast.Pass) or isinstance(n, ast.Expr)
+                        and isinstance(n.value, ast.Constant) for n in part.body)):
+            opaque.discard(part.name)
+    # A caller can pass a changed return value to an otherwise unchanged
+    # command. Include its effects before deciding which scenarios are isolated.
+    edited = changed.copy()
+    changed.update(added)
+    while True:
+        callers = {k for k, fn in right.items() if names(fn) & changed}
+        if callers <= changed:
+            break
+        changed.update(callers)
+    effects = changed - tables - added
+    inspected = {}
+    pending = list(effects)
+    while pending:
+        key = pending.pop()
+        for revision in (left, right):
+            if key not in revision:
+                continue
+            definition = revision[key]
+            if key in changed - edited:
+                # The caller is unchanged. Initial setup before its first use
+                # of the changed value cannot depend on that value. Keep the
+                # entire containing statement (including loops and handlers).
+                start = next((i for i, stmt in enumerate(definition.body)
+                              if not isinstance(stmt, ast.Expr) or names(stmt) & changed
+                              or any(isinstance(n, ast.NamedExpr) for n in ast.walk(stmt))), 0)
+                definition = copy.copy(definition)
+                definition.body = definition.body[start:]
+            inspected[revision[key]] = definition
+            scope = symtable.symtable(ast.unparse(definition), "<scenario>", "exec")
+            refs = referenced(scope)
+            if refs & opaque:
+                return None
+            reached = (refs & revision.keys()) - effects - tables
+            effects.update(reached)
+            pending.extend(reached)
+    # Scenario objects expose commands with effects outside their own worktree.
+    # An indirect reference can escape too. Compare uses in both directions.
+    scenarios = {fn.__name__ for fn in ways.values()}
+    methods = {method.name for cls in common if isinstance(cls, ast.ClassDef)
+               for method in cls.body if isinstance(method, ast.FunctionDef)}
+
+    def interactions(fn):
+        if not fn:
+            return []
+        params = fn.args.posonlyargs + fn.args.args
+        inputs = {arg.arg for arg in params} if fn.name in scenarios else set()
+        return [ast.dump(stmt) for stmt in fn.body if any(
+            (isinstance(n, ast.Name) and n.id in inputs) or
+            (isinstance(n, ast.Attribute) and n.attr in methods) for n in ast.walk(stmt))]
+
+    for key in effects:
+        if interactions(left.get(key)) != interactions(right.get(key)):
+            return None
+        if any(isinstance(n, ast.Attribute) and n.attr in {"shell", "git", "step"}
+               for fn in (left.get(key), right.get(key)) if fn for n in ast.walk(fn)):
+            return None
+    imported = after | {alias.asname or alias.name.split(".")[0]
+                        for part in common if isinstance(part, (ast.Import, ast.ImportFrom))
+                        for alias in part.names}
+    parser_api = {
+        "re": {"M", "S", "escape", "findall", "finditer", "fullmatch", "match", "search",
+               "split", "sub", "subn"},
+        "shlex": {"join", "split"},
+        "ast": {"parse", "walk", "dump"} | {name for name, value in vars(ast).items()
+                                            if isinstance(value, type) and issubclass(value, ast.AST)},
+        "os": {"walk", "listdir", "stat", "getcwd"},
+    }
+    for key in effects:
+        for body in (left.get(key), right[key]):
+            if body is None:
+                continue
+            body = inspected[body]
+            # Imported modules can expose other modules and shared state. Only
+            # direct reads through the parser and path APIs are confined here.
+            # Opening an integer borrows a process descriptor. A new read
+            # must not silently close a stream used by another scenario.
+            reads_in_context = {item.context_expr for item in ast.walk(body)
+                                if isinstance(item, ast.withitem)}
+            permitted = set()
+            for call in ast.walk(body):
+                if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
+                    continue
+                # Only a path converted directly to text cannot escape as a writer.
+                if call.func.id == "str" and len(call.args) == 1:
+                    path = call.args[0]
+                    if (isinstance(path, ast.Subscript) and isinstance(path.value, ast.Attribute)
+                            and path.value.attr == "parents"):
+                        path = path.value.value
+                    if (isinstance(path, ast.Call) and isinstance(path.func, ast.Name)
+                            and path.func.id == "Path"):
+                        permitted.add(path.func)
+                if (call.func.id == "open" and len(call.args) == 1
+                        and call in reads_in_context and isinstance(call.args[0], ast.Name)
+                        and all(k.arg == "encoding" for k in call.keywords)):
+                    permitted.add(call.func)
+            for node in ast.walk(body):
+                if not isinstance(node, ast.Attribute):
+                    continue
+                root = node
+                while isinstance(root, ast.Attribute):
+                    root = root.value
+                if not isinstance(root, ast.Name) or root.id not in imported:
+                    continue
+                if node.value is root and node.attr in parser_api.get(root.id, ()):
+                    permitted.add(root)
+                elif (root.id == "os" and isinstance(node.value, ast.Attribute)
+                      and node.value.value is root and node.value.attr == "path"
+                      and node.attr in {"join", "relpath", "dirname", "basename", "isfile", "exists"}):
+                    permitted.add(root)
+            if any(isinstance(part, ast.Name) and part.id in imported | {"open"} and part not in permitted
+                   for part in ast.walk(body)):
+                return None
+            reads = {call.func.value for call in ast.walk(body)
+                     if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                     and call.func.attr in {"items", "keys", "values"}
+                     and isinstance(call.func.value, ast.Name) and call.func.value.id in flat}
+            for node in ast.walk(body):
+                if isinstance(node, ast.Name) and node.id in globals_read and node not in reads:
+                    return None
+                if isinstance(node, (ast.Global, ast.Nonlocal)):
+                    return None
+                if isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                    return None
+    # A new binding must not shadow a builtin or any global the old code read.
+    introduced = changed - left.keys()
+    if any(introduced & names(node) for node in [*common, *left.values()]):
+        return None
+    # A name reaching setup, the runner, or a factory cannot be isolated by scenario.
+    # Dispatch through a registry or another runner can hide any scenario as a callee.
+    runners = {"main", "try_way", "try_all", "gate", "prove"}
+    if any(names(fn) & (runners | {"WAYS", "SHELL_PROBES"}) for key, fn in right.items()
+           if key not in runners):
+        return None
+    direct = {fn.__name__ for fn in ways.values() if fn.__name__ in left}
+    if changed & {"main", "try_way", "try_all", "halved", "gate", "prove", "broken"}:
+        return None
+    for part in common:
+        if isinstance(part, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "WAYS"
+                                                for t in part.targets):
+            # A bare function value is a direct scenario. Factories and lambdas are shared.
+            if not isinstance(part.value, ast.Dict):
+                return None
+            for value in part.value.values:
+                if isinstance(value, ast.Name) and value.id in direct:
+                    continue
+                if names(value) & changed:
+                    return None
+        elif names(part) & changed:
+            return None
+    selected = [key for key, fn in ways.items() if fn.__name__ in changed]
+    return selected or None

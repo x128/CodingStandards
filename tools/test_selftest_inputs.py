@@ -164,6 +164,10 @@ class Inputs(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.keys()
 
+    @staticmethod
+    def slot(stop):
+        return contextlib.nullcontext(True)
+
     def test_shell_startup_is_private(self):
         self.addCleanup(os.umask, os.umask(0o077))
         startup = self.folder / "startup"
@@ -178,9 +182,9 @@ class Inputs(unittest.TestCase):
         with patch.object(groups, "ROOT", self.tree), contextlib.redirect_stdout(io.StringIO()), \
                 patch.dict(os.environ, BASH_ENV=str(startup), GIT_INDEX_FILE="external",
                            PYTHONPATH="external", UNKEYED="outside"):
-            self.assertTrue(groups.run("tools", self.folder / "first", cache, "same"))
+            self.assertTrue(groups.run("tools", self.folder / "first", cache, "same", self.slot))
             startup.write_text("exit 8\n")
-            self.assertTrue(groups.run("tools", self.folder / "fresh", cache, "different"))
+            self.assertTrue(groups.run("tools", self.folder / "fresh", cache, "different", self.slot))
 
     def test_worker_home(self):
         caller = self.folder / "caller"
@@ -201,7 +205,7 @@ git init -q -b main && git -c user.email=test@example.com -c user.name=test comm
         cache.mkdir()
         with patch.object(groups, "ROOT", self.tree), contextlib.redirect_stdout(io.StringIO()), \
                 patch.dict(os.environ, HOME=str(caller), CLAUDE_CONFIG_DIR=str(external)):
-            self.assertTrue(groups.run("tools", self.folder / "probe", cache, "same"))
+            self.assertTrue(groups.run("tools", self.folder / "probe", cache, "same", self.slot))
         self.assertEqual(config.read_text(), settings)
         self.assertFalse((external / "used").exists())
 
@@ -229,13 +233,18 @@ git init -q -b main && git -c user.email=test@example.com -c user.name=test comm
         def check(expected, environment="first"):
             with tempfile.TemporaryDirectory() as work, patch.object(groups, "ROOT", self.tree), \
                     contextlib.redirect_stdout(io.StringIO()):
+                slots = []
+                def acquire(stop):
+                    slots.append(suite)
+                    return self.slot(stop)
                 for suite in groups.GROUPS:
-                    self.assertTrue(groups.run(suite, Path(work), cache, environment))
+                    self.assertTrue(groups.run(suite, Path(work), cache, environment, acquire))
                     log = Path(work) / (suite + "-work") / "started"
                     if suite in expected:
                         self.assertEqual(log.read_text().splitlines(), ["fixtures", suite, "finish"])
                     else:
                         self.assertFalse(log.exists())
+                self.assertEqual(slots, list(expected))
         check(groups.GROUPS)
         check([])
         source.write_text("revised")

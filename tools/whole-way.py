@@ -20,7 +20,7 @@ every fault of tools/faults.py on the standards as they were, and sees its own o
 change cannot so weaken what judges it, nor drop a case of the self-test in silence, nor may its
 scripts ask the user in more places.
 
-Usage: tools/whole-way.py [--only <way>] [--full] [--quick] [--standards <folder>]
+Usage: tools/whole-way.py [--only <way>]... [--full] [--quick] [--standards <folder>]
        tools/whole-way.py --prove [--standards <folder>]
        tools/whole-way.py --gate <folder of the changed standards> [--result <result.md>]
 Exit: 0 all hold; 1 one does not
@@ -29,11 +29,15 @@ import argparse
 import ast
 import shlex
 import concurrent.futures
+import hashlib
 import importlib.util
+from pathlib import Path
+from types import SimpleNamespace
 import json
 import os
 import re
 import shutil
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -468,10 +472,9 @@ def halved(standards, folder, work, quick=False):
         if len(work) == 1:
             return [(f"{work[0][0]}: {work[0][1]}", str(broken), world.log)]
         middle = len(work) // 2
-        with concurrent.futures.ThreadPoolExecutor(2) as pool:
-            halves = [pool.submit(halved, standards, folder, half)
-                      for half in (work[:middle], work[middle:])]
-        found = [fault for half in halves for fault in half.result()]
+        # Both halves already run inside the files scenario's one worker.
+        found = [fault for half in (work[:middle], work[middle:])
+                 for fault in halved(standards, folder, half)]
         return found or [(f"{len(work)} files together", str(broken), world.log)]
 
 
@@ -755,14 +758,17 @@ def level(name, otherwise=False):
     return way
 
 
+STOP_EXCLUDED = ("common.sh", "task-run.sh", "selftest.sh", "standstill.sh", "update.sh")
+NAMES_EXCLUDED = ("common.sh", "selftest.sh")
+
+
 def every_stop(world):
     """No script may end with an error and no next step: read in the scripts, for the ends no way
     comes to. Each that the loop runs calls names_next_step, and a trap of its own keeps it."""
     for name in [*sorted(os.listdir(world.lib)), "../../../update.sh"]:
         # Read by others, called by none: common.sh and task-run.sh. Not of the loop: its own test,
         # a hook that always ends with 0, and the hand-over to update.sh.
-        if not name.endswith(".sh") or name in ("common.sh", "task-run.sh", "selftest.sh",
-                                                "standstill.sh", "update.sh"):
+        if not name.endswith(".sh") or name in STOP_EXCLUDED:
             continue
         with open(os.path.join(world.lib, name), encoding="utf-8") as file:
             text = file.read()
@@ -778,7 +784,7 @@ def one_source_of_names(world):
     """The names of changed files come from common.sh: a script that asks git itself gets a quoted
     name, or half of a renamed file, where the others do not."""
     for name in [*sorted(os.listdir(world.lib)), "../../../update.sh"]:
-        if not name.endswith(".sh") or name in ("common.sh", "selftest.sh"):
+        if not name.endswith(".sh") or name in NAMES_EXCLUDED:
             continue
         with open(os.path.join(world.lib, name), encoding="utf-8") as file:
             found = re.search(r"\bgit\b[^\n|]*\b(diff(-tree)?\b[^\n|]*--(name-only|name-status|"
@@ -939,16 +945,21 @@ def command_spans(text):
             yield f"{script} {switch}"
 
 
-def texts_name_what_is_there(world):
-    """A command that a text for agents names is there, with the word after it and its options: a
-    text that orders what the script refuses stops the work as a script does."""
-    standards = os.path.join(world.project, "CodingStandards")
+def reference_texts(standards):
     texts = [os.path.join(standards, "AGENTS.md")]
     for folder in ("standards", ".agents/skills", "templates/agents", "templates/review/lib/prompts",
                    "templates/review/lib"):
         for top, _, names in os.walk(os.path.join(standards, folder)):
             texts += [os.path.join(top, name) for name in names if name.endswith(".md")
                       and (folder != "templates/review/lib" or top.endswith("/lib"))]
+    return texts
+
+
+def texts_name_what_is_there(world):
+    """A command that a text for agents names is there, with the word after it and its options: a
+    text that orders what the script refuses stops the work as a script does."""
+    standards = str(Path(world.lib).parents[2])
+    texts = reference_texts(standards)
     wrong = []
     for text in sorted(texts):
         with open(text, encoding="utf-8") as file:
@@ -1096,9 +1107,11 @@ def other_work(world):
     stopped(to_merge(world), "work that is not what was asked:")
 
 
+STOP_WAY = "every stop names a next step"
+TEXT_WAY = "the texts name what is there"
 WAYS = {
-    "every stop names a next step": every_stop, "one source of names": one_source_of_names,
-    "the texts name what is there": texts_name_what_is_there,
+    STOP_WAY: every_stop, "one source of names": one_source_of_names,
+    TEXT_WAY: texts_name_what_is_there,
     **{f"the level {name}": level(name) for name in ("off", "on", "push", "pr")},
     **{f"the level {name}, other settings": level(name, True)
        for name in ("off", "on", "push", "pr")},
@@ -1140,18 +1153,102 @@ def try_way(standards, folder, name):
         return [(name, str(broken), world.log)]
 
 
-def try_all(standards, only=None, quick=False):
+def check_workers():
+    return runpy.run_path(os.path.join(HERE, "check_workers.py"))
+
+
+def snapshot_key(roots, report=""):
+    """Identify the files copied to the fixture, including modes and symlink targets."""
+    digest = hashlib.sha256()
+    def add(data):
+        digest.update(len(data).to_bytes(8, "big"))
+        digest.update(data)
+    def failed(error):
+        raise error
+    add(report.encode())
+    add(sys.version.encode())
+    for root in roots:
+        add(b"root")
+        for parent, directories, files in os.walk(root, onerror=failed):
+            directories[:] = sorted(set(directories) - {".git", "__pycache__"})
+            for name in sorted(directories + files):
+                if name in {".git", "__pycache__"}:
+                    continue
+                path = Path(parent, name)
+                add(os.fsencode(path.relative_to(root)))
+                add(str(path.lstat().st_mode).encode())
+                if path.is_symlink():
+                    add(os.fsencode(os.readlink(path)))
+                elif path.is_file():
+                    add(path.read_bytes())
+    return digest.hexdigest()
+
+
+def progress_for(directory, roots, report):
+    if directory is None:
+        return None
+    Path(directory).mkdir(exist_ok=True)
+    return Path(directory) / snapshot_key(roots, report)
+
+
+def fault_key(root, checker, faults):
+    # The fixture is a complete copy. The candidate runs the probes and the
+    # trusted base observes them. A report affects the gate, not these probes.
+    return snapshot_key([root, HERE, Path(checker).parent], json.dumps(faults, sort_keys=True))
+
+
+def verified_faults(cache, key):
+    if not cache:
+        return False
+    record = Path(cache) / key
+    return record.is_file() and record.read_bytes() == key.encode()
+
+
+def checked(progress, phase, name, job, passed):
+    """Store completed steps separately from the whole gate verdict."""
+    if progress is None:
+        return job()
+    root = Path(progress)
+    root.mkdir(exist_ok=True)
+    identity = json.dumps([root.name, phase, name]).encode()
+    record = root / hashlib.sha256(identity).hexdigest()
+    if record.is_file() and record.read_bytes() == identity:
+        print(f"Resuming: {phase} already passed: {name}", flush=True)
+        return passed
+    result = job()
+    if result == passed:
+        with tempfile.NamedTemporaryFile(dir=root, delete=False) as out:
+            out.write(identity)
+        os.replace(out.name, record)
+    return result
+
+
+def try_all(standards, only=None, quick=False, progress=None):
     """Every way, side by side; what does not hold, as (what, why, the output of its steps)."""
     folder = os.path.realpath(tempfile.mkdtemp(prefix="whole-way-"))
+    workers = check_workers()
+
+    def run(name, job, *args):
+        # A fault probe's --only --quick child runs inside its parent's slot.
+        if quick and only and len(only) == 1 and workers["inherited"]():
+            return job(*args)
+        def execute():
+            with workers["worker"]():
+                return job(*args)
+        return checked(progress, "base checker", name, execute, [])
+
+    def files():
+        sample = World(standards, tempfile.mkdtemp(dir=folder))
+        return halved(standards, folder, every_file(sample), quick)
+
     try:
-        with concurrent.futures.ThreadPoolExecutor(max(2, (os.cpu_count() or 4) - 2)) as pool:
+        with concurrent.futures.ThreadPoolExecutor(workers["capacity"]()) as pool:
             tries = {}
-            if only in (None, "files"):
-                sample = World(standards, tempfile.mkdtemp(dir=folder))
-                tries[pool.submit(halved, standards, folder, every_file(sample), quick)] = "files"
+            if only is None or "files" in only:
+                tries[pool.submit(run, "files", files)] = "files"
             for name in WAYS:
-                if only in (None, name):
-                    tries[pool.submit(try_way, standards, folder, name)] = name
+                if only is None or name in only:
+                    tries[pool.submit(run, name, try_way, standards, folder, name)] = name
             found = []
             for done in concurrent.futures.as_completed(tries):
                 result = done.result()
@@ -1177,21 +1274,116 @@ def broken(standards, folder, fault):
     return copy
 
 
-def prove(standards, faults, check=os.path.abspath(__file__)):
+# These two preflight checks read only the top-level shell scripts and update.sh.
+# Run their injected faults on those exact inputs, with no synthetic project or git history.
+SHELL_PROBES = {key for key, fn in WAYS.items() if fn in (every_stop, one_source_of_names)}
+
+
+TEXT_PROBES = {TEXT_WAY}
+
+
+def reference_inputs(standards):
+    """Include every agent text, script search location and sourced shell option file."""
+    root = Path(standards)
+    paths = {Path(path) for path in reference_texts(standards)}
+    folders = {root / place for place in ("templates/review/lib", "templates/review/project",
+               "tools", "tools/evals", "", ".claude/hooks", "templates/self-improve",
+               "templates/self-improve/tools")}
+    for path in paths:
+        folders.update((path.parent, path.parent / "scripts"))
+    for folder in folders:
+        if folder.is_symlink():
+            return None
+        paths.update(folder.glob("*.sh"))
+        paths.update(folder.glob("*.py"))
+    if any(path.is_symlink() or not path.is_file() for path in paths):
+        return None
+    return tuple((str(path.relative_to(root)), path.read_bytes()) for path in sorted(paths))
+
+
+def shell_inputs(standards, way):
+    lib = Path(standards, "templates/review/lib")
+    excluded = STOP_EXCLUDED if way == STOP_WAY else NAMES_EXCLUDED
+    paths = [Path(standards, "update.sh"), *(p for p in sorted(lib.glob("*.sh")) if p.name not in excluded)]
+    if any(path.is_symlink() or not path.is_file() for path in paths):
+        return None
+    return tuple((str(path.relative_to(standards)), path.read_bytes()) for path in paths)
+
+
+def prove(standards, faults, check=os.path.abspath(__file__), progress=None, phase="faults",
+          shared=None, changed_probes=(), clean_ways=()):
     """The faults that this copy of the check does not see when they are put back."""
+    # A Broken on an already broken fixture proves nothing. Reuse scenarios
+    # already green with this checker on this tree. Group missing controls
+    # by scenario, even when several mutations exercise the same one.
+    needed = sorted({fault[0] for fault in faults.values()} - SHELL_PROBES - TEXT_PROBES
+                    - set(clean_ways))
+    if needed:
+        command = [sys.executable, check, "--standards", standards]
+        for way in needed:
+            command.extend(["--only", way])
+        if checked(progress, phase + " clean", needed, lambda: run_candidate(command, needed), 0):
+            print("Clean scenarios failed before mutation testing", flush=True)
+            return list(faults)
     folder = os.path.realpath(tempfile.mkdtemp(prefix="whole-way-faults-"))
 
+    workers = check_workers()
+
+    sources = {}
+    if shared is not None:
+        for way in {fault[0] for fault in faults.values()}:
+            if way in changed_probes:
+                continue
+            if way in SHELL_PROBES:
+                sources[way] = shell_inputs(standards, way)
+            elif way in TEXT_PROBES:
+                sources[way] = reference_inputs(standards)
+
     def unseen(name):
-        copy = broken(standards, folder, faults[name])
-        if copy is None:
-            return "its text is not in the scripts any more: renew it in tools/faults.py"
-        done = subprocess.run([sys.executable, check, "--standards", copy, "--only",
-                               faults[name][0], "--quick"], capture_output=True, text=True)
-        seen = done.returncode == 1 and f"FAIL  {faults[name][0]}\n" in done.stdout
-        return None if seen else f"not seen on: {faults[name][0]} {done.stderr[-300:]}"
+        def execute():
+            with workers["worker"]() as slot:
+                return probe(name, slot.fileno())
+        return checked(progress, phase, name, execute, None)
+
+    def probe(name, fd):
+        way, script, right, wrong = faults[name]
+        inputs = sources.get(way)
+        if inputs and Path(script).name == script and script.endswith(".sh"):
+            copy = Path(tempfile.mkdtemp(dir=folder)) / "CodingStandards"
+            for path, data in inputs:
+                (copy / path).parent.mkdir(parents=True, exist_ok=True)
+                (copy / path).write_bytes(data)
+            target = copy / "templates/review/lib" / script
+            if not target.is_file() or not right or target.read_text().count(right) != 1:
+                return "fault target is missing or ambiguous"
+            target.write_text(target.read_text().replace(right, wrong))
+            key = (way, tuple((path, (copy / path).read_bytes()) for path, _ in inputs))
+            if key in shared:
+                return None
+            options = ["--shell-probe" if way in SHELL_PROBES else "--text-probe", way]
+        else:
+            key = None
+            copy = broken(standards, folder, faults[name])
+            if copy is None:
+                return "its text is not in the scripts any more: renew it in tools/faults.py"
+            options = ["--only", way, "--quick"]
+        command = [sys.executable, check, "--standards", copy, *options]
+        control = ""
+        if way in SHELL_PROBES | TEXT_PROBES:
+            # Give the same callback a pristine control in the same disposable run.
+            clean = Path(tempfile.mkdtemp(dir=folder)) / "CodingStandards"
+            shutil.copytree(copy, clean, symlinks=True)
+            relative = Path("templates/review/lib") / script
+            shutil.copyfile(Path(standards) / relative, clean / relative)
+            control = str(clean)
+        if run_candidate(command, [way], fd, script, control):
+            return f"not seen on: {way}"
+        if key is not None:
+            shared.add(key)
+        return None
 
     try:
-        with concurrent.futures.ThreadPoolExecutor(max(2, (os.cpu_count() or 4) - 2)) as pool:
+        with concurrent.futures.ThreadPoolExecutor(workers["capacity"]()) as pool:
             missed = []
             for name, why in zip(faults, pool.map(unseen, faults)):
                 print(f"{'FAIL' if why else 'ok  '}  seen when put back: {name}"
@@ -1222,7 +1414,8 @@ def load(path, name):
 
 def same(one, other, name):
     with open(os.path.join(one, name), "rb") as first, open(os.path.join(other, name), "rb") as two:
-        return first.read() == two.read()
+        return (os.fstat(first.fileno()).st_mode == os.fstat(two.fileno()).st_mode
+                and first.read() == two.read())
 
 
 def cases_of(standards):
@@ -1236,55 +1429,168 @@ def says_why(result, case):
     return re.search(re.escape(case) + r"\W*[—:-]\s*\w+(\W+\w+){2,}", result) is not None
 
 
-def gate(change, result=""):
+def changed_ways(previous, candidate, ways):
+    planner = runpy.run_path(str(Path(__file__).with_name("check_reach.py")))
+    return planner["changed_ways"](previous, candidate, ways)
+
+
+def run_candidate(command, expected, probe_fd=None, target="", control=""):
+    """The base counts actual completed callbacks, independently of printed lines."""
+    with tempfile.TemporaryDirectory() as tmp:
+        receipt = Path(tmp, "completed.json")
+        observer = Path(__file__).with_name("observe_checks.py").resolve()
+        probe = probe_fd is not None
+        options = dict(capture_output=True, text=True, pass_fds=(probe_fd,),
+                       env=dict(os.environ, STANDARDS_PROBE_FD=str(probe_fd),
+                                STANDARDS_PROBE_TARGET=target, STANDARDS_PROBE_CONTROL=control)) if probe else {}
+        result = subprocess.run([command[0], "-B", observer, receipt, *command[1:]], **options)
+        if probe and result.stderr:
+            print(result.stderr[-300:], file=sys.stderr, flush=True)
+        if not receipt.is_file():
+            return 1
+        completed, failures = json.loads(receipt.read_text())
+        if probe:
+            # A stop can be detected inside the callback or by the runner's postcondition.
+            return int(result.returncode != 1 or bool(completed) or failures != expected
+                       or f"FAIL  {expected[0]}\n" not in result.stdout)
+        if result.returncode or failures or completed != sorted(expected):
+            print("Incomplete, failed or duplicate scenario results", flush=True)
+            return 1
+    return 0
+
+
+def gate(change, result="", progress=None, fault_cache=None):
     """What speaks against the changed standards, for the check that was there before them."""
     here, against = os.path.dirname(HERE), []
+    silent = sorted(case for case in cases_of(here) - cases_of(change) if not says_why(result, case))
+    if silent:
+        return ["the self-test has lost cases; the result of the change names each with its "
+                "reason, <case> — <why>: " + "; ".join(silent)]
+    # Only the explanation above depends on the report. The outer decision
+    # still binds its exact bytes. Share work only for identical input trees
+    # under the runtime-specific cache owned by the base.
+    inputs = None
+    if progress and fault_cache:
+        inputs = snapshot_key([here, change])
+        record = Path(fault_cache) / ("inputs-" + inputs)
+        if record.is_file() and record.read_bytes() == inputs.encode():
+            print("These trees passed earlier. Rechecked the report.", flush=True)
+            return []
+    progress = progress_for(progress, (here, change), result)
     faults = load(os.path.join(HERE, "faults.py"), "mine").FAULTS
     its_faults = load(os.path.join(change, "tools/faults.py"), "its").FAULTS
     its_check = os.path.join(change, "tools/whole-way.py")
     print("── the ways, by the check as it was", flush=True)
-    against += [f"{what}: {why}" for what, why, _ in try_all(change)]
-    if not all(os.path.exists(os.path.join(change, name)) and same(here, change, name)
-               for name in ("tools/whole-way.py", "tools/stand-ins/gh")):
+    against += [f"{what}: {why}" for what, why, _ in try_all(change, None, False, progress)]
+    def unchanged(name):
+        return (os.path.isfile(os.path.join(here, name))
+                and os.path.isfile(os.path.join(change, name)) and same(here, change, name))
+
+    helper = "tools/check_workers.py"
+    absent = all(not os.path.exists(os.path.join(root, helper)) for root in (here, change))
+    runner_same = unchanged("tools/stand-ins/gh") and (absent or unchanged(helper))
+    shared = None
+    original = Path(HERE, "whole-way.py")
+    checker_changed = (not runner_same or original.stat().st_mode != Path(its_check).stat().st_mode
+                       or ast.dump(ast.parse(original.read_bytes())) !=
+                       ast.dump(ast.parse(Path(its_check).read_bytes())))
+    repeat = None
+    if checker_changed:
         new = load(its_check, "new")
         gone = [name for mine, its in ((WAYS, new.WAYS), (ACTS, new.ACTS), (NAMES, new.NAMES))
                 for name in mine if name not in its]
         if gone:
             against.append("the check tries less than before: " + ", ".join(gone))
         print("── the ways, by the changed check", flush=True)
-        if subprocess.run([sys.executable, its_check, "--standards", change]).returncode:
+        if not against and runner_same:
+            repeat = changed_ways(os.path.join(HERE, "whole-way.py"), its_check, WAYS)
+        if repeat:
+            print(f"Repeat {len(repeat)} of {len(WAYS)+1} ways: {', '.join(repeat)}", flush=True)
+        command = [sys.executable, its_check, "--standards", change]
+        for name in repeat or ():
+            command.extend(["--only", name])
+        expected = repeat or ["files", *new.WAYS]
+        if checked(progress, "candidate checker", expected, lambda: run_candidate(command, expected), 0):
             against.append("the changed check does not pass its own standards")
+    if against:
+        # Faults cannot establish sensitivity until the unmodified run passes.
+        return against
+    clean = {"files", *(new.WAYS if checker_changed else WAYS)}
+    # Even a fault-only edit must still catch the old mutation. An unchanged checker
+    # already tries identical mutations on the candidate below.
+    same_shell = {way for way in SHELL_PROBES if (old := shell_inputs(here, way)) is not None
+                  and old == shell_inputs(change, way)}
+    old_text = reference_inputs(here) if not checker_changed else None
+    same_text = old_text is not None and old_text == reference_inputs(change)
+    same_fixture = snapshot_key([here]) == snapshot_key([change])
+    old_key = fault_key(here, its_check, faults)
+    new_key = fault_key(change, its_check, its_faults)
+    # A previous successful candidate often becomes the next base. Retain the
+    # earlier result only for that same fixture and pair of checker versions.
+    prior = faults if checker_changed else {
+        key: fault for key, fault in faults.items()
+        if its_faults.get(key) != fault or not unchanged("templates/review/lib/" + fault[1])
+        or (fault[0] in SHELL_PROBES and fault[0] not in same_shell)
+        or (fault[0] in TEXT_PROBES and not same_text)
+        or (fault[0] not in SHELL_PROBES | TEXT_PROBES and not same_fixture)}
+    if prior and verified_faults(fault_cache, old_key):
+        print("Previous fixture passed these fault probes with this checker", flush=True)
+        prior = {}
+    if not checker_changed or (repeat
+                               and getattr(new, "SHELL_PROBES", None) == SHELL_PROBES
+                               and new.TEXT_PROBES == TEXT_PROBES):
+        shared = set()
+    if prior:
         print("── the faults of before, by the changed check", flush=True)
-        against += [f"the changed check does not see: {name}"
-                    for name in prove(here, faults, its_check)]
+        missed = prove(here, prior, its_check, progress, "base faults", shared, repeat or (),
+                       clean if same_fixture else ())
+        against += [f"the changed check does not see: {name}" for name in missed]
     # A fault goes only with its script.
     if gone := sorted(name for name in set(faults) - set(its_faults) if os.path.exists(
             os.path.join(change, "templates/review/lib", faults[name][1]))):
         against.append("faults are no longer looked for: " + ", ".join(gone))
-    silent = sorted(case for case in cases_of(here) - cases_of(change) if not says_why(result, case))
-    if silent:
-        against.append("the self-test has lost cases; the result of the change names each with its "
-                       "reason, <case> — <why>: " + "; ".join(silent))
     print("── the faults put back into the changed standards", flush=True)
-    against += [f"a fault is not seen: {name}" for name in prove(change, its_faults, its_check)]
+    against += [f"a fault is not seen: {name}"
+                for name in prove(change, its_faults, its_check, progress, "candidate faults",
+                                  shared, repeat or (), clean)]
     asks = asks_of_user(change)
     if asks > USER_ASKS:
         against.append(f"the scripts turn to the user in {asks} places, and may in {USER_ASKS}: a "
                        "new stop is the loop's own, and says what the loop does next")
+    if not against and fault_cache and progress:
+        # Only stack.py publishes this staged receipt after the clean-tree check.
+        if inputs != snapshot_key([here, change]) or new_key != fault_key(change, its_check, its_faults):
+            against.append("candidate changed during fault checks")
+        else:
+            (progress.parent / "candidate-faults").write_text(new_key)
+            (progress.parent / "verified-inputs").write_text(inputs)
     return against
 
 
 def main():
     parser = argparse.ArgumentParser(usage=__doc__.split("Usage: ")[1].split("Exit:")[0])
     parser.add_argument("--standards", default=os.path.dirname(HERE))
-    parser.add_argument("--only")
+    parser.add_argument("--only", action="append")
     parser.add_argument("--full", action="store_true")
     parser.add_argument("--quick", action="store_true")
     parser.add_argument("--prove", action="store_true")
     parser.add_argument("--gate")
     parser.add_argument("--result")
+    parser.add_argument("--progress")
+    parser.add_argument("--fault-cache")
+    parser.add_argument("--shell-probe", choices=sorted(SHELL_PROBES))
+    parser.add_argument("--text-probe", choices=sorted(TEXT_PROBES))
     options = parser.parse_args()
     standards = os.path.abspath(options.standards)
+    source_probe = options.shell_probe or options.text_probe
+    if source_probe:
+        try:
+            WAYS[source_probe](SimpleNamespace(lib=os.path.join(standards, "templates/review/lib"),
+                                               project=os.path.dirname(standards)))
+        except Broken:
+            print(f"FAIL  {source_probe}")
+            sys.exit(1)
+        sys.exit(0)
     if options.prove:
         faults = load(os.path.join(standards, "tools/faults.py"), "faults").FAULTS
         sys.exit(1 if prove(standards, faults) else 0)
@@ -1293,11 +1599,12 @@ def main():
         if options.result:
             with open(options.result, encoding="utf-8") as file:
                 result = file.read()
-        against = gate(os.path.abspath(options.gate), result)
+        against = gate(os.path.abspath(options.gate), result, options.progress, options.fault_cache)
         print("\n".join(f"AGAINST  {line}" for line in against) or "THE WHOLE WAY HOLDS")
         sys.exit(1 if against else 0)
-    if options.only and options.only != "files" and options.only not in WAYS:
-        sys.exit(f"no such way: {options.only}; there are: files, {', '.join(WAYS)}")
+    for name in options.only or ():
+        if name != "files" and name not in WAYS:
+            sys.exit(f"no such way: {name}; there are: files, {', '.join(WAYS)}")
     found = try_all(standards, options.only, options.quick)
     for what, why, log in found:
         print(f"\n{what}\n  {why}")

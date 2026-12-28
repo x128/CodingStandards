@@ -164,7 +164,9 @@ def gate(head, result, expected=None):
                 and result.read_bytes() == report, "The base or result changed during integration")
 
     # A retry can arrive while another session is checking the same inputs.
-    with record.with_suffix(".lock").open("a") as guard:
+    # Different reports for the same trees share execution, never publication.
+    execution = hashlib.sha256(json.dumps(inputs[:3] + inputs[4:]).encode()).hexdigest()
+    with (folder / (execution + ".lock")).open("a") as guard:
         fcntl.flock(guard, fcntl.LOCK_EX)
         unchanged()
         if record.is_file() and record.read_bytes() == digest.encode():
@@ -176,12 +178,35 @@ def gate(head, result, expected=None):
             unpack(head, change)
             snapshot = Path(tmp) / "result.md"
             snapshot.write_bytes(report)
-            subprocess.run([sys.executable, "tools/whole-way.py", "--gate", change, "--result", snapshot],
-                           cwd=ROOT, check=True)
-            unchanged()
+            progress = record.with_suffix(".partial")
+            # Scope reusable fault results to the same runtime as the full gate.
+            runtime = hashlib.sha256(json.dumps([inputs[0], *inputs[4:]]).encode()).hexdigest()
+            cache = folder / ("faults-" + runtime)
+            receipts = [(progress / "candidate-faults", ""), (progress / "verified-inputs", "inputs-")]
+            for staged, _ in receipts:
+                staged.unlink(missing_ok=True)
+            try:
+                subprocess.run([sys.executable, "tools/whole-way.py", "--gate", change,
+                                "--result", snapshot, "--progress", progress,
+                                "--fault-cache", cache], cwd=ROOT, check=True)
+            finally:
+                try:
+                    unchanged()
+                except BaseException:
+                    shutil.rmtree(progress, ignore_errors=True)
+                    raise
+            for staged, prefix in receipts:
+                if not staged.is_file():
+                    continue
+                key = staged.read_text()
+                require(len(key) == 64 and all(c in "0123456789abcdef" for c in key),
+                        "Invalid integration receipt")
+                cache.mkdir(exist_ok=True)
+                os.replace(staged, cache / (prefix + key))
         with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out:
             out.write(digest.encode())
         os.replace(out.name, record)
+        shutil.rmtree(progress, ignore_errors=True)
 
 
 def pull(number, head, branch, previous=None, expected_checks=False):
