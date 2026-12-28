@@ -28,6 +28,8 @@ class Integration(unittest.TestCase):
 import os, sys, time
 from pathlib import Path
 log = Path(os.environ["LOG"])
+if os.getenv("EXPECT_INPUT"):
+    assert (Path(sys.argv[2]) / "input").read_text() == "a"
 with log.open("a") as out:
     print("gate", file=out)
 time.sleep(0.2)
@@ -37,7 +39,10 @@ sys.exit(int(log.with_suffix(".fail").exists()))
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("#!/bin/sh\n" + body)
             path.chmod(0o755)
-        script(tools / "scripts-key.sh", "echo same")
+        script(tools / "scripts-key.sh", """
+if test -n "$EXPECT_INPUT" && test "$1" != "${1%/change}"; then test -f "$1/input" || exit 1; fi
+echo same
+""")
         script(repo / "templates/review/lib/standards-issue.sh", 'test ! -f "$LOG.reject" || exit 1; cat "$3" >"$LOG.closed"; echo closed >>"$LOG"')
         script(home / "gh", r"""
 case "$*" in
@@ -93,6 +98,16 @@ esac
         (folder / "steps" / name).write_text(json.dumps(dict(
             base=self.git("rev-parse", base + "^{tree}"), tree=name, receipt=receipt,
             task=hashlib.sha256(task.read_bytes()).hexdigest())))
+
+    def test_personal_attributes_cannot_drop_inputs(self):
+        attributes = self.repo.parent / "attributes"
+        attributes.write_text("input export-ignore\n")
+        config = self.repo.parent / "config"
+        config.write_text(f'[core]\n    attributesFile = "{attributes}"\n')
+        (self.repo / ".git/info/attributes").write_text("input export-ignore\n")
+        self.env.update(GIT_CONFIG_GLOBAL=str(config), EXPECT_INPUT="1")
+        self.invoke(*self.merge)
+        self.assertIn("gate", self.log.read_text())
 
     def test_ordered_landing_reuses_both_steps_after_interruption(self):
         lower = self.env["HEAD_ID"]

@@ -260,6 +260,24 @@ git init -q -b main && git -c user.email=test@example.com -c user.name=test comm
             with self.subTest(text=text), self.assertRaises(ValueError):
                 self.keys()
 
+    def test_invalid_directory_link(self):
+        # A trailing slash requires a directory even when pathlib normalizes it away.
+        os.symlink("one/", self.tree / "tools/link")
+        self.declare(["tools/one", "tools/link"])
+        with self.assertRaises(NotADirectoryError):
+            self.keys()
+        self.assertNotEqual(self.command().returncode, 0)
+
+    def test_admission_startup(self):
+        startup = self.folder / "startup"
+        startup.write_text("exit 0\n")
+        env = dict(os.environ, BASH_ENV=str(startup))
+        for tool in ("merge.sh", "scripts-key.sh"):
+            with self.subTest(tool=tool):
+                result = subprocess.run([ROOT / "tools" / tool], cwd=self.tree, env=env,
+                                        capture_output=True, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+
     def test_duplicate_entries(self):
         for field, names in (("files", ["tools/one", "tools/./one"]),
                              ("exclude", ["common.sh", "common.sh"])):

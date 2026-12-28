@@ -33,6 +33,25 @@ def tree(name):
     return rev(name + "^{tree}")
 
 
+def unpack(commit, destination):
+    """Use committed attributes, independent of system, user and checkout settings."""
+    env = dict(os.environ, GIT_ATTR_NOSYSTEM="1")
+    command = ["git", "-c", "core.attributesFile=/dev/null", "archive", commit]
+    with tempfile.TemporaryDirectory() as tmp:
+        if (ROOT / output("git", "rev-parse", "--git-path", "info/attributes")).is_file():
+            # Git has no switch for info/attributes. Read the same objects from a clean Git dir.
+            for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"):
+                env.pop(key, None)
+            fmt = output("git", "rev-parse", "--show-object-format")
+            subprocess.run(["git", "init", "-q", "--bare", "--template=",
+                            "--object-format=" + fmt, tmp], env=env, check=True)
+            env["GIT_DIR"] = tmp
+            env["GIT_OBJECT_DIRECTORY"] = str((ROOT / output(
+                "git", "rev-parse", "--git-path", "objects")).resolve())
+        archive = subprocess.check_output(command, cwd=ROOT, env=env)
+    subprocess.run(["tar", "xf", "-", "-C", destination], input=archive, check=True)
+
+
 @contextlib.contextmanager
 def checkout(parent, name, commit):
     root = parent / name / "CodingStandards"
@@ -112,8 +131,7 @@ def gate(head, result, expected=None):
         with tempfile.TemporaryDirectory() as tmp:
             change = Path(tmp) / "change"
             change.mkdir()
-            archive = subprocess.check_output(["git", "archive", head], cwd=ROOT)
-            subprocess.run(["tar", "xf", "-", "-C", change], input=archive, check=True)
+            unpack(head, change)
             snapshot = Path(tmp) / "result.md"
             snapshot.write_bytes(report)
             subprocess.run([sys.executable, "tools/whole-way.py", "--gate", change, "--result", snapshot],
