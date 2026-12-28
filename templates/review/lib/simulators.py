@@ -161,6 +161,12 @@ def verify_reservation(key, entry):
         raise LeaseEnded(f"{key}: reservation changed during device discovery")
 
 
+def verify_launch_owner(key, entry):
+    if not original_checkout(entry["owner"], entry.get("checkout")):
+        raise LeaseEnded(f"{key}: cannot verify original checkout")
+    verify_reservation(key, entry)
+
+
 class CapacityBusy(ValueError):
     pass
 
@@ -194,7 +200,7 @@ def relinquish(key, entry, devices, until=None, run=None):
             raise ValueError(f"{key}: cannot verify simulator launch")
         if current != expected:
             raise ReplacedLaunch(f"{key}: simulator was restarted outside this lease")
-        verify_reservation(key, entry)
+        verify_launch_owner(key, entry)
         sim("shutdown", key, until=until, run=run)
     if entry.get("closing") and entry.get("run"):
         # The watcher can win the race after the gate closes its descriptor.
@@ -446,9 +452,7 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
             if mine or max(expiry, e.get("retry", 0)) <= time.time():
                 try:
                     devices = inventory()
-                    verify_reservation(key, e)
-                    if not original_checkout(e["owner"], e.get("checkout")):
-                        raise ValueError(f"{key}: cannot verify original checkout")
+                    verify_launch_owner(key, e)
                     marker = e.get("run")
                     if marker and targeted_busy(marker):
                         if mine:
@@ -1164,7 +1168,7 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
             if (guard().get("kind") != "simulators" or not matches(key, entry, {key: item} if item else {})
                     or not entry.get("boot") or entry["boot"] != ios_identity(item)):
                 raise ValueError("simulator launch not verified")
-            verify_reservation(key, entry)
+            verify_launch_owner(key, entry)
             require_current(entry["until"], run)
             if action == "off":
                 sim("shutdown", key, until=entry["until"], run=run)
