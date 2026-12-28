@@ -510,6 +510,46 @@ if __name__ == "__main__": main()
                     "stops: not what was asked"]
         self.assertEqual(self.plan(SOURCE, new), expected)
 
+    def test_literal_reader_needs_every_writer(self):
+        for write in ("SHARED_ARGUMENTS.clear()", "alias = SHARED_ARGUMENTS; alias.clear()",
+                      "global SHARED_ARGUMENTS; SHARED_ARGUMENTS = {}",
+                      "del SHARED_ARGUMENTS['option']"):
+            old = SOURCE.replace("def no_review(world):", "def no_review(world):\n    " + write)
+            new = old.replace("def failed_qa(world):",
+                              "def failed_qa(world):\n    print(list(SHARED_ARGUMENTS.items()))")
+            with self.subTest(write=write):
+                self.assertIsNone(self.plan(old, new))
+                self.assertIsNone(self.plan(new, old))
+
+    def test_dropped_callback_preserves_independent_faults(self):
+        from shutil import copytree, ignore_patterns
+        gate = ways["gate"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp, "tree")
+            copytree(CHECK.parents[1], root, symlinks=True, ignore=ignore_patterns(".git", "__pycache__"))
+            (root / "tools" / CHECK.name).write_text(SOURCE + '\nWAYS.pop("stops: failed /qa")\n')
+            def probe(tree, faults, *args):
+                self.assertNotIn("stops: failed /qa", {v[0] for v in faults.values()})
+                return ["another fault"] if str(tree) == str(root) else []
+            with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=probe,
+                            run_candidate=lambda *_, **kw: 0):
+                result = gate(str(root))
+            self.assertTrue(any("tries less" in error for error in result))
+            self.assertIn("a fault is not seen: another fault", result)
+
+    def test_source_assignment_cannot_disable_a_single_file_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, CHECK.name)
+            name, = ways["SHELL_PROBES"] - {ways["STOP_WAY"]}
+            command = [sys.executable, str(script), "--standards", str(CHECK.parents[1]),
+                       "--shell-probe", name]
+            start = SOURCE.index("        if found:", SOURCE.index("def one_source_of_names("))
+            for override in ('if name.endswith("update.sh"): found = None',
+                             'if name.endswith("update.sh") and (found := None): pass'):
+                with self.subTest(override=override):
+                    script.write_text(SOURCE[:start] + "        " + override + "\n" + SOURCE[start:])
+                    self.assertEqual(ways["run_candidate"](command, [name]), 1)
+
     def test_new_literal_table_and_reader_only_repeat_their_scenario(self):
         old = SOURCE
         candidate = old.replace('def command_spans(text):',

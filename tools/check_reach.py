@@ -178,9 +178,21 @@ def changed_ways(previous, candidate, ways):
                     for target in part.targets if isinstance(target, ast.Name)}
     tables = {key for key, binding in right.items() if isinstance(binding, ast.Assign)}
     globals_read.update(tables)
-    # Iterating a literal table with immutable entries cannot mutate it.
-    flat = {key for key in tables if not any(isinstance(item, ast.Dict)
-            for value in right[key].value.values for item in ast.walk(value))}
+    # A table is read-only only if no callback can mutate or leak it.
+    # Check every use, including callbacks omitted from the second pass.
+    def read_only(revision):
+        flat = {key for key, binding in revision.items() if isinstance(binding, ast.Assign)
+                and not any(isinstance(item, ast.Dict)
+                            for value in binding.value.values for item in ast.walk(value))}
+        for body in [*common, *revision.values()]:
+            reads = {call.func.value for call in ast.walk(body)
+                     if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                     and call.func.attr in {"items", "keys", "values"}}
+            flat.difference_update(node.id for node in ast.walk(body) if isinstance(node, ast.Name)
+                                   and isinstance(node.ctx, ast.Load) and node not in reads)
+        return flat
+
+    flat = read_only(right) & (read_only(left) | (tables - left.keys()))
     # A process-wide change can affect later workers even without a call edge.
     # Inspect removed effects too. Path calculations do not alter process state.
     # A new or removed call can activate a previously unused writer. Follow

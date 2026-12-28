@@ -1548,10 +1548,12 @@ def gate(change, result="", progress=None, fault_cache=None):
     # Do not credit an unattributed failure or a failed batch with no
     # confirmed controls. Other failures remain in the final verdict.
     clean = {"files", *(new.WAYS if checker_changed else WAYS)}
-    if failed - clean or (checker_changed and (gone_callbacks or failed == clean)):
+    if failed - clean or (checker_changed and failed == clean):
         return diagnostics + against
     against = diagnostics + against
     clean -= failed
+    # Missing callbacks are already reported. Independent controls still count.
+    absent_ways = set(WAYS) - set(new.WAYS) if checker_changed else set()
     # Even a fault-only edit must still catch the old mutation. An unchanged checker
     # already tries identical mutations on the candidate below.
     same_shell = {way for way in SHELL_PROBES if (old := shell_inputs(here, way)) is not None
@@ -1569,6 +1571,9 @@ def gate(change, result="", progress=None, fault_cache=None):
         or (fault[0] in SHELL_PROBES and fault[0] not in same_shell)
         or (fault[0] in TEXT_PROBES and not same_text)
         or (fault[0] not in SHELL_PROBES | TEXT_PROBES and not same_fixture)}
+    if absent_ways:
+        prior = {key: fault for key, fault in prior.items() if fault[0] not in absent_ways}
+        its_faults = {key: fault for key, fault in its_faults.items() if fault[0] not in absent_ways}
     if failed:
         # A failed control on this tree cannot detect a fault. It says
         # nothing about the previous tree, which runs its own controls.
