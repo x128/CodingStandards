@@ -77,6 +77,33 @@ class Release(unittest.TestCase):
         self.assertFalse(record.exists())
         self.assertEqual(s.sp.run.call_args.args[0], ["adb","-s",a,"emu","kill"])
 
+    def test_manual_release_matches_instant_and_boot_tag(self):
+        s = self.s
+        key = "00000000-0000-0000-0000-000000000001"
+        record = str(s.home / "ios.booted.test")
+        proof = ["ios", "A", "M", "tag", "2025-03-01T10:00:00Z"]
+        entry = dict(owner=s.root, checkout=s.checkout_identity(), run=None, session="mine",
+                     gate_token="same", until=20, boot=proof, runtime="ios", name="A", model="M")
+        s.save(s.registry, {key: entry})
+        s.gate.mkdir()
+        s.save(s.gate / "holder", dict(token="same", kind="simulators", until=900))
+        device = dict(udid=key, state="Booted", name="A", deviceTypeIdentifier="M",
+                      lastBootedAt="2025-03-01T12:00:00.000+02:00")
+        s.inventory = Mock(return_value={key: ("ios", device)})
+        s.sim = Mock()
+        s.boot_tag = Mock(return_value="tag")
+        def request(action):
+            s.manual(action, "ios", record, key, "", "platform")
+        with patch.object(s, "boot_tag", return_value="other"), self.assertRaises(ValueError):
+            request("off")
+        with patch.dict(device, lastBootedAt="2025-03-01T12:00:01+02:00"), self.assertRaises(ValueError):
+            request("off")
+        s.sim.assert_not_called()
+        self.assertEqual(json.loads(s.registry.read_text())[key], entry)
+        request("booted")
+        request("off")
+        s.sim.assert_called_once_with("shutdown", key, until=20, run=None)
+
     def test_targeted_off_already_shutdown(self):
         s = self.s
         key = "00000000-0000-0000-0000-000000000001"

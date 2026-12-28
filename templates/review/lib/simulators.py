@@ -203,6 +203,19 @@ def boot_instant(stamp):
         raise OSError("invalid simulator boot timestamp") from error
 
 
+def same_ios_launch(current, saved):
+    """Only the spelling of an instant may vary. A boot tag remains mandatory."""
+    if not current or not saved:
+        return False
+    if current == saved:
+        return True
+    if not (isinstance(current, list) and isinstance(saved, list)
+            and len(current) == len(saved) == 5 and current[:4] == saved[:4] and current[3]
+            and isinstance(current[4], str) and isinstance(saved[4], str)):
+        return False
+    return boot_instant(current[4]) == boot_instant(saved[4])
+
+
 def relinquish(key, entry, devices, until=None, run=None):
     if not matches(key, entry, devices):
         raise ValueError(f"{key}: cannot verify simulator identity")
@@ -219,8 +232,6 @@ def relinquish(key, entry, devices, until=None, run=None):
                 raise ReplacedLaunch(f"{key}: simulator was restarted outside this lease")
             if observed < saved:
                 raise OSError(f"{key}: simulator boot timestamp moved backwards")
-            # The same instant can have several spellings. Still require the tag.
-            expected = [*expected[:-1], stamp]
         current = ios_identity(devices[key], require_tag=True) if expected else None
         if not current:
             raise ValueError(f"{key}: cannot verify simulator launch")
@@ -229,7 +240,7 @@ def relinquish(key, entry, devices, until=None, run=None):
         if (isinstance(expected, list) and len(expected) == 5 and current[:4] == expected[:4]
                 and (not current[-1] or type(current[-1]) is not type(expected[-1]))):
             raise OSError(f"{key}: cannot compare simulator launch records")
-        if current != expected:
+        if not same_ios_launch(current, expected):
             raise ReplacedLaunch(f"{key}: simulator was restarted outside this lease")
         verify_launch_owner(key, entry)
         sim("shutdown", key, until=until, run=run)
@@ -278,7 +289,7 @@ def reserve(entries, model, runtime, minutes, devices, run, ticket, session):
             if not same or not matches(key, entry, devices):
                 raise ValueError("release the current simulator before switching")
             if devices[key][1]["state"] != "Shutdown" and (
-                    not entry.get("boot") or entry["boot"] != ios_identity(devices[key])):
+                    not entry.get("boot") or not same_ios_launch(ios_identity(devices[key]), entry["boot"])):
                 raise ValueError("simulator launch changed, release before taking again")
             free = key
             break
@@ -669,7 +680,7 @@ def verify_run(key, run):
 
     entry = current()
     device = inventory()[key]
-    if (device[1]["state"] != "Booted" or ios_identity(device) != entry["boot"]
+    if (device[1]["state"] != "Booted" or not same_ios_launch(ios_identity(device), entry["boot"])
             or current() != entry):
         raise LeaseEnded(f"{key}: reserved launch changed, skipping test")
 
@@ -840,7 +851,7 @@ def shutdown(platform, key, proof, until=None, run=None, verify=None):
         current = ios_identity(item)
         if not current:
             raise ValueError("simulator launch cannot be verified")
-        if current != proof:
+        if not same_ios_launch(current, proof):
             # Missing or incompatible identity fields do not prove a restart.
             if (not isinstance(proof, list) or len(proof) != 5 or not all(proof)
                     or current[:3] != proof[:3]):
@@ -1214,7 +1225,7 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
             if guard().get("kind") != "simulators" or not item or not matches(key, entry, {key: item}):
                 raise ValueError("simulator launch not verified")
             stopped = action == "off" and item[1].get("state") == "Shutdown"
-            if not stopped and (not entry.get("boot") or entry["boot"] != ios_identity(item)):
+            if not stopped and (not entry.get("boot") or not same_ios_launch(ios_identity(item), entry["boot"])):
                 raise ValueError("simulator launch not verified")
             verify_launch_owner(key, entry)
             require_current(entry["until"], run)
@@ -1445,7 +1456,7 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
             if action == "booted":
                 proof = data["proof"].get(key)
                 same_launch = (android_matches(key, proof) if platform == "android"
-                           else ios_identity(inventory()[key]) == proof)
+                           else same_ios_launch(ios_identity(inventory()[key]), proof))
                 if not proof or not same_launch:
                     raise ValueError("device launch changed")
                 verify()
