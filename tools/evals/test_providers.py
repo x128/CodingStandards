@@ -278,6 +278,34 @@ class Evaluations(unittest.TestCase):
                 unseen.main()
             self.assertFalse(dispatch.call_args.args[0].public)
 
+    def test_second_lookup_keeps_unnamed_diagnoses_historical(self):
+        import unseen
+        issue = self.root / "sample.md"
+        issue.write_text("synthetic")
+        current = self.root / "sample.run.json"
+        current.write_text('[{"id":"one"}]')
+        (self.root / "base.current").write_text(current.name)
+        records = current.with_suffix(".records")
+        records.mkdir()
+        for n in range(1, 4):
+            (records / f"one.HEAD.{n}.jsonl").write_text('{"type":"verdict","verdict":"wrong"}')
+        with patch.object(unseen, "git", return_value="base"), \
+                patch.object(overfit, "provider", return_value="codex"), \
+                patch.dict(os.environ, EVAL_MODEL=""), \
+                patch.object(overfit, "model", return_value=("codex", {"why": "the case"})) as model, \
+                patch("sys.stdout", io.StringIO()) as out, patch("sys.stderr", io.StringIO()) as err:
+            unseen.why_wrong(self.root, issue)
+            saved = unseen.saved_categories(current.with_suffix(".diagnoses"))
+            out.seek(0)
+            out.truncate()
+            # A concurrent writer finished between the optimistic read and the lock.
+            with patch.object(unseen, "saved_categories", side_effect=[{}, saved]):
+                with self.assertRaises(overfit.NoVerdict):
+                    unseen.why_wrong(self.root, issue)
+            self.assertEqual(model.call_count, 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertIn("Historical only", err.getvalue())
+
     def test_diagnosis_reuse_and_local_inspection(self):
         import unseen
         issue = self.root / "sample.public.json"

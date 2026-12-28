@@ -502,6 +502,13 @@ def why_wrong(folder, issue, *, local=False):
     model = overfit.providers.claude_model() if client == "claude" else os.getenv("EVAL_MODEL") or None
     missing = False
     history = False
+    def historical_only(case, category):
+        if category not in WHY["properties"]["why"]["enum"]:
+            return False
+        print(f"Historical only ({client}, unknown model): {case['id']}: {category}",
+              file=sys.stderr)
+        return True
+
     for case, wrong, records in diagnosis_trials(current):
         if len(wrong) * 2 <= len(records):
             continue
@@ -518,9 +525,7 @@ def why_wrong(folder, issue, *, local=False):
             legacy = done.get(reader_key(question))
             if isinstance(legacy, list) and len(legacy) == 2 and legacy[0] == client:
                 historical = legacy[1]
-        if historical in WHY["properties"]["why"]["enum"]:
-            print(f"Historical only ({client}, unknown model): {case['id']}: {historical}",
-                  file=sys.stderr)
+        if historical_only(case, historical):
             history = True
             continue
         if category not in WHY["properties"]["why"]["enum"]:
@@ -534,6 +539,9 @@ def why_wrong(folder, issue, *, local=False):
                 except BlockingIOError:
                     overfit.no_verdict("diagnosis in progress for this input and evaluator")
                 category = saved_categories(saved).get(key)
+                if not model and historical_only(case, category):
+                    history = True
+                    continue
                 if category not in WHY["properties"]["why"]["enum"]:
                     actual, answer = overfit.model(question, WHY, role=f"diagnosis {case['id']}",
                                                    identify=True, codex_model=model if client == "codex" else None)
