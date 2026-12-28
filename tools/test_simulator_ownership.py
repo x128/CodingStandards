@@ -461,14 +461,17 @@ else:
         self.assertFalse(record.exists())
         self.assertFalse((self.home / 'android.lock.taking').exists())
 
-    def test_watcher_cannot_follow_session_transfer(self):
+    def check_transfer(self, action):
         lock = self.home / 'ios.lock'
         lock.mkdir()
         git = self.root / '.git'
         checkout = [str(git), git.stat().st_dev, git.stat().st_ino]
         owner = dict(root=str(self.root), checkout=checkout)
         lease = dict(pid=123, pid_started='previous', since=1)
-        holder = dict(**owner, **lease, session='first', kind='agent', until=2)
+        session = json.loads(sp.check_output([sys.executable, SCRIPT, self.home, 'manual-owner'],
+                                             cwd=self.root, env=self.env))['session']
+        deadline = 2 if action == 'watch' else time.time() + 120
+        holder = dict(**owner, **lease, session=session, kind='agent', until=deadline)
         (lock / 'holder').write_text(json.dumps(holder))
         path = self.root / 'state'
         path.write_text(json.dumps(dict(json.loads(path.read_text()), state='Booted',
@@ -477,11 +480,24 @@ else:
         proof = [RUNTIME, 'QA', MODEL, 'original', 'ours']
         record.write_text(json.dumps(dict(**owner, lease=lease, devices=[DEVICE], proof={DEVICE: proof})))
         (self.root / 'transfer').touch()
-        proc = self.invoke('exclusive', 'ios', str(record), 'watch')
+        if action == 'watch':
+            proc = self.invoke('exclusive', 'ios', str(record), 'watch')
+        else:
+            proc = self.invoke('manual', action, 'ios', str(record), DEVICE, '', 'platform')
         _, err = proc.communicate(timeout=10)
         self.assertEqual(json.loads((lock / 'holder').read_text())['session'], 'replacement', err)
+        self.assertNotEqual(proc.returncode, 0)
         self.assertFalse((self.root / 'stopped').exists())
         self.assertTrue(record.exists())
+
+    def test_watcher_cannot_follow_session_transfer(self):
+        self.check_transfer('watch')
+
+    def test_manual_off_cannot_follow_session_transfer(self):
+        self.check_transfer('off')
+
+    def test_manual_confirmation_cannot_follow_session_transfer(self):
+        self.check_transfer('booted')
 
     def test_success(self):
         entry = self.take(None)
