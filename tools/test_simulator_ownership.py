@@ -206,7 +206,7 @@ class SimulatorOwnership(unittest.TestCase):
         self.addCleanup(self.watcher.close)
         fcntl.flock(self.watcher, fcntl.LOCK_EX)
 
-    def test_two_worktrees_run_ios_gates_together(self):
+    def paired_worktrees(self):
         env = dict(self.env, HOME=str(self.root), DEVICE_LOCK_DIR=str(self.home),
                    REVIEW_IOS_SLOTS='2', E2E_AGAIN='true', E2E_REPEAT_PAUSE='0', GIT_CONFIG_NOSYSTEM='1')
         review = self.root / '.review'
@@ -245,6 +245,32 @@ exit 1
         (other / 'state').write_text(json.dumps(dict(device, udid=second, name='Second')))
         (other / 'peer').symlink_to(self.root / 'state')
         (self.root / 'peer').symlink_to(other / 'state')
+        return env, other, second
+
+    def test_release_while_peer_keeps_its_slot(self):
+        env, other, second = self.paired_worktrees()
+
+        def device(folder, *args):
+            result = sp.run([SCRIPT.with_name('device.sh'), *args], cwd=folder, timeout=10,
+                            env=dict(env, CODEX_THREAD_ID=folder.name), capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.strip()
+
+        for folder, key in ((self.root, DEVICE), (other, second)):
+            (folder / 'continue').touch()
+            self.assertEqual(device(folder, 'take', 'ios', '--simulator', MODEL, RUNTIME), key)
+        peer = json.loads(self.registry.read_text())[second]
+        device(self.root, 'release', 'ios')
+        self.assertTrue((self.root / 'stopped').exists())
+        self.assertFalse((other / 'stopped').exists())
+        entries = json.loads(self.registry.read_text())
+        self.assertNotIn('owner', entries[DEVICE])
+        self.assertEqual(entries[second], peer)
+        device(other, 'release', 'ios')
+        self.assertTrue((other / 'stopped').exists())
+
+    def test_two_worktrees_run_ios_gates_together(self):
+        env, other, second = self.paired_worktrees()
         processes = []
         try:
             for root, key in ((self.root, DEVICE), (other, second)):
