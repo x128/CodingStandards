@@ -38,6 +38,10 @@ if sys.argv[2] == 'list':
     Path('listed').touch()
     print(json.dumps({'devices': {data['runtime']: [data]}}))
 elif sys.argv[2] == 'getenv':
+    if Path('transfer').exists():
+        holder = Path('registry/ios.lock/holder')
+        previous = json.loads(holder.read_text())
+        holder.write_text(json.dumps(dict(previous, session='replacement')))
     if data['state'] == 'Booting':
         Path('premature').touch()
         sys.exit(1)
@@ -357,6 +361,125 @@ test "$exit_code" = 75
         device = self.root / 'state'
         device.write_text(json.dumps(dict(json.loads(device.read_text()), state='Shutdown')))
         self.assertNotEqual(self.take(None)['gate_token'], old['token'])
+
+    def manual_interruption(self, replacement=False, wrapper=False):
+        record = self.home / 'ios.booted.test'
+        if wrapper:
+            (self.root / '.review').mkdir()
+            (self.root / '.review/land.conf').write_text('E2E_LOCK=off\n')
+            proc = sp.Popen([SCRIPT.with_name('device.sh'), 'boot', 'ios', DEVICE],
+                            cwd=self.root, env=dict(self.env, DEVICE_LOCK_DIR=str(self.home)),
+                            stdout=sp.DEVNULL, stderr=sp.PIPE, text=True)
+        else:
+            proc = self.invoke('manual', 'boot', 'ios', str(record), DEVICE, '', 'off')
+        try:
+            for _ in range(500):
+                if (self.root / 'started').exists() or proc.poll() is not None:
+                    break
+                time.sleep(.01)
+            self.assertTrue((self.root / 'started').exists())
+            proc.kill()
+            self.assertEqual(proc.wait(3), -signal.SIGKILL)
+            if replacement:
+                path = self.root / 'state'
+                path.write_text(json.dumps(dict(json.loads(path.read_text()), tag='peer')))
+        finally:
+            (self.root / 'continue').touch()
+            proc.communicate(timeout=10)
+        self.assertFalse((self.home / 'ios.lock.taking').exists())
+        self.assertEqual((self.root / 'stopped').exists(), not replacement)
+        self.assertFalse(any(self.home.glob('ios.booted.*')))
+
+    def test_manual_shell_interruption(self):
+        self.manual_interruption(wrapper=True)
+
+    def test_manual_interruption(self):
+        self.manual_interruption()
+
+    def test_manual_replacement(self):
+        self.manual_interruption(replacement=True)
+
+    def test_manual_failed_command_after_boot(self):
+        record = self.home / 'ios.booted.test'
+        (self.root / 'boot-fault').touch()
+        proc = self.invoke('manual', 'boot', 'ios', str(record), DEVICE, '', 'off')
+        proc.communicate(timeout=10)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual((self.root / 'stopped').read_text(), 'ours')
+        self.assertFalse(record.exists())
+
+    def test_android_caller_lost_during_startup(self):
+        for command, script in {
+            'emulator': """import sys, time
+from pathlib import Path
+Path('nonce').write_text(sys.argv[-1].split('=')[1])
+for _ in range(500):
+    if Path('killed').exists():
+        break
+    time.sleep(.02)
+""",
+            'adb': """import sys, time
+from pathlib import Path
+if sys.argv[1] == 'devices':
+    print('List of devices attached')
+    if Path('nonce').exists():
+        print('emulator-5554 device')
+elif sys.argv[-1] == 'wait-for-device':
+    for _ in range(500):
+        if Path('continue').exists():
+            break
+        time.sleep(.02)
+elif sys.argv[-1] == 'qemu.review':
+    print(Path('nonce').read_text())
+elif sys.argv[-1].endswith('/boot_id'):
+    print('01234567-aaaa-bbbb-cccc-abcdef012345')
+elif sys.argv[-2:] == ['emu', 'kill']:
+    Path('killed').touch()
+else:
+    sys.exit(1)
+""",
+        }.items():
+            tool = self.root / command
+            tool.write_text('#!/usr/bin/env python3\n' + script)
+            tool.chmod(0o700)
+        record = self.home / 'android.booted.test'
+        proc = self.invoke('manual', 'boot', 'android', str(record), 'emulator-5554', 'Lab', 'off')
+        try:
+            for _ in range(500):
+                if (self.root / 'nonce').exists() or proc.poll() is not None:
+                    break
+                time.sleep(.01)
+            self.assertTrue((self.root / 'nonce').exists())
+            proc.kill()
+            self.assertEqual(proc.wait(3), -signal.SIGKILL)
+        finally:
+            (self.root / 'continue').touch()
+            _, err = proc.communicate(timeout=10)
+        self.assertTrue((self.root / 'killed').exists(), err)
+        self.assertFalse(record.exists())
+        self.assertFalse((self.home / 'android.lock.taking').exists())
+
+    def test_watcher_cannot_follow_session_transfer(self):
+        lock = self.home / 'ios.lock'
+        lock.mkdir()
+        git = self.root / '.git'
+        checkout = [str(git), git.stat().st_dev, git.stat().st_ino]
+        owner = dict(root=str(self.root), checkout=checkout)
+        lease = dict(pid=123, pid_started='previous', since=1)
+        holder = dict(**owner, **lease, session='first', kind='agent', until=2)
+        (lock / 'holder').write_text(json.dumps(holder))
+        path = self.root / 'state'
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), state='Booted',
+                                        tag='original', lastBootedAt='ours')))
+        record = self.home / 'ios.booted.test'
+        proof = [RUNTIME, 'QA', MODEL, 'original', 'ours']
+        record.write_text(json.dumps(dict(**owner, lease=lease, devices=[DEVICE], proof={DEVICE: proof})))
+        (self.root / 'transfer').touch()
+        proc = self.invoke('exclusive', 'ios', str(record), 'watch')
+        _, err = proc.communicate(timeout=10)
+        self.assertEqual(json.loads((lock / 'holder').read_text())['session'], 'replacement', err)
+        self.assertFalse((self.root / 'stopped').exists())
+        self.assertTrue(record.exists())
 
     def test_success(self):
         entry = self.take(None)
