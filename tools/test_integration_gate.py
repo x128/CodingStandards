@@ -10,6 +10,27 @@ import tempfile
 import unittest
 
 
+class RetryScope(unittest.TestCase):
+    def test_unavailable_or_mismatched_comparison_uses_the_checked_tree(self):
+        import sys
+        from unittest.mock import patch
+        with patch.object(sys, "path", [str(Path(__file__).resolve().parent), *sys.path]):
+            import stack
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "stack-gates"
+            path = Path(tmp) / "unseen/steps/head"
+            path.parent.mkdir(parents=True)
+            valid = dict(task="a" * 64, tree="head", base="base")
+            for record in (None, "{", "[]", json.dumps(dict(valid, task="x" * 64)),
+                           json.dumps(dict(valid, tree="other")), json.dumps(dict(valid, base="other"))):
+                if record is not None:
+                    path.write_text(record)
+                inputs = [False, "base", "head", "report"]
+                self.assertEqual(stack.retry_history(folder, "key", inputs, None),
+                                 folder / "key.partial/retries")
+
+
 class Integration(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -20,14 +41,35 @@ class Integration(unittest.TestCase):
         tools.mkdir(parents=True)
         self.repo, self.log, self.result = repo, home / "log", home / "result"
         self.result.write_text("first")
-        self.env = dict(os.environ, PATH=str(home) + os.pathsep + os.environ["PATH"],
-                        LOG=str(self.log), URL=str(repo), GIT_CONFIG_GLOBAL=os.devnull)
+        self.env = dict(os.environ, STACK_RETRY_PR="", PATH=str(home) + os.pathsep + os.environ["PATH"],
+                        LOG=str(self.log), URL=str(repo), GIT_CONFIG_GLOBAL=os.devnull,
+                        CHECKER=str(Path(__file__).resolve().with_name("whole-way.py")))
         for file in ("merge.sh", "stack.py", "preflight.py"):
             shutil.copy2(Path(__file__).with_name(file), tools)
         (tools / "whole-way.py").write_text("""
 import os, sys, time
 from pathlib import Path
 log = Path(os.environ["LOG"])
+if os.getenv("TEST_RETRY"):
+    hints = Path(sys.argv[sys.argv.index("--retry-history") + 1])
+    from concurrent.futures import ThreadPoolExecutor
+    import runpy
+    completed = runpy.run_path(os.environ["CHECKER"])["completed"]
+    failed = os.getenv("TEST_RETRY") == "fail"
+    order = []
+    def check(name):
+        order.append(name)
+        return failed and name == "last"
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        results = dict(completed(pool, ["first", "last"], check, hints, "base checker"))
+    assert set(results) == {"first", "last"}
+    with log.open("a") as out:
+        print(",".join(order), file=out)
+    if any(results.values()):
+        (hints / "passed").touch()
+        sys.exit(1)
+    assert not (hints / "passed").exists()
+    sys.exit(0)
 if os.getenv("EXPECT_INPUT"):
     assert (Path(sys.argv[2]) / "input").read_text() == "a"
 with log.open("a") as out:
@@ -292,6 +334,73 @@ esac
         self.assertEqual(self.log.read_text().splitlines(), ["gate", "gate"])
         self.invoke("python3", "-B", "tools/stack.py", "--gate", *early[-2:],
                     self.env["HEAD_ID"], succeeds=False)
+
+    def test_failed_parent_promotes_a_retry_only_for_its_fix(self):
+        task = self.repo.parent / "task"
+        task.write_text("original")
+        def check(fail=False):
+            self.record_comparison("main", self.env["HEAD_ID"], task)
+            self.env["TEST_RETRY"] = "fail" if fail else "check"
+            self.invoke("python3", "-B", "tools/stack.py", "--gate",
+                        self.env["HEAD_ID"], str(self.result), succeeds=not fail)
+
+        check(fail=True)
+        self.git("checkout", "-q", "candidate")
+        self.propose("other")
+        task.write_text("another task")
+        self.git("checkout", "-q", "main")
+        check()
+        self.git("checkout", "-q", "candidate")
+        self.propose("fix")
+        task.write_text("original")
+        self.git("checkout", "-q", "main")
+        check()
+        self.assertEqual(self.log.read_text().splitlines(), ["first,last", "first,last", "last,first"])
+
+    def test_reused_local_branch_has_no_unrelated_retry(self):
+        self.env["TEST_RETRY"] = "fail"
+        self.invoke("bash", "tools/merge.sh", "--check-merge",
+                    self.env["HEAD_ID"], str(self.result), succeeds=False)
+        self.git("branch", "-m", "candidate", "old")
+        self.git("checkout", "-qb", "candidate", "main")
+        self.propose("other")
+        self.git("checkout", "-q", "main")
+        self.env["TEST_RETRY"] = "check"
+        self.invoke("bash", "tools/merge.sh", "--check-merge", self.env["HEAD_ID"], str(self.result))
+        self.assertEqual(self.log.read_text().splitlines(), ["first,last", "first,last"])
+
+    def test_same_branch_direct_child_without_task_identity_starts_fresh(self):
+        self.env["TEST_RETRY"] = "fail"
+        self.invoke("bash", "tools/merge.sh", "--check-merge",
+                    self.env["HEAD_ID"], str(self.result), succeeds=False)
+        self.git("checkout", "-q", "candidate")
+        self.propose("other")
+        self.git("checkout", "-q", "main")
+        self.env["TEST_RETRY"] = "check"
+        self.invoke("bash", "tools/merge.sh", "--check-merge", self.env["HEAD_ID"], str(self.result))
+        self.assertEqual(self.log.read_text().splitlines(), ["first,last", "first,last"])
+
+    def test_pull_number_distinguishes_a_new_step_from_a_correction(self):
+        def check(pr, fail=False):
+            self.env["TEST_RETRY"] = "fail" if fail else "check"
+            self.env["STACK_RETRY_PR"] = pr
+            if fail:
+                self.invoke("bash", "tools/merge.sh", "--check-merge",
+                            self.env["HEAD_ID"], str(self.result), succeeds=False)
+            else:
+                self.invoke("python3", "-B", "tools/stack.py", "--gate",
+                            self.env["HEAD_ID"], str(self.result), self.git("rev-parse", "main"))
+
+        check("1", fail=True)
+        self.git("checkout", "-qb", "second", "candidate")
+        self.propose("step")
+        self.git("checkout", "-q", "main")
+        check("2")
+        self.git("checkout", "-qb", "renamed", "main")
+        self.propose("fix")
+        self.git("checkout", "-q", "main")
+        check("1")
+        self.assertEqual(self.log.read_text().splitlines(), ["first,last", "first,last", "last,first"])
 
     def test_publication_retry_and_changed_inputs(self):
         pause = self.log.with_suffix(".pause")

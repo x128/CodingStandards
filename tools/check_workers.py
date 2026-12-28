@@ -3,6 +3,7 @@ from contextlib import contextmanager, ExitStack
 import fcntl
 import os
 from pathlib import Path
+import sys
 import time
 
 
@@ -42,3 +43,15 @@ def inherited():
         return any(os.path.samestat(info, path.stat()) for path in directory.iterdir())
     except (KeyError, ValueError, OSError):
         return False
+
+
+def report_error(name, error):
+    detail = " ".join(str(error).splitlines())[:300]
+    message = f"FAIL  check raised {type(error).__name__}: {name} — {detail}"
+    try:
+        if sys.stdout is None:
+            print(message, file=sys.stderr, flush=True)
+        else:
+            print(message, flush=True)
+    except (OSError, ValueError):
+        print(message, file=sys.stderr, flush=True)

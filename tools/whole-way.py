@@ -29,7 +29,6 @@ import argparse
 import ast
 import shlex
 import concurrent.futures
-from contextvars import ContextVar
 import hashlib
 import importlib.util
 from pathlib import Path
@@ -1197,7 +1196,34 @@ def try_way(standards, folder, name):
 
 
 def check_workers():
-    return runpy.run_path(os.path.join(HERE, "check_workers.py"))
+    workers = load(os.path.join(HERE, "check_workers.py"), "workers")
+    return {"capacity": workers.capacity, "worker": workers.worker, "inherited": workers.inherited}
+
+
+def announce(message, *, diagnostic=False, flush=True):
+    """Losing a progress stream must not interrupt the underlying checks."""
+    try:
+        if diagnostic or sys.stdout is None:
+            print(message, file=sys.stderr, flush=flush)
+        else:
+            print(message, flush=flush)
+    except (OSError, ValueError):
+        try:
+            if diagnostic:
+                print(message, flush=True)
+            else:
+                print(message, file=sys.stderr, flush=True)
+        except (OSError, ValueError):
+            pass
+
+
+def report_exception(name, error):
+    worker = load(os.path.join(HERE, "check_workers.py"), "reporting")
+    if hasattr(worker, "report_error"):
+        worker.report_error(name, error)
+    else:
+        detail = " ".join(str(error).splitlines())[:300]
+        announce(f"FAIL  check raised: {name} — {detail}", flush=True)
 
 
 def snapshot_key(roots, report=""):
@@ -1256,7 +1282,7 @@ def checked(progress, phase, name, job, passed):
     identity = json.dumps([root.name, phase, name]).encode()
     record = root / hashlib.sha256(identity).hexdigest()
     if record.is_file() and record.read_bytes() == identity:
-        print(f"Resuming: {phase} already passed: {name}", flush=True)
+        announce(f"Resuming: {phase} already passed: {name}", flush=True)
         return passed
     result = job()
     if result == passed:
@@ -1284,6 +1310,15 @@ def retry_hint(history, phase, name, failed=None):
         return False
 
 
+def report_during_failure(error, report, *args):
+    """Keep collecting siblings and preserve the original exception if diagnostics fail."""
+    try:
+        report(*args)
+    except Exception:
+        if hasattr(BaseException, "add_note"):
+            BaseException.add_note(error, "Failure diagnostics unavailable")
+
+
 def completed(pool, names, run, history, phase, priority=()):
     """Submit prior failures first and report each result when ready."""
     ordered = sorted(names, key=lambda name: (not retry_hint(history, phase, name), name not in priority))
@@ -1296,8 +1331,7 @@ def completed(pool, names, run, history, phase, priority=()):
         except Exception as error:
             errors[name] = error
             retry_hint(history, phase, name, True)
-            detail = " ".join(str(error).splitlines())[:300]
-            print(f"FAIL  check raised {type(error).__name__}: {name} — {detail}", flush=True)
+            report_during_failure(error, report_exception, name, error)
         else:
             retry_hint(history, phase, name, bool(result))
             yield name, result
@@ -1306,19 +1340,19 @@ def completed(pool, names, run, history, phase, priority=()):
         raise next(errors[name] for name in names if name in errors)
 
 
-# The observer wraps try_all with its original three positional arguments.
-full_report = ContextVar("full_report", default=False)
-
-
 def report_failures(found, full):
     for what, why, log in found:
-        print(f"\n{what}\n  {why}", flush=True)
+        announce(f"\n{what}\n  {why}", flush=True)
         if full:
-            print("\n".join("    " + line for line in "\n".join(log).splitlines()), flush=True)
+            announce("\n".join("    " + line for line in "\n".join(log).splitlines()), flush=True)
 
 
 def try_all(standards, only=None, quick=False, progress=None, history=None):
     """Every way, side by side; what does not hold, as (what, why, the output of its steps)."""
+    # Observers forward exactly three arguments. Keep accepting a bare quick flag.
+    full = isinstance(quick, SimpleNamespace) and quick.full
+    if isinstance(quick, SimpleNamespace):
+        quick = quick.quick
     folder = os.path.realpath(tempfile.mkdtemp(prefix="whole-way-"))
     workers = check_workers()
 
@@ -1342,15 +1376,18 @@ def try_all(standards, only=None, quick=False, progress=None, history=None):
 
             names = [name for name in ("files", *WAYS) if only is None or name in only]
             priority = set(os.environ.get("STANDARDS_RETRY_FIRST", "").splitlines())
-            found = []
+            results = {}
+            def ordered_failures():
+                return [item for name in names for item in results.get(name, ())]
+
             try:
                 for name, result in completed(pool, names, scenario, history, "base checker", priority):
-                    print(f"{'ok  ' if not result else 'FAIL'}  {name}", flush=True)
-                    found += result
-            except Exception:
-                report_failures(found, full_report.get())
+                    announce(f"{'ok  ' if not result else 'FAIL'}  {name}", flush=True)
+                    results[name] = result
+            except Exception as error:
+                report_during_failure(error, report_failures, ordered_failures(), full)
                 raise
-            return found
+            return ordered_failures()
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
@@ -1477,7 +1514,7 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
             command.extend(["--only", way])
         blocked = failed_controls(progress, phase + " clean", command, needed, set(), history)
         if blocked:
-            print("No passing control for: " + ", ".join(sorted(blocked)), flush=True)
+            announce("No passing control for: " + ", ".join(sorted(blocked)), flush=True)
     folder = os.path.realpath(tempfile.mkdtemp(prefix="whole-way-faults-"))
 
     workers = check_workers()
@@ -1552,7 +1589,7 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
         with concurrent.futures.ThreadPoolExecutor(workers["capacity"]()) as pool:
             missed = set()
             for name, why in completed(pool, faults, unseen, history, phase):
-                print(f"{'FAIL' if why else 'ok  '}  seen when put back: {name}"
+                announce(f"{'FAIL' if why else 'ok  '}  seen when put back: {name}"
                       + (f" — {why}" if why else ""), flush=True)
                 if why:
                     missed.add(name)
@@ -1614,7 +1651,7 @@ def run_candidate(command, expected, probe_fd=None, target="", control="", *, pa
             options["env"] = dict(os.environ, STANDARDS_RETRY_FIRST="\n".join(priority))
         result = subprocess.run([command[0], "-B", observer, receipt, *command[1:]], **options)
         if probe and result.stderr:
-            print(result.stderr[-300:], file=sys.stderr, flush=True)
+            announce(result.stderr[-300:], diagnostic=True, flush=True)
         if not receipt.is_file():
             return 1
         completed, failures = json.loads(receipt.read_text())
@@ -1631,22 +1668,13 @@ def run_candidate(command, expected, probe_fd=None, target="", control="", *, pa
                 confirmed.update(failures)
             return 1
         if result.returncode or failures or completed != sorted(expected):
-            print("Incomplete, failed or duplicate scenario results", flush=True)
+            announce("Incomplete, failed or duplicate scenario results", flush=True)
             return 1
     return 0
 
 
-def gate(change, result="", progress=None, fault_cache=None):
+def gate(change, result="", progress=None, fault_cache=None, full=False, history=None):
     """What speaks against the changed standards, for the check that was there before them."""
-    failures = []
-    try:
-        return check_change(change, result, progress, fault_cache, failures)
-    except Exception:
-        report_failures(failures, full_report.get())
-        raise
-
-
-def check_change(change, result, progress, fault_cache, failures):
     here, diagnostics = os.path.dirname(HERE), []
     silent = sorted(case for case in cases_of(here) - cases_of(change) if not says_why(result, case))
     if silent:
@@ -1664,7 +1692,7 @@ def check_change(change, result, progress, fault_cache, failures):
         inputs = snapshot_key([here, change])
         record = Path(fault_cache) / ("inputs-" + inputs)
         if record.is_file() and record.read_bytes() == inputs.encode():
-            print("These trees passed earlier. Rechecked the report.", flush=True)
+            announce("These trees passed earlier. Rechecked the report.", flush=True)
             return diagnostics
     against = []
     # stack.py scopes its scratch folder to the runtime and both Git trees.
@@ -1678,117 +1706,126 @@ def check_change(change, result, progress, fault_cache, failures):
     faults = load(os.path.join(HERE, "faults.py"), "mine").FAULTS
     its_faults = load(os.path.join(change, "tools/faults.py"), "its").FAULTS
     its_check = os.path.join(change, "tools/whole-way.py")
-    print("── the ways, by the check as it was", flush=True)
-    failures.extend(try_all(change, None, False, progress, fault_cache))
-    failed = {name for name, _, _ in failures}
-    confirmed = set()
-    against += [f"{what}: {why}" for what, why, _ in failures]
-    def unchanged(name):
-        return (os.path.isfile(os.path.join(here, name))
-                and os.path.isfile(os.path.join(change, name)) and same(here, change, name))
+    announce("── the ways, by the check as it was", flush=True)
+    # Results can be reused across reports. Failure hints belong to these inputs only.
+    if history is None and fault_cache:
+        history = Path(fault_cache) / "retries" / (inputs or snapshot_key([here, change]))
+    mode = SimpleNamespace(quick=False, full=full)
+    failures = try_all(change, None, mode, progress, history)
+    try:
+        failed = {name for name, _, _ in failures}
+        confirmed = set()
+        against += [f"{what}: {why}" for what, why, _ in failures]
+        def unchanged(name):
+            return (os.path.isfile(os.path.join(here, name))
+                    and os.path.isfile(os.path.join(change, name)) and same(here, change, name))
 
-    helper = "tools/check_workers.py"
-    absent = all(not os.path.exists(os.path.join(root, helper)) for root in (here, change))
-    runner_same = unchanged("tools/stand-ins/gh") and (absent or unchanged(helper))
-    shared = None
-    original = Path(HERE, "whole-way.py")
-    checker_changed = (not runner_same or original.stat().st_mode != Path(its_check).stat().st_mode
-                       or ast.dump(ast.parse(original.read_bytes())) !=
-                       ast.dump(ast.parse(Path(its_check).read_bytes())))
-    repeat = None
-    if checker_changed:
-        new = load(its_check, "new")
-        gone_callbacks = [name for mine, its in ((WAYS, new.WAYS), (ACTS, new.ACTS), (NAMES, new.NAMES))
-                for name in mine if name not in its]
-        if gone_callbacks:
-            against.append("the check tries less than before: " + ", ".join(gone_callbacks))
-        print("── the ways, by the changed check", flush=True)
-        if not against and runner_same:
-            repeat = changed_ways(os.path.join(HERE, "whole-way.py"), its_check, WAYS)
-        if repeat:
-            print(f"Repeat {len(repeat)} of {len(WAYS)+1} ways: {', '.join(repeat)}", flush=True)
-        command = [sys.executable, its_check, "--standards", change]
-        for name in repeat or ():
-            command.extend(["--only", name])
-        expected = repeat or ["files", *new.WAYS]
-        failed = failed_controls(progress, "candidate checker", command, expected, confirmed, fault_cache)
-        if failed:
-            against.append("the changed check does not pass its own standards: " + ", ".join(sorted(failed)))
-    # A fault goes only with its script.
-    if gone := sorted(name for name in set(faults) - set(its_faults) if os.path.exists(
-            os.path.join(change, "templates/review/lib", faults[name][1]))):
-        diagnostics.append("faults are no longer looked for: " + ", ".join(gone))
-    # An unattributed failure leaves the entire batch unverified.
-    clean = {"files", *(new.WAYS if checker_changed else WAYS)}
-    if failed - clean:
-        return diagnostics + against
-    against = diagnostics + against
-    clean -= failed
-    # Missing callbacks are already reported. Independent controls still count.
-    absent_ways = set(WAYS) - set(new.WAYS) if checker_changed else set()
-    # Even a fault-only edit must still catch the old mutation. An unchanged checker
-    # already tries identical mutations on the candidate below.
-    same_shell = {way for way in SHELL_PROBES if (old := shell_inputs(here, way)) is not None
-                  and old == shell_inputs(change, way)}
-    old_text = reference_inputs(here, faults) if not checker_changed else None
-    same_text = old_text is not None and old_text == reference_inputs(change, faults)
-    same_fixture = snapshot_key([here]) == snapshot_key([change])
-    old_key = fault_key(here, its_check, faults)
-    new_key = fault_key(change, its_check, its_faults)
-    # A previous successful candidate often becomes the next base. Retain the
-    # earlier result only for that same fixture and pair of checker versions.
-    prior = faults if checker_changed else {
-        key: fault for key, fault in faults.items()
-        if its_faults.get(key) != fault or not unchanged("templates/review/lib/" + fault[1])
-        or (fault[0] in SHELL_PROBES and fault[0] not in same_shell)
-        or (fault[0] in TEXT_PROBES and not same_text)
-        or (fault[0] not in SHELL_PROBES | TEXT_PROBES and not same_fixture)}
-    if absent_ways:
-        prior = {key: fault for key, fault in prior.items() if fault[0] not in absent_ways}
-        its_faults = {key: fault for key, fault in its_faults.items() if fault[0] not in absent_ways}
-    if failed:
-        # A source probe has its own pristine control. Use it for missing
-        # batch results, never to retry a confirmed failure on the same tree.
-        unavailable = failed
+        helper = "tools/check_workers.py"
+        absent = all(not os.path.exists(os.path.join(root, helper)) for root in (here, change))
+        runner_same = unchanged("tools/stand-ins/gh") and (absent or unchanged(helper))
+        shared = None
+        original = Path(HERE, "whole-way.py")
+        checker_changed = (not runner_same or original.stat().st_mode != Path(its_check).stat().st_mode
+                           or ast.dump(ast.parse(original.read_bytes())) !=
+                           ast.dump(ast.parse(Path(its_check).read_bytes())))
+        repeat = None
         if checker_changed:
-            unavailable = confirmed | (failed - SHELL_PROBES - TEXT_PROBES)
-        if same_fixture:
-            prior = {key: fault for key, fault in prior.items() if fault[0] not in unavailable}
-        its_faults = {key: fault for key, fault in its_faults.items() if fault[0] not in unavailable}
-    if prior and verified_faults(fault_cache, old_key):
-        print("Previous fixture passed these fault probes with this checker", flush=True)
-        prior = {}
-    if not checker_changed or (repeat
-                               and getattr(new, "SHELL_PROBES", None) == SHELL_PROBES
-                               and new.TEXT_PROBES == TEXT_PROBES):
-        shared = set()
-    separate = set(repeat or ())
-    if shared is not None:
-        # Only paired probes can share a result. When the target is identical
-        # but the trees differ, the mutation cannot remove that difference.
-        paired = {(way, script) for way, script, *_ in prior.values()} & {
-            (way, script) for way, script, *_ in its_faults.values()}
-        reusable = {way for way, script in paired if way not in SHELL_PROBES | TEXT_PROBES
-                    and (same_fixture or not unchanged("templates/review/lib/" + script))}
-        separate.update(way for way, *_ in (*prior.values(), *its_faults.values())
-                        if way not in SHELL_PROBES | TEXT_PROBES and way not in reusable)
-    if prior:
-        print("── the faults of before, by the changed check", flush=True)
-        missed = prove(here, prior, its_check, progress, "base faults", shared, separate,
-                       clean if same_fixture else (), fault_cache)
-        against += [f"the changed check does not see: {name}" for name in missed]
-    print("── the faults put back into the changed standards", flush=True)
-    against += [f"a fault is not seen: {name}"
-                for name in prove(change, its_faults, its_check, progress, "candidate faults",
-                                  shared, separate, clean, fault_cache)]
-    if not against and fault_cache and progress:
-        # Only stack.py publishes this staged receipt after the clean-tree check.
-        if inputs != snapshot_key([here, change]) or new_key != fault_key(change, its_check, its_faults):
-            against.append("candidate changed during fault checks")
-        else:
-            (progress.parent / "candidate-faults").write_text(new_key)
-            (progress.parent / "verified-inputs").write_text(inputs)
-    return against
+            new = load(its_check, "new")
+            gone_callbacks = [name for mine, its in ((WAYS, new.WAYS), (ACTS, new.ACTS), (NAMES, new.NAMES))
+                    for name in mine if name not in its]
+            if gone_callbacks:
+                against.append("the check tries less than before: " + ", ".join(gone_callbacks))
+            announce("── the ways, by the changed check", flush=True)
+            if not against and runner_same:
+                repeat = changed_ways(os.path.join(HERE, "whole-way.py"), its_check, WAYS)
+            if repeat:
+                announce(f"Repeat {len(repeat)} of {len(WAYS)+1} ways: {', '.join(repeat)}", flush=True)
+            command = [sys.executable, its_check, "--standards", change]
+            for name in repeat or ():
+                command.extend(["--only", name])
+            expected = repeat or ["files", *new.WAYS]
+            failed = failed_controls(progress, "candidate checker", command, expected, confirmed, history)
+            if failed:
+                ordered = (name for name in expected if name in failed)
+                against.append("the changed check does not pass its own standards: " + ", ".join(ordered))
+        # A fault goes only with its script.
+        if gone := sorted(name for name in set(faults) - set(its_faults) if os.path.exists(
+                os.path.join(change, "templates/review/lib", faults[name][1]))):
+            diagnostics.append("faults are no longer looked for: " + ", ".join(gone))
+        # An unattributed failure leaves the entire batch unverified.
+        clean = {"files", *(new.WAYS if checker_changed else WAYS)}
+        if failed - clean:
+            return diagnostics + against
+        against = diagnostics + against
+        clean -= failed
+        # Missing callbacks are already reported. Independent controls still count.
+        absent_ways = set(WAYS) - set(new.WAYS) if checker_changed else set()
+        # Even a fault-only edit must still catch the old mutation. An unchanged checker
+        # already tries identical mutations on the candidate below.
+        same_shell = {way for way in SHELL_PROBES if (old := shell_inputs(here, way)) is not None
+                      and old == shell_inputs(change, way)}
+        old_text = reference_inputs(here, faults) if not checker_changed else None
+        same_text = old_text is not None and old_text == reference_inputs(change, faults)
+        same_fixture = snapshot_key([here]) == snapshot_key([change])
+        old_key = fault_key(here, its_check, faults)
+        new_key = fault_key(change, its_check, its_faults)
+        # A previous successful candidate often becomes the next base. Retain the
+        # earlier result only for that same fixture and pair of checker versions.
+        prior = faults if checker_changed else {
+            key: fault for key, fault in faults.items()
+            if its_faults.get(key) != fault or not unchanged("templates/review/lib/" + fault[1])
+            or (fault[0] in SHELL_PROBES and fault[0] not in same_shell)
+            or (fault[0] in TEXT_PROBES and not same_text)
+            or (fault[0] not in SHELL_PROBES | TEXT_PROBES and not same_fixture)}
+        if absent_ways:
+            prior = {key: fault for key, fault in prior.items() if fault[0] not in absent_ways}
+            its_faults = {key: fault for key, fault in its_faults.items() if fault[0] not in absent_ways}
+        if failed:
+            # A source probe has its own pristine control. Use it for missing
+            # batch results, never to retry a confirmed failure on the same tree.
+            unavailable = failed
+            if checker_changed:
+                unavailable = confirmed | (failed - SHELL_PROBES - TEXT_PROBES)
+            if same_fixture:
+                prior = {key: fault for key, fault in prior.items() if fault[0] not in unavailable}
+            its_faults = {key: fault for key, fault in its_faults.items() if fault[0] not in unavailable}
+        if prior and verified_faults(fault_cache, old_key):
+            announce("Previous fixture passed these fault probes with this checker", flush=True)
+            prior = {}
+        if not checker_changed or (repeat
+                                   and getattr(new, "SHELL_PROBES", None) == SHELL_PROBES
+                                   and new.TEXT_PROBES == TEXT_PROBES):
+            shared = set()
+        separate = set(repeat or ())
+        if shared is not None:
+            # Only paired probes can share a result. When the target is identical
+            # but the trees differ, the mutation cannot remove that difference.
+            paired = {(way, script) for way, script, *_ in prior.values()} & {
+                (way, script) for way, script, *_ in its_faults.values()}
+            reusable = {way for way, script in paired if way not in SHELL_PROBES | TEXT_PROBES
+                        and (same_fixture or not unchanged("templates/review/lib/" + script))}
+            separate.update(way for way, *_ in (*prior.values(), *its_faults.values())
+                            if way not in SHELL_PROBES | TEXT_PROBES and way not in reusable)
+        if prior:
+            announce("── the faults of before, by the changed check", flush=True)
+            missed = prove(here, prior, its_check, progress, "base faults", shared, separate,
+                           clean if same_fixture else (), history)
+            against += [f"the changed check does not see: {name}" for name in missed]
+        announce("── the faults put back into the changed standards", flush=True)
+        against += [f"a fault is not seen: {name}"
+                    for name in prove(change, its_faults, its_check, progress, "candidate faults",
+                                      shared, separate, clean, history)]
+        if not against and fault_cache and progress:
+            # Only stack.py publishes this staged receipt after the clean-tree check.
+            if inputs != snapshot_key([here, change]) or new_key != fault_key(change, its_check, its_faults):
+                against.append("candidate changed during fault checks")
+            else:
+                (progress.parent / "candidate-faults").write_text(new_key)
+                (progress.parent / "verified-inputs").write_text(inputs)
+        return against
+    except Exception as error:
+        report_during_failure(error, report_failures, failures, full)
+        raise
 
 
 def main():
@@ -1802,39 +1839,35 @@ def main():
     parser.add_argument("--result")
     parser.add_argument("--progress")
     parser.add_argument("--fault-cache")
+    parser.add_argument("--retry-history")
     parser.add_argument("--shell-probe", choices=sorted(SHELL_PROBES))
     parser.add_argument("--text-probe", choices=sorted(TEXT_PROBES))
     options = parser.parse_args()
-    token = full_report.set(options.full)
-    try:
-        dispatch(options)
-    finally:
-        full_report.reset(token)
-
-
-def dispatch(options):
     standards = os.path.abspath(options.standards)
     source_probe = options.shell_probe or options.text_probe
     if source_probe:
         if try_way(standards, None, source_probe):
-            print(f"FAIL  {source_probe}")
+            announce(f"FAIL  {source_probe}")
             sys.exit(1)
         sys.exit(0)
     if options.prove:
         faults = load(os.path.join(standards, "tools/faults.py"), "faults").FAULTS
         sys.exit(1 if prove(standards, faults) else 0)
+    if not options.gate:
+        for name in options.only or ():
+            if name != "files" and name not in WAYS:
+                sys.exit(f"no such way: {name}; there are: files, {', '.join(WAYS)}")
     if options.gate:
         result = ""
         if options.result:
             with Path(options.result).open(encoding="utf-8") as file:
                 result = file.read()
-        against = gate(os.path.abspath(options.gate), result, options.progress, options.fault_cache)
-        print("\n".join(f"AGAINST  {line}" for line in against) or "THE WHOLE WAY HOLDS")
+        against = gate(os.path.abspath(options.gate), result, options.progress, options.fault_cache,
+                       options.full, options.retry_history)
+        announce("\n".join(f"AGAINST  {line}" for line in against) or "THE WHOLE WAY HOLDS")
         sys.exit(1 if against else 0)
-    for name in options.only or ():
-        if name != "files" and name not in WAYS:
-            sys.exit(f"no such way: {name}; there are: files, {', '.join(WAYS)}")
-    found = try_all(standards, options.only, options.quick)
+    mode = SimpleNamespace(quick=options.quick, full=options.full)
+    found = try_all(standards, options.only, mode)
     report_failures(found, options.full)
     sys.exit(1 if found else 0)
 

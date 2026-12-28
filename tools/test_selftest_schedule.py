@@ -9,6 +9,7 @@ import fcntl
 import tempfile
 import threading
 import unittest
+import io
 from unittest.mock import patch
 
 runner = runpy.run_path(str(Path(__file__).resolve().parents[1] /
@@ -16,6 +17,18 @@ runner = runpy.run_path(str(Path(__file__).resolve().parents[1] /
 
 
 class Schedule(unittest.TestCase):
+    def test_stdout_absent_at_startup(self):
+        with patch("sys.stdout", None), patch("sys.stderr", io.StringIO()) as output:
+            runner["announce"]("missing stdout")
+        self.assertIn("missing stdout", output.getvalue())
+
+    def test_closed_diagnostic_stream_preserves_error_on_stdout(self):
+        closed = io.StringIO()
+        closed.close()
+        with patch("sys.stderr", closed), patch("sys.stdout", io.StringIO()) as output:
+            runner["announce"]("failed probe", diagnostic=True)
+        self.assertIn("failed probe", output.getvalue())
+
     def setUp(self):
         target = patch.dict("os.environ", SELFTEST_PASS="fixture", SELFTEST_COPY="")
         target.start()
@@ -325,6 +338,20 @@ class Schedule(unittest.TestCase):
         self.assertEqual(len(list(self.cache.glob("task.*.pending"))), 1)
         self.assertFalse((self.cache / "task.seconds").exists())
 
+    def test_closed_progress_stream_does_not_skip_the_next_group(self):
+        seen = []
+        def attempt(group, *args):
+            seen.append(group)
+            if group == "first":
+                raise OSError("group failed")
+            return True
+
+        with patch.dict(runner["run_groups"].__globals__, attempt=attempt), \
+                patch("builtins.print", side_effect=BrokenPipeError("closed")):
+            self.assertFalse(runner["run_groups"](["first", "second"], 1, self.cache,
+                                                  self.cache, "env", self.acquire))
+        self.assertEqual(seen, ["first", "second"])
+
     def test_pass_cache_and_failure(self):
         def execute(command):
             def prepare(group, root):
@@ -349,6 +376,13 @@ class Schedule(unittest.TestCase):
         timing.write_text("100")
         self.assertTrue(execute("echo passed > finished"))
         self.assertEqual(timing.read_text(), "100")
+        unlink = Path.unlink
+        def unavailable(path, **kwargs):
+            if path.suffix == ".pending":
+                raise OSError("history read-only")
+            return unlink(path, **kwargs)
+        with patch.object(Path, "unlink", unavailable):
+            self.assertTrue(execute("echo passed > finished"))
         self.assertFalse(execute("exit 1"))
         self.assertEqual(len(pending()), 2)
         self.assertEqual(timing.read_text(), "100")

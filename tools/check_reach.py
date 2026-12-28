@@ -46,6 +46,13 @@ def changed_ways(previous, candidate, ways, text_probes=()):
         safe = {node.value for node in ast.walk(module) if isinstance(node, ast.Attribute)
                 and isinstance(node.ctx, ast.Load)
                 and node.attr in {"version", "executable", "exit"}}
+        # An identity check neither invokes nor exposes the output stream.
+        safe.update(test.left.value for test in ast.walk(module)
+                    if isinstance(test, ast.Compare) and len(test.ops) == 1
+                    and isinstance(test.ops[0], ast.Is)
+                    and isinstance(test.left, ast.Attribute) and test.left.attr == "stdout"
+                    and isinstance(test.comparators[0], ast.Constant)
+                    and test.comparators[0].value is None)
         safe.update(kw.value.value for call in ast.walk(module) if isinstance(call, ast.Call)
                     and getattr(call.func, "id", None) == "print" for kw in call.keywords
                     if kw.arg == "file" and isinstance(kw.value, ast.Attribute)

@@ -136,15 +136,26 @@ def retry_prefix(environment):
     return receipt(identity, environment) + "."
 
 
+def retry_hint(path, pending):
+    """Missing scheduling history cannot invalidate an independently verified result."""
+    try:
+        if pending:
+            path.touch()
+        else:
+            path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def prepare_key(group, root, cache, environment):
     incomplete = cache / (retry_prefix(environment) + group + ".unprepared")
     try:
         launcher = prepare(group, root)
         key = fingerprint(root, launcher, environment)
     except Exception:
-        incomplete.touch()
+        retry_hint(incomplete, True)
         raise
-    incomplete.unlink(missing_ok=True)
+    retry_hint(incomplete, False)
     return key
 
 
@@ -200,6 +211,23 @@ def schedule(jobs, cache, fixtures="", environment="", parent=None, prepared=Non
     return sorted(jobs, key=priority)
 
 
+def announce(message, *, diagnostic=False, flush=True):
+    """Losing a progress stream must not interrupt the underlying checks."""
+    try:
+        if diagnostic or sys.stdout is None:
+            print(message, file=sys.stderr, flush=flush)
+        else:
+            print(message, flush=flush)
+    except (OSError, ValueError):
+        try:
+            if diagnostic:
+                print(message, flush=True)
+            else:
+                print(message, file=sys.stderr, flush=True)
+        except (OSError, ValueError):
+            pass
+
+
 def remember_time(cache, group, seconds):
     """Timing is a scheduling hint only. Never change a verdict if it cannot be saved."""
     try:
@@ -208,7 +236,7 @@ def remember_time(cache, group, seconds):
             sample.write_text(str(seconds))
             os.replace(sample, cache / (group + ".seconds"))
     except OSError as error:
-        print(f"Timing unavailable for {group}: {error}", file=sys.stderr)
+        announce(f"Timing unavailable for {group}: {error}", diagnostic=True)
 
 
 def run_groups(order, workers, parent, cache, environment, acquire, prepared=None):
@@ -235,7 +263,7 @@ def run_groups(order, workers, parent, cache, environment, acquire, prepared=Non
                     raise key
                 result = attempt(group, parent, cache, environment, key, acquire)
             except Exception as error:
-                print(f"FAIL  {group}: {error}", file=sys.stderr, flush=True)
+                announce(f"FAIL  {group}: {error}", diagnostic=True, flush=True)
                 result = False
             if isinstance(result, str):
                 # Skip this lock only for this worker's current scan. Other
@@ -281,15 +309,15 @@ def attempt(group, parent, cache, environment, key, acquire):
             return key
         interrupted = cache / f"{group}.{key}.pending"
         if record.is_file() and record.read_bytes() == key.encode():
-            interrupted.unlink(missing_ok=True)
-            print(f"── {group}: identical inputs passed earlier", flush=True)
+            retry_hint(interrupted, False)
+            announce(f"── {group}: identical inputs passed earlier", flush=True)
             return True
         # Only the process doing new work needs a shared slot.
         if not slots.enter_context(acquire(STOP)):
             return False
-        print(f"── {group}: running", flush=True)
+        announce(f"── {group}: running", flush=True)
         started = time.monotonic()
-        interrupted.touch()
+        retry_hint(interrupted, True)
         work.mkdir()
         scratch = parent / (group + "-tmp")
         scratch.mkdir(mode=0o700)
@@ -313,15 +341,15 @@ def attempt(group, parent, cache, environment, key, acquire):
                     return False
         end = work / "finished"
         if STOP.is_set() or result.returncode or not end.is_file() or end.read_text() != "passed\n":
-            print(f"FAIL  {group}: no complete pass", flush=True)
+            announce(f"FAIL  {group}: no complete pass", flush=True)
             return False
         with tempfile.NamedTemporaryFile(dir=cache, delete=False) as out:
             out.write(key.encode())
         os.replace(out.name, record)
-        interrupted.unlink(missing_ok=True)
+        retry_hint(interrupted, False)
         seconds = time.monotonic() - started
         remember_time(cache, group, seconds)
-        print(f"── {group}: passed in {seconds:.1f}s", flush=True)
+        announce(f"── {group}: passed in {seconds:.1f}s", flush=True)
         return True
 
 
@@ -341,7 +369,7 @@ def main():
     prepared = {}
     order = tuple(schedule(jobs, cache, parts["fixtures"], group_environment, parent, prepared))
     if not expected or len(order) != len(expected) or set(order) != expected:
-        print("FAIL  schedule must include each declared group exactly once", file=sys.stderr)
+        announce("FAIL  schedule must include each declared group exactly once", diagnostic=True)
         return 1
     workers = runpy.run_path(str(ROOT / "tools/check_workers.py"))
     if not run_groups(order, workers["capacity"](), parent, cache, group_environment, workers["worker"], prepared):

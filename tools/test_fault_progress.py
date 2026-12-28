@@ -6,12 +6,104 @@ import sys
 import tempfile
 import threading
 import unittest
+import io
 from unittest.mock import patch
 
 
 spec = importlib.util.spec_from_file_location("ways", Path(__file__).with_name("whole-way.py"))
 ways = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ways)
+
+
+class RunnerCompatibility(unittest.TestCase):
+    def test_stdout_absent_at_startup(self):
+        with patch("sys.stdout", None), patch("sys.stderr", io.StringIO()) as output:
+            ways.announce("missing stdout")
+        self.assertIn("missing stdout", output.getvalue())
+
+    def test_worker_stdout_absent_at_startup(self):
+        with patch("sys.stdout", None), patch("sys.stderr", io.StringIO()) as output:
+            ways.report_exception("probe", ValueError("worker failed"))
+        self.assertIn("worker failed", output.getvalue())
+
+    def test_closed_diagnostic_stream_preserves_error_on_stdout(self):
+        closed = io.StringIO()
+        closed.close()
+        with patch("sys.stderr", closed), patch("sys.stdout", io.StringIO()) as output:
+            ways.announce("failed probe", diagnostic=True)
+        self.assertIn("failed probe", output.getvalue())
+
+    def test_closed_progress_preserves_worker_error_on_stderr(self):
+        closed = io.StringIO()
+        closed.close()
+        with patch("sys.stdout", closed), patch("sys.stderr", io.StringIO()) as output:
+            ways.report_exception("probe", ValueError("worker failed"))
+        self.assertIn("worker failed", output.getvalue())
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        source = Path(ways.__file__).resolve()
+        self.checker = Path(folder.name) / source.name
+        self.checker.write_bytes(source.read_bytes())
+        self.worker = self.checker.with_name("check_workers.py")
+        self.command = [sys.executable, "-B", str(self.checker), "--standards", str(source.parents[1])]
+
+    def invoke(self, *args, status=0):
+        result = subprocess.run([*self.command, *args], text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, status, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        return result
+
+    def test_standalone_commands_never_initialize_workers(self):
+        self.worker.write_text("raise RuntimeError('unexpected worker initialization')")
+        self.invoke("--help")
+        self.invoke("--text-probe", ways.TEXT_WAY)
+        self.invoke("--shell-probe", "one source of names")
+        error = self.invoke("--only", "unknown", status=1)
+        self.assertIn("no such way: unknown", error.stderr)
+
+    def test_selection_with_the_original_worker_interface(self):
+        self.worker.write_text("from contextlib import nullcontext as worker\n"
+                               "def inherited(): return False\n"
+                               "def capacity(): return 1\n")
+        for flags in ([], ["--full"]):
+            result = self.invoke(*flags, "--only", "one source of names")
+            self.assertIn("ok    one source of names", result.stdout)
+
+    def test_worker_failure_is_not_replaced_by_a_reporting_error(self):
+        old = ("from contextlib import nullcontext as worker\n"
+               "def inherited(): return True\ndef capacity(): return 1\n")
+        source = self.checker.read_text()
+        start = source.index("\n", source.index("def one_source_of_names("))
+        fault = '\n    raise RuntimeError("worker failed")'
+        self.checker.write_text(source[:start] + fault + source[start:])
+        for companion in (old, Path(ways.__file__).with_name("check_workers.py").read_text()):
+            self.worker.write_text(companion)
+            for flags in ([], ["--full"]):
+                result = subprocess.run([*self.command, *flags, "--only", "one source of names"],
+                                        text=True, capture_output=True, timeout=30)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("one source of names", result.stdout)
+                self.assertTrue(result.stderr.rstrip().endswith("RuntimeError: worker failed"),
+                                result.stderr)
+
+    def test_concurrent_first_load_preserves_process_arguments(self):
+        # Both invocations enter the loader before either returns.
+        barrier = threading.Barrier(2)
+        original = ways.load
+        argv = sys.argv[:]
+        previous = sys.modules.get("<run_path>")
+
+        def load(path, name):
+            barrier.wait(timeout=10)
+            return original(path, name)
+
+        with patch.object(ways, "load", load), ways.concurrent.futures.ThreadPoolExecutor(2) as pool:
+            workers = list(pool.map(lambda _: ways.check_workers(), range(2)))
+            self.assertIsNot(workers[0]["capacity"], workers[1]["capacity"])
+        self.assertEqual(sys.argv, argv)
+        self.assertIs(sys.modules.get("<run_path>"), previous)
 
 
 class Progress(unittest.TestCase):
@@ -99,6 +191,21 @@ class Progress(unittest.TestCase):
         self.assertIn("missing-tool", output[0])
         self.assertIn("FileNotFoundError", output[0])
         self.assertIn("not seen on: slow", output[1])
+
+    def test_broken_reporter_preserves_original_exception_and_sibling(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        seen = []
+        def check(name):
+            if name == "first":
+                raise ValueError("original")
+            return "finished"
+
+        with ThreadPoolExecutor(max_workers=1) as pool, \
+                patch.object(ways, "load", side_effect=OSError("reporter unavailable")), \
+                self.assertRaisesRegex(ValueError, "original"):
+            seen.extend(ways.completed(pool, ["first", "second"], check, None, "test"))
+        self.assertEqual(seen, [("second", "finished")])
 
     def test_multiple_exceptions_propagate_in_original_order(self):
         second = threading.Event()
@@ -192,23 +299,121 @@ class Progress(unittest.TestCase):
                                        "FAIL  check raised ValueError: error1 — first",
                                        f"FAIL  check raised CalledProcessError: error2 — {second}"])
 
+    def test_closed_progress_stream_does_not_stop_collection(self):
+        error = ValueError("late worker failure")
+        def outcomes(*args):
+            yield "first", []
+            raise error
+
+        with patch.object(ways, "completed", outcomes), \
+                patch("builtins.print", side_effect=BrokenPipeError("closed")), \
+                self.assertRaises(ValueError) as caught:
+            ways.try_all("fixture", ["first", "second"])
+        self.assertIs(caught.exception, error)
+
+    def test_unavailable_summary_preserves_worker_error(self):
+        error = ValueError("original")
+        def outcomes(*args):
+            yield "first", [("first", "failed", [])]
+            raise error
+
+        with patch.object(ways, "WAYS", dict.fromkeys(["first", "second"])), \
+                patch.object(ways, "completed", outcomes), \
+                patch.object(ways, "report_failures", side_effect=OSError("report unavailable")), \
+                self.assertRaises(ValueError) as caught:
+            ways.try_all("fixture", ["first", "second"])
+        self.assertIs(caught.exception, error)
+
     def test_gate_keeps_details_when_later_phase_raises(self):
+        original_load = ways.load
+
+        def load(path, name):
+            if Path(path).name == "faults.py":
+                return ways.SimpleNamespace(FAULTS={})
+            return original_load(path, name)
+
         for flags in ([], ["--full"]):
             error = RuntimeError("later phase")
             output = []
             with patch.object(ways, "cases_of", return_value=set()), \
                     patch.object(ways, "asks_of_user", return_value=0), \
-                    patch.object(ways, "load"), patch.object(ways, "try_all", return_value=[
+                    patch.object(ways, "load", load), patch.object(ways, "try_all", return_value=[
                         ("ordinary", "reason", ["trace line"])]), \
                     patch.object(ways.os.path, "isfile", side_effect=error), \
                     patch.object(sys, "argv", ["checker", "--gate", "fixture", *flags]), \
                     patch("builtins.print", side_effect=lambda line, **kw: output.append(line)):
                 with self.assertRaises(RuntimeError) as caught:
                     ways.main()
-            self.assertIs(caught.exception, error)
-            self.assertEqual(output.count("\nordinary\n  reason"), 1)
-            self.assertEqual(output.count("    trace line"), int(bool(flags)))
-            self.assertFalse(ways.full_report.get())
+                self.assertIs(caught.exception, error)
+                self.assertEqual(output.count("\nordinary\n  reason"), 1)
+                self.assertEqual(output.count("    trace line"), int(bool(flags)))
+                output.clear()
+                with self.assertRaises(RuntimeError):
+                    ways.gate("fixture")
+                self.assertEqual(output.count("\nordinary\n  reason"), 1)
+                self.assertNotIn("    trace line", output)
+                with patch.object(ways, "report_failures", side_effect=OSError("report unavailable")), \
+                        self.assertRaises(RuntimeError) as failed:
+                    ways.gate("fixture")
+                self.assertIs(failed.exception, error)
+
+    def test_concurrent_reporting_is_local_to_each_invocation(self):
+        barrier = threading.Barrier(2)
+        original = ways.argparse.ArgumentParser.parse_args
+        detail = threading.local()
+        logs = {False: [], True: []}
+
+        def parse(parser):
+            return original(parser, ["--full"] if detail.full else [])
+
+        def run(full):
+            detail.full = full
+            with self.assertRaises(RuntimeError):
+                ways.main()
+
+        def run_group(*args):
+            barrier.wait(timeout=5)
+            yield "files", [("failed", "reason", ["trace"])]
+            raise RuntimeError("interrupted")
+
+        with patch.object(ways.argparse.ArgumentParser, "parse_args", parse), \
+                patch.object(ways, "completed", run_group), \
+                patch("builtins.print", side_effect=lambda line, **kw: logs[detail.full].append(line)), \
+                ways.concurrent.futures.ThreadPoolExecutor(2) as pool:
+            list(pool.map(run, [False, True]))
+        for full, lines in logs.items():
+            self.assertEqual(lines.count("    trace"), int(full))
+            self.assertEqual(lines.count("\nfailed\n  reason"), 1)
+
+    def test_summary_order_is_independent_of_completion(self):
+        def reversed_results(*args):
+            for name in ("second", "first"):
+                yield name, [(name, "failed", [])]
+
+        output = []
+        with patch.object(ways, "WAYS", dict.fromkeys(["first", "second"])), \
+                patch.object(ways, "completed", reversed_results), \
+                patch("builtins.print", side_effect=lambda line, **kw: output.append(line)):
+            failures = ways.try_all("fixture", ["first", "second"])
+        self.assertEqual(output, ["FAIL  second", "FAIL  first"])
+        self.assertEqual([name for name, *_ in failures], ["first", "second"])
+
+    def test_gate_retry_hints_follow_inputs_not_report_wording(self):
+        seen = []
+        def check(tree, only, mode, progress, history):
+            seen.append(ways.retry_hint(history, "base checker", "first"))
+            ways.retry_hint(history, "base checker", "first", True)
+            raise RuntimeError("interrupted")
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(ways, "try_all", check), \
+                patch.object(ways, "snapshot_key", side_effect=["tree-a", "tree-a", "tree-b"]), \
+                patch("builtins.print"):
+            root = Path(folder)
+            for report in ("initial", "reworded", "reworded"):
+                with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                    ways.gate(str(Path(ways.__file__).resolve().parents[1]), report,
+                              root / "progress", root / "cache")
+        self.assertEqual(seen, [False, True, False])
 
     def test_selected_success(self):
         for flags in ([], ["--full"]):

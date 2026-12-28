@@ -162,7 +162,45 @@ def checkout_stamp(root):
     return files
 
 
-def gate(head, result, expected=None):
+def retry_history(folder, execution, inputs, pull_number):
+    """Order failing checks first across fixes. Never share completion records."""
+    if pull_number:
+        change = ["pull", pull_number]
+    else:
+        # Only a matching comparison identifies a local task across revisions.
+        path = folder.parent / "unseen" / "steps" / inputs[2]
+        try:
+            step = json.loads(path.read_text())
+        except (OSError, ValueError, RecursionError):
+            step = None
+        task = step.get("task") if isinstance(step, dict) else None
+        if not (isinstance(task, str) and len(task) == 64
+                and all(c in "0123456789abcdef" for c in task)
+                and step.get("base") == inputs[1] and step.get("tree") == inputs[2]):
+            return folder / (execution + ".partial") / "retries"
+        change = ["task", task]
+    key = hashlib.sha256(json.dumps([*inputs[:2], change, *inputs[4:]]).encode()).hexdigest()
+    history = folder / (execution + ".partial") / "retries" / key
+    latest = folder / ("retry-" + key + ".latest")
+    try:
+        previous = latest.read_text() if latest.is_file() else ""
+        if previous != execution:
+            if len(previous) == 64 and all(c in "0123456789abcdef" for c in previous):
+                pending = folder / (previous + ".partial") / "retries" / key
+                for marker in pending.glob("retry-*"):
+                    suffix = marker.name[6:]
+                    if len(suffix) == 64 and all(c in "0123456789abcdef" for c in suffix) and marker.is_file():
+                        history.mkdir(parents=True, exist_ok=True)
+                        (history / marker.name).touch()
+            with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out:
+                out.write(execution.encode())
+            os.replace(out.name, latest)
+    except (OSError, UnicodeError, subprocess.CalledProcessError):
+        pass  # An unavailable hint never changes the verdict.
+    return history
+
+
+def gate(head, result, expected=None, pull_number=None):
     """Reuse only a complete base-owned full gate for these two trees and this result."""
     base, head = rev("HEAD"), rev(head + "^{commit}")
     require(expected is None or base == expected, "The checked base changed")
@@ -206,13 +244,14 @@ def gate(head, result, expected=None):
             # Scope reusable fault results to the same runtime as the full gate.
             runtime = hashlib.sha256(json.dumps([inputs[0], *inputs[4:]]).encode()).hexdigest()
             cache = folder / ("faults-" + runtime)
+            history = retry_history(folder, execution, inputs, pull_number)
             receipts = [(progress / "candidate-faults", ""), (progress / "verified-inputs", "inputs-")]
             for staged, _ in receipts:
                 staged.unlink(missing_ok=True)
             try:
                 subprocess.run([sys.executable, "tools/whole-way.py", "--gate", change,
                                 "--result", snapshot, "--progress", progress,
-                                "--fault-cache", cache], cwd=ROOT, check=True)
+                                "--fault-cache", cache, "--retry-history", history], cwd=ROOT, check=True)
             finally:
                 try:
                     clean_base()
@@ -530,10 +569,10 @@ def main(mode, *args):
     if mode == "--link-stack":
         return link(args)
     base = rev("HEAD")
-    if mode == "--gate" and len(args) == 3:
-        return gate(*args)
-    if mode in ("--gate", "--check-merge") and len(args) == 2:
-        return gate(*args)
+    if mode == "--gate" and len(args) in (2, 3):
+        return gate(*args, pull_number=os.getenv("STACK_RETRY_PR"))
+    if mode == "--check-merge" and len(args) == 2:
+        return gate(*args, pull_number=os.getenv("STACK_RETRY_PR"))
     if mode == "--check-stack" and len(args) in (1, 2):
         verify(base, [rev(arg + "^{commit}") for arg in args], False)
         return
@@ -605,10 +644,10 @@ def ordered(base, p, a, i, f, q, b, j, g):
     second, checks = pull(q, b, target, expected_checks=checks)
     require(first != second, "Expected distinct branches")
     verify(base, [a, b], True)
-    gate(a, f, base)
+    gate(a, f, base, p)
     with tempfile.TemporaryDirectory() as tmp, checkout(Path(tmp), "first", a) as root:
         subprocess.run([sys.executable, "-B", root / "tools/stack.py", "--gate", b, Path(g).resolve()],
-                       cwd=root, check=True)
+                       cwd=root, check=True, env=dict(os.environ, STACK_RETRY_PR=q))
     name, seen = pull(q, b, target, expected_checks=checks)
     require(pull(p, a, branch)[0] == first and name == second, "Branches changed")
     checks = checks or seen

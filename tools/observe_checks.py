@@ -125,7 +125,8 @@ def observe(script, arguments, receipt):
         arguments = arguments[:start]
     sys.argv = [script, *arguments]
     sys.path[0] = str(Path(script).resolve().parent)
-    completed, failures = [], []
+    probe = "STANDARDS_PROBE_FD" in os.environ
+    completed, failures, errors = [], [], []
     expected = threading.local()
 
     # Only this disposable child observes the candidate. Keep evidence local to
@@ -296,6 +297,7 @@ def observe(script, arguments, receipt):
             expected.commands = Counter()
             expected.ran_script = False
             expected.asserted = Counter()
+            crashed = False
             try:
                 result = fn(*args, **kwargs)
             except broken:
@@ -321,11 +323,15 @@ def observe(script, arguments, receipt):
                     verify_source(name, world)
                 failures.append(name)
                 raise
+            except Exception:
+                crashed = True
+                errors.append(name)
+                raise
             finally:
                 expected.active = False
                 if name == "files":
                     expected.bisecting = False
-                elif not (expected.opened if name in source_checks else expected.ran_script):
+                elif not crashed and not (expected.opened if name in source_checks else expected.ran_script):
                     sys.exit(f"{name}: no source read or script execution for this check")
             if name in source_checks:
                 verify_source(name, args[0] if args else None)
@@ -386,8 +392,19 @@ def observe(script, arguments, receipt):
         runpy.run_path(script, run_name="__main__")
     except SystemExit as error:
         code = error.code
+    except Exception:
+        # Keep observed sibling results for a failed control batch. A crash
+        # can never demonstrate detection of an injected fault.
+        if errors and not probe:
+            try:
+                Path(receipt).write_text(json.dumps([sorted(completed), sorted(failures + errors)]))
+            except OSError:
+                pass  # The missing receipt fails the batch. Keep the original exception.
+        raise
     finally:
         sys.setprofile(None)
+    if errors:
+        sys.exit("Candidate suppressed a check exception")
     Path(receipt).write_text(json.dumps([sorted(completed), sorted(failures)]))
     sys.exit(code)
 
