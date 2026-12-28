@@ -429,7 +429,8 @@ take_target() {
   python3 -c 'import fcntl, os, secrets
 fcntl.flock(9, fcntl.LOCK_EX)
 os.lseek(9, secrets.randbits(61) + 1, os.SEEK_SET)' || return 1
-  REVIEW_RUN_LEASE="${IOS_RUN##*/}" "$LIB_DIR/device.sh" take ios --simulator "$model" "$runtime" >"$IOS_RUN"
+  REVIEW_GATE_PID="$$" REVIEW_RUN_LEASE="${IOS_RUN##*/}" \
+    "$LIB_DIR/device.sh" take ios --simulator "$model" "$runtime" >"$IOS_RUN"
   code=$?
   if [ "$code" = 75 ]; then
     # Nothing was reserved. Do not block on the same busy scheduler on the way out.
