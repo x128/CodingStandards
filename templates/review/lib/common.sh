@@ -4478,6 +4478,13 @@ hold_check_record() {
   return 0
 }
 
+# Charge probes as well as sleeps. Leave one immediate lookup at the deadline.
+hold_wait_tick() {
+  if [ $((SECONDS - $1)) -lt "$2" ]; then sleep 1 || return 1; fi
+  HOLD_WAITED=$((SECONDS - $1))
+  if [ "$HOLD_WAITED" -gt "$2" ]; then HOLD_WAITED=$2; fi
+}
+
 # hold_take <platform> <who> <kind> <lease> <wait> <ticket>: holds the platform for <lease> seconds,
 # waiting while another holds it, up to <wait> seconds, and naming the holder on change and every
 # minute. 0, held; 75, still held by another after the wait; 1, the hold cannot be made at all.
@@ -4486,7 +4493,7 @@ hold_check_record() {
 # HOLD_WAITED is how many seconds it waited.
 hold_take() {
   local platform="$1" who="$2" kind="$3" lease="$4" wait="$5"
-  local lock="$HOLD_PLACE/$1.lock" waited=0 holder held_by now announced=""
+  local lock="$HOLD_PLACE/$1.lock" started=$SECONDS holder held_by now announced=""
   HOLD_SAID=""
   HOLD_WAITED=0
   HOLD_ACQUIRED=no
@@ -4513,8 +4520,8 @@ hold_take() {
     fi
     if [ "$queued" = yes ]; then
       HOLD_SAID="ios: waiting for an earlier request"
-      [ "$waited" -lt "$wait" ] || return 75
-      [ "$waited" -ne 0 ] || echo "$HOLD_SAID" >&2
+      [ "$HOLD_WAITED" -lt "$wait" ] || return 75
+      [ "$HOLD_WAITED" -ne 0 ] || echo "$HOLD_SAID" >&2
     elif [ -z "$queued" ] && hold_create "$lock"; then
       if [ -n "${6:-}" ] && ! python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" current-request "$6"; then
         rmdir "$lock" 2>/dev/null
@@ -4564,14 +4571,12 @@ hold_take() {
           renewal=$?
           # A release or handoff won the race. Keep the ticket and the original wait budget.
           if [ "$renewal" = 75 ]; then
-            if [ "$waited" -ge "$wait" ]; then
+            if [ "$HOLD_WAITED" -ge "$wait" ]; then
               hold_check_record "$lock" "$(hold_holder "$lock")" || return 1
               HOLD_SAID="$platform: ownership changed or is being transferred"
               return 75
             fi
-            sleep 1
-            waited=$((waited + 1))
-            HOLD_WAITED="$waited"
+            hold_wait_tick "$started" "$wait" || return 1
             continue
           fi
           HOLD_SAID="$platform: the hold cannot be made at $lock"
@@ -4616,22 +4621,20 @@ hold_take() {
         holder="$(hold_holder "$lock")"
       fi
       held_by="$(hold_named "$holder")"
-      if [ "$waited" -ge "$wait" ]; then
-        HOLD_SAID="$platform: busy — held by $held_by; waited $waited s (E2E_WAIT)"
+      if [ "$HOLD_WAITED" -ge "$wait" ]; then
+        HOLD_SAID="$platform: busy — held by $held_by; waited $HOLD_WAITED s (E2E_WAIT)"
         return 75
       fi
-      if [ "$held_by" != "$announced" ] || [ $((waited % 60)) -eq 0 ]; then
+      if [ "$held_by" != "$announced" ] || [ $((HOLD_WAITED % 60)) -eq 0 ]; then
         echo "── $platform: waiting — held by $held_by" >&2
         announced="$held_by"
       fi
     fi
-    if [ "$waited" -ge "$wait" ]; then
+    if [ "$HOLD_WAITED" -ge "$wait" ]; then
       HOLD_SAID="$platform: ownership changed during acquisition"
       return 75
     fi
-    sleep 1
-    waited=$((waited + 1))
-    HOLD_WAITED="$waited"
+    hold_wait_tick "$started" "$wait" || return 1
   done
 } 8</dev/null
 
