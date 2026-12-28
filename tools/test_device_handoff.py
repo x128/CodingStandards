@@ -682,7 +682,7 @@ exit "$1"
         key, run = "test", "ios.run.test"
         s.gate.mkdir()
         s.save(s.gate / "holder", dict(kind="simulators", token="test", until=20))
-        device = ("runtime", dict(udid=key, name="test", state="Booted", lastBootedAt="now"))
+        device = ("runtime", dict(udid=key, name="test", state="Booted", lastBootedAt="2025-03-01T10:00:00Z"))
         s.boot_tag = Mock(return_value="original")
         s.inventory = Mock(return_value={key: device})
         s.owns_run = Mock(return_value=True)
@@ -1773,7 +1773,7 @@ test -f android.lock/holder && test ! -d android.lock.taking
             tag = data["proof"][key]["pending"]
             self.assertEqual(tag, s.sp.run.call_args.kwargs["env"]["SIMCTL_CHILD_REVIEW_BOOT_ID"])
             s.inventory.return_value[key][1].update(state="Booted", udid=key, name="Phone",
-                                                    deviceTypeIdentifier="Model", lastBootedAt="stamp")
+                                                    deviceTypeIdentifier="Model", lastBootedAt="2025-03-01T10:00:00Z")
             s.boot_tag = Mock(return_value=tag)
             s.shutdown = self.shutdown
             s.sp.run.reset_mock(side_effect=True)
@@ -2114,7 +2114,7 @@ test -f android.lock/holder && test ! -d android.lock.taking
         record = s.home / "ios.booted.test"
         a, b = [str(uuid.UUID(int=i)) for i in (1, 2)]
         s.boot_tag = lambda device: "tag-" + device
-        inventory = {k: ("runtime", dict(udid=k, name=k, state="Booted", lastBootedAt="stamp"))
+        inventory = {k: ("runtime", dict(udid=k, name=k, state="Booted", lastBootedAt="2025-03-01T10:00:00Z"))
                      for k in (a, b)}
         data = s.json.loads(self.record.read_text())
         data.update(devices=[a, b], proof={k: s.ios_identity(v) for k, v in inventory.items()})

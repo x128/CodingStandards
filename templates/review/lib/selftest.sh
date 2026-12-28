@@ -2254,7 +2254,7 @@ if [ "${DEVICE_LOCK_DIR##*/}" = leases ]; then
       fi
       id="00000000-0000-0000-0000-00000000000$(jq length "$db")"
       jq --arg id "$id" --arg name "$3" --arg model "$4" '. + [{udid:$id,name:$name,
-        deviceTypeIdentifier:$model,state:"Shutdown",lastBootedAt:"fixture",isAvailable:true}]' "$db" >"$db.new" &&
+        deviceTypeIdentifier:$model,state:"Shutdown",lastBootedAt:"2025-03-01T10:00:00Z",isAvailable:true}]' "$db" >"$db.new" &&
         mv "$db.new" "$db" && echo "$id" ;;
     boot|shutdown)
       state=Booted
@@ -2278,7 +2278,7 @@ if [ "$*" = "simctl list devices -j" ]; then
   jq -n --arg state "$state" --arg first "$(cat "$DEVICE_LOG.created" 2>/dev/null || :)" \
     --arg second "$(cat "$DEVICE_LOG.second" 2>/dev/null || :)" \
     '{devices:{ios:([range(3)|{udid:("00000000-0000-0000-0000-00000000000"+tostring),isAvailable:true,
-    lastBootedAt:"fixture",state:(if .==0 then $state else "Booted" end)}] +
+    lastBootedAt:"2025-03-01T10:00:00Z",state:(if .==0 then $state else "Booted" end)}] +
     [[$first,$second]|to_entries[]|select(.value!="")|
       {udid:("00000000-0000-0000-0000-00000000000"+((.key+3)|tostring)),isAvailable:true,
        name:.value,deviceTypeIdentifier:"phone",state:"Shutdown"}])}}'
@@ -2469,7 +2469,7 @@ holds "the other lease cannot be claimed" test "$?" -ne 0
 leased "$repository" "$leases/off" off ios "$other"
 holds "the other lease cannot be stopped" test "$?" -ne 0
 # A different launch can reuse the same UDID while the lease is still valid.
-jq '.[0].lastBootedAt="replacement"' "$leases/devices" >"$leases/restarted" &&
+jq '.[0].lastBootedAt="2025-03-01T10:00:01Z"' "$leases/devices" >"$leases/restarted" &&
   mv "$leases/devices" "$leases/original" && mv "$leases/restarted" "$leases/devices" ||
   fail_setup "replace simulator launch"
 for action in booted off; do

@@ -193,8 +193,9 @@ class ReplacedLaunch(ValueError):
 def boot_instant(stamp):
     # Require seconds and an explicit offset. fromisoformat alone accepts
     # arbitrary separators and silently normalizes malformed offset minutes.
-    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
-                        r"(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-5][0-9])", stamp):
+    if not isinstance(stamp, str) or not re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+            r"(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-5][0-9])", stamp):
         raise OSError("malformed simulator boot timestamp")
     try:
         return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
@@ -210,22 +211,24 @@ def relinquish(key, entry, devices, until=None, run=None):
         # A new boot can lack our tag permanently. Its timestamp alone can
         # disprove ownership, but can never authorize a shutdown.
         stamp = devices[key][1].get("lastBootedAt")
-        if stamp is not None and (not isinstance(stamp, str) or not stamp):
-            raise OSError(f"{key}: malformed simulator boot timestamp")
-        if (stamp and isinstance(expected, list) and len(expected) == 5
+        observed = boot_instant(stamp) if stamp is not None else None
+        if (observed and isinstance(expected, list) and len(expected) == 5
                 and isinstance(expected[-1], str) and stamp != expected[-1]):
-            observed, saved = boot_instant(stamp), boot_instant(expected[-1])
+            saved = boot_instant(expected[-1])
             if observed > saved:
                 raise ReplacedLaunch(f"{key}: simulator was restarted outside this lease")
             if observed < saved:
                 raise OSError(f"{key}: simulator boot timestamp moved backwards")
             # The same instant can have several spellings. Still require the tag.
             expected = [*expected[:-1], stamp]
-        current = ios_identity(devices[key]) if expected else None
+        current = ios_identity(devices[key], require_tag=True) if expected else None
         if not current:
-            if expected and stamp:
-                raise OSError(f"{key}: cannot read simulator boot tag")
             raise ValueError(f"{key}: cannot verify simulator launch")
+        # A timestamp and a process start describe the same launch in
+        # incomparable ways. A different tag still proves replacement.
+        if (isinstance(expected, list) and len(expected) == 5 and current[:4] == expected[:4]
+                and (not current[-1] or type(current[-1]) is not type(expected[-1]))):
+            raise OSError(f"{key}: cannot compare simulator launch records")
         if current != expected:
             raise ReplacedLaunch(f"{key}: simulator was restarted outside this lease")
         verify_launch_owner(key, entry)
@@ -622,7 +625,7 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
         publish(entries)
 
 
-def ios_identity(device, tag=None):
+def ios_identity(device, tag=None, *, require_tag=False):
     runtime, details = device
     # Some runtimes omit lastBootedAt. A reused UDID must not inherit the previous boot.
     stamp = details.get("lastBootedAt")
@@ -634,11 +637,13 @@ def ios_identity(device, tag=None):
                     and (parts[6] == suffix or parts[6].endswith("/" + suffix))]
         if len(launches) == 1:
             stamp = launches[0]
-    if stamp and details["state"] != "Shutdown":
+    if (stamp or require_tag) and details["state"] != "Shutdown":
         if tag is None:
             # A failed command cannot tell us whether this boot was replaced.
             # Keep the launch proof for the same retry path as a timeout.
             tag = boot_tag(details["udid"])
+        if require_tag and not tag:
+            raise OSError(f"{details['udid']}: cannot read simulator boot tag")
         if tag:
             return [runtime, details.get("name"), details.get("deviceTypeIdentifier"), tag, stamp]
     return None

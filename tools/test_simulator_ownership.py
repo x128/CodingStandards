@@ -80,13 +80,13 @@ elif sys.argv[2] == 'getenv':
         sys.exit(1)
     print(data['tag'])
 elif sys.argv[2] == 'create':
-    data.update(name=sys.argv[3], state='Booted', tag='peer', lastBootedAt='peer')
+    data.update(name=sys.argv[3], state='Booted', tag='peer', lastBootedAt='2025-03-01T10:00:01Z')
     p.write_text(json.dumps(data))
     print(data['udid'])
 elif sys.argv[2] == 'boot':
     assert data['state'] == 'Shutdown'
     state = 'Booting' if Path('slow').exists() else 'Booted'
-    data.update(state=state, lastBootedAt='ours', tag=os.getenv('SIMCTL_CHILD_REVIEW_BOOT_ID', ''))
+    data.update(state=state, lastBootedAt='2025-03-01T10:00:00Z', tag=os.getenv('SIMCTL_CHILD_REVIEW_BOOT_ID', ''))
     p.write_text(json.dumps(data))
     Path('started').touch()
     if Path('boot-fault').exists():
@@ -270,7 +270,7 @@ exit 1
                 process.wait(timeout=40)
         for root, process in zip((self.root, other), processes):
             self.assertEqual(process.returncode, 0, (root / 'gate.log').read_text()[-800:])
-            self.assertEqual((root / 'stopped').read_text(), 'ours')
+            self.assertEqual((root / 'stopped').read_text(), '2025-03-01T10:00:00Z')
 
     def invoke(self, *args):
         return sp.Popen([sys.executable, '-B', SCRIPT, self.home, *args], cwd=self.root, env=self.env,
@@ -316,19 +316,19 @@ exit 1
         entry = self.take(signal.SIGKILL, wrapper=True)
         self.assertEqual(entry['until'], 0)
         self.reclaim()
-        self.assertEqual((self.root / 'stopped').read_text(), 'ours')
+        self.assertEqual((self.root / 'stopped').read_text(), '2025-03-01T10:00:00Z')
 
     def test_interruption(self):
         entry = self.take(signal.SIGKILL)
         self.assertEqual(entry['starting'], json.loads((self.root / 'state').read_text())['tag'])
         self.assertLessEqual(entry['until'], time.time())
         self.reclaim()
-        self.assertEqual((self.root / 'stopped').read_text(), 'ours')
+        self.assertEqual((self.root / 'stopped').read_text(), '2025-03-01T10:00:00Z')
 
     def test_replacement(self):
         self.take(signal.SIGTERM)
         path = self.root / 'state'
-        path.write_text(json.dumps(dict(json.loads(path.read_text()), lastBootedAt='peer')))
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), lastBootedAt='2025-03-01T10:00:01Z')))
         self.reclaim()
         self.assertFalse((self.root / 'stopped').exists())
 
@@ -358,7 +358,7 @@ exit 1
         proc = self.invoke('release')
         _, err = proc.communicate(timeout=10)
         self.assertEqual(proc.returncode, 0, err)
-        self.assertEqual((self.root / 'stopped').read_text(), 'ours')
+        self.assertEqual((self.root / 'stopped').read_text(), '2025-03-01T10:00:00Z')
 
     def test_unmarked_restart(self):
         self.take(None)
@@ -379,7 +379,7 @@ exit 1
         _, err = proc.communicate(timeout=10)
         self.assertNotEqual(proc.returncode, 0, err)
         self.reclaim()
-        self.assertEqual((self.root / 'stopped').read_text(), 'ours')
+        self.assertEqual((self.root / 'stopped').read_text(), '2025-03-01T10:00:00Z')
 
     def test_boot_error_after_start(self):
         self.failed_launch('boot-fault')
@@ -395,7 +395,7 @@ exit 1
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn('getenv', err)
         self.reclaim()
-        self.assertEqual((self.root / 'stopped').read_text(), 'ours')
+        self.assertEqual((self.root / 'stopped').read_text(), '2025-03-01T10:00:00Z')
 
     def dispatch_twice(self, action, expected):
         (self.root / 'continue').touch()
@@ -450,7 +450,7 @@ test "$exit_code" = 75
         entry = self.take(None)
         self.assertTrue((self.root / 'observed').exists())
         self.assertFalse((self.root / 'premature').exists())
-        self.assertEqual(entry['boot'][-1], 'ours')
+        self.assertEqual(entry['boot'][-1], '2025-03-01T10:00:00Z')
 
     def test_release_cancels_both_kinds_of_ios_request(self):
         owner = self.take(None)
@@ -594,7 +594,7 @@ test "$exit_code" = 75
         proc = self.invoke('manual', 'boot', 'ios', str(record), DEVICE, '', 'off')
         proc.communicate(timeout=10)
         self.assertNotEqual(proc.returncode, 0)
-        self.assertEqual((self.root / 'stopped').read_text(), 'ours')
+        self.assertEqual((self.root / 'stopped').read_text(), '2025-03-01T10:00:00Z')
         self.assertFalse(record.exists())
 
     def test_android_caller_lost_during_startup(self):
@@ -708,9 +708,9 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
         (lock / 'holder').write_text(json.dumps(holder))
         path = self.root / 'state'
         path.write_text(json.dumps(dict(json.loads(path.read_text()), state='Booted',
-                                        tag='original', lastBootedAt='ours')))
+                                        tag='original', lastBootedAt='2025-03-01T10:00:00Z')))
         record = self.home / 'ios.booted.test'
-        proof = [RUNTIME, 'QA', MODEL, 'original', 'ours']
+        proof = [RUNTIME, 'QA', MODEL, 'original', '2025-03-01T10:00:00Z']
         record.write_text(json.dumps(dict(**owner, lease=lease, devices=[DEVICE], proof={DEVICE: proof})))
         if before:
             self.env['CODEX_THREAD_ID'] = 'replacement'
@@ -839,7 +839,7 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
 
     def test_success(self):
         entry = self.take(None)
-        self.assertEqual(entry['boot'][-1], 'ours')
+        self.assertEqual(entry['boot'][-1], '2025-03-01T10:00:00Z')
         self.assertGreater(entry['until'], time.time())
 
 
