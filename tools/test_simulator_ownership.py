@@ -608,6 +608,37 @@ else:
         self.assertFalse(record.exists())
         self.assertFalse((self.home / 'android.lock.taking').exists())
 
+    def test_device_free_run_without_session_identity(self):
+        source = (SCRIPT.parent / 'task-run.sh').read_text()
+        start = source.index('start_run() {')
+        function = source[start:source.index('\n}', start) + 2]
+        script = function + """
+manual_owner() { return 1; }
+process_started() { return 1; }
+batch_task() { return 1; }
+git() { echo fixture; }
+REVIEW_DIR=.review PAST_LIMIT=false EPOCH=1
+start_run autotests '{}'
+jq -e '.owner == null and .pid_started == ""' "$RUN_DIR/running.json"
+"""
+        result = sp.run(['bash', '-c', script], env=self.env, cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_ended_gate_cannot_use_inherited_lock_to_start(self):
+        (self.root / 'continue').touch()
+        gate = sp.Popen([sys.executable, '-c', 'pass'])
+        gate.wait()
+        script = """
+exec 9<>"$2/ios.run.ended"
+python3 -c 'import fcntl, os; fcntl.flock(9, fcntl.LOCK_EX); os.lseek(9, 123, 0)' || exit 1
+REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
+"""
+        result = sp.run(['bash', '-c', script, 'test', SCRIPT, self.home, MODEL, RUNTIME],
+                        cwd=self.root, env=dict(self.env, REVIEW_GATE_PID=str(gate.pid)),
+                        capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 143, result.stderr)
+        self.assertFalse((self.root / 'started').exists())
+
     def test_manual_launch_respects_outside_occupancy(self):
         self.env['REVIEW_IOS_SLOTS'] = '1'
         for marker in ('outside', 'second-list', 'continue'):
