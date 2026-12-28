@@ -673,10 +673,14 @@ register_running() {
   # A run that is stopped ends by its own way out, as stopped: its end is recorded so.
   trap 'END=stopped; exit 143' TERM
   trap 'END=stopped; exit 130' INT
-  # While the run goes on, which process it is, of which copy: stop.sh ends that one alone.
+  # Bind the running process to the same checkout and session as its devices.
+  local run_owner
+  run_owner="$(manual_owner)" || exit 1
   jq -n --argjson pid "$$" --arg started "$(process_started "$$")" \
     --arg root "$(git rev-parse --show-toplevel)" \
-    --arg kind "$1" '{pid: $pid, pid_started: $started, root: $root, kind: $kind}' >"$2/running.json" || exit 1
+    --argjson owner "$run_owner" --arg kind "$1" \
+    '{pid: $pid, pid_started: $started, root: $root, owner: $owner, kind: $kind}' \
+    >"$2/running.json" || exit 1
   if [ -f ../retiring ] && [[ "$PWD" == */review-copy-*/work ]]; then
     rm -f "$2/running.json"
     echo "This copy is retiring. Use another worktree." >&2

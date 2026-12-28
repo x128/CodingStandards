@@ -6,7 +6,7 @@
 #
 # Runs FROM THE SUBMODULE. A run records itself when it starts and takes the record away when
 # it ends (start_run and record_end, task-run.sh): <run>/running.json, with its process, when
-# that process started, and the copy of the project. This script ends the process of each such
+# that process started, its checkout and its session. This script ends the process of each matching
 # record and the processes that descend from it, found from parent to child and never by a name:
 # INT lets simctl io recordVideo finish writing. TERM lets the rest record the result,
 # release the platform and tell the loop what to do next. After 10 seconds, KILL ends
@@ -40,6 +40,7 @@ PROJECT_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || {
   exit 1
 }
 cd "$PROJECT_ROOT" || exit 1
+run_owner="$(manual_owner)" || exit 1
 
 # The processes that descend from <pid>, one a line, each with when it started.
 descendants() {
@@ -68,8 +69,8 @@ if [ $# -eq 2 ]; then
   [ -n "$helpers" ] || [ "$(process_started "$2")" = "$began" ] ||
     halt 1 "STOP — no process $2 remains to register" loop "register the worker itself at startup"
   mkdir -p ".review/runs/started-$2" && jq -n --argjson pid "$2" --arg started "$began" \
-    --arg root "$PROJECT_ROOT" --arg helpers "$helpers" \
-    '{pid: $pid, pid_started: $started, root: $root,
+    --arg root "$PROJECT_ROOT" --argjson owner "$run_owner" --arg helpers "$helpers" \
+    '{pid: $pid, pid_started: $started, root: $root, owner: $owner,
       helpers: ($helpers | split("\n") | map(split("\t") | {pid: .[0], pid_started: .[1]}))}' \
     >".review/runs/started-$2/running.json" || exit 1
   echo "── process $2 is recorded as started by this copy (stop.sh ends it)"
@@ -148,6 +149,7 @@ stopped=0
 left=0
 recorders=""
 count=0
+skipped=0
 for record in .review/runs/*/running.json; do
   [ -f "$record" ] && [ ! -L "$record" ] || continue
   json_holds --arg root "$PROJECT_ROOT" '.root == $root' "$record" 2>/dev/null || continue
@@ -168,6 +170,11 @@ for record in .review/runs/*/running.json; do
   if [ -z "$family" ]; then
     forget_record "$record"
     rmdir "${record%/running.json}" 2>/dev/null
+    continue
+  fi
+  # Legacy records cannot establish ownership of a live process.
+  if ! json_holds --argjson owner "$run_owner" '.owner == $owner' "$record" 2>/dev/null; then
+    skipped=$((skipped + 1))
     continue
   fi
   # TERM may leave CoreSimulator recording, preventing every later capture.
@@ -239,6 +246,10 @@ for ((i=0; i<count; i++)); do
 done
 [ "$left" -eq 0 ] || halt 1 "STOP — $left run(s) of this copy could not be ended" loop \
   "wait for any recording to finish, retry stop.sh and report what remains in one line"
+if [ "$skipped" -gt 0 ]; then
+  echo "── left $skipped live record(s) with a different or unknown owner"
+  [ "$stopped" -gt 0 ] || exit 0
+fi
 if [ "$stopped" -eq 0 ]; then
   echo "── no run of the autotests or the review that this copy started goes on: nothing is stopped"
   exit 0

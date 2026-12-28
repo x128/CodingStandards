@@ -1,0 +1,325 @@
+"""Only a private, simulated iOS registry is used here."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import signal
+import shutil
+import subprocess as sp
+import sys
+import tempfile
+import time
+import unittest
+
+SCRIPT = Path(__file__).resolve().parents[1] / 'templates/review/lib/simulators.py'
+DEVICE = '01234567-aaaa-bbbb-cccc-abcdef012345'
+MODEL = 'com.apple.CoreSimulator.SimDeviceType.Phone'
+RUNTIME = 'com.apple.CoreSimulator.SimRuntime.iOS-18-0'
+
+DRIVER = """#!/usr/bin/env python3
+import json
+import os
+import sys
+import time
+from pathlib import Path
+p = Path('state')
+data = json.loads(p.read_text())
+if sys.argv[2] == 'list':
+    if data['state'] == 'Booting':
+        if Path('observed').exists():
+            data['state'] = 'Booted'
+            p.write_text(json.dumps(data))
+        Path('observed').touch()
+    if Path('list-fault').exists() and data['state'] == 'Booted':
+        Path('list-fault').unlink()
+        sys.exit(1)
+    if Path('cancel').exists() and Path('listed').exists():
+        Path('request').unlink(missing_ok=True)
+    Path('listed').touch()
+    print(json.dumps({'devices': {data['runtime']: [data]}}))
+elif sys.argv[2] == 'getenv':
+    if data['state'] == 'Booting':
+        Path('premature').touch()
+        sys.exit(1)
+    if Path('fault').exists():
+        Path('fault').unlink()
+        sys.exit(1)
+    if not data.get('tag'):
+        sys.exit(1)
+    print(data['tag'])
+elif sys.argv[2] == 'boot':
+    assert data['state'] == 'Shutdown'
+    state = 'Booting' if Path('slow').exists() else 'Booted'
+    data.update(state=state, lastBootedAt='ours', tag=os.getenv('SIMCTL_CHILD_REVIEW_BOOT_ID', ''))
+    p.write_text(json.dumps(data))
+    Path('started').touch()
+    if Path('boot-fault').exists():
+        sys.exit(1)
+    for _ in range(500):
+        if Path('continue').exists():
+            break
+        time.sleep(.01)
+    else:
+        sys.exit(2)
+elif sys.argv[2] == 'shutdown':
+    Path('stopped').write_text(data['lastBootedAt'])
+    data.update(state='Shutdown')
+    p.write_text(json.dumps(data))
+else:
+    sys.exit(3)
+"""
+
+
+class SlotSetup(unittest.TestCase):
+    def test_ios_example_uses_only_assigned_id(self):
+        template = (SCRIPT.parent.parent / 'project/e2e.sh').read_text()
+        body = template.split('#     ios)\n', 1)[1].split('#       status=$?', 1)[0]
+        harness = '\n'.join(line[2:] for line in body.splitlines())
+        devices = [{'name': '{App} Tests', 'udid': key} for key in ('one', 'two')]
+        stubs = """xcrun() { echo "$DEVICES"; }
+xcodebuild() { while [ "$1" != -destination ]; do shift || exit 1; done; echo "$2"; }
+"""
+        tools = tempfile.TemporaryDirectory()
+        self.addCleanup(tools.cleanup)
+        Path(tools.name, 'jq').symlink_to(shutil.which('jq'))
+        for key in ('one', 'two', 'missing'):
+            with self.subTest(key=key):
+                env = dict(PATH=tools.name, REPORTS='reports',
+                           DEVICES=json.dumps({'devices': {'runtime': devices}}), E2E_IOS_UDID=key)
+                run = sp.run(['/bin/bash', '-uc', stubs + harness], env=env, text=True, capture_output=True)
+                self.assertEqual(run.returncode, 75 if key == 'missing' else 0, run.stderr)
+                self.assertEqual(run.stdout.strip(), '' if key == 'missing' else f'id={key}')
+
+    def test_only_unconfigured_ios_project_gets_upgrade_steps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sp.run(['git', 'init', '-q'], cwd=root, check=True)
+            conf = root / 'land.conf'
+
+            def hint(settings):
+                conf.write_text(settings)
+                result = sp.check_output(['bash', '-uc', '. "$1"; ios_setup_hint land.conf',
+                                          'setup', SCRIPT.parent / 'common.sh'], cwd=root, text=True)
+                self.assertEqual(conf.read_text(), settings)
+                return result
+
+            self.assertEqual(hint(''), '')
+            (root / 'app.pbxproj').write_text('SDKROOT = iphoneos; com.apple.product-type.application')
+            self.assertIn('E2E_IOS_UDID', hint(''))
+            self.assertEqual(hint('E2E_LOCK=off'), '')
+            partial = f'E2E_IOS_TARGETED=yes\nE2E_IOS_MODEL={MODEL}\n'
+            self.assertIn('E2E_IOS_RUNTIME', hint(partial))
+            self.assertEqual(hint(partial + f'E2E_IOS_RUNTIME={RUNTIME}'), '')
+
+
+class SimulatorOwnership(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = root = Path(tmp.name).resolve()
+        self.home = root / 'registry'
+        self.home.mkdir(mode=0o700)
+        self.registry = self.home / 'simulators.json'
+        self.env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ['PATH'],
+                        CODEX_THREAD_ID='synthetic', REVIEW_RUN_LEASE='')
+        for key in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR'):
+            self.env.pop(key, None)
+        sp.run(['git', 'init', '-q'], cwd=root, env=self.env, check=True)
+        driver = root / 'xcrun'
+        driver.write_text(DRIVER)
+        driver.chmod(0o700)
+        device = dict(udid=DEVICE, name='QA', deviceTypeIdentifier=MODEL, runtime=RUNTIME,
+                      state='Shutdown', isAvailable=True)
+        (root / 'state').write_text(json.dumps(device))
+        entry = dict(project=str(root / '.git'), model=MODEL, runtime=RUNTIME, name='QA')
+        self.registry.write_text(json.dumps({DEVICE: entry}))
+        self.watcher = (self.home / 'watcher').open('a')
+        self.addCleanup(self.watcher.close)
+        fcntl.flock(self.watcher, fcntl.LOCK_EX)
+
+    def invoke(self, *args):
+        return sp.Popen([sys.executable, '-B', SCRIPT, self.home, *args], cwd=self.root, env=self.env,
+                        stdout=sp.DEVNULL, stderr=sp.PIPE, text=True)
+
+    def take(self, interrupt, replace=False, wrapper=False):
+        if wrapper:
+            # Simulate the shell disappearing while its Python child continues.
+            script = 'import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:]))'
+            process = sp.Popen([sys.executable, '-c', script, sys.executable, '-B', SCRIPT,
+                                self.home, 'take', MODEL, RUNTIME, '1'], cwd=self.root,
+                               env=self.env, stdout=sp.DEVNULL, stderr=sp.PIPE, text=True)
+        else:
+            process = self.invoke('take', MODEL, RUNTIME, '1')
+        try:
+            for _ in range(500):
+                if (self.root / 'started').exists() or process.poll() is not None:
+                    break
+                time.sleep(.01)
+            self.assertTrue((self.root / 'started').exists(), process.poll())
+            if interrupt:
+                process.send_signal(interrupt)
+                self.assertEqual(process.wait(3), -interrupt)
+        finally:
+            if replace:
+                path = self.root / 'state'
+                path.write_text(json.dumps(dict(json.loads(path.read_text()), tag='peer')))
+            (self.root / 'continue').touch()
+            _, err = process.communicate(timeout=10)
+        if not interrupt:
+            self.assertEqual(process.returncode, 0, err)
+        # The detached worker inherits stderr. communicate waits for its exit.
+        return json.loads(self.registry.read_text())[DEVICE]
+
+    def reclaim(self):
+        self.watcher.close()
+        proc = self.invoke('watch')
+        _, err = proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, 3, err)
+        self.assertNotIn('owner', json.loads(self.registry.read_text())[DEVICE])
+
+    def test_shell_interruption(self):
+        entry = self.take(signal.SIGKILL, wrapper=True)
+        self.assertEqual(entry['until'], 0)
+        self.reclaim()
+        self.assertEqual((self.root / 'stopped').read_text(), 'ours')
+
+    def test_interruption(self):
+        entry = self.take(signal.SIGKILL)
+        self.assertEqual(entry['starting'], json.loads((self.root / 'state').read_text())['tag'])
+        self.assertLessEqual(entry['until'], time.time())
+        self.reclaim()
+        self.assertEqual((self.root / 'stopped').read_text(), 'ours')
+
+    def test_replacement(self):
+        self.take(signal.SIGTERM)
+        path = self.root / 'state'
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), lastBootedAt='peer')))
+        self.reclaim()
+        self.assertFalse((self.root / 'stopped').exists())
+
+    def test_replaced_before_receipt(self):
+        entry = self.take(signal.SIGKILL, replace=True)
+        self.assertNotIn('boot', entry)
+        self.reclaim()
+        self.assertFalse((self.root / 'stopped').exists())
+
+    def test_cancel_before_boot(self):
+        root = self.root
+        git = root / '.git'
+        request = root / 'request'
+        checkout = [str(git), git.stat().st_dev, git.stat().st_ino,
+                    root.stat().st_dev, root.stat().st_ino]
+        request.write_text(json.dumps(dict(root=str(root), checkout=checkout)))
+        (root / 'cancel').touch()
+        (root / 'continue').touch()
+        proc = self.invoke('take', MODEL, RUNTIME, '1', '0', str(request))
+        _, err = proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, 143, err)
+        self.assertFalse((root / 'started').exists())
+        self.assertNotIn('owner', json.loads(self.registry.read_text())[DEVICE])
+
+    def test_release_before_watcher(self):
+        self.take(signal.SIGKILL)
+        proc = self.invoke('release')
+        _, err = proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertEqual((self.root / 'stopped').read_text(), 'ours')
+
+    def test_unmarked_restart(self):
+        self.take(None)
+        path = self.root / 'state'
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), tag='')))
+        proc = self.invoke('release')
+        _, err = proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertFalse((self.root / 'stopped').exists())
+        self.assertNotIn('owner', json.loads(self.registry.read_text())[DEVICE])
+
+    def failed_launch(self, fault):
+        (self.root / fault).touch()
+        (self.root / 'continue').touch()
+        proc = self.invoke('take', MODEL, RUNTIME, '1')
+        _, err = proc.communicate(timeout=10)
+        self.assertNotEqual(proc.returncode, 0, err)
+        self.reclaim()
+        self.assertEqual((self.root / 'stopped').read_text(), 'ours')
+
+    def test_boot_error_after_start(self):
+        self.failed_launch('boot-fault')
+
+    def test_inventory_error_after_start(self):
+        self.failed_launch('list-fault')
+
+    def test_read_failure(self):
+        (self.root / 'fault').touch()
+        (self.root / 'continue').touch()
+        proc = self.invoke('take', MODEL, RUNTIME, '1')
+        _, err = proc.communicate(timeout=10)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn('getenv', err)
+        self.reclaim()
+        self.assertEqual((self.root / 'stopped').read_text(), 'ours')
+
+    def dispatch_twice(self, action, expected):
+        (self.root / 'continue').touch()
+        harness = self.root / 'harness'
+        harness.write_text('#!/bin/sh\necho "$E2E_IOS_UDID" >> calls\nexit 75\n')
+        harness.chmod(0o700)
+        gate = (SCRIPT.parent / 'e2e-gate.sh').read_text()
+        start = gate.index('call_harness() {')
+        function = gate[start:gate.index('\n}', start) + 2]
+        script = function + """
+set -u
+LIB_DIR=$1 HOLD_PLACE=$2 RUN_DIR=$PWD PROJECT_ROOT=$PWD
+platform=ios HARNESS=$PWD/harness E2E_CHOSEN=false E2E_TIMEOUT=0 HELD=""
+mkdir -p e2e/ios
+IOS_RUN=$HOLD_PLACE/ios.run.synthetic
+exec 9<>"$IOS_RUN"
+python3 -c 'import fcntl, os; fcntl.flock(9, fcntl.LOCK_EX); os.lseek(9, 123, 0)' || exit 1
+REVIEW_RUN_LEASE=ios.run.synthetic python3 -B "$LIB_DIR/simulators.py" "$HOLD_PLACE" \
+    take "$3" "$4" 1 > "$IOS_RUN" || exit 1
+IOS_UDID=$(cat "$IOS_RUN")
+call_harness ios e2e/ios
+test "$exit_code" = 75 || exit 1
+if [ "$5" = expire ]; then
+    python3 -c 'import json, pathlib
+p = pathlib.Path("registry/ios.lock/holder")
+p.write_text(json.dumps(dict(json.loads(p.read_text()), until=0)))'
+elif [ "$5" = restart ]; then
+    python3 -c 'import json, pathlib
+p = pathlib.Path("state")
+p.write_text(json.dumps(dict(json.loads(p.read_text()), tag="peer")))'
+fi
+call_harness ios e2e/ios
+test "$exit_code" = 75
+"""
+        result = sp.run(['bash', '-c', script, 'test', SCRIPT.parent, self.home, MODEL, RUNTIME, action],
+                        cwd=self.root, env=self.env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / 'calls').read_text().splitlines(), [DEVICE] * expected)
+        self.assertFalse((self.root / 'stopped').exists())
+
+    def test_restart_between_attempts(self):
+        self.dispatch_twice('restart', 1)
+
+    def test_expired_holder_cannot_retry(self):
+        self.dispatch_twice('expire', 1)
+
+    def test_unchanged_launch_allows_retry(self):
+        self.dispatch_twice('unchanged', 2)
+
+    def test_booting_with_timestamp_is_not_ready(self):
+        (self.root / 'slow').touch()
+        entry = self.take(None)
+        self.assertTrue((self.root / 'observed').exists())
+        self.assertFalse((self.root / 'premature').exists())
+        self.assertEqual(entry['boot'][-1], 'ours')
+
+    def test_success(self):
+        entry = self.take(None)
+        self.assertEqual(entry['boot'][-1], 'ours')
+        self.assertGreater(entry['until'], time.time())
+
+
+if __name__ == '__main__':
+    unittest.main()
