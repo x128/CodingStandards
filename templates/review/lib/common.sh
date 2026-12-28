@@ -4482,7 +4482,12 @@ hold_check_record() {
 hold_wait_tick() {
   if [ $((SECONDS - $1)) -lt "$2" ]; then sleep 1 || return 1; fi
   HOLD_WAITED=$((SECONDS - $1))
-  if [ "$HOLD_WAITED" -gt "$2" ]; then HOLD_WAITED=$2; fi
+  if [ "$HOLD_WAITED" -gt "$2" ]; then
+    HOLD_WAITED=$2
+    HOLD_SAID="$3: wait expired during acquisition"
+    return 75
+  fi
+  return 0
 }
 
 # hold_take <platform> <who> <kind> <lease> <wait> <ticket>: holds the platform for <lease> seconds,
@@ -4576,7 +4581,7 @@ hold_take() {
               HOLD_SAID="$platform: ownership changed or is being transferred"
               return 75
             fi
-            hold_wait_tick "$started" "$wait" || return 1
+            hold_wait_tick "$started" "$wait" "$platform" || return $?
             continue
           fi
           HOLD_SAID="$platform: the hold cannot be made at $lock"
@@ -4634,7 +4639,7 @@ hold_take() {
       HOLD_SAID="$platform: ownership changed during acquisition"
       return 75
     fi
-    hold_wait_tick "$started" "$wait" || return 1
+    hold_wait_tick "$started" "$wait" "$platform" || return $?
   done
 } 8</dev/null
 

@@ -1790,7 +1790,11 @@ renew_race() (
     badsession) jq '.session=true' "$lock/holder" >"$lock/tmp" && mv "$lock/tmp" "$lock/holder" || exit 1 ;;
     nonfinite) echo '{"kind":"simulators","token":"invalid","until":Infinity}' >"$lock/holder" ;;
     slow_probe)
-      hold_extend() { SECONDS=$((SECONDS + 5)); return 75; }
+      hold_extend() {
+        mv "$lock" "$lock.released" || exit 1
+        SECONDS=$((SECONDS + 5))
+        return 75
+      }
       sleep() { echo "slept after deadline"; exit 1; } ;;
     slow_transfer)
       jq '.until=1' "$lock/holder" >"$lock/tmp" && mv "$lock/tmp" "$lock/holder" || exit 1
@@ -1928,7 +1932,7 @@ with patch("os.replace", side_effect=OSError("replacement failed")):
     vanished) [ ! -e "$lock" ] ;;
     gone|released_guard) [ ! -e "$lock.taking" ] ;;
     handoff) [ -d "$lock.taking" ] && jq -e '.token=="successor"' "$lock/holder" ;;
-    slow_probe) [ "$HOLD_ACQUIRED" = no ] ;;
+    slow_probe) [ "$HOLD_ACQUIRED" = no ] && [ ! -e "$lock" ] ;;
     slow_transfer) [ ! -e "$lock.taking" ] && [ "$HOLD_ACQUIRED" = yes ] ;;
     pinned) jq -e '.until > now+800' "$lock/holder" ;;
     failed_move) [ ! -e "$lock.taking" ] && jq -e '.until==1' "$lock/holder" ;;
