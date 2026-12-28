@@ -91,6 +91,19 @@ class Schedule(unittest.TestCase):
                 ["retry", "short", "slow", "last"], 2, self.cache, self.cache, ""))
         self.assertEqual(attempts.count("retry"), 2)
 
+    def test_prepare_failure_leaves_other_work_runnable(self):
+        attempted = []
+        def execute(group, *args):
+            attempted.append(group)
+            if group == "broken":
+                raise OSError("missing input")
+            return True
+
+        with patch.dict(runner["run_groups"].__globals__, {"attempt": execute}):
+            self.assertFalse(runner["run_groups"](
+                ["broken", "ready"], 1, self.cache, self.cache, ""))
+        self.assertEqual(attempted, ["broken", "ready"])
+
     def test_direct_call_never_returns_a_busy_key_as_success(self):
         for interrupt in (False, True):
             with self.subTest(interrupt=interrupt), tempfile.TemporaryDirectory() as work:

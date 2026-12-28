@@ -1,9 +1,13 @@
 """One ordered check of trusted local changes. Only merge.sh lands a PR."""
 import contextlib
+import fcntl
+import functools
 import hashlib
+import io
 import json
 import os
 import platform
+import shutil
 import time
 from pathlib import Path
 import subprocess
@@ -14,8 +18,23 @@ from preflight import early
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@functools.lru_cache(maxsize=1)
+def local_names():
+    return subprocess.check_output(["git", "rev-parse", "--local-env-vars"],
+                                   cwd=ROOT, text=True).splitlines()
+
+
+def git_environment():
+    env = os.environ.copy()
+    for key in local_names():
+        env.pop(key, None)
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    return env
+
+
 def output(*args):
-    return subprocess.check_output(args, cwd=ROOT, text=True).strip()
+    env = git_environment() if args[0] == "git" else None
+    return subprocess.check_output(args, cwd=ROOT, text=True, env=env).strip()
 
 
 def require(ok, why):
@@ -24,22 +43,66 @@ def require(ok, why):
 
 
 def rev(name):
-    return output("git", "rev-parse", "--verify", "--end-of-options", name)
+    return output("git", "--no-replace-objects", "rev-parse", "--verify", "--end-of-options", name)
 
 
 def tree(name):
     return rev(name + "^{tree}")
 
 
+def unpack(commit, destination):
+    """Read the actual Git blobs, without checkout filters or archive substitutions."""
+    def git_bytes(*args, data=None):
+        return subprocess.check_output(["git", "--no-replace-objects", *args], cwd=ROOT, input=data,
+                                       env=git_environment())
+
+    listing = git_bytes("ls-tree", "-rz", commit)
+    require(listing.endswith(b"\0"), "Missing or incomplete Git tree")
+    entries = []
+    for row in listing[:-1].split(b"\0"):
+        header, name = row.split(b"\t", 1)
+        mode, kind, oid = header.split()
+        require(kind == b"blob" and mode in (b"100644", b"100755", b"120000"),
+                f"Unsupported entry: {name!r}")
+        entries.append((mode, oid, os.fsdecode(name)))
+    request = b"".join(oid + b"\n" for _, oid, _ in entries)
+    blobs = io.BytesIO(git_bytes("cat-file", "--batch", data=request))
+    for mode, oid, name in entries:
+        actual, kind, size = blobs.readline().split()
+        require((actual, kind) == (oid, b"blob"), f"Unexpected Git object for {name}")
+        content = blobs.read(int(size))
+        require(len(content) == int(size) and blobs.read(1) == b"\n", f"Incomplete blob: {name}")
+        relative = Path(name)
+        require(not relative.is_absolute() and ".." not in relative.parts, f"Bad Git path: {name}")
+        parent = Path(destination)
+        for part in relative.parts[:-1]:
+            parent /= part
+            require(not parent.is_symlink(), f"Linked directory: {parent}")
+            parent.mkdir(exist_ok=True)
+        path = parent / relative.name
+        if mode == b"120000":
+            path.symlink_to(os.fsdecode(content))
+        else:
+            with path.open("xb") as stream:
+                stream.write(content)
+            path.chmod(0o755 if mode == b"100755" else 0o644)
+    require(not blobs.read(1), "Unexpected trailing Git data")
+
+
 @contextlib.contextmanager
 def checkout(parent, name, commit):
     root = parent / name / "CodingStandards"
     root.parent.mkdir()
-    subprocess.run(["git", "worktree", "add", "-q", "--detach", root, commit], cwd=ROOT, check=True)
+    subprocess.run(["git", "--no-replace-objects", "worktree", "add", "-q", "--detach",
+                    "--no-checkout", root, commit], cwd=ROOT, check=True, env=git_environment())
     try:
+        # Keep a real worktree for receipts, but use the same bytes as admission.
+        output("git", "--no-replace-objects", "-C", root, "read-tree", commit)
+        unpack(commit, root)
         yield root
     finally:
-        subprocess.run(["git", "worktree", "remove", "--force", root], cwd=ROOT, check=True)
+        subprocess.run(["git", "worktree", "remove", "--force", root], cwd=ROOT, check=True,
+                       env=git_environment())
 
 
 def receipt(common, previous, head):
@@ -80,9 +143,15 @@ def verify(base, heads, land):
             pending.unlink(missing_ok=True)
 
 
-def gate(head, result):
+def gate(head, result, expected=None):
     """Reuse only a complete base-owned full gate for these two trees and this result."""
-    inputs = [tree("HEAD"), tree(head), Path(result).read_text(), platform.platform(), sys.version,
+    base, head = rev("HEAD"), rev(head + "^{commit}")
+    require(expected is None or base == expected, "The checked base changed")
+    result = Path(result).absolute()
+    report = result.read_bytes()
+    require(report.strip(), "Expected a nonempty result")
+    implicit_codex = not os.getenv("EVAL_PROVIDER") and bool(os.getenv("CODEX_THREAD_ID"))
+    inputs = [implicit_codex, tree(base), tree(head), hashlib.sha256(report).hexdigest(), platform.platform(), sys.version,
               [output(tool, "--version").splitlines()[0] for tool in ("git", "bash", "jq")],
               [os.getenv(key) for key in ("PATH", "HOME", "LANG", "LC_ALL", "EVAL_PROVIDER",
                                            "EVAL_FALLBACK", "CLAUDE_CONFIG_DIR")]]
@@ -90,18 +159,29 @@ def gate(head, result):
     folder = ROOT / output("git", "rev-parse", "--git-common-dir") / "stack-gates"
     folder.mkdir(exist_ok=True)
     record = folder / digest
-    require(not output("git", "status", "--porcelain"), "Check from a clean base")
-    if record.is_file() and record.read_bytes() == digest.encode():
-        print(f"{head}: identical integration passed earlier")
-        return
-    with tempfile.TemporaryDirectory() as tmp:
-        archive = subprocess.check_output(["git", "archive", head], cwd=ROOT)
-        subprocess.run(["tar", "xf", "-", "-C", tmp], input=archive, check=True)
-        subprocess.run([sys.executable, "tools/whole-way.py", "--gate", tmp, "--result", result],
-                       cwd=ROOT, check=True)
-    with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out:
-        out.write(digest.encode())
-    os.replace(out.name, record)
+    def unchanged():
+        require(rev("HEAD") == base and not output("git", "status", "--porcelain")
+                and result.read_bytes() == report, "The base or result changed during integration")
+
+    # A retry can arrive while another session is checking the same inputs.
+    with record.with_suffix(".lock").open("a") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        unchanged()
+        if record.is_file() and record.read_bytes() == digest.encode():
+            print(f"{head}: identical integration passed earlier")
+            return
+        with tempfile.TemporaryDirectory() as tmp:
+            change = Path(tmp) / "change"
+            change.mkdir()
+            unpack(head, change)
+            snapshot = Path(tmp) / "result.md"
+            snapshot.write_bytes(report)
+            subprocess.run([sys.executable, "tools/whole-way.py", "--gate", change, "--result", snapshot],
+                           cwd=ROOT, check=True)
+            unchanged()
+        with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out:
+            out.write(digest.encode())
+        os.replace(out.name, record)
 
 
 def pull(number, head, branch, previous=None, expected_checks=False):
@@ -137,6 +217,162 @@ def land(root, base, head, branch, name, step):
     subprocess.run([root / "tools/merge.sh", *step], cwd=root, check=True,
                    env=dict(os.environ, STACK_BASE=base, STACK_HEAD=head,
                             STACK_BRANCH=branch, STACK_NAME=name))
+
+
+def native_stack(repo, number):
+    found = json.loads(output("gh", "api", f"repos/{repo}/stacks?pull_request={number}"))
+    current = [item["number"] for item in found if item["open"]]
+    require(len(current) <= 1, "Ambiguous stack membership")
+    return current[0] if current else None
+
+
+def native_pair(repo, branch, base, lower, upper):
+    """Both reviewed steps must be the first two open members, in that order."""
+    stack = native_stack(repo, lower[0])
+    require(stack == native_stack(repo, upper[0]), "The two PRs belong to different stacks")
+    if stack is None:
+        return None
+    chain = json.loads(output("gh", "api", f"repos/{repo}/stacks/{stack}"))
+    opened = [p for p in chain["pull_requests"] if p["state"] == "open"]
+    numbers = [str(p["number"]) for p in opened]
+    require(chain["number"] == stack and chain["open"] and chain["base"]["ref"] == branch
+            and len(opened) >= 2 and len(numbers) == len(set(numbers)), "Stack changed")
+    for pr, expected in zip(opened, (lower, upper)):
+        require((str(pr["number"]), pr["head"]["ref"], pr["head"]["sha"]) == expected
+                and (pr["base"]["ref"], pr["base"]["sha"]) == (branch, base),
+                "Reviewed PRs no longer match the bottom of the stack")
+        _, branch, base = expected
+    return stack
+
+
+def merge_pr(number, head, base, repo, target=None):
+    """Submit only the verified bottom step. GitHub would include every open predecessor."""
+    key = hashlib.sha256(f"{repo}/{number}".encode()).hexdigest()
+    folder = ROOT / output("git", "rev-parse", "--git-common-dir") / "stack-merges"
+    folder.mkdir(exist_ok=True)
+    record = folder / key
+    # Keep one inode even when the previous operation failed and its record is gone.
+    with record.with_suffix(".lock").open("a") as guard:
+        try:
+            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit(f"Another process is checking PR {number}")
+        return submit(number, head, base, repo, target, record)
+
+
+def submit(number, head, base, repo, target, record):
+    def api(path, *args):
+        return json.loads(output("gh", "api", f"repos/{repo}/{path}", *args))
+
+    path = f"pulls/{number}"
+    pr = api(path)
+    require(str(pr["number"]) == number and pr["head"]["sha"] == head
+            and (target is None or pr["base"]["ref"] == target), "PR changed")
+    if pr["merged"]:
+        return  # merge.sh still checks the exact parent and tree before closing the issue.
+    require(pr["state"] == "open" and not pr["draft"] and pr["base"]["sha"] == base,
+            "PR is not ready or its base moved")
+    endpoint = path + "/merge-async"
+    inputs = f"{head}\n{base}\n{pr['base']['ref']}\n"
+
+    def remember(request):
+        with tempfile.NamedTemporaryFile("w", dir=record.parent, delete=False) as marker:
+            marker.write(inputs + request + "\n")
+        os.replace(marker.name, record)
+
+    if record.exists():
+        # A previous PUT can still be active even when the stack has disappeared.
+        fields = record.read_text().splitlines()
+        require(len(fields) == 4 and fields[:3] == [head, base, pr["base"]["ref"]],
+                f"Unknown merge outcome. Reconcile PR {number} and {record} before retrying.")
+        request = fields[3]
+        reply = {"status": "enqueued" if request == "@queue" else "pending"}
+    else:
+        stack = native_stack(repo, number)
+        if stack is None:
+            subprocess.run(["gh", "pr", "merge", number, "--repo", repo, "--squash",
+                            "--match-head-commit", head], cwd=ROOT, check=True, stdout=sys.stderr)
+            return "standalone"
+        require(pr["head"]["repo"]["full_name"] == repo, "Unexpected stack fork")
+        chain = api(f"stacks/{stack}")
+        opened = [p for p in chain["pull_requests"] if p["state"] == "open"]
+        require(chain["open"] and opened and str(opened[0]["number"]) == number
+                and sum(str(p["number"]) == number for p in opened) == 1
+                and opened[0]["head"]["sha"] == head and opened[0]["base"]["sha"] == base
+                and chain["base"]["ref"] == pr["base"]["ref"], "Check the bottom of the stack first")
+        latest = api(path)
+        require(latest["base"]["ref"] == pr["base"]["ref"] and latest["base"]["sha"] == base
+                and latest["head"]["sha"] == head and not latest["draft"]
+                and latest["state"] == "open" and not latest["merged"], "PR moved during checks")
+        with record.open("x") as marker:
+            marker.write(inputs)
+        try:
+            result = subprocess.run(["gh", "api", f"repos/{repo}/{endpoint}", "--method", "PUT",
+                                     "-f", "sha=" + head, "-f", "merge_method=squash", "-F",
+                                     "bypass_rules=false"], cwd=ROOT, text=True, capture_output=True)
+            if result.returncode:
+                if any(f"(HTTP {code})" in result.stderr for code in (400, 403, 404, 422)):
+                    record.unlink()
+                    raise SystemExit(result.stderr.strip())
+                if "(HTTP 409)" not in result.stderr:
+                    result.check_returncode()
+            reply = json.loads(result.stdout)
+        except (OSError, ValueError, subprocess.CalledProcessError):
+            reply = None
+        if reply is not None and reply["status"] == "pending":
+            details = reply["details"]
+            require(details["expected_head_sha"] == head, "Unexpected merge target")
+            if result.returncode:
+                require(details.get("merge_method") == "squash"
+                        and details.get("bypass_rules") is False
+                        and details.get("merge_action") == "default",
+                        "Existing merge request has different options")
+            request = details["uuid"]
+            require(isinstance(request, str) and request and request.replace("-", "").isalnum(),
+                    "Invalid merge request identifier")
+            remember(request)
+    if reply is not None:
+        if reply["status"] == "pending":
+            for attempt in range(60):
+                time.sleep(2)
+                reply = api(endpoint + "/" + request)
+                if reply["status"] != "pending":
+                    break
+        if reply["status"] == "enqueued":
+            # The async operation ends at queue admission. Follow the actual PR,
+            # including after a timeout, without making another merge request.
+            remember("@queue")
+            for attempt in range(60):
+                current = api(path)
+                require(current["head"]["sha"] == head and current["base"]["ref"] == pr["base"]["ref"],
+                        "Queued PR changed")
+                if current["merged"]:
+                    return
+                require(current["state"] == "open" and not current["draft"], "Queued PR stopped")
+                time.sleep(2)
+            raise SystemExit(f"PR {number} still unconfirmed after queue admission. Retry to check it.")
+        if reply["status"] == "failed":
+            record.unlink(missing_ok=True)
+        require(reply["status"] == "merged", f"Check merge status before retrying: {reply}")
+    final = api(path)
+    require(final["merged"] and final["head"]["sha"] == head
+            and final["base"]["ref"] == pr["base"]["ref"],
+            f"Merge unconfirmed. Reconcile PR {number} and {record} before retrying.")
+
+
+def retargeted(url, number, branch, name, old, merged, checks):
+    """Accept a host rewrite only after rechecking the new commit and all its checks."""
+    for attempt in range(30):
+        info = json.loads(output("gh", "pr", "view", number, "--json", "headRefOid,baseRefName"))
+        new = info["headRefOid"]
+        if new != old and info["baseRefName"] == branch:
+            subprocess.run(["git", "fetch", "-q", url, new], cwd=ROOT, check=True)
+            require(output("git", "merge-base", merged, new) == merged and tree(new) == tree(old),
+                    "The retargeted PR does not match the reviewed change")
+            require(pull(number, new, branch, expected_checks=checks)[0] == name, "Branch changed")
+            return new
+        time.sleep(2)
+    return None
 
 
 def link(numbers):
@@ -181,11 +417,68 @@ def link(numbers):
     print(f"https://github.com/{repo}/stack/{stack}")
 
 
+def confirmed_squash(url, branch, number, base, head, current):
+    info = json.loads(output("gh", "pr", "view", number, "--json",
+                             "state,headRefOid,baseRefName,mergeCommit"))
+    merged = (info.get("mergeCommit") or {}).get("oid")
+    require(info["state"] == "MERGED" and info["headRefOid"] == head
+            and info["baseRefName"] == branch and merged and merged == current,
+            "The original PR does not confirm this merge")
+    subprocess.run(["git", "fetch", "-q", url, merged], cwd=ROOT, check=True)
+    require(output("git", "show", "-s", "--format=%P", merged) == base
+            and tree(merged) == tree(head), "Unexpected squash parent or contents")
+    return merged
+
+
+def close_late(merged, tracker, issue, result):
+    require(output("git", "config", "--get", "standards.issues") == tracker,
+            "The issue tracker changed")
+    state = output("gh", "issue", "view", issue, "--repo", tracker, "--json", "state", "-q", ".state")
+    if state == "CLOSED":
+        return
+    require(state == "OPEN", "Issue state not confirmed")
+    with tempfile.TemporaryDirectory() as tmp, checkout(Path(tmp), "landed", merged) as root:
+        subprocess.run([root / "templates/review/lib/standards-issue.sh", "--close", issue,
+                        Path(result).resolve()], cwd=root, check=True)
+
+
+def next_native(url, branch, q, b, j, g, second, merged, checks, saved):
+    joined = retargeted(url, q, branch, second, b, merged, checks)
+    require(joined, "Wait for GitHub to finish updating the remaining stack")
+    saved.with_suffix(".joined").write_text(json.dumps([merged, joined]))
+    with tempfile.TemporaryDirectory() as tmp, checkout(Path(tmp), "base", merged) as root:
+        land(root, merged, joined, branch, second, (q, j, Path(g).resolve()))
+
+
+def remember_checks(saved, base, second, checks, tracker):
+    """Preserve the strongest check requirement seen for these immutable inputs."""
+    if saved.is_file():
+        parent, name, previous, issues = json.loads(saved.read_text())
+        require((parent, name, issues) == (base, second, tracker), "Stack inputs changed")
+        require(not previous or checks, "Previously observed checks are missing")
+        if previous == checks:
+            return
+    with tempfile.NamedTemporaryFile("w", dir=saved.parent, delete=False) as tmp:
+        json.dump([base, second, checks, tracker], tmp)
+    os.replace(tmp.name, saved)
+
+
+def recovery_parent(local, current, original, saved):
+    """Only the verified starting point or a confirmed step may be checked out."""
+    if local not in (original, current):
+        joined = saved.with_suffix(".joined")
+        require(joined.is_file() and json.loads(joined.read_text())[0] == local,
+                "Unexpected local base")
+    return original
+
+
 def main(mode, *args):
     if mode == "--link-stack":
         return link(args)
     base = rev("HEAD")
-    if mode == "--gate" and len(args) == 2:
+    if mode == "--gate" and len(args) == 3:
+        return gate(*args)
+    if mode in ("--gate", "--check-merge") and len(args) == 2:
         return gate(*args)
     if mode == "--check-stack" and len(args) in (1, 2):
         verify(base, [rev(arg + "^{commit}") for arg in args], False)
@@ -196,26 +489,88 @@ def main(mode, *args):
     require(all(x.isdecimal() and x == str(int(x)) for x in (p, q, i, j))
             and p != q and i != j and not Path(f).samefile(g)
             and all(Path(x).read_text().strip() for x in (f, g)), "Expected two distinct steps")
+    common = ROOT / output("git", "rev-parse", "--git-common-dir")
+    folder = Path(tempfile.mkdtemp(prefix="ordered-results-", dir=common))
+    first, second = folder / "first.md", folder / "second.md"
+    keep = False
+    try:
+        first.write_bytes(Path(f).read_bytes())
+        second.write_bytes(Path(g).read_bytes())
+        try:
+            ordered(base, p, a, i, first, q, b, j, second)
+        except (SystemExit, OSError, ValueError, subprocess.CalledProcessError, KeyboardInterrupt):
+            # A pending publication still needs the original reports to find its continuation.
+            try:
+                keep = (first.read_bytes() != Path(f).read_bytes()
+                        or second.read_bytes() != Path(g).read_bytes())
+            except OSError:
+                keep = True
+            if keep:
+                print(f"Retry with the original reports: {first} and {second}", file=sys.stderr)
+            raise
+    finally:
+        if not keep:
+            shutil.rmtree(folder)
+
+
+def ordered(base, p, a, i, f, q, b, j, g):
     branch = output("git", "symbolic-ref", "--short", "HEAD")
     url = output("gh", "repo", "view", "--json", "url", "-q", ".url")
-    require(not output("git", "status", "--porcelain") and tip(url, branch) == base, "Update the base")
+    require(not output("git", "status", "--porcelain"), "Update the base")
+    current = tip(url, branch)
+    folder = ROOT / output("git", "rev-parse", "--git-common-dir") / "stack-continuations"
+    folder.mkdir(exist_ok=True)
+    inputs = [url, branch, p, a, i, Path(f).read_text(), q, b, j, Path(g).read_text()]
+    saved = folder / hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
+    # The caller may have fast-forwarded HEAD while the remote job completed.
+    checks = False
+    if saved.is_file():
+        with saved.with_suffix(".lock").open("a") as record:
+            fcntl.flock(record, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            original, second, checks, tracker = json.loads(saved.read_text())
+            if current != original:
+                base = recovery_parent(base, current, original, saved)
+                require(tip(url, branch) == current, "Base changed again")
+                joined_record = saved.with_suffix(".joined")
+                if joined_record.is_file():
+                    first_merge, joined = json.loads(joined_record.read_text())
+                    if current != first_merge:
+                        confirmed_squash(url, branch, p, base, a, first_merge)
+                        confirmed_squash(url, branch, q, first_merge, joined, current)
+                        require(tree(joined) == tree(b), "Second tree changed")
+                        close_late(current, tracker, j, g)
+                        return
+                merged = confirmed_squash(url, branch, p, base, a, current)
+                close_late(merged, tracker, i, f)
+                next_native(url, branch, q, b, j, g, second, merged, checks, saved)
+                return
+    require(current == base, "Update the base")
     first, _ = pull(p, a, branch)
     target = output("gh", "pr", "view", q, "--json", "baseRefName", "-q", ".baseRefName")
     require(target in (branch, first), "Unexpected parent branch")
-    second, checks = pull(q, b, target)
+    second, checks = pull(q, b, target, expected_checks=checks)
     require(first != second, "Expected distinct branches")
     verify(base, [a, b], True)
-    gate(a, f)
+    gate(a, f, base)
     with tempfile.TemporaryDirectory() as tmp, checkout(Path(tmp), "first", a) as root:
         subprocess.run([sys.executable, "-B", root / "tools/stack.py", "--gate", b, Path(g).resolve()],
                        cwd=root, check=True)
     name, seen = pull(q, b, target, expected_checks=checks)
     require(pull(p, a, branch)[0] == first and name == second, "Branches changed")
     checks = checks or seen
+    repo = output("gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner")
+    native = native_pair(repo, branch, base, (p, first, a), (q, second, b))
+    if native is not None:
+        tracker = output("git", "config", "--get", "standards.issues")
+        with saved.with_suffix(".lock").open("a") as record:
+            fcntl.flock(record, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            remember_checks(saved, base, second, checks, tracker)
+            land(ROOT, base, a, branch, first, (p, i, Path(f).resolve()))
+            merged = confirmed_squash(url, branch, p, base, a, tip(url, branch))
+            next_native(url, branch, q, b, j, g, second, merged, checks, saved)
+        return
     land(ROOT, base, a, branch, first, (p, i, Path(f).resolve()))
-    merged = output("gh", "pr", "view", p, "--json", "mergeCommit", "-q", ".mergeCommit.oid")
-    require(tip(url, branch) == merged and rev(merged + "^") == base and tree(merged) == tree(a),
-            "First PR merged. Recheck the second against the new base")
+    merged = confirmed_squash(url, branch, p, base, a, tip(url, branch))
     if target == first and output("gh", "pr", "view", q, "--json", "baseRefName",
                                   "-q", ".baseRefName") == first:
         name, seen = pull(q, b, first, expected_checks=checks)
@@ -236,6 +591,9 @@ def main(mode, *args):
 
 
 if __name__ == "__main__":
+    for key in local_names():
+        os.environ.pop(key, None)
+    os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
     try:
         main(*sys.argv[1:])
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
