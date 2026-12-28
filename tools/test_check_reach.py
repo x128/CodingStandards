@@ -41,6 +41,7 @@ class Repeat(unittest.TestCase):
     def test_process_effects_in_either_version_need_full_pass(self):
         for effect in ('os.environ.update(PATH="")', 'os.chdir("/")', 'sys.path.clear()',
                        'Path("shared").touch()', 'p = Path("file"); p.write_text("changed")',
+                       'fd = 0\n    with open(fd) as stream:\n        stream.read()',
                        'open(0).close()', 'handle = 1; open(handle).close()',
                        'open("shared", "a")', 'Path("file").parents[0].mkdir()'):
             header = "def failed_qa(world):"

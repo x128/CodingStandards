@@ -880,8 +880,7 @@ def shell_options(text, caller):
 
 
 def accepts_option(script, option):
-    with open(script, encoding="utf-8") as file:
-        source = file.read()
+    source = Path(script).read_text(encoding="utf-8")
     if script.endswith(".py"):
         return option in python_options(ast.parse(source, filename=script))
     caller = os.path.basename(script)
@@ -890,9 +889,8 @@ def accepts_option(script, option):
     for name in re.findall(r'(?m)^\s*(?:source|\.) +"\$LIB_DIR/([\w-]+\.sh)"', source):
         shared = os.path.join(os.path.dirname(script), name)
         if os.path.isfile(shared):
-            with open(shared, encoding="utf-8") as file:
-                if option in shell_options(file.read(), caller):
-                    return True
+            if option in shell_options(Path(shared).read_text(encoding="utf-8"), caller):
+                return True
     return False
 
 
@@ -962,8 +960,7 @@ def texts_name_what_is_there(world):
     texts = reference_texts(standards)
     wrong = []
     for text in sorted(texts):
-        with open(text, encoding="utf-8") as file:
-            spans = command_spans(file.read())
+        spans = command_spans(Path(text).read_text(encoding="utf-8"))
         for span in spans:
             try:
                 words = shlex.split(span)
@@ -991,9 +988,8 @@ def texts_name_what_is_there(world):
                 wrong.append(f"{where}, and there is no such script")
                 continue
             # What a comment or a message says of an option is not the script taking it.
-            with open(script, encoding="utf-8") as file:
-                code = re.sub(r"(?m)^\s*#.*$|^.*\b(echo|printf|refuse|halt|turn|loop|stop)\b.*$",
-                              "", file.read())
+            code = re.sub(r"(?m)^\s*#.*$|^.*\b(echo|printf|refuse|halt|turn|loop|stop)\b.*$",
+                          "", Path(script).read_text(encoding="utf-8"))
             for word in said:
                 word = word.lstrip("[").removesuffix("]...").removesuffix("]")
                 option = word.partition("=")[0]

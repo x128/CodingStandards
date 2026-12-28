@@ -208,25 +208,24 @@ def changed_ways(previous, candidate, ways):
             # direct reads through the parser and path APIs are confined here.
             # Opening an integer borrows a process descriptor. A new read
             # must not silently close a stream used by another scenario.
-            reads_in_context = {item.context_expr for item in ast.walk(body)
-                                if isinstance(item, ast.withitem)}
             permitted = set()
             for call in ast.walk(body):
-                if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
+                if not isinstance(call, ast.Call):
                     continue
-                # Only a path converted directly to text cannot escape as a writer.
-                if call.func.id == "str" and len(call.args) == 1:
+                # A path used immediately for reading or formatting cannot
+                # escape as a writer. Path rejects integer descriptors.
+                if (isinstance(call.func, ast.Attribute) and call.func.attr == "read_text"):
+                    path = call.func.value
+                elif isinstance(call.func, ast.Name) and call.func.id == "str" and len(call.args) == 1:
                     path = call.args[0]
                     if (isinstance(path, ast.Subscript) and isinstance(path.value, ast.Attribute)
                             and path.value.attr == "parents"):
                         path = path.value.value
-                    if (isinstance(path, ast.Call) and isinstance(path.func, ast.Name)
-                            and path.func.id == "Path"):
-                        permitted.add(path.func)
-                if (call.func.id == "open" and len(call.args) == 1
-                        and call in reads_in_context and isinstance(call.args[0], ast.Name)
-                        and all(k.arg == "encoding" for k in call.keywords)):
-                    permitted.add(call.func)
+                else:
+                    continue
+                if (isinstance(path, ast.Call) and isinstance(path.func, ast.Name)
+                        and path.func.id == "Path"):
+                    permitted.add(path.func)
             for node in ast.walk(body):
                 if not isinstance(node, ast.Attribute):
                     continue
