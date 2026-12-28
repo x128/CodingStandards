@@ -76,7 +76,7 @@ class Discovery(unittest.TestCase):
                 self.assertCountEqual(marker.read_text().splitlines(), receipts)
                 actual = work / "probe-work/observed"
                 # Use a private test directory and stand-ins for archive and integration.
-                with patch.object(subprocess, "check_output", return_value=b""), \
+                with patch.object(stack, "unpack"), \
                         patch.object(subprocess, "run") as run:
                     stack.gate("revision", report)
                 self.assertEqual((actual.exists(), run.called), (expected not in seen,) * 2)

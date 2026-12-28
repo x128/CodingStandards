@@ -2,6 +2,7 @@
 import contextlib
 import fcntl
 import hashlib
+import io
 import json
 import os
 import platform
@@ -26,7 +27,7 @@ def require(ok, why):
 
 
 def rev(name):
-    return output("git", "rev-parse", "--verify", "--end-of-options", name)
+    return output("git", "--no-replace-objects", "rev-parse", "--verify", "--end-of-options", name)
 
 
 def tree(name):
@@ -34,29 +35,41 @@ def tree(name):
 
 
 def unpack(commit, destination):
-    """Use committed attributes, independent of system, user and checkout settings."""
-    env = dict(os.environ, GIT_ATTR_NOSYSTEM="1")
-    command = ["git", "-c", "core.attributesFile=/dev/null",
-               "-c", "tar.umask=0022", "archive", commit]
-    with tempfile.TemporaryDirectory() as tmp:
-        if (ROOT / output("git", "rev-parse", "--git-path", "info/attributes")).is_file():
-            # Git has no switch for info/attributes. Read the same objects from a clean Git dir.
-            for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"):
-                env.pop(key, None)
-            fmt = output("git", "rev-parse", "--show-object-format")
-            subprocess.run(["git", "init", "-q", "--bare", "--template=",
-                            "--object-format=" + fmt, tmp], env=env, check=True)
-            env["GIT_DIR"] = tmp
-            env["GIT_OBJECT_DIRECTORY"] = str((ROOT / output(
-                "git", "rev-parse", "--git-path", "objects")).resolve())
-        archive = subprocess.check_output(command, cwd=ROOT, env=env)
-    subprocess.run(["tar", "xf", "-", "-C", destination], input=archive, check=True,
-                   env={k: v for k, v in os.environ.items() if k != "TAR_OPTIONS"}, umask=0o022)
-    # A successful archive command alone does not establish that it copied the entire tree.
-    names = subprocess.check_output(["git", "ls-tree", "-rz", "--name-only", commit], cwd=ROOT)
-    for name in names.split(b"\0"):
-        if name:
-            (Path(destination) / os.fsdecode(name)).lstat()
+    """Read the actual Git blobs, without checkout filters or archive substitutions."""
+    def git_bytes(*args, data=None):
+        return subprocess.check_output(["git", "--no-replace-objects", *args], cwd=ROOT, input=data)
+
+    listing = git_bytes("ls-tree", "-rz", commit)
+    require(listing.endswith(b"\0"), "Missing or incomplete Git tree")
+    entries = []
+    for row in listing[:-1].split(b"\0"):
+        header, name = row.split(b"\t", 1)
+        mode, kind, oid = header.split()
+        require(kind == b"blob" and mode in (b"100644", b"100755", b"120000"),
+                f"Unsupported entry: {name!r}")
+        entries.append((mode, oid, os.fsdecode(name)))
+    request = b"".join(oid + b"\n" for _, oid, _ in entries)
+    blobs = io.BytesIO(git_bytes("cat-file", "--batch", data=request))
+    for mode, oid, name in entries:
+        actual, kind, size = blobs.readline().split()
+        require((actual, kind) == (oid, b"blob"), f"Unexpected Git object for {name}")
+        content = blobs.read(int(size))
+        require(len(content) == int(size) and blobs.read(1) == b"\n", f"Incomplete blob: {name}")
+        relative = Path(name)
+        require(not relative.is_absolute() and ".." not in relative.parts, f"Bad Git path: {name}")
+        parent = Path(destination)
+        for part in relative.parts[:-1]:
+            parent /= part
+            require(not parent.is_symlink(), f"Linked directory: {parent}")
+            parent.mkdir(exist_ok=True)
+        path = parent / relative.name
+        if mode == b"120000":
+            path.symlink_to(os.fsdecode(content))
+        else:
+            with path.open("xb") as stream:
+                stream.write(content)
+            path.chmod(0o755 if mode == b"100755" else 0o644)
+    require(not blobs.read(1), "Unexpected trailing Git data")
 
 
 @contextlib.contextmanager
@@ -556,6 +569,7 @@ def ordered(base, p, a, i, f, q, b, j, g):
 
 
 if __name__ == "__main__":
+    os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
     try:
         main(*sys.argv[1:])
     except (OSError, ValueError, subprocess.CalledProcessError) as error:

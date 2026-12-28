@@ -3,6 +3,7 @@ import hashlib
 import os
 from pathlib import Path
 import platform
+import shutil
 import stat
 import subprocess
 import sys
@@ -98,8 +99,33 @@ def tree_key(root, paths, *settings, worker_copy=False):
     return digest.hexdigest()
 
 
+def copy_inputs(destination):
+    """Copy the exact list emitted by Git or find, including uncommitted edits."""
+    names = sys.stdin.buffer.read()
+    if not names.endswith(b"\0"):
+        raise ValueError("missing or incomplete input list")
+    for raw in names[:-1].split(b"\0"):
+        path = Path(os.fsdecode(raw))
+        if path.is_absolute() or ".." in path.parts or not path.parts:
+            raise ValueError(f"invalid self-test path: {path}")
+        target = destination / path
+        parent = destination
+        for part in path.parts[:-1]:
+            parent /= part
+            if parent.is_symlink():
+                raise ValueError(f"linked self-test directory: {parent}")
+            parent.mkdir(exist_ok=True)
+        if target.is_symlink() or target.exists():
+            raise ValueError(f"duplicate self-test path: {path}")
+        shutil.copyfile(path, target, follow_symlinks=False)
+        if not path.is_symlink():
+            shutil.copymode(path, target)
+
+
 if __name__ == "__main__":
-    if sys.argv[1] == "--inputs":
+    if sys.argv[1] == "--copy":
+        copy_inputs(Path(sys.argv[2]))
+    elif sys.argv[1] == "--inputs":
         root = Path(sys.argv[2])
         print(tree_key(root, (root / name for name in INPUT_ROOTS)))
     else:
