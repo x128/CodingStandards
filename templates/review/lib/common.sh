@@ -3406,7 +3406,9 @@ task_for_review() {
         | [$waiting[] | select(if $suffix != "" then .id == ($ref.id + $suffix)
                                else .id | of_case($ref.id) end)] as $matches
         | ($matches | map(select(.current))) as $items
-        | if ($suffix | test("^(?:\\s*\\([^()]*\\)|(?: on |:\\s*)[^,;\\s]+)?(?:\\s*[,;]\\s*" + $id + ")+$")) then
+        | ([($ref.id + $suffix) | splits("[,;]")] | map(sub("^\\s+"; "") | sub("\\s+$"; ""))) as $parts
+        | if ($parts | length) > 1 and all($parts[];
+             . as $part | test("^" + $id + "$") or any($waiting[]; .id == $part)) then
             .text = ((.text // "") + " (" + .verified_by + ")") | .verified_by = ""
           elif $suffix != "" and $matches == [] then .
           elif ($items | length) == 1 and $items[0].verdict == "pass"

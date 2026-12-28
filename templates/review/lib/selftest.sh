@@ -6034,7 +6034,8 @@ manual_case() (
   jq '.exit_criteria[0].verified_by="TC-004"' task >bare
   criteria_verified bare
   test "$(criteria_summary bare)" = "Exit-Criteria: 0 verified, 1 left to regression testing"
-  for ref in "manual: TC-005" "manual: TC-004, TC-005" "TC-004: iOS, TC-005" "TC-004 on iOS, TC-005"; do
+  for ref in "manual: TC-005" "manual: TC-004, TC-005" \
+             "TC-004 on a tablet, TC-005" "TC-005, TC-004 on a tablet"; do
     jq --arg ref "$ref" '.exit_criteria[0].verified_by=$ref' task >other
     code=0
     (criteria_verified other) || code=$?
@@ -6075,7 +6076,8 @@ manual_case() (
   (criteria_verified explicit) || code=$?
   test "$code" = 7
   if qa_regression_items T-001 >/dev/null 2>&1; then exit 1; fi
-  for claim in "manual: TC-004: showed red for TC-004, TC-005" \
+  for claim in "TC-004 (scan succeeded in recording.mp4), TC-005" \
+               "manual: TC-004: showed red for TC-004, TC-005" \
                "manual: TC-004 showed red for TC-004, TC-005, and TC-006 in the recording" \
                "manual: TC-004 passed, TC-005 passed" "manual: TC-004 on iOS passed" "manual: TC-004 (passed)" \
                "manual: TC-004 on iOS showed the home screen" "manual: TC-004 (home screen appeared)" \
