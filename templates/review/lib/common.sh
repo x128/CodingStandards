@@ -4283,7 +4283,7 @@ hold_take_over() {
   hold_guard "$lock.taking" || {
     [ "$?" = 75 ] || return 2
     # A slow writer still owns an old guard. Retire only an abandoned one.
-    python3 - "$lock.taking" <<'PYTHON'
+    if ! python3 - "$lock.taking" <<'PYTHON'
 import fcntl
 import os
 import sys
@@ -4298,7 +4298,13 @@ try:
         os.rmdir(path)
 except (FileNotFoundError, BlockingIOError):
     pass
+except OSError:
+    sys.exit(1)
 PYTHON
+    then
+      HOLD_SAID="$platform: cannot retire $lock.taking"
+      return 2
+    fi
     return 1
   }
   if [ "$(hold_holder "$lock")" != "$holder" ] ||
