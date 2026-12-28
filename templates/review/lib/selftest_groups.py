@@ -84,7 +84,9 @@ def inputs(suite):
                 or (ROOT / path).parent.resolve() != ROOT.resolve() / path.parent):
             raise ValueError(f"invalid self-test input: {name}")
         paths.append(path)
-    if len(set(paths)) != len(paths) or len(set(entry["exclude"])) != len(entry["exclude"]):
+    roots = {LIB, *paths}
+    if (len(roots) != len(paths) + 1 or any(roots.intersection(p.parents) for p in roots)
+            or len(set(entry["exclude"])) != len(entry["exclude"])):
         raise ValueError(f"duplicate self-test input for {suite}")
     return paths, entry["exclude"]
 
@@ -96,7 +98,7 @@ def prepare(group, root):
                     ignore=shutil.ignore_patterns(*excluded))
     for name in files:
         target = root / name
-        if target.parent.resolve() != root.resolve() / name.parent or target.is_symlink():
+        if target.parent.resolve() != root.resolve() / name.parent or target.is_symlink() or target.exists():
             raise ValueError(f"overlapping self-test input: {name}")
         target.parent.mkdir(parents=True, exist_ok=True)
         if (ROOT / name).is_symlink():

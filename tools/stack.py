@@ -36,7 +36,8 @@ def tree(name):
 def unpack(commit, destination):
     """Use committed attributes, independent of system, user and checkout settings."""
     env = dict(os.environ, GIT_ATTR_NOSYSTEM="1")
-    command = ["git", "-c", "core.attributesFile=/dev/null", "archive", commit]
+    command = ["git", "-c", "core.attributesFile=/dev/null",
+               "-c", "tar.umask=0022", "archive", commit]
     with tempfile.TemporaryDirectory() as tmp:
         if (ROOT / output("git", "rev-parse", "--git-path", "info/attributes")).is_file():
             # Git has no switch for info/attributes. Read the same objects from a clean Git dir.
@@ -49,7 +50,7 @@ def unpack(commit, destination):
             env["GIT_OBJECT_DIRECTORY"] = str((ROOT / output(
                 "git", "rev-parse", "--git-path", "objects")).resolve())
         archive = subprocess.check_output(command, cwd=ROOT, env=env)
-    subprocess.run(["tar", "xf", "-", "-C", destination], input=archive, check=True)
+    subprocess.run(["tar", "xf", "-", "-C", destination], input=archive, check=True, umask=0o022)
 
 
 @contextlib.contextmanager

@@ -278,6 +278,13 @@ git init -q -b main && git -c user.email=test@example.com -c user.name=test comm
                                         capture_output=True, timeout=10)
                 self.assertNotEqual(result.returncode, 0)
 
+    def test_overlapping_inputs(self):
+        for names in (["tools", "tools/one"], ["tools/one", "tools"],
+                      [str(groups.LIB / "selftest_groups.py")], ["templates/review"]):
+            self.declare(names)
+            with self.subTest(names=names), self.assertRaises(ValueError):
+                self.keys()
+
     def test_duplicate_entries(self):
         for field, names in (("files", ["tools/one", "tools/./one"]),
                              ("exclude", ["common.sh", "common.sh"])):

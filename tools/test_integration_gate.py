@@ -99,6 +99,15 @@ esac
             base=self.git("rev-parse", base + "^{tree}"), tree=name, receipt=receipt,
             task=hashlib.sha256(task.read_bytes()).hexdigest())))
 
+    def test_archive_mode_ignores_personal_settings(self):
+        self.git("config", "tar.umask", "0100")
+        target = self.repo.parent / "export"
+        target.mkdir()
+        self.invoke("python3", "-B", "-c",
+                    "import sys; sys.path.insert(0, 'tools'); import stack; stack.unpack(*sys.argv[1:])",
+                    self.env["HEAD_ID"], str(target))
+        self.assertTrue((target / "tools/merge.sh").stat().st_mode & 0o100)
+
     def test_personal_attributes_cannot_drop_inputs(self):
         attributes = self.repo.parent / "attributes"
         attributes.write_text("input export-ignore\n")
