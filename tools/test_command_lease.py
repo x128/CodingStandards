@@ -286,7 +286,7 @@ time.sleep(2)
             holder = self.root / (platform + ".lock/holder")
             holder.parent.mkdir(exist_ok=True)
             record = self.root / (platform + ".booted.test")
-            lease = {k: self.entry[k] for k in ("pid", "pid_started", "since")}
+            lease = {k: self.entry[k] for k in ("pid", "pid_started", "since", "session")}
             launch = {"boot": "first", "tag": "original"}
             ios = ("runtime", dict(udid=key, state="Booted", lastBootedAt="first"))
             proof = launch if platform == "android" else sim.ios_identity(ios, tag=launch["tag"])
