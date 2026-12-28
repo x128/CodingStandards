@@ -609,7 +609,7 @@ else:
     def test_device_free_run_without_session_identity(self):
         source = (SCRIPT.parent / 'task-run.sh').read_text()
         start = source.index('start_run() {')
-        function = source[start:source.index('\n}', start) + 2]
+        function = source[start:source.index('# in_meta ', start)]
         script = function + """
 manual_owner() { return 1; }
 process_started() { return 1; }
