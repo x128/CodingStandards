@@ -136,6 +136,14 @@ def queue(revision):
 
 def worker(ticket):
     time.sleep(60)
+    # Wait outside the queue and worker locks. Process exit also releases the batch.
+    batch = os.environ.get("STANDARDS_LANDING", "")
+    if batch.startswith("landing-") and Path(batch).name == batch:
+        try:
+            with (common / batch).open("rb") as handle:
+                fcntl.flock(handle, fcntl.LOCK_SH)
+        except FileNotFoundError:
+            pass  # The stack finished during the quiet period.
     with (store / "worker.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         with (store / "queue.lock").open("a") as gate:
