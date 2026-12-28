@@ -8,6 +8,7 @@ import json
 import os
 import platform
 import shutil
+import stat
 import time
 from pathlib import Path
 import subprocess
@@ -143,6 +144,24 @@ def verify(base, heads, land):
             pending.unlink(missing_ok=True)
 
 
+def checkout_stamp(root):
+    """Notice writes to the disposable checkout even when the child is killed."""
+    def failed(error):
+        raise error
+
+    files = {}
+    for parent, directories, names in os.walk(root, onerror=failed):
+        directories[:] = [name for name in directories if name != "__pycache__"]
+        for name in directories + names:
+            path = Path(parent, name)
+            info = path.lstat()
+            # Cache creation can change directory timestamps. File replacement,
+            # edits, link changes and mode changes must invalidate partial work.
+            files[path] = (info.st_ino, info.st_mode, None if stat.S_ISDIR(info.st_mode)
+                           else info.st_ctime_ns)
+    return files
+
+
 def gate(head, result, expected=None):
     """Reuse only a complete base-owned full gate for these two trees and this result."""
     base, head = rev("HEAD"), rev(head + "^{commit}")
@@ -159,16 +178,20 @@ def gate(head, result, expected=None):
     folder = ROOT / output("git", "rev-parse", "--git-common-dir") / "stack-gates"
     folder.mkdir(exist_ok=True)
     record = folder / digest
-    def unchanged():
-        require(rev("HEAD") == base and not output("git", "status", "--porcelain")
-                and result.read_bytes() == report, "The base or result changed during integration")
+    def clean_base():
+        require(rev("HEAD") == base and not output("git", "status", "--porcelain"),
+                "The base changed during integration")
+
+    def current_report():
+        require(result.read_bytes() == report, "The result changed during integration")
 
     # A retry can arrive while another session is checking the same inputs.
     # Different reports for the same trees share execution, never publication.
     execution = hashlib.sha256(json.dumps(inputs[:3] + inputs[4:]).encode()).hexdigest()
     with (folder / (execution + ".lock")).open("a") as guard:
         fcntl.flock(guard, fcntl.LOCK_EX)
-        unchanged()
+        clean_base()
+        current_report()
         if record.is_file() and record.read_bytes() == digest.encode():
             print(f"{head}: identical integration passed earlier")
             return
@@ -176,9 +199,10 @@ def gate(head, result, expected=None):
             change = Path(tmp) / "change"
             change.mkdir()
             unpack(head, change)
+            original = checkout_stamp(change)
             snapshot = Path(tmp) / "result.md"
             snapshot.write_bytes(report)
-            progress = record.with_suffix(".partial")
+            progress = folder / (execution + ".partial")
             # Scope reusable fault results to the same runtime as the full gate.
             runtime = hashlib.sha256(json.dumps([inputs[0], *inputs[4:]]).encode()).hexdigest()
             cache = folder / ("faults-" + runtime)
@@ -191,10 +215,15 @@ def gate(head, result, expected=None):
                                 "--fault-cache", cache], cwd=ROOT, check=True)
             finally:
                 try:
-                    unchanged()
+                    clean_base()
+                    require(checkout_stamp(change) == original, "The candidate changed during integration")
                 except BaseException:
-                    shutil.rmtree(progress, ignore_errors=True)
+                    if progress.exists():
+                        shutil.rmtree(progress)
                     raise
+                # A changed report invalidates publication only. The checker
+                # used its own snapshot and the same two clean trees.
+                current_report()
             for staged, prefix in receipts:
                 if not staged.is_file():
                     continue

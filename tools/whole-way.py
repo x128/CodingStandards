@@ -1571,7 +1571,14 @@ def gate(change, result="", progress=None, fault_cache=None):
             print("These trees passed earlier. Rechecked the report.", flush=True)
             return diagnostics
     against = []
-    progress = progress_for(progress, (here, change), result)
+    # stack.py scopes its scratch folder to the runtime and both Git trees.
+    # Reuse the snapshot already computed above. Standalone callers retain
+    # their own report-specific namespace.
+    if inputs:
+        progress = Path(progress) / inputs
+        progress.mkdir(parents=True, exist_ok=True)
+    else:
+        progress = progress_for(progress, (here, change), result)
     faults = load(os.path.join(HERE, "faults.py"), "mine").FAULTS
     its_faults = load(os.path.join(change, "tools/faults.py"), "its").FAULTS
     its_check = os.path.join(change, "tools/whole-way.py")

@@ -1020,8 +1020,10 @@ if __name__ == "__main__": main()
             reason = case + " — covered under another name"
             calls = []
             def run(*args):
-                calls.append("run")
-                return []
+                def execute():
+                    calls.append("run")
+                    return []
+                return ways["checked"](args[-1], "base checker", "fixture", execute, [])
             with patch.dict(gate.__globals__, try_all=run, prove=lambda *_: []):
                 self.assertIn(case, gate(str(root), "missing", progress, cache)[0])
                 self.assertEqual(calls, ["run"])
@@ -1033,13 +1035,15 @@ if __name__ == "__main__": main()
                 staged.replace(record)
                 self.assertIn(case, gate(str(root), "missing", progress, cache)[0])
                 self.assertFalse(gate(str(root), reason + " revised", progress, cache))
-                self.assertEqual(calls, ["run", "run"])
+                self.assertEqual(calls, ["run"])
                 record.write_text("partial")
+                from shutil import rmtree
+                rmtree(progress)
                 self.assertFalse(gate(str(root), reason, progress, cache))
                 record.write_text(key)
                 test.write_text(test.read_text() + "\n# another revision\n")
                 self.assertFalse(gate(str(root), reason, progress, cache))
-                self.assertEqual(len(calls), 4)
+                self.assertEqual(len(calls), 3)
 
     def test_update_dependency_requires_previous_probe_until_verified(self):
         from shutil import copytree, ignore_patterns
@@ -1461,6 +1465,62 @@ class Resume(unittest.TestCase):
             self.assertEqual(checked(*args, lambda: "damaged", None), "damaged")
 
 
+    def test_candidate_write_discards_partial_success_even_on_interrupt(self):
+        import stack
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report = root / "report"
+            report.write_text("first")
+            def launch(command, **kwargs):
+                candidate = command[command.index("--gate") + 1]
+                pending = command[command.index("--progress") + 1]
+                pending.mkdir()
+                (pending / "passed").touch()
+                (candidate / "input").write_text("different")
+                raise InterruptedError
+
+            with patch.object(stack, "ROOT", root), patch.object(stack, "rev", return_value="base"), \
+                    patch.object(stack, "tree", return_value="tree"), \
+                    patch.object(stack, "output", side_effect=lambda *a: "" if "status" in a else "."), \
+                    patch("platform.platform", return_value="test"), patch.object(stack, "unpack"), \
+                    patch("subprocess.run", side_effect=launch):
+                with self.assertRaisesRegex(SystemExit, "candidate changed"):
+                    stack.gate("tip", report)
+                self.assertFalse(list((root / "stack-gates").glob("*.partial")))
+
+    def test_report_edit_during_check_keeps_work_without_granting_a_pass(self):
+        import stack
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report = root / "report"
+            report.write_text("first")
+            checks, reports = [], []
+
+            def launch(command, **kwargs):
+                arg = lambda option: command[command.index(option) + 1]
+                reports.append(arg("--result").read_text())
+                folder = arg("--progress")
+                folder.mkdir(exist_ok=True)
+                ways["checked"](folder, "controls", "one", lambda: checks.append("one"), None)
+                if len(reports) == 1:
+                    report.write_text("second")
+
+            with patch.object(stack, "ROOT", root), patch.object(stack, "output", return_value=""), \
+                    patch.object(stack, "rev", side_effect=lambda name: name), \
+                    patch.object(stack, "tree", side_effect=lambda name: name), \
+                    patch.object(stack, "unpack"), patch("platform.platform", return_value="test"), \
+                    patch("subprocess.run", side_effect=launch):
+                stack.output.side_effect = lambda *args: "" if "status" in args else "."
+                with self.assertRaises(SystemExit):
+                    stack.gate("tip", report)
+                stack.gate("tip", report)
+                stack.gate("tip", report)
+                report.write_text("first")
+                stack.gate("tip", report)
+                self.assertEqual(reports, ["first", "second", "first"])
+                # The completed second report clears its scratch records.
+                self.assertEqual(checks, ["one", "one"])
+
     def test_stack_reuses_only_exact_inputs_and_drops_dirty_progress(self):
         import stack
         with tempfile.TemporaryDirectory() as tmp:
@@ -1498,6 +1558,7 @@ class Resume(unittest.TestCase):
                     stack.gate("tip", report)
                 self.assertTrue(attempts[0].is_dir())
                 self.assertFalse(list(root.glob("stack-gates/faults-*/*")))
+                report.write_text("revised after interruption")
                 stack.gate("tip", report)
                 stack.gate("tip", report)
                 self.assertEqual(len(attempts), 2)
@@ -1510,7 +1571,8 @@ class Resume(unittest.TestCase):
                     stack.gate("other", report)
                 self.assertEqual([call.args[0] for call in unpack.call_args_list],
                                  ["tip", "tip", "other", "other", "other"])
-                self.assertEqual(len(set(attempts)), 4)
+                self.assertEqual(len(set(attempts)), 3)
+                self.assertEqual(attempts[2], attempts[3])
                 self.assertFalse(attempts[-1].exists())
                 self.assertEqual({p.name for p in root.glob("stack-gates/faults-*/*")},
                                  {prefix + digit * 64 for prefix in ("", "inputs-")
