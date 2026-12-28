@@ -53,7 +53,11 @@ developer. QA reads the cases and checks the built product as a user.
 
 #### The steps
 
-Use scripts in `CodingStandards/templates/review/lib/`.
+Use `lib=CodingStandards/templates/review/lib`. If a manual job may outlive its launcher, use
+`python3 "$lib/run-owned.py" command args... &` from the project root. Register direct workers and
+any leaving that group in their starting shell with `stop.sh --started "$!"`. Stop hung tests,
+reviews and registered jobs with `stop.sh` in the same checkout and session. Let iOS recorders
+finish on INT.
 
 1. **Take the task** by number. For verbal requests prefer matching open tasks or use the request as
    task and exit criteria. Otherwise take the first highest-priority unblocked open task. If
@@ -108,11 +112,10 @@ Use scripts in `CodingStandards/templates/review/lib/`.
     their acceptance; at `auto` go on, unless the task touched `RISK_PATHS`, its category is not in
     `ADVANCE_CATEGORIES`, or a question waits on it.
 
-Where `LANDING` in `.review/land.conf` is below `pr`, there is no pull request: steps 4 and 5 come
-before the commit. Pass `--run <run>` to `land.sh`. Skip PR steps. Run batch checks after
-integration. At `on` it commits on the branch the checkout is on, which may not be a protected one;
-at `push` on `task/<id>`. With `LANDING=off` `land.sh` prints the files and message. `LANDING` never
-goes further than the answer to "Who writes to git" in `AGENTS.md`.
+Below `pr` in `.review/land.conf`, skip PR steps. Run 4–5 before committing and batch checks after
+integration. Pass `--run <run>` to `land.sh`. With `LANDING=off` it previews files and message, at
+`on` it commits on the current unprotected branch, at `push` on `task/<id>`. Respect the Git limit
+in `AGENTS.md` ("Who writes to git").
 
 #### What the scripts answer
 
@@ -126,7 +129,8 @@ goes further than the answer to "Who writes to git" in `AGENTS.md`.
 | | 3 | accepted findings | step 6 |
 | | 4 | unresolved questions | answer each, see below |
 | | 5 | unusable review | retry |
-| both | 6 | stopped | see refusal below |
+| both | 130, 143 | interrupted, unverified | resume the stopped step when ready |
+| | 6 | stopped | see refusal below |
 | | 1 | error or no green autotests | see refusal below |
 | `land.sh` | 0 | landed | |
 | | 3 | refused | see refusal below |
@@ -201,22 +205,20 @@ looked, cost and recurrence), what you tried, what waits and what continues. Con
 independent work. Refer to the pending question in one line. Counts, retries and red checks
 alone never require a decision.
 
-Never a question: an agent's miss, where a script's line names the user too — what the loop itself
-made wrong in this task, against a requirement, a fact or a script's output; a second agent confirms
-it independently, then a new run makes it anew, and nothing is edited or weakened for it; how the
-code is written; tidying the working tree after a merge; what the description of a tool tells an
-agent to ask. A correction of the user that is to hold from now on is written at once, and never
-into the assistant's memory, which the next session does not have: how the product should be, into
-the requirements; how its code is made, into `AGENTS.md`; how you worked by these standards, into an
-issue with `/reflect`.
+For the loop’s own errors in this task, even if a script names the user, have another agent
+independently confirm the conflict with a requirement, fact or script result. Rerun from scratch.
+Preserve all records, checks and protections. Decide implementation and post-merge cleanup yourself.
+Tool descriptions alone warrant no question. A correction of the user that is to hold from now on is
+written at once, and never into the assistant's memory, which the next session does not have: how
+the product should be, into the requirements; how its code is made, into `AGENTS.md`; how you worked
+by these standards, into an issue with `/reflect`.
 
-Use `stop.sh` for hung tests, reviews and jobs registered by `stop.sh --started <pid>`. Never use
-`pkill`, direct shutdown or `simctl delete`. Use `CodingStandards/templates/review/lib/device.sh`.
-Names, IDs and past leases prove nothing. Use `take ios --simulator` or, under an exclusive hold,
-`boot ios <udid>` or `boot android <avd> <port>` on stopped devices. `booted` only verifies. Restart
-only this lease’s launch. Run `off ios <udid>` or `off android android <serial>` alone, then repeat
-take or boot. Leave refused devices alone. Finish with `release <platform>`. Keep `update.sh`
-grants. Repair local loss in the active full-cycle checkout with
+Never use `pkill`, direct shutdown or `simctl delete`. Use `device.sh`. Names, IDs and past leases
+prove nothing. Use `take ios --simulator` or, under an exclusive hold, `boot ios <udid>` or
+`boot android <avd> <port>` on stopped devices. `booted` only verifies. Restart only this lease’s
+launch. Run `off ios <udid>` or `off android android <serial>` alone, then repeat take or boot.
+Leave refused devices alone. Finish with `release <platform>`. Keep `update.sh` grants. Repair local
+loss in the active full-cycle checkout with
 `python3 CodingStandards/templates/review/lib/permissions.py --refresh`. Preserve staged edits and
 unrelated restrictions. Report pending repairs and continue other work.
 
