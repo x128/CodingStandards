@@ -608,10 +608,9 @@ def ios_identity(device, tag=None):
             stamp = launches[0]
     if stamp and details["state"] != "Shutdown":
         if tag is None:
-            try:
-                tag = boot_tag(details["udid"])
-            except sp.CalledProcessError as error:
-                raise ValueError("cannot verify boot tag") from error
+            # A failed command cannot tell us whether this boot was replaced.
+            # Keep the launch proof for the same retry path as a timeout.
+            tag = boot_tag(details["udid"])
         if tag:
             return [runtime, details.get("name"), details.get("deviceTypeIdentifier"), tag, stamp]
     return None
@@ -740,10 +739,14 @@ def launch(platform, key, avd, until, run, prepare, started=None):
     process = sp.Popen(["emulator", "-avd", avd, "-port", port, "-prop", "qemu.review=" + nonce],
                        start_new_session=True,
                        stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+    verify = None
     try:
         if started:
-            started(process.pid)
-        sp.run(["adb", "-s", key, "wait-for-device"], timeout=90, check=True)
+            verify = started(process.pid)
+        now = require_current(until, run)
+        wait = 90 if until is None else min(90, until - now)
+        sp.run(["adb", "-s", key, "wait-for-device"], timeout=wait, check=True)
+        require_current(until, run)
         identity = android_launch(key)
         if identity["tag"] != nonce:
             raise ValueError("the device on this port is not the emulator just launched")
@@ -756,7 +759,12 @@ def launch(platform, key, avd, until, run, prepare, started=None):
             identity["pgid"] = process.pid
         return identity
     except (OSError, ValueError, sp.SubprocessError):
-        if process.poll() is None:
+        # A transferred or expired reservation belongs to recovery. Never
+        # terminate a launcher on the strength of the old reservation alone.
+        if process.poll() is None and (not started or verify):
+            if verify:
+                verify()
+            require_current(until, run)
             process.terminate()
         raise
 
@@ -1325,11 +1333,15 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
                         spawned = True
                         if type(group) is int:
                             expected = pending
-                            verify_boot()
+                            # Recording a child for recovery is safe after expiry
+                            # only while the same holder still owns this record.
+                            verify_boot(registering=True)
                             draft = json.loads(pending)
                             draft["proof"][key]["pgid"] = group
                             save(record, draft)
                             pending = json.dumps(draft).encode()
+                        expected = pending
+                        return verify_boot
 
                     def verify_boot(*, registering=False):
                         check_releasing_copy()

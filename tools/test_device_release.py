@@ -44,8 +44,10 @@ class Release(unittest.TestCase):
         s.android_launch = identify
         with self.assertRaises(s.LeaseEnded):
             s.launch("android", "emulator-5554", "Test", 20, None, lambda: "a" * 32)
-        child.terminate.assert_called_once()
+        # Only the registered watcher can recover an expired launch.
+        child.terminate.assert_not_called()
         self.assertEqual(len(s.sp.run.call_args_list), 1)
+        self.assertEqual(s.sp.run.call_args.kwargs["timeout"], 10)
 
     def mixed(self, mode):
         s = self.s

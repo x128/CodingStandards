@@ -674,6 +674,12 @@ exit "$1"
     def test_watcher_cannot_confirm_replaced_launch(self):
         self.targeted_retry(True, watcher="changed")
 
+    def test_watcher_retries_a_failed_boot_tag_command(self):
+        self.targeted_retry(True, watcher="retry")
+
+    def test_watcher_rechecks_boot_after_failed_tag_command(self):
+        self.targeted_retry(True, watcher="restarted")
+
     def targeted_retry(self, automated, replace=False, watcher=None):
         s = self.s
         key = "00000000-0000-0000-0000-000000000001"
@@ -722,6 +728,18 @@ exit "$1"
                         self.assertEqual(s.step(action, []), 0)
                         self.assertEqual(s.sp.check_output.call_count, 1)
                         return
+                    if watcher in ("retry", "restarted"):
+                        s.sp.CalledProcessError = subprocess.CalledProcessError
+                        tag = "fixture" if watcher == "retry" else "new owner"
+                        s.boot_tag = Mock(side_effect=[subprocess.CalledProcessError(1, "getenv"), tag])
+                        self.assertEqual(s.step("watch", []), 0)
+                        pending = s.json.loads(s.registry.read_text())[key]
+                        self.assertEqual(pending["boot"], entry["boot"])
+                        self.assertEqual(s.step("watch", []), 0)
+                        s.boot_tag.assert_called_once_with(key)
+                        s.sp.check_output.assert_not_called()
+                        self.now = pending["retry"] + 1
+                        watcher = "success" if watcher == "retry" else "restarted"
                     if watcher == "changed":
                         device[1]["lastBootedAt"] = "later"
                     self.assertEqual(s.step("watch", []), 3)
@@ -1689,6 +1707,66 @@ test -f android.lock/holder && test ! -d android.lock.taking
             self.assertEqual(s.exclusive("ios", record, "watch", (watcher, token)), 0)
             s.sp.run.assert_called_once()
             self.assertEqual(s.sp.run.call_args.args[0], ["xcrun", "simctl", "shutdown", key])
+
+    def android_wait(self, transfer):
+        s = self.s
+        s.sp = fake_driver()
+        s.sp.check_output.return_value = "List of devices attached\n"
+        child = s.sp.Popen.return_value
+        child.pid = 6543
+        child.poll.return_value = None
+        def during_wait(command, **kwargs):
+            if transfer:
+                s.save(self.holder, dict(self.initial, session="other", until=25))
+            else:
+                self.now = 13
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        s.sp.run.side_effect = during_wait
+        key = "emulator-5556"
+        with self.assertRaises(s.LeaseEnded):
+            s.manual("boot", "android", self.record, key, "Test", "platform")
+        child.terminate.assert_not_called()
+        s.shutdown.assert_not_called()
+        self.assertLessEqual(s.sp.run.call_args.kwargs["timeout"], 1)
+        holder = s.json.loads(self.holder.read_text())
+        if transfer:
+            self.assertEqual(holder["session"], "other")
+            self.assertEqual(s.sp.Popen.call_count, 1)
+        else:
+            data = s.json.loads(self.record.read_text())
+            self.assertTrue(s.matches_watch(holder, data))
+            self.assertEqual(data["proof"][key]["pgid"], 6543)
+            self.assertEqual(s.sp.Popen.call_count, 2)
+
+    def test_expiry_before_emulator_registration_preserves_group_for_recovery(self):
+        s = self.s
+        s.sp = fake_driver()
+        s.sp.check_output.return_value = "List of devices attached\n"
+        child, watcher = Mock(pid=6543), Mock(pid=7000)
+        child.poll.return_value = 1
+        def spawn(command, **kwargs):
+            if command[0] == "emulator":
+                self.now = 13
+                return child
+            return watcher
+        s.sp.Popen.side_effect = spawn
+        key = "emulator-5556"
+        with self.assertRaises(s.LeaseEnded):
+            s.manual("boot", "android", self.record, key, "Test", "platform")
+        child.terminate.assert_not_called()
+        s.sp.run.assert_not_called()
+        data = s.json.loads(self.record.read_text())
+        held = s.json.loads(self.holder.read_text())
+        self.assertTrue(s.matches_watch(held, data))
+        self.assertEqual(data["proof"][key].get("pgid"), child.pid)
+        with patch.object(s.os, "killpg", side_effect=ProcessLookupError):
+            self.assertTrue(s.android_stopped(key, data["proof"][key]))
+
+    def test_android_wait_expiry_leaves_recovery_to_watcher(self):
+        self.android_wait(False)
+
+    def test_android_wait_transfer_cannot_terminate_or_adopt(self):
+        self.android_wait(True)
 
     def test_expired_boot_registers_recovery(self):
         self.expired_boot(False)
