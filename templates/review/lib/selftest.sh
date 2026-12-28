@@ -1760,22 +1760,102 @@ renew_race() (
   local scenario="$1" wait="$2" expected="$3" rc
   HOLD_PLACE="$WORK/renew-$scenario-$wait"
   local lock="$HOLD_PLACE/android.lock"
+  if [ "$scenario" = starting ]; then
+    lock="$HOLD_PLACE/ios.lock"
+    mkdir -p "$lock" || exit 1
+    jq -n '{kind:"simulators",token:"initiating",until:(now+240)}' >"$lock/holder" || exit 1
+    hold_take ios synthetic run 60 "$wait"
+    rc=$?
+    echo "$scenario: $rc after $HOLD_WAITED s"
+    [ "$rc" = "$expected" ] && jq -e '.token=="initiating"' "$lock/holder"
+    exit $?
+  fi
   hold_take android manual agent 600 0 || exit 1
-  mkdir() {
-    if [ "$scenario" = vanished ] && [ "$1" = "$lock" ]; then
-      mv "$lock" "$HOLD_PLACE/released" || exit 1
-      return 1
-    fi
-    command mkdir "$@"
-  }
+  case "$scenario" in
+    fractional|expired_guard|expired_busy)
+      jq 'if .kind=="agent" then .pid=1.5 else . end' "$lock/holder" >"$lock/tmp" || exit 1
+      if [ "$scenario" != fractional ]; then
+        jq '.until=1' "$lock/holder" >"$lock/tmp" || exit 1
+        if [ "$scenario" = expired_guard ]; then : >"$lock.taking"; else mkdir "$lock.taking"; fi
+      fi
+      mv "$lock/tmp" "$lock/holder" || exit 1 ;;
+    badsession) jq '.session=true' "$lock/holder" >"$lock/tmp" && mv "$lock/tmp" "$lock/holder" || exit 1 ;;
+    trailing) echo broken >>"$lock/holder" ;;
+    ownerless) echo '{"until":4000000000}' >"$lock/holder" ;;
+    full) mv "$lock" "$lock.old" ;;
+    invalid) echo broken >"$lock/holder" ;;
+    stale) : >"$lock/holder"; touch -t 202001010000 "$lock/holder" ;;
+    notdir) mv "$lock" "$lock.old"; : >"$lock" ;;
+    pipe) mkfifo "$lock.taking" ;;
+  esac
+  if [ "$scenario" = vanished ]; then
+    hold_create() { mv "$lock" "$HOLD_PLACE/released" || exit 1; return 75; }
+  fi
   python3() {
+    if [ "$scenario" = full ] && [ "${2:-}" = "$lock" ]; then
+      command python3 -c '
+import errno, sys
+from unittest.mock import patch
+with patch("os.mkdir", side_effect=OSError(errno.ENOSPC, "volume full")):
+    exec(sys.stdin.read())
+' "${@:2}"
+      return $?
+    fi
     if [ "${2:-}" = "$lock.taking" ]; then
       case "$scenario" in
         release) mv "$lock" "$HOLD_PLACE/released" || exit 1 ;;
         successor|transferred) jq '.root="/other"' "$lock/holder" >"$lock/next" &&
           mv "$lock/next" "$lock/holder" || exit 1
           [ "$scenario" != transferred ] || return 75 ;;
-        gone) return 75 ;;
+        released_guard)
+          command python3 -c '
+import os, sys
+from unittest.mock import patch
+def contend(path):
+    raise FileExistsError(path)
+with patch("os.mkdir", contend):
+    exec(sys.stdin.read())
+' "${@:2}"
+          return $?
+          ;;
+        changed)
+          command python3 -c '
+import json, sys
+from unittest.mock import patch
+dump = json.dump
+def transfer(*args, **kwargs):
+    dump(*args, **kwargs)
+    with open(sys.argv[2]) as source:
+        successor = json.load(source)
+    successor["root"] = "/other"
+    with open(sys.argv[2], "w") as target:
+        dump(successor, target)
+with patch("json.dump", transfer):
+    exec(sys.stdin.read())
+' "${@:2}"
+          return $?
+          ;;
+        gone|handoff)
+          SCENARIO="$scenario" command python3 -c '
+import os, sys
+from unittest.mock import patch
+replace = os.replace
+def change(*args, **kwargs):
+    guard, path = sys.argv[1:3]
+    os.rmdir(guard)
+    if os.environ["SCENARIO"] == "handoff":
+        os.mkdir(guard)
+        folder = os.path.dirname(path)
+        os.rename(folder, folder + ".old")
+        os.mkdir(folder)
+        with open(path, "w") as new:
+            new.write("successor")
+    replace(*args, **kwargs)
+with patch("os.replace", change):
+    exec(sys.stdin.read())
+' "${@:2}"
+          return $?
+          ;;
         guardfile) : >"$2" ;;
         installing) : >"$lock/holder" ;;
         unreadable) echo broken >"$lock/holder" ;;
@@ -1800,10 +1880,22 @@ with patch("os.replace", side_effect=OSError("replacement failed")):
   echo "$scenario: $rc after $HOLD_WAITED s — $HOLD_SAID"
   [ "$rc" = "$expected" ] && [ "$HOLD_WAITED" = "$wait" ] || exit 1
   case "$scenario" in
-    release) jq -e --argjson pid "$$" '.pid==$pid and .until > now+800' "$lock/holder" ;;
-    successor|transferred) jq -e '.root=="/other" and .until < now+700' "$lock/holder" ;;
+    release) [ "$HOLD_ACQUIRED" = yes ] && jq -e --argjson pid "$$" '.pid==$pid and .until > now+800' "$lock/holder" ;;
+    changed|successor|transferred) jq -e '.root=="/other" and .until < now+700' "$lock/holder" ;;
     vanished) [ ! -e "$lock" ] ;;
-    gone) [ ! -e "$lock.taking" ] ;;
+    gone|released_guard) [ ! -e "$lock.taking" ] ;;
+    handoff) [ -d "$lock.taking" ] && grep -qx successor "$lock/holder" ;;
+    ownerless) jq -e 'keys == ["until"]' "$lock/holder" ;;
+    full) [ ! -e "$lock" ] ;;
+    fractional) jq -e '.pid==1.5' "$lock/holder" ;;
+    expired_guard) [ -f "$lock.taking" ] ;;
+    expired_busy) [ -d "$lock.taking" ] ;;
+    badsession) jq -e '.session==true' "$lock/holder" ;;
+    trailing) grep -qx broken "$lock/holder" ;;
+    invalid) grep -qx broken "$lock/holder" ;;
+    stale) [ -f "$lock/holder" ] && [ ! -s "$lock/holder" ] ;;
+    notdir) [ -f "$lock" ] ;;
+    pipe) [ -p "$lock.taking" ] ;;
     guardfile) [ -f "$lock.taking" ] ;;
     installing) [ -f "$lock/holder" ] && [ ! -s "$lock/holder" ] ;;
     unreadable) grep -q broken "$lock/holder" ;;
@@ -1813,11 +1905,12 @@ with patch("os.replace", side_effect=OSError("replacement failed")):
       cmp "$HOLD_PLACE/original" "$lock/holder" || exit 1
       scenario=recovered
       hold_take android manual agent 900 0 || exit 1
-      [ ! -e "$lock/holder.$$" ] && jq -e '.until > now+800' "$lock/holder"
+      [ "$HOLD_ACQUIRED" = no ] && [ ! -e "$lock/holder.$$" ] && jq -e '.until > now+800' "$lock/holder"
       ;;
   esac
 )
-for renewal in "release 1 0" "successor 1 75" "transferred 0 75" "gone 0 75" "busy 0 75" "busy 1 75" "storage 0 1" "replace 0 1" "unreadable 0 1" "installing 0 75" "guardfile 0 1" "vanished 0 75"; do
+for renewal in "release 1 0" "successor 1 75" "transferred 0 75" "gone 0 75" "busy 0 75" "busy 1 75" "storage 0 1" "replace 0 1" "unreadable 0 1" "installing 0 75" "guardfile 0 1" "vanished 0 75" \
+  "badsession 0 1" "fractional 0 1" "expired_guard 0 1" "expired_busy 0 75" "changed 0 75" "trailing 0 1" "starting 0 75" "ownerless 0 1" "full 0 1" "handoff 0 75" "released_guard 0 75" "invalid 0 1" "stale 0 1" "notdir 0 1" "pipe 0 1"; do
   read -r event seconds result <<<"$renewal"
   renew_race "$event" "$seconds" "$result" >"$WORK/race.log" 2>&1
   check "renew during $event with $seconds s to wait" 0 "$event: $result after $seconds s" $? "$WORK/race.log"

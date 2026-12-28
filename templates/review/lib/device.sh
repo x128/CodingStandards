@@ -449,8 +449,6 @@ end_take() {
 }
 trap end_take TERM
 for platform in $PLATFORMS; do
-  held_before=no
-  hold_is_this_copys_check "$(hold_holder "$(lock_of "$platform")")" && held_before=yes
   WAITING="$(record_of "$platform" waiting "$$")"
   retry="take it again later: device.sh status says who holds it"
   if manual_ticket "$WAITING" false; then
@@ -479,7 +477,7 @@ for platform in $PLATFORMS; do
     fi
     exit "$code"
   fi
-  [ "$held_before" = yes ] || taken="$taken $platform"
+  [ "$HOLD_ACQUIRED" = no ] || taken="$taken $platform"
   echo "── $platform: held for this copy of the project until $(held_until "$platform")"\
 " (device.sh release $platform gives it back)"
 done

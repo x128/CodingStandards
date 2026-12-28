@@ -99,6 +99,49 @@ else:
 """
 
 
+class ReservationRollback(unittest.TestCase):
+    def test_only_new_acquisitions_are_rolled_back(self):
+        for release in (False, True):
+            with self.subTest(release=release), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                sp.run(['git', 'init', '-q'], cwd=root, check=True, timeout=30)
+                (root / '.review').mkdir()
+                (root / '.review/land.conf').write_text('E2E_WAIT=1\n')
+                locks = root / 'devices'
+                lib = root / 'lib'
+                shutil.copytree(SCRIPT.parent, lib)
+                with (lib / 'common.sh').open('a') as source:
+                    source.write("""
+eval "$(declare -f hold_extend | sed '1s/hold_extend/real_extend/')"
+hold_extend() {
+    if [ "$RELEASE_FIRST" = yes ]; then
+        mv "$1" "$HOLD_PLACE/released" || exit 5
+    fi
+    real_extend "$@"
+}
+""")
+                def take(*platforms):
+                    return sp.run(['bash', lib / 'device.sh', 'take', *platforms],
+                                  cwd=root, capture_output=True, timeout=90, text=True,
+                                  env=dict(os.environ, DEVICE_LOCK_DIR=str(locks),
+                                           RELEASE_FIRST='yes' if release else 'no'))
+
+                first = take('android')
+                self.assertEqual(first.returncode, 0, first.stderr)
+                android = locks / 'android.lock'
+                ios = locks / 'ios.lock'
+                ios.mkdir()
+                peer = json.loads((android / 'holder').read_text())
+                peer.update(root='/other', pid=1, pid_started='', session='peer', checkout=[])
+                (ios / 'holder').write_text(json.dumps(peer))
+                both = take('android', 'ios')
+                self.assertEqual(both.returncode, 75, both.stderr)
+                self.assertIn('android: held', both.stdout + both.stderr)
+                self.assertEqual((locks / 'released').exists(), release)
+                self.assertEqual(android.exists(), not release)
+                self.assertEqual(json.loads((ios / 'holder').read_text()), peer)
+
+
 class SlotSetup(unittest.TestCase):
     def test_legacy_update_preserves_revoked_grants(self):
         import runpy

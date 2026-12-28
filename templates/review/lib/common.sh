@@ -4160,7 +4160,7 @@ process_started() {
 
 # The record of the hold <lock>, as one line of JSON, or nothing when it has none that reads.
 hold_holder() {
-  jq -c 'select(type == "object")' "$1/holder" 2>/dev/null
+  jq -cs 'select(length == 1) | .[0] | select(type == "object")' "$1/holder" 2>/dev/null
 }
 
 # The registering shell keeps its own verified start time through renewal and release.
@@ -4248,7 +4248,7 @@ stop_held_group() {
 # the process group it recorded — unless another process has the group's number now — then
 # says so on stderr. One taker at a time, while it makes the folder <lock>.taking, and only
 # while the hold is still the one <holder> read; a <lock>.taking over a minute old is of a
-# taker that was killed, and is removed. 1, it did not take the hold over.
+# taker that was killed, and is removed. 1, no takeover; 2, broken guard storage.
 hold_take_over() {
   local platform="$1" lock="$2" holder="$3" why="${4:-ran out}" aside="$2.taken.$$"
   local stopped="" whose
@@ -4264,10 +4264,11 @@ hold_take_over() {
       jq -e '(.until // 0) + 3 > now' <<<"$holder" >/dev/null && return 1
     fi
   fi
-  if ! mkdir "$lock.taking" 2>/dev/null; then
+  hold_guard "$lock.taking" || {
+    [ "$?" = 75 ] || return 2
     [ -z "$(find "$lock.taking" -maxdepth 0 -mmin +1 2>/dev/null)" ] || rmdir "$lock.taking"
     return 1
-  fi
+  }
   if [ "$(hold_holder "$lock")" != "$holder" ] ||
      { [ -z "$holder" ] && ! hold_ran_out "$lock" ""; } ||
      { [ -n "$holder" ] && ! stop_held_group "$lock/group"; } ||
@@ -4303,6 +4304,51 @@ ios_ticket() {
   return 1
 }
 
+# A writable parent does not imply that another directory fits on the volume.
+hold_create() {
+  [ ! -d "$1" ] || return 75
+  python3 - "$1" <<'PYTHON'
+import os
+import sys
+try:
+    os.mkdir(sys.argv[1])
+except FileExistsError:
+    sys.exit(75)
+except OSError:
+    sys.exit(1)
+PYTHON
+}
+
+# On a suspicious path distinguish a damaged entry from a concurrent release.
+hold_path_invalid() {
+  python3 - "$1" "$2" <<'PYTHON'
+import os
+import stat
+import sys
+
+path, kind = sys.argv[1:]
+try:
+    mode = os.lstat(path).st_mode
+except FileNotFoundError:
+    sys.exit(1)
+except OSError:
+    sys.exit(0)
+if kind == "lock":
+    sys.exit(int(stat.S_ISDIR(mode) and os.access(path, os.X_OK)))
+sys.exit(int(stat.S_ISREG(mode) and os.access(path, os.R_OK)))
+PYTHON
+}
+
+# Distinguish a live taker from an unusable guard, including a full volume.
+hold_guard() {
+  hold_create "$1" && return 0
+  if [ "$?" = 75 ] && ! hold_path_invalid "$1" lock; then
+    return 75
+  fi
+  HOLD_SAID="$platform: cannot reserve $1"
+  return 1
+}
+
 # hold_take <platform> <who> <kind> <lease> <wait> <ticket>: holds the platform for <lease> seconds,
 # waiting while another holds it, up to <wait> seconds, and naming the holder on change and every
 # minute. 0, held; 75, still held by another after the wait; 1, the hold cannot be made at all.
@@ -4314,6 +4360,7 @@ hold_take() {
   local lock="$HOLD_PLACE/$1.lock" waited=0 holder held_by now announced=""
   HOLD_SAID=""
   HOLD_WAITED=0
+  HOLD_ACQUIRED=no
   mkdir -p "$HOLD_PLACE" 2>/dev/null ||
     { HOLD_SAID="$platform: the hold cannot be made at $lock"; return 1; }
   local queued transfer="" owner=null
@@ -4339,7 +4386,7 @@ hold_take() {
       HOLD_SAID="ios: waiting for an earlier request"
       [ "$waited" -lt "$wait" ] || return 75
       [ "$waited" -ne 0 ] || echo "$HOLD_SAID" >&2
-    elif [ -z "$queued" ] && mkdir "$lock" 2>/dev/null; then
+    elif [ -z "$queued" ] && hold_create "$lock"; then
       if [ -n "${6:-}" ] && ! python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" current-request "$6"; then
         rmdir "$lock" 2>/dev/null
         HOLD_SAID="$platform: the waiting checkout changed"
@@ -4351,10 +4398,21 @@ hold_take() {
         --argjson until "$((now + lease))" \
         '{pid: $pid, pid_started: $started, root: $root, checkout: $owner.checkout, session: $owner.session, who: $who, kind: $kind,
           since: $since, until: $until}' \
-        >"$lock/holder.$$" 2>/dev/null && mv "$lock/holder.$$" "$lock/holder" && return 0
+        >"$lock/holder.$$" 2>/dev/null && mv "$lock/holder.$$" "$lock/holder" && {
+          HOLD_ACQUIRED=yes
+          return 0
+        }
       rm -f "$lock/holder.$$"
       rmdir "$lock" 2>/dev/null
       HOLD_SAID="$platform: the hold cannot be made at $lock"
+      return 1
+    elif [ "$?" -ne 75 ] && [ -z "$queued" ]; then
+      HOLD_SAID="$platform: the hold cannot be made at $lock"
+      return 1
+    fi
+    if { [ -L "$lock" ] || [ ! -d "$lock" ] || [ ! -x "$lock" ]; } &&
+       hold_path_invalid "$lock" lock; then
+      HOLD_SAID="$platform: invalid reservation at $lock"
       return 1
     fi
     if [ ! -d "$lock" ] && { [ ! -d "$HOLD_PLACE" ] || [ ! -w "$HOLD_PLACE" ]; }; then
@@ -4363,7 +4421,28 @@ hold_take() {
     fi
     if [ "$queued" = held ] && [ ! -d "$lock" ]; then continue; fi
     if [ -d "$lock" ]; then
+      if { [ -L "$lock/holder" ] || [ ! -f "$lock/holder" ] || [ ! -r "$lock/holder" ]; } &&
+         hold_path_invalid "$lock/holder" holder; then
+        HOLD_SAID="$platform: invalid reservation at $lock"
+        return 1
+      fi
       holder="$(hold_holder "$lock")"
+      if [ -f "$lock/holder" ] &&
+         { [ -s "$lock/holder" ] || [ -n "$(find "$lock/holder" -mmin +1 2>/dev/null)" ]; } &&
+         ! json_holds '(.until | type) == "number" and
+           (if .kind == "simulators" then (.token | type == "string" and length > 0)
+            else (.kind == "run" or .kind == "agent") and
+              (.root | type == "string" and length > 0) and
+              (.pid | type == "number" and . > 0 and . == floor) and
+              (.session | . == null or (type == "string" and length > 0) or
+                (type == "array" and length == 2 and
+                 (.[0] | type == "number" and . > 1 and . == floor) and
+                 (.[1] | type == "string" and length > 0)))
+            end)' <<<"$holder" &&
+         [ -f "$lock/holder" ] && [ "$(hold_holder "$lock")" = "$holder" ]; then
+        HOLD_SAID="$platform: invalid reservation at $lock"
+        return 1
+      fi
       transfer=""
       if hold_is_this_copys_check "$holder" && json_holds '(.until // 0) > now' <<<"$holder"; then
         if [ -n "${6:-}" ] && ! python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" current-request "$6"; then
@@ -4391,7 +4470,7 @@ hold_take() {
         # Keep a recorded boot under continuous ownership when tests take over.
         local record="$HOLD_PLACE/$platform.booted.$(printf '%s' "$(pwd)" | cksum | cut -d ' ' -f 1)"
         if [ -s "$record" ] && jq -e '.lease.pid' "$record" >/dev/null; then
-          if mkdir "$lock.taking" 2>/dev/null; then
+          if hold_guard "$lock.taking"; then
             if [ "$(hold_holder "$lock")" = "$holder" ] &&
                jq -e --argjson pid "$$" --arg started "$HOLD_PROCESS_START" --arg who "$who" \
                  --argjson lease "$lease" 'now as $at | select(.until > $at) |
@@ -4405,15 +4484,19 @@ hold_take() {
             fi
             rm -f "$lock/holder.$$"
             rmdir "$lock.taking"
+          elif [ "$?" != 75 ]; then
+            return 1
           fi
           HOLD_SAID="$platform: the recorded device changed during transfer; retry the check"
           return 75
         fi
         hold_take_over "$platform" "$lock" "$holder" "is this copy's own" && { transfer=yes; continue; }
+        [ "$?" != 2 ] || return 1
         holder="$(hold_holder "$lock")"
       fi
       if hold_ran_out "$lock" "$holder"; then
         hold_take_over "$platform" "$lock" "$holder" && continue
+        [ "$?" != 2 ] || return 1
         holder="$(hold_holder "$lock")"
       fi
       held_by="$(hold_named "$holder")"
@@ -4464,43 +4547,84 @@ import json
 import os
 import sys
 import time
+import stat
 
 guard, path, expected, lease, temporary = sys.argv[1:]
+directory, name = os.path.split(path)
+temporary = os.path.basename(temporary)
+flags = os.O_DIRECTORY | os.O_NOFOLLOW
 try:
     os.mkdir(guard)
 except FileExistsError:
-    sys.exit(1 if os.path.isfile(guard) else 75)
+    try:
+        mode = os.lstat(guard).st_mode
+    except FileNotFoundError:
+        sys.exit(75)
+    except OSError:
+        sys.exit(1)
+    sys.exit(75 if stat.S_ISDIR(mode) and os.access(guard, os.X_OK) else 1)
 except OSError:
     sys.exit(1)
 
-try:
+def same(fd, entry):
     try:
-        with open(path) as source:
-            raw = source.read()
+        return os.path.samestat(os.fstat(fd), os.stat(entry, follow_symlinks=False))
     except FileNotFoundError:
-        sys.exit(75)
+        return False
+
+try:
+    ticket = os.open(guard, flags)
+except FileNotFoundError:
+    sys.exit(75)
+except OSError:
+    sys.exit(1)
+try:
+    # Keep all writes inside the observed directory even if its path is reused.
+    folder = os.open(directory, flags)
+    with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                           dir_fd=folder)) as source:
+        raw = source.read()
     if not raw:
-        sys.exit(75)  # A previous version may still be installing the record.
+        sys.exit(75)
     record = json.loads(raw)
-    if not isinstance(record, dict):
+    if not isinstance(record, dict) or type(record.get("until")) not in (int, float):
         sys.exit(1)
     now = time.time()
     if record != json.loads(expected) or record["until"] <= now:
         sys.exit(75)
     record["until"] = max(record["until"], int(now) + int(lease))
-    output = open(temporary, "x")
+    fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=folder)
     try:
-        with output:
+        with os.fdopen(fd, "w") as output:
             json.dump(record, output)
             output.write("\n")
-        os.replace(temporary, path)
-    except OSError:
-        os.unlink(temporary)
-        raise
+        if not same(ticket, guard) or not same(folder, directory):
+            sys.exit(75)
+        # Transfers take the same guard. Recheck the holder after staging the write.
+        with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                               dir_fd=folder)) as current:
+            if current.read() != raw:
+                sys.exit(75)
+        if not same(ticket, guard) or not same(folder, directory):
+            sys.exit(75)
+        os.replace(temporary, name, src_dir_fd=folder, dst_dir_fd=folder)
+        if not same(ticket, guard) or not same(folder, directory):
+            sys.exit(75)
+    finally:
+        try:
+            os.unlink(temporary, dir_fd=folder)
+        except FileNotFoundError:
+            pass
+except FileNotFoundError:
+    sys.exit(75)
 except (OSError, KeyError, TypeError, ValueError):
     sys.exit(1)
 finally:
-    os.rmdir(guard)
+    if same(ticket, guard):
+        try:
+            os.rmdir(guard)
+        except FileNotFoundError:
+            pass
 PYTHON
 }
 # hold_group <platform> <pgid>: the process group of the harness, which a taker stops.
