@@ -36,6 +36,26 @@ class Commands(unittest.TestCase):
         self.entry.update(fields)
         self.holder.write_text(json.dumps(self.entry))
 
+    def test_finished_launcher_drains_only_its_final_log(self):
+        import watch_ios
+        base = self.root / "ios"
+        log = base.with_suffix(".log")
+        log.write_bytes(b"x" * 65535 + b"\nlast")
+        observed = []
+
+        def append(line, **kwargs):
+            observed.append(line)
+            if len(observed) > 2:
+                self.fail("monitor followed a surviving writer after the launcher exited")
+            with log.open("ab") as writer:
+                writer.write(b"\nlate\n")
+
+        with patch.object(watch_ios.LaunchFailures, "observe", side_effect=append), \
+                patch.object(watch_ios.os, "getppid", return_value=42):
+            watch_ios.watch(42, 0, base, "test", 0)
+        self.assertEqual(len(observed), 2)
+        self.assertEqual(observed[-1], b"last")
+
     def test_wrong_address_never_runs(self):
         with patch("subprocess.Popen", side_effect=AssertionError("started wrong device")):
             result = device_time.run("A", ["xcrun", "simctl", "uninstall", "B", "example.test"])
