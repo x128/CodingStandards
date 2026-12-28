@@ -675,7 +675,8 @@ register_running() {
   trap 'END=stopped; exit 130' INT
   # Bind the running process to the same checkout and session as its devices.
   local run_owner
-  run_owner="$(manual_owner)" || exit 1
+  # A missing identity must not block device-free work. stop.sh cannot claim this run.
+  run_owner="$(manual_owner)" || run_owner=null
   jq -n --argjson pid "$$" --arg started "$(process_started "$$")" \
     --arg root "$(git rev-parse --show-toplevel)" \
     --argjson owner "$run_owner" --arg kind "$1" \
