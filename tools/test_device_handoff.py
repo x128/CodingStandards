@@ -732,13 +732,16 @@ exit "$1"
     def test_invalid_timestamp_cannot_retire_a_reservation(self):
         self.targeted_retry(True, watcher="invalid")
 
+    def test_uncertain_timestamp_preserves_retry_without_a_readable_tag(self):
+        self.targeted_retry(True, watcher="uncertain")
+
     def targeted_retry(self, automated, replace=False, watcher=None):
         s = self.s
         key = "00000000-0000-0000-0000-000000000001"
         s.gate.mkdir()
         s.save(s.gate / "holder", dict(kind="simulators", token="test", until=20))
         s.boot_tag = lambda device: "fixture" if device == key else None
-        device = ("runtime", dict(udid=key, name="test", state="Booted", lastBootedAt="now",
+        device = ("runtime", dict(udid=key, name="test", state="Booted", lastBootedAt="2025-03-01T10:00:00Z",
                                   deviceTypeIdentifier="model"))
         s.inventory = Mock(return_value={key: device})
         s.owns_run = Mock(return_value=True)
@@ -780,9 +783,11 @@ exit "$1"
                         self.assertEqual(s.step(action, []), 0)
                         self.assertEqual(s.sp.check_output.call_count, 1)
                         return
-                    if watcher in ("retry", "restarted", "invalid"):
+                    if watcher in ("retry", "restarted", "invalid", "uncertain"):
                         if watcher == "invalid":
                             device[1]["lastBootedAt"] = 1
+                        if watcher == "uncertain":
+                            device[1]["lastBootedAt"] = "2025-03-01T11:00:00.000+01:00"
                         s.sp.CalledProcessError = subprocess.CalledProcessError
                         tag = "new owner" if watcher == "restarted" else "fixture"
                         s.boot_tag = (Mock(return_value=tag) if watcher == "invalid" else
@@ -798,10 +803,10 @@ exit "$1"
                         s.sp.check_output.assert_not_called()
                         self.now = pending["retry"] + 1
                         if watcher == "invalid":
-                            device[1]["lastBootedAt"] = "now"
+                            device[1]["lastBootedAt"] = entry["boot"][-1]
                         watcher = "restarted" if watcher == "restarted" else "success"
                     if watcher == "untagged":
-                        device[1]["lastBootedAt"] = "later"
+                        device[1]["lastBootedAt"] = "2025-03-01T09:00:01-01:00"
                         s.boot_tag = Mock(side_effect=subprocess.CalledProcessError(1, "getenv"))
                         result = s.step("watch", [])
                         retired = s.json.loads(s.registry.read_text())[key]
@@ -811,7 +816,7 @@ exit "$1"
                         s.sp.check_output.assert_not_called()
                         return
                     if watcher == "changed":
-                        device[1]["lastBootedAt"] = "later"
+                        device[1]["lastBootedAt"] = "2025-03-01T09:00:01-01:00"
                     self.assertEqual(s.step("watch", []), 3)
                     self.assertEqual(s.step(action, []), 0 if watcher == "success" else 3)
                     self.assertEqual(s.sp.check_output.call_count, int(watcher == "success"))

@@ -190,6 +190,18 @@ class ReplacedLaunch(ValueError):
     """The recorded launch is gone and the replacement is outside our control."""
 
 
+def boot_instant(stamp):
+    # Require seconds and an explicit offset. fromisoformat alone accepts
+    # arbitrary separators and silently normalizes malformed offset minutes.
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+                        r"(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-5][0-9])", stamp):
+        raise OSError("malformed simulator boot timestamp")
+    try:
+        return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError as error:
+        raise OSError("invalid simulator boot timestamp") from error
+
+
 def relinquish(key, entry, devices, until=None, run=None):
     if not matches(key, entry, devices):
         raise ValueError(f"{key}: cannot verify simulator identity")
@@ -198,13 +210,21 @@ def relinquish(key, entry, devices, until=None, run=None):
         # A new boot can lack our tag permanently. Its timestamp alone can
         # disprove ownership, but can never authorize a shutdown.
         stamp = devices[key][1].get("lastBootedAt")
-        if stamp and not isinstance(stamp, str):
+        if stamp is not None and (not isinstance(stamp, str) or not stamp):
             raise OSError(f"{key}: malformed simulator boot timestamp")
         if (stamp and isinstance(expected, list) and len(expected) == 5
-                and isinstance(expected[-1], str) and expected[-1] and stamp != expected[-1]):
-            raise ReplacedLaunch(f"{key}: simulator was restarted outside this lease")
+                and isinstance(expected[-1], str) and stamp != expected[-1]):
+            observed, saved = boot_instant(stamp), boot_instant(expected[-1])
+            if observed > saved:
+                raise ReplacedLaunch(f"{key}: simulator was restarted outside this lease")
+            if observed < saved:
+                raise OSError(f"{key}: simulator boot timestamp moved backwards")
+            # The same instant can have several spellings. Still require the tag.
+            expected = [*expected[:-1], stamp]
         current = ios_identity(devices[key]) if expected else None
         if not current:
+            if expected and stamp:
+                raise OSError(f"{key}: cannot read simulator boot tag")
             raise ValueError(f"{key}: cannot verify simulator launch")
         if current != expected:
             raise ReplacedLaunch(f"{key}: simulator was restarted outside this lease")

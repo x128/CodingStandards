@@ -108,7 +108,7 @@ class Release(unittest.TestCase):
         s = self.s
         key = "00000000-0000-0000-0000-000000000001"
         entry = dict(owner=s.root, checkout=s.checkout_identity(), gate_token="same",
-                     session="mine", since=1, until=20, boot=["ios","one","model","tag","old"],
+                     session="mine", since=1, until=20, boot=["ios","one","model","tag","2025-03-01T10:00:00Z"],
                      name="one", runtime="ios", model="model")
         s.save(s.registry, {key:entry})
         s.gate.mkdir()
@@ -126,7 +126,7 @@ class Release(unittest.TestCase):
             self.assertEqual(saved["owner"], s.root)
             self.assertIn("error", saved)
         if restarted:
-            item[1]["lastBootedAt"] = "new"
+            item[1]["lastBootedAt"] = "2025-03-01T10:00:01Z"
             self.assertEqual(s.step("release", []), 1)
         else:
             s.time.time.return_value = 21
@@ -136,6 +136,26 @@ class Release(unittest.TestCase):
         self.assertEqual(saved["unresolved"]["boot"], entry["boot"])
         self.assertFalse(s.gate.exists())
         s.sim.assert_not_called()
+
+    def test_only_a_later_boot_can_replace_an_unreadable_tag(self):
+        s = self.s
+        s.sim = Mock()
+        s.boot_tag = Mock(return_value="")
+        key = "00000000-0000-0000-0000-000000000001"
+        original = "2025-03-01T10:00:00Z"
+        for saved, observed in ((original, "bad"), ("bad", original),
+                                (original, "2025-02-30T12:00:00Z"),
+                                (original, "2025-03-01T12:00:00"),
+                                (original, "2025-03-01T11:00:00+02:00"),
+                                (original, "2025-03-01T10:00:00.000Z")):
+            with self.subTest(saved=saved, observed=observed):
+                entry = dict(name="one", runtime="ios", model="model",
+                             boot=["ios", "one", "model", "tag", saved])
+                item = ("ios", dict(udid=key, name="one", deviceTypeIdentifier="model",
+                                    state="Booted", lastBootedAt=observed))
+                with self.assertRaises(OSError):
+                    s.relinquish(key, entry, {key: item})
+                s.sim.assert_not_called()
 
     def test_missing_and_changed_proof(self):
         s = self.s
