@@ -777,6 +777,32 @@ holds "xcrun accepts an explicit SDK" grep -qx SIGINT "$WORK/sdk.signal"
 holds "an empty program name cannot promote an argument" grep -qx SIGTERM "$WORK/empty.signal"
 holds "another program mentioning simctl gets TERM" grep -qx SIGTERM "$WORK/unrelated.signal"
 holds "an argument does not identify a recorder" grep -qx SIGTERM "$WORK/argument.signal"
+# Python keeps an exited child in the process table until its parent calls wait().
+python3 - "$WORK" "$LIB_DIR/stop.sh" >"$WORK/unreaped.log" 2>&1 <<'RECORDER'
+from pathlib import Path
+import subprocess as sp
+import sys
+import time
+
+work, stop = map(Path, sys.argv[1:])
+marker = work / "unreaped.signal"
+with sp.Popen([sys.executable, work / "xcrun", "simctl", "io", "lab", "recordVideo", marker]) as proc:
+    try:
+        for _ in range(100):
+            if marker.exists():
+                break
+            time.sleep(.05)
+        if not marker.exists():
+            raise SystemExit("fixture did not start")
+        sp.run([stop, "--started", str(proc.pid)], check=True)
+        sp.run([stop], check=True, timeout=15)
+        if proc.wait(timeout=2) or marker.read_text() != "SIGINT":
+            raise SystemExit("recorder did not finish")
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+RECORDER
+check "stop accepts a finished recorder before its parent collects it" 0 "── stopped" $? "$WORK/unreaped.log"
 # Register the recorder itself in the launching shell before that shell exits.
 bash -c '
   python3 "$1/Xcode Beta.app/simctl" io lab recordVideo --codec=h264 "$1/direct.signal" &

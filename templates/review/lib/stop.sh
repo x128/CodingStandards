@@ -78,7 +78,12 @@ if [ $# -eq 2 ]; then
 fi
 
 # Whether <pid> is still the process that started at <started>.
-is_still() { [ -n "$2" ] && [ "$(process_started "$1")" = "$2" ]; }
+is_still() {
+  # A child awaiting wait() retains its PID and start time, but has already closed its files.
+  local state born
+  read -r state born < <(LC_ALL=C ps -o stat= -o lstart= -p "$1" 2>/dev/null) || return 1
+  [[ "$state" != Z* && -n "$2" && "$born" = "$2" ]]
+}
 # signal <TERM|KILL> <lines of pid and start>: to each that is still that process.
 signal() {
   local pid started
