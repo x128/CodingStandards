@@ -4160,7 +4160,23 @@ process_started() {
 
 # The record of the hold <lock>, as one line of JSON, or nothing when it has none that reads.
 hold_holder() {
-  jq -cs 'select(length == 1) | .[0] | select(type == "object")' "$1/holder" 2>/dev/null
+  python3 -S - "$1/holder" <<'PYTHON'
+import json
+import os
+import stat
+import sys
+
+try:
+    fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        sys.exit(1)
+    with os.fdopen(fd) as source:
+        record = json.load(source)
+    if isinstance(record, dict):
+        print(json.dumps(record, separators=(",", ":")))
+except (OSError, ValueError):
+    sys.exit(1)
+PYTHON
 }
 
 # The registering shell keeps its own verified start time through renewal and release.
@@ -4352,6 +4368,11 @@ hold_guard() {
 # Validate stable records both on arrival and after a concurrent transfer.
 hold_check_record() {
   local lock="$1" holder="$2"
+  if { [ -L "$lock/holder" ] || [ ! -f "$lock/holder" ] || [ ! -r "$lock/holder" ]; } &&
+     hold_path_invalid "$lock/holder" holder; then
+    HOLD_SAID="$platform: invalid reservation at $lock"
+    return 1
+  fi
   if [ -f "$lock/holder" ] &&
      { [ -s "$lock/holder" ] || [ -n "$(find "$lock/holder" -mmin +1 2>/dev/null)" ]; } &&
      ! json_holds '(.until | type) == "number" and
@@ -4448,11 +4469,6 @@ hold_take() {
     fi
     if [ "$queued" = held ] && [ ! -d "$lock" ]; then continue; fi
     if [ -d "$lock" ]; then
-      if { [ -L "$lock/holder" ] || [ ! -f "$lock/holder" ] || [ ! -r "$lock/holder" ]; } &&
-         hold_path_invalid "$lock/holder" holder; then
-        HOLD_SAID="$platform: invalid reservation at $lock"
-        return 1
-      fi
       holder="$(hold_holder "$lock")"
       hold_check_record "$lock" "$holder" || return 1
       transfer=""
@@ -4596,6 +4612,8 @@ try:
     folder = os.open(directory, flags)
     with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
                            dir_fd=folder)) as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            sys.exit(1)
         raw = source.read()
     if not raw:
         sys.exit(75)
