@@ -773,11 +773,18 @@ def check_temporary_owner(key, run):
             raise ValueError("temporary simulator belongs to another session")
 
 
-def temporary(action, record, entries, args, until, run):
+def temporary(action, record, entries, args, run, verify_holder):
     checkout = checkout_identity()
-    data = json.loads(record.read_text()) if record.exists() else dict(root=root, checkout=checkout, creations={})
+    recorded = record.exists()
+    data = json.loads(record.read_text()) if recorded else dict(root=root, checkout=checkout, creations={})
     if data.get("root") != root or data.get("checkout") != checkout or "creations" not in data:
         raise ValueError("unverified creation record, no simulator deleted")
+
+    def verify():
+        verify_holder(checkout)
+        if record.exists() != recorded or (recorded and json.loads(record.read_text()) != data):
+            raise LeaseEnded("temporary simulator ownership changed")
+
     owned = data["creations"]
     creator = creator_id(run)
     creators = data.setdefault("creators", {})
@@ -787,7 +794,7 @@ def temporary(action, record, entries, args, until, run):
             raise ValueError("expected device type and runtime identifiers")
         before = device_inventory(model, True)
         name = "Review-" + uuid.uuid4().hex
-        require_current(until, run)
+        verify()
         key = sp.check_output(["xcrun", "simctl", "create", name, model, runtime],
                               text=True, timeout=command_limit(45)).strip()
         item = device_inventory(key).get(key)
@@ -805,6 +812,7 @@ def temporary(action, record, entries, args, until, run):
         if (creators.get(key) != creator or key not in owned or
                 not verified_creation(key, owned[key], device_inventory(key, True).get(key))):
             raise ValueError("unknown simulator: not created by this copy")
+        verify()
         print(f"── ios: {key} is recorded as created by this copy")
         return
     if not owned:
@@ -821,7 +829,7 @@ def temporary(action, record, entries, args, until, run):
                     or item[1]["state"] != "Shutdown" or key in entries
                     or any(key in json.loads(p.read_text())["devices"] for p in home.glob("ios.booted.*"))):
                 raise ValueError(f"{key}: cannot verify idle ownership, left untouched")
-            require_current(until, run)
+            verify()
             sp.run(["xcrun", "simctl", "delete", key], timeout=command_limit(45), check=True)
         except (ValueError, KeyError, OSError, sp.SubprocessError) as error:
             print(f"{key}: {error}", file=sys.stderr)
@@ -978,8 +986,22 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
             else:
                 raise ValueError("unknown device locking mode")
             until = held["until"] if locking == "platform" else None
+
+            def verify_holder(checkout):
+                if not os.path.samestat(directory, taking.stat()) or checkout != checkout_identity():
+                    raise LeaseEnded("launch location changed")
+                if locking == "platform":
+                    latest = json.loads((home / (platform + ".lock/holder")).read_text())
+                    deadline = latest.get("until")
+                    if (type(deadline) not in (int, float) or not until <= deadline < float("inf")
+                            or latest != dict(held, until=deadline)):
+                        raise LeaseEnded("platform holder changed during device verification")
+                    require_current(deadline, run)
+                else:
+                    require_current(None, run)
+
             if action in ("create", "created", "delete"):
-                return temporary(action, record, entries, args, until, run)
+                return temporary(action, record, entries, args, run, verify_holder)
             data = dict(root=root, checkout=checkout_identity(), lease=lease, devices=[], proof={})
             foreign = set()
             for path in home.glob(platform + ".booted.*"):
@@ -1014,19 +1036,9 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
                 raise ValueError(f"{platform}: {key} is not a device this copy recorded as booted (another checkout)")
 
             def verify():
-                if not os.path.samestat(directory, taking.stat()) or data["checkout"] != checkout_identity():
-                    raise LeaseEnded("launch location changed")
+                verify_holder(data["checkout"])
                 if action != "boot" and json.loads(record.read_text()) != data:
                     raise LeaseEnded("launch record changed")
-                if locking == "platform":
-                    latest = json.loads((home / (platform + ".lock/holder")).read_text())
-                    deadline = latest.get("until")
-                    if (type(deadline) not in (int, float) or not until <= deadline < float("inf")
-                            or latest != dict(held, until=deadline)):
-                        raise LeaseEnded("platform holder changed during device verification")
-                    require_current(deadline, run)
-                else:
-                    require_current(None, run)
 
             if action == "boot":
                 if key in data["devices"]:
