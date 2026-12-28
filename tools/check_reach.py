@@ -116,8 +116,14 @@ def changed_ways(previous, candidate, ways, text_probes=()):
                         not name or name.split(".")[0] not in getattr(sys, "stdlib_module_names", ())
                         or name == "__main__" for name in modules):
                     return None
-                if isinstance(node, ast.ImportFrom) and (node.level or node.module == "sys"):
-                    return None
+                # A member imported under another name can hide a process
+                # writer in an omitted callback. Only known constructors
+                # have a direct binding that the checks below understand.
+                if isinstance(node, ast.ImportFrom):
+                    direct = {("pathlib", "Path"), ("types", "SimpleNamespace")}
+                    if node.level or any(alias.asname or (node.module, alias.name) not in direct
+                                         for alias in node.names):
+                        return None
             if isinstance(node, ast.Attribute):
                 if node.attr.startswith("__") or node.attr in {
                         "f_globals", "import_module", "getmodule", "_getframe", "currentframe"}:

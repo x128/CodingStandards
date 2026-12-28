@@ -10,32 +10,28 @@ import sys
 import threading
 
 
-# Keep every unconditional, named assertion of the original scenario.
-# A successful setup step alone cannot stand in for the remaining work.
-def guards(fn, helpers):
-    # A label alone cannot distinguish a fresh operation from a replay
-    # of an earlier successful result under the next operation's name.
-    def direct_check(stmt):
-        return (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
-                and (getattr(stmt.value.func, "id", None) in helpers
-                     or getattr(stmt.value.func, "id", None) in ("goes", "stopped")
-                     and any(isinstance(arg, ast.Call) for arg in stmt.value.args)))
+def preserves_steps(before, after):
+    # A fixture already present can make a check pass without its setup.
+    # Match each original statement once, in order, allowing extra checks.
+    def steps(fn):
+        prefix = []
+        for statement in fn.body:
+            if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant):
+                continue
+            # Even an extra call can shorten the list a loop will check.
+            if isinstance(statement, (ast.For, ast.While)):
+                yield tuple(prefix)
+            prefix.append(ast.dump(statement))
+            yield prefix[-1]
 
-    checks = Counter()
-    for index, stmt in enumerate(fn.body):
-        if direct_check(stmt) or isinstance(stmt, ast.Assert):
-            checks[ast.dump(stmt)] += 1
-        elif isinstance(stmt, (ast.If, ast.For, ast.While)) and any(
-                isinstance(n, (ast.Raise, ast.Return)) or isinstance(n, ast.Call)
-                and getattr(n.func, "id", None) in ("goes", "stopped") for n in ast.walk(stmt)):
-            # An unchanged loop can still run fewer cases if its input list shrinks.
-            # Keep the setup together with the loop, including order and early exits.
-            if isinstance(stmt, (ast.For, ast.While)):
-                checks[tuple(ast.dump(s) for s in fn.body[:index+1]
-                             if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant)))] += 1
-            else:
-                checks[ast.dump(stmt)] += 1
-    return checks
+    remaining = steps(after)
+    if not all(step in remaining for step in steps(before)):
+        return False
+    # Extra statements must not bypass a check or change its inputs.
+    def returns(fn):
+        return sum(isinstance(node, ast.Return) for node in ast.walk(fn))
+
+    return returns(after) == returns(before) and not (source_guards(before) - source_guards(after, before))
 
 
 def source_guards(fn, reference=None):
@@ -158,14 +154,11 @@ def observe(script, arguments, receipt):
     candidate = {fn.lineno: fn for fn in ast.walk(ast.parse(Path(script).read_bytes()))
                  if isinstance(fn, ast.FunctionDef)}
     required = {}
-    conditions = {}
     source = ast.parse(Path(__file__).with_name("whole-way.py").read_bytes())
-    base_sources = {fn.lineno: fn for fn in source.body if isinstance(fn, ast.FunctionDef)}
+    base_sources = {fn.lineno: fn for fn in ast.walk(source) if isinstance(fn, ast.FunctionDef)}
     helpers = {fn.name for fn in source.body if isinstance(fn, ast.FunctionDef)
                and fn.args.args and fn.args.args[0].arg == "world"}
-    for fn in ast.walk(source):
-        if not isinstance(fn, ast.FunctionDef):
-            continue
+    for fn in base_sources.values():
         steps = Counter()
         for statement in fn.body:
             if not isinstance(statement, ast.Expr) or not isinstance(statement.value, ast.Call):
@@ -179,18 +172,15 @@ def observe(script, arguments, receipt):
                 if isinstance(label, ast.Constant):
                     steps[key, label.value] += 1
         required[fn.lineno] = steps
-        conditions[fn.lineno] = guards(fn, helpers), sum(isinstance(n, ast.Return) for n in ast.walk(fn))
 
     # A helper call is evidence only when its own required steps ran inside it.
     # A prior assertion in the parent cannot satisfy a second landing.
     calls = {key for steps in required.values() for key, label in steps if key in helpers}
 
     def postconditions(name, line, fn):
-        checks, returns = conditions.get(line, (Counter(), 0))
         definition = candidate.get(getattr(getattr(fn, "__code__", None), "co_firstlineno", None))
-        if checks and (not definition or checks - guards(definition, helpers)
-                or sum(isinstance(n, ast.Return) for n in ast.walk(definition)) > returns):
-            sys.exit(f"{name}: required postconditions missing or skipped")
+        if not definition or not preserves_steps(base_sources[line], definition):
+            sys.exit(f"{name}: required setup or checks missing or skipped")
 
     def checked_helper(key, check):
         line = base[key].__code__.co_firstlineno

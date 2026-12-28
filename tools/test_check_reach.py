@@ -420,6 +420,22 @@ if __name__ == "__main__": main()
         new = SOURCE.replace('def failed_qa(world):', 'def failed_qa(world):\n    raise Broken("new")')
         self.assertEqual(self.plan(SOURCE, new), ['stops: failed /qa'])
 
+    def test_unknown_import_bindings_can_hide_process_writes(self):
+        for binding, write in (("from os import chdir as move", 'move("/")'),
+                               ("from os import *", 'os_move = chdir; os_move("/")'),
+                               ("from contextlib import chdir as move", 'with move("/"): pass')):
+            with self.subTest(binding=binding):
+                old = f"""import os
+{binding}
+def no_review(world):
+    {write}
+def failed_qa(world): pass
+WAYS = {{"first": no_review, "second": failed_qa}}
+"""
+                new = old.replace("def failed_qa(world): pass", "def failed_qa(world): print(os.getcwd())")
+                self.assertIsNone(self.plan(old, new))
+                self.assertIsNone(self.plan(new, old))
+
     def test_omitted_scenario_changes_process_state(self):
         source = SOURCE.replace("import sys\n", "import sys\nimport sys as runtime\n")
         header = "def failed_qa(world):"
@@ -471,16 +487,16 @@ if __name__ == "__main__": main()
 
     def test_unchanged_loop_with_fewer_inputs(self):
         import ast
-        guards = runpy.run_path(str(CHECK.with_name("observe_checks.py")))["guards"]
+        preserves = runpy.run_path(str(CHECK.with_name("observe_checks.py")))["preserves_steps"]
         def checks(source):
             factory = next(n for n in ast.parse(source).body if getattr(n, "name", "") == "finding")
-            return guards(factory.body[0], set())
+            return factory.body[0]
         before = checks(SOURCE)
         start = SOURCE.index("        tried =")
         end = SOURCE.index("        for number,", start)
         after = checks(SOURCE[:start] + '        tried = [("reject", "blocker")]\n' + SOURCE[end:])
-        self.assertTrue(before - after)
-        self.assertFalse(before - checks(SOURCE.replace("What the review", "What a review")))
+        self.assertFalse(preserves(before, after))
+        self.assertTrue(preserves(before, checks(SOURCE.replace("What the review", "What a review"))))
 
     def test_one_iteration_cannot_replace_the_findings_matrix(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -722,15 +738,23 @@ if __name__ == "__main__": main()
             step.write_text("#!/bin/sh\nexit 1\n")
             step.chmod(0o700)
             helper = SOURCE[SOURCE.index("def before_review("):SOURCE.index("def red_gate(")]
+            scenario = SOURCE[SOURCE.index("def red_gate("):SOURCE.index("def red_test(")]
             script.write_text(f"""import subprocess
+from pathlib import Path
 from types import SimpleNamespace
+GATES = {ways['GATES']!r}
+def put(name, text, executable=False):
+    path = Path(__file__).parent / name
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(text)
+    if executable: path.chmod(0o700)
 def stopped(result, step): assert result[0]
 def to_merge(world): return subprocess.run([{str(step)!r}]).returncode, ""
 {helper}
-def check(world): before_review(world, "a red check:")
-WAYS = {{"stops: a red check": check}}
+{scenario}
+WAYS = {{"stops: a red check": red_gate}}
 def halved(): return []
-def main(): WAYS["stops: a red check"](SimpleNamespace(log=[], merged_files=lambda: []))
+def main(): WAYS["stops: a red check"](SimpleNamespace(log=[], put=put, merged_files=lambda: []))
 if __name__ == "__main__": main()
 """)
             def verify():

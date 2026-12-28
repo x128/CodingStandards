@@ -885,6 +885,10 @@ def shell_options(text, caller):
                     yield left
 
 
+def option_sources(source):
+    return re.findall(r'(?m)^\s*(?:source|\.) +"\$LIB_DIR/([\w-]+\.sh)"', source)
+
+
 def accepts_option(script, option):
     source = Path(script).read_text(encoding="utf-8")
     if script.endswith(".py"):
@@ -892,7 +896,7 @@ def accepts_option(script, option):
     caller = os.path.basename(script)
     if option in shell_options(source, caller):
         return True
-    for name in re.findall(r'(?m)^\s*(?:source|\.) +"\$LIB_DIR/([\w-]+\.sh)"', source):
+    for name in option_sources(source):
         shared = os.path.join(os.path.dirname(script), name)
         if os.path.isfile(shared):
             if option in shell_options(Path(shared).read_text(encoding="utf-8"), caller):
@@ -907,7 +911,7 @@ SHARED_ARGUMENTS = {
 }
 
 
-def command_spans(text):
+def document_commands(text):
     """Keep wrapped inline commands and explicit links from a switch to its script."""
     fences = re.split(r"(?m)^[ \t]*```[^\n]*$", text)
     for block in fences[1::2]:
@@ -923,14 +927,14 @@ def command_spans(text):
             if words and words[0] in ("bash", "python3"):
                 words = words[1:]
             if words and re.fullmatch(r"[\w./-]+\.(?:sh|py)", words[0]):
-                yield shlex.join(words)
+                yield shlex.join(words), None
     text = "\n\n".join(fences[::2])
     for paragraph in re.split(r"\n\s*\n|\n(?= *(?:[-*]|\d+\.) )", text):
         owner = None
         line = re.sub(r"\n[ \t]*", " ", paragraph)
         for span in re.findall(r"`([^`]+)`", line):
             if re.search(r"\b[\w-]+\.(?:sh|py)\b", span):
-                yield span
+                yield span, None
                 match = re.match(r"(?:python3 |bash )?([\w./-]+\.(?:sh|py))\b", span)
                 owner = match[1] if match else None
             elif span.startswith(("/", "git ")):
@@ -938,15 +942,23 @@ def command_spans(text):
             elif span.startswith("--"):
                 flag = span.split()[0].partition("=")[0]
                 if owner:
-                    yield f"{owner} {flag}"
+                    yield f"{owner} {flag}", None
                 else:
-                    for arguments, callers in SHARED_ARGUMENTS.items():
-                        if flag in arguments:
-                            for caller in callers:
-                                yield f"{caller} {flag}"
+                    yield None, flag
         for switch, script in re.findall(
                 r"`(--[^`]+)` +(?:to|for|with) +`([^` ]+\.(?:py|sh))`", line):
-            yield f"{script} {switch}"
+            yield f"{script} {switch}", None
+
+
+def command_spans(text):
+    for span, flag in document_commands(text):
+        if span is not None:
+            yield span
+        else:
+            for arguments, callers in SHARED_ARGUMENTS.items():
+                if flag in arguments:
+                    for caller in callers:
+                        yield f"{caller} {flag}"
 
 
 def reference_texts(standards):
@@ -1284,22 +1296,59 @@ SHELL_PROBES = {key for key, fn in WAYS.items() if fn in (every_stop, one_source
 TEXT_PROBES = {TEXT_WAY}
 
 
-def reference_inputs(standards):
-    """Include every agent text, script search location and sourced shell option file."""
+def reference_inputs(standards, faults):
+    """Snapshot agent texts, candidate paths for the commands they name and option sources."""
     root = Path(standards)
     paths = {Path(path) for path in reference_texts(standards)}
     folders = {root / place for place in ("templates/review/lib", "templates/review/project",
                "tools", "tools/evals", "", ".claude/hooks", "templates/self-improve",
                "templates/self-improve/tools")}
+    names = set()
     for path in paths:
-        folders.update((path.parent, path.parent / "scripts"))
-    for folder in folders:
-        if folder.is_symlink():
+        if path.is_symlink() or not path.is_file():
             return None
-        paths.update(folder.glob("*.sh"))
-        paths.update(folder.glob("*.py"))
-    if any(path.is_symlink() or not path.is_file() for path in paths):
+        folders.update((path.parent, path.parent / "scripts"))
+        for span, flag in document_commands(path.read_text(encoding="utf-8")):
+            if flag is not None:
+                for callers in SHARED_ARGUMENTS.values():
+                    names.update(callers)
+                continue
+            try:
+                words = shlex.split(span)
+            except ValueError:
+                words = span.split()
+            for word in words:
+                if called := re.search(r"([\w-]+\.(?:sh|py))\b", word):
+                    names.add(called[1])
+                    break
+    if any(folder.is_symlink() for folder in folders):
         return None
+    # Keep shadowing candidates too. A new file earlier in the search changes resolution.
+    scripts = {folder / name for folder in folders for name in names}
+    mutations = {}
+    for way, script, right, wrong in faults.values():
+        if way in TEXT_PROBES:
+            if Path(script).name != script:
+                return None
+            target = root / "templates/review/lib" / script
+            scripts.add(target)
+            mutations.setdefault(target, []).append((right, wrong))
+    for script in scripts:
+        if script.is_symlink():
+            return None
+        if not script.is_file():
+            continue
+        paths.add(script)
+        if script.suffix == ".sh":
+            source = script.read_text(encoding="utf-8")
+            versions = [source, *(source.replace(a, b) for a, b in mutations.get(script, []))]
+            for version in versions:
+                for name in option_sources(version):
+                    shared = script.parent / name
+                    if shared.is_symlink():
+                        return None
+                    if shared.is_file():
+                        paths.add(shared)
     return tuple((str(path.relative_to(root)), path.read_bytes()) for path in sorted(paths))
 
 
@@ -1350,7 +1399,7 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
             if way in SHELL_PROBES:
                 sources[way] = shell_inputs(standards, way)
             elif way in TEXT_PROBES:
-                sources[way] = reference_inputs(standards)
+                sources[way] = reference_inputs(standards, faults)
 
     def unseen(name):
         if faults[name][0] in blocked:
@@ -1560,8 +1609,8 @@ def gate(change, result="", progress=None, fault_cache=None):
     # already tries identical mutations on the candidate below.
     same_shell = {way for way in SHELL_PROBES if (old := shell_inputs(here, way)) is not None
                   and old == shell_inputs(change, way)}
-    old_text = reference_inputs(here) if not checker_changed else None
-    same_text = old_text is not None and old_text == reference_inputs(change)
+    old_text = reference_inputs(here, faults) if not checker_changed else None
+    same_text = old_text is not None and old_text == reference_inputs(change, faults)
     same_fixture = snapshot_key([here]) == snapshot_key([change])
     old_key = fault_key(here, its_check, faults)
     new_key = fault_key(change, its_check, its_faults)

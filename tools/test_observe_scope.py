@@ -5,7 +5,8 @@ import runpy
 from textwrap import indent
 import unittest
 
-source_guards = runpy.run_path(str(Path(__file__).with_name("observe_checks.py")))["source_guards"]
+observer = runpy.run_path(str(Path(__file__).with_name("observe_checks.py")))
+source_guards = observer["source_guards"]
 
 
 def scenario(body):
@@ -62,6 +63,35 @@ class SourceBindings(unittest.TestCase):
 
     def test_independent_loop_preserves_result(self):
         self.assertFalse(detection("") - detection("for other in results: assert other"))
+
+
+def callback(*steps):
+    return ast.parse("def check(world):\n    " + "\n    ".join(steps)).body[0]
+
+
+class ScenarioSetup(unittest.TestCase):
+    prepare = 'world.put(path, data)'
+    verify = 'goes("check", world.run())'
+
+    def kept(self, *steps):
+        original = callback(self.prepare, self.verify)
+        return observer["preserves_steps"](original, callback(*steps))
+
+    def test_setup_must_precede_operation(self):
+        for steps in ((self.verify,), (self.verify, self.prepare),
+                      ("if enabled: " + self.prepare, self.verify),
+                      (self.prepare, "return", self.verify)):
+            with self.subTest(steps=steps):
+                self.assertFalse(self.kept(*steps))
+
+    def test_loop_inputs_cannot_be_trimmed_after_setup(self):
+        setup = "cases = list(inputs)"
+        loop = "for case in cases: assert valid(case)"
+        self.assertFalse(observer["preserves_steps"](callback(setup, loop),
+                                                     callback(setup, "cases.pop()", loop)))
+
+    def test_more_checks_preserve_setup(self):
+        self.assertTrue(self.kept(self.prepare, "assert path", self.verify))
 
 
 if __name__ == "__main__":
