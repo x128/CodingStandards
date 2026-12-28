@@ -15,11 +15,10 @@ hooks:
 
 # QA Skill
 
-Checks a finished change from the outside, as its user will meet it, and reports what fails with the
-evidence. It starts on green gates and repeats none: it runs no test and counts nothing by a build
-or a test (`policy.qa-from-outside`, `CodingStandards/requirements/L0-policies.md`). It never fixes
-anything: the report goes to whoever does the work. A defect that gets past it is a defect of this
-skill too, and the skill is corrected and replayed on that defect ("When a defect got past").
+Check the finished change as a user and report failures with evidence to the implementer. Start
+after green gates. Never repeat them, run tests, count builds or tests as evidence, or fix the
+product (`policy.qa-from-outside`, `CodingStandards/requirements/L0-policies.md`). A missed defect
+also exposes a gap in this skill. Correct the skill and replay that case ("When a defect got past").
 
 Read the project's requirements and tracker where available. Without a tracker use the user's exit
 criteria, recorded in the pull request description at PR levels. For each shipping platform use a
