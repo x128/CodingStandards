@@ -730,24 +730,21 @@ for limit in none 0 05; do
 done
 
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nMIN_FREE_GB=99999\n' >.review/land.conf
-review "a disk with too little free space runs nothing" 1 "DISK LOW" \
+# Exercise a project without session outputs. Never inspect the caller’s logs.
+CLAUDE_CODE_SESSION_ID= review "a disk with too little free space runs nothing" 1 "DISK LOW" \
   '{"findings":[]}' '{"verdicts":[]}'
-# Whose turn it is on a low disk is read from what the loop left: df has 1024 GB free and
-# 99999 are asked for, so 98975 GB are missing.
-DU_KB=524288 \
-  review "a low disk the loop's files cannot free is the user's" 1 \
-  "   For the user, only they can: free 98975 GB on this disk: what the loop left under "\
-".review/runs takes only 512 MB" '{"findings":[]}' '{"verdicts":[]}'
-DU_KB=103782809600 \
-  review "a low disk the loop's own files can free is the loop's" 1 \
-  "   The loop goes on: delete what the loop left behind" \
+# Fake df reports 1024 GB free. The shortage alone cannot establish who owns the files.
+CLAUDE_CODE_SESSION_ID= DU_KB=524288 \
+  review "a small runs directory leaves other outputs to investigate" 1 \
+  ".review/runs occupies 512 MB across all tasks, including active work" \
   '{"findings":[]}' '{"verdicts":[]}'
-# The script measures all that is under the runs, and the loop may delete only a part of
-# it: so the loop's line ends with whose the stop is when nothing of that part is left.
-DU_KB=103782809600 \
-  review "the loop's line on a low disk says whose the stop is with nothing left to delete" 1 \
-  "of tasks that landed — and run again. With nothing of that left to delete: For the user, "\
-"only they can: free 98975 GB on this disk" '{"findings":[]}' '{"verdicts":[]}'
+CLAUDE_CODE_SESSION_ID= DU_KB=103782809600 \
+  review "a large runs directory does not establish how much can be removed" 1 \
+  "Check recordings, frames, copies and builds of landed tasks" '{"findings":[]}' '{"verdicts":[]}'
+CLAUDE_CODE_SESSION_ID= DU_KB=103782809600 \
+  review "a shortage unresolved by safe cleanup leaves independent work available" 1 \
+  "If safe cleanup cannot free 98975 GB, continue independent work" \
+  '{"findings":[]}' '{"verdicts":[]}'
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
 mkdir -p "$WORK/bin"
 cat >"$WORK/bin/claude" <<'EOF'
