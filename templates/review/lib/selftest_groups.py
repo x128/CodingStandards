@@ -301,12 +301,12 @@ def main():
     target = os.environ.get("SELFTEST_PASS")
     cache = (Path(target).parent if target else parent) / "groups"
     cache.mkdir(parents=True, exist_ok=True)
-    environment = context()
+    environment, group_environment = selftest_context.contexts()
     parts = pieces()[1]
     jobs = sections(parts)
     order = schedule(jobs, cache, parts["fixtures"])
     workers = runpy.run_path(str(ROOT / "tools/check_workers.py"))
-    if not order or not run_groups(order, workers["capacity"](), parent, cache, environment, workers["worker"]):
+    if not order or not run_groups(order, workers["capacity"](), parent, cache, group_environment, workers["worker"]):
         return 1
     if target:
         path = Path(target)

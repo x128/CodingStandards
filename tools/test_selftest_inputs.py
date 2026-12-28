@@ -186,6 +186,26 @@ class Inputs(unittest.TestCase):
             startup.write_text("exit 8\n")
             self.assertTrue(groups.run("tools", self.folder / "fresh", cache, "different", self.slot))
 
+    def test_private_home_reuses_pass(self):
+        cache = self.folder / "cache"
+        cache.mkdir()
+        with patch.object(groups, "ROOT", self.tree), contextlib.redirect_stdout(io.StringIO()), \
+                patch.dict(os.environ, EVAL_PROVIDER="codex"):
+            for name in ("first", "second", "changed"):
+                caller = self.folder / name
+                caller.mkdir()
+                os.environ.update(HOME=str(caller), CLAUDE_CONFIG_DIR=str(caller / "config"))
+                if name == "changed":
+                    os.environ["EVAL_PROVIDER"] = "claude"
+                slot = self.fail if name == "second" else self.slot
+                outer, worker = groups.selftest_context.contexts()
+                if name == "first":
+                    original = outer
+                else:
+                    self.assertNotEqual(original, outer)
+                self.assertTrue(groups.run("tools", caller, cache, worker, slot))
+        self.assertEqual(len([f for f in cache.glob("tools-*") if not f.suffix]), 2)
+
     def test_worker_home(self):
         caller = self.folder / "caller"
         caller.mkdir()
