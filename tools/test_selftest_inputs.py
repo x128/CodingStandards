@@ -320,7 +320,14 @@ git init -q -b main && git -c user.email=test@example.com -c user.name=test comm
         env = dict(PATH=os.environ["PATH"], HOME=str(self.folder), TMPDIR=str(self.folder))
         subprocess.run(["git", "init", "-q"], env=env, cwd=self.tree, check=True)
         (self.tree / ".git/info/exclude").write_text("tools/one\n")
-        for setting in (dict(BASH_ENV=str(startup)), dict(GIT_CONFIG_GLOBAL=str(config))):
+        # A local archive program silently omits a required file. The copy must retain it.
+        tar = self.folder / "tar"
+        tar.write_text('#!/bin/sh\nif test "$1" = xf; then\n'
+                       f'  exec "{shutil.which("tar")}" "$@" --exclude=tools/one\n'
+                       f'fi\nexec "{shutil.which("tar")}" "$@"\n')
+        tar.chmod(0o700)
+        for setting in (dict(BASH_ENV=str(startup)), dict(GIT_CONFIG_GLOBAL=str(config)),
+                        dict(PATH=str(self.folder) + os.pathsep + env["PATH"])):
             with self.subTest(setting=setting):
                 result = subprocess.run([script], cwd=self.tree, env=dict(env, **setting),
                                         capture_output=True, text=True, timeout=15)

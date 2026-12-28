@@ -58,7 +58,7 @@ if [ "${SELFTEST_RUN:-}" != "$$" ] || [ "${SELFTEST_COPY:-}" != "$STANDARDS" ] \
       git ls-files -co --exclude-per-directory=.gitignore -z
     else
       find . \( -type f -o -type l \) -not -path './.git/*' -print0
-    fi | tar cf - --null -T - 2>/dev/null ) | tar xf - -C "$SELFTEST_COPY" 2>/dev/null ||
+    fi | python3 -B tools/selftest_context.py --copy "$SELFTEST_COPY" ) ||
      [ ! -f "$SELFTEST_COPY/templates/review/lib/selftest.sh" ]; then
     rm -rf "$SELFTEST_COPY"
     echo "setup failed: no copy of $STANDARDS to test"

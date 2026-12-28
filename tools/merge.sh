@@ -13,6 +13,7 @@
 # Exit: 0 — merged and closed; 1 — not merged, or merged and the issue still open, and why
 
 unset BASH_ENV ENV
+export GIT_NO_REPLACE_OBJECTS=1
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 stop() { echo "$1" >&2; exit 1; }

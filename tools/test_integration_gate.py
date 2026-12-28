@@ -107,6 +107,24 @@ esac
                     self.env["HEAD_ID"], str(target), succeeds=succeeds)
         return target
 
+    def test_replaced_commit_uses_original_tree(self):
+        head = self.env["HEAD_ID"]
+        expected = self.git("rev-parse", head + "^{tree}")
+        self.git("replace", head, "main")
+        self.assertEqual((self.export() / "input").read_text(), "a")
+        self.invoke("python3", "-B", "-c",
+                    "import sys; sys.path.insert(0, 'tools'); import stack; "
+                    "assert stack.tree(sys.argv[1]) == sys.argv[2]", head, expected)
+
+    def test_export_refuses_link_parent(self):
+        target = self.repo.parent / "export"
+        target.mkdir()
+        (target / "tools").symlink_to(self.repo.parent)
+        self.invoke("python3", "-B", "-c",
+                    "import sys; sys.path.insert(0, 'tools'); import stack; stack.unpack(*sys.argv[1:])",
+                    self.env["HEAD_ID"], str(target), succeeds=False)
+        self.assertFalse((self.repo.parent / "stack.py").exists())
+
     def test_archive_mode_ignores_personal_settings(self):
         self.git("config", "tar.umask", "0100")
         target = self.export()
@@ -120,10 +138,16 @@ esac
         self.env["TAR_OPTIONS"] = "--exclude=input"
         self.assertEqual((self.export() / "input").read_text(), "a")
 
+    def test_export_preserves_blob_bytes(self):
+        expected = (self.repo / "tools/merge.sh").read_bytes()
+        self.git("config", "core.autocrlf", "true")
+        self.assertEqual((self.export() / "tools/merge.sh").read_bytes(), expected)
+
     def test_incomplete_export(self):
-        tar = self.repo.parent / "tar"
-        tar.write_text('#!/bin/sh\nexit 0\n')
-        tar.chmod(0o700)
+        git = self.repo.parent / "git"
+        git.write_text('#!/bin/sh\ncase " $* " in *" cat-file "*) exit 0;; esac\n'
+                       f'exec "{shutil.which("git")}" "$@"\n')
+        git.chmod(0o700)
         self.export(succeeds=False)
 
     def test_personal_attributes_cannot_drop_inputs(self):
