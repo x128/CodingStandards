@@ -50,10 +50,24 @@ def descriptor_identity():
     return hashlib.sha256(str(position).encode()).hexdigest() if position else None
 
 
+def gate_alive():
+    # The waiting helper inherits the gate's descriptor and can outlive its parent.
+    pid = os.environ.get("REVIEW_GATE_PID")
+    if not pid:
+        return True
+    try:
+        if int(pid) <= 1:
+            return False
+        os.kill(int(pid), 0)
+        return True
+    except (ValueError, OverflowError, OSError):
+        return False
+
+
 def owns_run(name):
     """Only the gate's locked description on fd 9 may control its launch."""
     try:
-        if not in_use(name) or not os.path.samestat(os.fstat(9), (home / name).stat()):
+        if not gate_alive() or not in_use(name) or not os.path.samestat(os.fstat(9), (home / name).stat()):
             return False
         fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return descriptor_identity() is not None
@@ -2030,7 +2044,7 @@ def main(action, *args):
         return exclusive(*args)
     if action == "take":
         requester = os.getppid()
-        if requester <= 1:
+        if requester <= 1 or not gate_alive():
             return 143
         if len(args) in (4, 5):
             deadline = int(args[3])

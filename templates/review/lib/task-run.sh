@@ -668,7 +668,8 @@ start_run() {
     >"$RUN_DIR/meta.json" || exit 1
   # Bind the running process to the same checkout and session as its devices.
   local run_owner
-  run_owner="$(manual_owner)" || exit 1
+  # A missing identity must not block device-free work. stop.sh cannot claim this run.
+  run_owner="$(manual_owner)" || run_owner=null
   jq -n --argjson pid "$$" --arg started "$(process_started "$$")" \
     --arg root "$(git rev-parse --show-toplevel)" \
     --argjson owner "$run_owner" '{pid: $pid, pid_started: $started, root: $root, owner: $owner}' \
