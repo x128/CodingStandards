@@ -83,6 +83,9 @@ def inputs(suite):
         if (not path.parts or path.parts[0] not in INPUT_ROOTS or ".." in path.parts
                 or (ROOT / path).parent.resolve() != ROOT.resolve() / path.parent):
             raise ValueError(f"invalid self-test input: {name}")
+        # Path drops a directory suffix. A regular file cannot satisfy that declaration.
+        if name.endswith(("/", "/.")) and not (ROOT / path).is_dir():
+            raise ValueError(f"expected a self-test directory: {name}")
         paths.append(path)
     roots = {LIB, *paths}
     if (len(roots) != len(paths) + 1 or any(roots.intersection(p.parents) for p in roots)

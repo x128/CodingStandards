@@ -20,7 +20,7 @@
 # Exit:  0 — every case behaved; 1 — at least one did not (each is printed)
 
 # Ignore shell startup files in the launcher and in the copy it starts.
-unset BASH_ENV ENV
+unset BASH_ENV ENV TAR_OPTIONS
 set -uo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1

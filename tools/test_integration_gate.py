@@ -99,14 +99,32 @@ esac
             base=self.git("rev-parse", base + "^{tree}"), tree=name, receipt=receipt,
             task=hashlib.sha256(task.read_bytes()).hexdigest())))
 
-    def test_archive_mode_ignores_personal_settings(self):
-        self.git("config", "tar.umask", "0100")
+    def export(self, succeeds=True):
         target = self.repo.parent / "export"
         target.mkdir()
         self.invoke("python3", "-B", "-c",
                     "import sys; sys.path.insert(0, 'tools'); import stack; stack.unpack(*sys.argv[1:])",
-                    self.env["HEAD_ID"], str(target))
+                    self.env["HEAD_ID"], str(target), succeeds=succeeds)
+        return target
+
+    def test_archive_mode_ignores_personal_settings(self):
+        self.git("config", "tar.umask", "0100")
+        target = self.export()
         self.assertTrue((target / "tools/merge.sh").stat().st_mode & 0o100)
+
+    def test_archive_ignores_personal_tar_options(self):
+        tar = self.repo.parent / "tar"
+        tar.write_text('#!/bin/sh\ntest -z "$TAR_OPTIONS" || exit 1\n'
+                       f'exec "{shutil.which("tar")}" "$@"\n')
+        tar.chmod(0o700)
+        self.env["TAR_OPTIONS"] = "--exclude=input"
+        self.assertEqual((self.export() / "input").read_text(), "a")
+
+    def test_incomplete_export(self):
+        tar = self.repo.parent / "tar"
+        tar.write_text('#!/bin/sh\nexit 0\n')
+        tar.chmod(0o700)
+        self.export(succeeds=False)
 
     def test_personal_attributes_cannot_drop_inputs(self):
         attributes = self.repo.parent / "attributes"

@@ -50,7 +50,13 @@ def unpack(commit, destination):
             env["GIT_OBJECT_DIRECTORY"] = str((ROOT / output(
                 "git", "rev-parse", "--git-path", "objects")).resolve())
         archive = subprocess.check_output(command, cwd=ROOT, env=env)
-    subprocess.run(["tar", "xf", "-", "-C", destination], input=archive, check=True, umask=0o022)
+    subprocess.run(["tar", "xf", "-", "-C", destination], input=archive, check=True,
+                   env={k: v for k, v in os.environ.items() if k != "TAR_OPTIONS"}, umask=0o022)
+    # A successful archive command alone does not establish that it copied the entire tree.
+    names = subprocess.check_output(["git", "ls-tree", "-rz", "--name-only", commit], cwd=ROOT)
+    for name in names.split(b"\0"):
+        if name:
+            (Path(destination) / os.fsdecode(name)).lstat()
 
 
 @contextlib.contextmanager

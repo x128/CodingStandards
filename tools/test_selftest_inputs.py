@@ -329,7 +329,8 @@ git init -q -b main && git -c user.email=test@example.com -c user.name=test comm
 
     def test_invalid_input(self):
         (self.tree / "untracked-by-outer-key").touch()
-        for name in ("../outside", "/tmp/outside", "tools/missing", "untracked-by-outer-key"):
+        for name in ("../outside", "/tmp/outside", "tools/missing", "untracked-by-outer-key",
+                     "tools/one/", "tools/one/."):
             with self.subTest(name=name):
                 self.declare([name])
                 with self.assertRaises((ValueError, FileNotFoundError)):
