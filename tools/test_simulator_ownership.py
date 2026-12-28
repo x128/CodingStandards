@@ -317,6 +317,49 @@ test "$exit_code" = 75
         self.assertFalse((self.root / 'premature').exists())
         self.assertEqual(entry['boot'][-1], 'ours')
 
+    def test_exclusive_waiter_can_withdraw_beside_targeted_peer(self):
+        owner = self.take(None)
+        env = dict(self.env, CODEX_THREAD_ID='waiting-peer', DEVICE_LOCK_DIR=str(self.home))
+        device = SCRIPT.with_name('device.sh')
+        with sp.Popen([device, 'take', 'ios'], cwd=self.root, env=env,
+                      stdout=sp.DEVNULL, stderr=sp.PIPE, text=True) as waiter:
+            try:
+                for _ in range(500):
+                    if any(self.home.glob(f'ios.waiting.*.{waiter.pid}')) or waiter.poll() is not None:
+                        break
+                    time.sleep(.01)
+                self.assertTrue(any(self.home.glob(f'ios.waiting.*.{waiter.pid}')))
+                with sp.Popen([device, 'release', 'ios'], cwd=self.root, env=env,
+                              stdout=sp.PIPE, stderr=sp.STDOUT, text=True) as release:
+                    for _ in range(500):
+                        if release.poll() is not None or waiter.poll() is not None:
+                            break
+                        time.sleep(.01)
+                    log, _ = release.communicate(timeout=10)
+                    self.assertEqual(release.returncode, 0, log)
+                self.assertNotEqual(waiter.wait(5), 0)
+                self.assertFalse(any(self.home.glob('ios.waiting.*')))
+                self.assertEqual(json.loads(self.registry.read_text())[DEVICE], owner)
+                self.assertFalse((self.root / 'stopped').exists())
+            finally:
+                if waiter.poll() is None:
+                    waiter.terminate()
+
+    def test_expired_platform_cannot_stop_a_device_or_block_new_work(self):
+        self.take(None)
+        path = self.home / 'ios.lock/holder'
+        old = json.loads(path.read_text())
+        path.write_text(json.dumps(dict(old, until=1)))
+        proc = self.invoke('release')
+        _, err = proc.communicate(timeout=10)
+        self.assertNotEqual(proc.returncode, 0, err)
+        self.assertFalse((self.root / 'stopped').exists())
+        self.assertEqual(json.loads(path.read_text())['until'], 1)
+        # After the old launch ends independently, a fresh request can use the slot.
+        device = self.root / 'state'
+        device.write_text(json.dumps(dict(json.loads(device.read_text()), state='Shutdown')))
+        self.assertNotEqual(self.take(None)['gate_token'], old['token'])
+
     def test_success(self):
         entry = self.take(None)
         self.assertEqual(entry['boot'][-1], 'ours')

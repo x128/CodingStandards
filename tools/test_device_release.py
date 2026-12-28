@@ -79,7 +79,7 @@ class Release(unittest.TestCase):
         s.save(manual, dict(**owner, lease=lease, devices=[a], proof={a:"first"}))
         s.save(s.registry, {b:dict(owner=s.root, **lease, gate_token="same", until=20, boot="second")})
         s.gate.mkdir()
-        s.save(s.gate / "holder", dict(token="same", kind="simulators"))
+        s.save(s.gate / "holder", dict(token="same", kind="simulators", until=900))
         s.inventory = Mock(return_value={a:("ios", {"state":"Booted", "lastBootedAt":"first"}),
                                          b:("ios", {"state":"Booted", "lastBootedAt":"second"})})
         s.matches = Mock(return_value=True)
@@ -99,7 +99,7 @@ class Release(unittest.TestCase):
                      name="one", runtime="ios", model="model")
         s.save(s.registry, {key:entry})
         s.gate.mkdir()
-        s.save(s.gate / "holder", dict(token="same", kind="simulators"))
+        s.save(s.gate / "holder", dict(token="same", kind="simulators", until=900))
         s.sim = Mock()
         s.boot_tag = Mock(return_value="tag")
         item = ("ios", dict(udid=key, name="one", deviceTypeIdentifier="model", state="Booted"))

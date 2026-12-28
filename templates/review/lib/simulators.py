@@ -53,7 +53,8 @@ def owns_run(name):
 
 def guard():
     holder = json.loads((gate / "holder").read_text())
-    if not token or holder.get("token") != token:
+    if (not token or holder.get("token") != token or holder.get("kind") != "simulators"
+            or holder["until"] <= time.time()):
         raise OSError("iOS platform reservation changed")
     return holder
 
@@ -264,13 +265,29 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
     if gate.exists():
         if not holder.exists() or json.loads(holder.read_text()).get("kind") != "simulators":
             return 75 if action == "take" else 3
-        token = json.loads(holder.read_text()).get("token")
+        previous = json.loads(holder.read_text())
+        token = previous.get("token")
+        if action == "take" and previous["until"] <= time.time():
+            # Serialize takeover with exclusive platform checks. Never inherit a launch.
+            taking = home / "ios.lock.taking"
+            try:
+                taking.mkdir()
+            except FileExistsError:
+                return 75
+            try:
+                if previous.get("kind") != "simulators" or json.loads(holder.read_text()) != previous:
+                    return 75
+                token = uuid.uuid4().hex
+                save(holder, dict(kind="simulators", token=token, until=int(time.time()) + 240))
+            finally:
+                taking.rmdir()
         guard()
         if session and any(e.get("owner") == root and e.get("gate_token") == token
                            and not e.get("run") and e.get("session") != session for e in entries.values()):
             if action == "take":
                 return 75
-            raise ValueError("simulator belongs to another session")
+            # No targeted lease for this caller. device.sh still owns its waiting ticket.
+            return 3
     elif action != "take":
         return 3
     else:
