@@ -11,9 +11,14 @@ Usage: tools/evals/unseen.py <name>.public.json [--base <revision>]
        tools/evals/unseen.py --write <name>.public.json [--plan scripts|texts]
           Before editing, prepare both kinds unless the scope is known. A plan selects only
           what to prepare. The committed diff still decides what must pass.
+       tools/evals/unseen.py --why <name>.public.json
+          Inspect saved categories locally. No client is called for missing results.
+       tools/evals/unseen.py --private-inputs --why --recorded <original file>
+          Inspect local categories for a restricted brief without sending missing records.
        tools/evals/unseen.py --private-inputs --why <original file>
           Run only where trial records may be sent for diagnosis. The .public.json suffix
-          selects public case storage even here. Use the original base.
+          selects public case storage even here. Use the original base. Set EVAL_MODEL
+          for Codex to reuse a named model's diagnosis. An unnamed result is history only.
   0. as-asked.py looks in the change for each thing the issue asks for.
   1. overfit.py reads the issue and the diff from the base (default: the upstream's master).
      linked.py looks for new rules that stand only in files an agent need not open.
@@ -442,37 +447,111 @@ def of_scripts_right(kept, base):
     return right_by_reading(base, kept) if cured >= 2 else dict.fromkeys(new, False), new
 
 
-def why_wrong(folder, issue, resume=False):
-    """Whose fault each wrong case of the last run was, in a word that tells nothing of the case."""
-    ran = [cases for cases in sorted(folder.glob(f"{issue.stem}.*.json"))
-           if cases.with_suffix(".records").is_dir()]
-    if not ran:
-        overfit.no_verdict("no run of this issue left its records")
-    ran.sort(key=lambda case: case.with_suffix(".records").stat().st_mtime_ns)
-    if resume:
-        ran = [case for case in ran if case.with_suffix(".diagnoses").exists()] or ran
-    pending = ran[-1].with_suffix(".diagnoses")
-    done = json.loads(pending.read_text()) if pending.exists() else {}
-    save(pending, json.dumps(done))
-    for case in json.loads(ran[-1].read_text()):
-        records = sorted(ran[-1].with_suffix(".records").glob(f"{case['id']}.HEAD.*.jsonl"))
-        wrong = [record for record in records
-                 if json.loads(record.read_text().splitlines()[-1]).get("verdict") != "right"]
-        if len(wrong) * 2 > len(records):
-            question = ASK_WHY.format(
-                issue=issue.read_text(), case=json.dumps(case, ensure_ascii=False),
-                records="\n\n".join(f"<record>\n{evals.said_in(record)}\n</record>"
-                                    for record in wrong))
-            key = reader_key(question)
-            if key not in done:
-                client, answer = overfit.model(question, WHY, role=f"diagnosis {case['id']}",
-                                               identify=True)
-                done[key] = [client, answer["why"]]
-                save(pending, json.dumps(done))
-            else:
-                print(f"Resuming after diagnosis {case['id']} by {done[key][0]}", file=sys.stderr)
-            print(f"{case['id']}: {done[key][1]}")
-    pending.unlink(missing_ok=True)
+def diagnosis_trials(current):
+    """Validate all three trials of each case before asking about any of them."""
+    rows = []
+    for case in json.loads(current.read_text()):
+        records = [current.with_suffix(".records") / f"{case['id']}.HEAD.{n}.jsonl"
+                   for n in range(1, 4)]
+        wrong = []
+        for record in records:
+            try:
+                result = json.loads(record.read_text().splitlines()[-1])
+            except (OSError, ValueError, IndexError):
+                overfit.no_verdict("incomplete trial records")
+            if (not isinstance(result, dict) or result.get("type") != "verdict"
+                    or result.get("verdict") not in ("right", "wrong", "cannot be shown")):
+                overfit.no_verdict("missing final trial verdict")
+            if result["verdict"] != "right":
+                wrong.append(record)
+        rows.append((case, wrong, records))
+    if not rows:
+        overfit.no_verdict("empty trial records")
+    return rows
+
+
+def saved_categories(saved):
+    try:
+        done = json.loads(saved.read_text()) if saved.is_file() else {}
+    except (OSError, ValueError):
+        overfit.no_verdict("unreadable saved diagnoses")
+    if not isinstance(done, dict):
+        overfit.no_verdict("invalid saved diagnoses")
+    return done
+
+
+def why_wrong(folder, issue, *, local=False):
+    """Reuse only matching categories for the latest run, never an older interrupted set."""
+    # Preparation folders already separate the brief, base, provider and type of run.
+    # A different worktree may have started or resumed a different revision more recently.
+    pointer = folder / (git("rev-parse", "HEAD") + ".current")
+    if not pointer.is_file():
+        overfit.no_verdict("no trial records for this revision")
+    name = pointer.read_text()
+    if name == "scripts":
+        overfit.no_verdict("script comparisons have no trial records to diagnose")
+    if (pathlib.Path(name).name != name or not name.startswith(issue.stem + ".")
+            or not name.endswith(".json")):
+        overfit.no_verdict("invalid current run")
+    current = folder / name
+    if not current.is_file() or not current.with_suffix(".records").is_dir():
+        overfit.no_verdict("missing trial records for the latest run")
+    saved = current.with_suffix(".diagnoses")
+    done = saved_categories(saved)
+    client = overfit.provider()
+    model = overfit.providers.claude_model() if client == "claude" else os.getenv("EVAL_MODEL") or None
+    missing = False
+    history = False
+    for case, wrong, records in diagnosis_trials(current):
+        if len(wrong) * 2 <= len(records):
+            continue
+        question = ASK_WHY.format(
+            issue=issue.read_text(), case=json.dumps(case, ensure_ascii=False),
+            records="\n\n".join(f"<record>\n{evals.said_in(record)}\n</record>"
+                                for record in wrong))
+        identity = json.dumps([client, model, WHY, question])
+        key = hashlib.sha256(identity.encode()).hexdigest()
+        category = done.get(key)
+        # Old entries have neither model nor schema identity. Only display them as history.
+        historical = category if not model else None
+        if category is None and (local or not model):
+            legacy = done.get(reader_key(question))
+            if isinstance(legacy, list) and len(legacy) == 2 and legacy[0] == client:
+                historical = legacy[1]
+        if historical in WHY["properties"]["why"]["enum"]:
+            print(f"Historical only ({client}, unknown model): {case['id']}: {historical}",
+                  file=sys.stderr)
+            history = True
+            continue
+        if category not in WHY["properties"]["why"]["enum"]:
+            if local:
+                missing = True
+                continue
+            # Reserve only this request. Other models can work and local readers never wait.
+            with saved.with_suffix(f".{key}.lock").open("a") as request:
+                try:
+                    fcntl.flock(request, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    overfit.no_verdict("diagnosis in progress for this input and evaluator")
+                category = saved_categories(saved).get(key)
+                if category not in WHY["properties"]["why"]["enum"]:
+                    actual, answer = overfit.model(question, WHY, role=f"diagnosis {case['id']}",
+                                                   identify=True, codex_model=model if client == "codex" else None)
+                    category = answer.get("why")
+                    if actual != client or category not in WHY["properties"]["why"]["enum"]:
+                        overfit.no_verdict("unexpected diagnosis or client")
+                    with saved.with_suffix(".diagnoses.lock").open("a") as lock:
+                        fcntl.flock(lock, fcntl.LOCK_EX)
+                        done = saved_categories(saved)
+                        done[key] = category
+                        save(saved, json.dumps(done))
+        else:
+            print(f"Saved diagnosis {case['id']} by {client} ({model})", file=sys.stderr)
+        print(f"{case['id']}: {category}")
+    if history:
+        overfit.no_verdict("unknown previous model; set EVAL_MODEL for a model-specific diagnosis")
+    if missing:
+        overfit.no_verdict("no matching saved diagnosis for some trial records")
 
 
 def is_shorter(base):
@@ -532,10 +611,14 @@ def main():
     options.add_argument("--plan", choices=("scripts", "texts"),
                          help="prepare only this kind with --write (default: both)")
     options.add_argument("--why", action="store_true")
+    options.add_argument("--recorded", action="store_true",
+                         help="with --why read only saved categories, never contact a model")
     options.add_argument("--evidence", action="append", default=[], type=os.path.abspath,
                          help="a record of checks made outside the code")
     options.add_argument("--base", default="@{upstream}")
     asked = options.parse_args()
+    if asked.recorded and not asked.why:
+        options.error("--recorded requires --why")
     if asked.plan and (not asked.write or asked.why):
         options.error("--plan is for --write only")
     original = pathlib.Path(asked.issue).absolute()
@@ -549,7 +632,7 @@ def main():
 
 
 def evaluate(asked, issue, original):
-    provider = overfit.select_provider(asked.provider, paired=False)
+    provider = overfit.select_provider(asked.provider, paired=asked.why)
     print(f"Evaluation provider: {provider}", flush=True)
     print("Cases from", asked.cases_from or provider, "base", asked.base,
           "head", git("rev-parse", "HEAD"), flush=True)
@@ -566,20 +649,19 @@ def evaluate(asked, issue, original):
     if asked.cases_from and asked.cases_from != provider and (asked.why or asked.write):
         overfit.no_verdict("use the original client for preparation and diagnosis")
     if asked.why:
-        if asked.public:
-            overfit.no_verdict("diagnosis requires trial records. Keep them local. "
-                               "Use an already authorized runner for diagnosis.")
+        local = asked.public or asked.recorded
+        if local:
+            print("Local inspection of saved categories only. No trial records sent.")
+        else:
+            print("Missing diagnoses use the issue, case, messages, tool arguments and output excerpts.")
         source = asked.cases_from or provider
         try:
             root = case_root(source)
             try:
                 folder = scope(root, issue, git("merge-base", asked.base, "HEAD"), False)
             except subprocess.CalledProcessError:
-                if public_records:
-                    overfit.no_verdict("provide the original base")
-                folder = root  # Older records did not require an upstream.
-            records = folder if public_records or folder.exists() else root
-            why_wrong(records, issue, resume=bool(asked.cases_from))
+                overfit.no_verdict("provide the original base")
+            why_wrong(folder, issue, local=local)
         except overfit.NoVerdict as error:
             if not error.quota:
                 raise
@@ -706,6 +788,10 @@ def evaluate_locked(asked, provider, issue, base, original, case_root):
         # Allow a reserve while preparing cases. Pin both trials and judges before comparing.
         overfit.select_provider(provider)
         kept.with_suffix(".spent").touch()
+        diagnostics = scope(case_root(), issue, base, False)
+        diagnostics.mkdir(parents=True, exist_ok=True)
+        save(diagnostics / (git("rev-parse", "HEAD") + ".current"),
+             kept.name if of_texts else "scripts")
         shorter = of_texts and is_shorter(base)
         try:
             old, new = of_scripts_right(kept, base) if of_scripts \
