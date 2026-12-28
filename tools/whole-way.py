@@ -1457,11 +1457,17 @@ def run_candidate(command, expected, probe_fd=None, target="", control=""):
 
 def gate(change, result="", progress=None, fault_cache=None):
     """What speaks against the changed standards, for the check that was there before them."""
-    here, against = os.path.dirname(HERE), []
+    here, diagnostics = os.path.dirname(HERE), []
     silent = sorted(case for case in cases_of(here) - cases_of(change) if not says_why(result, case))
     if silent:
-        return ["the self-test has lost cases; the result of the change names each with its "
-                "reason, <case> — <why>: " + "; ".join(silent)]
+        diagnostics.append("the self-test has lost cases; the result of the change names each with its "
+                       "reason, <case> — <why>: " + "; ".join(silent))
+    asks = asks_of_user(change)
+    if asks > USER_ASKS:
+        diagnostics.append(f"the scripts turn to the user in {asks} places, and may in {USER_ASKS}: a "
+                       "new stop is the loop's own, and says what the loop does next")
+    if silent:
+        return diagnostics
     # Only the explanation above depends on the report. The outer decision
     # still binds its exact bytes. Share work only for identical input trees
     # under the runtime-specific cache owned by the base.
@@ -1471,7 +1477,8 @@ def gate(change, result="", progress=None, fault_cache=None):
         record = Path(fault_cache) / ("inputs-" + inputs)
         if record.is_file() and record.read_bytes() == inputs.encode():
             print("These trees passed earlier. Rechecked the report.", flush=True)
-            return []
+            return diagnostics
+    against = []
     progress = progress_for(progress, (here, change), result)
     faults = load(os.path.join(HERE, "faults.py"), "mine").FAULTS
     its_faults = load(os.path.join(change, "tools/faults.py"), "its").FAULTS
@@ -1508,9 +1515,14 @@ def gate(change, result="", progress=None, fault_cache=None):
         expected = repeat or ["files", *new.WAYS]
         if checked(progress, "candidate checker", expected, lambda: run_candidate(command, expected), 0):
             against.append("the changed check does not pass its own standards")
+    # A fault goes only with its script.
+    if gone := sorted(name for name in set(faults) - set(its_faults) if os.path.exists(
+            os.path.join(change, "templates/review/lib", faults[name][1]))):
+        diagnostics.append("faults are no longer looked for: " + ", ".join(gone))
     if against:
-        # Faults cannot establish sensitivity until the unmodified run passes.
-        return against
+        # Faults need a passing control. Keep the independent static findings.
+        return diagnostics + against
+    against = diagnostics
     clean = {"files", *(new.WAYS if checker_changed else WAYS)}
     # Even a fault-only edit must still catch the old mutation. An unchanged checker
     # already tries identical mutations on the candidate below.
@@ -1541,18 +1553,10 @@ def gate(change, result="", progress=None, fault_cache=None):
         missed = prove(here, prior, its_check, progress, "base faults", shared, repeat or (),
                        clean if same_fixture else ())
         against += [f"the changed check does not see: {name}" for name in missed]
-    # A fault goes only with its script.
-    if gone := sorted(name for name in set(faults) - set(its_faults) if os.path.exists(
-            os.path.join(change, "templates/review/lib", faults[name][1]))):
-        against.append("faults are no longer looked for: " + ", ".join(gone))
     print("── the faults put back into the changed standards", flush=True)
     against += [f"a fault is not seen: {name}"
                 for name in prove(change, its_faults, its_check, progress, "candidate faults",
                                   shared, repeat or (), clean)]
-    asks = asks_of_user(change)
-    if asks > USER_ASKS:
-        against.append(f"the scripts turn to the user in {asks} places, and may in {USER_ASKS}: a "
-                       "new stop is the loop's own, and says what the loop does next")
     if not against and fault_cache and progress:
         # Only stack.py publishes this staged receipt after the clean-tree check.
         if inputs != snapshot_key([here, change]) or new_key != fault_key(change, its_check, its_faults):
