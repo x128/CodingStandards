@@ -1783,6 +1783,9 @@ renew_race() (
     badcheckout) jq '.checkout=[1]' "$lock/holder" >"$lock/tmp" && mv "$lock/tmp" "$lock/holder" || exit 1 ;;
     badsession) jq '.session=true' "$lock/holder" >"$lock/tmp" && mv "$lock/tmp" "$lock/holder" || exit 1 ;;
     nonfinite) echo '{"kind":"simulators","token":"invalid","until":Infinity}' >"$lock/holder" ;;
+    failed_move)
+      jq '.until=1' "$lock/holder" >"$lock/tmp" && mv "$lock/tmp" "$lock/holder" || exit 1
+      mv() { return 1; } ;;
     trailing) echo broken >>"$lock/holder" ;;
     ownerless) echo '{"until":4000000000}' >"$lock/holder" ;;
     full) mv "$lock" "$lock.old" ;;
@@ -1840,6 +1843,23 @@ with patch("json.dump", transfer):
 ' "${@:2}"
           return $?
           ;;
+        pinned)
+          command python3 -c '
+import fcntl, os, sys
+from unittest.mock import patch
+replace = os.replace
+def contend(*args, **kwargs):
+    fd = os.open(sys.argv[1], os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return replace(*args, **kwargs)
+    raise AssertionError("guard can be retired during renewal")
+with patch("os.replace", contend):
+    exec(sys.stdin.read())
+' "${@:2}"
+          return $?
+          ;;
         gone|handoff)
           SCENARIO="$scenario" command python3 -c '
 import json, os, sys
@@ -1890,6 +1910,8 @@ with patch("os.replace", side_effect=OSError("replacement failed")):
     vanished) [ ! -e "$lock" ] ;;
     gone|released_guard) [ ! -e "$lock.taking" ] ;;
     handoff) [ -d "$lock.taking" ] && jq -e '.token=="successor"' "$lock/holder" ;;
+    pinned) jq -e '.until > now+800' "$lock/holder" ;;
+    failed_move) [ ! -e "$lock.taking" ] && jq -e '.until==1' "$lock/holder" ;;
     fifo_transfer) [ -p "$lock/holder" ] ;;
     damaged_transfer|ownerless) jq -e 'keys == ["until"]' "$lock/holder" ;;
     full) [ ! -e "$lock" ] ;;
@@ -1919,7 +1941,7 @@ with patch("os.replace", side_effect=OSError("replacement failed")):
   esac
 )
 for renewal in "release 1 0" "successor 1 75" "transferred 0 75" "gone 0 75" "busy 0 75" "busy 1 75" "storage 0 1" "replace 0 1" "unreadable 0 1" "installing 0 75" "guardfile 0 1" "vanished 0 75" \
-  "nonfinite 0 1" "fifo_transfer 0 1" "damaged_transfer 0 1" "missing_session 0 1" "badcheckout 0 1" "badsession 0 1" "fractional 0 1" "expired_guard 0 1" "expired_busy 0 75" "changed 0 75" "trailing 0 1" "starting 0 75" "ownerless 0 1" "full 0 1" "handoff 0 75" "released_guard 0 75" "invalid 0 1" "stale 0 1" "notdir 0 1" "pipe 0 1"; do
+  "failed_move 0 1" "pinned 0 0" "nonfinite 0 1" "fifo_transfer 0 1" "damaged_transfer 0 1" "missing_session 0 1" "badcheckout 0 1" "badsession 0 1" "fractional 0 1" "expired_guard 0 1" "expired_busy 0 75" "changed 0 75" "trailing 0 1" "starting 0 75" "ownerless 0 1" "full 0 1" "handoff 0 75" "released_guard 0 75" "invalid 0 1" "stale 0 1" "notdir 0 1" "pipe 0 1"; do
   read -r event seconds result <<<"$renewal"
   renew_race "$event" "$seconds" "$result" >"$WORK/race.log" 2>&1
   check "renew during $event with $seconds s to wait" 0 "$event: $result after $seconds s" $? "$WORK/race.log"

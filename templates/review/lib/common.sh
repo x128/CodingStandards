@@ -4282,16 +4282,37 @@ hold_take_over() {
   fi
   hold_guard "$lock.taking" || {
     [ "$?" = 75 ] || return 2
-    [ -z "$(find "$lock.taking" -maxdepth 0 -mmin +1 2>/dev/null)" ] || rmdir "$lock.taking"
+    # A slow writer still owns an old guard. Retire only an abandoned one.
+    python3 - "$lock.taking" <<'PYTHON'
+import fcntl
+import os
+import sys
+import time
+
+path = sys.argv[1]
+try:
+    fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    guard = os.fstat(fd)
+    if time.time() - guard.st_mtime > 60 and os.path.samestat(guard, os.lstat(path)):
+        os.rmdir(path)
+except (FileNotFoundError, BlockingIOError):
+    pass
+PYTHON
     return 1
   }
   if [ "$(hold_holder "$lock")" != "$holder" ] ||
      { [ -z "$holder" ] && ! hold_ran_out "$lock" ""; } ||
-     { [ -n "$holder" ] && ! stop_held_group "$lock/group"; } ||
-     ! mv "$lock" "$aside" 2>/dev/null
+     { [ -n "$holder" ] && ! stop_held_group "$lock/group"; }
   then
     rmdir "$lock.taking"
     return 1
+  fi
+  if ! mv "$lock" "$aside" 2>/dev/null; then
+    rmdir "$lock.taking"
+    [ -d "$lock" ] && [ "$(hold_holder "$lock")" = "$holder" ] || return 1
+    HOLD_SAID="$platform: cannot move the reservation at $lock"
+    return 2
   fi
   rmdir "$lock.taking"
   if [ -n "$holder" ]; then
@@ -4572,6 +4593,7 @@ hold_renew() {
 # or as long as it held already when that is longer.
 hold_extend() {
   python3 - "$1.taking" "$1/holder" "$3" "$2" "$1/holder.$$" <<'PYTHON'
+import fcntl
 import json
 import os
 import sys
@@ -4603,7 +4625,8 @@ def same(fd, entry):
 
 try:
     ticket = os.open(guard, flags)
-except FileNotFoundError:
+    fcntl.flock(ticket, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except (FileNotFoundError, BlockingIOError):
     sys.exit(75)
 except OSError:
     sys.exit(1)
