@@ -247,6 +247,22 @@ if [ -n "$RUN_DIR" ]; then
   QA_AT_CHECK="$(qa_input | sha256_stdin)" || refuse 7 "cannot read /qa"
   criteria_verified "$TASK_FILE"
   qa_failures_proven "$RUN_DIR" "$TASK_ID"
+  records="$(qa_records_of "$TASK_ID")" || refuse 7 "cannot read /qa"
+  QA_REPORT=""
+  if [ "$records" != '[]' ]; then
+    qa_left_nothing_open "$TASK_ID" --worktree
+    if jq -e --arg work "$CURRENT_FINGERPRINT" '
+      (last.time // 0) as $time | all(.[]; (.time // 0) != $time or .work == $work)
+    ' <<<"$records" >/dev/null; then
+      QA_REPORT="$(jq -r 'last.run' <<<"$records")"
+    else
+      pending="$(qa_items_with current "$TASK_ID")" || refuse 7 "cannot resolve /qa checks"
+      if jq -e 'any(.[]; .verdict == "regression" or .verdict == "after_merge")' \
+          <<<"$pending" >/dev/null; then
+        refuse 7 "run /qa on the current work of $TASK_ID before carrying a pending check"
+      fi
+    fi
+  fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -689,14 +705,14 @@ if [ -n "$RUN_DIR" ]; then
   LOCAL_TASK="$(task_for_review "$TASK_FILE")" || refuse 7 "cannot resolve /qa references"
 fi
 if [ -n "$RUN_DIR" ] && jq -e "$JQ_CRITERION"'
-  any(.exit_criteria[]; criterion == "proof" or criterion == "deferred")' <<<"$LOCAL_TASK" >/dev/null; then
+  any(.exit_criteria[]; criterion == "claim" or criterion == "deferred")' <<<"$LOCAL_TASK" >/dev/null; then
   LOCAL_RECORDS=(/dev/stdin "$GATES_FILE")
-  QA_REPORT="$(qa_records_of "$TASK_ID" | jq -r 'last.run // empty')"
   if [ -n "$QA_REPORT" ] && [ -s "$QA_REPORT/report.md" ]; then
     LOCAL_RECORDS+=("$QA_REPORT/report.md")
   fi
   python3 "$LIB_DIR/as-asked.py" "${LOCAL_RECORDS[@]}" --worktree "${TO_COMMIT[@]}" <<<"$LOCAL_TASK" ||
-    refuse 7 "criterion not independently confirmed; resolve the reason above"
+    refuse 7 "criterion not independently confirmed; resolve the reason above" loop \
+      "supply evidence, or for a user-only check name the current /qa item with regression: <id>"
   [ "$(tree_fingerprint)" = "$CURRENT_FINGERPRINT" ] || refuse 7 "work changed during review"
   criteria_verified "$TASK_FILE"
 fi

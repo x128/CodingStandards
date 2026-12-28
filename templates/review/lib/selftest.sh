@@ -6014,9 +6014,22 @@ manual_case() (
   test "$(criteria_summary task)" = "Exit-Criteria: 0 verified, 1 left to regression testing"
   task_for_review task | jq -e '.exit_criteria[0].verified_by == "regression: TC-004"' >/dev/null
   cmp task original
+  jq '.items[0].id="TC-004 on a tablet"' "$folder/qa.json" >next
+  mv next "$folder/qa.json"
+  jq '.exit_criteria[0].verified_by="manual: TC-004 on a tablet"' task >qualified
+  task_for_review qualified | jq -e '.exit_criteria[0].verified_by == "regression: TC-004 on a tablet"' >/dev/null
+  jq '.exit_criteria[0].verified_by="TC-004"' task >bare
+  criteria_verified bare
+  test "$(criteria_summary bare)" = "Exit-Criteria: 0 verified, 1 left to regression testing"
+  for ref in "manual: TC-005" "manual: TC-004, TC-005"; do
+    jq --arg ref "$ref" '.exit_criteria[0].verified_by=$ref' task >other
+    code=0
+    (criteria_verified other) || code=$?
+    test "$code" = 7
+  done
   jq '.items[0].id = "TC-004 (tablet)"' "$folder/qa.json" >next
   mv next "$folder/qa.json"
-  jq '.exit_criteria += [{text:"return", verified_by:"regression: TC-004 (tablet)"}]' task >shared
+  jq '.exit_criteria += [{text:"return", verified_by:"manual: TC-004 (tablet)"}]' task >shared
   criteria_verified shared
   test "$(criteria_summary shared)" = "Exit-Criteria: 0 verified, 2 left to regression testing"
   test "$(regression_trailers "$(qa_regression_items T-001)")" = "Regression-Testing: TC-004 (tablet) — scan a card"
@@ -6030,6 +6043,21 @@ manual_case() (
   jq '.task="T-002" | .time=21 | .items[0].verdict="pass" | .counts={pass:1}' \
     "$folder/qa.json" >.review/runs/b/qa.json
   test "$(qa_input | sha256_stdin)" = "$before"
+  jq '.task="T-001" | .work="changed" | .items[0].id="TC-005"' .review/runs/b/qa.json >next
+  mv next .review/runs/b/qa.json
+  code=0
+  (criteria_verified task) || code=$?
+  test "$code" = 7
+  jq '.exit_criteria[0].verified_by="regression: TC-004 (tablet)"' task >explicit
+  code=0
+  (criteria_verified explicit) || code=$?
+  test "$code" = 7
+  for claim in "manual: TC-004 on iOS passed" "manual: TC-004 (passed)" \
+               "manual: TC-004 on iOS showed the home screen" "manual: TC-004 (home screen appeared)" \
+               "manual: TC-004 (unknown device)"; do
+    jq --arg claim "$claim" '.exit_criteria[0].verified_by=$claim' task >claim
+    task_for_review claim | cmp - claim
+  done
   jq '.task="T-001" | .items[0].id="TC-004"' .review/runs/b/qa.json >next
   mv next .review/runs/b/qa.json
   test "$(qa_input | sha256_stdin)" != "$before"

@@ -3004,15 +3004,17 @@ qa_items_with() {
   records="$(qa_records_of "$2")" || return 1
   printf '%s' "$records" | jq -c --argjson after "$landed_at" --arg verdict "$1" \
     "$JQ_LANDED_SINCE"'
-    [.[] | select(landed_since($after)) | .run as $from | (.time // 0) as $time
-     | .items[]? | {id,verdict,reason,check,from:$from,time:$time}]
+    (last.work // null) as $work
+    | [.[] | select(landed_since($after)) | .run as $from | (.time // 0) as $time
+       | (.work == $work) as $current
+       | .items[]? | {id,verdict,reason,check,from:$from,time:$time,current:$current}]
     | to_entries | map(.value + {position:.key}) | group_by(.id)
     | map((max_by(.time).time) as $latest | map(select(.time == $latest))
           | select($verdict == "current" or any(.[]; .verdict == $verdict))
           | if (map(del(.from,.position)) | unique | length) != 1 then error("conflicting /qa results for " + .[0].id)
             else last end
           | if $verdict == "current" then del(.time)
-            elif (.reason | test("\\S")) and (.check | test("\\S")) then del(.verdict,.time)
+            elif (.reason | test("\\S")) and (.check | test("\\S")) then del(.verdict,.time,.current)
             else error("empty /qa reason or check for " + .id) end)
     | sort_by(.position) | map(del(.position))'
 }
@@ -3374,9 +3376,13 @@ run_escalations_answered() {
   [ -z "$unanswered" ] || refuse 5 "escalation(s) with no recorded answer: $unanswered"
 }
 
-# A bare manual case number names a check, not evidence. Keep the task intact.
+# Resolve one unambiguous QA item. A qualifier can also describe an observation.
+# Without an exact item, leave that statement for independent verification.
 task_for_review() {
-  local waiting pattern="\\A[[:space:]]*(?i:manual)[[:space:]]*:[[:space:]]*(?<id>$CASE_ID_RE)[[:space:]]*\\z"
+  local waiting pattern prefix item
+  prefix="\\A[[:space:]]*(?:(?i:manual)[[:space:]]*:[[:space:]]*)?"
+  item="$CASE_ID_RE(?:[ ]+(?:\\([^()]+\\)|on [^,;]+))?"
+  pattern="$prefix(?<id>$item)(?<more>(?:[[:space:]]*[,;][[:space:]]*$item)*)[[:space:]]*\\z"
   if ! jq -e --arg pattern "$pattern" 'any(.exit_criteria[]?;
       .verified_by | strings | test($pattern))' "$1" >/dev/null; then
     cat "$1"
@@ -3386,12 +3392,18 @@ task_for_review() {
   jq -e --argjson waiting "$waiting" --arg pattern "$pattern" "$JQ_OF_CASE"'
     .exit_criteria |= map(
       if ((.verified_by // "") | test($pattern)) and (has("deferred") | not) then
-        (.verified_by | capture($pattern).id) as $id
-        | [$waiting[] | select(.id | of_case($id))] as $items
-        | if ($items | length) == 1 and $items[0].verdict == "regression"
+        (.verified_by | capture($pattern)) as $ref
+        | ($ref.id | sub("\\s+$"; "")) as $id
+        | [$waiting[] | select(if ($id | contains(" ")) then .id == $id
+                               else .id | of_case($id) end)] as $items
+        | if $ref.more == "" and $items == []
+             and ($id | contains(" "))
+          then .
+          elif $ref.more == "" and ($items | length) == 1 and $items[0].current
+             and $items[0].verdict == "regression"
              and ([$items[0].reason,$items[0].check] | all(.[]; type == "string" and test("\\S")))
           then .verified_by = ("regression: " + $items[0].id)
-          else .verified_by = "" | .text = ((.text // "") + " (" + $id + ")") end
+          else .text = ((.text // "") + " (" + .verified_by + ")") | .verified_by = "" end
       else . end)' "$1"
 }
 
@@ -3410,7 +3422,7 @@ JQ_CRITERION='
     elif (.verified_by | startswith("regression:")) then "regression"
     elif (.verified_by | test(
       "^\\s*((after the merge|regression)(?=\\s*:)|not\\s+(yet\\s+)?(checked|tested|verified|run)|unchecked|unverified|(пока\\s+)?не\\s+(провер\\w*|удалось\\s+проверить))\\b"; "i"))
-    then "invalid" else "proof" end;
+    then "invalid" else "claim" end;
 '
 
 # Include QA only once, even when a criterion refers to it. Never let a
@@ -3461,7 +3473,9 @@ criteria_verified() {
     refuse 7 "cannot read QA references"
   [ "$later" != "[]" ] || return 0
   put_off="$(qa_after_merge_items "$(jq -r '.id' "$1")")" \
-    && waiting="$(qa_regression_items "$(jq -r '.id' "$1")")" || \
+    && waiting="$(qa_items_with current "$(jq -r '.id' "$1")" |
+      jq -ce '[.[] | select(.current and .verdict == "regression"
+        and ([.reason,.check] | all(.[]; type == "string" and test("\\S"))))]')" || \
     refuse 7 "a qa.json is unreadable or not {task, failures: [{case: TC-id}]}, or its items "\
 "do not hold — refusing to read what /qa put off; the line before this one says what"
   unnamed="$(jq -rn --argjson later "$later" --argjson put_off "$put_off" \
@@ -3833,9 +3847,16 @@ qa_open_accepted() {
 qa_left_nothing_open() {
   local task_id="$1" records landed_at accepted open run counts tried detail
   local unproven unchecked unlisted next
-  records="$(qa_records_marked "$task_id" "$2")" || \
-    refuse 7 "a qa.json is unreadable or not {task, failures: [{case: TC-id}]}, or its items "\
+  if [ "$2" = --worktree ]; then
+    # A local /qa from HEAD covers the uncommitted changes. A PR has a different base.
+    records="$(qa_records_of "$task_id" | jq -ce --arg head "$(git rev-parse HEAD)" '
+      map(.whole = (.head == $head and .since == $head))')" ||
+      refuse 7 "cannot read local /qa records"
+  else
+    records="$(qa_records_marked "$task_id" "$2")" || \
+      refuse 7 "a qa.json is unreadable or not {task, failures: [{case: TC-id}]}, or its items "\
 "do not hold; the line before this one says what"
+  fi
   landed_at="$(task_landed_at "$task_id")"
   accepted="$(printf '%s' "$records" | jq -r '.[].run' | while IFS= read -r run; do
       ! qa_open_accepted "$run" || printf '%s\n' "$run"
@@ -3889,6 +3910,10 @@ qa_left_nothing_open() {
   while IFS=$'\t' read -r run counts tried next detail; do
     [ -n "$run" ] || continue
     ! qa_open_accepted "$run" || continue
+    if [ "$2" = --worktree ]; then
+      refuse 7 "/qa left $counts in $(basename "$run")$detail" loop \
+        "resolve the open checks and run /qa on the uncommitted changes from HEAD"
+    fi
     [ "$tried" != again ] || \
       refuse 7 "/qa of the whole pull request ran again and still left $counts in "\
 "$(basename "$run")$detail" user:beyond-agreed \
@@ -3971,11 +3996,11 @@ checked_trailer() {
 criteria_summary() {
   local view
   view="$(task_for_review "$1")" || return 1
-  printf 'Exit-Criteria: %s\n' "$(jq -r "$JQ_CRITERION"'
+  printf 'Exit-Criteria: %s\n' "$(jq -r --arg status "${2:-verified}" "$JQ_CRITERION"'
     [.exit_criteria[]? | criterion | select(. != "invalid")]
     | (map(select(. == "after" or . == "deferred")) | length) as $later
     | (map(select(. == "regression")) | length) as $waiting
-    | "\(length - $later - $waiting) verified"
+    | "\(length - $later - $waiting) \($status)"
       + (if $later > 0 then ", \($later) to check after the merge" else "" end)
       + (if $waiting > 0 then ", \($waiting) left to regression testing" else "" end)' \
     <<<"$view")"
@@ -4013,7 +4038,7 @@ squash_trailers() {
       "$(jq 'length' "$newest/approved.json" 2>/dev/null || echo "?")" \
       "$(jq -r '.threshold // "major"' "$newest/meta.json")"
   fi
-  criteria_summary "$task_file"
+  criteria_summary "$task_file" "${3:-verified}"
   if [ -n "$newest" ]; then
     printf 'Review-Runs: %s, last %s\n' "$(printf '%s\n' "$runs" | grep -c .)" \
       "$(basename "$newest")"

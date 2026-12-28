@@ -804,6 +804,7 @@ if [ ! -f "$ASKED_PASSED" ]; then
   case $ASKED_EXIT in
     0) mkdir -p "${ASKED_PASSED%/*}" && printf '%s\n' "$ASKED_SAID" >"$ASKED_PASSED" ;;
     3) printf '%s\n' "$ASKED_SAID" >&2
+       echo "Supply evidence, or for a user-only check name the current /qa item with regression: <id>" >&2
        refuse M11 "the work is not what $TASK_ID asks for: see above" ;;
     *) fail "whether the work is what $TASK_ID asks for is not known; as-asked.py says why above" ;;
   esac

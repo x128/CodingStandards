@@ -603,7 +603,7 @@ write_body() {
   waiting="$(qa_regression_items "$TASK_ID")" || return 1
   times="$(stage_times "$TASK_ID" "$(task_landed_at "$TASK_ID")")" || return 1
   times="$(times_table "$times")" || return 1
-  squash_trailers "$TASK_FILE" "$PR_URL" >"$SCRATCH/trailers" || return 1
+  squash_trailers "$TASK_FILE" "$PR_URL" reported >"$SCRATCH/trailers" || return 1
   if ! checked_trailer >>"$SCRATCH/trailers"; then
     [ -z "${CHECKED_KEY:-}" ] || fail "the checked pull request or task changed; run --check again"
   fi
@@ -621,7 +621,7 @@ write_body() {
       "### Exit criteria",
       (if ($task.exit_criteria // []) == [] then "None."
        else ($task.exit_criteria[] | criterion as $kind
-         | if $kind == "proof" then "- [x] \(.text) — \(.verified_by)"
+         | if $kind == "claim" then "- Evidence reported for \(.text) — \(.verified_by)"
            elif $kind == "deferred" then "- [ ] \(.text) — \(.deferred | .id): "
              + (.deferred | "\(.reason) — \(.check) — \(.when) — \(.task)")
            elif $kind == "invalid" then "- [ ] \(.text)"
