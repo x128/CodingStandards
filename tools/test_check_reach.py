@@ -738,7 +738,7 @@ if __name__ == "__main__": main()
             self.assertTrue(attempted["candidate faults"])
             self.assertLessEqual(attempted["candidate faults"], ways["SHELL_PROBES"] | ways["TEXT_PROBES"])
 
-            def mixed(command, names, *, passed_controls, confirmed):
+            def mixed(command, names, *, passed_controls, confirmed, priority):
                 confirmed.add(ways["STOP_WAY"])
                 passed_controls.update(set(names) - confirmed)
                 return 1
@@ -1019,11 +1019,11 @@ if __name__ == "__main__": main()
             test.write_text(test.read_text().replace(case, "renamed case"))
             reason = case + " — covered under another name"
             calls = []
-            def run(*args):
+            def run(tree, only, quick, progress, history):
                 def execute():
                     calls.append("run")
                     return []
-                return ways["checked"](args[-1], "base checker", "fixture", execute, [])
+                return ways["checked"](progress, "base checker", "fixture", execute, [])
             with patch.dict(gate.__globals__, try_all=run, prove=lambda *_: []):
                 self.assertIn(case, gate(str(root), "missing", progress, cache)[0])
                 self.assertEqual(calls, ["run"])
@@ -1057,9 +1057,9 @@ if __name__ == "__main__": main()
                 out.write("\n# changed input\n")
             calls = []
             separate = []
-            def probe(source, faults, *args):
+            def probe(source, faults, check, progress, phase, shared, changed, clean, history):
                 calls.append((source, faults))
-                separate.append(args[-2])
+                separate.append(changed)
                 return ["missed"] if Path(source) == CHECK.parents[1] else []
             with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=probe):
                 self.assertTrue(gate(str(root), fault_cache=cache))
@@ -1116,9 +1116,9 @@ if __name__ == "__main__": main()
             from unittest.mock import Mock
             cmd = Mock()
             controls = []
-            def probe(tree, faults, *args):
+            def probe(tree, faults, check, progress, phase, shared, changed, clean, history):
                 if str(tree) == str(root):
-                    controls.extend(args[-1])
+                    controls.extend(clean)
                     self.assertNotIn("stops: failed /qa", {item[0] for item in faults.values()})
                 return []
             with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=probe), \
@@ -1152,7 +1152,7 @@ if __name__ == "__main__": main()
                 self.assertFalse(gate(str(root)))
                 self.assertEqual(cmd.call_count, 1)
                 self.assertEqual(cmd.call_args.args[0][4:], ['--only', names[0], '--only', names[1]])
-            def mixed(command, selected, *, passed_controls, confirmed):
+            def mixed(command, selected, *, passed_controls, confirmed, priority):
                 self.assertEqual(selected, names)
                 passed_controls.add(names[0])
                 confirmed.add(names[1])
@@ -1427,6 +1427,69 @@ main()
 
 
 class Resume(unittest.TestCase):
+    def test_late_fault_reports_before_slow_earlier_probe(self):
+        prove = ways["prove"]
+        announced = threading.Event()
+        faults = {key: (key, "file.sh", "ok", "bad") for key in ("slow", "fast")}
+        def run(command, names, *args, **kwargs):
+            if names == ["slow"]:
+                self.assertTrue(announced.wait(2), "fast failure hidden behind slow probe")
+            return 1
+
+        def report(line, **kwargs):
+            if "FAIL" in line and "fast" in line:
+                announced.set()
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp), \
+                patch.dict(prove.__globals__, run_candidate=run, broken=lambda *_: tmp, print=report):
+            with patch("os.cpu_count", return_value=4):
+                self.assertEqual(prove(tmp, faults, clean_ways=set(faults)), ["slow", "fast"])
+
+    def test_changed_tree_retries_failure_first_without_dropping_checks(self):
+        run = ways["try_all"]
+        calls = []
+        def execute(root, folder, name):
+            calls.append(name)
+            return [(name, "failed", "")] if len(calls) == 3 else []
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp), \
+                patch.dict(run.__globals__, WAYS=dict.fromkeys("abc"), try_way=execute), \
+                patch("os.cpu_count", return_value=1):
+            for tree in ("old", "new", "next"):
+                run(tmp, list("abc"), progress=Path(tmp) / tree, history=Path(tmp) / "history")
+            self.assertEqual(calls, list("abccababc"))
+
+    def test_child_retries_confirmed_failure_without_selecting_a_subset(self):
+        import json
+        from types import SimpleNamespace
+        controls = ways["failed_controls"]
+        names = ["first", "last"]
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp), \
+                patch("os.cpu_count", return_value=1):
+            def launch(command, **options):
+                receipt = Path(command[3])
+                self.assertNotIn("--only", command)
+                if "env" not in options:
+                    receipt.write_text(json.dumps([["first"], ["last"]]))
+                    return SimpleNamespace(returncode=1)
+                order = []
+                def execute(root, folder, name):
+                    order.append(name)
+                    return []
+                run = ways["try_all"]
+                with patch.dict(os.environ, options["env"]), \
+                        patch.dict(run.__globals__, WAYS=dict.fromkeys(names), try_way=execute):
+                    run(tmp, names)
+                self.assertEqual(order, ["last", "first"])
+                receipt.write_text(json.dumps([names, []]))
+                return SimpleNamespace(returncode=0)
+
+            args = None, "candidate checker", [sys.executable, "checker"], names
+            with patch("subprocess.run", side_effect=launch):
+                self.assertEqual(controls(*args, set(), tmp), {"last"})
+                self.assertEqual(controls(*args, set(), tmp), set())
+            self.assertFalse(any(Path(tmp).glob("retry-*")))
+
     def test_only_completed_scenarios_survive_interruption(self):
         run = ways["try_all"]
         calls = []

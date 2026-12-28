@@ -1243,7 +1243,36 @@ def checked(progress, phase, name, job, passed):
     return result
 
 
-def try_all(standards, only=None, quick=False, progress=None):
+def retry_hint(history, phase, name, failed=None):
+    """Hints can only change order, never membership or proof of a pass."""
+    if not history:
+        return False
+    key = hashlib.sha256(json.dumps([phase, name]).encode()).hexdigest()
+    marker = Path(history) / ("retry-" + key)
+    try:
+        if failed is None:
+            return marker.is_file()
+        if failed:
+            marker.parent.mkdir(exist_ok=True, parents=True)
+            marker.touch(exist_ok=False)
+        else:
+            marker.unlink(missing_ok=True)
+    except OSError:
+        return False
+
+
+def completed(pool, names, run, history, phase):
+    """Submit prior failures first and report each result when ready."""
+    ordered = sorted(names, key=lambda name: not retry_hint(history, phase, name))
+    pending = {pool.submit(run, name): name for name in ordered}
+    for future in concurrent.futures.as_completed(pending):
+        name = pending[future]
+        result = future.result()
+        retry_hint(history, phase, name, bool(result))
+        yield name, result
+
+
+def try_all(standards, only=None, quick=False, progress=None, history=None):
     """Every way, side by side; what does not hold, as (what, why, the output of its steps)."""
     folder = os.path.realpath(tempfile.mkdtemp(prefix="whole-way-"))
     workers = check_workers()
@@ -1263,16 +1292,15 @@ def try_all(standards, only=None, quick=False, progress=None):
 
     try:
         with concurrent.futures.ThreadPoolExecutor(workers["capacity"]()) as pool:
-            tries = {}
-            if only is None or "files" in only:
-                tries[pool.submit(run, "files", files)] = "files"
-            for name in WAYS:
-                if only is None or name in only:
-                    tries[pool.submit(run, name, try_way, standards, folder, name)] = name
+            def scenario(name):
+                return run(name, files) if name == "files" else run(name, try_way, standards, folder, name)
+
+            names = [name for name in ("files", *WAYS) if only is None or name in only]
+            priority = set(os.environ.get("STANDARDS_RETRY_FIRST", "").splitlines())
+            names.sort(key=lambda name: name not in priority)
             found = []
-            for done in concurrent.futures.as_completed(tries):
-                result = done.result()
-                print(f"{'ok  ' if not result else 'FAIL'}  {tries[done]}", flush=True)
+            for name, result in completed(pool, names, scenario, history, "base checker"):
+                print(f"{'ok  ' if not result else 'FAIL'}  {name}", flush=True)
                 found += result
             return found
     finally:
@@ -1368,18 +1396,26 @@ def shell_inputs(standards, way):
     return tuple((str(path.relative_to(standards)), path.read_bytes()) for path in paths)
 
 
-def failed_controls(progress, phase, command, names, confirmed=None):
+def failed_controls(progress, phase, command, names, confirmed=None, history=None):
     """Reuse a full pass. On failure retain only individually confirmed controls."""
     passed = set()
     def execute():
-        return run_candidate(command, names, passed_controls=passed, confirmed=confirmed)
+        priority = [name for name in names if retry_hint(history, phase, name)]
+        status = run_candidate(command, names, passed_controls=passed, confirmed=confirmed,
+                               priority=priority)
+        for name in names:
+            if not status or name in passed:
+                retry_hint(history, phase, name, False)
+            elif confirmed and name in confirmed:
+                retry_hint(history, phase, name, True)
+        return status
     if checked(progress, phase, names, execute, 0):
         return set(names) - passed
     return set()
 
 
 def prove(standards, faults, check=os.path.abspath(__file__), progress=None, phase="faults",
-          shared=None, changed_probes=(), clean_ways=()):
+          shared=None, changed_probes=(), clean_ways=(), history=None):
     """The faults that this copy of the check does not see when they are put back."""
     # A Broken on an already broken fixture proves nothing. Reuse scenarios
     # already green with this checker on this tree. Group missing controls
@@ -1391,7 +1427,7 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
         command = [sys.executable, check, "--standards", standards]
         for way in needed:
             command.extend(["--only", way])
-        blocked = failed_controls(progress, phase + " clean", command, needed)
+        blocked = failed_controls(progress, phase + " clean", command, needed, set(), history)
         if blocked:
             print("No passing control for: " + ", ".join(sorted(blocked)), flush=True)
     folder = os.path.realpath(tempfile.mkdtemp(prefix="whole-way-faults-"))
@@ -1466,12 +1502,13 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
 
     try:
         with concurrent.futures.ThreadPoolExecutor(workers["capacity"]()) as pool:
-            missed = []
-            for name, why in zip(faults, pool.map(unseen, faults)):
+            missed = set()
+            for name, why in completed(pool, faults, unseen, history, phase):
                 print(f"{'FAIL' if why else 'ok  '}  seen when put back: {name}"
                       + (f" — {why}" if why else ""), flush=True)
-                missed += [name] if why else []
-            return missed
+                if why:
+                    missed.add(name)
+            return [name for name in faults if name in missed]
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
@@ -1516,7 +1553,7 @@ def changed_ways(previous, candidate, ways):
     return planner["changed_ways"](previous, candidate, ways, TEXT_PROBES)
 
 
-def run_candidate(command, expected, probe_fd=None, target="", control="", *, passed_controls=None, confirmed=None):
+def run_candidate(command, expected, probe_fd=None, target="", control="", *, passed_controls=None, confirmed=None, priority=()):
     """The base counts actual completed callbacks, independently of printed lines."""
     with tempfile.TemporaryDirectory() as tmp:
         receipt = Path(tmp, "completed.json")
@@ -1525,6 +1562,8 @@ def run_candidate(command, expected, probe_fd=None, target="", control="", *, pa
         options = dict(capture_output=True, text=True, pass_fds=(probe_fd,),
                        env=dict(os.environ, STANDARDS_PROBE_FD=str(probe_fd),
                                 STANDARDS_PROBE_TARGET=target, STANDARDS_PROBE_CONTROL=control)) if probe else {}
+        if priority:
+            options["env"] = dict(os.environ, STANDARDS_RETRY_FIRST="\n".join(priority))
         result = subprocess.run([command[0], "-B", observer, receipt, *command[1:]], **options)
         if probe and result.stderr:
             print(result.stderr[-300:], file=sys.stderr, flush=True)
@@ -1583,7 +1622,7 @@ def gate(change, result="", progress=None, fault_cache=None):
     its_faults = load(os.path.join(change, "tools/faults.py"), "its").FAULTS
     its_check = os.path.join(change, "tools/whole-way.py")
     print("── the ways, by the check as it was", flush=True)
-    failures = try_all(change, None, False, progress)
+    failures = try_all(change, None, False, progress, fault_cache)
     failed = {name for name, _, _ in failures}
     confirmed = set()
     against += [f"{what}: {why}" for what, why, _ in failures]
@@ -1615,7 +1654,7 @@ def gate(change, result="", progress=None, fault_cache=None):
         for name in repeat or ():
             command.extend(["--only", name])
         expected = repeat or ["files", *new.WAYS]
-        failed = failed_controls(progress, "candidate checker", command, expected, confirmed)
+        failed = failed_controls(progress, "candidate checker", command, expected, confirmed, fault_cache)
         if failed:
             against.append("the changed check does not pass its own standards: " + ", ".join(sorted(failed)))
     # A fault goes only with its script.
@@ -1679,12 +1718,12 @@ def gate(change, result="", progress=None, fault_cache=None):
     if prior:
         print("── the faults of before, by the changed check", flush=True)
         missed = prove(here, prior, its_check, progress, "base faults", shared, separate,
-                       clean if same_fixture else ())
+                       clean if same_fixture else (), fault_cache)
         against += [f"the changed check does not see: {name}" for name in missed]
     print("── the faults put back into the changed standards", flush=True)
     against += [f"a fault is not seen: {name}"
                 for name in prove(change, its_faults, its_check, progress, "candidate faults",
-                                  shared, separate, clean)]
+                                  shared, separate, clean, fault_cache)]
     if not against and fault_cache and progress:
         # Only stack.py publishes this staged receipt after the clean-tree check.
         if inputs != snapshot_key([here, change]) or new_key != fault_key(change, its_check, its_faults):
