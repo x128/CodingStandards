@@ -36,12 +36,25 @@ if sys.argv[2] == 'list':
     if Path('cancel').exists() and Path('listed').exists():
         Path('request').unlink(missing_ok=True)
     Path('listed').touch()
-    print(json.dumps({'devices': {data['runtime']: [data]}}))
+    devices = [data]
+    if Path('outside').exists() and Path('second-list').exists():
+        devices.append(dict(data, udid='outside', state='Booted', isAvailable=False))
+    Path('second-list').touch()
+    if Path('peer').is_symlink():
+        devices.append(json.loads(Path('peer').read_text()))
+    print(json.dumps({'devices': {data['runtime']: devices}}))
+elif Path('peer').is_symlink() and sys.argv[3] != data['udid']:
+    sys.exit('wrong simulator')
 elif sys.argv[2] == 'getenv':
+    if Path('replace-entry').exists():
+        registry = Path('registry/simulators.json')
+        entries = json.loads(registry.read_text())
+        entries[data['udid']]['session'] = 'another'
+        registry.write_text(json.dumps(entries))
     if Path('transfer').exists():
         holder = Path('registry/ios.lock/holder')
         previous = json.loads(holder.read_text())
-        holder.write_text(json.dumps(dict(previous, session='replacement')))
+        holder.write_text(json.dumps(dict(previous, **{('token' if 'token' in previous else 'session'): 'replacement'})))
     if data['state'] == 'Booting':
         Path('premature').touch()
         sys.exit(1)
@@ -140,6 +153,72 @@ class SimulatorOwnership(unittest.TestCase):
         self.watcher = (self.home / 'watcher').open('a')
         self.addCleanup(self.watcher.close)
         fcntl.flock(self.watcher, fcntl.LOCK_EX)
+
+    def test_two_worktrees_run_ios_gates_together(self):
+        env = dict(self.env, HOME=str(self.root), DEVICE_LOCK_DIR=str(self.home),
+                   REVIEW_IOS_SLOTS='2', E2E_AGAIN='true', E2E_REPEAT_PAUSE='0', GIT_CONFIG_NOSYSTEM='1')
+        review = self.root / '.review'
+        review.mkdir()
+        (self.root / 'app.pbxproj').write_text('SDKROOT = iphoneos; com.apple.product-type.application')
+        (review / 'land.conf').write_text(
+            f'E2E_LOCK=platform\nE2E_IOS_TARGETED=yes\nE2E_IOS_MODEL={MODEL}\n'
+            f'E2E_IOS_RUNTIME={RUNTIME}\nE2E_WAIT=10\n')
+        harness = review / 'e2e.sh'
+        harness.write_text("""#!/bin/sh
+set -eu
+echo "$E2E_IOS_UDID" > assigned
+for i in $(seq 1 450); do
+  if [ -f "$HOME/done" ]; then
+    echo '<testsuite><testcase classname="App" name="check"/></testsuite>' > "$2/test.xml"
+    exit 0
+  fi
+  sleep .1
+done
+exit 1
+""")
+        harness.chmod(0o700)
+
+        def git(*args):
+            sp.run(['git', *args], cwd=self.root, env=env, check=True)
+
+        (self.root / '.gitignore').write_text('/*\n!/.review/\n/.review/runs/\n!/app.pbxproj\n!/.gitignore\n')
+        git('add', '.gitignore', '.review', 'app.pbxproj')
+        git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')
+        other = self.root / 'second'
+        git('worktree', 'add', '-q', '--detach', str(other))
+        second = '11234567-aaaa-bbbb-cccc-abcdef012345'
+        entry = json.loads(self.registry.read_text())[DEVICE]
+        self.registry.write_text(json.dumps({DEVICE: entry, second: dict(entry, name='Second')}))
+        device = json.loads((self.root / 'state').read_text())
+        (other / 'state').write_text(json.dumps(dict(device, udid=second, name='Second')))
+        (other / 'peer').symlink_to(self.root / 'state')
+        (self.root / 'peer').symlink_to(other / 'state')
+        processes = []
+        try:
+            for root, key in ((self.root, DEVICE), (other, second)):
+                (root / 'continue').touch()
+                with (root / 'gate.log').open('w') as log:
+                    process = sp.Popen([SCRIPT.parent / 'e2e-gate.sh', 'run', '.review/runs/device', 'T-102'],
+                                       env=dict(env, CODEX_THREAD_ID=key), cwd=root,
+                                       stdout=log, stderr=sp.STDOUT, text=True)
+                processes.append(process)
+                for _ in range(600):
+                    if process.poll() is not None:
+                        self.fail((root / 'gate.log').read_text()[-800:])
+                    if (root / 'assigned').exists() and (root / 'assigned').stat().st_size:
+                        break
+                    time.sleep(.05)
+                self.assertTrue((root / 'assigned').exists(), (root / 'gate.log').read_text()[-800:])
+                self.assertEqual((root / 'assigned').read_text().strip(), key)
+            self.assertTrue(all(p.poll() is None for p in processes))
+            self.assertFalse((self.root / 'stopped').exists())
+        finally:
+            (self.root / 'done').touch()
+            for process in processes:
+                process.wait(timeout=40)
+        for root, process in zip((self.root, other), processes):
+            self.assertEqual(process.returncode, 0, (root / 'gate.log').read_text()[-800:])
+            self.assertEqual((root / 'stopped').read_text(), 'ours')
 
     def invoke(self, *args):
         return sp.Popen([sys.executable, '-B', SCRIPT, self.home, *args], cwd=self.root, env=self.env,
@@ -496,6 +575,40 @@ else:
 
     def test_manual_confirmation_cannot_follow_session_transfer(self):
         self.check_transfer('booted')
+
+    def test_targeted_release_rechecks_owner_after_discovery(self):
+        self.take(None)
+        (self.root / 'replace-entry').touch()
+        release = self.invoke('release')
+        _, err = release.communicate(timeout=10)
+        self.assertNotEqual(release.returncode, 0, err)
+        self.assertFalse((self.root / 'stopped').exists())
+        self.assertEqual(json.loads(self.registry.read_text())[DEVICE]['session'], 'another')
+
+    def test_outside_launch_consumes_last_slot_before_boot(self):
+        self.env['REVIEW_IOS_SLOTS'] = '1'
+        (self.root / 'outside').touch()
+        (self.root / 'continue').touch()
+        take = self.invoke('take', MODEL, RUNTIME, '1')
+        _, err = take.communicate(timeout=10)
+        self.assertEqual(take.returncode, 75, err)
+        self.assertFalse((self.root / 'started').exists())
+        self.assertNotIn('owner', json.loads(self.registry.read_text())[DEVICE])
+
+    def test_targeted_confirmation_rechecks_gate_after_discovery(self):
+        self.env.pop('REVIEW_RUN_LEASE', None)
+        self.take(None)
+        args = ('manual', 'booted', 'ios', str(self.home / 'ios.booted.test'), DEVICE, '', 'platform')
+        current = self.invoke(*args)
+        self.assertEqual(current.communicate(timeout=10)[1], '')
+        self.assertEqual(current.returncode, 0)
+        (self.root / 'transfer').touch()
+        stale = self.invoke(*args)
+        _, err = stale.communicate(timeout=10)
+        holder = json.loads((self.home / 'ios.lock/holder').read_text())
+        self.assertEqual(holder['token'], 'replacement', err)
+        self.assertNotEqual(stale.returncode, 0, err)
+        self.assertFalse((self.root / 'stopped').exists())
 
     def test_success(self):
         entry = self.take(None)

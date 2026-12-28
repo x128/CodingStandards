@@ -133,6 +133,20 @@ def matches(key, entry, devices):
             and device.get("deviceTypeIdentifier") == entry["model"])
 
 
+def verify_reservation(key, entry):
+    guard()
+    if json.loads(registry.read_text()).get(key) != entry:
+        raise LeaseEnded(f"{key}: reservation changed during device discovery")
+
+
+def has_capacity(inventory, entries, slots, mine=None):
+    running = {key for key, (runtime, device) in inventory.items()
+               if runtime.startswith("com.apple.CoreSimulator.SimRuntime.iOS-")
+               and device["state"] != "Shutdown"}
+    reserved = {key for key, entry in entries.items() if "owner" in entry}
+    return mine in running or len(running | (reserved - {mine})) < slots
+
+
 def relinquish(key, entry, devices, until=None, run=None, cutoff=0):
     if not matches(key, entry, devices):
         raise ValueError(f"{key}: identity changed, left untouched")
@@ -146,6 +160,7 @@ def relinquish(key, entry, devices, until=None, run=None, cutoff=0):
                 raise
             print(f"{key}: cannot verify boot tag, left untouched", file=sys.stderr)
             current = None
+        verify_reservation(key, entry)
         if expected and expected == current:
             sim("shutdown", key, timeout=admission_limit(cutoff), until=until, run=run)
         else:
@@ -379,6 +394,7 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
             if mine or max(expiry, e.get("retry", 0)) <= time.time():
                 try:
                     devices = inventory(timeout=admission_limit(cutoff))
+                    verify_reservation(key, e)
                     if not original_checkout(e["owner"], e.get("checkout"), cutoff) or not matches(key, e, devices):
                         print(f"{key}: no longer matches, left untouched", file=sys.stderr)
                         del entries[key]
@@ -386,6 +402,7 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
                         until = e["until"] if mine and not e.get("starting") else None
                         relinquish(key, e, devices, until, run if mine else None, cutoff)
                 except (OSError, sp.SubprocessError) as error:
+                    verify_reservation(key, e)
                     if cutoff and time.monotonic_ns() >= cutoff:
                         if isinstance(error, sp.TimeoutExpired):
                             return admission_timeout(key, error)
@@ -443,12 +460,8 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
         if cutoff and time.monotonic_ns() >= cutoff:
             return 75
         devices = {k: v for k, v in raw.items() if v[1].get("isAvailable")}
-        running = {k for k, (rt, d) in raw.items()
-                   if rt.startswith("com.apple.CoreSimulator.SimRuntime.iOS-")
-                   and d["state"] != "Shutdown"}
-        reserved = {k for k, e in entries.items() if "owner" in e}
-        mine = next((k for k in reserved if entries[k]["owner"] == root), None)
-        if mine not in running and len(running | (reserved - {mine})) >= slots:
+        mine = next((k for k, e in entries.items() if e.get("owner") == root), None)
+        if not has_capacity(raw, entries, slots, mine):
             return 75
         try:
             if ticket and not current_request(ticket, cutoff):
@@ -468,11 +481,14 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
         try:
             if boot:
                 try:
-                    fresh = inventory(timeout=admission_limit(cutoff))
+                    fresh = inventory(all_devices=True, timeout=admission_limit(cutoff))
                 except sp.TimeoutExpired as error:
                     return admission_timeout(key, error)
-                if not matches(key, entries[key], fresh) or fresh[key][1]["state"] != "Shutdown":
+                if (not matches(key, entries[key], fresh) or not fresh[key][1].get("isAvailable")
+                        or fresh[key][1]["state"] != "Shutdown"):
                     raise LeaseEnded("simulator no longer stopped")
+                if not has_capacity(fresh, entries, slots, key):
+                    return 75
             if not pending():
                 return 143
             if cutoff and time.monotonic_ns() >= cutoff:
@@ -932,6 +948,7 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
             if (guard().get("kind") != "simulators" or not matches(key, entry, {key: item} if item else {})
                     or not entry.get("boot") or entry["boot"] != ios_identity(item)):
                 raise ValueError("simulator launch not verified")
+            verify_reservation(key, entry)
             require_current(entry["until"], run)
             if action == "off":
                 sim("shutdown", key, until=entry["until"], run=run)
