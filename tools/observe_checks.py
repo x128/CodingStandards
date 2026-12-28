@@ -77,8 +77,15 @@ def observe(script, arguments, receipt):
     # Keep every unconditional, named assertion of the original scenario.
     # A successful setup step alone cannot stand in for the remaining work.
     def guards(fn):
+        # A label alone cannot distinguish a fresh operation from a replay
+        # of an earlier successful result under the next operation's name.
+        def direct_check(stmt):
+            return (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+                    and getattr(stmt.value.func, "id", None) in ("goes", "stopped")
+                    and any(isinstance(arg, ast.Call) for arg in stmt.value.args))
+
         return Counter(ast.dump(stmt) for stmt in fn.body
-                       if isinstance(stmt, ast.Assert) or isinstance(stmt, ast.If)
+                       if direct_check(stmt) or isinstance(stmt, ast.Assert) or isinstance(stmt, ast.If)
                        and any(isinstance(n, (ast.Raise, ast.Return)) or
                                isinstance(n, ast.Call) and getattr(n.func, "id", None) in ("goes", "stopped")
                                for n in ast.walk(stmt)))

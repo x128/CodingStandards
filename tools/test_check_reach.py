@@ -290,6 +290,56 @@ if __name__ == "__main__": main()
         new = SOURCE.replace('def failed_qa(world):', 'def failed_qa(world):\n    raise Broken("new")')
         self.assertEqual(self.plan(SOURCE, new), ['stops: failed /qa'])
 
+    def test_omitted_scenario_changes_process_state(self):
+        for write in ('os.chdir("/")', 'os.environ["TEST_MARKER"] = "changed"', 'os.umask(18)'):
+            old = SOURCE.replace('def no_review(world):', 'def no_review(world):\n    ' + write)
+            new = old.replace('def failed_qa(world):', 'def failed_qa(world):\n    print(os.getcwd())')
+            self.assertIsNone(self.plan(old, new))
+            self.assertIsNone(self.plan(new, old))
+
+    def test_one_result_cannot_stand_in_for_another_operation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, "checker.py")
+            step = Path(tmp, "step.sh")
+            step.write_text("#!/bin/sh\nexit 0\n")
+            step.chmod(0o700)
+            original = SOURCE[SOURCE.index("def records_stay("):SOURCE.index("# The ways that must end")]
+            script.write_text(f"""import os, subprocess
+from unittest.mock import Mock
+def goes(step, result): assert result[0] == 0
+{original}
+world = Mock(project={tmp!r})
+world.merged_files.return_value = []
+def run(): return subprocess.run([{str(step)!r}]).returncode, ""
+world.land = world.check_work = world.merge = run
+WAYS = {{"records stay": records_stay}}
+def halved(): return []
+def main(): records = WAYS["records stay"](world)
+if __name__ == "__main__": main()
+""")
+            Path(tmp, "PLAN.md").touch()
+            def verify():
+                return ways["run_candidate"]([sys.executable, str(script)], ["records stay"])
+            self.assertEqual(verify(), 0)
+            script.write_text(script.read_text().replace('goes("the landing", world.land())',
+                'result = world.land()\n    goes("the landing", result)').replace(
+                'world.check_work()', 'result').replace('world.merge()', 'result'))
+            self.assertEqual(verify(), 1)
+
+    def test_report_and_scenario_failures_retain_independent_diagnostics(self):
+        gate = ways["gate"]
+        root = str(CHECK.parents[1])
+        with patch.dict(gate.__globals__, asks_of_user=lambda _: ways["USER_ASKS"] + 1,
+                        try_all=lambda *_: [("case", "failed", None)],
+                        prove=lambda *_: self.fail("no probes without a clean control")):
+            failures = gate(root)
+            self.assertIn("case: failed", failures)
+            self.assertTrue(any("turn to the user" in reason for reason in failures))
+            with patch.dict(gate.__globals__, cases_of=lambda path: {"missing"} if path != "other" else set()):
+                failures = gate("other")
+                self.assertIn("missing", failures[0])
+                self.assertTrue(any("turn to the user" in reason for reason in failures))
+
     def test_shared_helper(self):
         new = SOURCE.replace('def to_merge(world):', 'def to_merge(world):\n    print(1)')
         expected = ["stops: another task's file", "stops: a red check", "stops: a red test",

@@ -18,6 +18,23 @@ def changed_ways(previous, candidate, ways):
                for statement in module.body if not isinstance(statement, ast.If)
                for item in ast.walk(statement)):
             return None
+        # An unchanged case omitted from a partial replay can set up shared
+        # process state for the changed case. Inspect both entire modules.
+        if names(module) & {"chdir", "fchdir", "putenv", "unsetenv", "umask", "chroot", "dup2"}:
+            return None
+        # Treat aliases as possible writers. These direct reads cannot leak the mapping.
+        reads = set()
+        for node in ast.walk(module):
+            if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
+                reads.add(node.value)
+            if isinstance(node, ast.Call):
+                if isinstance(node.func, ast.Attribute) and node.func.attr in {"items", "get", "copy"}:
+                    reads.add(node.func.value)
+                if isinstance(node.func, ast.Name) and node.func.id == "dict":
+                    reads.update(node.args)
+        if any(isinstance(node, ast.Attribute) and node.attr in {"environ", "environb"}
+               and node not in reads for node in ast.walk(module)):
+            return None
         # Indirect lookup can hide a second caller of a changed helper.
         if names(module) & {"globals", "locals", "vars", "eval", "exec", "__import__",
                             "setattr", "delattr"}:
