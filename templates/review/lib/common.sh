@@ -3014,6 +3014,8 @@ qa_items_with() {
           | if (map(del(.from,.position)) | unique | length) != 1 then error("conflicting /qa results for " + .[0].id)
             else last end
           | if $verdict == "current" then del(.time)
+            elif $verdict == "regression" and (.current | not) then
+              error("refresh /qa for " + .id + " on the current work")
             elif (.reason | test("\\S")) and (.check | test("\\S")) then del(.verdict,.time,.current)
             else error("empty /qa reason or check for " + .id) end)
     | sort_by(.position) | map(del(.position))'
@@ -3379,27 +3381,26 @@ run_escalations_answered() {
 # Resolve one unambiguous QA item. A qualifier can also describe an observation.
 # Without an exact item, leave that statement for independent verification.
 task_for_review() {
-  local waiting pattern prefix item
+  local waiting pattern prefix
   prefix="\\A[[:space:]]*(?:(?i:manual)[[:space:]]*:[[:space:]]*)?"
-  item="$CASE_ID_RE(?:[ ]+(?:\\([^()]+\\)|on [^,;]+))?"
-  pattern="$prefix(?<id>$item)(?<more>(?:[[:space:]]*[,;][[:space:]]*$item)*)[[:space:]]*\\z"
+  pattern="$prefix(?<id>$CASE_ID_RE)(?<suffix>[^A-Za-z0-9-].*)?\\z"
   if ! jq -e --arg pattern "$pattern" 'any(.exit_criteria[]?;
       .verified_by | strings | test($pattern))' "$1" >/dev/null; then
     cat "$1"
     return
   fi
   waiting="$(qa_items_with current "$(jq -er .id "$1")")" || return 1
-  jq -e --argjson waiting "$waiting" --arg pattern "$pattern" "$JQ_OF_CASE"'
+  jq -e --argjson waiting "$waiting" --arg pattern "$pattern" --arg id "$CASE_ID_RE" "$JQ_OF_CASE"'
     .exit_criteria |= map(
       if ((.verified_by // "") | test($pattern)) and (has("deferred") | not) then
         (.verified_by | capture($pattern)) as $ref
-        | ($ref.id | sub("\\s+$"; "")) as $id
-        | [$waiting[] | select(if ($id | contains(" ")) then .id == $id
-                               else .id | of_case($id) end)] as $items
-        | if $ref.more == "" and $items == []
-             and ($id | contains(" "))
-          then .
-          elif $ref.more == "" and ($items | length) == 1 and $items[0].current
+        | (($ref.suffix // "") | sub("\\s+$"; "")) as $suffix
+        | [$waiting[] | select(if $suffix != "" then .id == ($ref.id + $suffix)
+                               else .id | of_case($ref.id) end)] as $items
+        | if ($suffix | test("[,;]\\s*" + $id + "\\s*($|[,;])")) then
+            .text = ((.text // "") + " (" + .verified_by + ")") | .verified_by = ""
+          elif $suffix != "" and $items == [] then .
+          elif ($items | length) == 1 and $items[0].current
              and $items[0].verdict == "regression"
              and ([$items[0].reason,$items[0].check] | all(.[]; type == "string" and test("\\S")))
           then .verified_by = ("regression: " + $items[0].id)
@@ -3952,7 +3953,7 @@ qa_reports_posted() {
 
 # The tracker need not change when /qa replaces a verdict during review.
 qa_input() {
-  local records report run accepted
+  local records report run accepted answer
   records="$(qa_records_of "$TASK_ID" | jq -ceS .)" || return 1
   report="$(jq -r 'last.run // empty' <<<"$records")" || return 1
   printf '%s\n' "$records"
@@ -3961,6 +3962,15 @@ qa_input() {
     if qa_open_accepted "$run"; then accepted+=":$run"; fi
   done < <(jq -r '.[].run' <<<"$records")
   printf '%s\0' "$accepted"
+  # A reviewer may withdraw an answer even if the task and QA files are unchanged.
+  for answer in .review/runs/*/escalations-answered.json; do
+    [ -f "$answer" ] || continue
+    run="${answer%/*}"
+    [ -f "$run/meta.json" ] || continue
+    jq -e --arg task "$TASK_ID" '.task == $task' "$run/meta.json" >/dev/null || continue
+    printf '%s\0' "$run"
+    sha256_stdin <"$answer" || return 1
+  done
   if [ -n "$report" ] && [ -s "$report/report.md" ]; then
     cat "$report/report.md" || return 1
   fi
@@ -4047,7 +4057,7 @@ squash_trailers() {
   fi
   [ -z "$(standards_version)" ] || printf 'Standards: %s\n' "$(standards_version)"
   later="$(qa_after_merge_items "$task_id" 2>/dev/null | jq 'length' 2>/dev/null)"
-  waiting="$(qa_regression_items "$task_id" 2>/dev/null)"
+  waiting="$(qa_regression_items "$task_id")" || return 1
   qa="$(qa_records_of "$task_id" 2>/dev/null | jq -r --argjson later "${later:-0}" \
     --argjson waiting "${waiting:-[]}" '
     last // empty

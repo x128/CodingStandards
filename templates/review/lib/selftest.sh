@@ -6014,6 +6014,10 @@ manual_case() (
   test "$(criteria_summary task)" = "Exit-Criteria: 0 verified, 1 left to regression testing"
   task_for_review task | jq -e '.exit_criteria[0].verified_by == "regression: TC-004"' >/dev/null
   cmp task original
+  jq '.items[0].id="TC-004: iOS"' "$folder/qa.json" >next
+  mv next "$folder/qa.json"
+  jq '.exit_criteria[0].verified_by="manual: TC-004: iOS"' task >qualified
+  task_for_review qualified | jq -e '.exit_criteria[0].verified_by == "regression: TC-004: iOS"' >/dev/null
   jq '.items[0].id="TC-004 on a tablet"' "$folder/qa.json" >next
   mv next "$folder/qa.json"
   jq '.exit_criteria[0].verified_by="manual: TC-004 on a tablet"' task >qualified
@@ -6021,7 +6025,7 @@ manual_case() (
   jq '.exit_criteria[0].verified_by="TC-004"' task >bare
   criteria_verified bare
   test "$(criteria_summary bare)" = "Exit-Criteria: 0 verified, 1 left to regression testing"
-  for ref in "manual: TC-005" "manual: TC-004, TC-005"; do
+  for ref in "manual: TC-005" "manual: TC-004, TC-005" "TC-004: iOS, TC-005"; do
     jq --arg ref "$ref" '.exit_criteria[0].verified_by=$ref' task >other
     code=0
     (criteria_verified other) || code=$?
@@ -6034,6 +6038,15 @@ manual_case() (
   test "$(criteria_summary shared)" = "Exit-Criteria: 0 verified, 2 left to regression testing"
   test "$(regression_trailers "$(qa_regression_items T-001)")" = "Regression-Testing: TC-004 (tablet) — scan a card"
   before="$(qa_input | sha256_stdin)"
+  mkdir .review/runs/review
+  echo '{"task":"T-002"}' >.review/runs/review/meta.json
+  echo '[{"by":"human","resolution":"accepted-as-is","finding_id":"TC-004"}]' \
+    >.review/runs/review/escalations-answered.json
+  test "$(qa_input | sha256_stdin)" = "$before"
+  echo '{"task":"T-001"}' >.review/runs/review/meta.json
+  test "$(qa_input | sha256_stdin)" != "$before"
+  mv .review/runs/review/escalations-answered.json withdrawn-answer
+  test "$(qa_input | sha256_stdin)" = "$before"
   echo '{"by":"human","answer":"accepted-as-is"}' >"$folder/open-answered.json"
   accepted="$(qa_input | sha256_stdin)"
   test "$accepted" != "$before"
@@ -6052,7 +6065,8 @@ manual_case() (
   code=0
   (criteria_verified explicit) || code=$?
   test "$code" = 7
-  for claim in "manual: TC-004 on iOS passed" "manual: TC-004 (passed)" \
+  if qa_regression_items T-001 >/dev/null 2>&1; then exit 1; fi
+  for claim in "manual: TC-004 passed, TC-005 passed" "manual: TC-004 on iOS passed" "manual: TC-004 (passed)" \
                "manual: TC-004 on iOS showed the home screen" "manual: TC-004 (home screen appeared)" \
                "manual: TC-004 (unknown device)"; do
     jq --arg claim "$claim" '.exit_criteria[0].verified_by=$claim' task >claim
@@ -6087,7 +6101,7 @@ jq '.exit_criteria[0].verified_by = "regression: the frame rate on a phone"' \
 publish "an item left to regression testing does not hold the merge" 0 "merged T-001" --merge
 never_says "and nothing is owed for it after the merge" "OWED" "$WORK/publish.log"
 holds "the description of the pull request lists it with its check" \
-  jq_true --arg line "- [ ] Regression testing: the frame rate on a phone — scroll the list: 120 frames a second" \
+  jq_true --arg line "- [ ] Regression testing: the frame rate on a phone (see Regression-Testing below)" \
   '.[0].body | contains($line)' "$GH_STATE/prs.json"
 holds "the squash counts it, and the criterion it stands for" \
   remote_log_has main "QA: qa-$qa_runs (full; 1 left to regression testing)"

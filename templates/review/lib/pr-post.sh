@@ -560,10 +560,12 @@ post_qa_status() {
       "$TASK_ID")"
     if [ -n "$reason" ]; then
       state=failure; text="$reason"
+    elif ! later="$(qa_after_merge_items "$TASK_ID" | jq 'length')" ||
+         ! waiting="$(qa_regression_items "$TASK_ID" | jq 'length')"; then
+      state=pending
+      text="Refresh /qa for this work before reporting outstanding checks"
     else
       state=success
-      later="$(qa_after_merge_items "$TASK_ID" | jq 'length')"
-      waiting="$(qa_regression_items "$TASK_ID" | jq 'length')"
       text="$(qa_records_of "$TASK_ID" | jq -r --argjson later "${later:-0}" \
         --argjson waiting "${waiting:-0}" "$JQ_NOT_CHECKED"'
         last
@@ -628,7 +630,7 @@ write_body() {
            elif $kind == "regression" and (. | regression_id as $id | any($waiting[]; .id == $id)) then empty
            else "- [ ] \(.text) — \(.verified_by)" end | gsub("\\s+"; " ")) end),
       ($waiting[] | .id as $id
-       | "- [ ] Regression testing: \(.id) — \(.check)" ,
+       | "- [ ] Regression testing: \(.id) (see Regression-Testing below)" ,
          ($task.exit_criteria[]? | select(criterion == "regression" and regression_id == $id)
           | "  - \(.text)") | gsub("[\\r\\n]+"; " ")),
       "",

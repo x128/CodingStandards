@@ -821,7 +821,7 @@ AFTER_MERGE="$(merge_checks "$TASK_FILE" "$TASK_ID")" || \
 [ "$ASKED_TASK" = "$(sha256_stdin <"$TASK_FILE")" ] || refuse M11 "task changed during review"
 [ "$PR_HEAD" = "$(git rev-parse HEAD)" ] || refuse M11 "head changed during review"
 save_checks || fail "cannot save pending checks for $PR_URL"
-MERGE_BODY="$(squash_trailers "$TASK_FILE" "$PR_URL")"
+MERGE_BODY="$(squash_trailers "$TASK_FILE" "$PR_URL")" || refuse M5 "cannot record current /qa checks"
 if [ "$AFTER_MERGE" != '[]' ]; then
   FILE="$(checks_snapshot)" || fail "cannot locate saved checks"
   DIGEST="$(sha256_stdin <"$FILE")" || fail "cannot hash saved checks"

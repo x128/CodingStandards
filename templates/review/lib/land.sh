@@ -157,6 +157,7 @@ say_after_merge_unsettled "$CONFIG"
 
 CURRENT_FINGERPRINT="$(tree_fingerprint)"
 if [ -n "$RUN_DIR" ]; then
+  QA_AT_CHECK="$(qa_input | sha256_stdin)" || refuse 7 "cannot read /qa"
   run_is_complete "$RUN_DIR"
   if batch_repair "$RUN_DIR" "$TASK_FILE" "$CURRENT_FINGERPRINT" "$(git rev-parse HEAD)"; then
     REVIEWED=$(jq -er .tree_fingerprint "$RUN_DIR/meta.json") || exit 1
@@ -244,7 +245,6 @@ fi
 
 TASK_AT_CHECK="$(sha256_stdin <"$TASK_FILE")" || refuse 7 "cannot read task"
 if [ -n "$RUN_DIR" ]; then
-  QA_AT_CHECK="$(qa_input | sha256_stdin)" || refuse 7 "cannot read /qa"
   criteria_verified "$TASK_FILE"
   qa_failures_proven "$RUN_DIR" "$TASK_ID"
   records="$(qa_records_of "$TASK_ID")" || refuse 7 "cannot read /qa"
