@@ -24,6 +24,11 @@ from pathlib import Path
 p = Path('state')
 data = json.loads(p.read_text())
 if sys.argv[2] == 'list':
+    if data['state'] == 'Booting':
+        if Path('observed').exists():
+            data['state'] = 'Booted'
+            p.write_text(json.dumps(data))
+        Path('observed').touch()
     if Path('list-fault').exists() and data['state'] == 'Booted':
         Path('list-fault').unlink()
         sys.exit(1)
@@ -32,6 +37,9 @@ if sys.argv[2] == 'list':
     Path('listed').touch()
     print(json.dumps({'devices': {data['runtime']: [data]}}))
 elif sys.argv[2] == 'getenv':
+    if data['state'] == 'Booting':
+        Path('premature').touch()
+        sys.exit(1)
     if Path('fault').exists():
         Path('fault').unlink()
         sys.exit(1)
@@ -40,7 +48,8 @@ elif sys.argv[2] == 'getenv':
     print(data['tag'])
 elif sys.argv[2] == 'boot':
     assert data['state'] == 'Shutdown'
-    data.update(state='Booted', lastBootedAt='ours', tag=os.getenv('SIMCTL_CHILD_REVIEW_BOOT_ID', ''))
+    state = 'Booting' if Path('slow').exists() else 'Booted'
+    data.update(state=state, lastBootedAt='ours', tag=os.getenv('SIMCTL_CHILD_REVIEW_BOOT_ID', ''))
     p.write_text(json.dumps(data))
     Path('started').touch()
     if Path('boot-fault').exists():
@@ -207,6 +216,13 @@ class SimulatorOwnership(unittest.TestCase):
         self.assertIn('getenv', err)
         self.reclaim()
         self.assertEqual((self.root / 'stopped').read_text(), 'ours')
+
+    def test_booting_with_timestamp_is_not_ready(self):
+        (self.root / 'slow').touch()
+        entry = self.take(None)
+        self.assertTrue((self.root / 'observed').exists())
+        self.assertFalse((self.root / 'premature').exists())
+        self.assertEqual(entry['boot'][-1], 'ours')
 
     def test_success(self):
         entry = self.take(None)

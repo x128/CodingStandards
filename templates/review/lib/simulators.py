@@ -464,7 +464,10 @@ def boot_ios(key, until, run, reservation=None):
         require_current(until, run)
         sp.run(["xcrun", "simctl", "boot", key], timeout=45, check=True, env=env)
     for _ in range(10):
-        expected = ios_identity(inventory()[key], tag)
+        require_current(until, run)
+        device = inventory()[key]
+        # A boot timestamp can appear before the simulator accepts commands.
+        expected = ios_identity(device, tag=tag) if device[1]["state"] == "Booted" else None
         if expected:
             if reservation:
                 # The watcher must verify both fields again, even if getenv now fails.
@@ -473,6 +476,7 @@ def boot_ios(key, until, run, reservation=None):
                 save(registry, reservation)
             if boot_tag(key) != tag:
                 raise LeaseEnded(f"{key}: simulator restarted during boot, left untouched")
+            require_current(until, run)
             return expected
         time.sleep(0.25)
     raise ValueError(f"{key}: cannot verify the simulator launch")
