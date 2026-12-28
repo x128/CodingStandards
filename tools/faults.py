@@ -123,7 +123,7 @@ FAULTS = {
         '  return 0\n  [ -f "$answers" ] || \\\n'),
     "a documented Python option disappears": (
         "the texts name what is there", "permissions.py",
-        'parser.add_argument("--install",', 'parser.add_argument("--renamed-install",'),
+        '.add_argument("--install",', '.add_argument("--renamed-install",'),
     "a text for agents names an option the script takes no more": (
         "the texts name what is there", "publish.sh",
         '    --check)     MODE=check; shift ;;', '    --look)      MODE=check; shift ;;'),
