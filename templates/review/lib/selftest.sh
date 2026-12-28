@@ -6089,7 +6089,14 @@ manual_case() (
   jq '.items[0].id="TC-004 (tablet)"' .review/runs/b/qa.json >next
   mv next .review/runs/b/qa.json
   task_for_review task | jq -e --slurpfile original task '. == $original[0]' >/dev/null
-  jq '.items[0].id="TC-004"' .review/runs/b/qa.json >next
+  # Only two current platforms are ambiguous. A pass on old work has no vote.
+  jq '.items[0].id="TC-004 on Android" | .work="old"' .review/runs/b/qa.json >next
+  mv next .review/runs/b/qa.json
+  jq '.time=22 | .work="new"' "$folder/qa.json" >next
+  mv next "$folder/qa.json"
+  criteria_verified task
+  task_for_review task | jq -e '.exit_criteria[0].verified_by == "regression: TC-004 (tablet)"' >/dev/null
+  jq '.work="new"' .review/runs/b/qa.json >next
   mv next .review/runs/b/qa.json
   code=0
   (criteria_verified task) || code=$?

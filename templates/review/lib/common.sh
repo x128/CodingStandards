@@ -3404,13 +3404,14 @@ task_for_review() {
         (.verified_by | capture($pattern)) as $ref
         | (($ref.suffix // "") | sub("\\s+$"; "")) as $suffix
         | [$waiting[] | select(if $suffix != "" then .id == ($ref.id + $suffix)
-                               else .id | of_case($ref.id) end)] as $items
+                               else .id | of_case($ref.id) end)] as $matches
+        | ($matches | map(select(.current))) as $items
         | if ($suffix | test("^(?:\\s*\\([^()]*\\)|(?: on |:\\s*)[^,;\\s]+)?(?:\\s*[,;]\\s*" + $id + ")+$")) then
             .text = ((.text // "") + " (" + .verified_by + ")") | .verified_by = ""
-          elif $suffix != "" and $items == [] then .
-          elif ($items | length) == 1 and $items[0].current and $items[0].verdict == "pass"
+          elif $suffix != "" and $matches == [] then .
+          elif ($items | length) == 1 and $items[0].verdict == "pass"
           then .
-          elif ($items | length) == 1 and $items[0].current
+          elif ($items | length) == 1
              and $items[0].verdict == "regression"
              and ([$items[0].reason,$items[0].check] | all(.[]; type == "string" and test("\\S")))
           then .verified_by = ("regression: " + $items[0].id)
