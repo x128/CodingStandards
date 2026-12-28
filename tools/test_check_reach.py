@@ -72,9 +72,15 @@ class Repeat(unittest.TestCase):
             name = ways["STOP_WAY"]
             command = [sys.executable, str(script), "--standards", str(CHECK.parents[1]),
                        "--shell-probe", name]
+            script.write_text(SOURCE[:start] + '        assert isinstance(text, str)\n' + SOURCE[start:])
+            self.assertEqual(ways["run_candidate"](command, [name]), 0)
             for replacement in ("", moved):
                 script.write_text(SOURCE[:start] + SOURCE[end:tail] + replacement + "\n" + SOURCE[tail:])
                 self.assertEqual(ways["run_candidate"](command, [name]), 1)
+
+            script.write_text(SOURCE[:start] + '        if name == "autotests.sh":\n            continue\n'
+                              + SOURCE[start:])
+            self.assertEqual(ways["run_candidate"](command, [name]), 1)
 
     def test_deferred_callback_is_not_a_pass(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -321,6 +327,12 @@ if __name__ == "__main__": main()
             new = change(old)
             self.assertIsNone(self.plan(old, new))
             self.assertIsNone(self.plan(new, old))
+
+    def test_omitted_global_writer_can_affect_changed_reader(self):
+        old = SOURCE.replace("def no_review(world):", "def no_review(world):\n    global flag\n    flag = True")
+        new = old.replace("def failed_qa(world):", "def failed_qa(world):\n    if flag: raise Broken('flag')")
+        self.assertIsNone(self.plan(old, new))
+        self.assertIsNone(self.plan(new, old))
 
     def test_one_result_cannot_stand_in_for_another_operation(self):
         with tempfile.TemporaryDirectory() as tmp:

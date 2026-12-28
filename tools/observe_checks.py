@@ -129,11 +129,14 @@ def observe(script, arguments, receipt):
 
     def source_guards(fn):
         # A check inside a loop applies separately to every matching file.
-        found = Counter()
+        found, exits = Counter(), []
 
         def walk(node, scope):
+            # A new early exit can bypass an unchanged assertion after the read.
+            if isinstance(node, (ast.Break, ast.Continue, ast.Return)):
+                exits.append((scope, ast.dump(node)))
             if isinstance(node, (ast.Assert, ast.Raise)):
-                found[scope, ast.dump(node)] += 1
+                found[scope, tuple(exits), ast.dump(node)] += 1
             if isinstance(node, (ast.If, ast.For, ast.While)):
                 condition = node.iter if isinstance(node, ast.For) else node.test
                 for field in ("body", "orelse"):

@@ -63,6 +63,8 @@ def changed_ways(previous, candidate, ways):
                     and isinstance(node.args[1], ast.Constant)
                     and node.args[1].value in {"attr", "SHELL_PROBES"}}
         for node in ast.walk(module):
+            if isinstance(node, (ast.Global, ast.Nonlocal)):
+                return None
             # Implicit module bindings can expose mutable state shared by all cases.
             if isinstance(node, ast.Name) and node.id.startswith("__") and node.id not in {
                     "__name__", "__file__", "__doc__"}:
@@ -288,8 +290,6 @@ def changed_ways(previous, candidate, ways):
                      and isinstance(call.func.value, ast.Name) and call.func.value.id in flat}
             for node in ast.walk(body):
                 if isinstance(node, ast.Name) and node.id in globals_read and node not in reads:
-                    return None
-                if isinstance(node, (ast.Global, ast.Nonlocal)):
                     return None
                 if isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(node.ctx, (ast.Store, ast.Del)):
                     return None
