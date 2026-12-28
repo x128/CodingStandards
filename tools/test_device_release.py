@@ -52,9 +52,9 @@ class Release(unittest.TestCase):
         record = s.home / "android.booted.test"
         gate = s.home / "android.lock"
         gate.mkdir()
-        lease = dict(pid=123, pid_started="then", since=1)
+        lease = dict(pid=123, pid_started="then", since=1, session="mine")
         owner = dict(root=s.root, checkout=s.checkout_identity())
-        s.save(gate / "holder", dict(**owner, **lease, session="mine", kind="agent", until=20))
+        s.save(gate / "holder", dict(**owner, **lease, kind="agent", until=20))
         s.save(record, dict(**owner, lease=lease, devices=[a,b], proof={a:"a",b:"b"}))
         s.android_launch = Mock(side_effect=[subprocess.CalledProcessError(1, "adb"), "b"])
         def release():
