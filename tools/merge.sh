@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
 #
 # merge.sh — merges a change of these standards and closes its issue, so that neither is left to
 # memory: a merged issue that stays open is taken for work, and one closed by hand loses its
@@ -12,6 +12,10 @@
 # Optional early integration only: tools/merge.sh --check-merge <commit> <result.md>
 # Exit: 0 — merged and closed; 1 — not merged, or merged and the issue still open, and why
 
+unset BASH_ENV ENV CDPATH
+local_names="$(git rev-parse --local-env-vars)" || exit 1
+while IFS= read -r name; do unset "$name"; done <<<"$local_names"
+export GIT_NO_REPLACE_OBJECTS=1
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 stop() { echo "$1" >&2; exit 1; }
@@ -60,14 +64,22 @@ git merge-base --is-ancestor "$base" "$head" \
   || stop "NOT MERGED — the base branch moved: take it into the branch, then run this again"
 [ -f "$(cd "$(git rev-parse --git-common-dir)" && pwd)/unseen/$(git rev-parse "$head^{tree}")" ] \
   || stop "NOT MERGED — this change has not passed tools/evals/unseen.py <issue.md>"
-mkdir "$work/change" "$work/base" && git archive "$head" | tar -x -C "$work/change" \
-  && git archive "$base" | tar -x -C "$work/base" || stop "NOT MERGED — the change was not copied"
+mkdir "$work/change" "$work/base" && PYTHONPATH=tools python3 -B - "$head" "$base" "$work" <<'PYTHON' || stop "NOT MERGED — the change was not copied"
+from pathlib import Path
+import sys
+import stack
+
+head, base, work = sys.argv[1:]
+stack.unpack(head, Path(work) / "change")
+stack.unpack(base, Path(work) / "base")
+PYTHON
 if [ -f tools/faults.py ]; then
   python3 -B tools/preflight.py "$work/change" || stop "NOT MERGED — correct the source errors above"
 fi
-key="$(tools/scripts-key.sh "$work/change")" || stop "NOT MERGED — cannot identify change"
-original="$(tools/scripts-key.sh "$work/base")" || stop "NOT MERGED — cannot identify base"
-if [ "$key" != "$original" ]; then
+key="$(tools/scripts-key.sh "$work/change")" && [ -n "$key" ] \
+  || stop "NOT MERGED — cannot identify change"
+# A repair can remove a broken input. Require its own pass if the base cannot be compared.
+if ! original="$(tools/scripts-key.sh "$work/base")" || [ "$key" != "$original" ]; then
   pass="$(cd "$(git rev-parse --git-common-dir)" && pwd)/selftest/$key" || exit 1
   expected="$(python3 -B tools/selftest_context.py "$key")" && [ -n "$expected" ] \
     && grep -Fqx "$expected" "$pass" 2>/dev/null \
