@@ -139,6 +139,17 @@ def verify_reservation(key, entry):
         raise LeaseEnded(f"{key}: reservation changed during device discovery")
 
 
+class CapacityBusy(ValueError):
+    pass
+
+
+def slot_limit():
+    slots = int(os.environ.get("REVIEW_IOS_SLOTS", "2"))
+    if slots < 1:
+        raise ValueError("REVIEW_IOS_SLOTS must be positive")
+    return slots
+
+
 def has_capacity(inventory, entries, slots, mine=None):
     running, reserved = occupancy(inventory, entries)
     return mine in running or len(running | (reserved - {mine})) < slots
@@ -518,9 +529,7 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
                 and 1 <= int(minutes) <= 1440):
             raise ValueError("expected an iOS model identifier, runtime identifier and 1–1440 minutes")
         owners = [e["owner"] for e in entries.values() if "owner" in e]
-        slots = int(os.environ.get("REVIEW_IOS_SLOTS", "2"))
-        if slots < 1:
-            raise ValueError("REVIEW_IOS_SLOTS must be positive")
+        slots = slot_limit()
         if owners:
             ensure_watcher()
         if any(e.get("owner") == root and e.get("run") != run for e in entries.values()):
@@ -742,9 +751,13 @@ def android_launch(key):
 
 def launch(platform, key, avd, until, run, prepare):
     if platform == "ios":
-        item = device_inventory(key).get(key)
-        if not item or item[1]["state"] != "Shutdown":
+        raw = device_inventory(key, all_devices=True)
+        item = raw.get(key)
+        if not item or not item[1].get("isAvailable") or item[1]["state"] != "Shutdown":
             raise ValueError("simulator must be stopped before this check boots it")
+        entries = json.loads(registry.read_text()) if registry.exists() else {}
+        if not has_capacity(raw, entries, slot_limit()):
+            raise CapacityBusy(f"ios: no free slot to boot {key}")
         return boot_ios(key, until, run, tag=prepare())
     port = key.removeprefix("emulator-")
     if not (5554 <= int(port) <= 5682 and int(port) % 2 == 0 and re.fullmatch(r"[\w.-]+", avd)):
@@ -1063,7 +1076,7 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
                         or Path(held["root"]).resolve() != Path(root)
                         or held["until"] <= time.time()):
                     raise ValueError("a current platform hold is required")
-                lease = {k: held.get(k) for k in ("pid", "pid_started", "since")}
+                lease = {k: held.get(k) for k in ("pid", "pid_started", "since", "session")}
             elif locking == "off":
                 # Even without a platform hold, a launch belongs to one session or run
                 # in this checkout. A replacement at the same path cannot inherit it.
@@ -1110,7 +1123,7 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
                         and stopped_launches(platform, previous["devices"])):
                     continue
                 if (action == "boot" and locking == "platform" and isinstance(old, dict)
-                        and set(old) == {"pid", "pid_started", "since"} and old != lease
+                        and set(old) - {"session"} == {"pid", "pid_started", "since"} and old != lease
                         and stopped_launches(platform, previous["devices"])):
                     path.unlink()
                     continue
@@ -1216,7 +1229,7 @@ def exclusive(platform, record, mode):
                 return 3
             raise ValueError("this launch belongs to another checkout")
         if data["root"] != owner or data.get("lease") != (inherited or {
-                k: initial.get(k) for k in ("pid", "pid_started", "since")}):
+                k: initial.get(k) for k in ("pid", "pid_started", "since", "session")}):
             return 3
         explicit = mode in ("now", "finish")
         until = json.loads(path.read_text())["until"] if explicit else None
@@ -1332,5 +1345,8 @@ def main(action, *args):
 if __name__ == "__main__":
     try:
         sys.exit(main(*sys.argv[2:]))
+    except CapacityBusy as error:
+        print(error, file=sys.stderr)
+        sys.exit(75)
     except (ValueError, KeyError, OSError, sp.SubprocessError) as error:
         sys.exit(f"simulator check: {error}")
