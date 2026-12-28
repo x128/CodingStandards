@@ -1,6 +1,7 @@
 """Fault checks report as completed, but the final list stays reproducible."""
 import importlib.util
 from pathlib import Path
+import sys
 import tempfile
 import threading
 import unittest
@@ -37,7 +38,7 @@ class Progress(unittest.TestCase):
             name = args[args.index("--only") + 1]
             calls.append(name)
             if broken:
-                raise OSError("no process")
+                raise FileNotFoundError(2, "no process", "missing-tool")
             if name == "slow":
                 self.assertTrue(reported.wait(3), "fast result still hidden")
             if name == "slow" or fast_failure:
@@ -78,7 +79,7 @@ class Progress(unittest.TestCase):
 
         def run(args, *unused):
             if "fast" in args:
-                raise OSError("no process")
+                raise FileNotFoundError(2, "no process", "missing-tool")
             self.assertTrue(announced.wait(3))
             return 1
 
@@ -94,6 +95,8 @@ class Progress(unittest.TestCase):
                 self.probes(["slow", "fast"])
         self.assertEqual(len(output), 2)
         self.assertIn("fast", output[0])
+        self.assertIn("missing-tool", output[0])
+        self.assertIn("FileNotFoundError", output[0])
         self.assertIn("not seen on: slow", output[1])
 
     def test_multiple_exceptions_propagate_in_original_order(self):
@@ -147,8 +150,8 @@ class Progress(unittest.TestCase):
         self.assertIs(caught.exception, error)
         self.assertCountEqual(calls, ["early", "late", "ok"])
         self.assertFalse(any(folder.exists() for folder in folders))
-        self.assertCountEqual(output, ["ok    files", "FAIL  late", "ok    ok",
-                                        "FAIL  check raised OSError: early — cannot read fixture"])
+        self.assertCountEqual(output, ["ok    files", "FAIL  late", "ok    ok", "\nlate\n  failed",
+                                        "FAIL  check raised: early — OSError('cannot read fixture')"])
 
     def test_ordinary_errors_after_success_and_failure(self):
         reported = threading.Event()
@@ -161,7 +164,7 @@ class Progress(unittest.TestCase):
             if name in ("error1", "error2"):
                 self.assertTrue(reported.wait(3))
                 raise first if name == "error1" else second
-            return [(name, "failed", "")] if name == "missed" else []
+            return [(name, "failed", ["first log", "second log"])] if name == "missed" else []
 
         def report(line, *, flush):
             self.assertTrue(flush)
@@ -174,13 +177,23 @@ class Progress(unittest.TestCase):
                 patch.object(ways, "halved", return_value=[]), patch.object(ways, "try_way", run), \
                 patch.object(ways, "WAYS", dict.fromkeys(names)), patch("builtins.print", report):
             with self.assertRaises(ValueError) as caught:
-                ways.try_all("fixture")
+                with patch.object(sys, "argv", ["checker", "--ful"]):
+                    ways.try_all("fixture")
         self.assertIs(caught.exception, first)
         self.assertCountEqual(calls, names)
         self.assertFalse(any(folder.exists() for folder in folders))
         self.assertCountEqual(output, ["ok    files", "ok    ready", "FAIL  missed",
-                                       "FAIL  check raised ValueError: error1 — first",
-                                       "FAIL  check raised OSError: error2 — second"])
+                                       "\nmissed\n  failed", "    first log\n    second log",
+                                       "FAIL  check raised: error1 — ValueError('first')",
+                                       "FAIL  check raised: error2 — OSError('second')"])
+
+    def test_observed_selection(self):
+        check = Path(ways.__file__).resolve()
+        name = "one source of names"
+        for flags in ([], ["--full"]):
+            command = [sys.executable, str(check), "--standards", str(check.parents[1]),
+                       *flags, "--only", name]
+            self.assertEqual(ways.run_candidate(command, [name]), 0)
 
     def test_no_matching_ordinary_scenarios(self):
         with patch.object(ways, "WAYS", {}), patch.object(ways, "try_way") as run, \

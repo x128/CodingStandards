@@ -1295,14 +1295,24 @@ def completed(pool, names, run, history, phase, priority=()):
         except Exception as error:
             errors[name] = error
             retry_hint(history, phase, name, True)
-            detail = " ".join(str(error).splitlines())[:300]
-            print(f"FAIL  check raised {type(error).__name__}: {name} — {detail}", flush=True)
+            message = repr(error)
+            if isinstance(error, OSError) and error.filename:
+                message = f"{type(error).__name__}: {error}"
+            detail = " ".join(message.splitlines())[:300]
+            print(f"FAIL  check raised: {name} — {detail}", flush=True)
         else:
             retry_hint(history, phase, name, bool(result))
             yield name, result
     if errors:
         # Retry priority changes the schedule, never the first error reported to the caller.
         raise next(errors[name] for name in names if name in errors)
+
+
+def report_failures(found, full):
+    for what, why, log in found:
+        print(f"\n{what}\n  {why}", flush=True)
+        if full:
+            print("\n".join("    " + line for line in "\n".join(log).splitlines()), flush=True)
 
 
 def try_all(standards, only=None, quick=False, progress=None, history=None):
@@ -1331,9 +1341,13 @@ def try_all(standards, only=None, quick=False, progress=None, history=None):
             names = [name for name in ("files", *WAYS) if only is None or name in only]
             priority = set(os.environ.get("STANDARDS_RETRY_FIRST", "").splitlines())
             found = []
-            for name, result in completed(pool, names, scenario, history, "base checker", priority):
-                print(f"{'ok  ' if not result else 'FAIL'}  {name}", flush=True)
-                found += result
+            try:
+                for name, result in completed(pool, names, scenario, history, "base checker", priority):
+                    print(f"{'ok  ' if not result else 'FAIL'}  {name}", flush=True)
+                    found += result
+            except Exception:
+                report_failures(found, log_options().parse_known_args()[0].full)
+                raise
             return found
     finally:
         shutil.rmtree(folder, ignore_errors=True)
@@ -1766,11 +1780,17 @@ def gate(change, result="", progress=None, fault_cache=None):
     return against
 
 
+def log_options():
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--full", action="store_true")
+    return parser
+
+
 def main():
-    parser = argparse.ArgumentParser(usage=__doc__.split("Usage: ")[1].split("Exit:")[0])
+    parser = argparse.ArgumentParser(parents=[log_options()],
+                                     usage=__doc__.split("Usage: ")[1].split("Exit:")[0])
     parser.add_argument("--standards", default=os.path.dirname(HERE))
     parser.add_argument("--only", action="append")
-    parser.add_argument("--full", action="store_true")
     parser.add_argument("--quick", action="store_true")
     parser.add_argument("--prove", action="store_true")
     parser.add_argument("--gate")
@@ -1802,10 +1822,7 @@ def main():
         if name != "files" and name not in WAYS:
             sys.exit(f"no such way: {name}; there are: files, {', '.join(WAYS)}")
     found = try_all(standards, options.only, options.quick)
-    for what, why, log in found:
-        print(f"\n{what}\n  {why}")
-        if options.full:
-            print("\n".join("    " + line for line in "\n".join(log).splitlines()))
+    report_failures(found, options.full)
     sys.exit(1 if found else 0)
 
 
