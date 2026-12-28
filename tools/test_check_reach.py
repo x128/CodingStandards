@@ -156,6 +156,24 @@ WAYS = {"first": no_review, "second": failed_qa}
                               'def failed_qa(world):\n    print("checked", flush=True)')
             self.assertIsNone(self.plan(old, new))
 
+    def test_source_checks_need_no_project(self):
+        check = ways["try_way"]
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+                check.__globals__, World=lambda *_: self.fail("unexpected project setup")):
+            root = Path(tmp)
+            lib = root / "templates/review/lib"
+            lib.mkdir(parents=True)
+            (root / "update.sh").write_text('\n. "$LIB_DIR/common.sh"\nnames_next_step\n')
+            (root / "AGENTS.md").write_text("See `update.sh`")
+            for name in ways["SHELL_PROBES"] | ways["TEXT_PROBES"]:
+                self.assertEqual(check(tmp, tmp, name), [])
+            (lib / "bad.sh").write_text("git diff --name-only\n")
+            (root / "AGENTS.md").write_text("Run `missing.sh`")
+            for name in ways["SHELL_PROBES"] | ways["TEXT_PROBES"]:
+                failure, = check(tmp, tmp, name)
+                self.assertEqual(failure[0], name)
+                self.assertIn("missing.sh" if name in ways["TEXT_PROBES"] else "bad.sh", failure[1])
+
     def test_real_source_checks_record_activity(self):
         for name in ways["SHELL_PROBES"] | ways["TEXT_PROBES"]:
             option = "--shell-probe" if name in ways["SHELL_PROBES"] else "--text-probe"

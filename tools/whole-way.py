@@ -1157,6 +1157,14 @@ WITH_EVERY_FILE = ("an update after a task", "a second landing", "two tasks", "t
 
 
 def try_way(standards, folder, name):
+    if name in SHELL_PROBES or name in TEXT_PROBES:
+        # The same source assertions run against clean and deliberately broken inputs.
+        try:
+            WAYS[name](SimpleNamespace(lib=os.path.join(standards, "templates/review/lib"),
+                                       project=os.path.dirname(standards)))
+            return []
+        except Broken as broken:
+            return [(name, str(broken), [])]
     root = tempfile.mkdtemp(dir=folder)
     if name in WITH_EVERY_FILE:
         world = files_way(standards, root, every_file(World(
@@ -1751,10 +1759,7 @@ def main():
     standards = os.path.abspath(options.standards)
     source_probe = options.shell_probe or options.text_probe
     if source_probe:
-        try:
-            WAYS[source_probe](SimpleNamespace(lib=os.path.join(standards, "templates/review/lib"),
-                                               project=os.path.dirname(standards)))
-        except Broken:
+        if try_way(standards, None, source_probe):
             print(f"FAIL  {source_probe}")
             sys.exit(1)
         sys.exit(0)
