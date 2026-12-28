@@ -12,6 +12,12 @@ from unittest.mock import patch, Mock
 LIB = Path(__file__).resolve().parents[1] / "templates/review/lib"
 
 
+def reservation_functions():
+    """Load the real helpers together so a missing dependency cannot mimic a refusal."""
+    import shlex
+    return 'source ' + shlex.quote(str(LIB / 'common.sh')) + ' || exit 99\n'
+
+
 def fake_driver():
     return Mock(SubprocessError=subprocess.SubprocessError, TimeoutExpired=subprocess.TimeoutExpired)
 
@@ -122,9 +128,7 @@ stop_held_group "$record" && hold_group android 456 &&
         subprocess.run(["bash", "-c", script], cwd=self.s.home, check=True)
 
     def test_missing_holder_does_not_remove_a_working_group(self):
-        source = (LIB / "common.sh").read_text()
-        start = source.index("hold_take_over() {")
-        script = source[start:source.index("\n}", start)+2] + """
+        script = reservation_functions() + """
 mkdir ios.lock
 touch ios.lock/group
 hold_holder() { return 1; }
@@ -883,12 +887,7 @@ release_platform || release_platform || exit 1
         subprocess.run(["bash", "-c", script], cwd=self.s.home, check=True)
 
     def test_release_checks_snapshot_and_preserves_a_replacement(self):
-        source = (LIB / "common.sh").read_text()
-        def function(name):
-            start = source.index(name + "() {")
-            return source[start:source.index("\n}", start)+2]
-        script = "\n".join(function(name) for name in (
-            "json_holds", "hold_holder", "hold_is_mine", "holder_is_mine", "held_group_done", "hold_release"))
+        script = reservation_functions()
         script += """
 HOLD_PROCESS_START=known HOLD_PLACE="$PWD" LIB_DIR=unused
 mkdir ios.lock
@@ -897,14 +896,17 @@ jq() {
     case "$*" in *inherited*) return 2 ;; esac
     command jq "$@"
 }
-python3() { return 1; }
+python3() {
+    if [ "$1" = unused/simulators.py ]; then release_driver "$@"; else command python3 "$@"; fi
+}
+release_driver() { return 1; }
 if hold_release ios || [ ! -f ios.lock/holder ]; then exit 1; fi
 unset -f jq
-python3() { echo '{"pid":-1}' >ios.lock/holder; }
+release_driver() { echo '{"pid":-1}' >ios.lock/holder; }
 if hold_release ios || [ ! -f ios.lock/holder ]; then exit 2; fi
 jq -e '.pid == -1' ios.lock/holder || exit 3
 jq -n --argjson pid "$$" '{pid:$pid,pid_started:"known"}' >ios.lock/holder
-python3() { exit 4; }
+release_driver() { exit 4; }
 hold_release ios && [ ! -e ios.lock ] && [ ! -e ios.lock.taking ]
 """
         subprocess.run(["bash", "-c", script], cwd=self.s.home, check=True)
@@ -948,28 +950,25 @@ hold_is_this_copys_check() { return 0; }
 json_holds() { jq -e "$1" >/dev/null; }
 record="android.booted.$(printf '%s' "$(pwd)" | cksum | cut -d ' ' -f 1)"
 jq -n --argjson left "$1" '{pid:42,pid_started:"then",since:1,session:"one",kind:"agent",until:(now+$left),
-    root:"fixture",checkout:[1],watched:{device:"boot"}}' >android.lock/holder
+    root:"fixture",checkout:["fixture/.git",1,2],watched:{device:"boot"}}' >android.lock/holder
 jq '.until' android.lock/holder >expected
 jq '{root,checkout,lease:{pid,pid_started,since,session},devices:["device"],proof:.watched}' android.lock/holder >"$record"
 hold_take android tests run 120 0
 jq -e --slurpfile deadline expected '.inherited.session == "one" and .shutdown_until == $deadline[0] and .until == .since+120 and .launches == {device:"boot"}' android.lock/holder
 """
-            source = (LIB / "common.sh").read_text()
-            start = source.index("hold_take() {")
-            subprocess.run(["bash", "-c", source[start:source.index("\n}", start)+2] + "\n" + script,
+            subprocess.run(["bash", "-c", reservation_functions() + "\n" + script,
                             "transfer", str(remaining)], cwd=self.s.home, check=True)
 
     def test_late_launch_prevents_empty_takeover(self):
-        source = (LIB / "common.sh").read_text()
-        start = source.index("hold_take_over() {")
         script = """
 hold_holder() { echo '{}'; }
 stop_held_group() { return 0; }
+hold_create() { mkdir "$@"; }
 mkdir() { command mkdir "$@" && echo '{"lease":{"pid":42}}' >record; }
 hold_take_over android android.lock '{}' own record && exit 1
-test -f android.lock/holder && test ! -d android.lock.taking
+test -f record && test -f android.lock/holder && test ! -d android.lock.taking
 """
-        subprocess.run(["bash", "-c", source[start:source.index("\n}", start)+2] + "\n" + script],
+        subprocess.run(["bash", "-c", reservation_functions() + "\n" + script],
                        cwd=self.s.home, check=True)
 
     def test_inherited_lease_cannot_authorize_successor_session(self):
@@ -2442,9 +2441,7 @@ test -f android.lock/holder && test ! -d android.lock.taking
         self.s.shutdown.assert_not_called()
 
     def test_first_waiter_after_late_exit_allows_watcher_to_wake(self):
-        source = (LIB / "common.sh").read_text()
-        start = source.index("hold_take_over() {")
-        fragment = source[start:source.index("\n}", start)+2]
+        fragment = reservation_functions()
         script = fragment + """
 HOLD_PLACE=$PWD
 holder='{"root":"/old","kind":"run","until":1,"inherited":{"pid":2}}'
