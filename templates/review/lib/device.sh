@@ -361,13 +361,14 @@ if [ "$COMMAND" = boot ] || [ "$COMMAND" = booted ] || [ "$COMMAND" = off ]; the
     echo "── $platform: this copy recorded no device as booted: nothing is switched off"
     exit 0
   fi
+  if [ "$COMMAND" = boot ]; then
+    # Keep the caller PID visible to the detached worker until the launch is recorded.
+    exec python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" manual boot "$platform" "$record" "$id" "$avd" "$E2E_LOCK"
+  fi
   if ! simulators manual "$COMMAND" "$platform" "$record" "$id" "$avd" "$E2E_LOCK"; then
     if [ "$platform" = ios ]; then ios_off_refused; fi
     turn loop "go on: it is not this run's device and is left as it is — whoever booted it switches it off"
     exit 1
-  fi
-  if [ "$COMMAND" = boot ] && held_here "$platform"; then
-    nohup python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" exclusive "$platform" "$record" watch </dev/null >/dev/null 2>&1 &
   fi
   if [ "$COMMAND" != off ]; then echo "── $platform: $id is recorded as booted by this copy"; fi
   exit 0

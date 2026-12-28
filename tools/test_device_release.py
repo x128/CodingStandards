@@ -42,7 +42,7 @@ class Release(unittest.TestCase):
             return {"tag": s.sp.Popen.call_args.args[0][-1].split("=")[1]}
         s.android_launch = identify
         with self.assertRaises(s.LeaseEnded):
-            s.launch("android", "emulator-5554", "Test", 20, None)
+            s.launch("android", "emulator-5554", "Test", 20, None, lambda: "a" * 32)
         child.terminate.assert_called_once()
         self.assertEqual(len(s.sp.run.call_args_list), 1)
 
