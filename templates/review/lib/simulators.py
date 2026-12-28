@@ -455,6 +455,26 @@ def boot_tag(key):
                            text=True, timeout=10).strip()
 
 
+def verify_run(key, run):
+    """Check each dispatch, including retries, without holding the scheduler during I/O."""
+    def current():
+        holder = json.loads((gate / "holder").read_text())
+        entry = json.loads(registry.read_text())[key]
+        if (not owns_run(run) or entry.get("run") != run or not same_checkout(entry)
+                or holder.get("kind") != "simulators" or not holder.get("token")
+                or entry.get("gate_token") != holder["token"] or entry.get("error")
+                or entry.get("descriptor") != descriptor_identity() or not entry.get("boot")):
+            raise LeaseEnded(f"{key}: test reservation changed")
+        require_current(min(entry["until"], holder["until"]), run)
+        return entry
+
+    entry = current()
+    device = inventory()[key]
+    if (device[1]["state"] != "Booted" or ios_identity(device) != entry["boot"]
+            or current() != entry):
+        raise LeaseEnded(f"{key}: reserved launch changed, skipping test")
+
+
 def boot_ios(key, until, run, reservation=None):
     tag = reservation[key]["starting"] if reservation else uuid.uuid4().hex
     env = dict(os.environ, SIMCTL_CHILD_REVIEW_BOOT_ID=tag)
@@ -608,7 +628,8 @@ def current_request(ticket):
 
 
 def checkout_identity(owner=root):
-    directory = Path(sp.check_output(["git", "rev-parse", "--absolute-git-dir"], cwd=owner, text=True).strip())
+    directory = Path(sp.check_output(["git", "rev-parse", "--absolute-git-dir"],
+                                     cwd=owner, text=True, timeout=10).strip())
     info = directory.stat()
     return [str(directory), info.st_dev, info.st_ino]
 
@@ -932,6 +953,9 @@ def main(action, *args):
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     if home.stat().st_uid != os.getuid() or home.stat().st_mode & 0o022:
         raise ValueError("device lock directory must be private")
+    if action == "verify-run":
+        verify_run(*args)
+        return 0
     if action == "launch-reserved":
         return launch_reserved(*args)
     if action == "request-id":

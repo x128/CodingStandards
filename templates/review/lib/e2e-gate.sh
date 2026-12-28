@@ -502,7 +502,10 @@ call_harness() {
       E2E_TESTS="$(cat "$RUN_DIR/tests.$platform")" || exit 1
       export E2E_TESTS
     fi
-    if [ "$platform" = ios ] && [ -n "$IOS_UDID" ]; then export E2E_IOS_UDID="$IOS_UDID"; fi
+    if [ "$platform" = ios ] && [ -n "$IOS_UDID" ]; then
+      python3 -B "$LIB_DIR/simulators.py" "$HOLD_PLACE" verify-run "$IOS_UDID" "${IOS_RUN##*/}" || exit 75
+      export E2E_IOS_UDID="$IOS_UDID"
+    fi
     exec "$HARNESS" "$platform" "$directory"
   ) </dev/null >"$RUN_DIR/e2e/$platform.log" 2>&1 &
   HARNESS_PID=$!

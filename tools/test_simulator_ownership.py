@@ -217,6 +217,54 @@ class SimulatorOwnership(unittest.TestCase):
         self.reclaim()
         self.assertEqual((self.root / 'stopped').read_text(), 'ours')
 
+    def dispatch_twice(self, action, expected):
+        (self.root / 'continue').touch()
+        harness = self.root / 'harness'
+        harness.write_text('#!/bin/sh\necho "$E2E_IOS_UDID" >> calls\nexit 75\n')
+        harness.chmod(0o700)
+        gate = (SCRIPT.parent / 'e2e-gate.sh').read_text()
+        start = gate.index('call_harness() {')
+        function = gate[start:gate.index('\n}', start) + 2]
+        script = function + """
+set -u
+LIB_DIR=$1 HOLD_PLACE=$2 RUN_DIR=$PWD PROJECT_ROOT=$PWD
+platform=ios HARNESS=$PWD/harness E2E_CHOSEN=false E2E_TIMEOUT=0 HELD=""
+mkdir -p e2e/ios
+IOS_RUN=$HOLD_PLACE/ios.run.synthetic
+exec 9<>"$IOS_RUN"
+python3 -c 'import fcntl, os; fcntl.flock(9, fcntl.LOCK_EX); os.lseek(9, 123, 0)' || exit 1
+REVIEW_RUN_LEASE=ios.run.synthetic python3 -B "$LIB_DIR/simulators.py" "$HOLD_PLACE" \
+    take "$3" "$4" 1 > "$IOS_RUN" || exit 1
+IOS_UDID=$(cat "$IOS_RUN")
+call_harness ios e2e/ios
+test "$exit_code" = 75 || exit 1
+if [ "$5" = expire ]; then
+    python3 -c 'import json, pathlib
+p = pathlib.Path("registry/ios.lock/holder")
+p.write_text(json.dumps(dict(json.loads(p.read_text()), until=0)))'
+elif [ "$5" = restart ]; then
+    python3 -c 'import json, pathlib
+p = pathlib.Path("state")
+p.write_text(json.dumps(dict(json.loads(p.read_text()), tag="peer")))'
+fi
+call_harness ios e2e/ios
+test "$exit_code" = 75
+"""
+        result = sp.run(['bash', '-c', script, 'test', SCRIPT.parent, self.home, MODEL, RUNTIME, action],
+                        cwd=self.root, env=self.env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / 'calls').read_text().splitlines(), [DEVICE] * expected)
+        self.assertFalse((self.root / 'stopped').exists())
+
+    def test_restart_between_attempts(self):
+        self.dispatch_twice('restart', 1)
+
+    def test_expired_holder_cannot_retry(self):
+        self.dispatch_twice('expire', 1)
+
+    def test_unchanged_launch_allows_retry(self):
+        self.dispatch_twice('unchanged', 2)
+
     def test_booting_with_timestamp_is_not_ready(self):
         (self.root / 'slow').touch()
         entry = self.take(None)
