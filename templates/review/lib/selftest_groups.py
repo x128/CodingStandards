@@ -127,7 +127,28 @@ def fingerprint(root, launcher, environment):
     return tree_key(root, sorted(root.iterdir()), shared, launcher, environment, worker_copy=True)
 
 
-def schedule(jobs, cache, fixtures=""):
+def retry_prefix(environment):
+    # The launcher names the suite by its input digest or, for a temporary
+    # cache, by the private copy. Direct callers may share a cache without either.
+    identity = os.environ.get("SELFTEST_PASS") or os.environ.get("SELFTEST_COPY")
+    if not identity:
+        identity = tree_key(ROOT, sorted(p for p in ROOT.iterdir() if p.name in INPUT_ROOTS))
+    return receipt(identity, environment) + "."
+
+
+def prepare_key(group, root, cache, environment):
+    incomplete = cache / (retry_prefix(environment) + group + ".unprepared")
+    try:
+        launcher = prepare(group, root)
+        key = fingerprint(root, launcher, environment)
+    except Exception:
+        incomplete.touch()
+        raise
+    incomplete.unlink(missing_ok=True)
+    return key
+
+
+def schedule(jobs, cache, fixtures="", environment="", parent=None, prepared=None):
     """Prioritize unfinished groups, then long runs. Estimate new groups at the median."""
     known = {}
     for group in jobs:
@@ -137,8 +158,26 @@ def schedule(jobs, cache, fixtures=""):
             continue
         if math.isfinite(duration) and duration > 0:
             known[group] = duration
-    pending = {group for group in jobs if any(
-        (cache / (group + suffix)).exists() for suffix in (".pending", ".unprepared"))}
+    prefix = retry_prefix(environment)
+    pending = {g for g in jobs if (cache / (prefix + g + ".unprepared")).exists()}
+    # A previous failure only promotes the same prepared inputs. Keep each
+    # snapshot for execution, including when a peer still owns the lock.
+    candidates = {p.stem.rsplit(".", 1)[0] for p in cache.glob("*.pending")}
+    for group in candidates.intersection(jobs) - pending:
+        try:
+            if parent is None or prepared is None:
+                with tempfile.TemporaryDirectory() as tmp:
+                    key = prepare_key(group, Path(tmp) / group, cache, environment)
+            else:
+                key = prepare_key(group, parent / group, cache, environment)
+                prepared[group] = key
+        except Exception as error:
+            if prepared is not None:
+                prepared[group] = error
+            pending.add(group)
+            continue
+        if (cache / f"{group}.{key}.pending").exists():
+            pending.add(group)
     typical = {}
     for retry in (True, False):
         times = [value for group, value in known.items() if (group in pending) == retry]
@@ -172,9 +211,9 @@ def remember_time(cache, group, seconds):
         print(f"Timing unavailable for {group}: {error}", file=sys.stderr)
 
 
-def run_groups(order, workers, parent, cache, environment, acquire):
+def run_groups(order, workers, parent, cache, environment, acquire, prepared=None):
     """Return busy jobs to the queue without occupying a worker or copying inputs again."""
-    ready = dict.fromkeys(order)
+    ready = {g: (prepared or {}).get(g) for g in order}
     guard = threading.Lock()
 
     def worker():
@@ -192,6 +231,8 @@ def run_groups(order, workers, parent, cache, environment, acquire):
                 STOP.wait(0.2)
                 continue
             try:
+                if isinstance(key, Exception):
+                    raise key
                 result = attempt(group, parent, cache, environment, key, acquire)
             except Exception as error:
                 print(f"FAIL  {group}: {error}", file=sys.stderr, flush=True)
@@ -229,16 +270,7 @@ def attempt(group, parent, cache, environment, key, acquire):
     """Return the input key on contention, otherwise the completed verdict."""
     root, work = parent / group, parent / (group + "-work")
     if key is None:
-        # A preparation failure precedes any input key. Keep it separate from
-        # incomplete executions, even when the next attempt finds a cached pass.
-        unprepared = cache / (group + ".unprepared")
-        try:
-            launcher = prepare(group, root)
-            key = fingerprint(root, launcher, environment)
-        except Exception:
-            unprepared.touch()
-            raise
-        unprepared.unlink(missing_ok=True)
+        key = prepare_key(group, root, cache, environment)
     record = cache / f"{group}-{key}"
     with record.with_suffix(".lock").open("a") as lock, ExitStack() as slots:
         if STOP.is_set():
@@ -247,7 +279,9 @@ def attempt(group, parent, cache, environment, key, acquire):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return key
+        interrupted = cache / f"{group}.{key}.pending"
         if record.is_file() and record.read_bytes() == key.encode():
+            interrupted.unlink(missing_ok=True)
             print(f"── {group}: identical inputs passed earlier", flush=True)
             return True
         # Only the process doing new work needs a shared slot.
@@ -255,7 +289,6 @@ def attempt(group, parent, cache, environment, key, acquire):
             return False
         print(f"── {group}: running", flush=True)
         started = time.monotonic()
-        interrupted = cache / (group + ".pending")
         interrupted.touch()
         work.mkdir()
         scratch = parent / (group + "-tmp")
@@ -305,12 +338,13 @@ def main():
     parts = pieces()[1]
     jobs = sections(parts)
     expected = set(jobs)
-    order = tuple(schedule(jobs, cache, parts["fixtures"]))
+    prepared = {}
+    order = tuple(schedule(jobs, cache, parts["fixtures"], group_environment, parent, prepared))
     if not expected or len(order) != len(expected) or set(order) != expected:
         print("FAIL  schedule must include each declared group exactly once", file=sys.stderr)
         return 1
     workers = runpy.run_path(str(ROOT / "tools/check_workers.py"))
-    if not run_groups(order, workers["capacity"](), parent, cache, group_environment, workers["worker"]):
+    if not run_groups(order, workers["capacity"](), parent, cache, group_environment, workers["worker"], prepared):
         return 1
     if target:
         path = Path(target)
