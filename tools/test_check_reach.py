@@ -766,13 +766,12 @@ class Resume(unittest.TestCase):
             def output(*args):
                 if args[1] == "status":
                     return "dirty" if dirty else ""
-                if args[1] == "rev-parse":
-                    return "." if args[-1] == "--git-common-dir" else args[-1]
+                if "rev-parse" in args:
+                    return "." if args[-1] == "--git-common-dir" else args[-1].removesuffix("^{commit}")
+                self.assertEqual(args[-1], "--version")
                 return "version"
 
             def launch(command, **kwargs):
-                if command[0] == "tar":
-                    return
                 folder = command[command.index("--progress") + 1]
                 attempts.append(folder)
                 folder.mkdir(exist_ok=True)
@@ -786,7 +785,7 @@ class Resume(unittest.TestCase):
 
             with patch.object(stack, "ROOT", root), patch.object(stack, "output", output), \
                     patch("platform.platform", return_value="test"), \
-                    patch("subprocess.check_output", return_value=b""), \
+                    patch.object(stack, "unpack") as unpack, \
                     patch("subprocess.run", side_effect=launch):
                 with self.assertRaises(InterruptedError):
                     stack.gate("tip", report)
@@ -802,6 +801,8 @@ class Resume(unittest.TestCase):
                 stack.gate("other", report)
                 with patch.dict(os.environ, LANG="synthetic-locale"), self.assertRaises(SystemExit):
                     stack.gate("other", report)
+                self.assertEqual([call.args[0] for call in unpack.call_args_list],
+                                 ["tip", "tip", "other", "other", "other"])
                 self.assertEqual(len(set(attempts)), 4)
                 self.assertFalse(attempts[-1].exists())
                 self.assertEqual({p.name for p in root.glob("stack-gates/faults-*/*")},
