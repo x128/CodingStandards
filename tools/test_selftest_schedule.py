@@ -22,6 +22,35 @@ class Schedule(unittest.TestCase):
         self.cache = Path(tmp.name)
         self.acquire = lambda _: nullcontext(True)
 
+    def test_only_a_complete_schedule_can_publish_a_pass(self):
+        def exercise(order, success=True):
+            target = self.cache / "receipt"
+            target.unlink(missing_ok=True)
+            jobs = {"one": "a", "two": "b"}
+            def plan(items, *_):
+                items.pop("two")  # The scheduler must not redefine the expected set.
+                return order
+
+            with patch.dict(runner["main"].__globals__, ROOT=self.cache, schedule=plan,
+                            pieces=lambda: ("", {"fixtures": ""}), sections=lambda _: jobs), \
+                    patch.dict("os.environ", SELFTEST_COPY=str(self.cache),
+                               SELFTEST_PASS=str(target)), patch("sys.argv", ["test", str(self.cache)]), \
+                    patch("signal.signal"), patch.object(runner["selftest_context"], "contexts",
+                                                         return_value=("receipt-env", "worker-env")), \
+                    patch.object(runpy, "run_path", return_value={"capacity": lambda: 1,
+                                                                  "worker": self.acquire}), \
+                    patch.dict(runner["main"].__globals__, attempt=lambda *args: success):
+                result = runner["main"]()
+            self.assertEqual(target.exists(), result == 0)
+            return result
+
+        for order in ([], ["one"], ["one", "one"], ["one", "two", "one"], ["one", "other"]):
+            with self.subTest(order=order):
+                self.assertNotEqual(exercise(order), 0)
+        for order in (["one", "two"], ["two", "one"]):
+            self.assertEqual(exercise(order), 0)
+            self.assertNotEqual(exercise(order, False), 0)
+
     def test_schedule(self):
         jobs = {"short": "a", "new": "bb", "long": "ccc", "retry": "d"}
         def order():
