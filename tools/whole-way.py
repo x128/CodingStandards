@@ -1306,6 +1306,16 @@ def shell_inputs(standards, way):
     return tuple((str(path.relative_to(standards)), path.read_bytes()) for path in paths)
 
 
+def failed_controls(progress, phase, command, names):
+    """Reuse a full pass. On failure retain only individually confirmed controls."""
+    passed = set()
+    def execute():
+        return run_candidate(command, names, passed_controls=passed)
+    if checked(progress, phase, names, execute, 0):
+        return set(names) - passed
+    return set()
+
+
 def prove(standards, faults, check=os.path.abspath(__file__), progress=None, phase="faults",
           shared=None, changed_probes=(), clean_ways=()):
     """The faults that this copy of the check does not see when they are put back."""
@@ -1314,13 +1324,14 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
     # by scenario, even when several mutations exercise the same one.
     needed = sorted({fault[0] for fault in faults.values()} - SHELL_PROBES - TEXT_PROBES
                     - set(clean_ways))
+    blocked = set()
     if needed:
         command = [sys.executable, check, "--standards", standards]
         for way in needed:
             command.extend(["--only", way])
-        if checked(progress, phase + " clean", needed, lambda: run_candidate(command, needed), 0):
-            print("Clean scenarios failed before mutation testing", flush=True)
-            return list(faults)
+        blocked = failed_controls(progress, phase + " clean", command, needed)
+        if blocked:
+            print("No passing control for: " + ", ".join(sorted(blocked)), flush=True)
     folder = os.path.realpath(tempfile.mkdtemp(prefix="whole-way-faults-"))
 
     workers = check_workers()
@@ -1336,6 +1347,8 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
                 sources[way] = reference_inputs(standards)
 
     def unseen(name):
+        if faults[name][0] in blocked:
+            return "no passing control for this probe"
         def execute():
             with workers["worker"]() as slot:
                 return probe(name, slot.fileno())
@@ -1430,7 +1443,7 @@ def changed_ways(previous, candidate, ways):
     return planner["changed_ways"](previous, candidate, ways)
 
 
-def run_candidate(command, expected, probe_fd=None, target="", control=""):
+def run_candidate(command, expected, probe_fd=None, target="", control="", *, passed_controls=None):
     """The base counts actual completed callbacks, independently of printed lines."""
     with tempfile.TemporaryDirectory() as tmp:
         receipt = Path(tmp, "completed.json")
@@ -1449,6 +1462,12 @@ def run_candidate(command, expected, probe_fd=None, target="", control=""):
             # A stop can be detected inside the callback or by the runner's postcondition.
             return int(result.returncode != 1 or bool(completed) or failures != expected
                        or f"FAIL  {expected[0]}\n" not in result.stdout)
+        # A reported scenario failure is different from a broken observer.
+        # Only a complete partition of this batch identifies usable controls.
+        if (passed_controls is not None and result.returncode == 1 and failures
+                and sorted(completed + failures) == sorted(expected)):
+            passed_controls.update(completed)
+            return 1
         if result.returncode or failures or completed != sorted(expected):
             print("Incomplete, failed or duplicate scenario results", flush=True)
             return 1
@@ -1484,7 +1503,9 @@ def gate(change, result="", progress=None, fault_cache=None):
     its_faults = load(os.path.join(change, "tools/faults.py"), "its").FAULTS
     its_check = os.path.join(change, "tools/whole-way.py")
     print("── the ways, by the check as it was", flush=True)
-    against += [f"{what}: {why}" for what, why, _ in try_all(change, None, False, progress)]
+    failures = try_all(change, None, False, progress)
+    failed = {name for name, _, _ in failures}
+    against += [f"{what}: {why}" for what, why, _ in failures]
     def unchanged(name):
         return (os.path.isfile(os.path.join(here, name))
                 and os.path.isfile(os.path.join(change, name)) and same(here, change, name))
@@ -1500,10 +1521,10 @@ def gate(change, result="", progress=None, fault_cache=None):
     repeat = None
     if checker_changed:
         new = load(its_check, "new")
-        gone = [name for mine, its in ((WAYS, new.WAYS), (ACTS, new.ACTS), (NAMES, new.NAMES))
+        gone_callbacks = [name for mine, its in ((WAYS, new.WAYS), (ACTS, new.ACTS), (NAMES, new.NAMES))
                 for name in mine if name not in its]
-        if gone:
-            against.append("the check tries less than before: " + ", ".join(gone))
+        if gone_callbacks:
+            against.append("the check tries less than before: " + ", ".join(gone_callbacks))
         print("── the ways, by the changed check", flush=True)
         if not against and runner_same:
             repeat = changed_ways(os.path.join(HERE, "whole-way.py"), its_check, WAYS)
@@ -1513,17 +1534,20 @@ def gate(change, result="", progress=None, fault_cache=None):
         for name in repeat or ():
             command.extend(["--only", name])
         expected = repeat or ["files", *new.WAYS]
-        if checked(progress, "candidate checker", expected, lambda: run_candidate(command, expected), 0):
-            against.append("the changed check does not pass its own standards")
+        failed = failed_controls(progress, "candidate checker", command, expected)
+        if failed:
+            against.append("the changed check does not pass its own standards: " + ", ".join(sorted(failed)))
     # A fault goes only with its script.
     if gone := sorted(name for name in set(faults) - set(its_faults) if os.path.exists(
             os.path.join(change, "templates/review/lib", faults[name][1]))):
         diagnostics.append("faults are no longer looked for: " + ", ".join(gone))
-    if against:
-        # Faults need a passing control. Keep the independent static findings.
-        return diagnostics + against
-    against = diagnostics
+    # Do not credit an unattributed failure or a failed batch with no
+    # confirmed controls. Other failures remain in the final verdict.
     clean = {"files", *(new.WAYS if checker_changed else WAYS)}
+    if failed - clean or (checker_changed and (gone_callbacks or failed == set(expected))):
+        return diagnostics + against
+    against = diagnostics + against
+    clean -= failed
     # Even a fault-only edit must still catch the old mutation. An unchanged checker
     # already tries identical mutations on the candidate below.
     same_shell = {way for way in SHELL_PROBES if (old := shell_inputs(here, way)) is not None
@@ -1541,6 +1565,12 @@ def gate(change, result="", progress=None, fault_cache=None):
         or (fault[0] in SHELL_PROBES and fault[0] not in same_shell)
         or (fault[0] in TEXT_PROBES and not same_text)
         or (fault[0] not in SHELL_PROBES | TEXT_PROBES and not same_fixture)}
+    if failed:
+        # A failed control on this tree cannot detect a fault. It says
+        # nothing about the previous tree, which runs its own controls.
+        if same_fixture:
+            prior = {key: fault for key, fault in prior.items() if fault[0] not in failed}
+        its_faults = {key: fault for key, fault in its_faults.items() if fault[0] not in failed}
     if prior and verified_faults(fault_cache, old_key):
         print("Previous fixture passed these fault probes with this checker", flush=True)
         prior = {}

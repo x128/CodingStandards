@@ -377,6 +377,23 @@ if __name__ == "__main__": main()
                 self.assertIn("missing", failures[0])
                 self.assertTrue(any("turn to the user" in reason for reason in failures))
 
+    def test_failed_scenario_blocks_only_its_own_probes(self):
+        gate = ways["gate"]
+        bad, good = list(ways["WAYS"])[:2]
+        attempted = []
+        def check(root, faults, *args):
+            attempted.extend(faults)
+            return list(faults)
+        with patch.dict(gate.__globals__, try_all=lambda *_: [(bad, "failed", None)], prove=check):
+            from types import SimpleNamespace
+            faults = {"blocked": (bad, "common.sh", "ok", "bad"),
+                      "independent": (good, "common.sh", "ok", "bad")}
+            with patch.dict(gate.__globals__, load=lambda *_: SimpleNamespace(FAULTS=faults)):
+                failures = gate(str(CHECK.parents[1]))
+        self.assertIn(bad + ": failed", failures)
+        self.assertEqual(attempted, ["independent"])
+        self.assertIn("a fault is not seen: independent", failures)
+
     def test_shared_helper(self):
         new = SOURCE.replace('def to_merge(world):', 'def to_merge(world):\n    print(1)')
         expected = ["stops: another task's file", "stops: a red check", "stops: a red test",
@@ -665,7 +682,7 @@ if __name__ == "__main__": main()
                 self.assertFalse(gate(str(root), fault_cache=cache))
                 self.assertEqual([path for path, _ in calls], [str(root)])
                 (root / "tools/check_workers.py").write_text("# changed runner")
-                with patch.dict(gate.__globals__, run_candidate=lambda *_: 0):
+                with patch.dict(gate.__globals__, run_candidate=lambda *_, **kw: 0):
                     self.assertTrue(gate(str(root), fault_cache=cache))
 
     def test_moving_imports_or_bindings_requires_full_pass(self):
@@ -733,6 +750,26 @@ if __name__ == "__main__": main()
                 self.assertFalse(gate(str(root)))
                 self.assertEqual(cmd.call_count, 1)
                 self.assertEqual(cmd.call_args.args[0][4:], ['--only', names[0], '--only', names[1]])
+            def mixed(command, selected, *, passed_controls):
+                self.assertEqual(selected, names)
+                passed_controls.add(names[0])
+                return 1
+            attempts = []
+            def probe(tree, faults, *args):
+                if str(tree) == str(root):
+                    attempts.extend(fault[0] for fault in faults.values())
+                return []
+            from types import SimpleNamespace
+            original_load = ways["load"]
+            def prepared(path, label):
+                if label == "new":
+                    return original_load(path, label)
+                return SimpleNamespace(FAULTS={n: (n, "common.sh", "ok", "bad") for n in names})
+            with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=probe,
+                            load=prepared, run_candidate=mixed):
+                errors = gate(str(root))
+            self.assertTrue(any(names[1] in error for error in errors))
+            self.assertEqual(attempts, [names[0]])
             main = ways['main']
             with patch.dict(main.__globals__, try_all=lambda _, selected, quick: self.assertEqual(
                     selected, names) or []), patch('sys.argv', cmd.call_args.args[0][1:]):
@@ -745,10 +782,69 @@ class Mutation(unittest.TestCase):
     def test_failed_clean_scenario_cannot_detect_two_faults(self):
         prove = ways["prove"]
         faults = {key: ("a second landing", "sample.sh", "ok", key) for key in ("a", "b")}
-        with patch.dict(prove.__globals__, run_candidate=lambda cmd, names: seen.append(names) or 1):
+        with patch.dict(prove.__globals__, run_candidate=lambda cmd, names, **kw: seen.append(names) or 1):
             seen = []
             self.assertEqual(prove(".", faults), ["a", "b"])
             self.assertEqual(seen, [["a second landing"]])
+
+    def test_failed_control_does_not_hide_independent_probe(self):
+        prove = ways["prove"]
+        faults = {"blocked": ("bad", "file.sh", "ok", "bad"),
+                  "ready": ("good", "file.sh", "ok", "bad")}
+        calls = []
+
+        def run(command, names, *args, **kwargs):
+            calls.extend(names)
+            return int(names == ["bad"])
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp), \
+                patch.dict(prove.__globals__, run_candidate=run, broken=lambda *_: tmp):
+            self.assertEqual(prove(tmp, faults, clean_ways={"good"}), ["blocked"])
+            self.assertEqual(calls, ["bad", "good"])
+
+    def test_real_source_failure_preserves_the_other_control(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lib = root / "templates/review/lib"
+            lib.mkdir(parents=True)
+            (lib / "sample.sh").write_text("true")
+            (root / "update.sh").write_text("true")
+            checker = root / CHECK.name
+            checker.write_text(SOURCE[:SOURCE.index("def main():")] + """
+def main():
+    world = SimpleNamespace(lib=str(Path(HERE, "templates/review/lib")))
+    failed = False
+    for name in sorted(SHELL_PROBES):
+        try:
+            WAYS[name](world)
+        except Broken:
+            failed = True
+    sys.exit(int(failed))
+
+main()
+""")
+            passed = set()
+            result = ways["run_candidate"]([sys.executable, str(checker)],
+                                           sorted(ways["SHELL_PROBES"]), passed_controls=passed)
+            self.assertEqual(result, 1)
+            self.assertEqual(passed, {"one source of names"})
+
+    def test_mixed_control_batch_uses_only_complete_unique_results(self):
+        import json
+        from types import SimpleNamespace
+        prove = ways["prove"]
+        faults = {way: (way, "sample.sh", "ok", "bad") for way in ("bad", "good")}
+        for passed, missed, calls in ((["good"], ["bad"], 2), ([], ["bad", "good"], 1),
+                                      (["good", "good"], ["bad", "good"], 1)):
+            def launch(command, **kwargs):
+                probe = "pass_fds" in kwargs
+                Path(command[3]).write_text(json.dumps([[], ["good"]] if probe else [passed, ["bad"]]))
+                return SimpleNamespace(returncode=1, stderr="", stdout="FAIL  good\n")
+            with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp), \
+                    patch.dict(prove.__globals__, broken=lambda *_: tmp), \
+                    patch("subprocess.run", side_effect=launch) as run:
+                self.assertEqual(prove(tmp, faults), missed)
+                self.assertEqual(run.call_count, calls)
 
     def test_opening_a_document_is_not_validation(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):

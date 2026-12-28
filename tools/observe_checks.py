@@ -214,7 +214,7 @@ def observe(script, arguments, receipt):
             except broken:
                 # A source check may legitimately stop on the first broken script.
                 # It must at least have reached the file changed by this probe.
-                if name in source_checks:
+                if name in source_checks and "STANDARDS_PROBE_FD" in os.environ:
                     target = os.environ.get("STANDARDS_PROBE_TARGET")
                     if not target or os.path.abspath(Path(args[0].lib) / target) not in expected.opened:
                         sys.exit(f"{name}: failure before reading the injected fault")
