@@ -40,27 +40,29 @@ def changed_ways(previous, candidate, ways):
                     and node.targets[0].attr == "dont_write_bytecode"
                     and isinstance(node.value, ast.Constant) and node.value.value is True)
         # Writes in an omitted callback can affect every later callback.
-        # Only the fixture passed to that function is private to the scenario.
+        # Only the fixture's own bound methods may write its fields.
+        # A free function can be passed any object, including a shared class.
+        constructors = {call.func for call in ast.walk(module) if isinstance(call, ast.Call)}
+        if any(isinstance(node, ast.Name) and node.id == "World" and node not in constructors
+               for node in ast.walk(module)):
+            return None
         scopes = symtable.symtable(source, str(path), "exec").get_children()
-        scopes += [method for cls in scopes if cls.get_type() == "class"
-                   for method in cls.get_children()]
-        fixtures = {(scope.get_lineno(), scope.get_name()): {
-            symbol.get_name() for symbol in scope.get_symbols()
-            if symbol.is_parameter() and symbol.get_name() in {"self", "world"}
-            and not symbol.is_assigned() and not symbol.is_imported()} for scope in scopes}
+        methods = {(method.get_lineno(), method.get_name())
+                   for cls in scopes if cls.get_type() == "class" and cls.get_name() == "World"
+                   for method in cls.get_children() for symbol in method.get_symbols()
+                   if symbol.get_name() == "self" and symbol.is_parameter()
+                   and not symbol.is_assigned() and not symbol.is_imported()}
 
-        def private_writes(node, private=()):
-            # A nested helper can shadow the fixture or receive shared state.
+        def private_writes(node, bound=False):
+            # A nested definition may shadow a method's receiver.
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                private = ()
-                if (isinstance(node, ast.FunctionDef) and not node.args.posonlyargs
-                        and len(node.args.args) > len(node.args.defaults)):
-                    first = node.args.args[0].arg
-                    if first in fixtures.get((node.lineno, node.name), ()):
-                        private = (first,)
+                bound = (isinstance(node, ast.FunctionDef) and not node.decorator_list
+                         and (node.lineno, node.name) in methods and not node.args.posonlyargs
+                         and len(node.args.args) > len(node.args.defaults)
+                         and node.args.args[0].arg == "self")
             if isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load):
-                return node.value in safe or getattr(node.value, "id", None) in private
-            return all(private_writes(child, private) for child in ast.iter_child_nodes(node))
+                return node.value in safe or bound and getattr(node.value, "id", None) == "self"
+            return all(private_writes(child, bound) for child in ast.iter_child_nodes(node))
 
         if not private_writes(module):
             return None
@@ -79,7 +81,7 @@ def changed_ways(previous, candidate, ways):
             return None
         # Indirect lookup can hide a second caller of a changed helper.
         if names(module) & {"globals", "locals", "vars", "eval", "exec", "__import__",
-                            "setattr", "delattr"}:
+                            "setattr", "delattr", "type", "__class__"}:
             return None
         # A computed attribute can resolve a scenario or helper by name. Allow only
         # static metadata reads used by the parser and the checker itself.

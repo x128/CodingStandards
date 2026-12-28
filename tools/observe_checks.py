@@ -10,6 +10,34 @@ import sys
 import threading
 
 
+# Keep every unconditional, named assertion of the original scenario.
+# A successful setup step alone cannot stand in for the remaining work.
+def guards(fn, helpers):
+    # A label alone cannot distinguish a fresh operation from a replay
+    # of an earlier successful result under the next operation's name.
+    def direct_check(stmt):
+        return (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+                and (getattr(stmt.value.func, "id", None) in helpers
+                     or getattr(stmt.value.func, "id", None) in ("goes", "stopped")
+                     and any(isinstance(arg, ast.Call) for arg in stmt.value.args)))
+
+    checks = Counter()
+    for index, stmt in enumerate(fn.body):
+        if direct_check(stmt) or isinstance(stmt, ast.Assert):
+            checks[ast.dump(stmt)] += 1
+        elif isinstance(stmt, (ast.If, ast.For, ast.While)) and any(
+                isinstance(n, (ast.Raise, ast.Return)) or isinstance(n, ast.Call)
+                and getattr(n.func, "id", None) in ("goes", "stopped") for n in ast.walk(stmt)):
+            # An unchanged loop can still run fewer cases if its input list shrinks.
+            # Keep the setup together with the loop, including order and early exits.
+            if isinstance(stmt, (ast.For, ast.While)):
+                checks[tuple(ast.dump(s) for s in fn.body[:index+1]
+                             if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant)))] += 1
+            else:
+                checks[ast.dump(stmt)] += 1
+    return checks
+
+
 def observe(script, arguments, receipt):
     selected = None
     if "--only" in arguments and "--quick" not in arguments:
@@ -74,23 +102,6 @@ def observe(script, arguments, receipt):
             return world, check
         return prepare
 
-    # Keep every unconditional, named assertion of the original scenario.
-    # A successful setup step alone cannot stand in for the remaining work.
-    def guards(fn):
-        # A label alone cannot distinguish a fresh operation from a replay
-        # of an earlier successful result under the next operation's name.
-        def direct_check(stmt):
-            return (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
-                    and (getattr(stmt.value.func, "id", None) in helpers
-                         or getattr(stmt.value.func, "id", None) in ("goes", "stopped")
-                         and any(isinstance(arg, ast.Call) for arg in stmt.value.args)))
-
-        return Counter(ast.dump(stmt) for stmt in fn.body
-                       if direct_check(stmt) or isinstance(stmt, ast.Assert) or isinstance(stmt, ast.If)
-                       and any(isinstance(n, (ast.Raise, ast.Return)) or
-                               isinstance(n, ast.Call) and getattr(n.func, "id", None) in ("goes", "stopped")
-                               for n in ast.walk(stmt)))
-
     candidate = {fn.lineno: fn for fn in ast.walk(ast.parse(Path(script).read_bytes()))
                  if isinstance(fn, ast.FunctionDef)}
     required = {}
@@ -115,7 +126,7 @@ def observe(script, arguments, receipt):
                 if isinstance(label, ast.Constant):
                     steps[key, label.value] += 1
         required[fn.lineno] = steps
-        conditions[fn.lineno] = guards(fn), sum(isinstance(n, ast.Return) for n in ast.walk(fn))
+        conditions[fn.lineno] = guards(fn, helpers), sum(isinstance(n, ast.Return) for n in ast.walk(fn))
 
     # A helper call is evidence only when its own required steps ran inside it.
     # A prior assertion in the parent cannot satisfy a second landing.
@@ -124,7 +135,7 @@ def observe(script, arguments, receipt):
     def postconditions(name, line, fn):
         checks, returns = conditions.get(line, (Counter(), 0))
         definition = candidate.get(getattr(getattr(fn, "__code__", None), "co_firstlineno", None))
-        if checks and (not definition or checks - guards(definition)
+        if checks and (not definition or checks - guards(definition, helpers)
                 or sum(isinstance(n, ast.Return) for n in ast.walk(definition)) > returns):
             sys.exit(f"{name}: required postconditions missing or skipped")
 

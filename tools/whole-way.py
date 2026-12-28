@@ -209,6 +209,14 @@ class World:
             text += "" if found else f"{key}={value}\n"
         write(path, text)
 
+    def write_work(self, text):
+        self.text = text
+        self.put("src/app.txt", text + "\n")
+
+    def push_upstream(self, remote, branch):
+        self.git("push", "-q", "-u", remote, branch)
+        self.remote_branch = f"{remote}/{branch}"
+
     def put(self, path, text, executable=False):
         full = os.path.join(self.project, path)
         os.makedirs(os.path.dirname(full), exist_ok=True)
@@ -561,11 +569,6 @@ def review_says(world, verdict="", severity="major"):
           json.dumps({"verdicts": judged if verdict else []}))
 
 
-def write_work(world, text):
-    world.text = text
-    world.put("src/app.txt", text + "\n")
-
-
 def to_the_end(world):
     """The steps from work that stands here to its end at this level, the review among them."""
     steps = [world.land, world.check_work, world.merge] if world.level == "merge" else [
@@ -601,7 +604,7 @@ def finding(threshold, level):
                 SEVERITIES.index(severity) >= SEVERITIES.index(threshold))
             world.task("src/*", name=f"T-{number:03}")
             before = world.git("ls-remote", "origin", "refs/heads/main"), world.files("HEAD")
-            write_work(world, f"{verdict} {severity}")
+            world.write_work(f"{verdict} {severity}")
             review_says(world, verdict, severity)
             result = to_the_end(world)
             if not holds:
@@ -634,7 +637,7 @@ def finding(threshold, level):
             world.put(run + "/answers.json", json.dumps([
                 {"finding_id": "F-001", "answer": "fixed", "text": "The text is another now.",
                  "commit": ""}]))
-            write_work(world, f"{verdict} {severity}, mended")
+            world.write_work(f"{verdict} {severity}, mended")
             review_says(world)
             if level == "merge":
                 goes(name + ", mended: the landing", world.land())
@@ -702,8 +705,7 @@ def set_otherwise(world, landing):
     world.put(".review/review-policy.md", "# Policy\n")
     world.git("add", "-A")
     world.git("commit", "-qm", "settings")
-    world.git("push", "-q", "-u", "upstream", "trunk")
-    world.remote_branch = "upstream/trunk"
+    world.push_upstream("upstream", "trunk")
 
 
 def other_settings(world):
@@ -1489,8 +1491,6 @@ def gate(change, result="", progress=None, fault_cache=None):
     if asks > USER_ASKS:
         diagnostics.append(f"the scripts turn to the user in {asks} places, and may in {USER_ASKS}: a "
                        "new stop is the loop's own, and says what the loop does next")
-    if silent:
-        return diagnostics
     # Only the explanation above depends on the report. The outer decision
     # still binds its exact bytes. Share work only for identical input trees
     # under the runtime-specific cache owned by the base.

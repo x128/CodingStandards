@@ -358,6 +358,55 @@ if __name__ == "__main__": main()
             new = old.replace("def failed_qa(world):", "def failed_qa(world):\n    print(Broken.marker)")
             self.assertIsNone(self.plan(old, new))
 
+    def test_helper_can_receive_shared_state_as_its_first_argument(self):
+        for arg in ("world", "self"):
+            old = SOURCE.replace("def no_review(world):",
+                f"def mark({arg}): {arg}.marker = 1\n\ndef no_review(world):\n    mark(Broken)")
+            new = old.replace("def failed_qa(world):", "def failed_qa(world):\n    print(Broken.marker)")
+            self.assertIsNone(self.plan(old, new))
+
+    def test_unbound_method_can_write_shared_state(self):
+        for receiver in ("World", "type(world)", "world.__class__"):
+            old = SOURCE.replace("class World:", "class World:\n    def mark(self): self.marker = 1")
+            old = old.replace("def no_review(world):", f"def no_review(world):\n    {receiver}.mark(Broken)")
+            new = old.replace("def failed_qa(world):", "def failed_qa(world):\n    print(Broken.marker)")
+            with self.subTest(receiver=receiver):
+                self.assertIsNone(self.plan(old, new))
+
+    def test_unchanged_loop_with_fewer_inputs(self):
+        import ast
+        guards = runpy.run_path(str(CHECK.with_name("observe_checks.py")))["guards"]
+        def checks(source):
+            factory = next(n for n in ast.parse(source).body if getattr(n, "name", "") == "finding")
+            return guards(factory.body[0], set())
+        before = checks(SOURCE)
+        start = SOURCE.index("        tried =")
+        end = SOURCE.index("        for number,", start)
+        after = checks(SOURCE[:start] + '        tried = [("reject", "blocker")]\n' + SOURCE[end:])
+        self.assertTrue(before - after)
+        self.assertFalse(before - checks(SOURCE.replace("What the review", "What a review")))
+
+    def test_one_iteration_cannot_replace_the_findings_matrix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, "checker.py")
+            step = Path(tmp, "step.sh")
+            step.write_text("#!/bin/sh\nexit 0\n")
+            step.chmod(0o700)
+            name = "findings, minor, merge"
+            script.write_text(f"""import subprocess
+def goes(step, result): assert result[0] == 0
+def finding(threshold, level):
+    def way(world):
+        for verdict in [threshold]:
+            goes(level, (subprocess.run([{str(step)!r}]).returncode, ""))
+    return way
+WAYS = {{{name!r}: finding("minor", "merge")}}
+def halved(): return []
+def main(): WAYS[{name!r}](None)
+if __name__ == "__main__": main()
+""")
+            self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], [name]), 1)
+
     def test_file_diagnostics_preserve_control_name(self):
         from types import SimpleNamespace
         def fail():
@@ -432,8 +481,9 @@ if __name__ == "__main__": main()
             failures = gate(root)
             self.assertIn("case: failed", failures)
             self.assertTrue(any("turn to the user" in reason for reason in failures))
-            with patch.dict(gate.__globals__, cases_of=lambda path: {"missing"} if path != "other" else set()):
-                failures = gate("other")
+            with patch.dict(gate.__globals__, cases_of=lambda path: {"missing"} if isinstance(path, str) else set()):
+                failures = gate(Path(root))
+                self.assertIn("case: failed", failures)
                 self.assertIn("missing", failures[0])
                 self.assertTrue(any("turn to the user" in reason for reason in failures))
 
@@ -700,7 +750,8 @@ if __name__ == "__main__": main()
                 return []
             with patch.dict(gate.__globals__, try_all=run, prove=lambda *_: []):
                 self.assertIn(case, gate(str(root), "missing", progress, cache)[0])
-                self.assertFalse(calls)
+                self.assertEqual(calls, ["run"])
+                self.assertFalse((progress / "verified-inputs").exists())
                 self.assertFalse(gate(str(root), reason, progress, cache))
                 staged = progress / "verified-inputs"
                 key = staged.read_text()
@@ -708,13 +759,13 @@ if __name__ == "__main__": main()
                 staged.replace(record)
                 self.assertIn(case, gate(str(root), "missing", progress, cache)[0])
                 self.assertFalse(gate(str(root), reason + " revised", progress, cache))
-                self.assertEqual(calls, ["run"])
+                self.assertEqual(calls, ["run", "run"])
                 record.write_text("partial")
                 self.assertFalse(gate(str(root), reason, progress, cache))
                 record.write_text(key)
                 test.write_text(test.read_text() + "\n# another revision\n")
                 self.assertFalse(gate(str(root), reason, progress, cache))
-                self.assertEqual(len(calls), 3)
+                self.assertEqual(len(calls), 4)
 
     def test_update_dependency_requires_previous_probe_until_verified(self):
         from shutil import copytree, ignore_patterns
