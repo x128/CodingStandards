@@ -6098,6 +6098,9 @@ manual_case() (
   mv next "$folder/qa.json"
   criteria_verified task
   task_for_review task | jq -e '.exit_criteria[0].verified_by == "regression: TC-004 (tablet)"' >/dev/null
+  jq '.items[0].id="TC-004 on Android" | .work="old" | .time=21' "$folder/qa.json" >.review/runs/b/qa.json
+  criteria_verified task
+  qa_regression_items T-001 | jq -e 'map(.id) == ["TC-004 (tablet)"]' >/dev/null
   jq '.work="new"' .review/runs/b/qa.json >next
   mv next .review/runs/b/qa.json
   code=0
