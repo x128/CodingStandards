@@ -68,10 +68,48 @@ class Repeat(unittest.TestCase):
                 self.assertIsNone(self.plan(old, new))
                 self.assertIsNone(self.plan(new, old))
 
+    def test_omitted_file_writer_requires_full_repeat(self):
+        old = """import os
+from pathlib import Path
+def no_review(world): Path("marker").touch()
+def failed_qa(world): pass
+WAYS = {"first": no_review, "second": failed_qa}
+"""
+        for read in ('Path("marker").read_text()', 'os.path.exists("marker")',
+                     'os.path.isfile("marker")', 'os.listdir(".")', 'list(os.walk("."))'):
+            with self.subTest(read=read):
+                new = old.replace("pass", f"assert not {read}")
+                self.assertIsNone(self.plan(old, new))
+                self.assertIsNone(self.plan(new, old))
+
+    def test_source_reader_cannot_change_its_input_or_escape(self):
+        old = SOURCE.replace("def no_review(world):",
+                             'def no_review(world):\n    Path("marker").touch()')
+        for new in (old.replace("Path(script).read_text", 'Path("marker").read_text'),
+                    old.replace("def failed_qa(world):",
+                                'def failed_qa(world):\n    accepts_option("marker", "x")')):
+            self.assertIsNone(self.plan(old, new))
+            self.assertIsNone(self.plan(new, old))
+
     def test_read_only_file_discovery_keeps_text_checks_local(self):
         header = "def texts_name_what_is_there(world):"
         new = SOURCE.replace(header, header + "\n    print(1)")
         self.assertEqual(self.plan(SOURCE, new), ['the texts name what is there'])
+
+    def test_registered_source_reader_does_not_depend_on_helper_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            before, after = root / CHECK.name, root / "new.py"
+            planner = CHECK.with_name("check_reach.py")
+            (root / planner.name).write_text(planner.read_text())
+            source = SOURCE.replace("reference_texts", "document_paths").replace(
+                "accepts_option", "supports_flag").replace("texts_name_what_is_there", "inspect_docs")
+            before.write_text(source)
+            header = "def inspect_docs(world):"
+            after.write_text(source.replace(header, header + "\n    print('checking')"))
+            runner = runpy.run_path(str(before))
+            self.assertEqual(runner["changed_ways"](before, after, runner["WAYS"]),
+                             [runner["TEXT_WAY"]])
 
     def test_real_source_checks_record_activity(self):
         for name in ways["SHELL_PROBES"] | ways["TEXT_PROBES"]:

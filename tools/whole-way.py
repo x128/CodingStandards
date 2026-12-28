@@ -1446,7 +1446,7 @@ def says_why(result, case):
 
 def changed_ways(previous, candidate, ways):
     planner = runpy.run_path(str(Path(__file__).with_name("check_reach.py")))
-    return planner["changed_ways"](previous, candidate, ways)
+    return planner["changed_ways"](previous, candidate, ways, TEXT_PROBES)
 
 
 def run_candidate(command, expected, probe_fd=None, target="", control="", *, passed_controls=None, confirmed=None):

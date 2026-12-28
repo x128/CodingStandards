@@ -38,18 +38,27 @@ def guards(fn, helpers):
     return checks
 
 
-def source_guards(fn):
+def source_guards(fn, reference=None):
     # A check inside a loop applies separately to every matching file.
     found, prefix = Counter(), []
+
+    reads = {n.id for n in ast.walk(reference or fn)
+             if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+
+    def binds(node):
+        if isinstance(node, ast.Name):
+            return isinstance(node.ctx, ast.Store) and node.id in reads
+        if isinstance(node, ast.alias):
+            return (node.asname or node.name.split(".")[0]) in reads
+        # Patterns, exception handlers and definitions bind plain strings.
+        return getattr(node, "name", None) in reads or getattr(node, "rest", None) in reads
 
     def walk(node, scope):
         # Defining deferred code does not execute its assertions.
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.GeneratorExp)):
-            return ast.dump(node)
-        # A branch may skip the assertion or overwrite the value it checks.
-        if isinstance(node, (ast.Break, ast.Continue, ast.Return, ast.Assign,
-                             ast.AnnAssign, ast.AugAssign, ast.NamedExpr, ast.Delete)):
-            prefix.append((scope, ast.dump(node)))
+            if binds(node):
+                prefix.append((scope, ast.dump(node)))
+            return ast.dump(node), False
         # Source probes can accumulate diagnostics and raise once at the end.
         if isinstance(node, (ast.Assert, ast.Raise)) or (
                 isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)):
@@ -58,15 +67,24 @@ def source_guards(fn):
         # Earlier patterns and guards can take files away from a later case.
         # Sibling statements, including extra checks, are not selectors.
         header = (type(node),)
+        writes = binds(node)
         for field, value in ast.iter_fields(node):
             for child in value if isinstance(value, list) else (value,):
                 if isinstance(child, ast.AST):
-                    selector = walk(child, scope + ((header, field),))
+                    selector, bound = walk(child, scope + ((header, field),))
                     if not isinstance(child, ast.stmt):
                         header += ((field, selector),)
+                        if not (isinstance(node, ast.comprehension) and field == "target"):
+                            writes |= bound
                 else:
                     header += ((field, child),)
-        return header
+        # A loop target precedes its iterable in the tree. Keep the whole
+        # header so changing the input also changes the binding.
+        if (writes and isinstance(node, ast.stmt)) or isinstance(node, (
+                ast.Break, ast.Continue, ast.Return, ast.Assign, ast.AnnAssign,
+                ast.AugAssign, ast.NamedExpr, ast.Delete)):
+            prefix.append((scope, header))
+        return header, writes
 
     for statement in fn.body:
         walk(statement, ())
@@ -209,7 +227,7 @@ def observe(script, arguments, receipt):
             if original and name in source_checks:
                 before = base_sources[original.__code__.co_firstlineno]
                 after = candidate.get(fn.__code__.co_firstlineno)
-                if not after or source_guards(before) - source_guards(after):
+                if not after or source_guards(before) - source_guards(after, before):
                     sys.exit(f"{name}: required source assertions missing")
             if original and original.__closure__:
                 def bindings(callback):

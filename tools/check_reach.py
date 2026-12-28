@@ -4,9 +4,10 @@ import builtins
 import copy
 import sys
 import symtable
+from pathlib import Path
 
 
-def changed_ways(previous, candidate, ways):
+def changed_ways(previous, candidate, ways, text_probes=()):
     """Repeat only isolated scenario bodies and their callers. None means the full second pass."""
     def names(node):
         return {part.id for part in ast.walk(node) if isinstance(part, ast.Name)} | {
@@ -299,41 +300,64 @@ def changed_ways(previous, candidate, ways):
     imported = after | {alias.asname or alias.name.split(".")[0]
                         for part in common if isinstance(part, (ast.Import, ast.ImportFrom))
                         for alias in part.names}
+    # The observer validates the registered text probes against their own checkout.
+    # Only reuse the base runner's existing input chain, never an arbitrary reader
+    # sharing a helper's name or a new caller that can pass it a shared path.
+    probes = {ways[name].__name__ for name in text_probes if name in ways}
+    readers = set()
+    if effects & scenarios and effects & scenarios <= probes:
+        source = Path(__file__).with_name("whole-way.py").read_text(encoding="utf-8")
+        base = {node.name: node for node in ast.parse(source).body
+                if isinstance(node, (ast.FunctionDef, ast.ClassDef))}
+        chain = set(effects & scenarios)
+        pending = list(chain)
+        while pending:
+            key = pending.pop()
+            if key not in base:
+                return None
+            dependencies = names(base[key]) & base.keys() - chain
+            pending.extend(dependencies)
+            chain.update(dependencies)
+        readers = {key for key in chain if names(base[key]) & {"os", "Path"}}
+
+        def signature(fn):
+            # Literal output adds no input, unless print is rebound.
+            fn = copy.copy(fn)
+            fn.body = [stmt for stmt in fn.body if not (
+                isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+                and getattr(stmt.value.func, "id", None) == "print"
+                and not stmt.value.keywords
+                and all(isinstance(arg, ast.Constant) for arg in stmt.value.args))]
+            return ast.dump(fn)
+
+        for revision in (left, right):
+            definitions = {**revision, **{c.name: c for c in common if isinstance(c, ast.ClassDef)}}
+            if "print" in definitions or "print" in imported | globals_read:
+                return None
+            for key in readers | probes | {"World", "try_way"}:
+                if key not in definitions or key not in base or signature(definitions[key]) != signature(base[key]):
+                    return None
+            if any(names(revision[key]) & readers for key in effects - readers if key in revision):
+                return None
+
     parser_api = {
         "re": {"M", "S", "escape", "findall", "finditer", "fullmatch", "match", "search",
                "split", "sub", "subn"},
         "shlex": {"join", "split"},
         "ast": {"parse", "walk", "dump"} | {name for name, value in vars(ast).items()
                                             if isinstance(value, type) and issubclass(value, ast.AST)},
-        "os": {"walk", "listdir", "getcwd"},
+        "os": {"getcwd"},
     }
     for key in effects:
         for body in (left.get(key), right[key]):
             if body is None:
                 continue
             body, shared_refs = inspected[body]
-            # Imported modules can expose other modules and shared state. Only
-            # direct reads through the parser and path APIs are confined here.
-            # Opening an integer borrows a process descriptor. A new read
-            # must not silently close a stream used by another scenario.
-            permitted = set()
-            for call in ast.walk(body):
-                if not isinstance(call, ast.Call):
-                    continue
-                # A path used immediately for reading or formatting cannot
-                # escape as a writer. Path rejects integer descriptors.
-                if (isinstance(call.func, ast.Attribute) and call.func.attr == "read_text"):
-                    path = call.func.value
-                elif isinstance(call.func, ast.Name) and call.func.id == "str" and len(call.args) == 1:
-                    path = call.args[0]
-                    if (isinstance(path, ast.Subscript) and isinstance(path.value, ast.Attribute)
-                            and path.value.attr == "parents"):
-                        path = path.value.value
-                else:
-                    continue
-                if (isinstance(path, ast.Call) and isinstance(path.func, ast.Name)
-                        and path.func.id == "Path"):
-                    permitted.add(path.func)
+            # Even open(0) could close a descriptor shared by all callbacks.
+            # Elsewhere allow only lexical path operations. Even a metadata
+            # query can observe a file left by an omitted callback.
+            permitted = {node for node in ast.walk(body) if key in readers
+                         and isinstance(node, ast.Name) and node.id in {"os", "Path"}}
             for node in ast.walk(body):
                 if not isinstance(node, ast.Attribute):
                     continue
@@ -346,7 +370,7 @@ def changed_ways(previous, candidate, ways):
                     permitted.add(root)
                 elif (root.id == "os" and isinstance(node.value, ast.Attribute)
                       and node.value.value is root and node.value.attr == "path"
-                      and node.attr in {"join", "relpath", "dirname", "basename", "isfile", "exists"}):
+                      and node.attr in {"join", "relpath", "dirname", "basename"}):
                     permitted.add(root)
             if any(isinstance(part, ast.Name) and part.id in imported | {"open"} and part not in permitted
                    for part in ast.walk(body)):
