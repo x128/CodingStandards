@@ -560,8 +560,8 @@ def verify_run(key, run):
         raise LeaseEnded(f"{key}: reserved launch changed, skipping test")
 
 
-def boot_ios(key, until, run, reservation=None):
-    tag = reservation[key]["starting"] if reservation else uuid.uuid4().hex
+def boot_ios(key, until, run, reservation=None, tag=None):
+    tag = reservation[key]["starting"] if reservation else tag
     env = dict(os.environ, SIMCTL_CHILD_REVIEW_BOOT_ID=tag)
     if reservation:
         sim("boot", key, until=until, run=run, env=env)
@@ -635,12 +635,12 @@ def android_launch(key):
     return dict(boot=boot, tag=tag)
 
 
-def launch(platform, key, avd, until, run):
+def launch(platform, key, avd, until, run, prepare):
     if platform == "ios":
         item = device_inventory(key).get(key)
         if not item or item[1]["state"] != "Shutdown":
             raise ValueError("simulator must be stopped before this check boots it")
-        return boot_ios(key, until, run)
+        return boot_ios(key, until, run, tag=prepare())
     port = key.removeprefix("emulator-")
     if not (5554 <= int(port) <= 5682 and int(port) % 2 == 0 and re.fullmatch(r"[\w.-]+", avd)):
         raise ValueError("expected an AVD name and an even emulator port")
@@ -649,7 +649,7 @@ def launch(platform, key, avd, until, run):
     if not devices or not devices[0].startswith("List of devices attached") or any(
             row.split() and row.split()[0] == key for row in devices[1:]):
         raise ValueError("emulator port unavailable")
-    nonce = uuid.uuid4().hex
+    nonce = prepare()
     require_current(until, run)
     process = sp.Popen(["emulator", "-avd", avd, "-port", port, "-prop", "qemu.review=" + nonce],
                        start_new_session=True,
@@ -668,7 +668,11 @@ def launch(platform, key, avd, until, run):
         raise
 
 
-def shutdown(platform, key, proof, until=None, run=None):
+def shutdown(platform, key, proof, until=None, run=None, verify=None):
+    if isinstance(proof, dict) and "pending" in proof:
+        proof = pending_identity(platform, key, proof["pending"])
+        if not proof:
+            return
     if platform == "ios":
         item = device_inventory(key).get(key)
         if not item or not proof:
@@ -677,9 +681,13 @@ def shutdown(platform, key, proof, until=None, run=None):
             return
         if ios_identity(item) != proof:
             raise ValueError("simulator boot changed")
+        if verify:
+            verify()
         require_current(until, run)
         sp.run(["xcrun", "simctl", "shutdown", key], timeout=command_limit(30), check=True)
     elif re.fullmatch(r"emulator-[0-9]+", key) and proof and android_launch(key) == proof:
+        if verify:
+            verify()
         require_current(until, run)
         sp.run(["adb", "-s", key, "emu", "kill"], timeout=command_limit(15), check=True)
     else:
@@ -845,7 +853,70 @@ def manual_session():
     raise ValueError("cannot identify the launching session")
 
 
-def manual(action, platform, filename, key, avd, locking, *args):
+def manual_boot(platform, key, avd, until, run, record, data, caller):
+    # The worker survives a lost caller. Persist the nonce before the driver can start.
+    taking = home / (platform + ".lock.taking")
+    directory = taking.stat()
+
+    def verify():
+        if not os.path.samestat(directory, taking.stat()) or data["checkout"] != checkout_identity():
+            raise LeaseEnded("launch location changed")
+        if until is not None:
+            held = json.loads((home / (platform + ".lock/holder")).read_text())
+            if (held.get("kind") != "agent" or held.get("session") != manual_session()
+                    or held.get("checkout") != data["checkout"] or held.get("root") != root
+                    or any(held.get(k) != v for k, v in data["lease"].items())):
+                raise LeaseEnded("launch holder changed")
+            require_current(held["until"], run)
+
+    def prepare():
+        verify()
+        if caller != os.getppid():
+            raise LeaseEnded("launch cancelled")
+        nonce = uuid.uuid4().hex
+        data["devices"].append(key)
+        data["proof"][key] = {"pending": nonce}
+        save(record, data)
+        if until is not None:
+            sp.Popen([sys.executable, __file__, str(home), "exclusive", platform, str(record), "watch"],
+                     start_new_session=True, stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+        return nonce
+
+    try:
+        proof = launch(platform, key, avd, until, run, prepare)
+        verify()
+        data["proof"][key] = proof
+        save(record, data)
+        require_current(until, run)
+        if caller != os.getppid():
+            raise LeaseEnded("launch interrupted")
+    except (KeyError, OSError, ValueError, sp.SubprocessError):
+        if key in data["devices"]:
+            verify()
+            shutdown(platform, key, data["proof"][key], until, run, verify)
+            verify()
+            data["devices"].remove(key)
+            data["proof"].pop(key)
+            if data["devices"]:
+                save(record, data)
+            else:
+                record.unlink(missing_ok=True)
+        raise
+
+
+def pending_identity(platform, key, nonce):
+    if stopped_launches(platform, [key]):
+        return None
+    if platform == "ios":
+        current = ios_identity(device_inventory(key)[key])
+        if not current:
+            raise ValueError("unverified simulator launch")
+        return current if current[3] == nonce else None
+    current = android_launch(key)
+    return current if current["tag"] == nonce else None
+
+
+def manual(action, platform, filename, key, avd, locking, *args, caller=None):
     record = record_path(filename)
     run = os.environ.get("REVIEW_RUN_LEASE")
     if run and not owns_run(run):
@@ -884,6 +955,7 @@ def manual(action, platform, filename, key, avd, locking, *args):
             return
         taking = home / (platform + ".lock.taking")
         taking.mkdir()
+        directory = taking.stat()
         try:
             if locking == "platform":
                 held = json.loads((home / (platform + ".lock/holder")).read_text())
@@ -942,11 +1014,7 @@ def manual(action, platform, filename, key, avd, locking, *args):
                     raise ValueError("already managed, use off first")
                 if platform == "ios":
                     check_temporary_owner(key, run)
-                data["proof"][key] = launch(platform, key, avd, until, run)
-                data["devices"].append(key)
-                save(record, data)
-                require_current(until, run)
-                return
+                return manual_boot(platform, key, avd, until, run, record, data, caller)
             if key and key not in data["devices"]:
                 raise ValueError(f"{platform}: {key} is not a device this copy recorded as booted")
             if action == "booted":
@@ -964,7 +1032,8 @@ def manual(action, platform, filename, key, avd, locking, *args):
             if not data["devices"]:
                 record.unlink(missing_ok=True)
         finally:
-            taking.rmdir()
+            if taking.exists() and os.path.samestat(directory, taking.stat()):
+                taking.rmdir()
 
 
 def exclusive(platform, record, mode):
@@ -992,17 +1061,27 @@ def exclusive(platform, record, mode):
         if not record.is_file() or not path.is_file():
             return False
         held = json.loads(path.read_text())
-        return all(held.get(k) == initial.get(k) for k in ("kind", "root", "pid", "pid_started", "since", "checkout", "inherited"))
+        return all(held.get(k) == initial.get(k) for k in ("kind", "root", "pid", "pid_started", "since", "checkout", "session", "inherited"))
 
     if mode == "watch":
         while current() and json.loads(path.read_text())["until"] >= time.time():
             time.sleep(2)
     if not current():
         return 3
-    try:
-        taking.mkdir()
-    except FileExistsError:
-        return 1
+    while True:
+        try:
+            taking.mkdir()
+            break
+        except FileExistsError:
+            if mode != "watch" or not current():
+                return 1
+            try:
+                if time.time() - taking.stat().st_mtime > 60:
+                    return 1
+            except FileNotFoundError:
+                continue
+            time.sleep(.2)
+    directory = taking.stat()
     try:
         if not current():
             return 3
@@ -1020,19 +1099,33 @@ def exclusive(platform, record, mode):
         explicit = mode in ("now", "finish")
         until = json.loads(path.read_text())["until"] if explicit else None
         run = os.environ.get("REVIEW_RUN_LEASE") if explicit else None
+        # Only the original watcher may clean up after expiry, under the takeover lock.
+        def verify():
+            if (not current() or not os.path.samestat(directory, taking.stat())
+                    or json.loads(record.read_text()) != data):
+                raise LeaseEnded("device cleanup ownership changed")
+            deadline = json.loads(path.read_text())["until"]
+            if explicit:
+                require_current(deadline, run)
+            elif deadline >= time.time():
+                raise LeaseEnded("platform reservation renewed")
+
         for key in list(data["devices"]):
             try:
-                shutdown(platform, key, data.get("proof", {}).get(key), until, run)
+                verify()
+                shutdown(platform, key, data.get("proof", {}).get(key), until, run, verify)
             except LeaseEnded:
                 raise
             except ValueError as error:
                 print(f"{key}: {error}, left untouched", file=sys.stderr)
+            verify()
             data["devices"].remove(key)
             save(record, data)
         record.unlink()
         return 0
     finally:
-        taking.rmdir()
+        if taking.exists() and os.path.samestat(directory, taking.stat()):
+            taking.rmdir()
 
 
 def main(action, *args):
@@ -1057,7 +1150,17 @@ def main(action, *args):
         print(json.dumps(checkout_identity()))
         return 0
     if action == "manual":
+        if args[0] == "boot":
+            fds = (9,) if os.environ.get("REVIEW_RUN_LEASE") else ()
+            worker = sp.Popen([sys.executable, __file__, str(home), "manual-boot", str(os.getpid()),
+                               *args[1:]], start_new_session=True, pass_fds=fds, stdin=sp.DEVNULL)
+            status = worker.wait()
+            if not status:
+                print(f"── {args[1]}: {args[3]} is recorded as booted by this copy")
+            return status
         return manual(*args)
+    if action == "manual-boot":
+        return manual("boot", *args[1:], caller=int(args[0]))
     if action == "turn":
         queue = waiting(include_exclusive=True)
         return 0 if queue and queue[0][1] == int(args[0]) else 75

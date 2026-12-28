@@ -35,13 +35,13 @@ command runs from the project's root. Never copy `review/lib/`, and never write 
    smallest runnable example and its test as the first task, then fill and run the checks before
    landing it. Ask before adding a dependency.
 4. **The end-to-end tests**, `.review/e2e.sh`, the same way, from the examples in it. An app with no
-   such test yet still gets the command, and its first task writes the first test.
-   For iOS, use stub device and build tools in a disposable copy. Call
-   `E2E_IOS_UDID="$id" .review/e2e.sh ios "$empty_report_dir"` with each of two simulated IDs.
-   Check the build targets only that ID and a missing ID exits 75 without selecting the other.
-   Then set `E2E_IOS_TARGETED=yes` in `.review/land.conf`
-   with compatible `E2E_IOS_MODEL` and `E2E_IOS_RUNTIME` identifiers from `xcrun simctl list -j`.
-   Keep exclusive use until the harness passes both checks.
+   such test yet still gets the command, and its first task writes the first test. After
+   implementing the iOS harness, test it with stub device and build tools in a disposable copy. Run
+   it directly for `ios` with an empty report directory and each of two simulated IDs in
+   `E2E_IOS_UDID`. Check the build targets only that ID and a missing ID exits 75 without selecting
+   the other. Then set `E2E_IOS_TARGETED=yes` in `.review/land.conf` with compatible `E2E_IOS_MODEL`
+   and `E2E_IOS_RUNTIME` identifiers from `xcrun simctl list -j`. Keep exclusive use until the
+   harness passes both checks.
 5. **`.review/land.conf`**: `LANDING` from the answer — the user commits `off`, the agent commits
    and publishes nothing `on`, up to the pushed branch `push`, up to the pull request `pr`, the full
    cycle `merge`, and there also `WITH_RECORDS=yes`. `ADVANCE`, asked: stop after each task, or go
