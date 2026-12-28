@@ -30,6 +30,10 @@ def changed_ways(previous, candidate, ways):
                     and isinstance(node.args[1], ast.Constant)
                     and node.args[1].value in {"attr", "SHELL_PROBES"}}
         for node in ast.walk(module):
+            # Implicit module bindings can expose mutable state shared by all cases.
+            if isinstance(node, ast.Name) and node.id.startswith("__") and node.id not in {
+                    "__name__", "__file__", "__doc__"}:
+                return None
             if isinstance(node, ast.Name) and node.id == "getattr" and node not in metadata:
                 return None
             if isinstance(node, (ast.ImportFrom, ast.Import)):
