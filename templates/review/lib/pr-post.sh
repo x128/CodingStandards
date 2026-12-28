@@ -625,7 +625,12 @@ write_body() {
            elif $kind == "deferred" then "- [ ] \(.text) — \(.deferred | .id): "
              + (.deferred | "\(.reason) — \(.check) — \(.when) — \(.task)")
            elif $kind == "invalid" then "- [ ] \(.text)"
+           elif $kind == "regression" and (. | regression_id as $id | any($waiting[]; .id == $id)) then empty
            else "- [ ] \(.text) — \(.verified_by)" end | gsub("\\s+"; " ")) end),
+      ($waiting[] | .id as $id
+       | "- [ ] Regression testing: \(.id) — \(.check)" ,
+         ($task.exit_criteria[]? | select(criterion == "regression" and regression_id == $id)
+          | "  - \(.text)") | gsub("[\\r\\n]+"; " ")),
       "",
       "### Scope",
       ([$task.scope[]? | "`\(.)`"] | join(", ")),
@@ -643,9 +648,8 @@ write_body() {
             "|---|---|---|---|",
             ($qa[] | "| \(.run | split("/") | last) | \((.head // "") | short) "
                      + "| \(.extent // "—") | \(.failures | length) |") end),
-      (if $later == [] and $asks == [] and $waiting == [] then empty
+      (if $later == [] and $asks == [] then empty
        else "", ($later[] | "- After the merge: \(.id) — \(.check)" | gsub("\\s+"; " ")),
-            ($waiting[] | "- Regression testing: \(.id) — \(.check)" | gsub("\\s+"; " ")),
             ($asks[] | "- \($asked): \(.what) (\(.where))" | gsub("\\s+"; " ")) end),
       "",
       "### Time",

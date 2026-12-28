@@ -3008,10 +3008,11 @@ qa_items_with() {
      | .items[]? | {id,verdict,reason,check,from:$from,time:$time}]
     | to_entries | map(.value + {position:.key}) | group_by(.id)
     | map((max_by(.time).time) as $latest | map(select(.time == $latest))
-          | select(any(.[]; .verdict == $verdict))
+          | select($verdict == "current" or any(.[]; .verdict == $verdict))
           | if (map(del(.from,.position)) | unique | length) != 1 then error("conflicting /qa results for " + .[0].id)
             else last end
-          | if (.reason | test("\\S")) and (.check | test("\\S")) then del(.verdict,.time)
+          | if $verdict == "current" then del(.time)
+            elif (.reason | test("\\S")) and (.check | test("\\S")) then del(.verdict,.time)
             else error("empty /qa reason or check for " + .id) end)
     | sort_by(.position) | map(del(.position))'
 }
@@ -3381,13 +3382,16 @@ task_for_review() {
     cat "$1"
     return
   fi
-  waiting="$(qa_regression_items "$(jq -er .id "$1")")" || return 1
-  jq -e --argjson waiting "$waiting" --arg pattern "$pattern" '
+  waiting="$(qa_items_with current "$(jq -er .id "$1")")" || return 1
+  jq -e --argjson waiting "$waiting" --arg pattern "$pattern" "$JQ_OF_CASE"'
     .exit_criteria |= map(
       if ((.verified_by // "") | test($pattern)) and (has("deferred") | not) then
         (.verified_by | capture($pattern).id) as $id
-        | if any($waiting[]; .id == $id) then .verified_by = ("regression: " + $id)
-          else .verified_by = "" end
+        | [$waiting[] | select(.id | of_case($id))] as $items
+        | if ($items | length) == 1 and $items[0].verdict == "regression"
+             and ([$items[0].reason,$items[0].check] | all(.[]; type == "string" and test("\\S")))
+          then .verified_by = ("regression: " + $items[0].id)
+          else .verified_by = "" | .text = ((.text // "") + " (" + $id + ")") end
       else . end)' "$1"
 }
 
@@ -3395,6 +3399,7 @@ task_for_review() {
 # subject to as-asked, which also decides whether an external check must wait.
 JQ_CRITERION='
   def present: type == "string" and test("\\S");
+  def regression_id: .verified_by | sub("^regression:\\s*"; "") | sub("\\s+$"; "");
   def criterion:
     if has("deferred") then
       if has("verified_by") or (.text | present | not) or (.deferred | type != "object")
@@ -4027,8 +4032,12 @@ squash_trailers() {
          else "; \($waiting | length) left to regression testing" end) + ")"' \
     2>/dev/null)"
   [ -z "$qa" ] || printf '%s\n' "$qa"
+  regression_trailers "${waiting:-[]}"
+}
+
+regression_trailers() {
   # One trailer for each check that waits for the user: the history lists them across tasks.
-  printf '%s' "${waiting:-[]}" | jq -r '
+  printf '%s' "$1" | jq -r '
     .[] | "Regression-Testing: \(.id) — \(.check)" | gsub("\\s+"; " ")' 2>/dev/null
 }
 

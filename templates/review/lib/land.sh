@@ -747,6 +747,12 @@ else
 '%s\nReview-Run: %s (local)\n' \
     "$TASK_ID" "$GATES_TRAILER" "$FINDING_COUNT" "$REJECTED_COUNT" "$THRESHOLD" \
     "$(criteria_summary "$TASK_FILE")" "$(basename "$RUN_DIR")")"
+  WAITING="$(qa_regression_items "$TASK_ID")" || refuse 7 "cannot read current /qa results"
+  if [ "$WAITING" != '[]' ]; then
+    REGRESSION="$(regression_trailers "$WAITING")" || refuse 7 "cannot list regression checks"
+    COMMIT_BODY="$COMMIT_BODY
+$REGRESSION"
+  fi
   [ -z "$(standards_version)" ] || COMMIT_BODY="$COMMIT_BODY
 Standards: $(standards_version)"
 fi

@@ -6014,6 +6014,12 @@ manual_case() (
   test "$(criteria_summary task)" = "Exit-Criteria: 0 verified, 1 left to regression testing"
   task_for_review task | jq -e '.exit_criteria[0].verified_by == "regression: TC-004"' >/dev/null
   cmp task original
+  jq '.items[0].id = "TC-004 (tablet)"' "$folder/qa.json" >next
+  mv next "$folder/qa.json"
+  jq '.exit_criteria += [{text:"return", verified_by:"regression: TC-004 (tablet)"}]' task >shared
+  criteria_verified shared
+  test "$(criteria_summary shared)" = "Exit-Criteria: 0 verified, 2 left to regression testing"
+  test "$(regression_trailers "$(qa_regression_items T-001)")" = "Regression-Testing: TC-004 (tablet) — scan a card"
   before="$(qa_input | sha256_stdin)"
   echo '{"by":"human","answer":"accepted-as-is"}' >"$folder/open-answered.json"
   accepted="$(qa_input | sha256_stdin)"
@@ -6024,7 +6030,7 @@ manual_case() (
   jq '.task="T-002" | .time=21 | .items[0].verdict="pass" | .counts={pass:1}' \
     "$folder/qa.json" >.review/runs/b/qa.json
   test "$(qa_input | sha256_stdin)" = "$before"
-  jq '.task="T-001"' .review/runs/b/qa.json >next
+  jq '.task="T-001" | .items[0].id="TC-004"' .review/runs/b/qa.json >next
   mv next .review/runs/b/qa.json
   test "$(qa_input | sha256_stdin)" != "$before"
   code=0
@@ -6053,7 +6059,7 @@ jq '.exit_criteria[0].verified_by = "regression: the frame rate on a phone"' \
 publish "an item left to regression testing does not hold the merge" 0 "merged T-001" --merge
 never_says "and nothing is owed for it after the merge" "OWED" "$WORK/publish.log"
 holds "the description of the pull request lists it with its check" \
-  jq_true --arg line "- Regression testing: the frame rate on a phone — scroll the list: 120 frames a second" \
+  jq_true --arg line "- [ ] Regression testing: the frame rate on a phone — scroll the list: 120 frames a second" \
   '.[0].body | contains($line)' "$GH_STATE/prs.json"
 holds "the squash counts it, and the criterion it stands for" \
   remote_log_has main "QA: qa-$qa_runs (full; 1 left to regression testing)"
