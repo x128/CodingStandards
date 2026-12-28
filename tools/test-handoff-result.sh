@@ -36,8 +36,9 @@ case "$2" in
     stamp=fixture
     if [ "$FAILURE" = replaced ] && [ -e "$DEVICE_LOCK_DIR/tried" ]; then stamp=rebooted; fi
     jq -n --arg stamp "$stamp" --arg key "$UDID" --arg state "$state" \
-      '{devices:{ios:[{udid:$key,state:$state,lastBootedAt:$stamp,isAvailable:true}]}}' ;;
-  boot) touch "$DEVICE_LOCK_DIR/up" ;;
+      '{devices:{ios:[{udid:$key,name:"Phone",deviceTypeIdentifier:"Model",state:$state,lastBootedAt:$stamp,isAvailable:true}]}}' ;;
+  boot) echo "${SIMCTL_CHILD_REVIEW_BOOT_ID:?}" >"$DEVICE_LOCK_DIR/tag-$3" && touch "$DEVICE_LOCK_DIR/up" ;;
+  getenv) test "$4" = REVIEW_BOOT_ID && cat "$DEVICE_LOCK_DIR/tag-$3" ;;
   shutdown)
     if [ "$FAILURE" = separate ]; then rm "$DEVICE_LOCK_DIR/up"; exit 0; fi
     if [ "$FAILURE" = takeover ] && [ -f "$DEVICE_LOCK_DIR/available" ]; then

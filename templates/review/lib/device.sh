@@ -446,10 +446,11 @@ MINUTES=$((10#$MINUTES))
 
 # Revoke a waiting take before synchronizing with any acquisition already in flight.
 if [ "$COMMAND" = release ]; then export REVIEW_RELEASING_COPY="$request_checkout"; fi
+cancelled_ios=no
 returned_ios=no
 if [ "$COMMAND" = release ] && [[ " $PLATFORMS " = *" ios "* ]]; then
-  if end_waiting_takes ios; then returned_ios=yes; fi
-  if [ "$returned_ios" = yes ] || [ -f "$HOLD_PLACE/simulators.json" ]; then
+  if end_waiting_takes ios; then cancelled_ios=yes; fi
+  if [ "$cancelled_ios" = yes ] || [ -f "$HOLD_PLACE/simulators.json" ]; then
     simulators release
     case $? in 0) returned_ios=yes ;; 3) ;; *) exit 1 ;; esac
   fi
@@ -474,7 +475,8 @@ if [ "$COMMAND" = release ]; then
     if [ "$platform" = ios ] && [ "$returned_ios" = yes ] &&
        ! hold_is_this_copys_check "$holder"; then continue; fi
     # A previous release may still be running while this ticket waits.
-    if ! hold_is_this_copys_check "$holder" && end_waiting_takes "$platform"; then
+    if ! hold_is_this_copys_check "$holder" &&
+       { [ "$platform:$cancelled_ios" = ios:yes ] || end_waiting_takes "$platform"; }; then
       # Revoking a ticket does not return a boot inherited by an earlier test.
       # Re-read after cancellation. A different owner only loses our waiter.
       holder="$(hold_holder "$(lock_of "$platform")")"
