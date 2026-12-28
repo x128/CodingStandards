@@ -726,6 +726,12 @@ exit "$1"
     def test_watcher_rechecks_boot_after_failed_tag_command(self):
         self.targeted_retry(True, watcher="restarted")
 
+    def test_restarted_without_a_readable_tag_frees_the_old_reservation(self):
+        self.targeted_retry(True, watcher="untagged")
+
+    def test_invalid_timestamp_cannot_retire_a_reservation(self):
+        self.targeted_retry(True, watcher="invalid")
+
     def targeted_retry(self, automated, replace=False, watcher=None):
         s = self.s
         key = "00000000-0000-0000-0000-000000000001"
@@ -774,18 +780,36 @@ exit "$1"
                         self.assertEqual(s.step(action, []), 0)
                         self.assertEqual(s.sp.check_output.call_count, 1)
                         return
-                    if watcher in ("retry", "restarted"):
+                    if watcher in ("retry", "restarted", "invalid"):
+                        if watcher == "invalid":
+                            device[1]["lastBootedAt"] = 1
                         s.sp.CalledProcessError = subprocess.CalledProcessError
-                        tag = "fixture" if watcher == "retry" else "new owner"
-                        s.boot_tag = Mock(side_effect=[subprocess.CalledProcessError(1, "getenv"), tag])
+                        tag = "new owner" if watcher == "restarted" else "fixture"
+                        s.boot_tag = (Mock(return_value=tag) if watcher == "invalid" else
+                                      Mock(side_effect=[subprocess.CalledProcessError(1, "getenv"), tag]))
                         self.assertEqual(s.step("watch", []), 0)
                         pending = s.json.loads(s.registry.read_text())[key]
                         self.assertEqual(pending["boot"], entry["boot"])
                         self.assertEqual(s.step("watch", []), 0)
-                        s.boot_tag.assert_called_once_with(key)
+                        if watcher == "invalid":
+                            s.boot_tag.assert_not_called()
+                        else:
+                            s.boot_tag.assert_called_once_with(key)
                         s.sp.check_output.assert_not_called()
                         self.now = pending["retry"] + 1
-                        watcher = "success" if watcher == "retry" else "restarted"
+                        if watcher == "invalid":
+                            device[1]["lastBootedAt"] = "now"
+                        watcher = "restarted" if watcher == "restarted" else "success"
+                    if watcher == "untagged":
+                        device[1]["lastBootedAt"] = "later"
+                        s.boot_tag = Mock(side_effect=subprocess.CalledProcessError(1, "getenv"))
+                        result = s.step("watch", [])
+                        retired = s.json.loads(s.registry.read_text())[key]
+                        self.assertNotIn("owner", retired)
+                        self.assertEqual(retired["unresolved"]["boot"], entry["boot"])
+                        self.assertEqual(result, 3)
+                        s.sp.check_output.assert_not_called()
+                        return
                     if watcher == "changed":
                         device[1]["lastBootedAt"] = "later"
                     self.assertEqual(s.step("watch", []), 3)

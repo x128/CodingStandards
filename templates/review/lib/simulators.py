@@ -195,6 +195,14 @@ def relinquish(key, entry, devices, until=None, run=None):
         raise ValueError(f"{key}: cannot verify simulator identity")
     if devices[key][1]["state"] != "Shutdown":
         expected = entry.get("boot") or entry.get("expected")
+        # A new boot can lack our tag permanently. Its timestamp alone can
+        # disprove ownership, but can never authorize a shutdown.
+        stamp = devices[key][1].get("lastBootedAt")
+        if stamp and not isinstance(stamp, str):
+            raise OSError(f"{key}: malformed simulator boot timestamp")
+        if (stamp and isinstance(expected, list) and len(expected) == 5
+                and isinstance(expected[-1], str) and expected[-1] and stamp != expected[-1]):
+            raise ReplacedLaunch(f"{key}: simulator was restarted outside this lease")
         current = ios_identity(devices[key]) if expected else None
         if not current:
             raise ValueError(f"{key}: cannot verify simulator launch")
