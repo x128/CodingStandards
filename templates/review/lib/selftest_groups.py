@@ -84,6 +84,8 @@ def inputs(suite):
                 or (ROOT / path).parent.resolve() != ROOT.resolve() / path.parent):
             raise ValueError(f"invalid self-test input: {name}")
         paths.append(path)
+    if len(set(paths)) != len(paths) or len(set(entry["exclude"])) != len(entry["exclude"]):
+        raise ValueError(f"duplicate self-test input for {suite}")
     return paths, entry["exclude"]
 
 

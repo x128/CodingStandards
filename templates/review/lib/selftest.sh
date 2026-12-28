@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
 #
 # selftest.sh — runs autotests.sh, review.sh, land.sh and publish.sh end to end on throwaway
 # repositories, with the reviewer, the maintainer and gh replaced by fixed
@@ -19,6 +19,8 @@
 # Usage: CodingStandards/templates/review/lib/selftest.sh
 # Exit:  0 — every case behaved; 1 — at least one did not (each is printed)
 
+# Ignore shell startup files in the launcher and in the copy it starts.
+unset BASH_ENV ENV
 set -uo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
@@ -52,7 +54,8 @@ if [ "${SELFTEST_RUN:-}" != "$$" ] || [ "${SELFTEST_COPY:-}" != "$STANDARDS" ] \
     || { echo "setup failed: no temporary folder"; exit 1; }
   if ! ( cd "$STANDARDS" || exit 1
     if git rev-parse --show-toplevel >/dev/null 2>&1; then
-      git ls-files -co --exclude-standard -z
+      # Only the project's ignore rules define the untracked inputs of this copy.
+      git ls-files -co --exclude-per-directory=.gitignore -z
     else
       find . \( -type f -o -type l \) -not -path './.git/*' -print0
     fi | tar cf - --null -T - 2>/dev/null ) | tar xf - -C "$SELFTEST_COPY" 2>/dev/null ||
