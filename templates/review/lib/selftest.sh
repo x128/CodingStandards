@@ -10195,7 +10195,9 @@ case "$*" in
     # An unrelated commit reached the base while this standalone PR was merging.
     commit() { git --git-dir=../merged.git -c user.name=t -c user.email=t@t commit-tree "$@"; }
     parent="$(commit 'master^{tree}' -p master -m intervening)" || exit 1
-    commit 'change^{tree}' -p "$parent" -m merged ;;
+    merged=$(commit 'change^{tree}' -p "$parent" -m merged) || exit 1
+    echo "$merged" >"$GH_DOES/merge-commit" || exit 1
+    echo "$merged" ;;
 
 esac
 EOF
@@ -10227,7 +10229,10 @@ EOF
   holds "and none of them was merged" [ ! -e gh-does/merged ]
   merges
   holds "once they did, it is" [ -e gh-does/merged ]
-  says "regression runs from the merged commit" "queue $(git -C "$base_copy" rev-parse change)" gh-does/queued
+  merged=$(cat gh-does/merge-commit) || fail_setup "missing merge commit"
+  [ -n "$merged" ] && [ "$merged" != "$(git -C "$base_copy" rev-parse change)" ] ||
+    fail_setup "expected a distinct merge commit"
+  says "regression runs from the merged commit" "queue $merged" gh-does/queued
   says "and its issue is closed" "--close 7" gh-does/closed
   ( cd "$base_copy" && git checkout -q change && echo 2 >templates/new \
     && git -c user.name=t -c user.email=t@t commit -qam more && git push -q origin change \
