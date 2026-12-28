@@ -607,7 +607,8 @@ write_body() {
   if ! checked_trailer >>"$SCRATCH/trailers"; then
     [ -z "${CHECKED_KEY:-}" ] || fail "the checked pull request or task changed; run --check again"
   fi
-  jq -nr --slurpfile task "$TASK_FILE" --argjson runs "$runs" --argjson qa "$qa_records" \
+  task_for_review "$TASK_FILE" >"$SCRATCH/criteria.json" || return 1
+  jq -nr --slurpfile task "$SCRATCH/criteria.json" --argjson runs "$runs" --argjson qa "$qa_records" \
          --argjson asks "$qa_asks" --arg asked "$(turn_words user:what-should-be)" \
          --arg times "$times" \
          --argjson later "$later" --argjson waiting "$waiting" \

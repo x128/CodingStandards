@@ -418,6 +418,16 @@ fi
 [ -n "$PR_URL" ] || \
   refuse "$BRANCH has no open pull request into $BASE — publish.sh alone opens one"
 
+review_still_current() {
+  local current
+  [ "$TASK_AT_REVIEW" = "$(sha256_stdin <"$TASK_FILE")" ] || refuse M11 "task changed during review"
+  current="$(qa_input | sha256_stdin)" || refuse M5 "cannot read current /qa results"
+  [ "$current" = "$QA_AT_REVIEW" ] || refuse M5 "/qa changed during review" loop \
+    "read the latest /qa results and check the task against them before publishing"
+}
+QA_AT_REVIEW="$(qa_input | sha256_stdin)" || refuse M5 "cannot read /qa results"
+TASK_AT_REVIEW="$(sha256_stdin <"$TASK_FILE")" || fail "cannot read task"
+
 # The description says where the task stands, at every check, refused or not.
 "$LIB_DIR/pr-post.sh" body --task-file "$TASK_FILE"
 case $? in
@@ -756,10 +766,17 @@ NOT_GREEN="$(jq -nr --argjson wanted "$LOOP_WANTED" --argjson seen "$LOOP_CHECKS
   refuse M11 "an entry of left in $TASK_FILE lacks what, task, why, or by \"human\": a part of a "\
 "task is left to another one before the merge, by whoever asked for it; a why that may pass is "\
 "written into that task, which is taken up when it has"
-WHAT_WAS_ASKED=("$TASK_FILE")
-while IFS= read -r REPORT; do
-  [ ! -s "$REPORT" ] || WHAT_WAS_ASKED+=("$REPORT")
-done < <(qa_records_of "$TASK_ID" | jq -r '.[-1].run // empty | . + "/report.md"')
+REVIEW_INPUT="$(mktemp -d)" || fail "cannot stage review inputs"
+trap 'CODE=$?; rm -f "$CHECKS_ERROR" "$REVIEW_INPUT/raw" "$REVIEW_INPUT/task" "$REVIEW_INPUT/report"; rmdir "$REVIEW_INPUT"; say_next_step "$CODE"' EXIT
+cp "$TASK_FILE" "$REVIEW_INPUT/raw" || fail "cannot stage the task"
+[ "$TASK_AT_REVIEW" = "$(sha256_stdin <"$REVIEW_INPUT/raw")" ] || refuse M11 "task changed during review"
+task_for_review "$REVIEW_INPUT/raw" >"$REVIEW_INPUT/task" || fail "cannot read /qa references"
+WHAT_WAS_ASKED=("$REVIEW_INPUT/task")
+LAST_QA="$(qa_records_of "$TASK_ID" | jq -r 'last.run // empty')" || fail "cannot read /qa"
+if [ -n "$LAST_QA" ] && [ -s "$LAST_QA/report.md" ]; then
+  cp "$LAST_QA/report.md" "$REVIEW_INPUT/report" || fail "cannot stage the /qa report"
+  WHAT_WAS_ASKED+=("$REVIEW_INPUT/report")
+fi
 # What the checks of this work came to, told as a record: a criterion that only a run shows has
 # nothing else to stand on.
 CHECKS_RECORD="$(mktemp)" || fail "no temporary file"
@@ -776,8 +793,8 @@ CHECKS_RECORD="$(mktemp)" || fail "no temporary file"
   printf '%s' "$LOOP_CHECKS" | jq -r '.[] | "- \(.name): \(.bucket) \(.description // "")"'
 } >"$CHECKS_RECORD"
 WHAT_WAS_ASKED+=("$CHECKS_RECORD")
-ASKED_TASK="$(sha256_stdin <"$TASK_FILE")" || fail "cannot read task"
-ASKED_KEY="$( { echo criteria-v2; printf '%s\n' "$FINGERPRINT" "$MERGE_BASE"; cat "$LIB_DIR/as-asked.py" "${WHAT_WAS_ASKED[@]}"; } \
+ASKED_TASK="$TASK_AT_REVIEW"
+ASKED_KEY="$( { echo criteria-v3; printf '%s\n' "$FINGERPRINT" "$MERGE_BASE"; cat "$LIB_DIR/as-asked.py" "${WHAT_WAS_ASKED[@]}"; } \
   | sha256_stdin)"
 ASKED_PASSED=".review/runs/as-asked/$ASKED_KEY"
 if [ ! -f "$ASKED_PASSED" ]; then
@@ -809,18 +826,20 @@ if [ "$AFTER_MERGE" != '[]' ]; then
   DIGEST="$(sha256_stdin <"$FILE")" || fail "cannot hash saved checks"
   KEY="${FILE##*/}"
   if [ "$MODE" = check ]; then
-    CHECKED_KEY="${KEY%.json}" CHECKED_DIGEST="$DIGEST" "$LIB_DIR/pr-post.sh" body --task-file "$TASK_FILE"
+    CHECKED_KEY="${KEY%.json}" CHECKED_DIGEST="$DIGEST" CHECKED_QA="$QA_AT_REVIEW" "$LIB_DIR/pr-post.sh" body --task-file "$TASK_FILE"
     case $? in
       0) ;;
       75) waits_for_github "GitHub gives no answer" ;;
       *) fail "cannot publish the checked squash trailers; run --check again" ;;
     esac
-    printf '%s\n' "$DIGEST" >"$FILE.checked.new" && mv "$FILE.checked.new" "$FILE.checked" ||
+    review_still_current
+    printf '%s %s\n' "$DIGEST" "$QA_AT_REVIEW" >"$FILE.checked.new" && mv "$FILE.checked.new" "$FILE.checked" ||
       fail "cannot retain checked trailers for $PR_URL; run --check again"
   fi
   MERGE_BODY+=$'\n'"Merge-Checks: ${KEY%.json} $DIGEST"
 fi
 if [ "$MODE" = check ]; then
+  if [ "$AFTER_MERGE" = '[]' ]; then review_still_current; fi
   echo "ready to merge: $PR_URL — with squash; its description ends with the trailers"
   printf '%s' "$AFTER_MERGE" | jq -r 'select(length > 0)
     | "   after the merge the task owes \(length) check(s): \(map(.id) | join("; "))"'
@@ -848,8 +867,8 @@ fi
 if [ "$TRACKER_AT_REVIEW" != "$(git hash-object TASK_TRACKER.md 2>/dev/null || echo missing)" ]; then
   qa_left_nothing_open "$TASK_ID" "refs/remotes/$REMOTE/$BASE"
 fi
-[ "$ASKED_TASK" = "$(sha256_stdin <"$TASK_FILE")" ] || refuse M11 "task changed during review"
 [ "$AFTER_MERGE" = "$(merge_checks "$TASK_FILE" "$TASK_ID")" ] || refuse M5 "merge checks changed"
+review_still_current
 if ! MERGE_OUTPUT="$(gh pr merge "$PR_URL" "${MERGE_ARGUMENTS[@]}" 2>&1)"; then
   # gh tidies up after the merge, and can fail there with the pull request already
   # merged. The question is what happened to it, and, where it is not merged, whether it

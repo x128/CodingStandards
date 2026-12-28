@@ -5996,6 +5996,45 @@ pr_post "posted again, it is there once" 0 \
 holds "its marker is on the pull request once" \
   posted_count_is "<!-- loop:after-merge T-001 -->" 1
 
+# A task may name a manual case before /qa knows who can check it.
+manual_case() (
+  set -eo pipefail
+  . "$LIB_DIR/common.sh"
+  cd "$WORK/manual-case"
+  task_landed_at() { echo 10; }
+  refuse() { exit 7; }
+  TASK_ID=T-001
+  mkdir -p .review/runs/a
+  folder=.review/runs/a
+  echo '{"id":"T-001","exit_criteria":[{"text":"scan","verified_by":" Manual : TC-004 "}]}' >task
+  cp task original
+  echo '{"task":"T-001","time":20,"failures":[],"counts":{"regression":1},
+    "items":[{"id":"TC-004","verdict":"regression","reason":"reader","check":"scan a card"}]}' >"$folder/qa.json"
+  criteria_verified task
+  test "$(criteria_summary task)" = "Exit-Criteria: 0 verified, 1 left to regression testing"
+  task_for_review task | jq -e '.exit_criteria[0].verified_by == "regression: TC-004"' >/dev/null
+  cmp task original
+  before="$(qa_input | sha256_stdin)"
+  echo '{"by":"human","answer":"accepted-as-is"}' >"$folder/open-answered.json"
+  accepted="$(qa_input | sha256_stdin)"
+  test "$accepted" != "$before"
+  mv "$folder/open-answered.json" withdrawn
+  test "$(qa_input | sha256_stdin)" = "$before"
+  mkdir .review/runs/b
+  jq '.task="T-002" | .time=21 | .items[0].verdict="pass" | .counts={pass:1}' \
+    "$folder/qa.json" >.review/runs/b/qa.json
+  test "$(qa_input | sha256_stdin)" = "$before"
+  jq '.task="T-001"' .review/runs/b/qa.json >next
+  mv next .review/runs/b/qa.json
+  test "$(qa_input | sha256_stdin)" != "$before"
+  code=0
+  (criteria_verified task) || code=$?
+  test "$code" = 7
+)
+mkdir "$WORK/manual-case"
+manual_case
+holds "only current QA can connect a manual case to a user check" test "$?" = 0
+
 # An item only the product's user can check is left to regression testing: it holds no
 # merge, and nothing is owed for it after one.
 ready_pr origin merge

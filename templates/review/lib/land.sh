@@ -244,6 +244,7 @@ fi
 
 TASK_AT_CHECK="$(sha256_stdin <"$TASK_FILE")" || refuse 7 "cannot read task"
 if [ -n "$RUN_DIR" ]; then
+  QA_AT_CHECK="$(qa_input | sha256_stdin)" || refuse 7 "cannot read /qa"
   criteria_verified "$TASK_FILE"
   qa_failures_proven "$RUN_DIR" "$TASK_ID"
 fi
@@ -684,14 +685,17 @@ fi
 
 # ---------------------------------------------------------------------------
 # The last check before local delivery sees the work being offered, including new files.
+if [ -n "$RUN_DIR" ]; then
+  LOCAL_TASK="$(task_for_review "$TASK_FILE")" || refuse 7 "cannot resolve /qa references"
+fi
 if [ -n "$RUN_DIR" ] && jq -e "$JQ_CRITERION"'
-  any(.exit_criteria[]; criterion == "proof" or criterion == "deferred")' "$TASK_FILE" >/dev/null; then
-  LOCAL_RECORDS=("$TASK_FILE" "$GATES_FILE")
+  any(.exit_criteria[]; criterion == "proof" or criterion == "deferred")' <<<"$LOCAL_TASK" >/dev/null; then
+  LOCAL_RECORDS=(/dev/stdin "$GATES_FILE")
   QA_REPORT="$(qa_records_of "$TASK_ID" | jq -r 'last.run // empty')"
   if [ -n "$QA_REPORT" ] && [ -s "$QA_REPORT/report.md" ]; then
     LOCAL_RECORDS+=("$QA_REPORT/report.md")
   fi
-  python3 "$LIB_DIR/as-asked.py" "${LOCAL_RECORDS[@]}" --worktree "${TO_COMMIT[@]}" ||
+  python3 "$LIB_DIR/as-asked.py" "${LOCAL_RECORDS[@]}" --worktree "${TO_COMMIT[@]}" <<<"$LOCAL_TASK" ||
     refuse 7 "criterion not independently confirmed; resolve the reason above"
   [ "$(tree_fingerprint)" = "$CURRENT_FINGERPRINT" ] || refuse 7 "work changed during review"
   criteria_verified "$TASK_FILE"
@@ -762,7 +766,16 @@ to_add() {
   done
 }
 
+check_landing_inputs() {
+  local current
+  [ "$TASK_AT_CHECK" = "$(sha256_stdin <"$TASK_FILE")" ] || refuse 7 "task changed during landing"
+  [ -n "$RUN_DIR" ] || return 0
+  current="$(qa_input | sha256_stdin)" || refuse 7 "cannot read /qa"
+  [ "$current" = "$QA_AT_CHECK" ] || refuse 7 "/qa changed during landing"
+}
+
 if [ "$DRY_RUN" -eq 1 ]; then
+  check_landing_inputs
   if [ "$LANDING" = "off" ]; then
     echo "LANDING=off in $CONFIG — not committing. For the user to commit:"
     [ -z "$BRANCH_NOTE" ] || echo "Note: $BRANCH_NOTE."
@@ -820,6 +833,8 @@ if [ -n "$RUN_DIR" ]; then
     run_has_no_findings "$RUN_DIR"
   fi
 fi
+
+check_landing_inputs
 
 # The one branch this script may create. `git switch -c` starts from HEAD and
 # leaves the tree and the index alone, so the uncommitted task moves with it; if

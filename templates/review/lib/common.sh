@@ -3004,10 +3004,16 @@ qa_items_with() {
   records="$(qa_records_of "$2")" || return 1
   printf '%s' "$records" | jq -c --argjson after "$landed_at" --arg verdict "$1" \
     "$JQ_LANDED_SINCE"'
-    reduce (.[] | select(landed_since($after)) | .run as $from | .items[]?
-            | {id, verdict, reason, check, from: $from}) as $item
-      ([]; map(select(.id != $item.id)) + [$item])
-    | map(select(.verdict == $verdict) | del(.verdict))'
+    [.[] | select(landed_since($after)) | .run as $from | (.time // 0) as $time
+     | .items[]? | {id,verdict,reason,check,from:$from,time:$time}]
+    | to_entries | map(.value + {position:.key}) | group_by(.id)
+    | map((max_by(.time).time) as $latest | map(select(.time == $latest))
+          | select(any(.[]; .verdict == $verdict))
+          | if (map(del(.from,.position)) | unique | length) != 1 then error("conflicting /qa results for " + .[0].id)
+            else last end
+          | if (.reason | test("\\S")) and (.check | test("\\S")) then del(.verdict,.time)
+            else error("empty /qa reason or check for " + .id) end)
+    | sort_by(.position) | map(del(.position))'
 }
 
 # One line of what /qa left: the items of a record with one verdict, as `   <n> <words>:
@@ -3367,6 +3373,24 @@ run_escalations_answered() {
   [ -z "$unanswered" ] || refuse 5 "escalation(s) with no recorded answer: $unanswered"
 }
 
+# A bare manual case number names a check, not evidence. Keep the task intact.
+task_for_review() {
+  local waiting pattern="\\A[[:space:]]*(?i:manual)[[:space:]]*:[[:space:]]*(?<id>$CASE_ID_RE)[[:space:]]*\\z"
+  if ! jq -e --arg pattern "$pattern" 'any(.exit_criteria[]?;
+      .verified_by | strings | test($pattern))' "$1" >/dev/null; then
+    cat "$1"
+    return
+  fi
+  waiting="$(qa_regression_items "$(jq -er .id "$1")")" || return 1
+  jq -e --argjson waiting "$waiting" --arg pattern "$pattern" '
+    .exit_criteria |= map(
+      if ((.verified_by // "") | test($pattern)) and (has("deferred") | not) then
+        (.verified_by | capture($pattern).id) as $id
+        | if any($waiting[]; .id == $id) then .verified_by = ("regression: " + $id)
+          else .verified_by = "" end
+      else . end)' "$1"
+}
+
 # One classification for the gate, pull request and squash. A claim is still
 # subject to as-asked, which also decides whether an external check must wait.
 JQ_CRITERION='
@@ -3417,17 +3441,18 @@ warn_criteria() {
 }
 
 criteria_verified() {
-  local unverified later put_off waiting unnamed reason
+  local unverified later put_off waiting unnamed reason view
+  view="$(task_for_review "$1")" || refuse 7 "cannot resolve /qa references"
   unverified="$(jq -er "$JQ_CRITERION"'
-    [.exit_criteria[] | select(criterion == "invalid") | (.text | if present then . else "?" end)] | join(", ")' "$1")" ||
+    [.exit_criteria[] | select(criterion == "invalid") | (.text | if present then . else "?" end)] | join(", ")' <<<"$view")" ||
     refuse 7 "cannot read exit criteria"
   [ -z "$unverified" ] || refuse 7 "missing proof or invalid deferral: $unverified" loop \
-    "record the check or name its id, reason, check, when and open task in deferred"
+    "record proof, reference a current /qa item with regression: <id>, or give id, reason, check, when and open task in deferred"
   if jq -e 'any(.exit_criteria[]; has("deferred"))' "$1" >/dev/null; then
     reason="$(merge_checks "$1" "$(jq -r .id "$1")" 2>&1 >/dev/null)" ||
       refuse 7 "deferred checks: $reason" loop "give each check a distinct id and another open task"
   fi
-  later="$(jq -c "$JQ_CRITERION"'[.exit_criteria[] | select(criterion == "after" or criterion == "regression")]' "$1")" ||
+  later="$(jq -c "$JQ_CRITERION"'[.exit_criteria[] | select(criterion == "after" or criterion == "regression")]' <<<"$view")" ||
     refuse 7 "cannot read QA references"
   [ "$later" != "[]" ] || return 0
   put_off="$(qa_after_merge_items "$(jq -r '.id' "$1")")" \
@@ -3895,18 +3920,35 @@ qa_reports_posted() {
   done
 }
 
+# The tracker need not change when /qa replaces a verdict during review.
+qa_input() {
+  local records report run accepted
+  records="$(qa_records_of "$TASK_ID" | jq -ceS .)" || return 1
+  report="$(jq -r 'last.run // empty' <<<"$records")" || return 1
+  printf '%s\n' "$records"
+  accepted=""
+  while IFS= read -r run; do
+    if qa_open_accepted "$run"; then accepted+=":$run"; fi
+  done < <(jq -r '.[].run' <<<"$records")
+  printf '%s\0' "$accepted"
+  if [ -n "$report" ] && [ -s "$report/report.md" ]; then
+    cat "$report/report.md" || return 1
+  fi
+}
+
 # Reuse a checked trailer only for the same task and checks, at the same
 # local and remote head. A refreshed description cannot approve a new snapshot.
 checked_trailer() {
-  local key file digest expected task_hash items
+  local key file digest expected task_hash items checked_qa current_qa
   [ -n "${PR_URL:-}" ] && [ -n "${HEAD_COMMIT:-}" ] || return 1
   key="$(printf '%s\n' "$PR_URL" "$HEAD_COMMIT" | sha256_stdin)" || return 1
   file=".review/runs/merge-checks/$key.json"
   if [ -n "${CHECKED_KEY:-}" ]; then
     [ "$key" = "$CHECKED_KEY" ] || return 1
     expected="${CHECKED_DIGEST:-}"
+    checked_qa="${CHECKED_QA:-}"
   else
-    [ -s "$file.checked" ] && read -r expected <"$file.checked" || return 1
+    [ -s "$file.checked" ] && read -r expected checked_qa <"$file.checked" || return 1
   fi
   [ -s "$file" ] && [ "$(printf '%s' "${OPEN:-}" | jq -er .headRefOid)" = "$HEAD_COMMIT" ] || return 1
   digest="$(sha256_stdin <"$file")" && [ "$digest" = "$expected" ] || return 1
@@ -3916,10 +3958,14 @@ checked_trailer() {
     --arg hash "$task_hash" --argjson items "$items" '
     .url == $url and .head == $head and .task == $task and .task_digest == $hash
     and .items == $items and (.items | length > 0)' "$file" >/dev/null || return 1
+  current_qa="$(qa_input | sha256_stdin)" || return 1
+  [ -n "$checked_qa" ] && [ "$current_qa" = "$checked_qa" ] || return 1
   printf 'Merge-Checks: %s %s\n' "$key" "$digest"
 }
 
 criteria_summary() {
+  local view
+  view="$(task_for_review "$1")" || return 1
   printf 'Exit-Criteria: %s\n' "$(jq -r "$JQ_CRITERION"'
     [.exit_criteria[]? | criterion | select(. != "invalid")]
     | (map(select(. == "after" or . == "deferred")) | length) as $later
@@ -3927,7 +3973,7 @@ criteria_summary() {
     | "\(length - $later - $waiting) verified"
       + (if $later > 0 then ", \($later) to check after the merge" else "" end)
       + (if $waiting > 0 then ", \($waiting) left to regression testing" else "" end)' \
-    "$1")"
+    <<<"$view")"
 }
 
 # The trailers of a task's squash commit at the pull request levels, which the description of
