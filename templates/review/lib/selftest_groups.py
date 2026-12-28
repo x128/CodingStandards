@@ -135,7 +135,8 @@ def schedule(jobs, cache, fixtures=""):
             continue
         if math.isfinite(duration) and duration > 0:
             known[group] = duration
-    pending = {group for group in jobs if (cache / (group + ".pending")).exists()}
+    pending = {group for group in jobs if any(
+        (cache / (group + suffix)).exists() for suffix in (".pending", ".unprepared"))}
     typical = {}
     for retry in (True, False):
         times = [value for group, value in known.items() if (group in pending) == retry]
@@ -224,8 +225,16 @@ def attempt(group, parent, cache, environment, key):
     """Return the input key on contention, otherwise the completed verdict."""
     root, work = parent / group, parent / (group + "-work")
     if key is None:
-        launcher = prepare(group, root)
-        key = fingerprint(root, launcher, environment)
+        # A preparation failure precedes any input key. Keep it separate from
+        # incomplete executions, even when the next attempt finds a cached pass.
+        unprepared = cache / (group + ".unprepared")
+        try:
+            launcher = prepare(group, root)
+            key = fingerprint(root, launcher, environment)
+        except Exception:
+            unprepared.touch()
+            raise
+        unprepared.unlink(missing_ok=True)
     record = cache / f"{group}-{key}"
     with record.with_suffix(".lock").open("a") as lock:
         if STOP.is_set():
