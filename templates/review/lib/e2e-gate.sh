@@ -804,6 +804,9 @@ else
           UNMADE="$(add_platform "$UNMADE")" || exit 1
           break
         }
+        # A harness can return 75 while handling the timeout signal. Retrying
+        # would erase its reports and the deadline marker.
+        [ ! -f "$RUN_DIR/e2e/$platform.timed-out" ] || break
         [ "$exit_code" -eq 75 ] && [ "$try" = first ] || break
         echo "   .review/e2e.sh says the device or a tool was not there (exit 75): "\
 "$platform runs once more in $REPEAT_PAUSE s" >&2
@@ -819,7 +822,7 @@ else
         reason="${reason:-$platform: harness ended}, $pending"
       else
         release_platform || absent="ios: simulator release pending"
-        [ "$exit_code" -ne 75 ] || \
+        [ -n "$reason" ] || [ "$exit_code" -ne 75 ] || \
           absent="$platform: .review/e2e.sh says the device or a tool was not there (exit 75), twice"
       fi
       if [ -n "$reason" ]; then
