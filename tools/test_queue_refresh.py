@@ -62,6 +62,46 @@ esac""",
         self.assertEqual(replay["changes"], ["2/4"])
         self.assertEqual(self.scan(stable, replay["token"])["changes"], [])
 
+    def test_new_feedback_after_first_comment_fetch_failed(self):
+        self.scan([issue(0)], fails=True)
+        comments = [comment(4, "blocker")]
+        result = self.scan([issue(1), comments, comments, issue(1)])
+        self.assertEqual(result["changes"], ["2", "2/4"])
+
+    def test_retry_ignores_only_unchanged_closed_history(self):
+        self.scan([issue(1)], fails=True)
+        old = [comment(3, "old")]
+        changed = issue(1)
+        changed[0]["labels"] = [{"name": "urgent"}]
+        result = self.scan([changed, old, old, changed])
+        self.assertEqual(result["changes"], ["2", "2/3"])
+
+    def test_closed_issue_disappears_before_retry(self):
+        self.scan([issue(1)], fails=True)
+        result = self.scan([[], [], [], []])
+        self.assertEqual(result["removed"], ["2"])
+
+    def test_recent_edit_without_change_in_issue_metadata(self):
+        self.scan([issue(2)], fails=True)
+        comments = [comment(3, "old"), comment(4, "edited")]
+        comments[1]["updated_at"] = "2099-01-01T00:00:00Z"
+        result = self.scan([issue(2), comments, comments, issue(2)])
+        self.assertEqual(result["changes"], ["2/4"])
+
+    def test_interrupted_upgrade_preserves_earlier_open_ids(self):
+        marker = self.root / ".state.initial"
+        marker.write_text(json.dumps(dict(queue_start="a/b", ids=["2"])))
+        self.scan([issue(1)], fails=True)
+        comments = [comment(3, "old")]
+        result = self.scan([issue(1), comments, comments, issue(1)])
+        self.assertEqual(result["changes"], ["2", "2/3"])
+        self.assertFalse(marker.exists())
+
+    def test_retry_without_changes_ignores_closed_history(self):
+        self.scan([issue(1)], fails=True)
+        old = [comment(3, "old")]
+        self.assertEqual(self.scan([issue(1), old, old, issue(1)])["changes"], [])
+
     def test_failed_first_comment_fetch_keeps_observed_open_issue(self):
         self.scan([issue(1, "open")], fails=True)
         comments = [comment(3, "reported")]

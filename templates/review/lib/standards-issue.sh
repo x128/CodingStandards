@@ -114,10 +114,20 @@ def read(since="", confirm=False, initial=None):
         if not since:
             counts[number] = issue.get("comments")
     if initial is not None:
-        # Remember open IDs before the first comment fetch, even if confirmation fails.
-        opened = {k for k, row in rows.items() if row.get("state") == "open"}
-        if opened.difference(initial["ids"]):
-            initial["ids"] = sorted(opened.union(initial["ids"]))
+        # A failed comment fetch must not move the start of the queue on retry.
+        # Only unchanged closed issues can supply historical comments.
+        pending = {k for k, row in rows.items() if row.get("state") == "open"}
+        first = "closed" not in initial and "issues" not in initial
+        if "closed" not in initial:
+            snapshot = {k: [row, counts[int(k)]] for k, row in rows.items()}
+            if first:
+                initial["issues"] = snapshot
+            else:
+                previous = initial["issues"]
+                pending.update(k for k in previous.keys() | snapshot.keys()
+                               if previous.get(k) != snapshot.get(k))
+        if first or pending.difference(initial["ids"]):
+            initial["ids"] = sorted(pending.union(initial["ids"]))
             save(started, initial)
     for comment in comments if confirm else pages(endpoint, since):
         number = int(comment["issue_url"].rsplit("/", 1)[1])
@@ -186,13 +196,21 @@ def refresh():
             if (initial["queue_start"] != repo or not isinstance(initial["ids"], list)
                     or not all(re.fullmatch("[1-9][0-9]*", k) for k in initial["ids"])):
                 raise ValueError
+        initial.setdefault("start", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    retry = initial is not None and "issues" in initial
     rows = read(initial=initial)
     if initial is not None:
         # Keep the first closed history across retries. A new comment arriving
         # during confirmation must not become part of the ignored history.
         if "closed" not in initial:
             closed = {k for k, row in rows.items() if row.get("state") == "closed" and "error" not in row}
-            initial["closed"] = {k: row for k, row in rows.items() if k.partition("/")[0] in closed}
+            del initial["issues"]
+            # A comment can change without changing its parent or the count.
+            # On retry keep edits since the interrupted scan out of ignored history.
+            initial["closed"] = {
+                k: row for k, row in rows.items() if k.partition("/")[0] in closed
+                and not (retry and "/" in k and row.get("updated", "") >= initial["start"])
+            }
             save(started, initial)
         before = initial["closed"]
     if rows != read(confirm=True, initial=initial):
@@ -204,10 +222,10 @@ def refresh():
     # Keep closed history locally. Later changes on closed issues still count.
     blocked = [k for k, row in rows.items() if "error" in row]
     pending = set(changes) | set(blocked)
-    opened = set(initial["ids"]) if initial else set()
-    for k in rows.keys() | before.keys() | opened:
+    observed = set(initial["ids"]) if initial else set()
+    for k in rows.keys() | before.keys() | observed:
         issue = k.partition("/")[0]
-        if (issue in opened or k not in rows or rows.get(k) != before.get(k) or
+        if (issue in observed or k not in rows or rows.get(k) != before.get(k) or
                 before.get(issue, {}).get("state") == "closed" and
                 rows.get(issue, {}).get("state") == "open"):
             pending.add(k)
