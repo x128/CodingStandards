@@ -714,7 +714,7 @@ def android_launch(key):
     return dict(boot=boot, tag=tag)
 
 
-def launch(platform, key, avd, until, run, prepare):
+def launch(platform, key, avd, until, run, prepare, started=None):
     if platform == "ios":
         raw = inventory(all_devices=True)
         item = raw.get(key)
@@ -737,6 +737,8 @@ def launch(platform, key, avd, until, run, prepare):
                        start_new_session=True,
                        stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
     try:
+        if started:
+            started(process.pid)
         sp.run(["adb", "-s", key, "wait-for-device"], timeout=90, check=True)
         identity = android_launch(key)
         if identity["tag"] != nonce:
@@ -764,7 +766,7 @@ def android_matches(key, proof):
 def android_stopped(key, proof):
     group = proof.get("pgid") if isinstance(proof, dict) else None
     if (type(group) is not int or not 1 < group < 2**31
-            or not proof.get("boot") or not proof.get("tag")):
+            or not (proof.get("pending") or (proof.get("boot") and proof.get("tag")))):
         return False
     try:
         os.killpg(group, 0)
@@ -779,19 +781,25 @@ def android_stopped(key, proof):
 
 def shutdown(platform, key, proof, until=None, run=None, verify=None):
     if isinstance(proof, dict) and "pending" in proof:
+        if platform == "android" and android_stopped(key, proof):
+            return False
         proof = pending_identity(platform, key, proof["pending"])
         if not proof:
-            return
+            return False
     if platform == "ios":
         item = inventory().get(key)
         if not item or not proof:
             raise ValueError("unverified simulator")
         if item[1]["state"] == "Shutdown":
-            return
+            return False
         current = ios_identity(item)
         if not current:
             raise ValueError("simulator launch cannot be verified")
         if current != proof:
+            # Missing or incompatible identity fields do not prove a restart.
+            if (not isinstance(proof, list) or len(proof) != 5 or not all(proof)
+                    or current[:3] != proof[:3]):
+                raise ValueError("simulator identity cannot be verified")
             raise ReplacedLaunch("simulator boot changed")
         if verify:
             verify()
@@ -799,7 +807,7 @@ def shutdown(platform, key, proof, until=None, run=None, verify=None):
         sp.run(["xcrun", "simctl", "shutdown", key], timeout=30, check=True)
     elif re.fullmatch(r"emulator-[0-9]+", key) and proof:
         if android_stopped(key, proof):
-            return
+            return False
         if not android_matches(key, proof):
             raise ReplacedLaunch("emulator boot changed")
         if verify:
@@ -808,6 +816,7 @@ def shutdown(platform, key, proof, until=None, run=None, verify=None):
         sp.run(["adb", "-s", key, "emu", "kill"], timeout=15, check=True)
     else:
         raise ValueError("emulator boot changed")
+    return True
 
 
 def check_releasing_copy():
@@ -1038,9 +1047,10 @@ def stop_recorded(platform, record, data, until, run, key=None, *, keep_empty=Fa
                 if completed[device] != proof:
                     raise LeaseEnded("launch changed after shutdown")
             else:
-                shutdown(platform, device, proof, until, run, verify)
+                stopped = shutdown(platform, device, proof, until, run, verify)
                 completed[device] = proof
-                print(f"── {platform}: switched off {device}")
+                action = "switched off" if stopped else "already stopped"
+                print(f"── {platform}: {action} {device}")
         except ReplacedLaunch as error:
             # Only the original launch is retired. Never stop its successor.
             print(f"{device}: {error}, returning obsolete reservation", file=sys.stderr)
@@ -1106,9 +1116,13 @@ def pending_identity(platform, key, nonce):
         current = ios_identity(inventory()[key])
         if not current:
             raise ValueError("unverified simulator launch")
-        return current if current[3] == nonce else None
-    current = android_launch(key)
-    return current if current["tag"] == nonce else None
+        tag = current[3]
+    else:
+        current = android_launch(key)
+        tag = current["tag"]
+    if tag != nonce:
+        raise ReplacedLaunch("pending launch was replaced")
+    return current
 
 
 def manual(action, platform, filename, key, avd, locking, *args, caller=None):
@@ -1301,24 +1315,51 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
                         pending = json.dumps(draft).encode()
                         return nonce
 
+                    spawned = False
+                    def started(group):
+                        nonlocal pending, expected, spawned
+                        spawned = True
+                        if type(group) is int:
+                            expected = pending
+                            verify_boot()
+                            draft = json.loads(pending)
+                            draft["proof"][key]["pgid"] = group
+                            save(record, draft)
+                            pending = json.dumps(draft).encode()
+
                     def verify_boot():
                         check_releasing_copy()
                         verify_holder(data["checkout"])
                         if snapshot() != expected:
                             raise LeaseEnded("ownership changed before the launch could be recorded")
 
+                    def rollback(proof):
+                        verify_boot()
+                        try:
+                            shutdown(platform, key, proof, until, run, verify_boot)
+                        except ReplacedLaunch:
+                            pass
+                        except (KeyError, OSError, ValueError, sp.SubprocessError):
+                            # A new serial can go offline before it reports its boot ID.
+                            # Keep its nonce retryable without hiding older launches.
+                            verify_boot()
+                            if locking == "platform" and expected != before:
+                                start_watch(platform, record, held, lease, json.loads(expected)["proof"])
+                            raise
+                        if expected != before:
+                            verify_boot()
+                            restore()
+
                     try:
-                        proof = launch(platform, key, avd, until, run, prepare)
+                        proof = launch(platform, key, avd, until, run, prepare, started)
                     except (KeyError, OSError, ValueError, sp.SubprocessError):
                         if pending:
                             expected = pending
-                            verify_boot()
-                            known = json.loads(pending)["proof"][key]["pending"]
-                            identity = pending_identity(platform, key, known)
-                            if identity:
-                                shutdown(platform, key, identity, until, run, verify_boot)
-                            verify_boot()
-                            restore()
+                            if platform == "android" and not spawned:
+                                verify_boot()
+                                restore()
+                            else:
+                                rollback(json.loads(pending)["proof"][key])
                         raise
                     data["proof"][key] = proof
                     data["devices"].append(key)
@@ -1334,11 +1375,7 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
                             start_watch(platform, record, held, lease, data["proof"])
                     except (OSError, LeaseEnded):
                         expected = json.dumps(data).encode() if published else pending or before
-                        verify_boot()
-                        shutdown(platform, key, data["proof"][key], until, run, verify_boot)
-                        if published or pending:
-                            verify_boot()
-                            restore()
+                        rollback(proof)
                         raise
                 if locking == "platform":
                     retire_replaced_receipt(record, data, held)

@@ -1608,6 +1608,94 @@ test -f android.lock/holder && test ! -d android.lock.taking
         self.assertEqual(self.record.read_bytes(), before)
         self.assertEqual(list(self.s.home.glob("android.booted.*")), [self.record])
 
+    def test_missing_emulator_binary_restores_inventory_without_probing_port(self):
+        s = self.s
+        s.sp = fake_driver()
+        s.sp.check_output.return_value = "List of devices attached\n"
+        s.sp.Popen.side_effect = FileNotFoundError("emulator")
+        before = self.record.read_bytes()
+        with self.assertRaises(FileNotFoundError):
+            s.manual("boot", "android", self.record, "emulator-5556", "Test", "platform")
+        self.assertEqual(self.record.read_bytes(), before)
+        s.shutdown.assert_not_called()
+        s.sp.check_output.assert_called_once()
+
+    def test_failed_emulator_retires_only_after_its_group_and_serial_disappear(self):
+        s = self.s
+        s.shutdown = self.shutdown
+        s.sp = fake_driver()
+        s.sp.Popen.return_value.pid = 6543
+        s.sp.Popen.return_value.poll.return_value = 1
+        s.sp.run.side_effect = OSError("boot timeout")
+        first, second = "emulator-5554", "emulator-5556"
+        s.save(self.holder, dict(self.initial, watched={first: "old"}))
+        s.sp.check_output.return_value = "List of devices attached\n"
+        with patch.object(s.os, "killpg") as group, \
+                patch.object(s, "android_launch", side_effect=OSError("offline")):
+            with self.assertRaises(OSError):
+                s.manual("boot", "android", self.record, second, "Test", "platform")
+            data = s.json.loads(self.record.read_text())
+            self.assertEqual(data["proof"][second]["pgid"], 6543)
+            group.side_effect = ProcessLookupError
+            s.sp.check_output.return_value += second + " offline\n"
+            with self.assertRaises(ValueError):
+                s.manual("off", "android", self.record, second, "", "platform")
+            s.sp.check_output.return_value = "List of devices attached\n"
+            s.manual("off", "android", self.record, second, "", "platform")
+        self.assertEqual(s.json.loads(self.record.read_text())["devices"], [first])
+        self.assertEqual(s.sp.run.call_count, 1)
+
+    def test_unreachable_second_boot_preserves_cleanup_of_first(self):
+        s = self.s
+        first, second = "emulator-5554", "emulator-5556"
+        s.save(self.holder, dict(self.initial, watched={first: "old"}))
+        s.sp = fake_driver()
+        def fail(*args):
+            args[-2]()
+            args[-1](None)
+            raise OSError("boot failed")
+        s.shutdown = self.shutdown
+        with patch.object(s, "launch", side_effect=fail), \
+                patch.object(s, "android_launch", side_effect=OSError("offline")), \
+                self.assertRaises(OSError):
+            s.manual("boot", "android", self.record, second, "Test", "platform")
+        data = s.json.loads(self.record.read_text())
+        held = s.json.loads(self.holder.read_text())
+        self.assertTrue(s.matches_watch(held, data))
+        self.assertIn("pending", data["proof"][second])
+        s.sp.run.assert_not_called()
+        s.shutdown = Mock()
+        s.manual("off", "android", self.record, first, "", "platform")
+        self.assertEqual(s.shutdown.call_args.args[:3], ("android", first, "old"))
+        self.assertEqual(s.json.loads(self.record.read_text())["devices"], [second])
+        # A replacement serial must not receive the old shutdown.
+        s.shutdown = self.shutdown
+        with patch.object(s, "android_launch", return_value={"tag": "replacement"}):
+            s.manual("off", "android", self.record, second, "", "platform")
+        s.sp.run.assert_not_called()
+        self.assertFalse(self.record.exists())
+
+    def test_watch_retries_offline_launch_without_repeating_first_stop(self):
+        s = self.s
+        first, second = "emulator-5554", "emulator-5556"
+        s.save(self.holder, dict(self.initial, watched={first: "old"}))
+        s.sp = fake_driver()
+        def fail(*args):
+            args[-2]()
+            args[-1](None)
+            raise OSError("boot failed")
+        s.shutdown.side_effect = OSError("offline")
+        with patch.object(s, "launch", side_effect=fail), self.assertRaises(OSError):
+            s.manual("boot", "android", self.record, second, "Test", "platform")
+        self.expected = s.sp.Popen.call_args.args[0][-1]
+        self.token = s.sp.Popen.return_value.stdin.write.call_args.args[0]
+        self.now = 13
+        s.shutdown.reset_mock()
+        s.shutdown.side_effect = [None, OSError("offline"), None]
+        self.assertEqual(self.watch(), 0)
+        self.assertEqual([call.args[1] for call in s.shutdown.call_args_list], [first, second, second])
+        self.assertFalse(self.record.exists())
+
     def test_watch_registration_failure_restores_previous_launch_and_watcher(self):
         s = self.s
         before = self.record.read_bytes()
