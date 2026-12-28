@@ -20,6 +20,7 @@ class Release(unittest.TestCase):
             spec.loader.exec_module(s)
         s.sp = Mock()
         s.sp.SubprocessError = subprocess.SubprocessError
+        s.sp.CalledProcessError = subprocess.CalledProcessError
         s.sp.DEVNULL = subprocess.DEVNULL
         s.sp.run = Mock()
         s.sp.Popen = Mock()
@@ -94,13 +95,14 @@ class Release(unittest.TestCase):
         s = self.s
         key = "00000000-0000-0000-0000-000000000001"
         entry = dict(owner=s.root, checkout=s.checkout_identity(), gate_token="same",
-                     session="mine", since=1, until=20, boot=["ios","one","model","old"],
+                     session="mine", since=1, until=20, boot=["ios","one","model","tag","old"],
                      name="one", runtime="ios", model="model")
         s.save(s.registry, {key:entry})
         s.gate.mkdir()
         s.save(s.gate / "holder", dict(token="same", kind="simulators"))
         s.sim = Mock()
-        item = ("ios", dict(name="one", deviceTypeIdentifier="model", state="Booted"))
+        s.boot_tag = Mock(return_value="tag")
+        item = ("ios", dict(udid=key, name="one", deviceTypeIdentifier="model", state="Booted"))
         s.inventory = Mock(return_value={})
         for state in ("absent", "missing", "replacement"):
             if state == "missing":
@@ -125,7 +127,7 @@ class Release(unittest.TestCase):
         data = {"devices":["wanted"], "proof":{"wanted":"old"}}
         record = s.home / "ios.booted.test"
         s.save(record, data)
-        for details in ({"state":"Booted"}, {"state":"Booted", "lastBootedAt":"new"}):
+        for details in ({"state":"Booted"}, {"udid":"wanted", "state":"Booted", "lastBootedAt":"new"}):
             s.inventory = Mock(return_value={"wanted": ("ios", details)})
             with self.assertRaises(ValueError):
                 s.stop_recorded("ios", record, data, 20, None)
