@@ -14,9 +14,10 @@ Refactor code to the standards: a named file, function or smell, or the whole pr
 Refactor the named target or, without one, the project in rounds. Respect project and user
 restrictions, including offline builds. Fetch declared build dependencies from official repositories
 without asking. Record resolved packages with version and source. For any other download, identify
-the file and source, flag unverified sources and ask first. Report missing packages and what blocks
-them. Keep restricted or unanswered downloads, dependent work and verification pending in the plan.
-Continue independent work. Silence grants no permission or scope change.
+the file and source, flag unverified sources and ask first unless already authorized. Report missing
+packages and what blocks them. Keep restricted or unanswered downloads, dependent work and
+verification pending in the plan. Continue independent work. Silence grants no permission or scope
+change.
 
 1. **Identify scope**: Determine what code needs refactoring:
    - Specific file/function if provided
@@ -154,10 +155,10 @@ Without one keep progress and name the client for `EVAL_PROVIDER`.
    human.
 4. **The work.** Fresh engineers do the items one at a time; the build and the tests pass after
    each. Where an item's suggestion would break the rule it cites, the rule wins. An item that would
-   change protected behaviour, what the user sees, what the refactoring covers, or a decision of the
-   plan waits for the human. How the code is written — copies, names, tests, where code lives, what
-   a decision of the plan already settles, a stale name or reason in the plan that leaves its choice
-   as it is — never waits: find out, and decide.
+   change anything the user asked to preserve, behaviour, visible results, scope or a decision of
+   the plan waits for the human. How the code is written — copies, names, tests, where code lives,
+   what a decision of the plan already settles, a stale name or reason in the plan that leaves its
+   choice as it is — never waits: find out, and decide.
 5. **Check.** The build and the tests pass. A fresh agent reads the diff for code made harder to
    read and for tests that check less; another runs `/loss-check` against the saved project.
    What they find is repaired.
