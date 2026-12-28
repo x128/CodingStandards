@@ -1186,9 +1186,13 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
         entries = json.loads(registry.read_text()) if platform == "ios" and registry.exists() else {}
         all_ios = action == "off" and platform == "ios" and not key
         if all_ios and entries:
-            candidates = [udid for udid, item in entries.items()
-                          if item.get("owner") == root and item.get("run") == run and item.get("boot")
-                          and (run or item.get("session") == manual_session())]
+            owned = [udid for udid, item in entries.items()
+                     if item.get("owner") == root and item.get("run") == run
+                     and (run or item.get("session") == manual_session())]
+            candidates = [udid for udid in owned if entries[udid].get("boot")]
+            # A repeated off has no boot proof left. Keep it on the targeted lease.
+            if not candidates and locking == "platform" and not record.is_file():
+                candidates = owned
             if len(candidates) > 1:
                 raise ValueError("specify one leased simulator UDID")
             if candidates:
@@ -1206,16 +1210,20 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
             if not token or entry.get("gate_token") != token:
                 raise ValueError("the platform reservation changed")
             item = inventory().get(key)
-            if (guard().get("kind") != "simulators" or not matches(key, entry, {key: item} if item else {})
-                    or not entry.get("boot") or entry["boot"] != ios_identity(item)):
+            if guard().get("kind") != "simulators" or not item or not matches(key, entry, {key: item}):
+                raise ValueError("simulator launch not verified")
+            stopped = action == "off" and item[1].get("state") == "Shutdown"
+            if not stopped and (not entry.get("boot") or entry["boot"] != ios_identity(item)):
                 raise ValueError("simulator launch not verified")
             verify_launch_owner(key, entry)
             require_current(entry["until"], run)
             if action == "off":
-                sim("shutdown", key, until=entry["until"], run=run)
-                entry.pop("boot")
-                save(registry, entries)
-                print(f"── ios: switched off {key}")
+                if not stopped:
+                    sim("shutdown", key, until=entry["until"], run=run)
+                if "boot" in entry:
+                    entry.pop("boot")
+                    save(registry, entries)
+                print(f"── ios: {'already off' if stopped else 'switched off'} {key}")
             if not (all_ios and locking == "off" and record.is_file()):
                 return
             # A targeted lease and manual launches may coexist with locking off.

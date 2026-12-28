@@ -77,6 +77,39 @@ class Release(unittest.TestCase):
         self.assertFalse(record.exists())
         self.assertEqual(s.sp.run.call_args.args[0], ["adb","-s",a,"emu","kill"])
 
+    def test_targeted_off_already_shutdown(self):
+        s = self.s
+        key = "00000000-0000-0000-0000-000000000001"
+        record = str(s.home / "ios.booted.test")
+        entry = dict(owner=s.root, checkout=s.checkout_identity(), run=None, session="mine",
+                     gate_token="same", until=20, boot="previous", runtime="ios", name="A", model="M")
+        s.save(s.registry, {key: entry})
+        s.gate.mkdir()
+        s.save(s.gate / "holder", dict(token="same", kind="simulators", until=900))
+        device = dict(state="Shutdown", name="A", deviceTypeIdentifier="M")
+        s.inventory = Mock(return_value={key: ("ios", device)})
+        s.sim = Mock()
+
+        def request(action="off", target=key, locking="platform"):
+            s.manual(action, "ios", record, target, "", locking)
+
+        with self.assertRaises(ValueError):
+            request("booted")
+        with patch.object(s, "manual_session", return_value="other"), self.assertRaises(ValueError):
+            request()
+        with patch.dict(device, name="other"), self.assertRaises(ValueError):
+            request()
+        self.assertEqual(json.loads(s.registry.read_text())[key], entry)
+        request(target="")
+        request(target="")
+        request(locking="off")
+        self.assertEqual(json.loads(s.registry.read_text())[key],
+                         {k: v for k, v in entry.items() if k != "boot"})
+        with patch.dict(device, state="Booted"), self.assertRaises(ValueError):
+            request()
+        s.sim.assert_not_called()
+        s.sp.run.assert_not_called()
+
     def test_targeted_and_manual(self):
         s = self.s
         a, b = (f"00000000-0000-0000-0000-{x:012d}" for x in (1, 2))
