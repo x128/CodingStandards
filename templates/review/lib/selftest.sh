@@ -200,12 +200,27 @@ cat >.review/e2e.sh <<'EOF'
 report="$2/${E2E_NAME:-r.xml}"
 mkdir -p "$(dirname "$report")"
 [ -z "${E2E_TOUCH:-}" ] || printf 'touched\n' >>"$E2E_TOUCH"
+if [ -n "${E2E_VIDEO:-}" ]; then
+  python3 "$(dirname "$E2E_VIDEO")/simctl" io lab recordVideo "$E2E_VIDEO" &
+  recording=$!
+  for ((i=0; i<100; i++)); do
+    [ ! -f "$E2E_VIDEO" ] || break
+    sleep 0.05
+  done
+  [ -f "$E2E_VIDEO" ] || exit 1
+fi
 [ -z "${E2E_STAMPS:-}" ] || echo "$1 start $$" >>"$E2E_STAMPS"
 if [ -n "${E2E_WAIT_LOG:-}" ]; then
   until grep -Fq '── android: waiting — held by .review/runs/' "$E2E_WAIT_LOG" 2>/dev/null; do
     [ "$SECONDS" -lt 60 ] || exit 1
     sleep 0.1
   done
+fi
+if [[ "${E2E_VIDEO:-}" == */timeout ]]; then
+  sleep "$E2E_SLEEP" &
+  echo "$!" >"$E2E_VIDEO.peer"
+  wait "$recording"
+  exit $?
 fi
 [ -z "${E2E_SLEEP:-}" ] || sleep "$E2E_SLEEP"
 if [ -n "${E2E_ENV_TIMES:-}" ] && [ "$(cat "$E2E_ENV_TIMES")" -gt 0 ]; then
@@ -2287,7 +2302,20 @@ fi
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
 rm -f "$WORK/reviewer-ran"
 : >"$WORK/stamps"
-E2E_SLEEP=30 E2E_STAMPS="$WORK/stamps" held_start "$repository" "$WORK/run.log" --again
+mkdir -p "$WORK/gate-video"
+cat >"$WORK/gate-video/simctl" <<'VIDEO'
+import pathlib, signal, sys, time
+out = pathlib.Path(sys.argv[-1])
+def finish(sig, frame):
+    time.sleep(.2)
+    out.write_text(signal.Signals(sig).name)
+    sys.exit(0)
+signal.signal(signal.SIGINT, finish)
+signal.signal(signal.SIGTERM, finish)
+out.touch()
+time.sleep(30)
+VIDEO
+E2E_VIDEO="$WORK/gate-video/direct" E2E_SLEEP=30 E2E_STAMPS="$WORK/stamps" held_start "$repository" "$WORK/run.log" --again
 stamped "android start" || fail_setup "the tests of the run to be stopped did not start"
 harness_pid="$(awk '$2 == "start" { print $3; exit }' "$WORK/stamps")"
 [ -d "$holds/android.lock" ] && held_while_running=yes || held_while_running=no
@@ -2295,6 +2323,7 @@ kill -TERM "$held_pid"
 stopped_at="$(date +%s)"
 wait "$held_pid"
 stopped_in=$(( $(date +%s) - stopped_at ))
+holds "direct interruption finalizes harness video" grep -qx SIGINT "$WORK/gate-video/direct"
 if [ "$held_while_running" = yes ] && [ ! -e "$holds/android.lock" ] && [ "$stopped_in" -lt 10 ]
 then
   echo "ok    a run that is stopped releases at once"
@@ -2391,12 +2420,20 @@ check "and with E2E_LOCK=off one that ends within E2E_TIMEOUT passes" 0 \
   "── e2e: pass on android" $? "$WORK/run.log"
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nE2E_TIMEOUT=2\n' >.review/land.conf
 : >"$WORK/stamps"
-E2E_STAMPS="$WORK/stamps" E2E_SLEEP=60 held_start "$repository" "$WORK/run.log" --again
+E2E_VIDEO="$WORK/gate-video/timeout" E2E_STAMPS="$WORK/stamps" E2E_SLEEP=60 held_start "$repository" "$WORK/run.log" --again
 stamped "android start" || fail_setup "the tests of the run to time out did not start"
 started_at="$(date +%s)"
 wait "$held_pid"
 check "a harness that does not end is stopped" 75 \
   "android: .review/e2e.sh did not end in 2 s (E2E_TIMEOUT) and was stopped" $? "$WORK/run.log"
+holds "timeout finalizes harness video" grep -qx SIGINT "$WORK/gate-video/timeout"
+peer="$(cat "$WORK/gate-video/timeout.peer")"
+for ((i=0; i<20; i++)); do
+  kill -0 "$peer" 2>/dev/null || break
+  sleep 0.05
+done
+holds "timeout stops workers even when the harness exits with its recorder" \
+  bash -c '. "$1/common.sh"; process_gone "$2"' bash "$LIB_DIR" "$peer"
 if [ $(( $(date +%s) - started_at )) -lt 20 ] && [ ! -e "$holds/android.lock" ]; then
   echo "ok    the run then ends, and gives the platform back"
 else

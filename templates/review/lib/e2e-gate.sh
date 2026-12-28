@@ -414,6 +414,7 @@ RUN_TICKET=""
 HELD=""
 RENEWER=""
 HARNESS_PID=""
+HARNESS_STARTED=""
 
 IOS_RUN=""
 IOS_UDID=""
@@ -474,7 +475,7 @@ release_platform() {
 # gives the platform back at once.
 stop_gate() {
   trap '' TERM INT
-  [ -z "$HARNESS_PID" ] || kill -TERM -- "-$HARNESS_PID" 2>/dev/null
+  [ -z "$HARNESS_PID" ] || terminate_harness_group "$HARNESS_PID" "$HARNESS_STARTED"
 
   release_platform
   exit "$1"
@@ -490,7 +491,8 @@ trap 'CODE=$?; release_platform; say_next_step "$CODE"' EXIT
 # gone: a gate killed at any moment leaves no harness, or one whose group the taker stops.
 # 1, the group could not be recorded, and no harness ran.
 call_harness() {
-  local platform="$1" directory="$2" watcher="" go="$RUN_DIR/e2e/$platform.go"
+  local platform="$1" directory="$2" watcher=""
+  local go="$RUN_DIR/e2e/$platform.go"
   rm -f "$RUN_DIR/e2e/$platform.timed-out" "$go"
   set -m
   (
@@ -511,7 +513,8 @@ call_harness() {
   ) </dev/null >"$RUN_DIR/e2e/$platform.log" 2>&1 &
   HARNESS_PID=$!
   set +m
-  if [ -n "$HELD" ] && ! hold_group "$HELD" "$HARNESS_PID"; then
+  HARNESS_STARTED="$(process_started "$HARNESS_PID")"
+  if [ -z "$HARNESS_STARTED" ] || { [ -n "$HELD" ] && ! hold_group "$HELD" "$HARNESS_PID"; }; then
     kill -TERM -- "-$HARNESS_PID" 2>/dev/null
     wait "$HARNESS_PID" 2>/dev/null
     HARNESS_PID=""
@@ -530,7 +533,7 @@ call_harness() {
       # stop.sh owns the recorder's grace period during a deliberate stop.
       stop_requested "${E2E_RUN_OWNER:-}" && exit 0
       : >"$RUN_DIR/e2e/$platform.timed-out"
-      kill -TERM -- "-$HARNESS_PID" 2>/dev/null
+      terminate_harness_group "$HARNESS_PID" "$HARNESS_STARTED"
     ) </dev/null >/dev/null 2>&1 &
     watcher=$!
   fi
@@ -538,7 +541,11 @@ call_harness() {
   exit_code=$?
   HARNESS_PID=""
   rm -f "$go"
-  [ -z "$watcher" ] || { kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null; }
+  if [ -n "$watcher" ]; then
+    # The recorder may release the harness while the timer still has workers to stop.
+    [ -f "$RUN_DIR/e2e/$platform.timed-out" ] || kill "$watcher" 2>/dev/null
+    wait "$watcher" 2>/dev/null
+  fi
   return 0
 }
 EXTENT="${E2E_EXTENT:-null}"

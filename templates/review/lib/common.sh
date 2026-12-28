@@ -4183,6 +4183,130 @@ process_started() {
   LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
 }
 
+# Whether <pid> is still the process that started at <started>.
+is_still() {
+  # A child awaiting wait() retains its PID and start time, but has already closed its files.
+  local state born
+  read -r state born < <(LC_ALL=C ps -o stat= -o lstart= -p "$1" 2>/dev/null) || return 1
+  [[ "$state" != Z* && -n "$2" && "$born" = "$2" ]]
+}
+# signal_processes <INT|TERM|KILL> <lines of pid and start>: to each that is still that process.
+signal_processes() {
+  local pid started
+  while IFS=$'\t' read -r pid started; do
+    [ -n "$pid" ] || continue
+    ! is_still "$pid" "$started" || kill "-$1" "$pid" 2>/dev/null
+  done <<<"$2"
+}
+any_left() {
+  local pid started
+  while IFS=$'\t' read -r pid started; do
+    [ -n "$pid" ] || continue
+    ! is_still "$pid" "$started" || return 0
+  done <<<"$1"
+  return 1
+}
+
+# Match the command, never an example embedded in a shell command or log argument.
+is_recorder() {
+  # ps joins arguments with spaces. A path with spaces and a quoted example need real argv.
+  [[ "$2" == *recordVideo* ]] || return 1
+  python3 - "$1" <<'PYTHON'
+import os
+import re
+import sys
+
+pid = int(sys.argv[1])
+if sys.platform == "darwin":
+    import ctypes
+    # Darwin sys/sysctl.h: CTL_KERN, KERN_PROCARGS2. argc, executable, padding, argv.
+    query = (ctypes.c_int * 3)(1, 49, pid)
+    data = ctypes.create_string_buffer(os.sysconf("SC_ARG_MAX"))
+    size = ctypes.c_size_t(len(data))
+    if ctypes.CDLL(None).sysctl(query, 3, data, ctypes.byref(size), None, 0):
+        sys.exit(1)
+    raw = data[:size.value]
+    argc = int.from_bytes(raw[:4], sys.byteorder)
+    program, _, payload = raw[4:].partition(b"\0")
+    args = payload.lstrip(b"\0").split(b"\0", argc)[:argc]
+    # Padding can hide an empty argv[0]. Never promote a different program in argv[1].
+    if not args or os.path.basename(program) != os.path.basename(args[0]):
+        sys.exit(1)
+else:
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as source:
+            args = source.read().split(b"\0")
+    except OSError:
+        sys.exit(1)
+
+if args and re.fullmatch(rb"[Pp]ython[0-9.]*|bash|sh", os.path.basename(args[0])):
+    args.pop(0)
+if args and os.path.basename(args[0]) == b"xcrun":
+    args.pop(0)
+    if len(args) >= 2 and args[0] in (b"--sdk", b"-sdk") and args[1] and not args[1].startswith(b"-"):
+        del args[:2]
+sys.exit(not (len(args) >= 4 and os.path.basename(args[0]) == b"simctl"
+              and args[1] == b"io" and args[2] and args[3] == b"recordVideo"))
+PYTHON
+}
+
+# Give all writers the same grace period. A stopped family may still be saving its video.
+finish_recorders() {
+  local tenths=0
+  signal_processes INT "$(awk '!seen[$1]++' <<<"$1")"
+  while any_left "$1" && [ "$tenths" -lt 100 ]; do
+    sleep 0.1
+    tenths=$((tenths + 1))
+  done
+}
+
+group_still_owned() {
+  local group="$1" expected="$2" leader
+  [[ "$group" =~ ^[1-9][0-9]*$ ]] && [ "$group" -gt 1 ] || return 1
+  leader="$(process_started "$group")"
+  if [ -n "$leader" ]; then
+    [ "$leader" = "$expected" ] || return 1
+  else
+    process_gone "$group" || return 1
+  fi
+}
+
+group_members() {
+  LC_ALL=C ps -axo pid=,pgid=,lstart= |
+    awk -v group="$1" '$2 == group {
+      pid=$1
+      sub(/[[:space:]]+$/, "")
+      sub(/^[[:space:]]*[0-9]+[[:space:]]+[0-9]+[[:space:]]+/, "")
+      print pid "\t" $0
+    }'
+}
+
+# The caller owns a dedicated harness group. Its launcher can exit during video finalization.
+terminate_harness_group() {
+  local group="$1" expected="$2" members pid born command_line writers="" others=""
+  members="$(group_members "$group")" && group_still_owned "$group" "$expected" || return 1
+  while IFS=$'\t' read -r pid born; do
+    [ -n "$pid" ] || continue
+    command_line="$(ps -ww -p "$pid" -o command= 2>/dev/null)"
+    if is_recorder "$pid" "$command_line"; then
+      writers+="$pid"$'\t'"$born"$'\n'
+    else
+      others+="$pid"$'\t'"$born"$'\n'
+    fi
+  done <<<"$members"
+  if [ -n "$writers" ]; then
+    finish_recorders "$writers"
+    if any_left "$writers"; then
+      signal_processes TERM "$others"
+      echo "Harness $group still saving video. Retry after recording finishes." >&2
+      return 1
+    fi
+  fi
+  kill -0 -- "-$group" 2>/dev/null || return 0
+  group_still_owned "$group" "$expected" || return 1
+  kill -TERM -- "-$group" 2>/dev/null
+}
+
 # The record of the hold <lock>, as one line of JSON, or nothing when it has none that reads.
 hold_holder() {
   jq -c 'select(type == "object")' "$1/holder" 2>/dev/null
@@ -4264,7 +4388,7 @@ stop_held_group() {
   else
     process_gone "$group" || return 1
   fi
-  kill -TERM -- "-$group" 2>/dev/null || return 1
+  terminate_harness_group "$group" "$expected" || return 1
   stopped="its tests, process group $group"
 }
 

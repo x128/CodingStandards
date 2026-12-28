@@ -84,73 +84,6 @@ if [ $# -eq 2 ]; then
   exit 0
 fi
 
-# Whether <pid> is still the process that started at <started>.
-is_still() {
-  # A child awaiting wait() retains its PID and start time, but has already closed its files.
-  local state born
-  read -r state born < <(LC_ALL=C ps -o stat= -o lstart= -p "$1" 2>/dev/null) || return 1
-  [[ "$state" != Z* && -n "$2" && "$born" = "$2" ]]
-}
-# signal <TERM|KILL> <lines of pid and start>: to each that is still that process.
-signal() {
-  local pid started
-  while IFS=$'\t' read -r pid started; do
-    [ -n "$pid" ] || continue
-    ! is_still "$pid" "$started" || kill "-$1" "$pid" 2>/dev/null
-  done <<<"$2"
-}
-any_left() {
-  local pid started
-  while IFS=$'\t' read -r pid started; do
-    [ -n "$pid" ] || continue
-    ! is_still "$pid" "$started" || return 0
-  done <<<"$1"
-  return 1
-}
-
-# Match the command, never an example embedded in a shell command or log argument.
-is_recorder() {
-  # ps joins arguments with spaces. A path with spaces and a quoted example need real argv.
-  [[ "$2" == *recordVideo* ]] || return 1
-  python3 - "$1" <<'PYTHON'
-import os
-import re
-import sys
-
-pid = int(sys.argv[1])
-if sys.platform == "darwin":
-    import ctypes
-    # Darwin sys/sysctl.h: CTL_KERN, KERN_PROCARGS2. argc, executable, padding, argv.
-    query = (ctypes.c_int * 3)(1, 49, pid)
-    data = ctypes.create_string_buffer(os.sysconf("SC_ARG_MAX"))
-    size = ctypes.c_size_t(len(data))
-    if ctypes.CDLL(None).sysctl(query, 3, data, ctypes.byref(size), None, 0):
-        sys.exit(1)
-    raw = data[:size.value]
-    argc = int.from_bytes(raw[:4], sys.byteorder)
-    program, _, payload = raw[4:].partition(b"\0")
-    args = payload.lstrip(b"\0").split(b"\0", argc)[:argc]
-    # Padding can hide an empty argv[0]. Never promote a different program in argv[1].
-    if not args or os.path.basename(program) != os.path.basename(args[0]):
-        sys.exit(1)
-else:
-    try:
-        with open(f"/proc/{pid}/cmdline", "rb") as source:
-            args = source.read().split(b"\0")
-    except OSError:
-        sys.exit(1)
-
-if args and re.fullmatch(rb"[Pp]ython[0-9.]*|bash|sh", os.path.basename(args[0])):
-    args.pop(0)
-if args and os.path.basename(args[0]) == b"xcrun":
-    args.pop(0)
-    if len(args) >= 2 and args[0] in (b"--sdk", b"-sdk") and args[1] and not args[1].startswith(b"-"):
-        del args[:2]
-sys.exit(not (len(args) >= 4 and os.path.basename(args[0]) == b"simctl"
-              and args[1] == b"io" and args[2] and args[3] == b"recordVideo"))
-PYTHON
-}
-
 forget_record() {
   local request="${1%/*}/stop-requested"
   if [ "$1" -ef "$request" ]; then rm -f "$request"; fi
@@ -174,14 +107,7 @@ for record in .review/runs/*/running.json; do
      jq -e --argjson owner "$run_owner" '.owner == $owner and .session == true' "$record" >/dev/null; then
     began="$(jq -r '.pid_started' "$record")"
     if is_still "$pid" "$began"; then
-      workers="$(LC_ALL=C ps -axo pid=,pgid=,lstart= |
-        awk -v group="$pid" '$2 == group {
-          pid=$1
-          sub(/[[:space:]]+$/, "")
-          sub(/^[[:space:]]*[0-9]+[[:space:]]+[0-9]+[[:space:]]+/, "")
-          print pid "\t" $0
-          if (pid == group) found=1
-        } END {exit !found}')" &&
+      workers="$(group_members "$pid")" && grep -q "^$pid"$'\t' <<<"$workers" &&
         is_still "$pid" "$began" &&
         python3 -c 'import os, sys; pid = int(sys.argv[1]); sys.exit(os.getsid(pid) != pid)' "$pid" ||
         { echo "Cannot verify session $pid. Retry stop.sh." >&2; exit 1; }
@@ -237,12 +163,7 @@ if [ -n "$recorders" ]; then
       exit 1
     }
   done
-  signal INT "$(awk '!seen[$1]++' <<<"$recorders")"
-  tenths=0
-  while any_left "$recorders" && [ "$tenths" -lt 100 ]; do
-    sleep 0.1
-    tenths=$((tenths + 1))
-  done
+  finish_recorders "$recorders"
 fi
 for ((i=0; i<count; i++)); do
   record="${paths[i]}"
@@ -260,14 +181,14 @@ for ((i=0; i<count; i++)); do
   fi
   pending="$targets"
   [[ "$protected" != *" $pid "* ]] || pending="$family"
-  signal TERM "$targets"
+  signal_processes TERM "$targets"
   tenths=0
   while any_left "$pending" && [ "$tenths" -lt 100 ]; do
     sleep 0.1
     tenths=$((tenths + 1))
   done
   if any_left "$targets"; then
-    signal KILL "$targets"
+    signal_processes KILL "$targets"
     sleep 0.5
   fi
   run="${record%/running.json}"
