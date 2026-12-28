@@ -1638,6 +1638,15 @@ def run_candidate(command, expected, probe_fd=None, target="", control="", *, pa
 
 def gate(change, result="", progress=None, fault_cache=None):
     """What speaks against the changed standards, for the check that was there before them."""
+    failures = []
+    try:
+        return check_change(change, result, progress, fault_cache, failures)
+    except Exception:
+        report_failures(failures, full_report.get())
+        raise
+
+
+def check_change(change, result, progress, fault_cache, failures):
     here, diagnostics = os.path.dirname(HERE), []
     silent = sorted(case for case in cases_of(here) - cases_of(change) if not says_why(result, case))
     if silent:
@@ -1670,7 +1679,7 @@ def gate(change, result="", progress=None, fault_cache=None):
     its_faults = load(os.path.join(change, "tools/faults.py"), "its").FAULTS
     its_check = os.path.join(change, "tools/whole-way.py")
     print("── the ways, by the check as it was", flush=True)
-    failures = try_all(change, None, False, progress, fault_cache)
+    failures.extend(try_all(change, None, False, progress, fault_cache))
     failed = {name for name, _, _ in failures}
     confirmed = set()
     against += [f"{what}: {why}" for what, why, _ in failures]
@@ -1796,6 +1805,14 @@ def main():
     parser.add_argument("--shell-probe", choices=sorted(SHELL_PROBES))
     parser.add_argument("--text-probe", choices=sorted(TEXT_PROBES))
     options = parser.parse_args()
+    token = full_report.set(options.full)
+    try:
+        dispatch(options)
+    finally:
+        full_report.reset(token)
+
+
+def dispatch(options):
     standards = os.path.abspath(options.standards)
     source_probe = options.shell_probe or options.text_probe
     if source_probe:
@@ -1817,11 +1834,7 @@ def main():
     for name in options.only or ():
         if name != "files" and name not in WAYS:
             sys.exit(f"no such way: {name}; there are: files, {', '.join(WAYS)}")
-    token = full_report.set(options.full)
-    try:
-        found = try_all(standards, options.only, options.quick)
-    finally:
-        full_report.reset(token)
+    found = try_all(standards, options.only, options.quick)
     report_failures(found, options.full)
     sys.exit(1 if found else 0)
 

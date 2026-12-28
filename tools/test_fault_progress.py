@@ -192,6 +192,24 @@ class Progress(unittest.TestCase):
                                        "FAIL  check raised ValueError: error1 — first",
                                        f"FAIL  check raised CalledProcessError: error2 — {second}"])
 
+    def test_gate_keeps_details_when_later_phase_raises(self):
+        for flags in ([], ["--full"]):
+            error = RuntimeError("later phase")
+            output = []
+            with patch.object(ways, "cases_of", return_value=set()), \
+                    patch.object(ways, "asks_of_user", return_value=0), \
+                    patch.object(ways, "load"), patch.object(ways, "try_all", return_value=[
+                        ("ordinary", "reason", ["trace line"])]), \
+                    patch.object(ways.os.path, "isfile", side_effect=error), \
+                    patch.object(sys, "argv", ["checker", "--gate", "fixture", *flags]), \
+                    patch("builtins.print", side_effect=lambda line, **kw: output.append(line)):
+                with self.assertRaises(RuntimeError) as caught:
+                    ways.main()
+            self.assertIs(caught.exception, error)
+            self.assertEqual(output.count("\nordinary\n  reason"), 1)
+            self.assertEqual(output.count("    trace line"), int(bool(flags)))
+            self.assertFalse(ways.full_report.get())
+
     def test_selected_success(self):
         for flags in ([], ["--full"]):
             with patch.object(ways, "WAYS", {"included": None, "excluded": None}), \
