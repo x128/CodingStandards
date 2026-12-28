@@ -4452,6 +4452,11 @@ ios_ticket() {
   return 1
 }
 
+# Only a failed attempt to use the shared directory can call for a configuration change.
+hold_directory_unavailable() {
+  [ ! -d "$HOLD_PLACE" ] || [ ! -w "$HOLD_PLACE" ] || [ ! -x "$HOLD_PLACE" ]
+}
+
 # hold_take <platform> <who> <kind> <lease> <wait> <ticket>: holds the platform for <lease> seconds,
 # waiting while another holds it, up to <wait> seconds, and naming the holder on change and every
 # minute. 0, held; 75, still held by another after the wait; 1, the hold cannot be made at all.

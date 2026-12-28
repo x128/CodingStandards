@@ -2242,7 +2242,8 @@ rm -f "$WORK/reviewer-ran"
 JQ_GROUP=5 PATH="$WORK/group-jq:$PATH" E2E_STAMPS="$WORK/stamps" \
   gate_wait "$repository" "$WORK/run.log"
 check "a harness whose group cannot be recorded with the hold is not started" 75 \
-  "android: the hold cannot be made at $holds/android.lock" $? "$WORK/run.log"
+  "android: cannot record the harness group under the current hold" $? "$WORK/run.log"
+never_says "a failed group registration does not request configuration" "DEVICE_LOCK_DIR" "$WORK/run.log"
 if [ ! -s "$WORK/stamps" ] && [ ! -e "$holds/android.lock" ]; then
   echo "ok    no test of it ran, and the platform is given back"
 else

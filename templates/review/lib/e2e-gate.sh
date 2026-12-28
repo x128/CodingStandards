@@ -537,7 +537,12 @@ call_harness() {
     kill -TERM -- "-$HARNESS_PID" 2>/dev/null
     wait "$HARNESS_PID" 2>/dev/null
     HARNESS_PID=""
-    exit_code=1
+    if [ -z "$HARNESS_STARTED" ]; then
+      absent="$platform: cannot verify the harness process start time with ps"
+    else
+      absent="$platform: cannot record the harness group under the current hold"
+    fi
+    exit_code=75
     return 1
   fi
   : >"$go"
@@ -763,8 +768,9 @@ else
       fi
     elif [ "$E2E_LOCK" = platform ] && [ "$platform" != app ]; then
       RUN_TICKET="$HOLD_PLACE/$platform.run-waiting.$$"
-      if request_id="$(python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" request-id)" &&
-         ios_ticket "$RUN_TICKET" false "$request_id"; then
+      if ! request_id="$(python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" request-id)"; then
+        held=1 HOLD_WAITED=0 HOLD_SAID="$platform: cannot identify the requesting checkout"
+      elif ios_ticket "$RUN_TICKET" false "$request_id"; then
         hold_take "$platform" "$HOLDER" run "$HOLD_LEASE" "$E2E_WAIT" "$RUN_TICKET"
         held=$?
         rm -f "$RUN_TICKET"
@@ -772,7 +778,7 @@ else
         held=$? HOLD_WAITED=0
         if [ "$held" = 75 ]; then
           HOLD_SAID="$platform: $HOLD_SAID"
-        elif [ ! -d "$HOLD_PLACE" ] || [ ! -w "$HOLD_PLACE" ]; then
+        elif hold_directory_unavailable; then
           HOLD_SAID="$platform: the hold cannot be made at $HOLD_PLACE/$platform.lock"
         else
           HOLD_SAID="$platform: cannot register the test run"
@@ -785,7 +791,10 @@ else
             renew_hold "$platform" </dev/null >/dev/null 2>&1 &
             RENEWER=$! ;;
         75) absent="$HOLD_SAID"; BUSY="$(add_platform "$BUSY")" || exit 1 ;;
-        *)  absent="$HOLD_SAID"; UNMADE="$(add_platform "$UNMADE")" || exit 1 ;;
+        *)  absent="$HOLD_SAID"
+            if [ -n "$request_id" ] && hold_directory_unavailable; then
+              UNMADE="$(add_platform "$UNMADE")" || exit 1
+            fi ;;
       esac
     fi
     exit_code=75
@@ -800,8 +809,7 @@ else
             echo "$platform: $pending. Retry after the workers finish." >&2
             break
           fi
-          absent="$platform: the hold cannot be made at $HOLD_PLACE/$platform.lock"
-          UNMADE="$(add_platform "$UNMADE")" || exit 1
+          [ -n "$absent" ] || absent="$platform: could not start the harness"
           break
         }
         # A harness can return 75 while handling the timeout signal. Retrying
@@ -821,8 +829,8 @@ else
       if [ "$CLEANUP_PENDING" = true ]; then
         reason="${reason:-$platform: harness ended}, $pending"
       else
-        release_platform || absent="ios: simulator release pending"
-        [ -n "$reason" ] || [ "$exit_code" -ne 75 ] || \
+        release_platform || absent="${absent:+$absent. }ios: simulator release pending"
+        [ -n "$absent" ] || [ -n "$reason" ] || [ "$exit_code" -ne 75 ] || \
           absent="$platform: .review/e2e.sh says the device or a tool was not there (exit 75), twice"
       fi
       if [ -n "$reason" ]; then

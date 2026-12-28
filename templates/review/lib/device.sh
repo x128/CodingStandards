@@ -460,8 +460,10 @@ for platform in $PLATFORMS; do
     code=$?
     if [ "$code" = 75 ]; then
       retry="continue other work and retry when ps is available"
-    else
+    elif hold_directory_unavailable; then
       HOLD_SAID="$platform: the hold cannot be made at $(lock_of "$platform")"
+    else
+      HOLD_SAID="$platform: cannot register the device request"
     fi
   fi
   rm -f "$WAITING" 2>/dev/null
@@ -472,6 +474,8 @@ for platform in $PLATFORMS; do
     done
     if [ "$code" -eq 75 ]; then
       turn loop "$retry"
+    elif ! hold_directory_unavailable; then
+      turn loop "check the reported reservation failure, continue other work and retry"
     else
       turn user:only-theirs "let the runs meet somewhere they can write: DEVICE_LOCK_DIR in "\
 "$CONF, the same folder in every copy of the project, or E2E_LOCK=off where each copy has "\
