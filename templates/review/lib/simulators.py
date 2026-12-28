@@ -40,10 +40,24 @@ def descriptor_identity():
     return hashlib.sha256(str(position).encode()).hexdigest() if position else None
 
 
+def gate_alive():
+    # The waiting helper inherits the gate's descriptor and can outlive its parent.
+    pid = os.environ.get("REVIEW_GATE_PID")
+    if not pid:
+        return True
+    try:
+        if int(pid) <= 1:
+            return False
+        os.kill(int(pid), 0)
+        return True
+    except (ValueError, OverflowError, OSError):
+        return False
+
+
 def owns_run(name):
     """Only the gate's locked description on fd 9 may control its launch."""
     try:
-        if not in_use(name) or not os.path.samestat(os.fstat(9), (home / name).stat()):
+        if not gate_alive() or not in_use(name) or not os.path.samestat(os.fstat(9), (home / name).stat()):
             return False
         fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return descriptor_identity() is not None
@@ -53,7 +67,8 @@ def owns_run(name):
 
 def guard():
     holder = json.loads((gate / "holder").read_text())
-    if not token or holder.get("token") != token:
+    if (not token or holder.get("token") != token or holder.get("kind") != "simulators"
+            or holder["until"] <= time.time()):
         raise OSError("iOS platform reservation changed")
     return holder
 
@@ -70,13 +85,13 @@ def require_current(until, run):
     return now
 
 
-def sim(*args, timeout=45, until=None, run=None):
+def sim(*args, timeout=45, until=None, run=None, **options):
     if args[0] != "list":
         holder = guard()
         holder["until"] = max(holder["until"], int(time.time()) + 240)
         save(gate / "holder", holder)
     require_current(until, run)
-    return sp.check_output(["xcrun", "simctl", *args], text=True, timeout=timeout).strip()
+    return sp.check_output(["xcrun", "simctl", *args], text=True, timeout=timeout, **options).strip()
 
 
 def inventory(all_devices=False, timeout=45):
@@ -99,15 +114,52 @@ def matches(key, entry, devices):
             and device.get("deviceTypeIdentifier") == entry["model"])
 
 
+def verify_reservation(key, entry):
+    guard()
+    if json.loads(registry.read_text()).get(key) != entry:
+        raise LeaseEnded(f"{key}: reservation changed during device discovery")
+
+
+class CapacityBusy(ValueError):
+    pass
+
+
+def slot_limit():
+    slots = int(os.environ.get("REVIEW_IOS_SLOTS", "2"))
+    if slots < 1:
+        raise ValueError("REVIEW_IOS_SLOTS must be positive")
+    return slots
+
+
+def has_capacity(inventory, entries, slots, mine=None):
+    running = {key for key, (runtime, device) in inventory.items()
+               if runtime.startswith("com.apple.CoreSimulator.SimRuntime.iOS-")
+               and device["state"] != "Shutdown"}
+    reserved = {key for key, entry in entries.items() if "owner" in entry}
+    return mine in running or len(running | (reserved - {mine})) < slots
+
+
 def relinquish(key, entry, devices, until=None, run=None):
     if not matches(key, entry, devices):
         raise ValueError(f"{key}: identity changed, left untouched")
     if devices[key][1]["state"] != "Shutdown":
-        if entry.get("boot") and entry["boot"] == ios_identity(devices[key]):
+        expected = entry.get("boot") or entry.get("expected")
+        try:
+            current = ios_identity(devices[key]) if expected else None
+        except sp.CalledProcessError as error:
+            # An unmarked restart can report an unset variable with a nonzero exit.
+            if error.cmd[:3] != ["xcrun", "simctl", "getenv"]:
+                raise
+            print(f"{key}: cannot verify boot tag, left untouched", file=sys.stderr)
+            current = None
+        verify_reservation(key, entry)
+        if expected and expected == current:
             sim("shutdown", key, until=until, run=run)
         else:
             print(f"{key}: launch changed, left untouched", file=sys.stderr)
     entry.pop("boot", None)
+    entry.pop("starting", None)
+    entry.pop("expected", None)
     entry.pop("retry", None)
     entry.pop("failures", None)
     entry.pop("error", None)
@@ -133,6 +185,8 @@ def reserve(entries, model, runtime, minutes, devices, run, ticket, session):
     for key, entry in entries.items():
         same = (entry["project"], entry["model"], entry["runtime"]) == (project, model, runtime)
         if entry.get("owner") == root:
+            if entry.get("starting"):
+                return None, False
             if not same_checkout(entry):
                 raise ValueError("the lease belongs to a previous checkout at this path")
             if entry.get("error"):
@@ -226,9 +280,9 @@ def ensure_watcher():
              close_fds=True, stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
 
 
-def step(action, args, cutoff=0):
+def step(action, args, cutoff=0, mutex=None, requester=None):
     global token
-    run = os.environ.get("REVIEW_RUN_LEASE") if action in ("take", "release") else None
+    run = (os.environ.get("REVIEW_RUN_LEASE") or None) if action in ("take", "release") else None
     # Reject an ended run before touching the registry.
     if run and not owns_run(run):
         return 143
@@ -256,13 +310,29 @@ def step(action, args, cutoff=0):
     if gate.exists():
         if not holder.exists() or json.loads(holder.read_text()).get("kind") != "simulators":
             return 75 if action == "take" else 3
-        token = json.loads(holder.read_text()).get("token")
+        previous = json.loads(holder.read_text())
+        token = previous.get("token")
+        if action == "take" and previous["until"] <= time.time():
+            # Serialize takeover with exclusive platform checks. Never inherit a launch.
+            taking = home / "ios.lock.taking"
+            try:
+                taking.mkdir()
+            except FileExistsError:
+                return 75
+            try:
+                if previous.get("kind") != "simulators" or json.loads(holder.read_text()) != previous:
+                    return 75
+                token = uuid.uuid4().hex
+                save(holder, dict(kind="simulators", token=token, until=int(time.time()) + 240))
+            finally:
+                taking.rmdir()
         guard()
         if session and any(e.get("owner") == root and e.get("gate_token") == token
                            and not e.get("run") and e.get("session") != session for e in entries.values()):
             if action == "take":
                 return 75
-            raise ValueError("simulator belongs to another session")
+            # No targeted lease for this caller. device.sh still owns its waiting ticket.
+            return 3
     elif action != "take":
         return 3
     else:
@@ -293,18 +363,21 @@ def step(action, args, cutoff=0):
             if mine and run:
                 if not owns_run(run):
                     raise LeaseEnded("only the gate holding the test marker may release it")
-            elif e.get("run") and in_use(e["run"]):
+            elif e.get("run") and not e.get("starting") and in_use(e["run"]):
                 continue
             expiry = 0 if e.get("run") else e["until"]
             if mine or max(expiry, e.get("retry", 0)) <= time.time():
                 try:
                     devices = inventory()
+                    verify_reservation(key, e)
                     if not original_checkout(e["owner"], e.get("checkout")) or not matches(key, e, devices):
                         print(f"{key}: no longer matches, left untouched", file=sys.stderr)
                         del entries[key]
                     else:
-                        relinquish(key, e, devices, e["until"] if mine else None, run if mine else None)
+                        until = e["until"] if mine and not e.get("starting") else None
+                        relinquish(key, e, devices, until, run if mine else None)
                 except (OSError, sp.SubprocessError) as error:
+                    verify_reservation(key, e)
                     failed |= mine
                     e["until"] = 0
                     e["failures"] = e.get("failures", 0) + 1
@@ -325,9 +398,7 @@ def step(action, args, cutoff=0):
                 and 1 <= int(minutes) <= 1440):
             raise ValueError("expected an iOS model identifier, runtime identifier and 1–1440 minutes")
         owners = [e["owner"] for e in entries.values() if "owner" in e]
-        slots = int(os.environ.get("REVIEW_IOS_SLOTS", "2"))
-        if slots < 1:
-            raise ValueError("REVIEW_IOS_SLOTS must be positive")
+        slots = slot_limit()
         if owners:
             ensure_watcher()
         if any(e.get("owner") == root and e.get("run") != run for e in entries.values()):
@@ -340,7 +411,7 @@ def step(action, args, cutoff=0):
             # A renewal never queues behind someone waiting for its own slot.
             # Let an older manual exclusive waiter drain the pool before a new take.
             queue = waiting(include_exclusive=True, owners=owners)
-            if queue and queue[0][1] != os.getppid():
+            if queue and queue[0][1] != requester:
                 return 75
         # Outside leases consume capacity but do not grant any control of a device.
         remaining = (cutoff - time.monotonic_ns()) / 1e9 if cutoff else 45
@@ -355,12 +426,8 @@ def step(action, args, cutoff=0):
         if cutoff and time.monotonic_ns() >= cutoff:
             return 75
         devices = {k: v for k, v in raw.items() if v[1].get("isAvailable")}
-        running = {k for k, (rt, d) in raw.items()
-                   if rt.startswith("com.apple.CoreSimulator.SimRuntime.iOS-")
-                   and d["state"] != "Shutdown"}
-        reserved = {k for k, e in entries.items() if "owner" in e}
-        mine = next((k for k in reserved if entries[k]["owner"] == root), None)
-        if mine not in running and len(running | (reserved - {mine})) >= slots:
+        mine = next((k for k, e in entries.items() if e.get("owner") == root), None)
+        if not has_capacity(raw, entries, slots, mine):
             return 75
         if ticket and not current_request(ticket):
             return 143
@@ -370,30 +437,56 @@ def step(action, args, cutoff=0):
         key, boot = reserve(entries, model, runtime, int(minutes), devices, run, ticket, session)
         if key is None:
             return 143
-        save(registry, entries)
-        publish(entries)
-        if ticket:
-            valid = False
-            try:
-                valid = current_request(ticket)
-            finally:
-                if not valid:
-                    entries.clear()
-                    entries.update(before)
-                    save(registry, entries)
-            if not valid:
+
+        def pending():
+            return os.getppid() == requester and (not ticket or current_request(ticket))
+
+        try:
+            if boot:
+                fresh = inventory(all_devices=True)
+                if (not matches(key, entries[key], fresh) or not fresh[key][1].get("isAvailable")
+                        or fresh[key][1]["state"] != "Shutdown"):
+                    raise LeaseEnded("simulator no longer stopped")
+                if not has_capacity(fresh, entries, slots, key):
+                    return 75
+            if not pending():
                 return 143
-        if boot:
-            sim("boot", key, until=entries[key]["until"], run=run)
-            entries[key]["boot"] = launched(key)
+            entry = entries[key]
+            if boot:
+                # A crash at any point during boot leaves a reclaimable launch.
+                # Only this boot receives the nonce, even if the UDID is reused.
+                tag = uuid.uuid4().hex
+                until = entry["until"]
+                entry.pop("boot", None)
+                entry.update(starting=tag, until=0)
+                save(registry, entries)
+                publish(entries)
+                fd = mutex.fileno()
+                result = sp.run([sys.executable, __file__, str(home), "launch-reserved", key,
+                                 str(fd), str(os.getpid()), str(until), str(ticket or "")],
+                                start_new_session=True, pass_fds=(fd, 9) if run else (fd,),
+                                stdin=sp.DEVNULL)
+                if result.returncode:
+                    return result.returncode
+                saved = json.loads(registry.read_text())[key]
+                if saved.get("starting") != tag or not saved.get("expected"):
+                    raise LeaseEnded("launch record changed")
+                require_current(until, run)
+                entry.update(boot=saved["expected"], until=until)
+                del entry["starting"]
+            if not pending():
+                return 143
             save(registry, entries)
+        finally:
+            # Publication must reflect the durable state after a failed transfer.
+            entries = json.loads(registry.read_text()) if registry.exists() else before
         print(key)
         return 0
     finally:
         publish(entries)
 
 
-def ios_identity(device):
+def ios_identity(device, tag=None):
     runtime, details = device
     # Some runtimes omit lastBootedAt. A reused UDID must not inherit the previous boot.
     stamp = details.get("lastBootedAt")
@@ -406,17 +499,96 @@ def ios_identity(device):
         if len(launches) == 1:
             stamp = launches[0]
     if stamp and details["state"] != "Shutdown":
-        return [runtime, details.get("name"), details.get("deviceTypeIdentifier"), stamp]
+        if tag is None:
+            tag = boot_tag(details["udid"])
+        if tag:
+            return [runtime, details.get("name"), details.get("deviceTypeIdentifier"), tag, stamp]
     return None
 
 
-def launched(key):
+def boot_tag(key):
+    return sp.check_output(["xcrun", "simctl", "getenv", key, "REVIEW_BOOT_ID"],
+                           text=True, timeout=10).strip()
+
+
+def verify_run(key, run):
+    """Check each dispatch, including retries, without holding the scheduler during I/O."""
+    def current():
+        holder = json.loads((gate / "holder").read_text())
+        entry = json.loads(registry.read_text())[key]
+        if (not owns_run(run) or entry.get("run") != run or not same_checkout(entry)
+                or holder.get("kind") != "simulators" or not holder.get("token")
+                or entry.get("gate_token") != holder["token"] or entry.get("error")
+                or entry.get("descriptor") != descriptor_identity() or not entry.get("boot")):
+            raise LeaseEnded(f"{key}: test reservation changed")
+        require_current(min(entry["until"], holder["until"]), run)
+        return entry
+
+    entry = current()
+    device = inventory()[key]
+    if (device[1]["state"] != "Booted" or ios_identity(device) != entry["boot"]
+            or current() != entry):
+        raise LeaseEnded(f"{key}: reserved launch changed, skipping test")
+
+
+def boot_ios(key, until, run, reservation=None, tag=None):
+    tag = reservation[key]["starting"] if reservation else tag
+    env = dict(os.environ, SIMCTL_CHILD_REVIEW_BOOT_ID=tag)
+    if reservation:
+        sim("boot", key, until=until, run=run, env=env)
+    else:
+        require_current(until, run)
+        sp.run(["xcrun", "simctl", "boot", key], timeout=45, check=True, env=env)
     for _ in range(10):
-        identity = ios_identity(inventory()[key])
-        if identity:
-            return identity
+        require_current(until, run)
+        device = inventory()[key]
+        # A boot timestamp can appear before the simulator accepts commands.
+        expected = ios_identity(device, tag=tag) if device[1]["state"] == "Booted" else None
+        if expected:
+            if reservation:
+                # The watcher must verify both fields again, even if getenv now fails.
+                guard()
+                reservation[key]["expected"] = expected
+                save(registry, reservation)
+            if boot_tag(key) != tag:
+                raise LeaseEnded(f"{key}: simulator restarted during boot, left untouched")
+            require_current(until, run)
+            return expected
         time.sleep(0.25)
     raise ValueError(f"{key}: cannot verify the simulator launch")
+
+
+def launch_reserved(key, descriptor, caller, until, ticket):
+    """Keep the scheduler until the launch is recorded even if the caller dies."""
+    global token
+    fd = int(descriptor)
+    if not os.path.samestat(os.fstat(fd), (home / "scheduler").stat()):
+        raise LeaseEnded("invalid scheduler descriptor")
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    entries = json.loads(registry.read_text())
+    entry = entries[key]
+    token = entry["gate_token"]
+    guard()
+    run = os.environ.get("REVIEW_RUN_LEASE") or None
+    if (not entry.get("starting") or entry.get("boot") or not same_checkout(entry)
+            or entry.get("run") != run
+            or (run and (not owns_run(run) or entry["descriptor"] != descriptor_identity()))
+            or (not run and entry.get("session") != manual_session())):
+        raise LeaseEnded("launch reservation changed")
+    if int(caller) <= 1 or os.getppid() != int(caller) or (ticket and not current_request(Path(ticket))):
+        return 143
+    try:
+        boot_ios(key, float(until), run, entries)
+    except (OSError, sp.SubprocessError, ValueError):
+        # A driver failure does not prove that the simulator stayed off.
+        if not entry.get("expected"):
+            item = inventory(timeout=5).get(key)
+            if item and item[1]["state"] != "Shutdown":
+                guard()
+                entry["expected"] = ios_identity(item, entry["starting"])
+                save(registry, entries)
+        raise
+    return 0
 
 
 def android_id(key):
@@ -434,14 +606,16 @@ def android_launch(key):
     return dict(boot=boot, tag=tag)
 
 
-def launch(platform, key, avd, until, run):
+def launch(platform, key, avd, until, run, prepare):
     if platform == "ios":
-        item = inventory().get(key)
-        if not item or item[1]["state"] != "Shutdown":
+        raw = inventory(all_devices=True)
+        item = raw.get(key)
+        if not item or not item[1].get("isAvailable") or item[1]["state"] != "Shutdown":
             raise ValueError("simulator must be stopped before this check boots it")
-        require_current(until, run)
-        sp.run(["xcrun", "simctl", "boot", key], timeout=45, check=True)
-        return launched(key)
+        entries = json.loads(registry.read_text()) if registry.exists() else {}
+        if not has_capacity(raw, entries, slot_limit()):
+            raise CapacityBusy(f"ios: no free slot to boot {key}")
+        return boot_ios(key, until, run, tag=prepare())
     port = key.removeprefix("emulator-")
     if not (5554 <= int(port) <= 5682 and int(port) % 2 == 0 and re.fullmatch(r"[\w.-]+", avd)):
         raise ValueError("expected an AVD name and an even emulator port")
@@ -449,7 +623,7 @@ def launch(platform, key, avd, until, run):
     if not devices or not devices[0].startswith("List of devices attached") or any(
             row.split() and row.split()[0] == key for row in devices[1:]):
         raise ValueError("emulator port unavailable")
-    nonce = uuid.uuid4().hex
+    nonce = prepare()
     require_current(until, run)
     process = sp.Popen(["emulator", "-avd", avd, "-port", port, "-prop", "qemu.review=" + nonce],
                        start_new_session=True,
@@ -468,7 +642,11 @@ def launch(platform, key, avd, until, run):
         raise
 
 
-def shutdown(platform, key, proof, until=None, run=None):
+def shutdown(platform, key, proof, until=None, run=None, verify=None):
+    if isinstance(proof, dict) and "pending" in proof:
+        proof = pending_identity(platform, key, proof["pending"])
+        if not proof:
+            return
     if platform == "ios":
         item = inventory().get(key)
         if not item or not proof:
@@ -477,9 +655,13 @@ def shutdown(platform, key, proof, until=None, run=None):
             return
         if ios_identity(item) != proof:
             raise ValueError("simulator boot changed")
+        if verify:
+            verify()
         require_current(until, run)
         sp.run(["xcrun", "simctl", "shutdown", key], timeout=30, check=True)
     elif re.fullmatch(r"emulator-[0-9]+", key) and proof and android_launch(key) == proof:
+        if verify:
+            verify()
         require_current(until, run)
         sp.run(["adb", "-s", key, "emu", "kill"], timeout=15, check=True)
     else:
@@ -495,9 +677,10 @@ def check_releasing_copy():
 
 
 def current_request(ticket):
-    if not ticket.exists():
+    try:
+        raw = ticket.read_bytes()
+    except FileNotFoundError:
         return False
-    raw = ticket.read_bytes()
     data = json.loads(raw)
     owner = data["root"]
     work = Path(owner).stat()
@@ -513,7 +696,8 @@ def current_request(ticket):
 
 
 def checkout_identity(owner=root):
-    directory = Path(sp.check_output(["git", "rev-parse", "--absolute-git-dir"], cwd=owner, text=True).strip())
+    directory = Path(sp.check_output(["git", "rev-parse", "--absolute-git-dir"],
+                                     cwd=owner, text=True, timeout=10).strip())
     info = directory.stat()
     return [str(directory), info.st_dev, info.st_ino]
 
@@ -547,11 +731,18 @@ def check_temporary_owner(key, run):
             raise ValueError("temporary simulator belongs to another session")
 
 
-def temporary(action, record, entries, args, until, run):
+def temporary(action, record, entries, args, run, verify_holder):
     checkout = checkout_identity()
-    data = json.loads(record.read_text()) if record.exists() else dict(root=root, checkout=checkout, creations={})
+    recorded = record.exists()
+    data = json.loads(record.read_text()) if recorded else dict(root=root, checkout=checkout, creations={})
     if data.get("root") != root or data.get("checkout") != checkout or "creations" not in data:
         raise ValueError("unverified creation record, no simulator deleted")
+
+    def verify():
+        verify_holder(checkout)
+        if record.exists() != recorded or (recorded and json.loads(record.read_text()) != data):
+            raise LeaseEnded("temporary simulator ownership changed")
+
     owned = data["creations"]
     creator = creator_id(run)
     creators = data.setdefault("creators", {})
@@ -561,7 +752,7 @@ def temporary(action, record, entries, args, until, run):
             raise ValueError("expected device type and runtime identifiers")
         before = inventory(True)
         name = "Review-" + uuid.uuid4().hex
-        require_current(until, run)
+        verify()
         key = sp.check_output(["xcrun", "simctl", "create", name, model, runtime],
                               text=True, timeout=45).strip()
         item = inventory().get(key)
@@ -578,6 +769,7 @@ def temporary(action, record, entries, args, until, run):
         key, = args
         if creators.get(key) != creator or key not in owned or not verified_creation(key, owned[key], inventory(True).get(key)):
             raise ValueError("unknown simulator: not created by this copy")
+        verify()
         print(f"── ios: {key} is recorded as created by this copy")
         return
     if not owned:
@@ -594,7 +786,7 @@ def temporary(action, record, entries, args, until, run):
                     or item[1]["state"] != "Shutdown" or key in entries
                     or any(key in json.loads(p.read_text())["devices"] for p in home.glob("ios.booted.*"))):
                 raise ValueError(f"{key}: cannot verify idle ownership, left untouched")
-            require_current(until, run)
+            verify()
             sp.run(["xcrun", "simctl", "delete", key], timeout=45, check=True)
         except (ValueError, KeyError, OSError, sp.SubprocessError) as error:
             print(f"{key}: {error}", file=sys.stderr)
@@ -641,7 +833,55 @@ def manual_session():
     raise ValueError("cannot identify the launching session")
 
 
-def manual(action, platform, filename, key, avd, locking, *args):
+def manual_boot(platform, key, avd, until, run, record, data, caller, verify):
+    # The worker survives a lost caller. Persist the nonce before the driver can start.
+    def prepare():
+        verify()
+        if caller != os.getppid():
+            raise LeaseEnded("launch cancelled")
+        nonce = uuid.uuid4().hex
+        data["devices"].append(key)
+        data["proof"][key] = {"pending": nonce}
+        save(record, data)
+        if until is not None:
+            sp.Popen([sys.executable, __file__, str(home), "exclusive", platform, str(record), "watch"],
+                     start_new_session=True, stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+        return nonce
+
+    try:
+        proof = launch(platform, key, avd, until, run, prepare)
+        verify()
+        data["proof"][key] = proof
+        save(record, data)
+        if caller != os.getppid():
+            raise LeaseEnded("launch interrupted")
+    except (KeyError, OSError, ValueError, sp.SubprocessError):
+        if key in data["devices"]:
+            verify()
+            shutdown(platform, key, data["proof"][key], until, run, verify)
+            verify()
+            data["devices"].remove(key)
+            data["proof"].pop(key)
+            if data["devices"]:
+                save(record, data)
+            else:
+                record.unlink(missing_ok=True)
+        raise
+
+
+def pending_identity(platform, key, nonce):
+    if stopped_launches(platform, [key]):
+        return None
+    if platform == "ios":
+        current = ios_identity(inventory()[key])
+        if not current:
+            raise ValueError("unverified simulator launch")
+        return current if current[3] == nonce else None
+    current = android_launch(key)
+    return current if current["tag"] == nonce else None
+
+
+def manual(action, platform, filename, key, avd, locking, *args, caller=None):
     record = record_path(filename)
     run = os.environ.get("REVIEW_RUN_LEASE")
     if run and not owns_run(run):
@@ -671,6 +911,7 @@ def manual(action, platform, filename, key, avd, locking, *args):
             if (guard().get("kind") != "simulators" or not matches(key, entry, {key: item} if item else {})
                     or not entry.get("boot") or entry["boot"] != ios_identity(item)):
                 raise ValueError("simulator launch not verified")
+            verify_reservation(key, entry)
             require_current(entry["until"], run)
             if action == "off":
                 sim("shutdown", key, until=entry["until"], run=run)
@@ -680,6 +921,7 @@ def manual(action, platform, filename, key, avd, locking, *args):
             return
         taking = home / (platform + ".lock.taking")
         taking.mkdir()
+        directory = taking.stat()
         try:
             if locking == "platform":
                 held = json.loads((home / (platform + ".lock/holder")).read_text())
@@ -687,7 +929,7 @@ def manual(action, platform, filename, key, avd, locking, *args):
                         or Path(held["root"]).resolve() != Path(root)
                         or held["until"] <= time.time()):
                     raise ValueError("a current platform hold is required")
-                lease = {k: held.get(k) for k in ("pid", "pid_started", "since")}
+                lease = {k: held.get(k) for k in ("pid", "pid_started", "since", "session")}
             elif locking == "off":
                 # Even without a platform hold, a launch belongs to one session or run
                 # in this checkout. A replacement at the same path cannot inherit it.
@@ -699,8 +941,22 @@ def manual(action, platform, filename, key, avd, locking, *args):
             else:
                 raise ValueError("unknown device locking mode")
             until = held["until"] if locking == "platform" else None
+
+            def verify_holder(checkout):
+                if not os.path.samestat(directory, taking.stat()) or checkout != checkout_identity():
+                    raise LeaseEnded("launch location changed")
+                if locking == "platform":
+                    latest = json.loads((home / (platform + ".lock/holder")).read_text())
+                    deadline = latest.get("until")
+                    if (type(deadline) not in (int, float) or not until <= deadline < float("inf")
+                            or latest != dict(held, until=deadline)):
+                        raise LeaseEnded("platform holder changed during device verification")
+                    require_current(deadline, run)
+                else:
+                    require_current(None, run)
+
             if action in ("create", "created", "delete"):
-                return temporary(action, record, entries, args, until, run)
+                return temporary(action, record, entries, args, run, verify_holder)
             data = dict(root=root, checkout=checkout_identity(), lease=lease, devices=[], proof={})
             foreign = set()
             for path in home.glob(platform + ".booted.*"):
@@ -720,7 +976,7 @@ def manual(action, platform, filename, key, avd, locking, *args):
                         and stopped_launches(platform, previous["devices"])):
                     continue
                 if (action == "boot" and locking == "platform" and isinstance(old, dict)
-                        and set(old) == {"pid", "pid_started", "since"} and old != lease
+                        and set(old) - {"session"} == {"pid", "pid_started", "since"} and old != lease
                         and stopped_launches(platform, previous["devices"])):
                     path.unlink()
                     continue
@@ -733,25 +989,30 @@ def manual(action, platform, filename, key, avd, locking, *args):
                     foreign.update(previous["devices"])
             if foreign.intersection([key] if key else data["devices"]):
                 raise ValueError(f"{platform}: {key} is not a device this copy recorded as booted (another checkout)")
+
+            def verify():
+                verify_holder(data["checkout"])
+                if action != "boot" and json.loads(record.read_text()) != data:
+                    raise LeaseEnded("launch record changed")
+
             if action == "boot":
                 if key in data["devices"]:
                     raise ValueError("already managed, use off first")
                 if platform == "ios":
                     check_temporary_owner(key, run)
-                data["proof"][key] = launch(platform, key, avd, until, run)
-                data["devices"].append(key)
-                save(record, data)
-                return
+                return manual_boot(platform, key, avd, until, run, record, data, caller, verify)
             if key and key not in data["devices"]:
                 raise ValueError(f"{platform}: {key} is not a device this copy recorded as booted")
             if action == "booted":
                 current = android_launch(key) if platform == "android" else ios_identity(inventory()[key])
                 if not current or data["proof"].get(key) != current:
                     raise ValueError("device launch changed")
+                verify()
                 return
             for device in [key] if key else list(data["devices"]):
                 shutdown(platform, device, data["proof"].get(device),
-                         until, run)
+                         until, run, verify)
+                verify()
                 data["devices"].remove(device)
                 data["proof"].pop(device)
                 save(record, data)
@@ -759,7 +1020,8 @@ def manual(action, platform, filename, key, avd, locking, *args):
             if not data["devices"]:
                 record.unlink(missing_ok=True)
         finally:
-            taking.rmdir()
+            if taking.exists() and os.path.samestat(directory, taking.stat()):
+                taking.rmdir()
 
 
 def exclusive(platform, record, mode):
@@ -787,17 +1049,27 @@ def exclusive(platform, record, mode):
         if not record.is_file() or not path.is_file():
             return False
         held = json.loads(path.read_text())
-        return all(held.get(k) == initial.get(k) for k in ("kind", "root", "pid", "pid_started", "since", "checkout", "inherited"))
+        return all(held.get(k) == initial.get(k) for k in ("kind", "root", "pid", "pid_started", "since", "checkout", "session", "inherited"))
 
     if mode == "watch":
         while current() and json.loads(path.read_text())["until"] >= time.time():
             time.sleep(2)
     if not current():
         return 3
-    try:
-        taking.mkdir()
-    except FileExistsError:
-        return 1
+    while True:
+        try:
+            taking.mkdir()
+            break
+        except FileExistsError:
+            if mode != "watch" or not current():
+                return 1
+            try:
+                if time.time() - taking.stat().st_mtime > 60:
+                    return 1
+            except FileNotFoundError:
+                continue
+            time.sleep(.2)
+    directory = taking.stat()
     try:
         if not current():
             return 3
@@ -810,24 +1082,38 @@ def exclusive(platform, record, mode):
                 return 3
             raise ValueError("this launch belongs to another checkout")
         if data["root"] != owner or data.get("lease") != (inherited or {
-                k: initial.get(k) for k in ("pid", "pid_started", "since")}):
+                k: initial.get(k) for k in ("pid", "pid_started", "since", "session")}):
             return 3
         explicit = mode in ("now", "finish")
         until = json.loads(path.read_text())["until"] if explicit else None
         run = os.environ.get("REVIEW_RUN_LEASE") if explicit else None
+        # Only the original watcher may clean up after expiry, under the takeover lock.
+        def verify():
+            if (not current() or not os.path.samestat(directory, taking.stat())
+                    or json.loads(record.read_text()) != data):
+                raise LeaseEnded("device cleanup ownership changed")
+            deadline = json.loads(path.read_text())["until"]
+            if explicit:
+                require_current(deadline, run)
+            elif deadline >= time.time():
+                raise LeaseEnded("platform reservation renewed")
+
         for key in list(data["devices"]):
             try:
-                shutdown(platform, key, data.get("proof", {}).get(key), until, run)
+                verify()
+                shutdown(platform, key, data.get("proof", {}).get(key), until, run, verify)
             except LeaseEnded:
                 raise
             except ValueError as error:
                 print(f"{key}: {error}, left untouched", file=sys.stderr)
+            verify()
             data["devices"].remove(key)
             save(record, data)
         record.unlink()
         return 0
     finally:
-        taking.rmdir()
+        if taking.exists() and os.path.samestat(directory, taking.stat()):
+            taking.rmdir()
 
 
 def main(action, *args):
@@ -837,6 +1123,11 @@ def main(action, *args):
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     if home.stat().st_uid != os.getuid() or home.stat().st_mode & 0o022:
         raise ValueError("device lock directory must be private")
+    if action == "verify-run":
+        verify_run(*args)
+        return 0
+    if action == "launch-reserved":
+        return launch_reserved(*args)
     if action == "request-id":
         work = Path.cwd().stat()
         print(json.dumps(checkout_identity() + [work.st_dev, work.st_ino]))
@@ -847,13 +1138,26 @@ def main(action, *args):
         print(json.dumps(checkout_identity()))
         return 0
     if action == "manual":
+        if args[0] == "boot":
+            fds = (9,) if os.environ.get("REVIEW_RUN_LEASE") else ()
+            worker = sp.Popen([sys.executable, __file__, str(home), "manual-boot", str(os.getpid()),
+                               *args[1:]], start_new_session=True, pass_fds=fds, stdin=sp.DEVNULL)
+            status = worker.wait()
+            if not status:
+                print(f"── {args[1]}: {args[3]} is recorded as booted by this copy")
+            return status
         return manual(*args)
+    if action == "manual-boot":
+        return manual("boot", *args[1:], caller=int(args[0]))
     if action == "turn":
         queue = waiting(include_exclusive=True)
         return 0 if queue and queue[0][1] == int(args[0]) else 75
     if action == "exclusive":
         return exclusive(*args)
     if action == "take":
+        requester = os.getppid()
+        if requester <= 1 or not gate_alive():
+            return 143
         if len(args) in (4, 5):
             deadline = int(args[3])
             args = args[:3] + args[4:]
@@ -878,7 +1182,7 @@ def main(action, *args):
                 fcntl.flock(mutex, fcntl.LOCK_EX)
             if action == "release":
                 check_releasing_copy()
-            code = step(action, args, deadline if action == "take" else 0)
+            code = step(action, args, deadline if action == "take" else 0, mutex, requester if action == "take" else None)
             if action == "watch" and code:
                 watcher.close()
         if action == "watch" and not code:
@@ -890,5 +1194,8 @@ def main(action, *args):
 if __name__ == "__main__":
     try:
         sys.exit(main(*sys.argv[2:]))
+    except CapacityBusy as error:
+        print(error, file=sys.stderr)
+        sys.exit(75)
     except (ValueError, KeyError, OSError, sp.SubprocessError) as error:
         sys.exit(f"simulator check: {error}")

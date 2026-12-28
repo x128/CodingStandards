@@ -587,6 +587,9 @@ done
 read -r reviewer_pid <"$WORK/reviewer.pid" && kill -0 "$reviewer_pid" 2>/dev/null ||
   fail_setup "the test reviewer exited before stop.sh"
 stopped_run="$(newest_run)"
+CODEX_THREAD_ID="${CODEX_THREAD_ID:-}-peer" "$LIB_DIR/stop.sh" >"$WORK/peer.log" 2>&1
+check "stop leaves a concurrent review to its own session" 0 "different or unknown owner" $? "$WORK/peer.log"
+holds "the other review is still running" kill -0 "$reviewer_pid"
 sleep 300 &
 other_pid=$!
 sleep 300 &
@@ -635,6 +638,9 @@ check "stop.sh --started records a process a check of this copy started" 0 \
 "$LIB_DIR/stop.sh" --started 99999999 >"$WORK/stop.log" 2>&1
 check "a process that is not there is not recorded" 1 "STOP — no process 99999999 goes on" $? \
   "$WORK/stop.log"
+CODEX_THREAD_ID="${CODEX_THREAD_ID:-}-peer" "$LIB_DIR/stop.sh" >"$WORK/peer.log" 2>&1
+holds "a second session cannot end the first session's process" kill -0 "$recorder_pid"
+holds "the first session keeps its record" test -s ".review/runs/started-$recorder_pid/running.json"
 stop "stop.sh ends the process that was recorded" 0 \
   "── stopped .review/runs/started-$recorder_pid: process $recorder_pid"
 wait "$recorder_pid" 2>/dev/null
@@ -2298,6 +2304,10 @@ exec sleep 60
 STUB
 chmod +x "$WORK/device-bin/emulator"
 cat >>"$WORK/device-bin/xcrun" <<'STUB'
+case "$2" in
+  boot) echo "$SIMCTL_CHILD_REVIEW_BOOT_ID" >"$DEVICE_LOG.tag-$3" ;;
+  getenv) cat "$DEVICE_LOG.tag-$3" 2>/dev/null || :; exit 0 ;;
+esac
 if [ "${DEVICE_LOCK_DIR##*/}" = leases ]; then
   db="$DEVICE_LOCK_DIR/devices"
   case "$2" in
@@ -7602,16 +7612,45 @@ published_project origin
 printf 'skipped\n' >"$GH_STATE/checks"
 merged_change "skipped checks do not stop a merge" 0 "merged T-001"
 
+polling_publish() {
+  local name="$1" expected_exit="$2" expected_line="$3"; shift 3
+  set -- "$LIB_DIR/publish.sh" --task-file .review/task.json "$@"
+  # Limit real time too, even if a defect removes sleep from the polling loop.
+  local BASH_ENV="$WORK/poll-clock"
+  export BASH_ENV
+  set -- python3 -c 'import os, signal, sys; signal.alarm(300); os.execv(sys.argv[1], sys.argv[1:])' "$@"
+  "$@" >"$WORK/publish.log" 2>&1
+  check "$name" "$expected_exit" "$expected_line" $? "$WORK/publish.log"
+}
+
+# The stand-in advances on each query. Advance time on each sleep too, so a
+# loaded test host cannot spend the whole polling budget reading the first reply.
+cat >"$WORK/poll-clock" <<'CLOCK'
+unset BASH_ENV SECONDS
+SECONDS=0
+sleep() {
+  case "$1" in ''|0|*[!0-9]*) exit 98 ;; esac
+  SECONDS=$((SECONDS + $1))
+  printf '%s\n' "$SECONDS" >>"$GH_STATE/polls"
+}
+CLOCK
+
 published_project origin
 printf 'none\npending\n' >"$GH_STATE/checks"
-merged_change "checks still pending after CHECKS_WAIT stop the merge" 5 \
-  "checks are pending" CHECKS_WAIT=3
+reviewed_pull_request merge CHECKS_WAIT=3
+polling_publish "checks still pending after CHECKS_WAIT stop the merge" 5 \
+  "checks are pending" --merge
 holds "a merge never beats the checks to it" not gh_called "pr merge"
+holds "polling stops at the deadline" gh_count_is "pr checks" 3
+holds "the retries used the configured budget" awk 'NR > 1 && last >= 3 { exit 1 }
+  { last = $1 } END { if (last < 3) exit 1 }' "$GH_STATE/polls"
 
 published_project origin
 printf 'none\npending\npassed\n' >"$GH_STATE/checks"
-merged_change "checks that appear and finish within CHECKS_WAIT merge in one run" 0 \
-  "merged T-001" CHECKS_WAIT=5
+reviewed_pull_request merge CHECKS_WAIT=5
+polling_publish "checks that appear and finish within CHECKS_WAIT merge in one run" 0 \
+  "merged T-001" --merge
+holds "it waited through both states" gh_count_is "pr checks" 3
 
 published_project origin
 printf 'none\nnone\npassed\n' >"$GH_STATE/checks"
@@ -7619,7 +7658,7 @@ printf 'THRESHOLD=major\nASK_AFTER_RUNS=100\nLANDING=merge\n' >.review/land.conf
 pr_work
 step "the landing of the work" "$WORK/land.log" "$LIB_DIR/land.sh" --task-file .review/task.json
 pr_review_quietly && qa_checked
-publish "a land.conf with no CHECKS_WAIT still gives checks time to appear" 0 "merged T-001" \
+polling_publish "a land.conf with no CHECKS_WAIT still gives checks time to appear" 0 "merged T-001" \
   --merge
 holds "it asked until they did" gh_count_is "pr checks" 3
 
@@ -7920,8 +7959,9 @@ publish "a repository with no checks is still told from one that cannot be read"
 
 published_project origin
 printf 'unread\npassed\n' >"$GH_STATE/checks"
-merged_change "checks that could not be read at first are asked for again within CHECKS_WAIT" 0 \
-  "merged T-001" CHECKS_WAIT=5
+reviewed_pull_request merge CHECKS_WAIT=5
+polling_publish "checks that could not be read at first are asked for again within CHECKS_WAIT" 0 \
+  "merged T-001" --merge
 holds "it asked until gh answered" gh_count_is "pr checks" 2
 
 # ---- the end of a merge ----------------------------------------------------
@@ -9622,8 +9662,20 @@ says "it names the rest that is missing" "   - .claude/agents/maintainer.md" "$W
 says "the answer on git among it" \
   "   - the answer to \"Who writes to git\" in AGENTS.md" "$WORK/setup-check.log"
 
+device_rules() {
+  jq -e '.permissions |
+    ((.allow | map(select(contains("device.sh"))) | sort) ==
+      (["Bash(CodingStandards/templates/review/lib/device.sh:*)",
+        "Bash(./CodingStandards/templates/review/lib/device.sh:*)"] | sort)) and
+    (.deny | index("Bash(adb emu kill:*)") != null and
+             index("Bash(adb * emu kill*)") != null and
+             index("Bash(xcrun simctl shutdown:*)") != null)' "$1" >/dev/null
+}
 whole="$WORK/setup/whole"
 set_up_project "$whole" merge
+holds "a first installation grants the helper and protects direct shutdown" device_rules "$whole/.claude/settings.json"
+holds "a first installation preserves an unrelated denial" jq -e \
+  '.permissions.deny | index("Bash(adb kill-server:*)") != null' "$whole/.claude/settings.json"
 setup_check "the whole set at merge, with no requirements, plan or tracker, is a set-up loop" 0 \
   "── the loop is set up: the agent merges each finished task into the main branch once its "\
 "checks pass" "$whole"
@@ -9690,7 +9742,19 @@ printf '{"permissions":{"deny":["Bash(gh:*)"]}}\n' >"$whole/.claude/settings.jso
 setup_check "nor on the whole of gh" 3 "deny blocks" "$whole"
 printf '{"permissions":{"deny":["Bash(adb kill-server:*)","Bash(github-backup:*)"]}}\n' \
   >"$whole/.claude/settings.json"
+# Replacing a tracked profile without its grants is a revocation, not a first install.
+(cd "$whole" && python3 "$LIB_DIR/permissions.py" --install) >"$WORK/replaced.log" 2>&1
+check "a replacement profile does not restore unrelated grants" 3 "missing allow" $? "$WORK/replaced.log"
+holds "a replacement protects direct shutdown" device_rules "$whole/.claude/settings.json"
+holds "only device grants return in the replacement profile" jq -e \
+  '(.permissions.allow | length == 2 and all(.[]; contains("device.sh"))) and
+   (.permissions.deny | index("Bash(github-backup:*)") != null)' "$whole/.claude/settings.json"
+# For a repair start with the actual installed permissions and add the project's restriction.
+(git -C "$whole" show HEAD:.claude/settings.json |
+  jq '.permissions.deny += ["Bash(github-backup:*)"]' >"$whole/.claude/settings.json") \
+  || fail_setup "installed profile with an unrelated denial"
 (cd "$whole" && python3 "$LIB_DIR/permissions.py" --install) || fail_setup "permissions"
+holds "repair grants the helper and protects direct shutdown" device_rules "$whole/.claude/settings.json"
 holds "an unrelated denial survives installation" jq -e '.permissions.deny | index("Bash(adb kill-server:*)") != null' "$whole/.claude/settings.json"
 cp "$whole/.claude/settings.json" "$WORK/delivery-first.json"
 (cd "$whole" && python3 "$LIB_DIR/permissions.py" --install) || fail_setup "repeat installation"
@@ -9704,8 +9768,7 @@ holds "missing settings recover the entire profile" cmp "$WORK/delivery-away.jso
   jq '.permissions.allow |= map(select(contains("device.sh") or . == "Bash(git push:*)" | not))' \
     "$WORK/delivery-first.json" >"$s"
   if python3 "$LIB_DIR/permissions.py" --install; then exit 1; fi
-  jq -e '(.permissions.allow | index("Bash(git push:*)") == null) and
-    (.permissions.allow | map(select(contains("device.sh"))) | length == 2)' "$s" || exit 1
+  device_rules "$s" && jq -e '.permissions.allow | index("Bash(git push:*)") == null' "$s" || exit 1
   cp "$WORK/delivery-first.json" "$s" || exit 1
   git commit -qm "Verify the delivery settings" -- "$s" || exit 1
   jq '.permissions.allow -= ["Bash(git push:*)"]' "$WORK/delivery-first.json" >"$s"
@@ -9715,21 +9778,20 @@ holds "missing settings recover the entire profile" cmp "$WORK/delivery-away.jso
   git commit -qm "Keep a project-specific revocation" -- "$s" || exit 1
   jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/revoked.json" >"$s"
   if python3 "$LIB_DIR/permissions.py" --refresh; then exit 1; fi
-  jq -e '(.permissions.allow | index("Bash(git push:*)") == null) and
-    (.permissions.allow | map(select(contains("device.sh"))) | length == 2)' "$s" || exit 1
+  device_rules "$s" && jq -e '.permissions.allow | index("Bash(git push:*)") == null' "$s" || exit 1
   cp "$WORK/delivery-first.json" "$s" && git commit -qm "Restore delivery" -- "$s" || exit 1
   jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/delivery-first.json" >"$s"
   for operation in --install --refresh; do
-    jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/revoked.json" >"$s"
+    jq '.permissions.allow |= map(select(contains("device.sh") | not)) |
+        .permissions.deny -= ["Bash(adb emu kill:*)", "Bash(adb * emu kill*)",
+                              "Bash(xcrun simctl shutdown:*)"]' "$WORK/revoked.json" >"$s" || exit 1
     if python3 "$LIB_DIR/permissions.py" "$operation"; then exit 1; fi
-    jq -e '(.permissions.allow | index("Bash(git push:*)") == null) and
-      (.permissions.allow | map(select(contains("device.sh"))) | length == 2)' "$s" || exit 1
+    device_rules "$s" && jq -e '.permissions.allow | index("Bash(git push:*)") == null' "$s" || exit 1
   done
   jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/revoked.json" >"$s"
   git commit -qm "Remove a delivery grant" -- "$s" || exit 1
   if python3 "$LIB_DIR/permissions.py" --install; then exit 1; fi
-  jq -e '(.permissions.allow | index("Bash(git push:*)") == null) and
-    (.permissions.allow | map(select(contains("device.sh"))) | length == 2)' "$s" || exit 1
+  device_rules "$s" && jq -e '.permissions.allow | index("Bash(git push:*)") == null' "$s" || exit 1
   cp "$WORK/delivery-first.json" "$s" && git commit -qm "Restore test profile" -- "$s" || exit 1
   jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/delivery-first.json" >"$s"
   git add -f "$s" && cp "$WORK/delivery-first.json" "$s" || exit 1
@@ -9737,8 +9799,7 @@ holds "missing settings recover the entire profile" cmp "$WORK/delivery-away.jso
   git restore --staged -- "$s" || exit 1
   jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/delivery-first.json" >"$s"
   python3 "$LIB_DIR/permissions.py" --refresh &&
-    jq -e '(.permissions.allow | map(select(contains("device.sh"))) | length == 2) and
-      (.permissions.deny | index("Bash(adb kill-server:*)") != null)' "$s"
+    device_rules "$s" && jq -e '.permissions.deny | index("Bash(adb kill-server:*)") != null' "$s"
 ) || fail_setup "restore device rules only and preserve staged and unrelated choices"
 setup_check "a ban on another command is no ban on git or gh" 0 "── the loop is set up" "$whole"
 
@@ -10619,7 +10680,7 @@ if [ -x "$guard" ]; then
   base_copy="$PWD/base-copy"
   ( git init -q --bare merged.git && git clone -q merged.git base-copy 2>/dev/null && cd base-copy \
     && git checkout -q -b master && mkdir -p tools templates/review/lib .claude \
-    && cp "$lib/../../../tools/merge.sh" "$lib/../../../tools/scripts-key.sh" tools/ \
+    && cp "$lib/../../../tools/"{merge.sh,scripts-key.sh,stack.py,preflight.py} tools/ \
     && printf 'import os, sys\nsys.exit(os.path.exists(os.environ["GH_DOES"] + "/uneven"))\n' \
       >tools/whole-way.py \
     && printf '#!/bin/sh\necho "$@" >"$GH_DOES/closed"\n' >templates/review/lib/standards-issue.sh \
@@ -10633,14 +10694,26 @@ if [ -x "$guard" ]; then
 #!/usr/bin/env bash
 case "$*" in
   *headRefOid*) printf '%s\tmaster\n' "$(git rev-parse origin/change)" ;;
+  "pr view change --json url -q .url"|"pr view "*/pull/5" --json url -q .url")
+    echo "$(git remote get-url origin)/pull/5" ;;
+  *nameWithOwner*) echo example/project ;;
   "repo view"*) git remote get-url origin ;;
+  "api repos/example/project/pulls/5")
+    printf '{"number":5,"head":{"sha":"%s"},"base":{"ref":"master","sha":"%s"},"state":"open","draft":false,"merged":false}\n' \
+      "$(git rev-parse origin/change)" "$(git rev-parse origin/master)" ;;
+  "api repos/example/project/stacks?pull_request=5") echo '[]' ;;
   "pr merge"*) echo "$@" >"$GH_DOES/merged" ;;
-  *mergeCommit*) git rev-parse origin/change ;;
+  *mergeCommit*)
+    # An unrelated commit reached the base while this standalone PR was merging.
+    commit() { git --git-dir=../merged.git -c user.name=t -c user.email=t@t commit-tree "$@"; }
+    parent="$(commit 'master^{tree}' -p master -m intervening)" || exit 1
+    commit 'change^{tree}' -p "$parent" -m merged ;;
+
 esac
 EOF
   chmod +x gh-merge/gh
   merges() {
-    GH_DOES="$PWD/gh-does" PATH="$PWD/gh-merge:$PATH" "$base_copy/tools/merge.sh" 5 7 result.md \
+    GH_DOES="$PWD/gh-does" PATH="$PWD/gh-merge:$PATH" "$base_copy/tools/merge.sh" "${1:-5}" 7 result.md \
       >merge.log 2>&1
   }
   kept_for() { # kept_for unseen|selftest: the pass of the change as it is
@@ -10652,6 +10725,10 @@ EOF
   }
   merges
   check "nothing is merged that the unseen cases did not pass" 1 "unseen.py" $? merge.log
+  merges change
+  check "the branch reaches the same checks" 1 "unseen.py" $? merge.log
+  merges "$(git -C "$base_copy" remote get-url origin)/pull/5"
+  check "the PR URL reaches the same checks" 1 "unseen.py" $? merge.log
   kept_for unseen; merges
   check "nor whose scripts did not pass this test" 1 "selftest.sh" $? merge.log
   kept_for selftest; touch gh-does/uneven; merges
@@ -10668,6 +10745,159 @@ EOF
     && git checkout -q master ) >/dev/null 2>&1
   merges
   check "and a change made after it passes anew" 1 "unseen.py" $? merge.log
+  PYTHONPATH="$base_copy/tools" python3 -B - <<'PYTHON' || fail_setup "stack merge"
+import json, subprocess, tempfile
+from pathlib import Path
+from unittest.mock import patch
+import stack
+
+for case in ("success", "failed", "lost", "below", "changed", "moved", "conflict", "foreign", "concurrent",
+             "queued", "queued-late", "queued-moved", "queued-timeout"):
+    with tempfile.TemporaryDirectory() as folder:
+        pr = dict(number=5, state="open", merged=False, draft=False, base=dict(ref="main", sha="b"),
+                  head=dict(sha="h", repo=dict(full_name="a/b")))
+        writes, reads = [], []
+        def read(*args):
+            if args[0] == "git":
+                return folder
+            path = args[2].split("/")[-1]
+            if path == "5":
+                if writes and case.startswith("queued"):
+                    reads.append(1)
+                    if case == "queued-moved":
+                        pr["head"]["sha"] = "other"
+                    elif len(reads) >= 3 and case != "queued-timeout":
+                        pr["merged"] = True
+                return json.dumps(pr)
+            if path.startswith("stacks?"):
+                return '[{"open":true,"number":6}]'
+            if path == "6":
+                rows = [pr]
+                if case == "below":
+                    rows.insert(0, dict(number=4, state="open"))
+                if case == "changed":
+                    pr["head"]["sha"] = "other"
+                snapshot = json.dumps(dict(open=True, base=pr["base"], pull_requests=rows))
+                if case == "moved":
+                    pr["base"]["ref"] = "elsewhere"
+                return snapshot
+            assert path == "ticket" and writes
+            if case == "queued-late":
+                return json.dumps(dict(status="enqueued"))
+            pr["merged"] = case in ("success", "conflict", "concurrent")
+            return json.dumps(dict(status="merged" if pr["merged"] else "failed"))
+        def send(args, **kw):
+            assert args[2].endswith("/merge-async") and "sha=h" in args and "bypass_rules=false" in args
+            writes.append(args)
+            if case in ("queued", "queued-timeout", "queued-moved"):
+                return subprocess.CompletedProcess(args, 0, '{"status":"enqueued"}')
+            if case == "lost":
+                pr["merged"] = True
+                raise OSError
+            pending = dict(status="pending", details=dict(uuid="ticket", expected_head_sha="h"))
+            if case in ("conflict", "foreign"):
+                pending["details"].update(merge_method="squash", bypass_rules=case == "foreign",
+                                          merge_action="default")
+                return subprocess.CompletedProcess(args, 1, json.dumps(pending), "gh: error (HTTP 409)")
+            if case == "concurrent":
+                try:
+                    stack.merge_pr("5", "h", "b", "a/b", "main")
+                except SystemExit as error:
+                    assert "Another process" in str(error)
+                else:
+                    raise AssertionError("second submitter admitted")
+            return subprocess.CompletedProcess(args, 0, json.dumps(pending))
+        with patch.object(stack, "output", read), patch.object(subprocess, "run", send), \
+                patch.object(stack.time, "sleep"):
+            try:
+                stack.merge_pr("5", "h", "b", "a/b", "main")
+            except SystemExit:
+                assert case in ("failed", "below", "changed", "moved", "foreign", "queued-moved", "queued-timeout")
+            else:
+                assert case in ("success", "lost", "conflict", "concurrent", "queued", "queued-late") and pr["merged"]
+            if case == "queued-timeout":
+                assert not pr["merged"]
+                case = "queued"
+                reads.clear()
+                stack.merge_pr("5", "h", "b", "a/b", "main")
+                assert pr["merged"]
+            assert len(writes) == int(case not in ("below", "changed", "moved"))
+
+# Later steps may wait above the pair, but none may be inserted between them.
+for memberships, sequence in (((7, 7), [1, 2, 3]), ((7, 7), [1, 3, 2]), ((7, 8), [1, 2])):
+    steps = [dict(number=n, state="open", head=dict(ref=str(n), sha=str(n)),
+                  base=dict(ref=str(n-1), sha=str(n-1))) for n in sequence]
+    data = dict(number=7, open=True, base=dict(ref="0"), pull_requests=steps)
+    with patch.object(stack, "native_stack", side_effect=memberships), \
+            patch.object(stack, "output", return_value=json.dumps(data)):
+        expected = memberships == (7, 7) and sequence[:2] == [1, 2]
+        try:
+            pair = stack.native_pair("a/b", "0", "0", ("1", "1", "1"), ("2", "2", "2"))
+        except SystemExit:
+            assert not expected
+        else:
+            assert expected and pair == 7
+
+# A late result must identify the checked head and its exact squash.
+for state, parents, same in (("MERGED", "base", True), ("OPEN", "base", True),
+                             ("MERGED", "base extra", True), ("MERGED", "base", False)):
+    answer = dict(state=state, headRefOid="reviewed", baseRefName="main",
+                  mergeCommit={"oid": "merged"})
+    with patch.object(stack, "output", side_effect=[json.dumps(answer), parents]), \
+            patch.object(subprocess, "run"), \
+            patch.object(stack, "tree", side_effect=["tree", "tree" if same else "changed"]):
+        expected = state == "MERGED" and parents == "base" and same
+        try:
+            result = stack.confirmed_squash("remote", "main", "5", "base", "reviewed", "merged")
+        except SystemExit:
+            assert not expected
+        else:
+            assert expected and result == "merged"
+
+# Reopening the checkout after a fast-forward must retain the pre-merge parent.
+with tempfile.TemporaryDirectory() as tmp:
+    saved = Path(tmp) / "continuation"
+    for seen in (False, True, True):
+        stack.remember_checks(saved, "base", "upper", seen, "tracker")
+    for args in (("base", "upper", False, "tracker"), ("other", "upper", True, "tracker"),
+                 ("base", "renamed", True, "tracker"), ("base", "upper", True, "other")):
+        try:
+            stack.remember_checks(saved, *args)
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError("lost checks or changed inputs accepted")
+    assert json.loads(saved.read_text()) == ["base", "upper", True, "tracker"]
+    for local in ("base", "first"):
+        assert stack.recovery_parent(local, "first", "base", saved) == "base"
+    saved.with_suffix(".joined").write_text(json.dumps(["first", "joined"]))
+    for local in ("base", "first", "second"):
+        assert stack.recovery_parent(local, "second", "base", saved) == "base"
+    try:
+        stack.recovery_parent("unrelated", "second", "base", saved)
+    except SystemExit:
+        pass
+    else:
+        raise AssertionError("unrelated local checkout accepted")
+
+def rebased(*args):
+    if args[0] == "gh":
+        return '{"headRefOid":"new","baseRefName":"main"}'
+    assert args == ("git", "merge-base", "merged", "new")
+    return ancestor
+
+with patch.object(stack, "output", rebased), \
+        patch.object(subprocess, "run"), patch.object(stack, "rev", return_value="middle"), \
+        patch.object(stack, "pull", return_value=("branch", True)), patch.object(stack, "tree") as tree:
+    for ancestor, same in (("merged", True), ("merged", False), ("unrelated", True)):
+        tree.side_effect = ["reviewed", "reviewed" if same else "other"]
+        try:
+            new = stack.retargeted("remote", "6", "main", "branch", "old", "merged", True)
+        except SystemExit:
+            assert not same or ancestor != "merged"
+        else:
+            assert same and ancestor == "merged" and new == "new"
+PYTHON
   holds "cases that stay wrong, a gain of none and a broken neighbour fail" python3 -c "
 import sys; sys.path.insert(0, '$lib/../../../tools/evals'); from unseen import judge
 one = lambda *c: [(n, b == '1', a == '1') for n, (b, a) in zip(
