@@ -25,6 +25,15 @@ def changed_ways(previous, candidate, ways, text_probes=()):
         # process state for the changed case. Inspect both entire modules.
         if names(module) & {"chdir", "fchdir", "putenv", "unsetenv", "umask", "chroot", "dup2"}:
             return None
+        # Path construction rejects integer descriptors. Even an unchanged
+        # callback using builtin open could close another callback's output.
+        for node in ast.walk(module):
+            if isinstance(node, ast.Name) and node.id == "open":
+                return None
+            if isinstance(node, ast.Attribute) and node.attr == "open":
+                if not (isinstance(node.value, ast.Call) and
+                        isinstance(node.value.func, ast.Name) and node.value.func.id == "Path"):
+                    return None
         # A file descriptor belongs to the entire interpreter. An omitted
         # callback can close or move it even when the changed callback only reads.
         if names(module) & {"close", "closerange", "dup", "fdopen", "lseek", "set_inheritable",

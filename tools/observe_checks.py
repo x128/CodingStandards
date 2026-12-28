@@ -126,6 +126,26 @@ def observe(script, arguments, receipt):
         return {str(lib.parents[2] / "update.sh")} | {
             str(path) for path in lib.glob("*.sh") if path.name not in excluded}
 
+    def verify_source(name, world):
+        inputs = source_inputs(name, world) if world else set()
+        if not world or inputs - expected.opened:
+            sys.exit(f"{name}: required source inputs missing")
+        if name in base["TEXT_PROBES"]:
+            for path in inputs:
+                text = Path(path).read_text(encoding="utf-8")
+                for span in base["command_spans"](text):
+                    expected.commands[text, span] -= 1
+                    if expected.commands[text, span] < 0:
+                        sys.exit(f"{name}: command omitted in {path}")
+
+    def track_commands(generate):
+        def spans(text):
+            for span in generate(text):
+                if getattr(expected, "active", False):
+                    expected.commands[text, span] += 1
+                yield span
+        return spans
+
     def track(generator):
         def generate(world):
             items = generator(world)
@@ -244,6 +264,7 @@ def observe(script, arguments, receipt):
                 before = args[0].merged_files()
             expected.active = name != "files"
             expected.opened = set()
+            expected.commands = Counter()
             expected.ran_script = False
             expected.asserted = Counter()
             try:
@@ -258,7 +279,8 @@ def observe(script, arguments, receipt):
                     control = os.environ.get("STANDARDS_PROBE_CONTROL")
                     if not control:
                         sys.exit(f"{name}: no clean source control")
-                    expected.active = False
+                    expected.opened.clear()
+                    expected.commands.clear()
                     world = SimpleNamespace(lib=os.path.join(control, "templates/review/lib"),
                                             project=os.path.dirname(control))
                     try:
@@ -266,6 +288,8 @@ def observe(script, arguments, receipt):
                             sys.exit(f"{name}: incomplete source control")
                     except broken:
                         sys.exit(f"{name}: failure also present without the fault")
+                    expected.active = False
+                    verify_source(name, world)
                 failures.append(name)
                 raise
             finally:
@@ -275,8 +299,7 @@ def observe(script, arguments, receipt):
                 elif not (expected.opened if name in source_checks else expected.ran_script):
                     sys.exit(f"{name}: no source read or script execution for this check")
             if name in source_checks:
-                if not args or source_inputs(name, args[0]) - expected.opened:
-                    sys.exit(f"{name}: required source inputs missing")
+                verify_source(name, args[0] if args else None)
             # Scenario callbacks are synchronous assertions. A deferred computation
             # (including a generator or coroutine) has not performed its checks.
             if name != "files" and name not in source_checks and not any(
@@ -319,6 +342,8 @@ def observe(script, arguments, receipt):
                 return original(standards, selected, quick)
             module["try_all"] = subset
         module["WAYS"] = {name: observed(name, fn) for name, fn in module["WAYS"].items()}
+        if "command_spans" in module:
+            module["command_spans"] = track_commands(module["command_spans"])
         if "every_file" in module:
             module["every_file"] = track(module["every_file"])
         if "files_way" in module:

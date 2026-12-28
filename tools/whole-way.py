@@ -148,7 +148,7 @@ class World:
             for top, _, names in os.walk(os.path.join(author, folder)):
                 self.templates += [os.path.join(top, name) for name in names]
         for path in self.templates:
-            with open(path, encoding="utf-8") as file:
+            with Path(path).open(encoding="utf-8") as file:
                 lines = file.read().split("\n")
             places = [at for at, line in enumerate(lines)
                       if at and line.startswith("# ") and not path.endswith((".json", ".jsonl"))]
@@ -202,7 +202,7 @@ class World:
     def settings(self, **values):
         self.level = values.get("LANDING", self.level)
         path = os.path.join(self.project, ".review/land.conf")
-        with open(path, encoding="utf-8") as file:
+        with Path(path).open(encoding="utf-8") as file:
             text = file.read()
         for key, value in values.items():
             text, found = re.subn(rf"(?m)^{key}=.*$", f"{key}={value}", text)
@@ -268,7 +268,7 @@ class World:
         for name in os.listdir(runs):
             meta = os.path.join(runs, name, "meta.json")
             if os.path.isfile(meta):
-                with open(meta, encoding="utf-8") as file:
+                with Path(meta).open(encoding="utf-8") as file:
                     record = json.load(file)
                 if record.get("merge_base"):
                     made.append((record.get("time", 0), record["merge_base"]))
@@ -309,7 +309,7 @@ class World:
 
 
 def write(path, text):
-    with open(path, "w", encoding="utf-8") as file:
+    with Path(path).open("w", encoding="utf-8") as file:
         file.write(text)
 
 
@@ -347,7 +347,7 @@ def whole(world, beside=()):
     start, work = world.merged_files(), world.tree()
     goes("the landing", world.land())
     goes("the check of the work", world.check_work())
-    with open(world.shown, encoding="utf-8", errors="replace") as file:
+    with Path(world.shown).open(encoding="utf-8", errors="replace") as file:
         shown = file.read()
     # The loop's own files and settings are no work of the task, and git escapes a quotation mark.
     apart = {path for path, named in kinds(world) if not named and "e2e" not in path}
@@ -380,12 +380,12 @@ def kinds(world):
 
 
 def binary(world, path):
-    with open(os.path.join(world.project, path), "wb") as file:
+    with Path(world.project, path).open("wb") as file:
         file.write(bytes(range(256)) * 4)
 
 
 def edit(world, path):
-    with open(os.path.join(world.project, path), "a", encoding="utf-8") as file:
+    with Path(world.project, path).open("a", encoding="utf-8") as file:
         file.write("\nmore\n")
 
 
@@ -689,7 +689,7 @@ SETTINGS = {
 
 def set_otherwise(world, landing):
     """Every setting of the project is another, the names of its remote and its base among them."""
-    with open(os.path.join(world.project, ".review/land.conf"), encoding="utf-8") as file:
+    with Path(world.project, ".review/land.conf").open(encoding="utf-8") as file:
         known = re.findall(r"(?m)^([A-Z][A-Z0-9_]*)=", file.read())
     if untried := sorted(set(known) - set(SETTINGS)):
         raise Broken("settings no way tries: " + ", ".join(untried))
@@ -697,7 +697,7 @@ def set_otherwise(world, landing):
     world.git("remote", "rename", "origin", "upstream")
     expected = {**SETTINGS, "LANDING": landing, "DEVICE_LOCK_DIR": os.path.join(world.root, "devices")}
     world.settings(**expected)
-    with open(os.path.join(world.project, ".review/land.conf"), encoding="utf-8") as file:
+    with Path(world.project, ".review/land.conf").open(encoding="utf-8") as file:
         written = dict(re.findall(r"(?m)^([A-Z][A-Z0-9_]*)=(.*)$", file.read()))
     if missing := sorted(key for key, value in expected.items() if written.get(key) != value):
         raise Broken("alternate settings were not written: " + ", ".join(missing))
@@ -776,7 +776,7 @@ def every_stop(world):
         # a hook that always ends with 0, and the hand-over to update.sh.
         if not name.endswith(".sh") or name in STOP_EXCLUDED:
             continue
-        with open(os.path.join(world.lib, name), encoding="utf-8") as file:
+        with Path(world.lib, name).open(encoding="utf-8") as file:
             text = file.read()
         if '\n. "$LIB_DIR/common.sh"\nnames_next_step\n' not in text:
             raise Broken(f"{name} does not call names_next_step once it has read common.sh")
@@ -792,7 +792,7 @@ def one_source_of_names(world):
     for name in [*sorted(os.listdir(world.lib)), "../../../update.sh"]:
         if not name.endswith(".sh") or name in NAMES_EXCLUDED:
             continue
-        with open(os.path.join(world.lib, name), encoding="utf-8") as file:
+        with Path(world.lib, name).open(encoding="utf-8") as file:
             found = re.search(r"\bgit\b[^\n|]*\b(diff(-tree)?\b[^\n|]*--(name-only|name-status|"
                               r"numstat)|ls-files [^\n|]*(--others|-o\b)(?![^\n|]*-z))",
                               file.read())
@@ -1280,7 +1280,7 @@ def broken(standards, folder, fault):
     shutil.copytree(standards, copy, symlinks=True, dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns(".git", "__pycache__"))
     path = os.path.join(copy, "templates/review/lib", script)
-    with open(path, encoding="utf-8") as file:
+    with Path(path).open(encoding="utf-8") as file:
         text = file.read()
     if text.count(right) != 1:
         return None
@@ -1473,7 +1473,7 @@ def asks_of_user(standards):
     lib, found = os.path.join(standards, "templates/review/lib"), 0
     for name in os.listdir(lib):
         if name.endswith((".sh", ".py")) and name != "selftest.sh":
-            with open(os.path.join(lib, name), encoding="utf-8") as file:
+            with Path(lib, name).open(encoding="utf-8") as file:
                 found += len(re.findall(r"(?:turn |^\s*|\" )user:[a-z-]+ \"", file.read(), re.M))
     return found
 
@@ -1487,14 +1487,14 @@ def load(path, name):
 
 
 def same(one, other, name):
-    with open(os.path.join(one, name), "rb") as first, open(os.path.join(other, name), "rb") as two:
+    with Path(one, name).open("rb") as first, Path(other, name).open("rb") as two:
         return (os.fstat(first.fileno()).st_mode == os.fstat(two.fileno()).st_mode
                 and first.read() == two.read())
 
 
 def cases_of(standards):
     """The cases of the scripts' own test, by what each says."""
-    with open(os.path.join(standards, "templates/review/lib/selftest.sh"), encoding="utf-8") as file:
+    with Path(standards, "templates/review/lib/selftest.sh").open(encoding="utf-8") as file:
         return set(re.findall(r'^ *(?:check|holds|says|never_says) "([^"]+)"', file.read(), re.M))
 
 
@@ -1710,7 +1710,7 @@ def main():
     if options.gate:
         result = ""
         if options.result:
-            with open(options.result, encoding="utf-8") as file:
+            with Path(options.result).open(encoding="utf-8") as file:
                 result = file.read()
         against = gate(os.path.abspath(options.gate), result, options.progress, options.fault_cache)
         print("\n".join(f"AGAINST  {line}" for line in against) or "THE WHOLE WAY HOLDS")

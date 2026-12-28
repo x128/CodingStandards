@@ -111,6 +111,31 @@ WAYS = {"first": no_review, "second": failed_qa}
             self.assertEqual(runner["changed_ways"](before, after, runner["WAYS"]),
                              [runner["TEXT_WAY"]])
 
+    def test_partial_command_enumeration_is_not_a_complete_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / CHECK.name
+            lib = root / "templates/review/lib"
+            lib.mkdir(parents=True)
+            (lib / "first.sh").write_text("true")
+            (lib / "second.sh").write_text("true")
+            (root / "AGENTS.md").write_text("Run `first.sh` and `second.sh`")
+            name = ways["TEXT_WAY"]
+            command = [sys.executable, str(script), "--standards", tmp, "--text-probe", name]
+            script.write_text(SOURCE)
+            self.assertEqual(ways["run_candidate"](command, [name]), 0)
+            script.write_text(SOURCE.replace("            yield span\n",
+                                             "            yield span\n            return\n"))
+            self.assertEqual(ways["run_candidate"](command, [name]), 1)
+
+    def test_omitted_callback_may_close_an_output_descriptor(self):
+        for expression in ('open(1, "w")', 'open(channel, "w")'):
+            old = SOURCE.replace("def no_review(world):",
+                                 "def no_review(world):\n    with " + expression + ": pass")
+            new = old.replace("def failed_qa(world):",
+                              'def failed_qa(world):\n    print("checked", flush=True)')
+            self.assertIsNone(self.plan(old, new))
+
     def test_real_source_checks_record_activity(self):
         for name in ways["SHELL_PROBES"] | ways["TEXT_PROBES"]:
             option = "--shell-probe" if name in ways["SHELL_PROBES"] else "--text-probe"
