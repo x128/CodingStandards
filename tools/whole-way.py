@@ -457,8 +457,7 @@ def apply_actions(world, work):
         world.put(path, "new\n") if act == "add" else ACTS[act](world, path)
 
 
-def files_way(standards, root, work):
-    world = World(standards, root)
+def prepare_files(world, work):
     for act, path in work:
         if act != "add" and not os.path.exists(os.path.join(world.project, path)):
             world.put(path + ("/in.txt" if act == "file again" else ""), f"{path}\n")
@@ -468,6 +467,11 @@ def files_way(standards, root, work):
         world.git("push", "-q", "origin", "main")
     world.put("src/app.txt", "two\n")
     apply_actions(world, work)
+
+
+def files_way(standards, root, work):
+    world = World(standards, root)
+    prepare_files(world, work)
     return world, lambda: whole(world)
 
 
@@ -1165,12 +1169,9 @@ def try_way(standards, folder, name):
             return []
         except Broken as broken:
             return [(name, str(broken), [])]
-    root = tempfile.mkdtemp(dir=folder)
+    world = World(standards, tempfile.mkdtemp(dir=folder))
     if name in WITH_EVERY_FILE:
-        world = files_way(standards, root, every_file(World(
-            standards, tempfile.mkdtemp(dir=folder))))[0]
-    else:
-        world = World(standards, root)
+        prepare_files(world, every_file(world))
     before = world.merged_files()
     try:
         WAYS[name](world)

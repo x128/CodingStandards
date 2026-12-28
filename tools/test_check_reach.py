@@ -622,6 +622,34 @@ if __name__ == "__main__": main()
 """)
             self.assertEqual(ways["run_candidate"]([sys.executable, str(script)], [name]), 1)
 
+    def test_one_project_per_file_scenario(self):
+        from unittest.mock import Mock
+        check = ways["try_way"]
+        actions = [("add", "src/example"), ("add", "src/other")]
+        seen = []
+
+        def project(*_):
+            world = Mock()
+            world.git.return_value = ""
+            seen.append(world)
+            return world
+
+        names = ways["WITH_EVERY_FILE"]
+        self.assertTrue({"an update after a task", "a second landing", "two tasks",
+                         "the base moves", "the base is taken in", "no network at the landing",
+                         "no network at the check", "no network at the merge"}.issubset(names))
+        callbacks = {name: Mock() for name in names}
+        discover = Mock(return_value=actions)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+                check.__globals__, World=project, every_file=discover, WAYS=callbacks):
+            for name in names:
+                self.assertEqual(check(".", tmp, name), [])
+                callbacks[name].assert_called_once_with(seen[-1])
+                self.assertEqual(discover.call_args.args, (seen[-1],))
+                for _, path in actions:
+                    seen[-1].put.assert_any_call(path, "new\n")
+        self.assertEqual(len(seen), len(names))
+
     def test_file_diagnostics_preserve_control_name(self):
         from types import SimpleNamespace
         def fail():
