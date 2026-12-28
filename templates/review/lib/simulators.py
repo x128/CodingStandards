@@ -139,13 +139,20 @@ def has_capacity(inventory, entries, slots, mine=None):
     return mine in running or len(running | (reserved - {mine})) < slots
 
 
+class ReplacedLaunch(ValueError):
+    """The recorded launch is gone and the replacement is outside our control."""
+
+
 def relinquish(key, entry, devices, until=None, run=None):
     if not matches(key, entry, devices):
         raise ValueError(f"{key}: cannot verify simulator identity")
     if devices[key][1]["state"] != "Shutdown":
         expected = entry.get("boot") or entry.get("expected")
-        if not expected or expected != ios_identity(devices[key]):
+        current = ios_identity(devices[key]) if expected else None
+        if not current:
             raise ValueError(f"{key}: cannot verify simulator launch")
+        if current != expected:
+            raise ReplacedLaunch(f"{key}: simulator was restarted outside this lease")
         verify_reservation(key, entry)
         sim("shutdown", key, until=until, run=run)
     clear_owner(entry)
@@ -375,8 +382,8 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
                     # retry until expiry. Keep the last unresolved launch for diagnosis
                     # without allowing an expired reservation to occupy a slot forever.
                     print(f"{error}, left untouched", file=sys.stderr)
-                    if mine:
-                        failed = True
+                    failed |= mine
+                    if mine and not isinstance(error, ReplacedLaunch):
                         e["error"] = str(error)
                     else:
                         e["unresolved"] = dict(owner=e["owner"], checkout=e.get("checkout"),

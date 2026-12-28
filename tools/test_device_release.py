@@ -91,7 +91,13 @@ class Release(unittest.TestCase):
         self.assertFalse(manual.exists())
         self.assertNotIn("boot", json.loads(s.registry.read_text())[b])
 
+    def test_verified_restart_frees_slot_immediately(self):
+        self.check_unverified_lease(True)
+
     def test_unverified_lease_expires_without_controlling_replacement(self):
+        self.check_unverified_lease(False)
+
+    def check_unverified_lease(self, restarted):
         s = self.s
         key = "00000000-0000-0000-0000-000000000001"
         entry = dict(owner=s.root, checkout=s.checkout_identity(), gate_token="same",
@@ -104,18 +110,20 @@ class Release(unittest.TestCase):
         s.boot_tag = Mock(return_value="tag")
         item = ("ios", dict(udid=key, name="one", deviceTypeIdentifier="model", state="Booted"))
         s.inventory = Mock(return_value={})
-        for state in ("absent", "missing", "replacement"):
+        for state in ("absent", "missing"):
             if state == "missing":
                 s.inventory.return_value = {key:item}
-            if state == "replacement":
-                item[1]["lastBootedAt"] = "new"
             self.assertEqual(s.step("release", []), 1)
             saved = json.loads(s.registry.read_text())[key]
             self.assertEqual(saved["boot"], entry["boot"])
             self.assertEqual(saved["owner"], s.root)
             self.assertIn("error", saved)
-        s.time.time.return_value = 21
-        self.assertEqual(s.step("watch", []), 3)
+        if restarted:
+            item[1]["lastBootedAt"] = "new"
+            self.assertEqual(s.step("release", []), 1)
+        else:
+            s.time.time.return_value = 21
+            self.assertEqual(s.step("watch", []), 3)
         saved = json.loads(s.registry.read_text())[key]
         self.assertNotIn("owner", saved)
         self.assertEqual(saved["unresolved"]["boot"], entry["boot"])
