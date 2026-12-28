@@ -100,6 +100,37 @@ else:
 
 
 class SlotSetup(unittest.TestCase):
+    def test_legacy_update_preserves_revoked_grants(self):
+        import runpy
+        installer = SCRIPT.with_name('permissions.py')
+        rules = runpy.run_path(str(installer))
+        push = 'Bash(git push:*)'
+        devices = {rule for rule in rules['GRANTS'] if rule.endswith('/device.sh:*)')}
+        self.assertIn(push, rules['GRANTS'])
+        self.assertEqual(len(devices), 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = dict(PATH=os.environ['PATH'], HOME=tmp, GIT_CONFIG_NOSYSTEM='1')
+            settings = root / '.claude/settings.json'
+            settings.parent.mkdir()
+            (root / '.review').mkdir()
+            (root / '.review/land.conf').write_text('LANDING=merge\n')
+            settings.write_text(json.dumps({
+                'hooks': {'PreToolUse': [rules['OLD_HOOK']]},
+                'permissions': {'allow': sorted(set(rules['GRANTS']) - devices - {push})}}))
+            for args in (['init', '-q'], ['add', '.claude/settings.json'],
+                         ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+                          'commit', '-qm', 'previous profile']):
+                sp.run(['git', *args], cwd=root, env=env, check=True)
+            result = sp.run([sys.executable, '-B', installer, '--install'], cwd=root,
+                            env=env, capture_output=True, text=True)
+            migrated = json.loads(settings.read_text())
+            allowed = migrated['permissions']['allow']
+            self.assertIn(rules['HOOK'], migrated['hooks']['PreToolUse'], result.stderr)
+            self.assertTrue(devices.issubset(allowed))
+            self.assertNotIn(push, allowed)
+            self.assertEqual(result.returncode, 3, result.stdout)
+
     def test_ios_example_uses_only_assigned_id(self):
         template = (SCRIPT.parent.parent / 'project/e2e.sh').read_text()
         body = template.split('#     ios)\n', 1)[1].split('#       status=$?', 1)[0]
