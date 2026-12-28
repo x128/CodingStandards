@@ -4434,6 +4434,11 @@ hold_take() {
             else (.kind == "run" or .kind == "agent") and
               (.root | type == "string" and length > 0) and
               (.pid | type == "number" and . > 0 and . == floor) and
+              (.kind != "agent" or .until <= now or
+                (.session != null and
+                 (.checkout | type == "array" and length == 3 and
+                   (.[0] | type == "string" and length > 0) and
+                   (.[1:] | all(.[]; type == "number" and . >= 0 and . == floor))))) and
               (.session | . == null or (type == "string" and length > 0) or
                 (type == "array" and length == 2 and
                  (.[0] | type == "number" and . > 1 and . == floor) and

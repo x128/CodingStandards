@@ -1779,6 +1779,8 @@ renew_race() (
         if [ "$scenario" = expired_guard ]; then : >"$lock.taking"; else mkdir "$lock.taking"; fi
       fi
       mv "$lock/tmp" "$lock/holder" || exit 1 ;;
+    missing_session) jq 'del(.session)' "$lock/holder" >"$lock/tmp" && mv "$lock/tmp" "$lock/holder" || exit 1 ;;
+    badcheckout) jq '.checkout=[1]' "$lock/holder" >"$lock/tmp" && mv "$lock/tmp" "$lock/holder" || exit 1 ;;
     badsession) jq '.session=true' "$lock/holder" >"$lock/tmp" && mv "$lock/tmp" "$lock/holder" || exit 1 ;;
     trailing) echo broken >>"$lock/holder" ;;
     ownerless) echo '{"until":4000000000}' >"$lock/holder" ;;
@@ -1890,6 +1892,8 @@ with patch("os.replace", side_effect=OSError("replacement failed")):
     fractional) jq -e '.pid==1.5' "$lock/holder" ;;
     expired_guard) [ -f "$lock.taking" ] ;;
     expired_busy) [ -d "$lock.taking" ] ;;
+    missing_session) jq -e 'has("session")|not' "$lock/holder" ;;
+    badcheckout) jq -e '.checkout==[1]' "$lock/holder" ;;
     badsession) jq -e '.session==true' "$lock/holder" ;;
     trailing) grep -qx broken "$lock/holder" ;;
     invalid) grep -qx broken "$lock/holder" ;;
@@ -1910,7 +1914,7 @@ with patch("os.replace", side_effect=OSError("replacement failed")):
   esac
 )
 for renewal in "release 1 0" "successor 1 75" "transferred 0 75" "gone 0 75" "busy 0 75" "busy 1 75" "storage 0 1" "replace 0 1" "unreadable 0 1" "installing 0 75" "guardfile 0 1" "vanished 0 75" \
-  "badsession 0 1" "fractional 0 1" "expired_guard 0 1" "expired_busy 0 75" "changed 0 75" "trailing 0 1" "starting 0 75" "ownerless 0 1" "full 0 1" "handoff 0 75" "released_guard 0 75" "invalid 0 1" "stale 0 1" "notdir 0 1" "pipe 0 1"; do
+  "missing_session 0 1" "badcheckout 0 1" "badsession 0 1" "fractional 0 1" "expired_guard 0 1" "expired_busy 0 75" "changed 0 75" "trailing 0 1" "starting 0 75" "ownerless 0 1" "full 0 1" "handoff 0 75" "released_guard 0 75" "invalid 0 1" "stale 0 1" "notdir 0 1" "pipe 0 1"; do
   read -r event seconds result <<<"$renewal"
   renew_race "$event" "$seconds" "$result" >"$WORK/race.log" 2>&1
   check "renew during $event with $seconds s to wait" 0 "$event: $result after $seconds s" $? "$WORK/race.log"
