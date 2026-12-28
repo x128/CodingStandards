@@ -25,6 +25,16 @@ from pathlib import Path
 p = Path('state')
 data = json.loads(p.read_text())
 if sys.argv[2] == 'list':
+    if Path('change').exists():
+        change = Path('change').read_text()
+        if change == 'holder':
+            holder = Path('registry/ios.lock/holder')
+            holder.write_text(json.dumps(dict(json.loads(holder.read_text()), session='other')))
+        if change == 'creator':
+            record = Path('registry/ios.created.test')
+            info = json.loads(record.read_text())
+            info['creators'][data['udid']]['session'] = 'other'
+            record.write_text(json.dumps(info))
     if data['state'] == 'Booting':
         if Path('observed').exists():
             data['state'] = 'Booted'
@@ -78,6 +88,8 @@ elif sys.argv[2] == 'boot':
         time.sleep(.01)
     else:
         sys.exit(2)
+elif sys.argv[2] == 'delete':
+    Path('deleted').touch()
 elif sys.argv[2] == 'shutdown':
     Path('stopped').write_text(data['lastBootedAt'])
     data.update(state='Shutdown')
@@ -397,6 +409,62 @@ test "$exit_code" = 75
         self.assertTrue((self.root / 'observed').exists())
         self.assertFalse((self.root / 'premature').exists())
         self.assertEqual(entry['boot'][-1], 'ours')
+
+    def test_release_cancels_both_kinds_of_ios_request(self):
+        owner = self.take(None)
+        env = dict(self.env, CODEX_THREAD_ID='waiting-peer', DEVICE_LOCK_DIR=str(self.home))
+        device = SCRIPT.with_name('device.sh')
+        waiters = []
+        try:
+            for args in ([], ['--simulator', MODEL, RUNTIME]):
+                waiter = sp.Popen([device, 'take', 'ios', *args], cwd=self.root, env=env,
+                                  stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+                waiters.append(waiter)
+                pattern = f'ios.waiting.*.{waiter.pid}'
+                for _ in range(500):
+                    if any(self.home.glob(pattern)) or waiter.poll() is not None:
+                        break
+                    time.sleep(.01)
+                self.assertTrue(any(self.home.glob(pattern)))
+            release = sp.run([device, 'release', 'ios'], cwd=self.root, env=env,
+                             capture_output=True, text=True, timeout=20)
+            self.assertEqual(release.returncode, 0, release.stderr)
+            self.assertFalse(list(self.home.glob('ios.waiting.*')))
+            for waiter in waiters:
+                self.assertNotEqual(waiter.wait(5), 0)
+            self.assertEqual(json.loads(self.registry.read_text())[DEVICE], owner)
+            self.assertFalse((self.root / 'stopped').exists())
+        finally:
+            for waiter in waiters:
+                if waiter.poll() is None:
+                    waiter.terminate()
+                    waiter.wait(5)
+
+    def test_temporary_delete_checks_owner_after_discovery(self):
+        self.registry.write_text('{}')
+        lock = self.home / 'ios.lock'
+        lock.mkdir()
+        git = self.root / '.git'
+        owner = dict(root=str(self.root), checkout=[str(git), git.stat().st_dev, git.stat().st_ino])
+        session = json.loads(sp.check_output([sys.executable, SCRIPT, self.home, 'manual-owner'],
+                                             cwd=self.root, env=self.env))['session']
+        holder = dict(**owner, session=session, kind='agent', until=time.time() + 120)
+        record = self.home / 'ios.created.test'
+        name = 'Review-' + 'a' * 32
+        path = self.root / 'state'
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), name=name)))
+        for change in ('holder', 'creator', 'valid'):
+            with self.subTest(change=change):
+                (lock / 'holder').write_text(json.dumps(holder))
+                record.write_text(json.dumps(dict(**owner, creations={DEVICE: name},
+                                                  creators={DEVICE: dict(session=session)})))
+                (self.root / 'change').write_text(change)
+                (self.root / 'deleted').unlink(missing_ok=True)
+                proc = self.invoke('manual', 'delete', 'ios', str(record), '', '', 'platform')
+                _, err = proc.communicate(timeout=10)
+                self.assertEqual((self.root / 'deleted').exists(), change == 'valid', err)
+                self.assertEqual(proc.returncode == 0, change == 'valid', err)
+                self.assertEqual(record.exists(), change != 'valid')
 
     def test_exclusive_waiter_can_withdraw_beside_targeted_peer(self):
         owner = self.take(None)
