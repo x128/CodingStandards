@@ -112,8 +112,16 @@ def observe(script, arguments, receipt):
     # A prior assertion in the parent cannot satisfy a second landing.
     calls = {key for steps in required.values() for key, label in steps if key in helpers}
 
+    def postconditions(name, line, fn):
+        checks, returns = conditions.get(line, (Counter(), 0))
+        definition = candidate.get(getattr(getattr(fn, "__code__", None), "co_firstlineno", None))
+        if checks and (not definition or checks - guards(definition)
+                or sum(isinstance(n, ast.Return) for n in ast.walk(definition)) > returns):
+            sys.exit(f"{name}: required postconditions missing or skipped")
+
     def checked_helper(key, check):
-        steps = required[base[key].__code__.co_firstlineno]
+        line = base[key].__code__.co_firstlineno
+        steps = required[line]
 
         def verify(*args, **kwargs):
             if not getattr(expected, "active", False):
@@ -122,6 +130,7 @@ def observe(script, arguments, receipt):
             result = check(*args, **kwargs)
             if steps - (expected.asserted - prior):
                 sys.exit(f"{key}: required helper steps missing")
+            postconditions(key, line, check)
             expected.asserted[key, None] += 1
             return result
         return verify
@@ -207,11 +216,7 @@ def observe(script, arguments, receipt):
                 line = original.__code__.co_firstlineno
                 if required.get(line, Counter()) - expected.asserted:
                     sys.exit(f"{name}: required scenario steps missing")
-                checks, returns = conditions.get(line, (Counter(), 0))
-                definition = candidate.get(getattr(getattr(fn, "__code__", None), "co_firstlineno", None))
-                if checks and (not definition or checks - guards(definition)
-                        or sum(isinstance(n, ast.Return) for n in ast.walk(definition)) > returns):
-                    sys.exit(f"{name}: required postconditions missing or skipped")
+                postconditions(name, line, fn)
             if name != "files" and result is not None:
                 failures.append(name)
                 return result

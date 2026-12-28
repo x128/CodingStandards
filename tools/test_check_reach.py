@@ -327,6 +327,39 @@ if __name__ == "__main__": main()
         new = old.replace('def failed_qa(world):', 'def failed_qa(world):\n    print(1)')
         self.assertIsNone(self.plan(old, new))
 
+    def test_implicit_module_state_requires_full_pass(self):
+        for state in ("__builtins__", "__annotations__"):
+            with self.subTest(state=state):
+                old = SOURCE.replace("def no_review(world):",
+                                     f"def no_review(world):\n    print({state})")
+                new = old.replace("def failed_qa(world):",
+                                  f"def failed_qa(world):\n    {state}.update(marker=True)")
+                self.assertIsNone(self.plan(old, new))
+
+    def test_helper_must_keep_postconditions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, "checker.py")
+            step = Path(tmp, "land.sh")
+            step.write_text("#!/bin/sh\nexit 1\n")
+            step.chmod(0o700)
+            helper = SOURCE[SOURCE.index("def before_review("):SOURCE.index("def red_gate(")]
+            script.write_text(f"""import subprocess
+from types import SimpleNamespace
+def stopped(result, step): assert result[0]
+def to_merge(world): return subprocess.run([{str(step)!r}]).returncode, ""
+{helper}
+def check(world): before_review(world, "a red check:")
+WAYS = {{"stops: a red check": check}}
+def halved(): return []
+def main(): WAYS["stops: a red check"](SimpleNamespace(log=[], merged_files=lambda: []))
+if __name__ == "__main__": main()
+""")
+            def verify():
+                return ways["run_candidate"]([sys.executable, str(script)], ["stops: a red check"])
+            self.assertEqual(verify(), 0)
+            script.write_text(script.read_text().replace(helper, helper.split("    if any")[0]))
+            self.assertEqual(verify(), 1)
+
     def test_partial_scenario_cannot_supply_a_receipt(self):
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp, "checker.py")
