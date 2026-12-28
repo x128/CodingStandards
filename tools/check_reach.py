@@ -109,12 +109,15 @@ def changed_ways(previous, candidate, ways, text_probes=()):
             if isinstance(node, ast.Name) and node.id == "getattr" and node not in metadata:
                 return None
             if isinstance(node, (ast.ImportFrom, ast.Import)):
-                # Only direct module-level standard library imports have known bindings.
+                # An omitted callback may change interpreter state through another
+                # module even if the changed callback never imports it. Restrict
+                # partial replay to the checker imports covered by this analysis.
+                known = {"argparse", "ast", "shlex", "concurrent.futures", "hashlib",
+                         "importlib.util", "pathlib", "types", "json", "os", "re",
+                         "shutil", "runpy", "subprocess", "sys", "tempfile"}
                 modules = ([node.module] if isinstance(node, ast.ImportFrom)
                            else [alias.name for alias in node.names])
-                if node not in module.body or any(
-                        not name or name.split(".")[0] not in getattr(sys, "stdlib_module_names", ())
-                        or name == "__main__" for name in modules):
+                if node not in module.body or not known.issuperset(modules):
                     return None
                 # A member imported under another name can hide a process
                 # writer in an omitted callback. Only known constructors

@@ -57,6 +57,11 @@ class SourceBindings(unittest.TestCase):
             with self.subTest(block=block):
                 self.assertTrue(detection("") - detection(block))
 
+    def test_diagnostics_cannot_be_discarded_in_place(self):
+        for block in ("found.clear()", "discard(found)", "if selected(name): found.pop()"):
+            with self.subTest(block=block):
+                self.assertTrue(detection("") - detection(block))
+
     def test_existing_binding_changes_value(self):
         before = detection("for found in results: pass")
         self.assertTrue(before - detection("for found in [None]: pass"))

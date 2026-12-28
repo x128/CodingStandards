@@ -56,14 +56,17 @@ def source_guards(fn, reference=None):
                 prefix.append((scope, ast.dump(node)))
             return ast.dump(node), False
         # Source probes can accumulate diagnostics and raise once at the end.
-        if isinstance(node, (ast.Assert, ast.Raise)) or (
-                isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)):
+        action = isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
+        if isinstance(node, (ast.Assert, ast.Raise)) or action:
             found[scope, tuple(prefix), ast.dump(node)] += 1
         # Follow each suite by its field and the syntax that selects it.
         # Earlier patterns and guards can take files away from a later case.
         # Sibling statements, including extra checks, are not selectors.
         header = (type(node),)
-        writes = binds(node)
+        # A standalone call can mutate a later assertion's inputs in place.
+        # Include the call in the prefix even when no name is rebound.
+        writes = binds(node) or (action and any(
+            isinstance(part, ast.Name) and part.id in reads for part in ast.walk(node.value)))
         for field, value in ast.iter_fields(node):
             for child in value if isinstance(value, list) else (value,):
                 if isinstance(child, ast.AST):

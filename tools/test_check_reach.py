@@ -436,6 +436,16 @@ WAYS = {{"first": no_review, "second": failed_qa}}
                 self.assertIsNone(self.plan(old, new))
                 self.assertIsNone(self.plan(new, old))
 
+    def test_unmodelled_module_state_requires_both_passes(self):
+        for module, write in (("warnings", 'warnings.simplefilter("error")'),
+                              ("decimal", "decimal.setcontext(decimal.BasicContext)")):
+            old = SOURCE.replace("import sys", f"import sys\nimport {module}").replace(
+                "def no_review(world):", "def no_review(world):\n    " + write)
+            new = old.replace("def failed_qa(world):",
+                              'def failed_qa(world):\n    re.search("[[]", "x")')
+            self.assertIsNone(self.plan(old, new))
+            self.assertIsNone(self.plan(new, old))
+
     def test_omitted_scenario_changes_process_state(self):
         source = SOURCE.replace("import sys\n", "import sys\nimport sys as runtime\n")
         header = "def failed_qa(world):"
