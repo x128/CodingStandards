@@ -167,6 +167,43 @@ def records_stay(world):""")
                              "def failed_qa(world):\n    global goes\n    goes = None")
         self.assertIsNone(self.plan(SOURCE, new))
 
+    def test_shared_writes_require_all_readers_in_both_revisions(self):
+        for binding in ("state: list = []", "state, other = [], 0", "alias = (state := [])"):
+            with self.subTest(binding=binding):
+                old = binding + """
+def failed_qa(world): pass
+def no_review(world): assert not state
+WAYS = {"stops: failed /qa": failed_qa, "second": no_review}
+"""
+                new = old.replace("pass", "state.append(1)")
+                self.assertIsNone(self.plan(old, new))
+                self.assertIsNone(self.plan(new, old))
+
+    def test_class_body_can_read_a_global_before_binding_it(self):
+        old = """state = []
+def failed_qa(world):
+    class C:
+        state = state
+        pass
+def no_review(world): assert not state
+WAYS = {"stops: failed /qa": failed_qa, "second": no_review}
+"""
+        new = old.replace("pass", "state.append(1)")
+        self.assertIsNone(self.plan(old, new))
+        self.assertIsNone(self.plan(new, old))
+
+    def test_local_list_and_annotated_constant_remain_isolated(self):
+        old = """state: list = []
+limit: int = 1
+def failed_qa(world):
+    state: list = []
+    state.append(limit)
+def no_review(world): pass
+WAYS = {"stops: failed /qa": failed_qa, "second": no_review}
+"""
+        self.assertEqual(self.plan(old, old.replace("append(limit)", "append(limit + 1)")),
+                         ["stops: failed /qa"])
+
     def test_mutating_shared_table_needs_full_pass(self):
         new = SOURCE.replace("def records_stay(world):",
                              "def records_stay(world):\n    ACTS.update(edit=None)")

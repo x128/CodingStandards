@@ -38,6 +38,41 @@ def guards(fn, helpers):
     return checks
 
 
+def source_guards(fn):
+    # A check inside a loop applies separately to every matching file.
+    found, prefix = Counter(), []
+
+    def walk(node, scope):
+        # Defining deferred code does not execute its assertions.
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.GeneratorExp)):
+            return ast.dump(node)
+        # A branch may skip the assertion or overwrite the value it checks.
+        if isinstance(node, (ast.Break, ast.Continue, ast.Return, ast.Assign,
+                             ast.AnnAssign, ast.AugAssign, ast.NamedExpr, ast.Delete)):
+            prefix.append((scope, ast.dump(node)))
+        # Source probes can accumulate diagnostics and raise once at the end.
+        if isinstance(node, (ast.Assert, ast.Raise)) or (
+                isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)):
+            found[scope, tuple(prefix), ast.dump(node)] += 1
+        # Follow each suite by its field and the syntax that selects it.
+        # Earlier patterns and guards can take files away from a later case.
+        # Sibling statements, including extra checks, are not selectors.
+        header = (type(node),)
+        for field, value in ast.iter_fields(node):
+            for child in value if isinstance(value, list) else (value,):
+                if isinstance(child, ast.AST):
+                    selector = walk(child, scope + ((header, field),))
+                    if not isinstance(child, ast.stmt):
+                        header += ((field, selector),)
+                else:
+                    header += ((field, child),)
+        return header
+
+    for statement in fn.body:
+        walk(statement, ())
+    return found
+
+
 def observe(script, arguments, receipt):
     selected = None
     if "--only" in arguments and "--quick" not in arguments:
@@ -138,35 +173,6 @@ def observe(script, arguments, receipt):
         if checks and (not definition or checks - guards(definition, helpers)
                 or sum(isinstance(n, ast.Return) for n in ast.walk(definition)) > returns):
             sys.exit(f"{name}: required postconditions missing or skipped")
-
-    def source_guards(fn):
-        # A check inside a loop applies separately to every matching file.
-        found, prefix = Counter(), []
-
-        def walk(node, scope):
-            # Defining deferred code does not execute its assertions.
-            if node is not fn and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
-                                                    ast.Lambda, ast.GeneratorExp)):
-                return
-            # A branch may skip the assertion or overwrite the value it checks.
-            if isinstance(node, (ast.Break, ast.Continue, ast.Return, ast.Assign,
-                                 ast.AnnAssign, ast.AugAssign, ast.NamedExpr, ast.Delete)):
-                prefix.append((scope, ast.dump(node)))
-            # Source probes can accumulate diagnostics and raise once at the end.
-            if isinstance(node, (ast.Assert, ast.Raise)) or (
-                    isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)):
-                found[scope, tuple(prefix), ast.dump(node)] += 1
-            if isinstance(node, (ast.If, ast.For, ast.While)):
-                condition = node.iter if isinstance(node, ast.For) else node.test
-                walk(condition, scope)
-                for field in ("body", "orelse"):
-                    for child in getattr(node, field):
-                        walk(child, scope + ((field, ast.dump(condition)),))
-            else:
-                for child in ast.iter_child_nodes(node):
-                    walk(child, scope)
-        walk(fn, ())
-        return found
 
     def checked_helper(key, check):
         line = base[key].__code__.co_firstlineno

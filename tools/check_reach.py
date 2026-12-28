@@ -179,11 +179,17 @@ def changed_ways(previous, candidate, ways):
     if added & (left.keys() | right.keys()) or not changed:
         return None
     # A writer can change the behaviour of readers that never call it.
-    globals_read = {target.id for part in common if isinstance(part, ast.Assign)
-                    and not isinstance(part.value, ast.Constant)
-                    for target in part.targets if isinstance(target, ast.Name)}
     tables = {key for key, binding in right.items() if isinstance(binding, ast.Assign)}
-    globals_read.update(tables)
+    globals_read = tables.copy()
+    # Ask Python which names each shared statement binds, including unpacking
+    # and assignments inside expressions. A later constant cannot erase a writer.
+    for part in common:
+        if isinstance(part, (ast.Assign, ast.AnnAssign)) and isinstance(part.value, ast.Constant):
+            continue
+        scope = symtable.symtable(ast.unparse(part), "<shared>", "exec")
+        globals_read.update(item.get_name() for item in scope.get_symbols()
+                            if item.get_name() != getattr(part, "name", None)
+                            and (item.is_assigned() or item.is_declared_global()))
     # A table is read-only only if no callback can mutate or leak it.
     # Check every use, including callbacks omitted from the second pass.
     def read_only(revision):
@@ -204,8 +210,10 @@ def changed_ways(previous, candidate, ways):
     # A new or removed call can activate a previously unused writer. Follow
     # helpers in both revisions, without treating unchanged helpers as edits.
     def referenced(scope):
+        # A class body can read a global before binding the same name locally.
+        class_body = scope.get_type() == "class"
         refs = {item.get_name() for item in scope.get_symbols()
-                if item.is_global() and item.is_referenced()}
+                if item.is_referenced() and (item.is_global() or class_body)}
         for child in scope.get_children():
             refs.update(referenced(child))
         return refs
@@ -259,9 +267,9 @@ def changed_ways(previous, candidate, ways):
                               or any(isinstance(n, ast.NamedExpr) for n in ast.walk(stmt))), 0)
                 definition = copy.copy(definition)
                 definition.body = definition.body[start:]
-            inspected[revision[key]] = definition
             scope = symtable.symtable(ast.unparse(definition), "<scenario>", "exec")
             refs = referenced(scope)
+            inspected[revision[key]] = definition, refs & globals_read
             if refs & (opaque | external):
                 return None
             reached = (refs & revision.keys()) - effects - tables
@@ -303,7 +311,7 @@ def changed_ways(previous, candidate, ways):
         for body in (left.get(key), right[key]):
             if body is None:
                 continue
-            body = inspected[body]
+            body, shared_refs = inspected[body]
             # Imported modules can expose other modules and shared state. Only
             # direct reads through the parser and path APIs are confined here.
             # Opening an integer borrows a process descriptor. A new read
@@ -348,7 +356,7 @@ def changed_ways(previous, candidate, ways):
                      and call.func.attr in {"items", "keys", "values"}
                      and isinstance(call.func.value, ast.Name) and call.func.value.id in flat}
             for node in ast.walk(body):
-                if isinstance(node, ast.Name) and node.id in globals_read and node not in reads:
+                if isinstance(node, ast.Name) and node.id in shared_refs and node not in reads:
                     return None
                 if isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(node.ctx, (ast.Store, ast.Del)):
                     return None
