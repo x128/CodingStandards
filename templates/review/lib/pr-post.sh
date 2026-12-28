@@ -584,7 +584,7 @@ post_qa_status() {
 # ---------------------------------------------------------------------------
 
 write_body() {
-  local runs qa_records qa_asks later waiting times
+  local runs qa_records qa_asks later waiting times stale=false
   runs="$( { if [ -n "$PR_URL" ]; then review_runs_on "$TASK_ID" "$PR_URL"
              else review_runs_of "$TASK_ID"; fi; } | while IFS= read -r run; do
       jq -c --arg run "$(basename "$run")" --arg result "$(run_result "$run")" \
@@ -600,19 +600,37 @@ write_body() {
   qa_records="$(qa_records_of "$TASK_ID")" || \
     fail "a qa.json of $TASK_ID is unreadable or not {task, failures: [{case: TC-id}]}, or its "\
 "items do not hold; the line before this one says what"
-  qa_asks="$(qa_questions "$TASK_ID")" || return 1
-  later="$(qa_after_merge_items "$TASK_ID")" || return 1
-  waiting="$(qa_regression_items "$TASK_ID")" || return 1
+  # Before M5 a new head may still have the previous report. Do not publish
+  # its evidence or approvals for this work.
+  if [ "$qa_records" != '[]' ]; then
+    local work
+    work="$(tree_fingerprint)" || return 1
+    if ! jq -e --arg work "$work" '
+      (last.time // 0) as $time | $work != "" and all(.[]; (.time // 0) != $time or .work == $work)
+    ' <<<"$qa_records" >/dev/null; then
+      [ -z "${CHECKED_KEY:-}" ] || return 1
+      stale=true
+    fi
+  fi
   times="$(stage_times "$TASK_ID" "$(task_landed_at "$TASK_ID")")" || return 1
   times="$(times_table "$times")" || return 1
-  squash_trailers "$TASK_FILE" "$PR_URL" reported >"$SCRATCH/trailers" || return 1
-  if ! checked_trailer >>"$SCRATCH/trailers"; then
-    [ -z "${CHECKED_KEY:-}" ] || fail "the checked pull request or task changed; run --check again"
+  if [ "$stale" = true ]; then
+    qa_asks='[]' later='[]' waiting='[]'
+    printf 'Task-Id: %s\n' "$TASK_ID" >"$SCRATCH/trailers" || return 1
+    cp "$TASK_FILE" "$SCRATCH/criteria.json" || return 1
+  else
+    qa_asks="$(qa_questions "$TASK_ID")" || return 1
+    later="$(qa_after_merge_items "$TASK_ID")" || return 1
+    waiting="$(qa_regression_items "$TASK_ID")" || return 1
+    squash_trailers "$TASK_FILE" "$PR_URL" reported >"$SCRATCH/trailers" || return 1
+    if ! checked_trailer >>"$SCRATCH/trailers"; then
+      [ -z "${CHECKED_KEY:-}" ] || fail "the checked pull request or task changed; run --check again"
+    fi
+    task_for_review "$TASK_FILE" >"$SCRATCH/criteria.json" || return 1
   fi
-  task_for_review "$TASK_FILE" >"$SCRATCH/criteria.json" || return 1
   jq -nr --slurpfile task "$SCRATCH/criteria.json" --argjson runs "$runs" --argjson qa "$qa_records" \
          --argjson asks "$qa_asks" --arg asked "$(turn_words user:what-should-be)" \
-         --arg times "$times" \
+         --arg times "$times" --argjson stale "$stale" \
          --argjson later "$later" --argjson waiting "$waiting" \
          --rawfile trailers "$SCRATCH/trailers" "$JQ_CRITERION"'
     def short: if . == "" then "—" else "`\(.[0:7])`" end;
@@ -620,10 +638,12 @@ write_body() {
     | "<!-- loop:body -->",
       "## \($task.id): \($task.title // "")",
       "",
+      (if $stale then "Pending /qa for this work. Previous results do not apply.", "" else empty end),
       "### Exit criteria",
       (if ($task.exit_criteria // []) == [] then "None."
        else ($task.exit_criteria[] | criterion as $kind
-         | if $kind == "claim" then "- Evidence reported for \(.text) — \(.verified_by)"
+         | if $stale then "- [ ] \(.text)"
+           elif $kind == "claim" then "- Evidence reported for \(.text) — \(.verified_by)"
            elif $kind == "deferred" then "- [ ] \(.text) — \(.deferred | .id): "
              + (.deferred | "\(.reason) — \(.check) — \(.when) — \(.task)")
            elif $kind == "invalid" then "- [ ] \(.text)"

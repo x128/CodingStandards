@@ -245,7 +245,7 @@ fi
 
 TASK_AT_CHECK="$(sha256_stdin <"$TASK_FILE")" || refuse 7 "cannot read task"
 if [ -n "$RUN_DIR" ]; then
-  criteria_verified "$TASK_FILE"
+  criteria_verified "$TASK_FILE" "$CURRENT_FINGERPRINT"
   qa_failures_proven "$RUN_DIR" "$TASK_ID"
   records="$(qa_records_of "$TASK_ID")" || refuse 7 "cannot read /qa"
   QA_REPORT=""
@@ -702,7 +702,7 @@ fi
 # ---------------------------------------------------------------------------
 # The last check before local delivery sees the work being offered, including new files.
 if [ -n "$RUN_DIR" ]; then
-  LOCAL_TASK="$(task_for_review "$TASK_FILE")" || refuse 7 "cannot resolve /qa references"
+  LOCAL_TASK="$(task_for_review "$TASK_FILE" "$CURRENT_FINGERPRINT")" || refuse 7 "cannot resolve /qa references"
 fi
 if [ -n "$RUN_DIR" ] && jq -e "$JQ_CRITERION"'
   any(.exit_criteria[]; criterion == "claim" or criterion == "deferred")' <<<"$LOCAL_TASK" >/dev/null; then
@@ -714,7 +714,7 @@ if [ -n "$RUN_DIR" ] && jq -e "$JQ_CRITERION"'
     refuse 7 "criterion not independently confirmed; resolve the reason above" loop \
       "supply evidence, or for a user-only check name the current /qa item with regression: <id>"
   [ "$(tree_fingerprint)" = "$CURRENT_FINGERPRINT" ] || refuse 7 "work changed during review"
-  criteria_verified "$TASK_FILE"
+  criteria_verified "$TASK_FILE" "$CURRENT_FINGERPRINT"
 fi
 [ "$TASK_AT_CHECK" = "$(sha256_stdin <"$TASK_FILE")" ] || refuse 7 "task changed during landing"
 
@@ -763,6 +763,14 @@ else
 '%s\nReview-Run: %s (local)\n' \
     "$TASK_ID" "$GATES_TRAILER" "$FINDING_COUNT" "$REJECTED_COUNT" "$THRESHOLD" \
     "$(criteria_summary "$TASK_FILE")" "$(basename "$RUN_DIR")")"
+  PENDING="$(merge_checks "$TASK_FILE" "$TASK_ID" | jq -r '
+    .[] | "Pending-Check: \(.id) — \(.check) — \(.reason) — \(.when // "after merge")"
+      + (if .task then " — " + .task else "" end) | gsub("\\s+"; " ")')" ||
+    refuse 7 "cannot list pending checks"
+  if [ -n "$PENDING" ]; then
+    COMMIT_BODY="$COMMIT_BODY
+$PENDING"
+  fi
   WAITING="$(qa_regression_items "$TASK_ID")" || refuse 7 "cannot read current /qa results"
   if [ "$WAITING" != '[]' ]; then
     REGRESSION="$(regression_trailers "$WAITING")" || refuse 7 "cannot list regression checks"

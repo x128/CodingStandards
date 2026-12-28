@@ -6010,6 +6010,11 @@ manual_case() (
   cp task original
   echo '{"task":"T-001","time":20,"failures":[],"counts":{"regression":1},
     "items":[{"id":"TC-004","verdict":"regression","reason":"reader","check":"scan a card"}]}' >"$folder/qa.json"
+  code=0
+  (criteria_verified task) || code=$?
+  test "$code" = 7
+  jq '.work="checked"' "$folder/qa.json" >next
+  mv next "$folder/qa.json"
   criteria_verified task
   test "$(criteria_summary task)" = "Exit-Criteria: 0 verified, 1 left to regression testing"
   task_for_review task | jq -e '.exit_criteria[0].verified_by == "regression: TC-004"' >/dev/null
@@ -6075,6 +6080,11 @@ manual_case() (
   jq '.task="T-001" | .items[0].id="TC-004"' .review/runs/b/qa.json >next
   mv next .review/runs/b/qa.json
   test "$(qa_input | sha256_stdin)" != "$before"
+  jq '.items[0].id="TC-004 (tablet)"' .review/runs/b/qa.json >next
+  mv next .review/runs/b/qa.json
+  task_for_review task | jq -e --slurpfile original task '. == $original[0]' >/dev/null
+  jq '.items[0].id="TC-004"' .review/runs/b/qa.json >next
+  mv next .review/runs/b/qa.json
   code=0
   (criteria_verified task) || code=$?
   test "$code" = 7

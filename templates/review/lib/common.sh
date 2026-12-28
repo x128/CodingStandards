@@ -3002,11 +3002,12 @@ qa_items_with() {
   local records landed_at
   landed_at="$(task_landed_at "$2")" || return 1
   records="$(qa_records_of "$2")" || return 1
-  printf '%s' "$records" | jq -c --argjson after "$landed_at" --arg verdict "$1" \
+  printf '%s' "$records" | jq -c --argjson after "$landed_at" --arg verdict "$1" --arg expected "${3:-}" \
     "$JQ_LANDED_SINCE"'
     (last.work // null) as $work
     | [.[] | select(landed_since($after)) | .run as $from | (.time // 0) as $time
-       | (.work == $work) as $current
+       | (($work | type) == "string" and ($work | test("\\S"))
+          and ($expected == "" or $expected == $work) and .work == $work) as $current
        | .items[]? | {id,verdict,reason,check,from:$from,time:$time,current:$current}]
     | to_entries | map(.value + {position:.key}) | group_by(.id)
     | map((max_by(.time).time) as $latest | map(select(.time == $latest))
@@ -3389,7 +3390,7 @@ task_for_review() {
     cat "$1"
     return
   fi
-  waiting="$(qa_items_with current "$(jq -er .id "$1")")" || return 1
+  waiting="$(qa_items_with current "$(jq -er .id "$1")" "${2:-}")" || return 1
   jq -e --argjson waiting "$waiting" --arg pattern "$pattern" --arg id "$CASE_ID_RE" "$JQ_OF_CASE"'
     .exit_criteria |= map(
       if ((.verified_by // "") | test($pattern)) and (has("deferred") | not) then
@@ -3400,6 +3401,8 @@ task_for_review() {
         | if ($suffix | test("[,;]\\s*" + $id + "\\s*($|[,;])")) then
             .text = ((.text // "") + " (" + .verified_by + ")") | .verified_by = ""
           elif $suffix != "" and $items == [] then .
+          elif ($items | length) == 1 and $items[0].current and $items[0].verdict == "pass"
+          then .
           elif ($items | length) == 1 and $items[0].current
              and $items[0].verdict == "regression"
              and ([$items[0].reason,$items[0].check] | all(.[]; type == "string" and test("\\S")))
@@ -3460,7 +3463,7 @@ warn_criteria() {
 
 criteria_verified() {
   local unverified later put_off waiting unnamed reason view
-  view="$(task_for_review "$1")" || refuse 7 "cannot resolve /qa references"
+  view="$(task_for_review "$1" "${2:-}")" || refuse 7 "cannot resolve /qa references"
   unverified="$(jq -er "$JQ_CRITERION"'
     [.exit_criteria[] | select(criterion == "invalid") | (.text | if present then . else "?" end)] | join(", ")' <<<"$view")" ||
     refuse 7 "cannot read exit criteria"
@@ -3474,7 +3477,7 @@ criteria_verified() {
     refuse 7 "cannot read QA references"
   [ "$later" != "[]" ] || return 0
   put_off="$(qa_after_merge_items "$(jq -r '.id' "$1")")" \
-    && waiting="$(qa_items_with current "$(jq -r '.id' "$1")" |
+    && waiting="$(qa_items_with current "$(jq -r '.id' "$1")" "${2:-}" |
       jq -ce '[.[] | select(.current and .verdict == "regression"
         and ([.reason,.check] | all(.[]; type == "string" and test("\\S"))))]')" || \
     refuse 7 "a qa.json is unreadable or not {task, failures: [{case: TC-id}]}, or its items "\
