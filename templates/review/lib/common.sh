@@ -4173,7 +4173,7 @@ try:
     with os.fdopen(fd) as source:
         record = json.load(source)
     if isinstance(record, dict):
-        print(json.dumps(record, separators=(",", ":")))
+        print(json.dumps(record, separators=(",", ":"), allow_nan=False))
 except (OSError, ValueError):
     sys.exit(1)
 PYTHON

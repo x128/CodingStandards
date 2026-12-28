@@ -1782,6 +1782,7 @@ renew_race() (
     missing_session) jq 'del(.session)' "$lock/holder" >"$lock/tmp" && mv "$lock/tmp" "$lock/holder" || exit 1 ;;
     badcheckout) jq '.checkout=[1]' "$lock/holder" >"$lock/tmp" && mv "$lock/tmp" "$lock/holder" || exit 1 ;;
     badsession) jq '.session=true' "$lock/holder" >"$lock/tmp" && mv "$lock/tmp" "$lock/holder" || exit 1 ;;
+    nonfinite) echo '{"kind":"simulators","token":"invalid","until":Infinity}' >"$lock/holder" ;;
     trailing) echo broken >>"$lock/holder" ;;
     ownerless) echo '{"until":4000000000}' >"$lock/holder" ;;
     full) mv "$lock" "$lock.old" ;;
@@ -1898,6 +1899,7 @@ with patch("os.replace", side_effect=OSError("replacement failed")):
     missing_session) jq -e 'has("session")|not' "$lock/holder" ;;
     badcheckout) jq -e '.checkout==[1]' "$lock/holder" ;;
     badsession) jq -e '.session==true' "$lock/holder" ;;
+    nonfinite) grep -q Infinity "$lock/holder" ;;
     trailing) grep -qx broken "$lock/holder" ;;
     invalid) grep -qx broken "$lock/holder" ;;
     stale) [ -f "$lock/holder" ] && [ ! -s "$lock/holder" ] ;;
@@ -1917,7 +1919,7 @@ with patch("os.replace", side_effect=OSError("replacement failed")):
   esac
 )
 for renewal in "release 1 0" "successor 1 75" "transferred 0 75" "gone 0 75" "busy 0 75" "busy 1 75" "storage 0 1" "replace 0 1" "unreadable 0 1" "installing 0 75" "guardfile 0 1" "vanished 0 75" \
-  "fifo_transfer 0 1" "damaged_transfer 0 1" "missing_session 0 1" "badcheckout 0 1" "badsession 0 1" "fractional 0 1" "expired_guard 0 1" "expired_busy 0 75" "changed 0 75" "trailing 0 1" "starting 0 75" "ownerless 0 1" "full 0 1" "handoff 0 75" "released_guard 0 75" "invalid 0 1" "stale 0 1" "notdir 0 1" "pipe 0 1"; do
+  "nonfinite 0 1" "fifo_transfer 0 1" "damaged_transfer 0 1" "missing_session 0 1" "badcheckout 0 1" "badsession 0 1" "fractional 0 1" "expired_guard 0 1" "expired_busy 0 75" "changed 0 75" "trailing 0 1" "starting 0 75" "ownerless 0 1" "full 0 1" "handoff 0 75" "released_guard 0 75" "invalid 0 1" "stale 0 1" "notdir 0 1" "pipe 0 1"; do
   read -r event seconds result <<<"$renewal"
   renew_race "$event" "$seconds" "$result" >"$WORK/race.log" 2>&1
   check "renew during $event with $seconds s to wait" 0 "$event: $result after $seconds s" $? "$WORK/race.log"
