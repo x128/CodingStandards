@@ -2998,16 +2998,23 @@ def not_checked: (.counts.not_checked // 0) + put_off_unlisted;
 qa_after_merge_items() { qa_items_with after_merge "$1"; }
 # The same of the items left to regression testing: the checks that wait for the user.
 qa_regression_items() { qa_items_with regression "$1"; }
+# Equal timestamps cannot order different versions of the work.
+JQ_QA_WORK='def qa_work:
+  (last.time // 0) as $time | [ .[] | select((.time // 0) == $time) | .work ] | unique
+  | if length == 1 and (.[0] | type == "string" and test("\\S")) then .[0] else null end;'
+qa_work_matches() {
+  jq -e --arg work "$1" "$JQ_QA_WORK"'qa_work == $work' >/dev/null
+}
+
 qa_items_with() {
   local records landed_at
   landed_at="$(task_landed_at "$2")" || return 1
   records="$(qa_records_of "$2")" || return 1
   printf '%s' "$records" | jq -c --argjson after "$landed_at" --arg verdict "$1" --arg expected "${3:-}" \
-    "$JQ_LANDED_SINCE"'
-    (last.work // null) as $work
+    "$JQ_LANDED_SINCE$JQ_QA_WORK"'
+    qa_work as $work
     | [.[] | select(landed_since($after)) | .run as $from | (.time // 0) as $time
-       | (($work | type) == "string" and ($work | test("\\S"))
-          and ($expected == "" or $expected == $work) and .work == $work) as $current
+       | ($work != null and ($expected == "" or $expected == $work) and .work == $work) as $current
        | .items[]? | {id,verdict,reason,check,from:$from,time:$time,current:$current}]
     | to_entries | map(.value + {position:.key}) | group_by(.id)
     | map((max_by(.time).time) as $latest | map(select(.time == $latest))
@@ -3398,7 +3405,7 @@ task_for_review() {
         | (($ref.suffix // "") | sub("\\s+$"; "")) as $suffix
         | [$waiting[] | select(if $suffix != "" then .id == ($ref.id + $suffix)
                                else .id | of_case($ref.id) end)] as $items
-        | if ($suffix | test("[,;]\\s*" + $id + "\\s*($|[,;])")) then
+        | if ($suffix | test("^(?:\\s*\\([^()]*\\)|(?: on |:\\s*)[^,;\\s]+)?(?:\\s*[,;]\\s*" + $id + ")+$")) then
             .text = ((.text // "") + " (" + .verified_by + ")") | .verified_by = ""
           elif $suffix != "" and $items == [] then .
           elif ($items | length) == 1 and $items[0].current and $items[0].verdict == "pass"
@@ -3791,7 +3798,7 @@ qa_checked_this_work() {
   records="$(qa_records_marked "$task_id" "$base_ref")" || \
     refuse 7 "a qa.json is unreadable or not {task, failures: [{case: TC-id}]}, or its items "\
 "do not hold — refusing to read it as no failures; the line before this one says what"
-  if ! printf '%s' "$records" | jq -e --arg work "$fingerprint" 'last.work == $work' >/dev/null
+  if ! qa_work_matches "$fingerprint" <<<"$records"
   then
     # The /qa that checks it is one after a fix only where one checked the whole pull request.
     printf '%s' "$records" | jq -e 'any(.[]; .whole)' >/dev/null || \

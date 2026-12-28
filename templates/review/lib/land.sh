@@ -251,9 +251,7 @@ if [ -n "$RUN_DIR" ]; then
   QA_REPORT=""
   if [ "$records" != '[]' ]; then
     qa_left_nothing_open "$TASK_ID" --worktree
-    if jq -e --arg work "$CURRENT_FINGERPRINT" '
-      (last.time // 0) as $time | all(.[]; (.time // 0) != $time or .work == $work)
-    ' <<<"$records" >/dev/null; then
+    if qa_work_matches "$CURRENT_FINGERPRINT" <<<"$records"; then
       QA_REPORT="$(jq -r 'last.run' <<<"$records")"
     else
       pending="$(qa_items_with current "$TASK_ID")" || refuse 7 "cannot resolve /qa checks"

@@ -6019,6 +6019,10 @@ manual_case() (
   test "$(criteria_summary task)" = "Exit-Criteria: 0 verified, 1 left to regression testing"
   task_for_review task | jq -e '.exit_criteria[0].verified_by == "regression: TC-004"' >/dev/null
   cmp task original
+  records='[{"time":20,"work":"old"},{"time":20,"work":"checked"}]'
+  if qa_work_matches checked <<<"$records"; then exit 1; fi
+  if jq 'reverse' <<<"$records" | qa_work_matches checked; then exit 1; fi
+  jq '.[0].time=19' <<<"$records" | qa_work_matches checked
   jq '.items[0].id="TC-004: iOS"' "$folder/qa.json" >next
   mv next "$folder/qa.json"
   jq '.exit_criteria[0].verified_by="manual: TC-004: iOS"' task >qualified
@@ -6030,7 +6034,7 @@ manual_case() (
   jq '.exit_criteria[0].verified_by="TC-004"' task >bare
   criteria_verified bare
   test "$(criteria_summary bare)" = "Exit-Criteria: 0 verified, 1 left to regression testing"
-  for ref in "manual: TC-005" "manual: TC-004, TC-005" "TC-004: iOS, TC-005"; do
+  for ref in "manual: TC-005" "manual: TC-004, TC-005" "TC-004: iOS, TC-005" "TC-004 on iOS, TC-005"; do
     jq --arg ref "$ref" '.exit_criteria[0].verified_by=$ref' task >other
     code=0
     (criteria_verified other) || code=$?
@@ -6071,7 +6075,9 @@ manual_case() (
   (criteria_verified explicit) || code=$?
   test "$code" = 7
   if qa_regression_items T-001 >/dev/null 2>&1; then exit 1; fi
-  for claim in "manual: TC-004 passed, TC-005 passed" "manual: TC-004 on iOS passed" "manual: TC-004 (passed)" \
+  for claim in "manual: TC-004: showed red for TC-004, TC-005" \
+               "manual: TC-004 showed red for TC-004, TC-005, and TC-006 in the recording" \
+               "manual: TC-004 passed, TC-005 passed" "manual: TC-004 on iOS passed" "manual: TC-004 (passed)" \
                "manual: TC-004 on iOS showed the home screen" "manual: TC-004 (home screen appeared)" \
                "manual: TC-004 (unknown device)"; do
     jq --arg claim "$claim" '.exit_criteria[0].verified_by=$claim' task >claim

@@ -605,9 +605,7 @@ write_body() {
   if [ "$qa_records" != '[]' ]; then
     local work
     work="$(tree_fingerprint)" || return 1
-    if ! jq -e --arg work "$work" '
-      (last.time // 0) as $time | $work != "" and all(.[]; (.time // 0) != $time or .work == $work)
-    ' <<<"$qa_records" >/dev/null; then
+    if ! qa_work_matches "$work" <<<"$qa_records"; then
       [ -z "${CHECKED_KEY:-}" ] || return 1
       stale=true
     fi
