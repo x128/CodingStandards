@@ -782,22 +782,8 @@ def manual_session():
     raise ValueError("cannot identify the launching session")
 
 
-def manual_boot(platform, key, avd, until, run, record, data, caller):
+def manual_boot(platform, key, avd, until, run, record, data, caller, verify):
     # The worker survives a lost caller. Persist the nonce before the driver can start.
-    taking = home / (platform + ".lock.taking")
-    directory = taking.stat()
-
-    def verify():
-        if not os.path.samestat(directory, taking.stat()) or data["checkout"] != checkout_identity():
-            raise LeaseEnded("launch location changed")
-        if until is not None:
-            held = json.loads((home / (platform + ".lock/holder")).read_text())
-            if (held.get("kind") != "agent" or held.get("session") != manual_session()
-                    or held.get("checkout") != data["checkout"] or held.get("root") != root
-                    or any(held.get(k) != v for k, v in data["lease"].items())):
-                raise LeaseEnded("launch holder changed")
-            require_current(held["until"], run)
-
     def prepare():
         verify()
         if caller != os.getppid():
@@ -937,22 +923,40 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
                     foreign.update(previous["devices"])
             if foreign.intersection([key] if key else data["devices"]):
                 raise ValueError(f"{platform}: {key} is not a device this copy recorded as booted (another checkout)")
+
+            def verify():
+                if not os.path.samestat(directory, taking.stat()) or data["checkout"] != checkout_identity():
+                    raise LeaseEnded("launch location changed")
+                if action != "boot" and json.loads(record.read_text()) != data:
+                    raise LeaseEnded("launch record changed")
+                if locking == "platform":
+                    latest = json.loads((home / (platform + ".lock/holder")).read_text())
+                    deadline = latest.get("until")
+                    if (type(deadline) not in (int, float) or not until <= deadline < float("inf")
+                            or latest != dict(held, until=deadline)):
+                        raise LeaseEnded("platform holder changed during device verification")
+                    require_current(deadline, run)
+                else:
+                    require_current(None, run)
+
             if action == "boot":
                 if key in data["devices"]:
                     raise ValueError("already managed, use off first")
                 if platform == "ios":
                     check_temporary_owner(key, run)
-                return manual_boot(platform, key, avd, until, run, record, data, caller)
+                return manual_boot(platform, key, avd, until, run, record, data, caller, verify)
             if key and key not in data["devices"]:
                 raise ValueError(f"{platform}: {key} is not a device this copy recorded as booted")
             if action == "booted":
                 current = android_launch(key) if platform == "android" else ios_identity(inventory()[key])
                 if not current or data["proof"].get(key) != current:
                     raise ValueError("device launch changed")
+                verify()
                 return
             for device in [key] if key else list(data["devices"]):
                 shutdown(platform, device, data["proof"].get(device),
-                         until, run)
+                         until, run, verify)
+                verify()
                 data["devices"].remove(device)
                 data["proof"].pop(device)
                 save(record, data)
