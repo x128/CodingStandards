@@ -75,6 +75,7 @@ def inputs(suite):
     entry = declarations[suite]
     if (set(entry) != {"files", "exclude"} or not isinstance(entry["files"], list)
             or not isinstance(entry["exclude"], list)
+            or Path(__file__).name in entry["exclude"]
             or not all(re.fullmatch(r"[a-zA-Z0-9_.-]+", name) for name in entry["exclude"])):
         raise ValueError(f"invalid self-test inputs for {suite}")
     paths = []

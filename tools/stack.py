@@ -76,8 +76,12 @@ def unpack(commit, destination):
 def checkout(parent, name, commit):
     root = parent / name / "CodingStandards"
     root.parent.mkdir()
-    subprocess.run(["git", "worktree", "add", "-q", "--detach", root, commit], cwd=ROOT, check=True)
+    subprocess.run(["git", "--no-replace-objects", "worktree", "add", "-q", "--detach",
+                    "--no-checkout", root, commit], cwd=ROOT, check=True)
     try:
+        # Keep a real worktree for receipts, but use the same bytes as admission.
+        output("git", "--no-replace-objects", "-C", root, "read-tree", commit)
+        unpack(commit, root)
         yield root
     finally:
         subprocess.run(["git", "worktree", "remove", "--force", root], cwd=ROOT, check=True)
