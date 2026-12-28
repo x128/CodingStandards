@@ -94,17 +94,24 @@ class Schedule(unittest.TestCase):
         self.assertEqual(attempts.count("retry"), 2)
 
     def test_prepare_failure_leaves_other_work_runnable(self):
+        jobs = {"ready": "run", "broken": "run"}
         attempted = []
-        def execute(group, *args):
+        def prepare(group, root):
             attempted.append(group)
-            if group == "broken":
+            if attempted == ["broken"]:
                 raise OSError("missing input")
-            return True
+            return "launcher"
 
-        with patch.dict(runner["run_groups"].__globals__, {"attempt": execute}):
+        for name in jobs:
+            (self.cache / (name + "-key")).write_text("key")
+        with patch.dict(runner["run_groups"].__globals__, {
+                "prepare": prepare, "fingerprint": lambda *_: "key"}):
             self.assertFalse(runner["run_groups"](
-                ["broken", "ready"], 1, self.cache, self.cache, "", self.acquire))
-        self.assertEqual(attempted, ["broken", "ready"])
+                ["broken", "ready"], 1, self.cache, self.cache, "", self.fail))
+            self.assertEqual(attempted, ["broken", "ready"])
+            self.assertEqual(runner["schedule"](jobs, self.cache), ["broken", "ready"])
+            self.assertTrue(runner["run"]("broken", self.cache, self.cache, "", self.fail))
+            self.assertEqual(runner["schedule"](jobs, self.cache), ["ready", "broken"])
 
     def test_direct_call_never_returns_a_busy_key_as_success(self):
         for interrupt in (False, True):
