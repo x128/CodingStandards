@@ -75,6 +75,10 @@ elif sys.argv[2] == 'getenv':
     if not data.get('tag'):
         sys.exit(1)
     print(data['tag'])
+elif sys.argv[2] == 'create':
+    data.update(name=sys.argv[3], state='Booted', tag='peer', lastBootedAt='peer')
+    p.write_text(json.dumps(data))
+    print(data['udid'])
 elif sys.argv[2] == 'boot':
     assert data['state'] == 'Shutdown'
     state = 'Booting' if Path('slow').exists() else 'Booted'
@@ -750,6 +754,35 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
         self.assertNotEqual(release.returncode, 0, err)
         self.assertFalse((self.root / 'stopped').exists())
         self.assertEqual(json.loads(self.registry.read_text())[DEVICE]['session'], 'another')
+
+    def test_renew_after_transfer(self):
+        self.take(None)
+        (self.root / 'replace-entry').touch()
+        proc = self.invoke('take', MODEL, RUNTIME, '1')
+        _, err = proc.communicate(timeout=10)
+        self.assertNotEqual(proc.returncode, 0, err)
+        self.assertEqual(json.loads(self.registry.read_text())[DEVICE]['session'], 'another')
+
+    def test_created_but_running(self):
+        self.registry.write_text('{}')
+        proc = self.invoke('take', MODEL, RUNTIME, '1')
+        _, err = proc.communicate(timeout=10)
+        self.assertEqual(json.loads((self.root / 'state').read_text())['tag'], 'peer')
+        self.assertNotEqual(proc.returncode, 0, err)
+        self.assertNotIn(DEVICE, json.loads(self.registry.read_text()))
+        self.assertFalse((self.root / 'stopped').exists())
+
+    def test_retire_manual_replacement(self):
+        record = self.home / 'ios.booted.test'
+        (self.root / 'continue').touch()
+        for action in ('boot', 'off'):
+            proc = self.invoke('manual', action, 'ios', str(record), DEVICE, '', 'off')
+            _, err = proc.communicate(timeout=10)
+            self.assertEqual(proc.returncode, 0, err)
+            path = self.root / 'state'
+            path.write_text(json.dumps(dict(json.loads(path.read_text()), tag='peer')))
+        self.assertFalse(record.exists())
+        self.assertFalse((self.root / 'stopped').exists())
 
     def test_outside_launch_consumes_last_slot_before_boot(self):
         self.env['REVIEW_IOS_SLOTS'] = '1'

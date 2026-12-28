@@ -148,6 +148,13 @@ def matches(key, entry, devices):
             and device.get("deviceTypeIdentifier") == entry["model"])
 
 
+def verify_registry(snapshot):
+    guard()
+    current = json.loads(registry.read_text()) if registry.exists() else {}
+    if current != snapshot:
+        raise LeaseEnded("reservations changed during device discovery")
+
+
 def verify_reservation(key, entry):
     guard()
     if json.loads(registry.read_text()).get(key) != entry:
@@ -249,6 +256,8 @@ def reserve(entries, model, runtime, minutes, devices, run, ticket, session):
         devices = inventory()
         if not matches(free, entry, devices):
             raise ValueError("new simulator identity could not be verified")
+        if devices[free][1]["state"] != "Shutdown":
+            raise LeaseEnded("new simulator already started outside this reservation")
         entries[free] = entry
     entry = entries[free]
     entry["last_copy"] = root
@@ -543,6 +552,8 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
                     return 75
             if not pending():
                 return 143
+            # Discovery may have outlived the reservation we read under the gate.
+            verify_registry(before)
             entry = entries[key]
             if boot:
                 # A crash at any point during boot leaves a reclaimable launch.
@@ -560,11 +571,12 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
                                 stdin=sp.DEVNULL)
                 if result.returncode:
                     return result.returncode
-                saved = json.loads(registry.read_text())[key]
-                if saved.get("starting") != tag or not saved.get("expected"):
+                current = json.loads(registry.read_text())
+                proof = current.get(key, {}).pop("expected", None)
+                if current != entries or not proof:
                     raise LeaseEnded("launch record changed")
                 require_current(until, run)
-                entry.update(boot=saved["expected"], until=until)
+                entry.update(boot=proof, until=until)
                 del entry["starting"]
             if not pending():
                 return 143
@@ -642,7 +654,7 @@ def boot_ios(key, until, run, reservation=None, tag=None):
         if expected:
             if reservation:
                 # The watcher must verify both fields again, even if getenv now fails.
-                guard()
+                verify_registry(reservation)
                 reservation[key]["expected"] = expected
                 save(registry, reservation)
             if boot_tag(key) != tag:
@@ -679,8 +691,9 @@ def launch_reserved(key, descriptor, caller, until, ticket):
         if not entry.get("expected"):
             item = inventory(timeout=5).get(key)
             if item and item[1]["state"] != "Shutdown":
-                guard()
-                entry["expected"] = ios_identity(item, entry["starting"])
+                expected = ios_identity(item, entry["starting"])
+                verify_registry(entries)
+                entry["expected"] = expected
                 save(registry, entries)
         raise
     return 0
@@ -779,7 +792,7 @@ def shutdown(platform, key, proof, until=None, run=None, verify=None):
         if not current:
             raise ValueError("simulator launch cannot be verified")
         if current != proof:
-            raise ValueError("simulator boot changed")
+            raise ReplacedLaunch("simulator boot changed")
         if verify:
             verify()
         require_current(until, run)
@@ -788,7 +801,7 @@ def shutdown(platform, key, proof, until=None, run=None, verify=None):
         if android_stopped(key, proof):
             return
         if not android_matches(key, proof):
-            raise ValueError("emulator boot changed")
+            raise ReplacedLaunch("emulator boot changed")
         if verify:
             verify()
         require_current(until, run)
@@ -1028,6 +1041,9 @@ def stop_recorded(platform, record, data, until, run, key=None, *, keep_empty=Fa
                 shutdown(platform, device, proof, until, run, verify)
                 completed[device] = proof
                 print(f"── {platform}: switched off {device}")
+        except ReplacedLaunch as error:
+            # Only the original launch is retired. Never stop its successor.
+            print(f"{device}: {error}, returning obsolete reservation", file=sys.stderr)
         except LeaseEnded:
             raise
         except (OSError, sp.SubprocessError, ValueError) as error:
