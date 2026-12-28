@@ -288,11 +288,11 @@ time.sleep(2)
             record = self.root / (platform + ".booted.test")
             lease = {k: self.entry[k] for k in ("pid", "pid_started", "since")}
             launch = {"boot": "first", "tag": "original"}
-            ios = ("runtime", dict(state="Booted", lastBootedAt="first"))
-            proof = launch if platform == "android" else sim.ios_identity(ios)
+            ios = ("runtime", dict(udid=key, state="Booted", lastBootedAt="first"))
+            proof = launch if platform == "android" else sim.ios_identity(ios, tag=launch["tag"])
             saved = dict(root=str(self.root), checkout=self.entry["checkout"], lease=lease,
                          devices=[key], proof={key: proof})
-            for change in ("valid", "expiry", "transfer", "reboot", "renewal", "replacement", "handoff",
+            for change in ("valid", "expiry", "transfer", "reboot", "tag", "renewal", "replacement", "handoff",
                            "invalid deadline"):
                 record.write_text(json.dumps(saved))
                 with self.subTest(platform=platform, change=change):
@@ -315,11 +315,13 @@ time.sleep(2)
                             holder.write_text(json.dumps(dict(self.entry, session="other")))
                         stamp = "second" if change == "reboot" else "first"
                         if platform == "android":
-                            return dict(launch, boot=stamp)
+                            return dict(launch, boot=stamp, tag=tag)
                         return {key: (ios[0], dict(ios[1], lastBootedAt=stamp))}
+                    tag = "other" if change == "tag" else launch["tag"]
                     with patch.multiple(sim, home=self.root, root=str(self.root),
                                         registry=self.root / "simulators.json",
                                         android_launch=reply, device_inventory=reply), \
+                            patch.object(sim, "boot_tag", return_value=tag), \
                             patch.object(sim, "checkout_identity", return_value=self.entry["checkout"]), \
                             patch("time.time", side_effect=lambda: self.now), \
                             patch("subprocess.Popen", side_effect=AssertionError("unexpected device call")):

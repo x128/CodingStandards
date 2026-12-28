@@ -508,6 +508,7 @@ call_harness() {
     unset REVIEW_COMMAND_GATE REVIEW_COMMAND_RUN
     export DEVICE_LOCK_DIR="$HOLD_PLACE" REVIEW_COMMAND_ROOT="$PROJECT_ROOT"
     if [ "$platform" = ios ] && [ -n "$IOS_UDID" ]; then
+      python3 -B "$LIB_DIR/simulators.py" "$HOLD_PLACE" verify-run "$IOS_UDID" "${IOS_RUN##*/}" || exit 75
       export E2E_IOS_UDID="$IOS_UDID" REVIEW_COMMAND_RUN="${IOS_RUN##*/}"
     elif [ -n "$HELD" ]; then
       export REVIEW_COMMAND_GATE="$$:$HOLD_PROCESS_START"
@@ -732,9 +733,7 @@ else
     absent=""
     interruption=/dev/null
     if [ "$E2E_LOCK" = platform ] && [ "$platform" = ios ] &&
-       [ "$(read_conf "$CONF" E2E_IOS_TARGETED no)" = yes ] &&
-       [ -n "$(read_conf "$CONF" E2E_IOS_MODEL "")" ] &&
-       [ -n "$(read_conf "$CONF" E2E_IOS_RUNTIME "")" ]; then
+       ios_targeted "$CONF"; then
       began=$SECONDS
       take_target "$(read_conf "$CONF" E2E_IOS_MODEL "")" "$(read_conf "$CONF" E2E_IOS_RUNTIME "")"
       held=$?
