@@ -315,7 +315,11 @@ held_for() {
     else
       echo "$platform is not held by this copy: nothing is $2" >&2
     fi
-    if [ "$COMMAND" = off ] && [ "$platform" = ios ]; then ios_off_refused; fi
+    if [ "$COMMAND" = off ]; then
+      if [ "$platform" = ios ]; then ios_off_refused; fi
+      turn loop "leave the emulator alone. Do not take a new lease for cleanup. Continue other work."
+      exit 1
+    fi
     turn loop "take the platform first: device.sh take $platform waits while a run or a check"\
 " of another copy is on it"
     exit 1

@@ -2853,8 +2853,10 @@ device "$repository" "$WORK/device-off.log" off android android emulator-5554
 check "off refuses while another holds the platform" 1 \
   "android is held by .review/runs/elsewhere of /elsewhere/project since " $? \
   "$WORK/device-off.log"
-says "taking the platform first is the loop's" "   The loop goes on: take the platform first" \
+says "off leaves a foreign lease alone" \
+  "   The loop goes on: leave the emulator alone. Do not take a new lease" \
   "$WORK/device-off.log"
+never_says "cleanup does not queue for a new lease" "device.sh take" "$WORK/device-off.log"
 device "$repository" "$WORK/device-release.log" release android
 check "release refuses while another holds the platform" 1 \
   "android is held by .review/runs/elsewhere of /elsewhere/project since " $? \
