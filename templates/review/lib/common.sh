@@ -967,7 +967,7 @@ task_landed_at() {
     --format="%ct%x09%(trailers:key=Task-Id,$one)%x09%(trailers:key=Review-Run,$one)"\
 "%(trailers:key=Review-Runs,$one)" HEAD 2>/dev/null \
     | awk -F'\t' -v id="$1" '
-        $2 == id && $3 != "" && $1 + 0 > newest { newest = $1 + 0 }
+        ("id:" $2) == ("id:" id) && $3 != "" && $1 + 0 > newest { newest = $1 + 0 }
         END { printf "%d\n", newest }'
 }
 
@@ -1098,6 +1098,7 @@ commits_no_landing_made() {
   if landing_opens_pull_request "$level" \
      && git show-ref --verify --quiet "refs/remotes/$remote/$base"; then
     published="^refs/remotes/$remote/$base"
+    [ -z "${4:-}" ] || published+=$'\n'"^$4"
   else
     published="$(git ls-remote --heads "$remote" 2>/dev/null | cut -f1 \
                  | git cat-file --batch-check='%(objectname) %(objecttype)' \
@@ -2047,28 +2048,101 @@ pull_request_outside_scope() {
       done
 }
 
+# Keep each file a separate JSON stream. One unfinished record must never absorb
+# the next. Split a failed batch before emitting anything from it.
+run_batch() {
+  local id="$1" kind="$2" after="$3" rows half file filter
+  local -a inputs=()
+  shift 3
+  for file in "$@"; do inputs+=(--slurpfile "$file" "$file"); done
+  filter="$JQ_LANDED_SINCE"'
+    $ARGS.named | del(.id,.kind,.after) | to_entries[] | .key as $file |
+    if $kind != "review" and (.value | length) > 1 and
+       all(.value[]; type == "object" and (.kind == null or .kind == "review") and
+           has("task") and (.task == null or (.task | type) == "string") and
+           ($kind == "autotests" or (.task // "") != $id))
+    then empty
+    elif $kind == "autotests" and ((.value | length) != 1 or (.value[0] | type) != "object")
+    then error("invalid record")
+    elif $kind == "history" then
+      if (.value | length) != 1 or (.value[0] | type) != "object" then error("invalid record")
+      else .value[0] | select(.task == $id and landed_since($after)) | $file end
+    else
+      .value[] | select(if $kind == "review" then .task == $id and .kind != "autotests"
+                        else .kind == "autotests" and (.task // "") == $id end)
+      | if $kind == "autotests" and (.time | type) != "number"
+        then error("missing autotest time") else . end
+      | {time: (.time // 0), run: ($file | rtrimstr("/meta.json"))}
+    end'
+  if rows="$(jq -cnr --arg id "$id" --arg kind "$kind" --argjson after "$after"       "${inputs[@]}" "$filter" 2>/dev/null)"; then
+    [ -z "$rows" ] || printf '%s\n' "$rows"
+  elif [ "$#" -gt 1 ]; then
+    half=$(($# / 2))
+    if [ "$kind" = review ]; then
+      run_batch "$id" "$kind" "$after" "${@:1:half}"
+    else
+      run_batch "$id" "$kind" "$after" "${@:1:half}" || return 1
+    fi
+    run_batch "$id" "$kind" "$after" "${@:half+1}"
+  elif [ "$kind" != review ]; then
+    unreadable_meta "$1"
+    return 1
+  else
+    # Preserve complete documents preceding a damaged one in a legacy stream.
+    jq -c --arg id "$id" --arg kind "$kind" --arg file "$1" '
+      select(if $kind == "review" then .task == $id and .kind != "autotests"
+             else .kind == "autotests" and (.task // "") == $id end)
+      | {time: (.time // 0), run: ($file | rtrimstr("/meta.json"))}' "$1" 2>/dev/null
+  fi
+}
+
 # The review runs of a task, oldest first by the time each records, one folder per line. A
 # folder of a landing (land-*), of /qa (qa-*) or of the autotests is no review run. One made before
 # the autotests were apart from the review (no `kind`) is, whatever ended it.
-review_runs_of() {
-  local meta
-  for meta in .review/runs/*/meta.json; do
-    [ -f "$meta" ] || continue
-    case "$meta" in .review/runs/land-*|.review/runs/qa-*) continue ;; esac
-    jq -c --arg id "$1" --arg run "${meta%/meta.json}" \
-      'select(.task == $id and .kind != "autotests") | {time: (.time // 0), run: $run}' \
-      "$meta" 2>/dev/null
-  done | jq -sr 'sort_by(.time) | .[].run'
+selected_runs() {
+  local meta last=no status=0
+  local -a batch=()
+  {
+    for meta in .review/runs/*/meta.json; do
+      last=no
+      [ -f "$meta" ] || continue
+      case "$meta" in .review/runs/land-*|.review/runs/qa-*) continue ;; esac
+      if [ "${#batch[@]}" -eq 128 ]; then
+        if [ "$2" = review ]; then
+          run_batch "$1" "$2" 0 "${batch[@]}"
+        else
+          run_batch "$1" "$2" 0 "${batch[@]}" || return 1
+        fi
+        batch=()
+      fi
+      last=yes
+      batch+=("$meta")
+    done
+    if [ "${#batch[@]}" -gt 0 ]; then
+      run_batch "$1" "$2" 0 "${batch[@]}"
+      status=$?
+    fi
+    if [ "$2" = autotests ] || [ "$last" = yes ]; then return "$status"; fi
+  }
 }
 
-# The newest run of the autotests of a task, or with an empty id of work with no task.
+review_runs_of() {
+  selected_runs "$1" review | jq -sr 'sort_by(.time) | .[].run'
+}
+
 autotests_run_of() {
-  grep -l '"kind": *"autotests"' .review/runs/*/meta.json 2>/dev/null \
-    | while IFS= read -r meta; do
-        jq -c --arg id "$1" --arg run "${meta%/meta.json}" \
-          'select(.kind == "autotests" and (.task // "") == $id)
-           | {time: (.time // 0), run: $run}' "$meta" 2>/dev/null
-      done | jq -sr 'sort_by(.time) | last | .run // empty'
+  local rows
+  rows="$(selected_runs "$1" autotests)" || return 1
+  printf '%s\n' "$rows" | jq -sr 'sort_by(.time) | last | .run // empty'
+}
+
+# Only a single readable gate object can support a green result. An advisory
+# failure is allowed. A project with no configured gates writes an empty object.
+green_gate_report() {
+  [ -f "$1" ] && [ -r "$1" ] && jq -se '
+    length == 1 and (.[0] | type == "object" and all(.[];
+      type == "object" and (.status == "pass" or
+        (.status == "fail" and .blocking == false))))' "$1" >/dev/null 2>&1
 }
 
 # Why the autotests do not stand for the work as it is, in words; nothing where they do:
@@ -2089,6 +2163,9 @@ autotests_lack() {
     elif .gates.script != $script then ".review/gates.sh has changed since they ran"
     elif .paths != $paths then "E2E_PATHS of .review/land.conf has changed since they ran"
     else "" end' "$run/meta.json" 2>/dev/null)" || lack="their record cannot be read"
+  if [ -z "$lack" ] && ! green_gate_report "$run/gates.json"; then
+    lack="$run/gates.json is missing, damaged or not green"
+  fi
   [ -n "$lack" ] || lack="$(why_not run_e2e_passed "$run" "$(tree_fingerprint)")"
   [ -z "$lack" ] || printf '%s (%s)\n' "$lack" "$(basename "$run")"
 }
@@ -2106,20 +2183,67 @@ why_not() {
 }
 
 # The report of the project's checks where they are green on this very work, nothing otherwise:
-# gates_passed_on <fingerprint> <from>. It is the newest report, of a run of the autotests or of a
-# landing, made on the work of that fingerprint by the gates.sh that is there now, with the
-# change starting at the commit <from>: `gates` of meta.json or landing.json is {script, passed}.
+# Buffer a complete batch. A partial result cannot authorize reuse, even if a
+# caller captures stdout without checking the status of the pipeline.
+gate_reports() {
+  local work="$1" from="$2" script="$3" record
+  local -a inputs=()
+  shift 3
+  for record in "$@"; do inputs+=(--slurpfile "$record" "$record"); done
+  jq -cn --arg work "$work" --arg from "$from" --arg script "$script" "${inputs[@]}" '
+    $ARGS.named | del(.work,.from,.script) | to_entries[] | .key as $file |
+    if (.value | length) > 1 and ($file | endswith("/meta.json")) and
+       all(.value[]; type == "object" and (.kind == null or .kind == "review") and
+           has("task") and (.task == null or (.task | type) == "string") and
+           (.kind == "review" or (.tree_fingerprint // .work) != $work or .diff_from != $from))
+    then empty
+    elif (.value | length) != 1 or (.value[0] | type) != "object" then error($file)
+    else .value[0] end |
+    select(($file | endswith("/landing.json")) or .kind == null or .kind == "autotests") |
+    select((.tree_fingerprint // .work) == $work and .diff_from == $from
+           and .gates != null) |
+    if (.gates | type) != "object" or (.gates.script | type) != "string"
+       or .gates.script == "" then error($file)
+    elif .gates.script != $script then empty
+    elif (.time | type) != "number" or (.gates.passed | type) != "boolean"
+    then error($file) else
+      {time, passed: .gates.passed, report: ($file | sub("[^/]+$"; "gates.json"))}
+    end'
+}
+
+gate_history() {
+  local record script="$3"
+  local -a batch=()
+  for record in .review/runs/*/meta.json .review/runs/land-*/landing.json; do
+    case "$record" in .review/runs/qa-*/meta.json|.review/runs/land-*/meta.json) continue ;; esac
+    [ -f "$record" ] || continue
+    batch+=("$record")
+    if [ "${#batch[@]}" -eq 128 ]; then
+      gate_reports "$1" "$2" "$script" "${batch[@]}" || exit 1
+      batch=()
+    fi
+  done
+  if [ "${#batch[@]}" -gt 0 ]; then
+    gate_reports "$1" "$2" "$script" "${batch[@]}" || exit 1
+  fi
+}
+
+# gates_passed_on <fingerprint> <from>. An uncertain history requires fresh gates.
 gates_passed_on() {
-  local record
-  grep -lF -- "$1" .review/runs/*/meta.json .review/runs/land-*/landing.json 2>/dev/null \
-    | while IFS= read -r record; do
-        [ -f "${record%/*}/gates.json" ] || continue
-        jq -c --arg work "$1" --arg from "$2" --arg report "${record%/*}/gates.json" \
-          --arg script "$(git hash-object .review/gates.sh 2>/dev/null)" \
-          'select((.tree_fingerprint // .work) == $work and .diff_from == $from
-                  and .gates != null and .gates.script == $script)
-           | {time: (.time // 0), passed: .gates.passed, report: $report}' "$record" 2>/dev/null
-      done | jq -sr 'sort_by(.time) | last | select(.passed == true) | .report'
+  local script rows latest report
+  script="$(git hash-object .review/gates.sh 2>/dev/null)" || return 0
+  [ -n "$script" ] || return 0
+  rows="$(gate_history "$1" "$2" "$script")" || return 0
+  # Choose by metadata first. A lost report must never expose an older pass.
+  latest="$(printf '%s\n' "$rows" | jq -sr 'sort_by(.time) | last | objects |
+    (if .passed then "+" else "-" end) + .report')" || return 0
+  [ -n "$latest" ] || return 0
+  report="${latest#?}"
+  if ! green_gate_report "$report"; then
+    printf '%s is missing, damaged or not green; running fresh gates\n' "$report" >&2
+  elif [ "${latest:0:1}" = + ]; then
+    printf '%s\n' "$report"
+  fi
 }
 
 # The review runs of a task made on a pull request, oldest first: those whose meta.json names
@@ -2506,7 +2630,7 @@ unreadable_meta() {
 "remove that run folder" >&2
 }
 
-# The run folders are read 500 at a time, one jq for each 500: a project keeps hundreds of
+# The run folders are read 128 at a time, one jq for each group: a project keeps hundreds of
 # them, and every run of autotests.sh and review.sh reads them all.
 task_runs_json() {
   local meta from=0 entries
@@ -2517,16 +2641,10 @@ task_runs_json() {
     [ -s "$meta" ] || { unreadable_meta "$meta"; return 1; }
     metas+=("$meta")
   done
-  entries="$(while [ "$from" -lt "${#metas[@]}" ]; do
-      jq -r --arg id "$1" --argjson after "${2:-0}" "$JQ_LANDED_SINCE"'
-        if type == "object" then select(.task == $id and landed_since($after)) | input_filename
-        else error("no object") end' "${metas[@]:from:500}" 2>/dev/null || {
-        for meta in "${metas[@]:from:500}"; do
-          jq -e 'type == "object"' "$meta" >/dev/null 2>&1 || { unreadable_meta "$meta"; break; }
-        done
-        exit 1
-      }
-      from=$((from + 500))
+  entries="$(set -o pipefail
+    while [ "$from" -lt "${#metas[@]}" ]; do
+      run_batch "$1" history "${2:-0}" "${metas[@]:from:128}" || exit 1
+      from=$((from + 128))
     done | while IFS= read -r meta; do
       task_run_json "${meta%/meta.json}" || exit 1
     done)" || return 1
@@ -2720,26 +2838,146 @@ task_reading() {
     | jq -c "$JQ_WORKS_FAILED$JQ_READING"
 }
 
+# Earlier updates of a squashed parent remain reachable from its verified head.
+integration_source() {
+  local revision="$1" destination="$2" predecessor="$3"
+  git merge-base --is-ancestor "$revision" "$destination" ||
+    { [ -n "$predecessor" ] && git merge-base --is-ancestor "$revision" "$predecessor"; }
+}
+
+# A declared dependency changes only the PR target. Keep the final destination protected.
+dependency_target() {
+  local data repo code closed mode="$3" pinned=""
+  PR_TARGET="$1"
+  VERIFIED_PARENT=""
+  DESTINATION_TIP=""
+  CHILD_NUMBER=""
+  CHILD_HEAD=""
+  DEPENDENT=no
+  PARENT_REVIEW=unknown
+  TARGET_TIP=""
+  RETARGET_FROM=""
+  STACK_PENDING=false
+  task_id_names_branch "$TASK_ID" || return 0
+  # A fresh checkout has no local receipt. The landing records its dependency,
+  # but only a fresh GitHub check can confirm the actual review and stack.
+  local markers owner pin pattern='^[A-Za-z0-9._-]+ [1-9][0-9]* [0-9a-f]{40}$'
+  markers="$(git log --reverse --first-parent --regexp-ignore-case --grep=Task-Predecessor \
+    --format='%(trailers:key=Task-Id,valueonly,separator=%x2C)%x09%(trailers:key=Task-Predecessor,key_value_separator=%x3A,separator=%x2C)' HEAD)" ||
+    return 1
+  # An update without a trailer cannot cancel an earlier landing. Validate each transition in order.
+  while IFS=$'\t' read -r owner pin; do
+    [ -n "$pin" ] || continue
+    [[ ",$owner," == *",$TASK_ID,"* ]] || continue
+    pin="${pin#*:}"
+    [ "$owner" = "$TASK_ID" ] &&
+      [[ "$pin" =~ $pattern ]] ||
+      { echo "Invalid predecessor record for $TASK_ID" >&2; return 1; }
+    if [ -n "$pinned" ] && [ "$pin" != "$pinned" ]; then
+      [ "${pin% *}" = "${pinned% *}" ] &&
+        git merge-base --is-ancestor "${pinned##* }" "${pin##* }" ||
+        { echo "Conflicting predecessor records for $TASK_ID" >&2; return 1; }
+    fi
+    pinned="$pin"
+  done <<<"$markers"
+  PREDECESSOR_PIN=""
+  if [ ! -f ".review/runs/.dependencies/$TASK_ID.json" ] &&
+      ! { [ -n "$TASK_FILE" ] && jq -e 'has("predecessor")' "$TASK_FILE" >/dev/null; }; then
+    [ -z "$pinned" ] && return 0
+    echo "Restore the predecessor declaration from the task landing and verify it before publishing" >&2
+    return 1
+  fi
+  repo="$(remote_repository "$REMOTE")" || return 1
+  local offline_mode=offline-published
+  if [ "$mode" = land ]; then offline_mode=offline; fi
+  local resolver=(python3 "$LIB_DIR/predecessor.py" "$repo" "$REMOTE" "$1" "$2" "$TASK_ID" "$TASK_FILE")
+  case "$mode" in
+    land|review|work|reply|run|answers|qa|statuses|body|comments|owed) [ -z "${OFFLINE:-}" ] || mode="$offline_mode" ;;
+  esac
+  if data="$("${resolver[@]}" "$mode" "${4:-}" "$pinned")"; then :
+  else
+    [ "$?" = 75 ] || return 1
+    case "$mode" in
+      land|review|work|reply|run|answers|qa|statuses|body|comments|owed)
+        github_lost "$repo" || connection_lost "$REMOTE" || return 1
+        data="$("${resolver[@]}" "$offline_mode" "" "$pinned")" || return 1
+        OFFLINE=GitHub ;;
+      *) return 1 ;;
+    esac
+  fi
+  closed="$(jq -r '.closed // empty' <<<"$data")"
+  if [ -n "$closed" ]; then
+    code=3
+    case "$mode" in publish|check|merge) code=5 ;; review) code=1 ;; esac
+    halt "$code" "$closed was closed without a merge. Nothing was reopened." \
+      user:only-theirs "reopen it, or say that the task ends here"
+  fi
+  if jq -e '.independent' <<<"$data" >/dev/null; then
+    [ -z "$pinned" ] || { echo "Missing dependency for this landing" >&2; return 1; }
+    return 0
+  fi
+  PREDECESSOR_PIN="$(jq -er '.parent | [.task, .number, .head] | @tsv' <<<"$data")" || return 1
+  PREDECESSOR_PIN="${PREDECESSOR_PIN//$'\t'/ }"
+  if [ -n "$pinned" ] && [ "$pinned" != "$PREDECESSOR_PIN" ]; then
+    # A clean parent advance can be reviewed without an empty child commit.
+    [ "${pinned% *}" = "${PREDECESSOR_PIN% *}" ] &&
+      [[ "${pinned##* }" =~ ^[0-9a-f]{40}$ ]] &&
+      git merge-base --is-ancestor "${pinned##* }" "${PREDECESSOR_PIN##* }" ||
+      { echo "Predecessor identity or ancestry changed since landing" >&2; return 1; }
+  fi
+  DEPENDENT=yes
+  PARENT_REVIEW="$(jq -r '.parent_review // "unknown"' <<<"$data")" || return 1
+  PR_TARGET="$(jq -er .target <<<"$data")" || return 1
+  TARGET_TIP="$(jq -er .tip <<<"$data")" || return 1
+  if [ "$PR_TARGET" != "$1" ] && [ -z "${OFFLINE:-}" ]; then
+    DESTINATION_TIP="$(jq -er .destination_tip <<<"$data")" || return 1
+    [[ "$DESTINATION_TIP" =~ ^[0-9a-f]{40}$ ]] || return 1
+  fi
+  VERIFIED_PARENT="$(jq -r .exempt <<<"$data")" || return 1
+  RETARGET_FROM="$(jq -r '.retarget // empty' <<<"$data")"
+  STACK_PENDING="$(jq -r '.pending // false' <<<"$data")"
+  CHILD_HEAD="$(jq -r '.child_head // empty' <<<"$data")" || return 1
+  CHILD_NUMBER="$(jq -r '.number // empty' <<<"$data")"
+}
+
 # The tasks other than <task-id> whose commits are between <base-ref> and HEAD, one line,
 # each followed by a space. A commit with no Task-Id trailer is none: commits_no_landing_made
 # judges those.
 other_tasks_on() {
-  local commit commit_task
-  git rev-list --no-merges "$1..HEAD" | while IFS= read -r commit; do
-    commit_task="$(task_id_of "$commit")"
-    [ -z "$commit_task" ] || [ "$commit_task" = "$2" ] || printf '%s\n' "$commit_task"
-  done | sort -u | tr '\n' ' '
+  # Merge commits can carry a different task even when neither parent
+  # has its trailer. Read the full range in a single Git command.
+  local tasks
+  local excluded=("^$1")
+  [ -z "${4:-}" ] || excluded+=("^$4")
+  tasks="$(git log --format='%(trailers:key=Task-Id,valueonly)' "${3:-$1}..HEAD" "${excluded[@]}")" || return 1
+  printf '%s\n' "$tasks" | awk -v own="$2" 'NF && ("id:" $0) != ("id:" own)' | sort -u | tr '\n' ' '
 }
 
 # The open pull request of <branch> into <base> in <repository>, from this repository and not
 # a fork, as {url, number, state, headRefOid}; {} when there is none. With "all" as the fourth
-# argument, the newest of any state.
+# argument, prefer the open PR, otherwise the newest one for that destination.
 pull_request_of() {
   local found
-  found="$(gh pr list --repo "$1" --head "$2" --base "$3" --state "${4:-open}" \
-    --json url,number,state,headRefOid,isCrossRepository)" || return 1
-  printf '%s' "$found" | jq -c '[.[] | select(.isCrossRepository | not)][0] // {}
-    | del(.isCrossRepository)'
+  # A task branch may already have a child PR after a checkout lost its
+  # receipt. Unrelated destinations such as a hotfix remain separate.
+  found="$(gh pr list --repo "$1" --head "$2" --state "${4:-open}" --limit 100 \
+    --json url,number,state,headRefOid,isCrossRepository,baseRefName)" || return 1
+  printf '%s' "$found" | jq -c --arg pinned "${CHILD_NUMBER:-}" --arg target "$3" '
+    if type != "array" or length >= 100 then error("Incomplete PR history") else . end
+    | if any(.[]; (.isCrossRepository | type) != "boolean" or
+             (.state != "OPEN" and .state != "CLOSED" and .state != "MERGED"))
+        then error("Unknown PR origin or state") else . end
+    | map(select(.isCrossRepository == false))
+    | if any(.[]; (.baseRefName | type) != "string" or .baseRefName == "")
+        then error("Missing PR target") else . end
+    | if any(.[]; .baseRefName != $target and (.baseRefName | startswith("task/"))
+                   and .state != "MERGED")
+        then error("Restore the predecessor declaration for the existing task PR") else . end
+    | map(select(.baseRefName == $target))
+    | if (map(select(.state == "OPEN")) | length) > 1 then error("Ambiguous PR history")
+      else (map(select(.state == "OPEN"))[0] // .[0] // {}) end
+    | if $pinned != "" and (.number | tostring) != $pinned then error("Child PR changed")
+      else del(.isCrossRepository,.baseRefName) end'
 }
 
 # What people wrote on pull request <number> of <repository> that the loop has not settled, as
@@ -3457,7 +3695,7 @@ qa_failures_proven() {
     still="$(printf '%s\n' "$tags" | awk -F'\t' -v task="$task" '
       { split($1, tag, ": "); n = split(tag[1], ids, "+")
         for (i = 1; i <= n; i++)
-          if (ids[i] == task) { cases = cases " " tag[2]; files = files " " $2 } }
+          if (("id:" ids[i]) == ("id:" task)) { cases = cases " " tag[2]; files = files " " $2 } }
       END { if (cases != "")
               print substr(cases, 2) " is still skipped for " task " — make it pass:" files }')"
     [ -z "$still" ] || refuse 7 "the end-to-end test of $still"
