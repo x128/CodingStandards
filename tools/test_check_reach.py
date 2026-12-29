@@ -5177,6 +5177,21 @@ class HelperWrites(unittest.TestCase):
                 return ways["cases_of"](work)
             self.assertTrue(list(ways["uncovered_cases"](run("", True), run("# moved\n", False))))
 
+    def test_inner_caller_moves_even_when_outer_call_stays_put(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as work:
+            script = Path(work, "templates/review/lib/selftest.sh")
+            script.parent.mkdir(parents=True)
+            def run(first, second, fails):
+                body = 'guard() {\n if [ "${BASH_LINENO[0]}" = 7 ]; then\n test -s /dev/null || exit 1\n fi\n}\n'
+                script.write_text(body + "outer() {\n" + first + " guard\n" + second + "}\nouter\ntrue\n")
+                result = subprocess.run(["bash", str(script)], capture_output=True, timeout=5)
+                self.assertEqual(bool(result.returncode), fails, result.stderr)
+                return ways["cases_of"](work)
+            before = run("", "# comment\n", True)
+            after = run("# comment\n", "", False)
+            self.assertTrue(list(ways["uncovered_cases"](before, after)))
+
     def test_line_sensitive_checks_keep_their_source_location(self):
         import subprocess
         with tempfile.TemporaryDirectory() as work:

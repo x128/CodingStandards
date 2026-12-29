@@ -2947,6 +2947,10 @@ def cases_of(standards, memo=None):
     recorder = 'printf \'%s%s\\n\' "${BASH_LINENO[*]}" "${__test_inputs-}" >>"$WORK/assertions" || exit 1'
     caller_sensitive = any("BASH_LINENO" in line and not line.lstrip().startswith("#")
                            and line.strip() != recorder for line in context["shell_lines"](program))
+    # Any active source line may be a caller, including a nested helper whose
+    # outer invocation did not move. Capture the layout before normalising it.
+    callers = tuple(f"{i} {line.strip()}" for i, line in enumerate(context["shell_lines"](program), 1)
+                    if line.strip() and not line.lstrip().startswith("#")) if caller_sensitive else ()
     # Only suites predating receipts used echo as a check. A migration back
     # to display-only output within a receipt-enabled suite loses evidence.
     if not re.search(r"(?m)^\s*assertion_passed\s*\(\)", program):
@@ -3034,7 +3038,7 @@ def cases_of(standards, memo=None):
         if positions and location.search(str((command, guards, helpers))):
             guards += (positions,)
         if caller_sensitive and "BASH_LINENO" in str((command, guards, helpers)):
-            guards += ((f"caller at line {number}",),)
+            guards += (callers,)
         if helpers or guards:
             command = (guards, helpers, command)
         if number in iterations:
