@@ -832,11 +832,17 @@ CHECKS_RECORD="$(mktemp)" || fail "no temporary file"
   printf '%s' "$LOOP_CHECKS" | jq -r '.[] | "- \(.name): \(.bucket) \(.description // "")"'
 } >"$CHECKS_RECORD"
 WHAT_WAS_ASKED+=("$CHECKS_RECORD")
-ASKED_KEY="$( { printf '%s\n' "$FINGERPRINT" "$MERGE_BASE"; cat "${WHAT_WAS_ASKED[@]}"; } \
+ASKED_KEY="$( { printf '%s\n' "$FINGERPRINT" "$MERGE_BASE"; cat "$LIB_DIR/as-asked.py" "${WHAT_WAS_ASKED[@]}"; } \
   | sha256_stdin)"
 ASKED_PASSED=".review/runs/as-asked/$ASKED_KEY"
 if [ ! -f "$ASKED_PASSED" ]; then
-  ASKED_SAID="$("$LIB_DIR/as-asked.py" "${WHAT_WAS_ASKED[@]}" --from "$MERGE_BASE")"
+  # Repair records contain mandatory review instructions. Keep them in scope.
+  if [ "$REPAIRED" = yes ]; then
+    ASKED_INPUTS=("${WHAT_WAS_ASKED[@]}")
+  else
+    ASKED_INPUTS=("$TASK_FILE" --evidence "${WHAT_WAS_ASKED[@]:1}")
+  fi
+  ASKED_SAID="$("$LIB_DIR/as-asked.py" "${ASKED_INPUTS[@]}" --from "$MERGE_BASE")"
   ASKED_EXIT=$?
   rm -f "$CHECKS_RECORD"
   case $ASKED_EXIT in
