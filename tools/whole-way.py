@@ -2837,6 +2837,12 @@ def observed_sites(lines, conditions, preparations, sites, proofs, context, inac
             if text.endswith("&"):
                 values["!"] = sources
         references = inputs(command) | settings
+        # A guard can read inputs through its callees even when the
+        # assertion itself has no arguments naming those inputs.
+        for block in conditions.get(number, ()):
+            for fragment in block:
+                for body in helper_effects(fragment):
+                    references.update(inputs(body))
         # A jump can skip the assertion itself, even without an intermediate write.
         for header in loop_body.get(number, ()):
             references.update(transfers.get(header, ()))

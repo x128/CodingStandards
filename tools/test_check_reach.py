@@ -3865,6 +3865,24 @@ holds "independent" true
                 with self.subTest(name=name):
                     self.assertIn("bad", ways["uncovered_cases"](cases("bad", 1), cases("good", 0)))
 
+    def test_conditional_helpers_keep_inputs(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as work:
+            script = Path(work, "templates/review/lib/selftest.sh")
+            script.parent.mkdir(parents=True)
+            def cases(setup, guard):
+                script.write_text('probe() { test "$x" = good; }\n'
+                                  'wrapper() { probe; }\nx=good\n' + setup +
+                                  'if ' + guard + '; then\n  true\nelse\n  exit 1\nfi\ntrue\n')
+                run = subprocess.run(["bash", str(script)], timeout=5)
+                self.assertEqual(run.returncode, int('bad' in setup))
+                return ways["cases_of"](work)
+            for guard in ("probe", "wrapper", "true && wrapper"):
+                with self.subTest(guard=guard):
+                    after = cases("", guard)
+                    self.assertTrue(list(ways["uncovered_cases"](cases("x=bad\n", guard), after)))
+                    self.assertFalse(list(ways["lost_cases"](cases("y=other\n", guard), after)))
+
     def test_final_assertion_can_control_shell_success(self):
         import subprocess
         with tempfile.TemporaryDirectory() as work:

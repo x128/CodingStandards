@@ -1155,6 +1155,25 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
         # Number of data fields before each helper invokes its predicate.
         predicates = {"holds": 1, "not": 0, "step": 2}
 
+        def boolean_argument(owner, seen=frozenset()):
+            """Follow a quoted first argument through direct calls to literal shell predicates."""
+            if not owner or owner in seen or len(definitions.get(owner, ())) != 1:
+                return False
+            if any(re.search(r"\b(?:set|shift|eval|source)\b", line)
+                   for line in definitions[owner][0]):
+                return False
+            found = False
+            for caller, name, row, _ in calls:
+                if name != owner:
+                    continue
+                found = True
+                match = re.fullmatch(re.escape(name) + r'\s+(true|false|:|"\$1")', lines[row - 1].strip())
+                if not match or match[1] in definitions:
+                    return False
+                if match[1] == '"$1"' and not boolean_argument(caller, seen | {owner}):
+                    return False
+            return found
+
         def forwarded_check(command, adapter):
             if re.fullmatch(re.escape(adapter) + r"\s*\(\s*\)\s*\{", command.strip()):
                 return False
@@ -1252,8 +1271,9 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
                     # Static comparisons retain the full wrapper definition.
                     # At runtime a positional condition can invoke another
                     # assertion without a statically visible call site.
-                    predicate = (not paths and owners.get(number) in checks and before.strip() == "if"
-                                 and command.strip() == f'"{name}"; then')
+                    predicate = (owners.get(number) in checks and before.strip() == "if"
+                                 and command.strip() == f'"{name}"; then'
+                                 and (not paths or name == "$1" and boolean_argument(owners[number])))
                     if name == "$@" and owners.get(number) in forwarded:
                         adapter = True
                     if not array and not adapter and not predicate:
@@ -1287,6 +1307,8 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
                         indirect_helpers.add(owners[number])
                 if not paths:
                     continue
+                if ("<" in joined or ">" in joined) and redirected_invocation(pipeline_command(joined)) in checks:
+                    raise ValueError(f"redirect before assertion at line {number}")
                 dispatch = {name, executable}
                 if command_prefix.match(joined) and ("<" in joined or ">" in joined):
                     dispatch.add(redirected_invocation(joined))
