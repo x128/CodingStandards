@@ -3865,6 +3865,33 @@ holds "independent" true
                 with self.subTest(name=name):
                     self.assertIn("bad", ways["uncovered_cases"](cases("bad", 1), cases("good", 0)))
 
+    def test_shell_line_boundaries_are_only_line_feeds(self):
+        import subprocess
+        from test_selftest_schedule import runner
+        with tempfile.TemporaryDirectory() as work:
+            script = Path(work, "templates/review/lib/selftest.sh")
+            script.parent.mkdir(parents=True)
+            helper = b'holds() {\n  shift\n  "$@"\n}\n'
+            memo = {}
+            def cases(text, code):
+                raw = helper + text
+                script.write_bytes(raw)
+                run = subprocess.run(["bash", str(script)], capture_output=True, timeout=5)
+                self.assertEqual(run.returncode, code)
+                result = ways["cases_of"](work, memo)
+                runner["bind_iterations"](script)
+                self.assertEqual(script.read_bytes(), raw)
+                return result
+            for separator in (b"\r", b"\v", b"\f", "\u2028".encode()):
+                with self.subTest(separator=separator):
+                    check = b'holds "trial" false\n'
+                    failed = cases(b"# header\n" + check, 1)
+                    masked = cases(b"# header" + separator + check, 0)
+                    self.assertTrue(list(ways["uncovered_cases"](failed, masked)))
+                    failed = cases(b'holds "trial" test "a' + separator + b'\nb" = "a\nb"\n', 1)
+                    normal = cases(b'holds "trial" test "a\nb" = "a\nb"\n', 0)
+                    self.assertTrue(list(ways["uncovered_cases"](failed, normal)))
+
     def test_conditional_helpers_keep_inputs(self):
         import subprocess
         with tempfile.TemporaryDirectory() as work:

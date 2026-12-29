@@ -2920,7 +2920,7 @@ def observed_sites(lines, conditions, preparations, sites, proofs, context, inac
 def cases_of(standards, memo=None):
     """Count complete assertion commands, including repeated labels and continued lines."""
     cases = {}
-    program = Path(standards, "templates/review/lib/selftest.sh").read_text(encoding="utf-8")
+    program = Path(standards, "templates/review/lib/selftest.sh").read_bytes().decode("utf-8")
     # The parser and helper definitions are those of this gate. Reuse
     # only a complete inventory for the exact text within this comparison.
     if memo is not None and program in memo:
@@ -2936,7 +2936,7 @@ def cases_of(standards, memo=None):
                              r"([A-Za-z_][\w.:+-]*(?: [\w./-]+)*); done[ \t]*$")
         program = compact.sub(r"\1\2\n\1  \3\n\1done", program)
         program = re.sub(r'(?m)^([ \t]*)echo "ok    ', r'\1assertion_passed "', program)
-    lines = program.splitlines(keepends=True)
+    lines = context["shell_lines"](program)
     conditions = {}
     proofs = {}
     bindings = {}

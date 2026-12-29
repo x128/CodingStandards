@@ -32,7 +32,7 @@ STOP = threading.Event()
 def pieces():
     if (ROOT / SCRIPT).resolve(strict=True) != ROOT.resolve() / SCRIPT:
         raise ValueError("expected local self-test program")
-    chunks = re.split(r"^# suite: (\w+)\n", (ROOT / SCRIPT).read_text(), flags=re.M)
+    chunks = re.split(r"^# suite: (\w+)\n", (ROOT / SCRIPT).read_bytes().decode("utf-8"), flags=re.M)
     if chunks[1::2] != ["fixtures", *GROUPS, "finish"]:
         raise ValueError("unexpected self-test sections")
     return chunks[0], dict(zip(chunks[1::2], chunks[2::2]))
@@ -41,7 +41,7 @@ def pieces():
 def sections(parts):
     """Split only at declared project boundaries. Each worker gets its own fixtures."""
     def require_body(key, body):
-        if not any(line.strip() and not line.lstrip().startswith("#") for line in body.splitlines()):
+        if not any(line.strip() and not line.lstrip().startswith("#") for line in selftest_context.shell_lines(body)):
             raise ValueError(f"empty self-test section: {key}")
 
     for name in ("fixtures", "finish"):
@@ -119,7 +119,7 @@ def prepare(group, root):
     program = ('set -uo pipefail\nLIB_DIR="$(cd "$(dirname "$0")/templates/review/lib" && pwd -P)" || exit 1\n'
                'WORK="$1"; shift\n' + parts["fixtures"] + sections(parts)[group] + parts["finish"] +
                'echo passed >"$WORK/finished"\n')
-    (root / "run-group").write_text(program)
+    (root / "run-group").write_bytes(program.encode("utf-8"))
     return launcher
 
 
@@ -228,11 +228,11 @@ def run(group, parent, cache, environment, acquire):
 
 def bind_iterations(script):
     """Pass the actual loop inputs down the call chain without changing line numbers or $?."""
-    program = script.read_text()
+    program = script.read_bytes().decode("utf-8")
     iterations = {}
     required = list(assertion_sites(program, paths=True, iterations=iterations))
     active = {frame for group in required for path in group for frame in path if isinstance(frame, int)}
-    lines = program.splitlines(keepends=True)
+    lines = selftest_context.shell_lines(program)
     for line in active.intersection(iterations):
         inputs = iterations[line]
         fields = []
@@ -259,7 +259,7 @@ def bind_iterations(script):
         if not re.fullmatch(r"FAILURES=\$\(\(\s*FAILURES\s*\+\s*1\s*\)\)", line.strip()):
             raise ValueError(f"unrecognised failure accounting at line {index + 1}")
         lines[index] = line.rstrip() + '; : >"$WORK/assertion-failed" || exit 1\n'
-    script.write_text("".join(lines))
+    script.write_bytes("".join(lines).encode("utf-8"))
     return required
 
 
@@ -267,8 +267,8 @@ def missing_assertions(required, work):
     log = work / "assertions"
     seen = Counter()
     if log.is_file():
-        for record in log.read_text().splitlines():
-            frames, *values = record.split("\t")
+        for record in selftest_context.shell_lines(log.read_bytes().decode("utf-8")):
+            frames, *values = record.removesuffix("\n").split("\t")
             path = tuple(reversed([int(n) for n in frames.split(":") if n != "0"])) + tuple(values)
             seen[path] += 1
     missing = []
@@ -343,7 +343,7 @@ def attempt(group, parent, cache, environment, key, acquire):
                         pass
                     return False
         end = work / "finished"
-        if STOP.is_set() or result.returncode or not end.is_file() or end.read_text() != "passed\n":
+        if STOP.is_set() or result.returncode or not end.is_file() or end.read_bytes() != b"passed\n":
             print(f"FAIL  {group}: no complete pass", flush=True)
             return False
         if (work / "assertion-failed").exists():

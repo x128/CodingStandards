@@ -693,6 +693,12 @@ def counter_operand(command):
     return False
 
 
+def shell_lines(program):
+    """Only LF ends a Bash source line. Keep all other bytes in the command."""
+    import io
+    return list(io.StringIO(program, newline="\n"))
+
+
 def assertion_sites(program, proofs=None, *, paths=False, iterations=None, preparations=None, conditions=None, inactive=None,
                     documents=None, loop_headers=None, arm_commands=None, loop_body=None, scoped=None,
                     bindings=None, final_checks=None):
@@ -713,7 +719,7 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
     last_definition = 0
     mixed_scope = set()
     owners = {}
-    lines = program.splitlines()
+    lines = [line.removesuffix("\n") for line in shell_lines(program)]
     commands = []
     data_rows = set()
     state = ShellContext()
