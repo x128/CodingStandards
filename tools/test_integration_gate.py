@@ -217,7 +217,42 @@ esac
         upper = self.git("rev-parse", "HEAD")
         self.git("checkout", "-q", "main")
         self.invoke("bash", "tools/merge.sh", "--check-stack", lower, upper, succeeds=False)
-        self.assertEqual(len(self.log.read_text().splitlines()), 25)
+        self.assertFalse(self.log.exists())
+
+    def test_tip_retries_failed_incompatible_step_first(self):
+        heads = self.tip_fixture([(1, "true # lower"), (2, "true # upper")])
+        self.git("checkout", "-q", "series")
+        script = self.repo / "templates/review/lib/selftest.sh"
+        script.write_text("#!/bin/sh\nexit 1\n")
+        self.commit("changed launcher")
+        bad = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "main")
+        pending = self.repo / ".git/stack-pending"
+        pending.write_text("2")
+        self.invoke("bash", "tools/merge.sh", "--check-stack", *heads, bad, succeeds=False)
+        self.assertFalse(self.log.exists())
+        self.assertEqual(pending.read_text(), "2")
+
+    def test_tip_masks_failure_across_files(self):
+        self.tip_fixture([])
+        manifest = self.repo / "templates/review/selftest-inputs.json"
+        suites = json.loads(manifest.read_text())
+        suites["update"]["files"] = ["update.sh", "VERSION"]
+        manifest.write_text(json.dumps(suites))
+        script = self.repo / "templates/review/lib/selftest.sh"
+        check = 'cmp "$LIB_DIR/../../../update.sh" "$LIB_DIR/../../../VERSION" || exit 1'
+        script.write_text(script.read_text().replace("# suite: tools", check + "\n# suite: tools"))
+        self.commit("check that two settings match")
+        self.git("checkout", "-qb", "settings")
+        heads = []
+        for name in ("update.sh", "VERSION"):
+            (self.repo / name).write_text("new")
+            self.commit(name)
+            heads.append(self.git("rev-parse", "HEAD"))
+        self.git("checkout", "-q", "main")
+        self.invoke("bash", "tools/merge.sh", "--check-stack", *heads, succeeds=False)
+        self.assertEqual(self.log.read_text().splitlines().count("update"), 2)
+        self.assertEqual(len(self.log.read_text().splitlines()), 26)
 
     def test_tip_masks_failure(self):
         heads = self.tip_fixture([(2, "exit 1"), (2, "true # fixed")])

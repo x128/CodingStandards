@@ -207,20 +207,31 @@ def verify(base, heads, land):
         # Each runner checks the actual group contents and environment, even on a warm run.
         pending = common / "stack-pending"
         failed = pending.read_text() if pending.is_file() else ""
+        def unchanged(index):
+            root = copies[index]
+            require(tree(heads[index]) == output("git", "-C", root, "write-tree")
+                    and not output("git", "-C", root, "status", "--porcelain"),
+                    "Test changed its checkout")
+
         def check(index):
             head, root = heads[index], copies[index]
             pending.write_text(str(index))
             print("Checking", head, flush=True)
             subprocess.run([root / "templates/review/lib/selftest.sh"], cwd=root, check=True)
-            require(rev(head + "^{tree}") == output("git", "-C", root, "write-tree")
-                    and not output("git", "-C", root, "status", "--porcelain"), "Test changed its checkout")
+            unchanged(index)
             pending.unlink(missing_ok=True)
 
+        if len(heads) == 1 or group_runner(copies) is None:
+            for index in sorted(range(len(heads)), key=lambda i: str(i) != failed):
+                check(index)
+            return
         check(len(heads)-1)
-        if len(heads) > 1:
-            if not stack_groups(copies, common, run=True):
-                for index in sorted(range(len(heads)-1), key=lambda i: str(i) != failed):
-                    check(index)
+        if not stack_groups(copies, common, run=True):
+            for index in sorted(range(len(heads)-1), key=lambda i: str(i) != failed):
+                check(index)
+        else:
+            for index in range(len(heads)-1):
+                unchanged(index)
 
 
 def gate(head, result, expected=None):
