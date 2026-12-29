@@ -214,6 +214,10 @@ if [ -n "$REPEAT" ]; then
       and .gates == {script: $script, passed: true} and .paths == $paths' \
     "$REPEAT/meta.json" || REPEAT=""
 fi
+if [ -n "$REPEAT" ] && ! green_gate_report "$REPEAT/gates.json"; then
+  echo "$REPEAT/gates.json is missing, damaged or not green; running fresh gates" >&2
+  REPEAT=""
+fi
 if [ -n "$REPEAT" ]; then
   case "$(jq -r '.status // ""' "$(run_e2e_record "$REPEAT")" 2>/dev/null)" in
     pass | unreached | '') REPEAT="" ;;
