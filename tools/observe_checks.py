@@ -6,6 +6,7 @@ from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
 import ast
+import copy
 import inspect
 import json
 import os
@@ -23,6 +24,97 @@ def synchronous_result(name, result):
             result.close()
         sys.exit(f"{name}: deferred result instead of a completed check")
     return result
+
+
+def label_locals(fn):
+    """Match simple locals by binding order, preserving every use and reassignment."""
+    nodes = list(ast.walk(fn))
+    # Nested scopes, implicit bindings and name lookup can observe spelling.
+    scopes = (ast.ClassDef, ast.AsyncFunctionDef, ast.Lambda, ast.comprehension,
+              ast.Global, ast.Nonlocal, ast.Import, ast.ImportFrom, ast.ExceptHandler)
+    for node in nodes:
+        if isinstance(node, scopes) or type(node).__name__ == "Match":
+            return
+        if isinstance(node, ast.FunctionDef) and node is not fn:
+            return
+        if isinstance(node, ast.Attribute) and getattr(node.value, "id", None) != "world":
+            return
+        if isinstance(node, ast.Call) and not (
+                isinstance(node.func, ast.Name) and node.func.id in ("goes", "stopped")
+                or isinstance(node.func, ast.Attribute) and node.func.attr in ("land", "merge", "check_work")):
+            return
+    parameters = {n.arg for n in nodes if isinstance(n, ast.arg)}
+    labels = {}
+    for statement in fn.body:
+        if isinstance(statement, ast.Assign):
+            for target in statement.targets:
+                if isinstance(target, ast.Name) and target.id not in parameters:
+                    labels.setdefault(target.id, f"<local {len(labels)}>")
+    for statement in fn.body:
+        for node in ast.walk(statement):
+            if isinstance(node, ast.Name) and node.id in labels:
+                node.id = labels[node.id]
+
+
+def comparison_tree(source):
+    """Ignore diagnostic wording only where the failure leaves the scenario."""
+    tree = ast.parse(source)
+
+    def message(node):
+        if isinstance(node, ast.JoinedStr):
+            node.values = [part for part in node.values if isinstance(part, ast.FormattedValue)]
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            node.value = "<message>"
+
+    def visit(node):
+        # A handler or context manager can consume an exception's text.
+        if isinstance(node, (ast.Try, ast.With, ast.AsyncWith)) or type(node).__name__ == "TryStar":
+            return
+        if isinstance(node, ast.Assert):
+            message(node.msg)
+        if isinstance(node, ast.Raise):
+            call = node.exc
+            if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                    and call.func.id in ("Broken", "AssertionError")
+                    and len(call.args) == 1 and not call.keywords):
+                message(call.args[0])
+        for child in ast.iter_child_nodes(node):
+            visit(child)
+
+    visit(tree)
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef):
+            label_locals(node)
+    return tree
+
+
+def extended_test(old, new, scalar_names):
+    """Only append conditions after the complete original short-circuit test."""
+    if type(old) is not type(new):
+        return False
+    if isinstance(old, ast.Assert):
+        operator = ast.And
+    elif (isinstance(old, ast.If) and not old.orelse
+          and len(old.body) == 1 and isinstance(old.body[0], ast.Raise)):
+        operator = ast.Or
+    else:
+        return False
+    if not isinstance(new.test, ast.BoolOp) or not isinstance(new.test.op, operator):
+        return False
+    terms = new.test.values
+    count = len(old.test.values) if isinstance(old.test, ast.BoolOp) and isinstance(
+        old.test.op, operator) else 1
+    if len(terms) <= count or any(
+            not isinstance(node, (ast.Name, ast.Load, ast.Constant, ast.Compare, ast.cmpop))
+            for clause in terms[count:] for node in ast.walk(clause)):
+        return False
+    if scalar_names is not None and any(
+            isinstance(node, ast.Name) and node.id not in scalar_names
+            for clause in terms[count:] for node in ast.walk(clause)):
+        return False
+    prefix = copy.copy(new)
+    prefix.test = terms[0] if count == 1 else ast.BoolOp(operator(), terms[:count])
+    return ast.dump(prefix) == ast.dump(old)
 
 
 def preserves_steps(before, after):
@@ -49,6 +141,31 @@ def preserves_steps(before, after):
             prefix.append(ast.dump(statement))
             yield prefix[-1]
 
+    # Match the same statement in both the sequence and scope checks.
+    # A preceding condition might consume an iterator needed by the original.
+    if len(before.body) == len(after.body):
+        actual = after.body
+        after = copy.copy(after)
+        after.body = []
+        scalars = set()
+        for i, (old, new) in enumerate(zip(before.body, actual)):
+            # An extra membership test may exhaust a later input. Until the last
+            # statement only consume the primitive result of a verified step.
+            for node in ast.walk(new):
+                if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+                    scalars.discard(node.id)
+                if isinstance(node, (ast.alias, ast.ExceptHandler, ast.FunctionDef, ast.ClassDef,
+                                     ast.AsyncFunctionDef)) or type(node).__name__ == "Match":
+                    scalars.clear()
+            allowed = scalars if i + 1 < len(actual) else None
+            after.body.append(old if extended_test(old, new, allowed) else new)
+            if (isinstance(new, ast.Assign) and len(new.targets) == 1
+                    and isinstance(new.targets[0], ast.Tuple) and len(new.targets[0].elts) == 2
+                    and all(isinstance(n, ast.Name) for n in new.targets[0].elts)
+                    and isinstance(new.value, ast.Call) and isinstance(new.value.func, ast.Attribute)
+                    and new.value.func.attr == "step" and isinstance(new.value.func.value, ast.Name)
+                    and new.value.func.value.id == "world"):
+                scalars.update(n.id for n in new.targets[0].elts)
     remaining = steps(after)
     if not all(step in remaining for step in steps(before)):
         return False
@@ -174,6 +291,18 @@ def require_probe_execution(name, world, target, executed):
         sys.exit(f"{name}: failure before running the affected project step")
 
 
+def same_failure_path(reference, current, line):
+    """Do not credit a changed assertion for catching the injected fault."""
+    if reference.name != current.name or len(reference.body) != len(current.body):
+        return False
+    checked = copy.copy(current)
+    checked.body = [
+        old if new.lineno > line and extended_test(old, new, None) else new
+        for old, new in zip(reference.body, current.body)
+    ]
+    return ast.dump(reference) == ast.dump(checked)
+
+
 def verify_failure_frames(name, error, script, candidate, base_sources, world=None):
     """Credit only a failure from the reference workflow, including file probes."""
     trace = error.__traceback__
@@ -190,7 +319,7 @@ def verify_failure_frames(name, error, script, candidate, base_sources, world=No
                                     isinstance(child, ast.Lambda) and child.lineno == code.co_firstlineno
                                     for child in ast.walk(node))), None)
             if current is None or not any(
-                    ref.name == current.name and ast.dump(ref) == ast.dump(current)
+                    same_failure_path(ref, current, trace.tb_lineno)
                     for ref in base_sources.values()):
                 sys.exit(f"{name}: changed failure path needs independent verification")
             workflow.append(code.co_name)
@@ -355,10 +484,10 @@ def observe(script, arguments, receipt):
             return world, check
         return prepare
 
-    candidate = {fn.lineno: fn for fn in ast.walk(ast.parse(Path(script).read_bytes()))
+    candidate = {fn.lineno: fn for fn in ast.walk(comparison_tree(Path(script).read_bytes()))
                  if isinstance(fn, ast.FunctionDef)}
     required = {}
-    source = ast.parse(Path(__file__).with_name("whole-way.py").read_bytes())
+    source = comparison_tree(Path(__file__).with_name("whole-way.py").read_bytes())
     base_sources = {fn.lineno: fn for fn in ast.walk(source) if isinstance(fn, ast.FunctionDef)}
     helpers = {fn.name for fn in source.body if isinstance(fn, ast.FunctionDef)
                and fn.args.args and fn.args.args[0].arg == "world"}
@@ -468,6 +597,15 @@ def observe(script, arguments, receipt):
         return run
 
     def observe_operations(checks, world):
+        step = getattr(world, "step", None)
+        if callable(step):
+            def checked_step(*args, **kwargs):
+                result = step(*args, **kwargs)
+                if (type(result) is not tuple or len(result) != 2 or type(result[0]) is not int
+                        or type(result[1]) is not str):
+                    sys.exit("expected the script exit code and its text output")
+                return result
+            checks.enter_context(patch.object(world, "step", checked_step))
         for method in ("land", "check_work", "merge"):
             action = getattr(world, method, None)
             if callable(action):

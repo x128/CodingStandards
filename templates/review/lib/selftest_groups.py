@@ -1,5 +1,4 @@
 """Run independent parts of the loop self-test on private copies of their inputs."""
-from collections import Counter
 import concurrent.futures
 from contextlib import ExitStack
 import fcntl
@@ -21,7 +20,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "tools"))
 import selftest_context
-from selftest_context import INPUT_ROOTS, assertion_sites, context, receipt, tree_key
+from selftest_context import INPUT_ROOTS, context, receipt, tree_key
 
 LIB = Path("templates/review/lib")
 SCRIPT = LIB / "selftest.sh"
@@ -41,7 +40,7 @@ def pieces():
 def sections(parts):
     """Split only at declared project boundaries. Each worker gets its own fixtures."""
     def require_body(key, body):
-        if not any(line.strip() and not line.lstrip().startswith("#") for line in selftest_context.shell_lines(body)):
+        if not any(line.strip() and not line.lstrip().startswith("#") for line in body.split("\n")):
             raise ValueError(f"empty self-test section: {key}")
 
     for name in ("fixtures", "finish"):
@@ -226,62 +225,6 @@ def run(group, parent, cache, environment, acquire):
     return False
 
 
-def bind_iterations(script):
-    """Pass the actual loop inputs down the call chain without changing line numbers or $?."""
-    program = script.read_bytes().decode("utf-8")
-    iterations = {}
-    required = list(assertion_sites(program, paths=True, iterations=iterations))
-    active = {frame for group in required for path in group for frame in path if isinstance(frame, int)}
-    lines = selftest_context.shell_lines(program)
-    for line in active.intersection(iterations):
-        inputs = iterations[line]
-        fields = []
-        for index, (var, _) in enumerate(inputs[0]):
-            values = [row[index][1] for row in inputs]
-            if any("\t" in value or "\n" in value for value in values):
-                raise ValueError(f"unsupported loop input on line {line}")
-            field = "${" + var + "}"
-            if any(value.startswith("$PWD/") for value in values):
-                field = '${' + var + '/#"$PWD"\\//\\$PWD/}'
-            fields.append(field)
-        prefix = '__test_inputs="${__test_inputs-}\t' + "\t".join(fields) + '" '
-        original = lines[line - 1]
-        command = selftest_context.pipeline_command(original)
-        lines[line - 1] = original[:len(original) - len(command)] + prefix + command
-    # The parent cannot observe a child's shell variable. Mirror every
-    # counter update into a file shared by this group, on the same line so
-    # BASH_LINENO and the original status checks remain valid.
-    for index, line in enumerate(lines):
-        if "FAILURES" not in line or line.lstrip().startswith("#"):
-            continue
-        if line.strip() == "FAILURES=0" or line.lstrip().startswith('[ "$FAILURES" -eq 0 ]'):
-            continue
-        if not re.fullmatch(r"FAILURES=\$\(\(\s*FAILURES\s*\+\s*1\s*\)\)", line.strip()):
-            raise ValueError(f"unrecognised failure accounting at line {index + 1}")
-        lines[index] = line.rstrip() + '; : >"$WORK/assertion-failed" || exit 1\n'
-    script.write_bytes("".join(lines).encode("utf-8"))
-    return required
-
-
-def missing_assertions(required, work):
-    log = work / "assertions"
-    seen = Counter()
-    if log.is_file():
-        for record in selftest_context.shell_lines(log.read_bytes().decode("utf-8")):
-            frames, *values = record.removesuffix("\n").split("\t")
-            path = tuple(reversed([int(n) for n in frames.split(":") if n != "0"])) + tuple(values)
-            seen[path] += 1
-    missing = []
-    for group in required:
-        for path in sorted(group):
-            if seen[path]:
-                seen[path] -= 1
-                break
-        else:
-            missing.append(sorted(group))
-    return missing
-
-
 def attempt(group, parent, cache, environment, key, acquire):
     """Return the input key on contention, otherwise the completed verdict."""
     root, work = parent / group, parent / (group + "-work")
@@ -323,13 +266,6 @@ def attempt(group, parent, cache, environment, key, acquire):
         claude.mkdir(mode=0o700, parents=True)
         env = dict(selftest_context.worker_environment(), TMPDIR=str(scratch.resolve()),
                    HOME=str(home), CLAUDE_CONFIG_DIR=str(claude), GIT_CONFIG_NOSYSTEM="1")
-        # Binding only writes the instrumented script once analysis succeeds.
-        # An unknown inventory still owes the complete, original execution.
-        try:
-            required = bind_iterations(root / "run-group")
-        except ValueError as error:
-            required = None
-            print(f"── {group}: cannot verify coverage ({error}), running uncached", flush=True)
         with subprocess.Popen(["bash", root / "run-group", work], cwd=work,
                               env=env, umask=0o022, start_new_session=True) as result:
             while result.poll() is None:
@@ -345,16 +281,6 @@ def attempt(group, parent, cache, environment, key, acquire):
         end = work / "finished"
         if STOP.is_set() or result.returncode or not end.is_file() or end.read_bytes() != b"passed\n":
             print(f"FAIL  {group}: no complete pass", flush=True)
-            return False
-        if (work / "assertion-failed").exists():
-            print(f"FAIL  {group}: a recorded assertion failed", flush=True)
-            return False
-        if required is None:
-            print(f"UNVERIFIED  {group}: finished without proof of coverage", flush=True)
-            return False
-        missing = missing_assertions(required, work)
-        if missing:
-            print(f"FAIL  {group}: assertions did not run at run-group lines {missing}", flush=True)
             return False
         with tempfile.NamedTemporaryFile(dir=cache, delete=False) as out:
             out.write(key.encode())

@@ -114,6 +114,44 @@ def callback(*steps):
     return ast.parse("def check(world):\n    " + "\n    ".join(steps)).body[0]
 
 
+class DiagnosticText(unittest.TestCase):
+    def tree(self, line):
+        return observer["comparison_tree"]("def check(world):\n    " + line).body[0]
+
+    def test_local_rename_preserves_the_operation_and_value_flow(self):
+        before = self.tree('result = world.land(); goes("land", result)')
+        kept = observer["preserves_steps"]
+        self.assertTrue(kept(before, self.tree('outcome = world.land(); goes("land", outcome)')))
+        for changed in ['outcome = None; goes("land", outcome)',
+                        'outcome = world.land(); goes("land", result)',
+                        'world = world.land(); goes("land", world)',
+                        'outcome = world.land(); outcome = None; goes("land", outcome)']:
+            self.assertFalse(kept(before, self.tree(changed)), changed)
+        for reader in ['locals()', 'vars()', 'lambda: external', 'builtins.locals().get("result")',
+                       'read_names()', 'sys._getframe().f_locals']:
+            first = self.tree(f'result = world.land(); goes("land", {reader})')
+            other = self.tree(f'outcome = world.land(); goes("land", {reader})')
+            self.assertFalse(kept(first, other))
+
+    def test_only_diagnostic_wording_can_change(self):
+        for old, new in [('raise Broken(f"old {value!r}")', 'raise Broken(f"new {value!r}")'),
+                         ('assert ready, "old"', 'assert ready, "new"'),
+                         ('raise AssertionError("old")', 'raise AssertionError("new")')]:
+            before, after = self.tree(old), self.tree(new)
+            self.assertTrue(observer["preserves_steps"](before, after))
+            self.assertEqual(ast.dump(before), ast.dump(after))
+
+    def test_message_inputs_and_intercepted_errors_must_still_match(self):
+        for line in ['raise Broken(f"{old()}")', 'raise Broken(f"{value:old}")',
+                     'raise Broken("old".join(errors))', 'assert old, "reason"',
+                     'goes("old", world.run())', 'raise Other("old")',
+                     'with handler: raise Broken("old")',
+                     'try: raise Broken("old")\n    except Broken: pass']:
+            with self.subTest(line=line):
+                before, after = self.tree(line), self.tree(line.replace("old", "new"))
+                self.assertFalse(observer["preserves_steps"](before, after))
+
+
 class ScenarioSetup(unittest.TestCase):
     prepare = 'world.put(path, data)'
     verify = 'goes("check", world.run())'
@@ -121,6 +159,44 @@ class ScenarioSetup(unittest.TestCase):
     def kept(self, *steps):
         original = callback(self.prepare, self.verify)
         return observer["preserves_steps"](original, callback(*steps))
+
+    def test_stronger_outcomes_retain_each_original_check(self):
+        def keeps(old, new):
+            return observer["preserves_steps"](callback(old), callback(new))
+        check = 'if "next" not in said'
+        stop = ': raise Broken("missing")'
+        self.assertTrue(keeps(check + stop, check + ' or "task" not in said' + stop))
+        self.assertTrue(keeps("assert code == 0", "assert code == 0 and ready"))
+        self.assertFalse(keeps("assert 0 not in items", "assert 1 in items and 0 not in items"))
+        self.assertFalse(keeps("assert code == 0", "assert code == 1"))
+        self.assertFalse(keeps("assert code == 0", "assert code == 0 or ready"))
+        for extra in (' and missing', ' or reset()', ' or (said := None)'):
+            self.assertFalse(keeps(check + stop, check + extra + stop))
+        self.assertFalse(keeps(check + stop, check + ' or missing: pass'))
+        self.assertFalse(keeps(check + ' or missing' + stop, check + stop))
+
+    def test_extra_check_cannot_consume_the_next_input(self):
+        later = "assert 0 not in items"
+        kept = observer["preserves_steps"]
+        self.assertFalse(kept(callback("assert ready", later),
+                              callback("assert ready and 1 in items", later)))
+        step = "code, output = world.step(script)"
+        overwrite = "assert (output := items)"
+        self.assertFalse(kept(callback(step, overwrite, later),
+                              callback(step, overwrite + " and 1 in output", later)))
+        self.assertTrue(kept(callback(step, "assert ready", later),
+                             callback(step, 'assert ready and "ok" in output', later)))
+        self.assertFalse(kept(callback(step, "output = items", "assert ready", later),
+                              callback(step, "output = items", "assert ready and 1 in output", later)))
+
+    def test_only_checks_after_the_failure_can_be_extended(self):
+        same = observer["same_failure_path"]
+        original = callback("assert ready", "assert valid")
+        stronger = callback("assert ready", "assert valid and complete")
+        self.assertTrue(same(original, stronger, 2))
+        self.assertFalse(same(original, stronger, 3))
+        self.assertFalse(same(original, callback("assert ready and ok", "assert valid"), 3))
+        self.assertFalse(same(original, callback("assert ready", "assert valid or complete"), 2))
 
     def test_setup_must_precede_operation(self):
         for steps in ((self.verify,), (self.verify, self.prepare),

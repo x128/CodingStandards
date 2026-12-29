@@ -453,7 +453,51 @@ def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
     if not old or not new:
         return None
     left, before, common, original = old
-    right, after, _, current = new
+    right, after, updated, current = new
+    additions = {}
+    if len(common) != len(updated):
+        return None
+    for old_part, new_part in zip(common, updated):
+        if ast.dump(old_part) == ast.dump(new_part):
+            continue
+        def registry(part):
+            return (isinstance(part, ast.Assign) and len(part.targets) == 1
+                    and getattr(part.targets[0], "id", None) == "WAYS"
+                    and isinstance(part.value, ast.Dict))
+        if additions or not registry(old_part) or not registry(new_part):
+            return None
+        # Removing only fresh direct registrations must restore the exact old
+        # registry, including factory calls, unpacking and the order of entries.
+        for key, value in zip(new_part.value.keys, new_part.value.values):
+            if isinstance(key, ast.Constant) and isinstance(key.value, str) and key.value not in ways:
+                if (not key.value or key.value == "files" or key.value.startswith("-")
+                        or key.value in additions or not isinstance(value, ast.Name)
+                        or value.id not in right or value.id in left
+                        or not isinstance(right[value.id], ast.FunctionDef)
+                        or right[value.id].lineno >= new_part.lineno):
+                    return None
+                additions[key.value] = value.id
+        if not additions:
+            return None
+        clean = copy.deepcopy(new_part)
+        for i in reversed(range(len(clean.value.keys))):
+            key = clean.value.keys[i]
+            if isinstance(key, ast.Constant) and key.value in additions:
+                del clean.value.keys[i], clean.value.values[i]
+        if ast.dump(clean) != ast.dump(old_part):
+            return None
+        current[current.index(("shared", ast.dump(new_part)))] = ("shared", ast.dump(old_part))
+    if additions:
+        # A scenario count, alias or callback captured at import can affect
+        # unchanged tests too. Only the original dispatchers may read WAYS.
+        for node in [*updated, *right.values()]:
+            if not any(isinstance(n, ast.Name) and n.id == "WAYS" and isinstance(n.ctx, ast.Load)
+                       for n in ast.walk(node)):
+                continue
+            if (not isinstance(node, ast.FunctionDef)
+                    or node.name not in {"try_way", "try_all", "run_gate", "main"}
+                    or node.name not in base or ast.dump(node) != ast.dump(base[node.name])):
+                return None
     if not before <= after:
         return None
     existing = set(original)
@@ -568,7 +612,7 @@ def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
             pending.extend(reached)
     # Scenario objects expose commands with effects outside their own worktree.
     # An indirect reference can escape too. Compare uses in both directions.
-    scenarios = {fn.__name__ for fn in ways.values()}
+    scenarios = {fn.__name__ for fn in ways.values()} | set(additions.values())
     # The scheduler loads a neighbouring module. Only the exact calls to its
     # slot API are independent of module metadata. Any additional read must
     # remain visible in the dependency graph, even in an unchanged driver.
@@ -637,8 +681,13 @@ def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
             (isinstance(n, ast.Name) and n.id in inputs) or
             (isinstance(n, ast.Attribute) and n.attr in methods) for n in ast.walk(stmt))]
 
+    known = {stmt for name in scenarios if name in left and name in base
+             and ast.dump(left[name]) == ast.dump(base[name]) for stmt in interactions(left[name])}
     for key in effects:
-        if interactions(left.get(key)) != interactions(right.get(key)):
+        if key in additions.values():
+            if set(interactions(right[key])) - known:
+                return None
+        elif interactions(left.get(key)) != interactions(right.get(key)):
             return None
         if any(isinstance(n, ast.Attribute) and n.attr in {"shell", "git", "step"}
                for fn in (left.get(key), right.get(key)) if fn for n in ast.walk(fn)):
@@ -736,18 +785,60 @@ def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
     direct = {fn.__name__ for fn in ways.values() if fn.__name__ in left}
     if changed & (runners | {"halved", "broken"}):
         return None
+    def scalar_calls(name):
+        # A captured mutable argument can transmit effects to an unrelated
+        # scenario. Check every reference, including calls inside helpers.
+        for node in [*common, *left.values(), *right.values()]:
+            calls = {item.func for item in ast.walk(node) if isinstance(item, ast.Call)
+                     and isinstance(item.func, ast.Name) and item.func.id == name
+                     and not item.keywords and all(isinstance(arg, ast.Constant)
+                                                   for arg in item.args)}
+            if any(isinstance(item, ast.Name) and item.id == name and item not in calls
+                   for item in ast.walk(node)):
+                return False
+        return True
+
+    selected = {key for key, fn in ways.items() if fn.__name__ in changed}
     for part in common:
-        if isinstance(part, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "WAYS"
-                                                for t in part.targets):
-            # A bare function value is a direct scenario. Factories and lambdas are shared.
-            if not isinstance(part.value, ast.Dict):
+        if not (isinstance(part, ast.Assign) and len(part.targets) == 1
+                and getattr(part.targets[0], "id", None) == "WAYS"):
+            if names(part) & changed:
                 return None
-            for value in part.value.values:
-                if isinstance(value, ast.Name) and value.id in direct:
-                    continue
-                if names(value) & changed:
-                    return None
-        elif names(part) & changed:
+            continue
+        if not isinstance(part.value, ast.Dict):
             return None
-    selected = [key for key, fn in ways.items() if fn.__name__ in changed]
-    return selected or None
+        for key, value in zip(part.value.keys, part.value.values):
+            if key and names(key) & changed:
+                return None
+            if isinstance(value, ast.Name) and value.id in direct:
+                continue
+            if not names(value) & changed:
+                continue
+            # Only direct calls returning a fresh closure. Preparation, parameters
+            # and return must stay identical. Wrapping or aliasing needs a full pass.
+            call = value.value if isinstance(value, ast.DictComp) else value
+            if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
+                return None
+            name = call.func.id
+            if (name not in changed or name not in left or name not in right or not scalar_calls(name)
+                    or sum(isinstance(n, ast.Name) and n.id in changed for n in ast.walk(value)) != 1):
+                return None
+            old, new = left[name], right[name]
+            for fn in (old, new):
+                if not (isinstance(fn, ast.FunctionDef) and len(fn.body) == 2
+                        and isinstance(fn.body[0], ast.FunctionDef)
+                        and not fn.body[0].decorator_list and not fn.body[0].args.defaults
+                        and not fn.body[0].args.kwonlyargs and not fn.body[0].returns
+                        and not any(a.annotation for a in ast.walk(fn.body[0].args) if isinstance(a, ast.arg))
+                        and isinstance(fn.body[1], ast.Return)
+                        and getattr(fn.body[1].value, "id", None) == fn.body[0].name):
+                    return None
+            if ast.dump(old.args) != ast.dump(new.args) or old.body[0].name != new.body[0].name:
+                return None
+            origin = f"{name}.<locals>.{old.body[0].name}"
+            family = [label for label, fn in ways.items() if getattr(fn, "__qualname__", "") == origin]
+            if not family:
+                return None
+            selected.update(family)
+    selected = [k for k in ways if k in selected]
+    return selected + list(additions) or None

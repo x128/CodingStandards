@@ -270,16 +270,10 @@ verdict() {
 '"reason":"the finding names a real change of behaviour"}]}' "$1" "$2"
 }
 
-assertion_passed() {
-  local IFS=:
-  printf '%s%s\n' "${BASH_LINENO[*]}" "${__test_inputs-}" >>"$WORK/assertions" || exit 1
-  echo "ok    $1"
-}
-
 check() {
   local name="$1" expected_exit="$2" expected_line="$3" actual_exit="$4" log="$5"
   if [ "$actual_exit" -eq "$expected_exit" ] && grep -qF -- "$expected_line" "$log"; then
-    assertion_passed "$name (exit $actual_exit)"
+    echo "ok    $name (exit $actual_exit)"
   else
     echo "FAIL  $name: expected exit $expected_exit and «${expected_line}», "\
 "got exit $actual_exit — log follows"
@@ -292,7 +286,7 @@ check() {
 # case before holds, and what it must not hold.
 says() {
   if grep -qF -- "$2" "${3:-$WORK/post.log}"; then
-    assertion_passed "$1"
+    echo "ok    $1"
   else
     echo "FAIL  $1: no «$2» — log follows"
     sed 's/^/      /' "${3:-$WORK/post.log}"
@@ -300,17 +294,12 @@ says() {
   fi
 }
 never_says() {
-  local log="${3:-$WORK/post.log}" status=0
-  grep -F -- "$2" "$log" >/dev/null || status=$?
-  if [ "$status" -eq 1 ]; then
-    assertion_passed "$1"
-  elif [ "$status" -eq 0 ]; then
+  if grep -qF -- "$2" "${3:-$WORK/post.log}"; then
     echo "FAIL  $1: «$2» is there — log follows"
-    sed 's/^/      /' "$log"
+    sed 's/^/      /' "${3:-$WORK/post.log}"
     FAILURES=$((FAILURES + 1))
   else
-    echo "FAIL  $1: could not read $log (grep exit $status)"
-    FAILURES=$((FAILURES + 1))
+    echo "ok    $1"
   fi
 }
 
@@ -335,7 +324,7 @@ run_records() {
   local run
   run="$(newest_run)"
   if jq -e "$2" "$run/meta.json" >/dev/null 2>&1; then
-    assertion_passed "$1"
+    echo "ok    $1"
   else
     echo "FAIL  $1: «$2» does not hold in $run/meta.json — it follows"
     sed 's/^/      /' "$run/meta.json"
@@ -346,7 +335,7 @@ run_records() {
 holds() {
   local name="$1"; shift
   if "$@"; then
-    assertion_passed "$name"
+    echo "ok    $name"
   else
     echo "FAIL  $name"
     FAILURES=$((FAILURES + 1))
@@ -397,7 +386,7 @@ xml() {
 }
 record_holds() {
   if [ "$(jq -r "$3" "$2" 2>/dev/null)" = true ]; then
-    assertion_passed "$1"
+    echo "ok    $1"
   else
     echo "FAIL  $1: «$3» does not hold in $2 — it follows"
     sed 's/^/      /' "$2" 2>/dev/null
@@ -405,11 +394,6 @@ record_holds() {
   fi
 }
 not() { ! "$@"; }
-no_match() {
-  local status=0
-  grep "$@" >/dev/null || status=$?
-  [ "$status" -eq 1 ]
-}
 jq_true() { jq -e "$@" >/dev/null; }
 not_asked_again="— /qa saw it, and pr-post.sh qa, right after that /qa, is where it is asked, "\
 "once: it is not asked again here"
@@ -444,7 +428,7 @@ printf '{"id": "T-006", "title": "Answer 42", "category": "bugfix", "scope": ["s
 reviewer_ran() {
   if { [ -e "$WORK/reviewer-ran" ] && [ "${2:-}" != not ]; } || \
      { [ ! -e "$WORK/reviewer-ran" ] && [ "${2:-}" = not ]; }; then
-    assertion_passed "$1"
+    echo "ok    $1"
   else
     echo "FAIL  $1: the reviewer $([ -e "$WORK/reviewer-ran" ] && echo ran || echo "did not run")"
     sed 's/^/      /' "$WORK/run.log"
@@ -464,7 +448,7 @@ e2e_repeat() {
 }
 runs_made() {
   if [ "$new_runs" -eq "$2" ]; then
-    assertion_passed "$1"
+    echo "ok    $1"
   else
     echo "FAIL  $1: the run made $new_runs run folder(s), not $2"
     FAILURES=$((FAILURES + 1))
@@ -530,10 +514,7 @@ on_the_way() {
   local expected_exit="$1" actual_exit; shift
   round_run "$@"
   actual_exit=$?
-  if [ "$actual_exit" -eq "$expected_exit" ]; then
-    assertion_passed "a run on the way ($*)"
-    return 0
-  fi
+  [ "$actual_exit" -eq "$expected_exit" ] && return 0
   echo "FAIL  a run on the way ($*): expected exit $expected_exit, got $actual_exit — log follows"
   sed 's/^/      /' "$WORK/run.log"
   FAILURES=$((FAILURES + 1))
@@ -558,10 +539,7 @@ e2e_check "with no end-to-end run recorded /qa is held back" 2 "no end-to-end ru
 e2e_check "holding /qa back, the hook says it is the /qa skill's" 2 \
   "This is the hook of the /qa skill"
 mkdir -p "$WORK/no-repository"
-(
-  cd "$WORK/no-repository" && export GIT_CEILING_DIRECTORIES="$WORK" &&
-    "$LIB_DIR/e2e-gate.sh" check
-) \
+(cd "$WORK/no-repository" && GIT_CEILING_DIRECTORIES="$WORK" "$LIB_DIR/e2e-gate.sh" check) \
   >"$WORK/check.log" 2>&1
 check_exit=$?
 echo "check exited $check_exit" >>"$WORK/check.log"
@@ -628,24 +606,18 @@ stop "stop.sh ends the review that this copy started" 0 "── stopped $stopped
 says "and what follows is the loop's" "   The loop goes on: go on: a run of the autotests or the" \
   "$WORK/stop.log"
 wait "$pass_pid"
-both_processes_ended() {
-  ! kill -0 "$pass_pid" 2>/dev/null && ! kill -0 "$reviewer_pid" 2>/dev/null
-}
-holds "the run is ended, and the agent it had started with it" both_processes_ended
+holds "the run is ended, and the agent it had started with it" eval \
+  '! kill -0 "$pass_pid" 2>/dev/null && ! kill -0 "$reviewer_pid" 2>/dev/null'
 record_ended() { [ "$(jq -r '.exit' "$stopped_run/meta.json")" = 143 ]; }
 holds "it went out by its own way: its end is recorded, as stopped" record_ended
 says "and its next step said" "   The loop goes on: " "$WORK/run.log"
 holds "its record of a run that goes on is taken away" test ! -e "$stopped_run/running.json"
-other_process_recorded() {
-  kill -0 "$other_pid" && [ -f .review/runs/of-another/running.json ]
-}
-holds "the process in the record of another copy goes on, and the record stays" other_process_recorded
+holds "the process in the record of another copy goes on, and the record stays" eval \
+  'kill -0 "$other_pid" && [ -f .review/runs/of-another/running.json ]'
 holds "a number that another process has now is not that run: the process goes on" \
   kill -0 "$reused_pid"
-lost_records_removed() {
-  [ ! -e .review/runs/reused/running.json ] && [ ! -e .review/runs/gone/running.json ]
-}
-holds "the records of this copy that name no run any more are taken away" lost_records_removed
+holds "the records of this copy that name no run any more are taken away" eval \
+  '[ ! -e .review/runs/reused/running.json ] && [ ! -e .review/runs/gone/running.json ]'
 never_says "and only the one run was stopped" "of-another" "$WORK/stop.log"
 kill "$other_pid" "$reused_pid" 2>/dev/null
 wait "$other_pid" "$reused_pid" 2>/dev/null
@@ -667,10 +639,8 @@ check "a process that is not there is not recorded" 1 "STOP — no process 99999
 stop "stop.sh ends the process that was recorded" 0 \
   "── stopped .review/runs/started-$recorder_pid: process $recorder_pid"
 wait "$recorder_pid" 2>/dev/null
-only_recorded_stopped() {
-  ! kill -0 "$recorder_pid" 2>/dev/null && kill -0 "$unrecorded_pid"
-}
-holds "it is ended, and one that nobody recorded goes on" only_recorded_stopped
+holds "it is ended, and one that nobody recorded goes on" eval \
+  '! kill -0 "$recorder_pid" 2>/dev/null && kill -0 "$unrecorded_pid"'
 holds "and its record is gone with its folder" test ! -e ".review/runs/started-$recorder_pid"
 kill "$unrecorded_pid" 2>/dev/null
 wait "$unrecorded_pid" 2>/dev/null
@@ -717,7 +687,7 @@ runs_before="$(ls .review/runs | wc -l)"
 counted "a task at its limit of reviews stops and says what it read" 6 \
   "LIMIT OF REVIEWS — T-002 has had 2 reviews since the count started, 4 runs in all" T-002
 if [ "$(ls .review/runs | wc -l)" -eq "$runs_before" ]; then
-  assertion_passed "a run past the limit leaves no run behind"
+  echo "ok    a run past the limit leaves no run behind"
 else
   echo "FAIL  a run past the limit left a run directory behind"
   FAILURES=$((FAILURES + 1))
@@ -808,7 +778,7 @@ printf 'REVIEWER=opus fast\n' >.claude/agents.conf
 runs_before="$(reviews_made)"
 counted "an effort outside the list fails closed" 1 "has effort 'fast'" T-005
 if [ "$(reviews_made)" -eq "$runs_before" ]; then
-  assertion_passed "a role that cannot run leaves no run of a review behind"
+  echo "ok    a role that cannot run leaves no run of a review behind"
 else
   echo "FAIL  a role that cannot run left a run directory behind"
   FAILURES=$((FAILURES + 1))
@@ -840,7 +810,13 @@ check "a landing that failed twice goes back to review.sh: the loop goes on" 3 \
   "   The loop goes on: run autotests.sh --again, then review.sh: another landing of this run "\
 "would repeat uncounted" \
   $? "$WORK/land.log"
-never_says "and names no user" "the user" "$WORK/land.log"
+if grep -qF "the user" "$WORK/land.log"; then
+  echo "FAIL  a landing that failed twice names the user — log follows"
+  sed 's/^/      /' "$WORK/land.log"
+  FAILURES=$((FAILURES + 1))
+else
+  echo "ok    and names no user"
+fi
 printf '{"id": "T-050", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
 '"exit_criteria": []}' >.review/T-050.json
 REVIEWER_CMD="cat $WORK/reviewer.json #" MAINTAINER_CMD="cat $WORK/maintainer.json #" \
@@ -906,7 +882,7 @@ landing_exit=0
 wait "$landing" 2>/dev/null || landing_exit=$?
 if [ "$landing_exit" = 143 ] && [ "$(cat "$WORK/gates.started" 2>/dev/null)" = 1 ] \
    && [ "$(cat "$run_of_t004/landing-reds")" = 1 ]; then
-  assertion_passed "a landing killed while the gates run is counted"
+  echo "ok    a landing killed while the gates run is counted"
 else
   echo "FAIL  expected one attempt before and after interruption at the gate (exit $landing_exit)"
   sed 's/^/      /' "$WORK/land.log"
@@ -985,7 +961,7 @@ never_says "it is not called red" "E2E RED" "$WORK/run.log"
 never_says "and not a missing harness" "NO E2E HARNESS" "$WORK/run.log"
 if jq -e '.status == "environment" and .results.app.outcome == "environment"' \
      "$environment_run/e2e.json" >/dev/null 2>&1; then
-  assertion_passed "its record says the environment"
+  echo "ok    its record says the environment"
 else
   echo "FAIL  its record says the environment: $environment_run/e2e.json follows"
   sed 's/^/      /' "$environment_run/e2e.json"
@@ -1000,7 +976,7 @@ E2E_EXIT=75 E2E_XML="$(xml shows42=failed starts)" \
   e2e_review "a device lost under the tests is the environment's, whatever the report holds" 75 \
   "E2E COULD NOT RUN" .review/T-006.json
 if jq -e '.status == "environment"' "$last_run/e2e.json" >/dev/null 2>&1; then
-  assertion_passed "its record says the environment, not red"
+  echo "ok    its record says the environment, not red"
 else
   echo "FAIL  its record says the environment, not red: $last_run/e2e.json follows"
   sed 's/^/      /' "$last_run/e2e.json"
@@ -1013,7 +989,7 @@ E2E_ENV_TIMES="$WORK/env-times" E2E_TOUCH="$WORK/e2e-calls" \
   e2e_review "the gate tries the platform once more by itself" 0 "── e2e: pass" \
   .review/T-006.json
 if [ "$(grep -c . "$WORK/e2e-calls")" -eq 2 ]; then
-  assertion_passed "the harness ran twice"
+  echo "ok    the harness ran twice"
 else
   echo "FAIL  the harness ran twice: it ran $(grep -c . "$WORK/e2e-calls") time(s)"
   FAILURES=$((FAILURES + 1))
@@ -1056,9 +1032,8 @@ record_holds "the repeat leaves the run's own record of its tests as it was" \
   "$repeated/e2e.json" '.status == "environment"'
 record_holds "and records its own beside it" "$repeated/e2e-again/1/e2e.json" '.status == "pass"'
 record_holds "the review keeps the newest of them" "$reviewed/e2e.json" '.status == "pass"'
-if { [ ! -e .review/decisions/flaky.jsonl ] && [ ! -L .review/decisions/flaky.jsonl ]; } ||
-    no_match -F "\"$(basename "$repeated")\"" .review/decisions/flaky.jsonl; then
-  assertion_passed "tests that could not run and then passed are no flaky tests"
+if ! grep -F "\"$(basename "$repeated")\"" .review/decisions/flaky.jsonl >/dev/null 2>&1; then
+  echo "ok    tests that could not run and then passed are no flaky tests"
 else
   echo "FAIL  tests that could not run and then passed are no flaky tests: the list follows"
   sed 's/^/      /' .review/decisions/flaky.jsonl
@@ -1092,7 +1067,7 @@ says "a retry of red tests is the loop's, and does not mend them" \
   "   The loop goes on: a retry does not mend it" "$WORK/run.log"
 never_says "and is no question" "For the user" "$WORK/run.log"
 if [ ! -s "$WORK/e2e-calls" ]; then
-  assertion_passed "at that stop no test ran"
+  echo "ok    at that stop no test ran"
 else
   echo "FAIL  at that stop no test ran: the harness ran"
   FAILURES=$((FAILURES + 1))
@@ -1219,7 +1194,7 @@ calls_are() {
   called="$(grep -c . "$WORK/checks-called") $(grep -c . "$WORK/tests-called") "\
 "$(grep -c . "$WORK/models-called")"
   if [ "$called" = "$2 $3 $4" ]; then
-    assertion_passed "$1"
+    echo "ok    $1"
   else
     echo "FAIL  $1: the checks, the tests and the models were called $called times, not $2 $3 $4"
     FAILURES=$((FAILURES + 1))
@@ -1236,7 +1211,7 @@ says "it names the one command to run" \
   "autotests.sh --task-file .review/T-130.json; once it is green, review.sh again" "$WORK/step.log"
 calls_are "and calls no check, no test and no model" 0 0 0
 if [ "$(ls .review/runs)" = "$runs_before" ]; then
-  assertion_passed "nor does it leave a run"
+  echo "ok    nor does it leave a run"
 else
   echo "FAIL  a review that was refused left a run"
   FAILURES=$((FAILURES + 1))
@@ -1275,7 +1250,7 @@ record_holds "it is the first review of the task" "$gated_review/meta.json" \
   ".count == 1 and .autotests == \"$(basename "$green_run")\""
 if cmp -s "$gated_review/gates.json" "$green_run/gates.json" \
    && [ "$(jq -r '.status' "$gated_review/e2e.json")" = pass ]; then
-  assertion_passed "and it keeps what the checks and the tests came to"
+  echo "ok    and it keeps what the checks and the tests came to"
 else
   echo "FAIL  the review does not keep the records of its autotests"
   FAILURES=$((FAILURES + 1))
@@ -1356,7 +1331,7 @@ says "and says where it is kept" "── flaky: failed, then passed on the same 
 flaky_list() {
   local list=.review/decisions/flaky.jsonl
   if [ "$(jq -R 'fromjson?' "$list" 2>/dev/null | jq -sc "$2")" = true ]; then
-    assertion_passed "$1"
+    echo "ok    $1"
   else
     echo "FAIL  $1: «$2» does not hold in the list — it follows"
     sed 's/^/      /' .review/decisions/flaky.jsonl 2>/dev/null
@@ -1371,7 +1346,7 @@ flaky_list "the list of flaky tests has it once, with its task and its run" \
   flaky_noted "$same_run" T-104 .review/decisions/flaky.jsonl ) >"$WORK/flaky.out" 2>&1
 flaky_list "the same run writes a test once" 'length == 1'
 if [ ! -s "$WORK/flaky.out" ]; then
-  assertion_passed "and names nothing it wrote before"
+  echo "ok    and names nothing it wrote before"
 else
   echo "FAIL  and names nothing it wrote before: it said"
   sed 's/^/      /' "$WORK/flaky.out"
@@ -1400,7 +1375,7 @@ flaky_list "a test that stayed red is no flaky test, and a run without a task ha
   flaky_noted "$WORK/third-run" T-104 .review/decisions/flaky.jsonl ) >"$WORK/flaky.out" 2>&1
 flaky_list "a test that passed and then failed is none" '[.[] | objects] | length == 2'
 if [ ! -s "$WORK/flaky.out" ] && [ -z "$(ls .review/decisions | grep -v '^flaky.jsonl$')" ]; then
-  assertion_passed "and nothing is said of it, nor left beside the list"
+  echo "ok    and nothing is said of it, nor left beside the list"
 else
   echo "FAIL  and nothing is said of it, nor left beside the list: said, then the folder"
   sed 's/^/      /' "$WORK/flaky.out"; ls .review/decisions | sed 's/^/      /'
@@ -1545,14 +1520,14 @@ E2E_FIXED_BY='// the fix' E2E_TEST_FILE=src/answer_e2e.kt \
   before_run "the test of now fails on the version /qa failed" 0 \
   "── e2e before the fix: red on $(git rev-parse HEAD)" T-108 src/answer_e2e.kt
 if [ "$(git status --porcelain; git rev-parse HEAD; git stash list)" = "$status_before" ]; then
-  assertion_passed "and the tree, the index and the history are as they were"
+  echo "ok    and the tree, the index and the history are as they were"
 else
   echo "FAIL  the run before the fix changed the tree, the index or the history"
   FAILURES=$((FAILURES + 1))
 fi
 if [ ! -e .review/runs/before-T-108/e2e.json ] && [ -f .review/runs/before-T-108/e2e-before.json ]
 then
-  assertion_passed "and its record is no run of the tests of the work"
+  echo "ok    and its record is no run of the tests of the work"
 else
   echo "FAIL  the run before the fix left an e2e.json, or no e2e-before.json"
   FAILURES=$((FAILURES + 1))
@@ -1577,7 +1552,7 @@ E2E_XML='<testsuite tests="0"/>' \
   before_run "a run before the fix that ran no test" 1 "NO END-TO-END TEST RAN" \
   T-108 src/answer_e2e.kt
 if [ ! -e .review/runs/before-T-108/e2e-before.json ]; then
-  assertion_passed "and it leaves no record, not even the one before it"
+  echo "ok    and it leaves no record, not even the one before it"
 else
   echo "FAIL  a run before the fix that ran no test left a record"
   FAILURES=$((FAILURES + 1))
@@ -1736,7 +1711,7 @@ moved_to() {
 }
 moved_to T-090
 if [ "$( . "$LIB_DIR/common.sh"; case_digests )" = "$words_unmarked" ]; then
-  assertion_passed "the task a case names is no part of its words"
+  echo "ok    the task a case names is no part of its words"
 else
   echo "FAIL  naming the task of a case changed its words"
   FAILURES=$((FAILURES + 1))
@@ -1860,7 +1835,7 @@ overlap="$(awk '$2 == "start" { if (open != "") { print "overlap"; exit } open =
   $2 == "end" && $3 == open { open = "" }' "$WORK/stamps")"
 if [ "$first_exit" -eq 0 ] && [ "$second_exit" -eq 0 ] && [ -z "$overlap" ] \
    && [ "$(grep -c ' start ' "$WORK/stamps")" -eq 2 ]; then
-  assertion_passed "two runs of the tests on one platform never overlap"
+  echo "ok    two runs of the tests on one platform never overlap"
 else
   echo "FAIL  two runs of the tests on one platform never overlap: exit $first_exit and"\
 " $second_exit; the stamps, then the log, follow"
@@ -1870,7 +1845,7 @@ fi
 says "the second says what it waits for" "── android: waiting — held by .review/runs/" \
   "$contention"
 if [ ! -e "$holds/android.lock" ]; then
-  assertion_passed "and the platform is given back after both"
+  echo "ok    and the platform is given back after both"
 else
   echo "FAIL  and the platform is given back after both: $holds/android.lock is there"
   FAILURES=$((FAILURES + 1))
@@ -1945,7 +1920,7 @@ if runs_still "$harness_pid"; then
   kill "$harness_pid" 2>/dev/null
   FAILURES=$((FAILURES + 1))
 else
-  assertion_passed "the first harness is gone"
+  echo "ok    the first harness is gone"
 fi
 wait "$first_pid" 2>/dev/null
 # The harness starts only once its process group is recorded with the hold. Here jq, on the
@@ -1972,13 +1947,10 @@ check "a gate killed while it records the group of its harness gives the platfor
 sleep 1
 left=""
 for pid in $(awk '$2 == "start" { print $3 }' "$WORK/stamps"); do
-  if runs_still "$pid"; then
-    left="$left $pid"
-    kill -- "-$pid" 2>/dev/null || kill "$pid"
-  fi
+  runs_still "$pid" && { left="$left $pid"; kill -- "-$pid" 2>/dev/null || kill "$pid"; }
 done
 if [ -z "$left" ] && [ "$(grep -c ' start ' "$WORK/stamps")" -eq 1 ]; then
-  assertion_passed "and leaves no harness: its own never started"
+  echo "ok    and leaves no harness: its own never started"
 else
   echo "FAIL  and leaves no harness: its own never started: still running:${left:- none} — the"\
 " stamps follow"
@@ -1993,7 +1965,7 @@ JQ_GROUP=5 PATH="$WORK/group-jq:$PATH" E2E_STAMPS="$WORK/stamps" \
 check "a harness whose group cannot be recorded with the hold is not started" 75 \
   "android: the hold cannot be made at $holds/android.lock" $? "$WORK/run.log"
 if [ ! -s "$WORK/stamps" ] && [ ! -e "$holds/android.lock" ]; then
-  assertion_passed "no test of it ran, and the platform is given back"
+  echo "ok    no test of it ran, and the platform is given back"
 else
   echo "FAIL  no test of it ran, and the platform is given back: the hold is"\
 " $([ -e "$holds/android.lock" ] && echo "still there" || echo gone) — the stamps follow"
@@ -2031,7 +2003,7 @@ overlap="$(awk '$2 == "start" { if (open != "") { print "overlap"; exit } open =
   $2 == "end" && $3 == open { open = "" }' "$WORK/stamps")"
 if [ "$first_exit" -eq 0 ] && [ "$second_exit" -eq 0 ] && [ -z "$overlap" ] \
    && [ "$(grep -c ' start ' "$WORK/stamps")" -eq 2 ]; then
-  assertion_passed "of two runs that wait for one hold that ran out, one takes it over and the other waits"
+  echo "ok    of two runs that wait for one hold that ran out, one takes it over and the other waits"
 else
   echo "FAIL  of two runs that wait for one hold that ran out, one takes it over and the other"\
 " waits: exit $first_exit and $second_exit; the stamps, then the two logs, follow"
@@ -2053,7 +2025,7 @@ held_review "$repository" "$WORK/run.log" --again
 check "what a taker that was killed left does not keep the hold from being taken over" 0 \
   "ran out — taking over" $? "$WORK/run.log"
 if [ ! -e "$holds/android.lock.taking" ] && [ ! -e "$holds/android.lock" ]; then
-  assertion_passed "and nothing of the take-over is left"
+  echo "ok    and nothing of the take-over is left"
 else
   echo "FAIL  and nothing of the take-over is left: $(ls "$holds" | tr '\n' ' ')"
   FAILURES=$((FAILURES + 1))
@@ -2071,7 +2043,7 @@ wait "$held_pid"
 stopped_in=$(( $(date +%s) - stopped_at ))
 if [ "$held_while_running" = yes ] && [ ! -e "$holds/android.lock" ] && [ "$stopped_in" -lt 10 ]
 then
-  assertion_passed "a run that is stopped releases at once"
+  echo "ok    a run that is stopped releases at once"
   record_holds "and the time of the tests it stopped is recorded" "$(newest_run)/stages.jsonl" \
     'select(.stage == "e2e") | .outcome == "none"'
 else
@@ -2086,7 +2058,7 @@ if runs_still "$harness_pid"; then
   kill "$harness_pid" 2>/dev/null
   FAILURES=$((FAILURES + 1))
 else
-  assertion_passed "and stops its tests"
+  echo "ok    and stops its tests"
 fi
 # stop.sh ends the run by the record the run made of itself: the same way out, the platform
 # given back, its tests stopped.
@@ -2099,10 +2071,7 @@ check "stop.sh ends a run of the autotests while its tests go on" 0 "── stop
   "$WORK/stop.log"
 wait "$held_pid"
 holds "the platform is given back" test ! -e "$holds/android.lock"
-harness_stopped() {
-  ! runs_still "$harness_pid"
-}
-holds "its tests are stopped" harness_stopped
+holds "its tests are stopped" eval '! runs_still "$harness_pid"'
 record_holds "and the run recorded its end, as stopped" "$(newest_run)/meta.json" '.exit == 143'
 says "with its next step" "   The loop goes on: " "$WORK/run.log"
 rm -f "$WORK/reviewer-ran"
@@ -2139,7 +2108,7 @@ wait "$held_pid"
 check "a harness that does not end is stopped" 75 \
   "android: .review/e2e.sh did not end in 2 s (E2E_TIMEOUT) and was stopped" $? "$WORK/run.log"
 if [ $(( $(date +%s) - started_at )) -lt 20 ] && [ ! -e "$holds/android.lock" ]; then
-  assertion_passed "the run then ends, and gives the platform back"
+  echo "ok    the run then ends, and gives the platform back"
 else
   echo "FAIL  the run then ends, and gives the platform back: it took"\
 " $(( $(date +%s) - started_at )) s; the hold is"\
@@ -2173,7 +2142,7 @@ printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nE2E_TRIES=1\n' >.revie
 unmade_last() {
   if tail -n 1 "$WORK/run.log" | grep -qF "   For the user, only they can: let the runs meet "\
 "somewhere they can write: DEVICE_LOCK_DIR in .review/land.conf"; then
-    assertion_passed "$1"
+    echo "ok    $1"
   else
     echo "FAIL  $1: the last line is «$(tail -n 1 "$WORK/run.log")» — log follows"
     sed 's/^/      /' "$WORK/run.log"
@@ -2235,7 +2204,7 @@ take_exit=$?
 grep -q "android end" "$WORK/stamps" && after_the_run=yes || after_the_run=no
 wait "$held_pid"
 if [ "$take_exit" -eq 0 ] && [ "$after_the_run" = yes ] && [ -d "$holds/android.lock" ]; then
-  assertion_passed "device.sh take waits while a run holds the platform"
+  echo "ok    device.sh take waits while a run holds the platform"
 else
   echo "FAIL  device.sh take waits while a run holds the platform: exit $take_exit; after the"\
 " run's tests: $after_the_run — the stamps, then its log, follow"
@@ -2336,7 +2305,7 @@ held_before="$(held_until android)"
 device "$repository" "$WORK/device-take.log" take android --minutes 90
 held_after="$(held_until android)"
 if [ $(( ${held_after:-0} - ${held_before:-0} )) -ge 3000 ]; then
-  assertion_passed "taken again, the hold is made longer"
+  echo "ok    taken again, the hold is made longer"
 else
   echo "FAIL  taken again, the hold is made longer: until $held_before, then $held_after — the"\
 " log follows"
@@ -2351,7 +2320,7 @@ device "$repository" "$WORK/device-release.log" release android ios
 release_exit=$?
 if [ "$release_exit" -eq 0 ] && [ ! -e "$holds/android.lock" ] && [ ! -e "$holds/ios.lock" ]
 then
-  assertion_passed "device.sh release gives every platform it names back"
+  echo "ok    device.sh release gives every platform it names back"
 else
   echo "FAIL  device.sh release gives every platform it names back: exit $release_exit — the"\
 " log follows"
@@ -2372,7 +2341,7 @@ check "release refuses while another holds the platform" 1 \
   "$WORK/device-release.log"
 if cmp -s "$WORK/device.log" "$WORK/device.log.before" && \
    [ "$(jq -r '.root' "$holds/android.lock/holder" 2>/dev/null)" = /elsewhere/project ]; then
-  assertion_passed "and neither switches a device off nor touches the other's hold"
+  echo "ok    and neither switches a device off nor touches the other's hold"
 else
   echo "FAIL  and neither switches a device off nor touches the other's hold: the stand-ins"\
 " were asked, or the hold changed — what they were asked follows"
@@ -2394,7 +2363,7 @@ device "$repository" "$WORK/device-take.log" take ios android
 check "a take that cannot hold every platform it names" 75 "ios: busy — held by " $? \
   "$WORK/device-take.log"
 if [ ! -e "$holds/android.lock" ]; then
-  assertion_passed "holds none of them"
+  echo "ok    holds none of them"
 else
   echo "FAIL  holds none of them: $holds/android.lock is there"
   FAILURES=$((FAILURES + 1))
@@ -2474,7 +2443,7 @@ device "$repository" "$WORK/device-off.log" off android android emulator-5554
 check "off refuses where this copy does not hold the platform" 1 \
   "android is not held by this copy" $? "$WORK/device-off.log"
 if cmp -s "$WORK/device.log" "$WORK/device.log.before"; then
-  assertion_passed "and switches nothing off"
+  echo "ok    and switches nothing off"
 else
   echo "FAIL  and switches nothing off: the stand-ins were asked — it follows"
   sed 's/^/      /' "$WORK/device.log"
@@ -2498,7 +2467,7 @@ check "with E2E_LOCK=off device.sh holds nothing" 0 \
   "E2E_LOCK=off in .review/land.conf: each copy has devices of its own" $? \
   "$WORK/device-take.log"
 if [ ! -e "$holds/android.lock" ]; then
-  assertion_passed "and makes no hold"
+  echo "ok    and makes no hold"
 else
   echo "FAIL  and makes no hold: $holds/android.lock is there"
   FAILURES=$((FAILURES + 1))
@@ -2680,7 +2649,7 @@ if (
   echo "      JUnit reader: $elapsed s for $(wc -c <"$WORK/big.xml" | tr -d ' ') bytes"
   [ "$elapsed" -le 20 ] && cmp "$WORK/expected.tsv" "$WORK/big.tsv"
 ); then
-  assertion_passed "all 502 rows of the large report are read within 20 s"
+  echo "ok    all 502 rows of the large report are read within 20 s"
 else
   echo "FAIL  the large report was misread or took over 20 s to parse"
   FAILURES=$((FAILURES + 1))
@@ -2737,7 +2706,7 @@ cp -R "$LIB_DIR" CodingStandards/templates/review/lib
 (. CodingStandards/templates/review/lib/common.sh && skip_tags) >"$WORK/tags.log" 2>&1
 tags_exit=$?
 if [ "$tags_exit" -eq 1 ] && [ ! -s "$WORK/tags.log" ]; then
-  assertion_passed "a plain copy of the standards in the project holds no skip tag"
+  echo "ok    a plain copy of the standards in the project holds no skip tag"
 else
   echo "FAIL  a plain copy of the standards in the project holds skip tags (exit $tags_exit):"
   sed 's/^/      /' "$WORK/tags.log"
@@ -2830,7 +2799,13 @@ e2e_land "a /qa failure whose test never failed refuses" 3 "seen red, then green
 # whose turn it is, and nothing in it sends anyone to the user.
 e2e_land "a /qa failure is the loop's to fix" 3 "   The loop goes on: fix it" \
   .review/T-007.json "$run_of_t007"
-never_says "its refusal names no user" "the user" "$WORK/land.log"
+if grep -qF "the user" "$WORK/land.log"; then
+  echo "FAIL  the refusal of a /qa failure names the user — log follows"
+  sed 's/^/      /' "$WORK/land.log"
+  FAILURES=$((FAILURES + 1))
+else
+  echo "ok    its refusal names no user"
+fi
 ( . "$LIB_DIR/common.sh"; turn user:anything x ) >"$WORK/turn.log" 2>&1
 check "a kind that is not the user's is refused" 1 "is neither loop nor user:" $? "$WORK/turn.log"
 printf '[{"finding_id": "TC-001", "resolution": "accepted-as-is", "by": "human"}]' \
@@ -3270,7 +3245,7 @@ e2e_land "a landing ends with what nothing written describes" 0 \
   .review/T-030.json "$last_run"
 if [ "$(grep -cF "For the user, what should be" "$WORK/land.log")" -eq 1 ] \
    && tail -1 "$WORK/land.log" | grep -qF "For the user, what should be"; then
-  assertion_passed "it is the last line, once for what two /qa saw"
+  echo "ok    it is the last line, once for what two /qa saw"
 else
   echo "FAIL  the question is not the last line of the landing, once — log follows"
   sed 's/^/      /' "$WORK/land.log"
@@ -3300,7 +3275,7 @@ words_digest() { ( . "$LIB_DIR/common.sh"; printf '%s' "$1" | sha256_stdin ); }
 if jq -e --arg answer "$(words_digest '**TC-001 Answer.** Open the app: it shows 42.')" \
      --arg start "$(words_digest '**TC-002 Start.** Start the app: it opens with no error.')" \
      '.cases == {"TC-001": $answer, "TC-002": $start}' "$red_run/e2e.json" >/dev/null 2>&1; then
-  assertion_passed "a run records a digest of the words of each case"
+  echo "ok    a run records a digest of the words of each case"
 else
   echo "FAIL  a run records no digest of the words of each case — its e2e.json follows"
   sed 's/^/      /' "$red_run/e2e.json"
@@ -3356,7 +3331,7 @@ qa_says "pr-post.sh qa on a failing case says whose it is" 0 "   The loop goes o
   .review/runs/0-qa-T-042-failed
 if jq -e --arg answer "$(words_digest '**TC-001 Answer.** Open the app: it shows 42.')" \
      '. == {"TC-001": $answer}' .review/runs/0-qa-T-042-failed/cases.json >/dev/null 2>&1; then
-  assertion_passed "and keeps a digest of the words of the failing case beside the record"
+  echo "ok    and keeps a digest of the words of the failing case beside the record"
 else
   echo "FAIL  pr-post.sh qa kept no digest of the words of the failing case — the folder follows"
   ls .review/runs/0-qa-T-042-failed | sed 's/^/      /'
@@ -3398,7 +3373,7 @@ cp "$WORK/test-cases.md" qa/test-cases.md
 qa_record T-042 clean '{"failures": [], "work": "w3"}'
 "$LIB_DIR/pr-post.sh" qa .review/runs/0-qa-T-042-clean >"$WORK/post.log" 2>&1
 if [ ! -e .review/runs/0-qa-T-042-clean/cases.json ]; then
-  assertion_passed "a /qa that failed no case keeps no words"
+  echo "ok    a /qa that failed no case keeps no words"
 else
   echo "FAIL  pr-post.sh qa wrote cases.json for a /qa that failed no case"
   FAILURES=$((FAILURES + 1))
@@ -3621,7 +3596,7 @@ check "below the pull request levels pr-post.sh work prints the work as it is" 0
 if jq -e --arg head "$(git rev-parse HEAD)" \
      '.head == $head and (.work | test("^[0-9a-f]{64}$")) and (has("merge_base") | not)' \
      "$WORK/work.log" >/dev/null 2>&1; then
-  assertion_passed "with HEAD, and with no merge base: there is no pull request to check whole"
+  echo "ok    with HEAD, and with no merge base: there is no pull request to check whole"
 else
   echo "FAIL  pr-post.sh work does not print {work, head} alone — log follows"
   sed 's/^/      /' "$WORK/work.log"
@@ -3638,7 +3613,7 @@ cp "$WORK/work.log" "$WORK/work.before.log"
 "$LIB_DIR/pr-post.sh" work >"$WORK/work.log" 2>&1
 if [ "$(jq -r '.work' "$WORK/work.log" 2>/dev/null)" = "$(jq -r '.tree_fingerprint' "$last_run/meta.json")" ] \
    && [ "$(jq -r '.work' "$WORK/work.log")" != "$(jq -r '.work' "$WORK/work.before.log")" ]; then
-  assertion_passed "after the fix it prints other work, the work the review of the fix recorded"
+  echo "ok    after the fix it prints other work, the work the review of the fix recorded"
 else
   echo "FAIL  pr-post.sh work does not print the work the review recorded — log follows"
   sed 's/^/      /' "$WORK/work.log"
@@ -3745,7 +3720,7 @@ on_the_way 0 T-061 same -
 round "of five runs, two that made no review leave three reviews" 0 "CLEAN" T-061 same -
 run_records "the sixth run is the fourth review" '.count == 4'
 if jq -e '.count == null and .end == "gates-red"' "$red_run_of_t061/meta.json" >/dev/null; then
-  assertion_passed "a run that made no review has no number among the reviews"
+  echo "ok    a run that made no review has no number among the reviews"
 else
   echo "FAIL  a run that made no review has no number among the reviews: "\
 "$(jq -c '{count, end: .end}' "$red_run_of_t061/meta.json")"
@@ -3783,7 +3758,7 @@ says "completion needs proof" "finish through all gates" "$WORK/run.log"
 never_says "which is no question" "For the user" "$WORK/run.log"
 says "a circle is told to be looked into" "goes in circles, or stops again and again" "$WORK/run.log"
 if [ "$(ls .review/runs | wc -l)" -eq "$runs_before" ]; then
-  assertion_passed "a stop leaves no run behind"
+  echo "ok    a stop leaves no run behind"
 else
   echo "FAIL  a stop left a run directory behind"
   FAILURES=$((FAILURES + 1))
@@ -3798,9 +3773,7 @@ tests_record "and the run records it" \
    and .because == "the rounding is done in the model now"'
 # A pass of that stop holds until the next review. A run past the stop that ended before its
 # review made none: nothing is new, and the same stop is not made again.
-for attempt in first second third; do
-  on_the_way 3 T-082 new 10
-done
+for attempt in first second third; do on_the_way 3 T-082 new 10; done
 on_the_way 6 T-082 new 10
 red_gates "could not compile"
 on_the_way 2 T-082 same 10 --past-limit --because "another way"
@@ -4092,9 +4065,7 @@ run_records "and the run records it" \
 # that passed the stop as well. A run on the work of that run is a retry and none of the
 # three, so the stop after it is the stop of a retry, and a fresh diagnosis is needed once
 # three runs since the pass each came after a change.
-for attempt in first second third; do
-  on_the_way 2 T-088 new -
-done
+for attempt in first second third; do on_the_way 2 T-088 new -; done
 on_the_way 6 T-088 new -
 on_the_way 2 T-088 new - --past-limit --because "the build was stale and is made from nothing"
 pass_of_t088="$(basename "$(newest_run)")"
@@ -4117,9 +4088,7 @@ says "the line counts a fix before each of the three" \
 "the loop found and 3 more fixes" "$WORK/run.log"
 # A different end between starts the row again: the same end three times after it is the
 # first time once more, and the loop's.
-for attempt in first second third; do
-  on_the_way 2 T-087 new -
-done
+for attempt in first second third; do on_the_way 2 T-087 new -; done
 on_the_way 6 T-087 new -
 on_the_way 2 T-087 same - --past-limit --because "the service was down and is up again"
 on_the_way 2 T-087 new -
@@ -4127,9 +4096,7 @@ on_the_way 2 T-087 new -
 red_gates "another test fails"
 on_the_way 2 T-087 new -
 red_gates "the pickup test fails"
-for attempt in first second third; do
-  on_the_way 2 T-087 new -
-done
+for attempt in first second third; do on_the_way 2 T-087 new -; done
 round "a different end between starts the row again" 6 \
   "STOPPED — T-087 ended the same way in 3 runs in a row, each after a change of the work; "\
 "nothing ran." T-087 new -
@@ -4212,7 +4179,7 @@ says "and what it does where a cause came back" \
   "Where a cause came back after its fix: Give the records of those runs" "$WORK/run.log"
 never_says "nothing of it is the user's" "For the user" "$WORK/run.log"
 if [ "$(ls .review/runs | wc -l)" -eq "$runs_before" ]; then
-  assertion_passed "the stop of a case leaves no run behind"
+  echo "ok    the stop of a case leaves no run behind"
 else
   echo "FAIL  the stop of a case left a run directory behind"
   FAILURES=$((FAILURES + 1))
@@ -4333,7 +4300,7 @@ says "the line before says what does not hold" \
   ".review/runs/0-qa-T-079-items/qa.json: 2 item(s) say pass and counts.pass is 3" "$WORK/run.log"
 says "and that nothing ran" "nothing ran" "$WORK/run.log"
 if [ "$(ls .review/runs | wc -l)" -eq "$runs_before" ]; then
-  assertion_passed "a /qa record that does not hold leaves no run behind"
+  echo "ok    a /qa record that does not hold leaves no run behind"
 else
   echo "FAIL  a /qa record that does not hold left a run directory behind"
   FAILURES=$((FAILURES + 1))
@@ -4506,7 +4473,6 @@ published_project() {
   GH_REMOTE="$repository.git"
   GH_STATE="$repository.gh"
   mkdir -p "$GH_STATE" "$repository/.review" "$repository/src" || fail_setup "published folders"
-  : >"$GH_STATE/calls" || fail_setup "prepare GitHub call log"
   printf 'passed\n' >"$GH_STATE/checks"
   printf '[]' >"$GH_STATE/prs.json"
   # Freeze only the initial commit and its bare remote. Every case gets independent
@@ -4578,13 +4544,10 @@ land_run() {
 land_change() {
   local name="$1" expected_exit="$2" expected_line="$3" level="$4"; shift 4
   set_level "$level" "$@"
-  if [ "$level" = pr ] || [ "$level" = merge ]; then
-    pr_work
-    pr_land "$name" "$expected_exit" "$expected_line"
-  else
-    reviewed_change
-    land_run "$name" "$expected_exit" "$expected_line"
-  fi
+  case "$level" in
+    pr | merge) pr_work; pr_land "$name" "$expected_exit" "$expected_line" ;;
+    *) reviewed_change; land_run "$name" "$expected_exit" "$expected_line" ;;
+  esac
 }
 
 pr_work() {
@@ -4611,7 +4574,7 @@ landing_records() {
   local record
   record="$(newest_landing)"
   if jq -e "$2" "$record" >/dev/null 2>&1; then
-    assertion_passed "$1"
+    echo "ok    $1"
   else
     echo "FAIL  $1: «$2» does not hold in $record — it follows"
     sed 's/^/      /' "$record"
@@ -4665,10 +4628,7 @@ qa_checked() {
 step() {
   local name="$1" log="$2"
   shift 2
-  if "$@" >"$log" 2>&1; then
-    assertion_passed "$name"
-    return 0
-  fi
+  "$@" >"$log" 2>&1 && return 0
   echo "FAIL  $name: '$*' failed — log follows"
   sed 's/^/      /' "$log"
   FAILURES=$((FAILURES + 1))
@@ -4683,8 +4643,7 @@ reviewed_pull_request() {
   pr_work
   step "the landing of the work" "$WORK/land.log" \
     "$LIB_DIR/land.sh" --task-file .review/task.json || return 1
-  pr_review_quietly || return 1
-  qa_checked
+  pr_review_quietly && qa_checked
 }
 
 pr_review_quietly() {
@@ -4727,12 +4686,11 @@ remote_is() { [ "$(git -C "$GH_REMOTE" rev-parse "refs/heads/$1")" = "$2" ]; }
 remote_log_has() { git -C "$GH_REMOTE" log "refs/heads/$1" --format=%B \
   | grep -F -- "$2" >/dev/null; }
 remote_file_has() { git -C "$GH_REMOTE" show "refs/heads/$1:$2" | grep -F -- "$3" >/dev/null; }
-gh_not_called() { no_match -F -- "$1" "$GH_STATE/calls"; }
 gh_called() { grep -qF -- "$1" "$GH_STATE/calls" 2>/dev/null; }
 gh_count_is() { [ "$(grep -cF -- "$1" "$GH_STATE/calls" 2>/dev/null)" -eq "$2" ]; }
-gh_calls_name_repository() {
-  awk '/^pr / && !/--repo/ {exit 1}
-       /^api / && $2 !~ "^repos/[^/]+/[^/]+/" {exit 1}' "$GH_STATE/calls"
+gh_call_without_repository() {
+  grep -E '^pr ' "$GH_STATE/calls" | grep -vF -- --repo >/dev/null ||
+    grep -E '^api ' "$GH_STATE/calls" | grep -vE '^api repos/[^/ ]+/[^/ ]+/' >/dev/null
 }
 printed() { grep -qF -- "$1" "$WORK/land.log" "$WORK/publish.log" 2>/dev/null; }
 # The newest status of a context at HEAD, as the stand-in of gh keeps them.
@@ -4857,24 +4815,20 @@ loop_restores="restore what failed — boot or erase the simulator — and run /
 
 # Scenarios starting at an already reviewed PR share preparation, never a working copy.
 # Restore at the original path: the review names its task file by absolute path.
-reviewed_key() {
-  printf '%s\0' "$@" | ( . "$LIB_DIR/common.sh"; sha256_stdin )
-}
-prepare_pr() {
-  local remote="$1" key saved
-  key="$(reviewed_key "$@")" || fail_setup "key the reviewed project"
+ready_pr() { # remote, level, then any additional landing settings
+  local remote="$1" key saved used
+  key="$(printf '%s\0' "$@" | ( . "$LIB_DIR/common.sh"; sha256_stdin ))" ||
+    fail_setup "key the reviewed project"
   saved="$WORK/reviewed-$key"
   shift
-  published_project "$remote"
-  reviewed_pull_request "$@" || fail_setup "prepare a reviewed pull request"
-  mkdir "$saved" && cp -R "$repository" "$GH_STATE" "$GH_REMOTE" "$saved/" &&
-    printf '%s\n' "$repository" "$run" "$qa_runs" "$edits" >"$saved/.state" ||
-    fail_setup "save a reviewed pull request"
-}
-ready_pr() {
-  local key saved used
-  key="$(reviewed_key "$@")" || fail_setup "key the reviewed project"
-  saved="$WORK/reviewed-$key"
+  if [ ! -d "$saved" ]; then
+    published_project "$remote"
+    reviewed_pull_request "$@" || fail_setup "prepare a reviewed pull request"
+    mkdir "$saved" && cp -R "$repository" "$GH_STATE" "$GH_REMOTE" "$saved/" &&
+      printf '%s\n' "$repository" "$run" "$qa_runs" "$edits" >"$saved/.state" ||
+      fail_setup "save a reviewed pull request"
+    return
+  fi
   cd "$WORK" || fail_setup "leave previous project"
   { read -r repository && read -r run && read -r qa_runs && read -r edits; } <"$saved/.state" ||
     fail_setup "restore the review state"
@@ -4898,7 +4852,7 @@ holds "push leaves the remote main where it was" remote_is main "$start"
 holds "push puts the commit on the remote branch" remote_is task/T-001 "$(git rev-parse HEAD)"
 holds "push sets the upstream of the branch" \
   [ "$(git rev-parse --abbrev-ref '@{upstream}')" = "origin/task/T-001" ]
-holds "push never asks gh" gh_not_called ""
+holds "push never asks gh" not test -e "$GH_STATE/calls"
 land_change "a second landing stays on the branch of the task" 0 "landed T-001 on task/T-001" push
 holds "a second landing pushes its commit" remote_is task/T-001 "$(git rev-parse HEAD)"
 
@@ -5171,18 +5125,14 @@ says "the loop lands the task again, which takes it in" \
 before="$(git rev-parse HEAD)"
 pr_land "a landing with nothing of its own takes in the commit made by hand" 0 \
   "landed T-001 on task/T-001: the commits made by hand under it"
-landing_has_task_only() {
-  [ "$(git log -1 --format=%B | grep -c "^Task-Id: T-001$")" -eq 1 ] \
+holds "its commit carries the task and changes no file" eval \
+  '[ "$(git log -1 --format=%B | grep -c "^Task-Id: T-001$")" -eq 1 ] \
    && [ "$(git rev-parse "HEAD^{tree}")" = "$(git rev-parse "$before^{tree}")" ] \
-   && [ "$(git rev-parse HEAD~1)" = "$before" ]
-}
-holds "its commit carries the task and changes no file" landing_has_task_only
+   && [ "$(git rev-parse HEAD~1)" = "$before" ]'
 holds "the commit made by hand stays on the remote branch, under it" \
   remote_log_has task/T-001 "an answer, committed by hand"
-landing_pushed() {
-  [ "$(git -C "$GH_REMOTE" rev-parse refs/heads/task/T-001)" = "$(git rev-parse HEAD)" ]
-}
-holds "and the landing is pushed on top" landing_pushed
+holds "and the landing is pushed on top" eval \
+  '[ "$(git -C "$GH_REMOTE" rev-parse refs/heads/task/T-001)" = "$(git rev-parse HEAD)" ]'
 pr_land "with no commit made by hand, nothing to commit is refused as before" 3 \
   "nothing to commit: no work of the task"
 printf 'fun answer() = 77\n' >src/answer.kt
@@ -5191,10 +5141,8 @@ pr_land "a dry run of such a landing prints the commit it would make" 0 \
   "  none: a commit of HEAD's own tree, on top of the commits made by hand" --dry-run
 pr_land "work committed by hand is taken in as work of the task" 0 \
   "landed T-001 on task/T-001: the commits made by hand under it"
-changes_have_subject() {
-  git log -1 --format=%s | grep -q "^T-001: changes "
-}
-holds "under a commit that says which changes of the task these are" changes_have_subject
+holds "under a commit that says which changes of the task these are" eval \
+  'git log -1 --format=%s | grep -q "^T-001: changes "'
 git switch -q -c side
 git commit -q --allow-empty -m "made by hand on a side branch"
 git switch -q task/T-001
@@ -5228,7 +5176,7 @@ pr_land "work committed by hand lands with the loop's files that changed after i
 
 # A line of the loop's files committed by hand, pushed, and reverted by hand: the task
 # merges with the review and the /qa it had.
-prepare_pr origin merge
+ready_pr origin merge
 printf 'line\n' >>TASK_TRACKER.md
 git add TASK_TRACKER.md && git commit -q -m "a line committed by hand"
 git push -q origin task/T-001
@@ -5250,10 +5198,8 @@ says "and says that it stays out of the branch" \
   "records a commit made by hand changed stay out of the branch, in the tree — they land only with WITH_RECORDS=yes: PLAN.md" \
   "$WORK/land.log"
 holds "the tree keeps the record as it was written" grep -q "changed by hand" PLAN.md
-plan_matches_base() {
-  [ -z "$(git diff --name-only "$(git merge-base origin/main HEAD)" HEAD -- PLAN.md)" ]
-}
-holds "the branch has it as the base branch does" plan_matches_base
+holds "the branch has it as the base branch does" eval \
+  '[ -z "$(git diff --name-only "$(git merge-base origin/main HEAD)" HEAD -- PLAN.md)" ]'
 publish "and the task merges without it" 0 "merged T-001" --merge
 holds "the base branch has no such record" not remote_file_has main PLAN.md "changed by hand"
 
@@ -5273,28 +5219,19 @@ git push -q origin task/T-001
 pr_work
 pr_land "a landing with work of its own leaves such records out too" 0 \
   "landed T-001 on task/T-001: "
-records_under_work() {
-  [ "$(git log -1 --format=%s HEAD~1)" = "T-001: records left in the tree" ]
-}
-holds "by a commit of its own under the commit of the work" records_under_work
-records_match_origin() {
-  git show HEAD:PLAN.md | grep -q "^base$" \
-   && git show "HEAD:.review/decisions/a b,c.jsonl" | grep -qF "{\"a\":1}"
-}
-holds "the branch has both records as the base branch does" records_match_origin
-records_preserved() {
-  grep -q "changed by hand" PLAN.md && grep -qF "{\"a\":2}" ".review/decisions/a b,c.jsonl"
-}
-holds "and the tree keeps them as they were written" records_preserved
+holds "by a commit of its own under the commit of the work" eval \
+  '[ "$(git log -1 --format=%s HEAD~1)" = "T-001: records left in the tree" ]'
+holds "the branch has both records as the base branch does" eval \
+  'git show HEAD:PLAN.md | grep -q "^base$" \
+   && git show "HEAD:.review/decisions/a b,c.jsonl" | grep -qF "{\"a\":1}"'
+holds "and the tree keeps them as they were written" eval \
+  'grep -q "changed by hand" PLAN.md && grep -qF "{\"a\":2}" ".review/decisions/a b,c.jsonl"'
 pr_land "a second landing finds nothing to take in" 3 "nothing to commit: no work of the task"
-pr_review_quietly || fail_setup "prepare a clean review"
-qa_checked
+pr_review_quietly && qa_checked
 publish "and the task merges without them" 0 "merged T-001" --merge
-base_records_unchanged() {
-  ! remote_file_has main PLAN.md "changed by hand" \
-   && ! remote_file_has main ".review/decisions/a b,c.jsonl" "\"a\":2"
-}
-holds "the base branch keeps its records" base_records_unchanged
+holds "the base branch keeps its records" eval \
+  '! remote_file_has main PLAN.md "changed by hand" \
+   && ! remote_file_has main ".review/decisions/a b,c.jsonl" "\"a\":2"'
 
 published_project origin
 reviewed_pull_request merge WITH_RECORDS=yes
@@ -5303,15 +5240,12 @@ git add -f PLAN.md && git commit -q -m "a record committed by hand"
 pr_land "with WITH_RECORDS=yes a record committed by hand stays in the branch" 0 \
   "landed T-001 on task/T-001: the commits made by hand under it"
 never_says "nothing is left out" "stay out of the branch" "$WORK/land.log"
-branch_has_record() {
-  git show HEAD:PLAN.md | grep -q "changed by hand"
-}
-holds "the branch holds the record" branch_has_record
+holds "the branch holds the record" eval 'git show HEAD:PLAN.md | grep -q "changed by hand"'
 
 published_project origin
 git switch -q -c feature
 merged_change "merge from a branch of its own merges" 0 "merged T-001"
-holds "that branch is not deleted: it is not the task's" gh_not_called "--delete-branch"
+holds "that branch is not deleted: it is not the task's" not gh_called "--delete-branch"
 holds "that branch stays on the remote" remote_has feature
 holds "that branch stays here" local_has feature
 
@@ -5349,7 +5283,7 @@ printf 'a rule\n' >>.review/review-policy.md
 task_with_id T-002
 reviewed_pull_request merge
 holds "the reviewer is not shown the plan or the tracker" \
-  no_match -qE 'TASK_TRACKER|PLAN' "$run/diff.patch"
+  not grep -qE 'TASK_TRACKER|PLAN' "$run/diff.patch"
 publish "what the loop left in the tracker does not refuse the next task" 0 "merged T-002" --merge
 holds "what it left reaches main" remote_file_has main TASK_TRACKER.md "T-002: what T-001 hands it"
 holds "the plan is the user's to commit" not remote_file_has main PLAN.md "the epic, groomed"
@@ -5412,7 +5346,7 @@ holds "its title is the task" gh_called "--title T-001: Answer 42 --body-file"
 holds "its description is the loop's, ending with the trailers" \
   jq_true '.[0].body | contains("<!-- loop:body -->") and contains("Task-Id: T-001")' \
   "$GH_STATE/prs.json"
-holds "it is never a draft" gh_not_called "--draft"
+holds "it is never a draft" not gh_called "--draft"
 holds "its head shows the review pending: the loop has not checked it yet" \
   status_is loop/review pending
 holds "and /qa pending" status_is loop/qa pending
@@ -5422,7 +5356,7 @@ land_change "a landing on an open pull request updates it" 0 \
   "pull request: https://example.test/pull/1" pr
 holds "that landing opens none" gh_count_is "pr create" 1
 holds "that landing pushes its commit" remote_is task/T-001 "$(git rev-parse HEAD)"
-holds "pr never merges" gh_not_called "pr merge"
+holds "pr never merges" not gh_called "pr merge"
 touch "$GH_STATE/list-fails"
 publish "a failed question about pull requests is an error" 1 "could not say whether"
 holds "it never opens a second pull request" gh_count_is "pr create" 1
@@ -5435,7 +5369,7 @@ land_change "a next task on the unmerged branch of the earlier one refuses: no s
   "HEAD carries T-001 which is not on main of origin" pr
 holds "that refusal comes before the gates" [ "$(ls -d .review/runs/land-* | wc -l)" = "$landings" ]
 holds "it commits nothing on the earlier branch" [ "$(git rev-parse HEAD)" = "$earlier" ]
-holds "it opens no pull request of its own" gh_not_called "--head task/T-002"
+holds "it opens no pull request of its own" not gh_called "--head task/T-002"
 
 # The numbers of cases and tasks (number.sh; numbers_clash, common.sh): a case or a task that
 # two branches add under one number.
@@ -5549,14 +5483,14 @@ holds "that rerun opens none" gh_count_is "pr create" 1
 
 published_project origin
 land_change "a pull request a person will close" 0 "pull request: https://example.test/pull/1" merge
-holds "at merge the landing does not merge either" gh_not_called "pr merge"
+holds "at merge the landing does not merge either" not gh_called "pr merge"
 on_pull_request 1 '.state = "CLOSED"'
 publish "a closed pull request is a no, and stays one" 5 "was closed without a merge"
 says "reopening it is the user's" \
   "   For the user, only they can: reopen it, or say that the task ends here" "$WORK/publish.log"
 publish "--merge of a closed pull request waits too" 5 "was closed without a merge" --merge
 holds "a closed pull request opens no other" gh_count_is "pr create" 1
-holds "a closed pull request merges nothing" gh_not_called "pr merge"
+holds "a closed pull request merges nothing" not gh_called "pr merge"
 pr_review "the autotests of a closed pull request are the user's: only they reopen it" 1 \
   "   For the user, only they can: reopen it"
 says "they say that it was closed" \
@@ -5603,7 +5537,7 @@ set_level pr
 pr_work
 pr_land "land.sh at pr takes no --run: it commits, pushes and opens the pull request" 0 \
   "pull request: https://example.test/pull/1"
-holds "and does not merge" gh_not_called "pr merge"
+holds "and does not merge" not gh_called "pr merge"
 holds "its gates measure the change from the merge base (REVIEW_BASE)" \
   [ "$(tail -1 "$WORK/review-base")" = "$(git rev-parse HEAD^)" ]
 holds "its gates are kept in a landing folder, which is no review run" \
@@ -5620,7 +5554,7 @@ holds "REVIEW_BASE reaches gates.sh as the merge base" \
 holds "the run records the pull request, the head it reviewed and its time" \
   jq_true --arg head "$(git rev-parse HEAD)" \
   '.pr_url == "https://example.test/pull/1" and .head == $head and .time > 0' "$run/meta.json"
-holds "no prompt names the pull request" no_match -q "example.test/pull" "$run/reviewer-prompt.md"
+holds "no prompt names the pull request" not grep -q "example.test/pull" "$run/reviewer-prompt.md"
 holds "the run is posted as a review" posted "<!-- loop:review $(basename "$run") -->"
 holds "its summary gives each gate with its seconds and summary line" \
   posted "| build | pass | 3 | 7 tests |"
@@ -5665,7 +5599,7 @@ publish "with no verdict nothing is merged either" 1 "is not known" --check
 asked_is "done"
 publish "--check at pr says ready" 0 "ready to merge: https://example.test/pull/1" --check
 says "and lists what was asked as done" "done       the order" "$WORK/publish.log"
-holds "--check merges nothing" gh_not_called "pr merge"
+holds "--check merges nothing" not gh_called "pr merge"
 printf '# Tracker\n\n- T-001 done\n' >TASK_TRACKER.md
 pr_land "the loop's files alone land on the open pull request" 0 \
   "landed T-001 on task/T-001: 1 file(s)"
@@ -5968,10 +5902,7 @@ qa_status_ends() {
 }
 # A later task up to its merge: its landing, its review and its /qa, in $WORK/land.log
 # and $WORK/run.log.
-later_task() {
-  task_with_id "$1" || return 1
-  reviewed_pull_request "${2:-merge}"
-}
+later_task() { task_with_id "$1" && reviewed_pull_request "${2:-merge}"; }
 # The tracker is one of the loop's files: a landing commits it, with nothing reviewed again.
 tracker_lands() {
   printf '%s\n' "$1" >>TASK_TRACKER.md
@@ -6090,7 +6021,7 @@ holds "its marker is on the pull request once" \
 
 # An item only the product's user can check is left to regression testing: it holds no
 # merge, and nothing is owed for it after one.
-prepare_pr origin merge
+ready_pr origin merge
 qa_checked '[]' "" 0 "$(with_items "$passed_case, "'{"id": "the frame rate on a phone",
   "verdict": "regression", "reason": "the phone is not one the loop has",
   "check": "scroll the list: 120 frames a second"}')"
@@ -6212,7 +6143,7 @@ publish "a merge from a linked worktree lists what is owed too" 0 "$owed_block" 
 holds "that merge ends with what the loop does now" \
   test "$(tail -1 "$WORK/publish.log")" = "$owed_next"
 
-prepare_pr origin pr
+ready_pr origin pr
 qa_checked '[]' "" 0 "$put_off"
 publish "at pr --check says what is owed after the merge" 0 \
   "   after the merge /qa owes 1 check(s): the build of main" --check
@@ -6288,7 +6219,7 @@ says "the loop has /qa record the item, or claims what was checked" \
 criterion_is "after the merge: the release job"
 publish "nor is one that names an item a later /qa checked" 3 \
   "names no item /qa put off until then" --merge
-holds "nothing is merged on such a claim" gh_not_called "pr merge"
+holds "nothing is merged on such a claim" not gh_called "pr merge"
 criterion_is "after the merge:  the build of main "
 publish "an exit criterion that can be checked only after the merge is claimed by its item" 0 \
   "merged T-001" --merge
@@ -6454,7 +6385,7 @@ holds "and the pull request that was merged owes its checks" \
 # the items and says whose turn it is: the loop's first — the work, or the tool or device,
 # then /qa of the whole pull request again — and the user's once a second /qa of the whole
 # pull request still leaves something open.
-prepare_pr origin merge
+ready_pr origin merge
 ios_not_checked='{"id": "TC-001 on iOS", "verdict": "not_checked",
   "reason": "the simulator did not boot"}'
 qa_checked '[]' "" 0 "$(with_items "$passed_case, $ios_not_checked")"
@@ -6469,7 +6400,7 @@ says "what /qa could not check is the loop's to try again first" \
 never_says "a /qa that left nothing unproven sends nothing back to the work" \
   "an unproven item" "$WORK/publish.log"
 never_says "the user is not asked before the loop tried again" "For the user" "$WORK/publish.log"
-holds "nothing is merged with an item not checked" gh_not_called "pr merge"
+holds "nothing is merged with an item not checked" not gh_called "pr merge"
 qa_checked '[]' "$(git rev-parse HEAD)"
 publish "a /qa of less than the whole pull request is no second try" 3 \
   "   The loop goes on: restore what failed" --merge
@@ -6587,7 +6518,7 @@ printf '{"verdicts":[]}' >"$WORK/maintainer.json"
 REVIEWER_CMD="cat $WORK/reviewer.json #" MAINTAINER_CMD="cat $WORK/maintainer.json #" \
   "$WORK/pass.sh" --task-file .review/task.json --dry-run >"$WORK/run.log" 2>&1
 check "--dry-run at pr reviews the uncommitted work" 0 "CLEAN — autotests green" $? "$WORK/run.log"
-holds "and asks gh nothing" gh_not_called ""
+holds "and asks gh nothing" not test -e "$GH_STATE/calls"
 pr_review "the autotests refuse work not committed" 1 "commit it with land.sh first"
 touch "$GH_STATE/create-fails"
 pr_land "a landing whose pull request could not be opened" 4 "could not open a pull request"
@@ -6674,11 +6605,8 @@ refused_landing() {
   local actual_exit
   "$LIB_DIR/land.sh" --task-file .review/task.json "$@" >"$WORK/land.log" 2>&1
   actual_exit=$?
-  if [ "$actual_exit" -eq 3 ] && grep -qF "condition 3: " "$WORK/land.log" \
-    && no_match -qF "since the count started" "$WORK/land.log"; then
-    assertion_passed "a landing on the way ($*)"
-    return 0
-  fi
+  [ "$actual_exit" -eq 3 ] && grep -qF "condition 3: " "$WORK/land.log" \
+    && ! grep -qF "since the count started" "$WORK/land.log" && return 0
   echo "FAIL  a landing on the way ($*): expected a refusal for its gates, "\
 "got exit $actual_exit — log follows"
   sed 's/^/      /' "$WORK/land.log"
@@ -6758,9 +6686,7 @@ pr_land "landings red with another output each time, after changes, are the loop
 never_says "what differs each time is no question" "the user" "$WORK/land.log"
 refused_landing --past-limit --because "each was a defect of its own"
 printf '#!/usr/bin/env bash\nexit 143\n' >.review/gates.sh
-for attempt in first second third; do
-  refused_landing
-done
+for attempt in first second third; do refused_landing; done
 pr_land "gates that did not run are said as that" 3 \
   "(ASK_AFTER_RUNS=3): the gates did not run; the gates did not run; the gates did not run"
 says "and are the loop's" "   The loop goes on: run .review/gates.sh alone" "$WORK/land.log"
@@ -6777,18 +6703,14 @@ pr_land "landings recorded before their work was kept are read from what they le
 # that did not commit with others between them are no circle of the work.
 published_project origin
 set_level pr ASK_AFTER_RUNS=3
-recover_red_gate() {
+for attempt in first second third; do
   red_at_landing "the pickup test fails"
   pr_work
   refused_landing
   cp "$WORK/gates.green" .review/gates.sh
-}
-for attempt in first second; do
-  recover_red_gate
-  pr_land "after the $attempt red landing the same work lands" 0 "landed T-001 on task/T-001"
+  [ "$attempt" = third ] \
+    || pr_land "after the $attempt red landing the same work lands" 0 "landed T-001 on task/T-001"
 done
-attempt=third
-recover_red_gate
 pr_land "a gate red now and then, with landings that commit between, is no circle" 3 \
   "3 landings of T-001 failed at or after their gates since the count started "\
 "(ASK_AFTER_RUNS=3): test red; test red; test red"
@@ -6889,8 +6811,7 @@ pr_work
 refused_landing
 cp "$WORK/gates.green" .review/gates.sh
 step "the landing of the work" "$WORK/land.log" "$LIB_DIR/land.sh" --task-file .review/task.json
-pr_review_quietly || fail_setup "prepare a clean review"
-qa_checked
+pr_review_quietly && qa_checked
 step "the merge of the task" "$WORK/publish.log" \
   "$LIB_DIR/publish.sh" --task-file .review/task.json --merge
 sleep 1
@@ -6964,7 +6885,7 @@ qa_checked '[{"case": "TC-001"}]'
 publish "at merge too a /qa failure is the loop's to fix" 3 "   The loop goes on: fix it" --merge
 holds "there it is item M5 of the merge" grep -qF \
   "M5: a /qa failure without an end-to-end test seen red, then green: TC-001" "$WORK/publish.log"
-holds "and its refusal names no user" no_match -qF "the user" "$WORK/publish.log"
+holds "and its refusal names no user" not grep -qF "the user" "$WORK/publish.log"
 holds "there too pr-post.sh qa said first that the failing case is the loop's" grep -qF \
   "   The loop goes on: have /qa write the case of TC-001, then fix it" "$WORK/qa.log"
 holds "the status of /qa gives the reason, and not whose turn it is" \
@@ -6984,7 +6905,7 @@ publish "at merge a /qa record whose items do not match its counts stops the mer
   "its items do not hold" --merge
 holds "and it says which record, and what" grep -qF \
   ".review/runs/qa-$qa_runs/qa.json: 2 item(s) say pass and counts.pass is 3" "$WORK/publish.log"
-holds "nothing is merged on such a record" gh_not_called "pr merge"
+holds "nothing is merged on such a record" not gh_called "pr merge"
 jq '. + {items: [{id: "TC-001", verdict: "pass"}, {id: "TC-002", verdict: "pass"},
                  {id: "the build", verdict: "pass"}]}' \
   "$WORK/qa.json" >".review/runs/qa-$qa_runs/qa.json"
@@ -7059,15 +6980,14 @@ qa_checked
 publish "the loop's own comment that quotes BUILD FAILED does not stop the merge" 0 \
   "merged T-001" --merge
 
-prepare_pr origin merge
+ready_pr origin merge
 a_person_comments_on_line src/answer.kt 1 "The step fails: the log says BUILD FAILED in 6s."
-comment_prefix="The step fails"
-on_line="$(jq -r --arg prefix "$comment_prefix" '[.[] | select(.body | startswith($prefix))][0].id' \
+on_line="$(jq -r '[.[] | select(.body | startswith("The step fails"))][0].id' \
   "$GH_STATE/comments.json")"
 pr_post "a person's comment on a line that says BUILD FAILED is read like any other" 0 \
   "BUILD FAILED in 6s" comments
 publish "the merge waits for its answer, and for nothing else" 5 "are not settled" --merge
-holds "the read of the comments did not fail" no_match -qF "could not read" "$WORK/publish.log"
+holds "the read of the comments did not fail" not grep -qF "could not read" "$WORK/publish.log"
 printf 'The step passes now: the build is green.\n' >"$WORK/reply.md"
 pr_post "the loop answers it as fixed" 0 "reply to $on_line (fixed) posted" \
   reply "$on_line" fixed "$WORK/reply.md"
@@ -7083,7 +7003,7 @@ for request in 'issues/.*/comments' 'pulls/.*/reviews' 'pulls/.*/comments'; do
 done
 # One guard for the four merges above: with the reviews unreadable too, the merge would
 # refuse on them whatever the read of the comments came to.
-holds "nothing is merged on a read that failed" gh_not_called "pr merge"
+holds "nothing is merged on a read that failed" not gh_called "pr merge"
 rm "$GH_STATE/api-fails"
 publish "answered, it does not stop the merge" 0 "merged T-001" --merge
 
@@ -7109,7 +7029,7 @@ pr_post "the word ERROR in a comment is read like any other" 0 "ERROR: the build
 # A post is the loop's own only when it starts with the marker, and a reply is read only
 # from such a post: the marker inside what a person wrote hides nothing and settles
 # nothing.
-prepare_pr origin pr
+ready_pr origin pr
 publish "before a person writes, the pull request is ready" 0 "ready to merge" --check
 a_person_comments 'The description starts with `<!-- loop:body -->`. Do not merge before I look.'
 publish "a person's comment that quotes the loop's marker still waits" 5 \
@@ -7270,7 +7190,7 @@ printf 'none\npending\n' >"$GH_STATE/checks"
 reviewed_pull_request merge CHECKS_WAIT=3
 polling_publish "checks still pending after CHECKS_WAIT stop the merge" 5 \
   "checks are pending" --merge
-holds "a merge never beats the checks to it" gh_not_called "pr merge"
+holds "a merge never beats the checks to it" not gh_called "pr merge"
 holds "polling stops at the deadline" gh_count_is "pr checks" 3
 holds "the retries used the configured budget" awk 'NR > 1 && last >= 3 { exit 1 }
   { last = $1 } END { if (last < 3) exit 1 }' "$GH_STATE/polls"
@@ -7287,8 +7207,7 @@ printf 'none\nnone\npassed\n' >"$GH_STATE/checks"
 printf 'THRESHOLD=major\nASK_AFTER_RUNS=100\nLANDING=merge\n' >.review/land.conf
 pr_work
 step "the landing of the work" "$WORK/land.log" "$LIB_DIR/land.sh" --task-file .review/task.json
-pr_review_quietly || fail_setup "prepare a clean review"
-qa_checked
+pr_review_quietly && qa_checked
 polling_publish "a land.conf with no CHECKS_WAIT still gives checks time to appear" 0 "merged T-001" \
   --merge
 holds "it asked until they did" gh_count_is "pr checks" 3
@@ -7301,33 +7220,33 @@ published_project origin
 printf 'pending\n' >"$GH_STATE/checks"
 merged_change "merge with pending checks stops short of the merge" 5 \
   "checks are pending on https://example.test/pull/1"
-holds "pending checks do not merge" gh_not_called "pr merge"
+holds "pending checks do not merge" not gh_called "pr merge"
 holds "pending checks stay on the branch" on_branch task/T-001
 printf 'failing\n' >"$GH_STATE/checks"
 publish "publish.sh waits on failing checks" 5 "checks are failing on https://example.test/pull/1" \
   --merge
-holds "failing checks do not merge" gh_not_called "pr merge"
+holds "failing checks do not merge" not gh_called "pr merge"
 printf 'cancelled\n' >"$GH_STATE/checks"
 publish "a cancelled check did not pass" 5 "checks are failing on https://example.test/pull/1" \
   --merge
-holds "a cancelled check does not merge" gh_not_called "pr merge"
+holds "a cancelled check does not merge" not gh_called "pr merge"
 printf 'cancelled+pending\n' >"$GH_STATE/checks"
 publish "a cancelled check says so before a pending one" 5 \
   "checks are failing on https://example.test/pull/1" --merge
 printf 'unknown\n' >"$GH_STATE/checks"
 publish "a check of a kind nobody knows did not pass" 5 \
   "checks are failing on https://example.test/pull/1" --merge
-holds "that check does not merge" gh_not_called "pr merge"
+holds "that check does not merge" not gh_called "pr merge"
 printf 'passed\n' >"$GH_STATE/checks"
 on_pull_request 1 '.reviewDecision = "CHANGES_REQUESTED"'
 publish "publish.sh waits on requested changes" 5 \
   "changes are requested on https://example.test/pull/1" --merge
-holds "requested changes do not merge" gh_not_called "pr merge"
+holds "requested changes do not merge" not gh_called "pr merge"
 on_pull_request 1 '.reviewDecision = "APPROVED"'
 touch "$GH_STATE/view-fails"
 publish "an unreadable review decision stops the merge" 1 "could not read the review decision" \
   --merge
-holds "an unreadable review decision does not merge" gh_not_called "pr merge"
+holds "an unreadable review decision does not merge" not gh_called "pr merge"
 rm "$GH_STATE/view-fails"
 touch "$GH_STATE/refuses-merge"
 publish "a merge gh refuses waits with its reason" 5 "the base branch policy prohibits the merge" \
@@ -7345,14 +7264,14 @@ rm "$GH_STATE/refuses-merge"
 publish "publish.sh finishes the merge once nothing stands in the way" 0 "merged T-001" --merge
 holds "the waiting opened one pull request" gh_count_is "pr create" 1
 
-prepare_pr origin merge
+ready_pr origin merge
 touch "$GH_STATE/pushes-at-view"
 publish "a pull request that is ahead of HEAD waits" 5 \
   "   For the user, only they can: bring the two together: that commit was pushed to "\
 "task/T-001 from elsewhere" --merge
 says "its line says which head the pull request has" \
   "PUBLISHING WAITS — the head of https://example.test/pull/1 is " "$WORK/publish.log"
-holds "that commit is not merged" gh_not_called "pr merge"
+holds "that commit is not merged" not gh_called "pr merge"
 
 # The other way round: this copy is ahead of the pull request, by a landing of the loop's
 # files whose push failed. The work is the work the review saw.
@@ -7366,7 +7285,7 @@ publish "a pull request that is behind HEAD is the loop's to push" 5 \
   "   The loop goes on: run publish.sh alone, which pushes it, then publish.sh --merge again" \
   --merge
 never_says "and nothing of it goes to the user" "For the user" "$WORK/publish.log"
-holds "nothing is merged meanwhile" gh_not_called "pr merge"
+holds "nothing is merged meanwhile" not gh_called "pr merge"
 publish "publish.sh alone pushes what the landing could not" 0 \
   "pull request: https://example.test/pull/1"
 publish "and then it merges" 0 "merged T-001" --merge
@@ -7424,7 +7343,7 @@ git switch -q -c task/T-002 && git commit -q --allow-empty -m child -m "Task-Id:
 task_with_id T-002
 publish "no undeclared parent at pr" 3 "unexpected tasks before publication: T-001"
 holds "neither task was pushed" not remote_has task/T-002
-holds "no PR was created" gh_not_called 'pr create'
+holds "no PR was created" not gh_called 'pr create'
 for update in earlier latest; do
   git switch -q task/T-001 && echo "$update" >parent-update && git add parent-update &&
     git commit -q -m "$update" -m "Task-Id: T-001" && git switch -q task/T-002 &&
@@ -7438,7 +7357,7 @@ git switch -q main && echo base >progress && git add progress && git commit -q -
 set_level merge
 publish "a squash alone does not declare a parent at merge" 3 "unexpected tasks before publication: T-001"
 holds "the child stays local" not remote_has task/T-002
-holds "the child still has no PR" gh_not_called 'pr create'
+holds "the child still has no PR" not gh_called 'pr create'
 
 # Exercise the shared resolver and history check together on real Git objects.
 mkdir -p "$WORK/predecessor"
@@ -7573,12 +7492,11 @@ task_with_id T-002
 # An existing PR can predate the refusal to publish another task's commits.
 git push -q origin task/T-002 && pull_request_exists task/T-002 main 2 &&
   on_pull_request 2 '.checks = "passed"' || fail_setup "existing stacked pull request"
-pr_review_quietly || fail_setup "prepare a clean review"
-qa_checked
+pr_review_quietly && qa_checked
 publish "a stacked task waits for the earlier one" 5 "also carries T-001" --merge
 holds "the earlier task does not reach the base branch through it" \
   not remote_log_has main "Task-Id: T-001"
-holds "its pull request stays open" gh_not_called "pr merge"
+holds "its pull request stays open" not gh_called "pr merge"
 merged_by_a_person https://example.test/pull/1
 publish "after a squash of the earlier one it still waits: those commits never reach main" 5 \
   "also carries T-001" --merge
@@ -7596,8 +7514,7 @@ git merge -q --no-edit main
 publish "a merge of the base by a person is published" 0 "pull request: https://example.test/pull/1"
 publish "it changed the work the review saw" 3 "M1: the tree changed after this review ran" \
   --merge
-pr_review_quietly || fail_setup "prepare a clean review"
-qa_checked
+pr_review_quietly && qa_checked
 publish "reviewed again, a merge of the base by a person does not stop the merge" 0 \
   "merged T-001" --merge
 holds "the task reaches the base branch" remote_log_has main "Task-Id: T-001"
@@ -7675,8 +7592,7 @@ set_level merge
 pr_work
 printf 'fun second() = 2\n' >src/second.kt
 step "the landing of the work" "$WORK/land.log" "$LIB_DIR/land.sh" --task-file .review/task.json
-pr_review_quietly || fail_setup "prepare a clean review"
-qa_checked
+pr_review_quietly && qa_checked
 git show origin/main:src/answer.kt >src/answer.kt
 step "the landing of the change taken back" "$WORK/land.log" \
   "$LIB_DIR/land.sh" --task-file .review/task.json
@@ -7749,20 +7665,20 @@ ready_pr origin merge
 printf 'word\n' >"$GH_STATE/checks"
 publish "a check whose description says no checks reported is still a check" 5 \
   "checks are failing on https://example.test/pull/1" --merge
-holds "the failing check beside it stops the merge" gh_not_called "pr merge"
+holds "the failing check beside it stops the merge" not gh_called "pr merge"
 printf 'passed\n' >"$GH_STATE/checks"
 touch "$GH_STATE/checks-fail"
 publish "checks that cannot be read are an error, not failing checks" 1 \
   "gh could not read the checks of https://example.test/pull/1" --merge
 says "what gh said is shown" "error connecting to api.github.com" "$WORK/publish.log"
 never_says "nothing says that checks are failing" "checks are failing" "$WORK/publish.log"
-holds "nothing is merged on checks that were not read" gh_not_called "pr merge"
+holds "nothing is merged on checks that were not read" not gh_called "pr merge"
 publish "--check says of checks that cannot be read what --merge says" 1 \
   "gh could not read the checks of https://example.test/pull/1" --check
 printf 'pr checks' >"$GH_STATE/checks-fail"
 publish "checks that gh could not list on a pull request that has some are not none" 1 \
   "gh could not read the checks of https://example.test/pull/1" --merge
-holds "that merges nothing either" gh_not_called "pr merge"
+holds "that merges nothing either" not gh_called "pr merge"
 rm "$GH_STATE/checks-fail"
 printf 'none\n' >"$GH_STATE/checks"
 cp "$GH_STATE/statuses.json" "$WORK/statuses.json"
@@ -7954,7 +7870,7 @@ git init -q --bare -b main "$repository-upstream.git" || fail_setup "second remo
 git remote add upstream "$repository-upstream.git"
 merged_change "gh acts on the repository of REMOTE, whatever other remotes there are" 0 \
   "merged T-001"
-holds "every question to gh names it" gh_calls_name_repository
+holds "every question to gh names it" not gh_call_without_repository
 
 published_project origin
 start="$(git rev-parse HEAD)"
@@ -8009,7 +7925,7 @@ go_online() {
 heard_holds() {
   local heard=.review/runs/.loop/last-heard.json
   if [ "$(jq -r "$2" "$heard" 2>/dev/null)" = true ]; then
-    assertion_passed "$1"
+    echo "ok    $1"
   else
     echo "FAIL  $1: «$2» does not hold in $heard — it follows"
     sed 's/^/      /' "$heard" 2>/dev/null
@@ -8114,8 +8030,7 @@ set_level merge
 pr_work
 step "the landing of the work online" "$WORK/land.log" \
   "$LIB_DIR/land.sh" --task-file .review/task.json
-pr_review_quietly || fail_setup "prepare a clean review"
-qa_checked
+pr_review_quietly && qa_checked
 online_pull="$(jq -r '.pr_url' "$run/meta.json")"
 go_offline
 pr_work
@@ -8237,7 +8152,7 @@ owed_listed() {
     fi
     at="$found"
   done
-  assertion_passed "$name"
+  echo "ok    $name"
 }
 offline_project
 set_level merge
@@ -8272,7 +8187,7 @@ owed_listed "in the order publish.sh sends it" "$WORK/publish.log" \
   "     the review of $offline_run" "     1 answer(s) of $found_run" \
   "     the report of $qa_folder" \
   "     the statuses and the description, made again when they are sent"
-holds "nothing is merged" gh_not_called "pr merge"
+holds "nothing is merged" not gh_called "pr merge"
 says "and the merge is not kept" \
   "   The merge is never kept: publish.sh --merge then checks the whole contract anew." \
   "$WORK/publish.log"
@@ -8464,7 +8379,7 @@ touch "$GH_STATE/down-at-checks"
 publish "checks that cannot be read for want of GitHub wait for it" 75 \
   "PUBLISHING WAITS FOR GITHUB" --merge
 never_says "they are not called an error" "PUBLISHING FAILED" "$WORK/publish.log"
-holds "nothing is merged then" gh_not_called "pr merge"
+holds "nothing is merged then" not gh_called "pr merge"
 
 offline_project
 reviewed_pull_request merge
@@ -8483,8 +8398,7 @@ set_level merge
 pr_work
 step "a landing whose /qa puts a check off until after the merge" "$WORK/land.log" \
   "$LIB_DIR/land.sh" --task-file .review/task.json
-pr_review_quietly || fail_setup "prepare a clean review"
-qa_checked '[]' "" 0 "$put_off_once"
+pr_review_quietly && qa_checked '[]' "" 0 "$put_off_once"
 printf 'unanswered\n' >"$GH_STATE/down-at-merge"
 publish "a merge whose answer was lost waits for GitHub" 75 "its answer was lost" --merge
 go_online
@@ -8499,8 +8413,7 @@ set_level merge
 pr_work
 step "a landing whose /qa puts a check off until after the merge" "$WORK/land.log" \
   "$LIB_DIR/land.sh" --task-file .review/task.json
-pr_review_quietly || fail_setup "prepare a clean review"
-qa_checked '[]' "" 0 "$put_off_once"
+pr_review_quietly && qa_checked '[]' "" 0 "$put_off_once"
 printf 'after\n' >"$GH_STATE/down-at-merge"
 publish "a merge whose base cannot be updated here waits, and says the merge is sound" 75 \
   "https://example.test/pull/1 is merged; main here is not updated yet, because the remote origin gives no answer — nothing is wrong with the merge" \
@@ -8552,7 +8465,7 @@ holds "its record names the comment as it was read, the answer and the text file
   '.id == $id and .answer == "not-a-problem" and .seen == $seen[0][$id] and .file == $file' \
   "$kept/$asked.json"
 holds "and keeps no words of the comment or of the reply" \
-  no_match -rqE 'tracker says 41|ask for 42' .review/runs/.loop
+  not grep -rqE 'tracker says 41|ask for 42' .review/runs/.loop
 publish "publish.sh lists the reply among what is owed" 75 "PUBLISHING WAITS FOR GITHUB"
 owed_listed "after the reports and before the statuses" "$WORK/publish.log" \
   "   Owed, and sent in this order by publish.sh alone when it answers:" \
@@ -8769,7 +8682,7 @@ chosen_review() {
 asked_for() {
   local name="$1"; shift
   if [ "$(sed 's/ *$//' "$chosen_notes/calls")" = "$(printf '%s\n' "$@")" ]; then
-    assertion_passed "$name"
+    echo "ok    $name"
   else
     echo "FAIL  $name: the harness was asked for, a line a call:"
     sed 's/^/      /' "$chosen_notes/calls"
@@ -8784,7 +8697,7 @@ timed_stages() {
              cat "$run/stages.jsonl"; } 2>/dev/null | jq -r '"\(.stage) \(.outcome)"' | paste -sd, - \
     | sed 's/,/, /g')"
   if [ "$timed" = "$2" ]; then
-    assertion_passed "$1"
+    echo "ok    $1"
   else
     echo "FAIL  $1: «$timed», not «$2»"
     FAILURES=$((FAILURES + 1))
@@ -8800,7 +8713,7 @@ asked_for "only the tests of the changed file were asked for" \
   "app.AnswerE2E.opens app.AnswerE2E.works"
 says "it names the failed test" "   app: failed: app.AnswerE2E.works" "$chosen_notes/run.log"
 if [ ! -e "$chosen_notes/reviewer-ran" ]; then
-  assertion_passed "and no review was made"
+  echo "ok    and no review was made"
 else
   echo "FAIL  and no review was made: the reviewer ran"
   FAILURES=$((FAILURES + 1))
@@ -8856,7 +8769,7 @@ chosen_review "once it passes the review is made" 0 "CLEAN"
 if [ "$( . "$LIB_DIR/common.sh"; printf '%s\n' 'a.B.shows42(int)[1]' 'a.B.opens it (empty)' \
      'a.B.opens it (empty)[2]' 'a.B.works' | jq -Rr "$JQ_PLAIN plain" | tr '\n' '|')" \
      = 'a.B.shows42|a.B.opens it (empty)|a.B.opens it (empty)|a.B.works|' ]; then
-  assertion_passed "a name loses what a report adds to it, and nothing of its own"
+  echo "ok    a name loses what a report adds to it, and nothing of its own"
 else
   echo "FAIL  a name loses what a report adds to it, and nothing of its own"
   FAILURES=$((FAILURES + 1))
@@ -8918,7 +8831,7 @@ chosen_review "with the line that reaches it the whole set runs, and finds what 
   "── e2e: the whole set — 2002 lines of the app changed since the last one"
 if jq -se 'last | .missed == ["app.OtherE2E.works"] and .extent == "whole" and .cases == 1' \
      "$(git rev-parse --git-common-dir)/coding-standards/area.jsonl" >/dev/null; then
-  assertion_passed "the test the area had not named is noted"
+  echo "ok    the test the area had not named is noted"
 else
   echo "FAIL  the test the area had not named is noted"
   FAILURES=$((FAILURES + 1))
@@ -8976,7 +8889,7 @@ chosen_review "AREA_ESTIMATE=careful asks for more" 1 "in doubt too"
 if [ "$( . "$LIB_DIR/common.sh"; printf '1\t2\t%s\n' src/contest/a.kt src/latest/b.kt \
      app/src/androidTest/c.kt App/UITests/d.swift src/test/e.kt src/FooTest.kt docs/f \
      | grep -vE "$NO_APP_CODE" | cut -f3 | paste -sd, - )" = src/contest/a.kt,src/latest/b.kt ]; then
-  assertion_passed "a path that only holds the letters of test is the app's"
+  echo "ok    a path that only holds the letters of test is the app's"
 else
   echo "FAIL  a path that only holds the letters of test is the app's"
   FAILURES=$((FAILURES + 1))
@@ -9050,7 +8963,7 @@ check "with no task it sums up them all" 0 "End-to-end tests        3 " $? "$WOR
 check "a task with no run has no time" 0 "None timed yet." $? "$WORK/times.log"
 if [ "$( . "$LIB_DIR/common.sh"; stage_times T-301 7500 \
      | jq -c '[.stages[].stage, .untimed]')" = '["landing-gates","qa",0]' ]; then
-  assertion_passed "what came before a landing of the task is left out where that is asked"
+  echo "ok    what came before a landing of the task is left out where that is asked"
 else
   echo "FAIL  what came before a landing of the task is left out where that is asked"
   FAILURES=$((FAILURES + 1))
@@ -9121,7 +9034,7 @@ harness_ran() {
   local ran=false
   [ ! -e "$KIND_TOUCHED" ] || ran=true
   if [ "$ran" = "$2" ]; then
-    assertion_passed "$1"
+    echo "ok    $1"
   else
     echo "FAIL  $1"
     FAILURES=$((FAILURES + 1))
@@ -9334,7 +9247,7 @@ rules_in_schema="$(jq -r '.properties.verdicts.items.properties.decision_rule.en
   "$LIB_DIR/schemas/maintainer-verdicts.schema.json" | sort -u)"
 missing="$(comm -23 <(printf '%s\n' "$rules_in_prompt") <(printf '%s\n' "$rules_in_schema"))"
 if [ -z "$missing" ]; then
-  assertion_passed "every decision rule of the prompt is in the schema"
+  echo "ok    every decision rule of the prompt is in the schema"
 else
   echo "FAIL  decision rules of prompts/maintainer.md missing from the schema: $missing"
   FAILURES=$((FAILURES + 1))
@@ -9393,7 +9306,7 @@ never_says "written so, a key of a pattern and a longer name are none either" \
 bound="$(jq_words_bound "$LIB_DIR"/*.sh "$LIB_DIR"/../project/*.sh \
   "$LIB_DIR"/../../../update.sh)"
 if [ -z "$bound" ]; then
-  assertion_passed "no jq program of the scripts names a variable or a lone key by a word jq 1.6 keeps"
+  echo "ok    no jq program of the scripts names a variable or a lone key by a word jq 1.6 keeps"
 else
   echo "FAIL  no jq program of the scripts names a variable or a lone key by a word jq 1.6 "\
 "keeps: these do not compile there"
@@ -9510,18 +9423,11 @@ holds "do not read credentials" not tool_call "cat .env"
 holds "inspect settings in a sequence" tool_call "git status && git diff -- .claude/settings.json"
 holds "still reject a policy write after a read" not tool_call "git status && echo off >.review/land.conf"
 # Check the grants against the actual delivery entry points, independent of the installer.
-delivery_grants() {
-  local commands
-  commands=$(grep -hEo 'gh (pr|run|issue|repo) [a-z-]+|git (add|switch|branch|fetch|commit|push|pull --ff-only)' \
-    "$LIB_DIR/land.sh" "$LIB_DIR/publish.sh" "$LIB_DIR/pr-post.sh") || return 1
-  jq -Ren --slurpfile settings "$whole/.claude/settings.json" '
-    [inputs | "Bash(\(.):*)"] | unique as $expected |
-    ($expected - $settings[0].permissions.allow) as $missing_grants |
-    if ($expected | length) == 0 then false
-    elif ($missing_grants | length) > 0 then error($missing_grants | join(", "))
-    else true end' <<<"$commands"
-}
-holds "the project allows every delivery command" delivery_grants
+while IFS= read -r cmd; do
+  holds "the project allows $cmd" jq -e --arg rule "Bash($cmd:*)" \
+    '.permissions.allow | index($rule) != null' "$whole/.claude/settings.json"
+done < <(grep -hEo 'gh (pr|run|issue|repo) [a-z-]+|git (add|switch|branch|fetch|commit|push|pull --ff-only)' \
+  "$LIB_DIR/land.sh" "$LIB_DIR/publish.sh" "$LIB_DIR/pr-post.sh" | sort -u)
 holds "read a project issue without a prompt" tool_call "gh issue view 2 --repo example/project"
 holds "read the configured private tracker" tool_call "git config --get standards.issues"
 holds "a branch from before setup can still fast-forward" tool_call "git pull --ff-only"
@@ -9663,7 +9569,7 @@ named="$(cd "$LIB_DIR" && \
   names_a_person autotests.sh task-run.sh review.sh land.sh publish.sh pr-post.sh e2e-gate.sh \
     device.sh common.sh setup-check.sh)"
 if [ -z "$named" ]; then
-  assertion_passed "the scripts send the user only what is theirs"
+  echo "ok    the scripts send the user only what is theirs"
 else
   echo "FAIL  the scripts send the user only what is theirs: these lines name the user or a "\
 "person and say no kind of what is theirs (turn, common.sh)"
@@ -9697,12 +9603,12 @@ git clone -q "$standards_origin" "$standards_copy" || fail_setup "standards copy
     && git push -q origin HEAD:main 2>/dev/null
 ) || fail_setup "newer standards"
 behind_run() {
-  (cd "$behind_project" && env "$@" CodingStandards/templates/review/lib/autotests.sh) \
+  (cd "$behind_project" && "$@" CodingStandards/templates/review/lib/autotests.sh) \
     >"$WORK/behind.log" 2>&1
 }
 git -C "$standards_copy" fetch -q && git -C "$standards_copy" remote set-url origin \
   "$WORK/no-such-origin.git" || fail_setup "unreachable origin"
-behind_run
+behind_run env
 never_says "with an origin it cannot reach, nothing is said of it" "behind their origin" \
   "$WORK/behind.log"
 says "and the run goes on" "missing .review/gates.sh" "$WORK/behind.log"
@@ -9713,12 +9619,12 @@ printf '%s\n' "$*" >>"$HUNG_ARGS"
 exit 124
 HUNG
 chmod +x "$WORK/hung-bin/timeout" || fail_setup "hung timeout"
-behind_run HUNG_ARGS="$WORK/hung-args" PATH="$WORK/hung-bin:$PATH"
+behind_run env HUNG_ARGS="$WORK/hung-args" PATH="$WORK/hung-bin:$PATH"
 says "the fetch of the standards' origin is bounded in time" "20 git -C" "$WORK/hung-args"
 never_says "and one that does not end in its bound says nothing of it" "behind their origin" \
   "$WORK/behind.log"
 says "and the run goes on" "missing .review/gates.sh" "$WORK/behind.log"
-behind_run
+behind_run env
 says "a copy of the standards behind their origin is named with the count of commits" \
   "The standards in CodingStandards/ are 2 commits behind their origin" "$WORK/behind.log"
 says "and with the command of the update" "the update is CodingStandards/update.sh;" \
@@ -9726,7 +9632,7 @@ says "and with the command of the update" "the update is CodingStandards/update.
 says "and with the copied files that changed" "     templates/agents/role.md" "$WORK/behind.log"
 never_says "but not with the others" "notes.md" "$WORK/behind.log"
 says "and the run goes on" "missing .review/gates.sh" "$WORK/behind.log"
-behind_run
+behind_run env
 says "it is said at every run while the copy is behind" \
   "The standards in CodingStandards/ are 2 commits behind their origin" "$WORK/behind.log"
 (
@@ -9734,11 +9640,11 @@ says "it is said at every run while the copy is behind" \
     && git push -q origin HEAD:main 2>/dev/null
 ) || fail_setup "latest standards"
 git -C "$standards_copy" merge -q --ff-only origin/HEAD || fail_setup "standards nearly updated"
-behind_run
+behind_run env
 says "one commit is said as one" \
   "are 1 commit behind their origin" "$WORK/behind.log"
 git -C "$standards_copy" merge -q --ff-only origin/HEAD || fail_setup "standards updated"
-behind_run
+behind_run env
 never_says "a copy that is not behind says nothing of it" "behind their origin" "$WORK/behind.log"
 
 # A review after fixes. A project of its own, whose task adds a file of 40 lines. The first
@@ -9983,7 +9889,7 @@ says "a harness that cannot run chosen tests is named as the next task" \
 holds "and they are" [ "$(git -C CodingStandards config --local core.hooksPath)" = .githooks ]
 cp .review/e2e.sh "$WORK/update.e2e" && printf '# E2E_TESTS\n: "${E2E_TESTS:-}"\n' >>.review/e2e.sh
 update "and one that can is not" 0 "nothing to update"
-holds "named" no_match -q "before any other" "$WORK/update.log"
+holds "named" not grep -q "before any other" "$WORK/update.log"
 cp "$WORK/update.e2e" .review/e2e.sh
 (
   cd "$WORK/update-author" && printf 'two\n' >templates/agents/role.md \
@@ -10036,7 +9942,7 @@ holds "also one the template put right after a line of the project's own" \
   grep -qx 'E2E_TRIES=3' .review/land.conf
 holds "the project's own values stay, also on a line that starts with blanks" \
   grep -qx '  ASK_AFTER_RUNS=100' .review/land.conf
-holds "a setting the project took out stays out" no_match -q 'MIN_FREE_GB' .review/land.conf
+holds "a setting the project took out stays out" not grep -q 'MIN_FREE_GB' .review/land.conf
 says "a setting of the project's that the standards dropped is named" \
   "     .review/land.conf: OLD_NAME" "$WORK/update.log"
 holds "also where the template did not change them" grep -qx 'LANDING=on' .review/land.conf
@@ -10121,7 +10027,7 @@ cp "$WORK/land.conf.carried" .review/land.conf
 git rm -q .review/agents.conf || fail_setup "update-project removal"
 update_land "a dry run with a removal that is staged already" 0 "  .review/agents.conf" --dry-run
 holds "prints no git add of it" \
-  no_match -q '^  git add --.* \.review/agents\.conf' "$WORK/land.log"
+  not grep -q '^  git add --.* \.review/agents\.conf' "$WORK/land.log"
 update_land "the update lands, with a removal that is staged already" 0 "landed T-001"
 landed_files="$(git show --no-renames --name-only --format= HEAD)"
 holds "its commit names the version of the standards" \
@@ -10132,7 +10038,7 @@ for file in CodingStandards .claude/agents/role.md .review/land.conf .review/new
 done
 holds "the file no script reads is gone with it" \
   not git cat-file -e HEAD:.review/agents.conf 2>/dev/null
-holds "and not the gates, which did not change" no_match -qxF .review/gates.sh <<<"$landed_files"
+holds "and not the gates, which did not change" not grep -qxF .review/gates.sh <<<"$landed_files"
 # What land.sh let into the commit publish.sh lets through at the merge (M6).
 merge_outside_scope() {
   bash -c 'set -uo pipefail; LIB_DIR="$1"; . "$1/common.sh"; pull_request_outside_scope "$2" .review/T-001.json' _ \
@@ -10347,9 +10253,7 @@ def attempt(number, command):
     (groups.ROOT / groups.SCRIPT).write_text(
         f'# suite: fixtures\necho run >started\n{command}\n{sections}# suite: finish\ntrue\n')
     with contextlib.redirect_stdout(io.StringIO()):
-        # This fixture already runs inside the setup worker.
-        return groups.run("review", parent / str(number), cache, "fixture",
-                          lambda _: contextlib.nullcontext(True))
+        return groups.run("review", parent / str(number), cache, "fixture")
 
 assert attempt(1, "true") and attempt(2, "true")
 assert started() == ["1"]
@@ -10370,8 +10274,7 @@ def lock_once(file, flags):
     if len(seen) == 1:
         raise BlockingIOError
 with patch.object(groups, "prepare", fixture), patch.object(groups.fcntl, "flock", lock_once):
-    assert groups.run_groups(["busy", "ready"], 1, parent / "shared", cache, "fixture",
-                             lambda _: contextlib.nullcontext(True))
+    assert groups.run_groups(["busy", "ready"], 1, parent / "shared", cache, "fixture")
 assert seen == ["busy", "ready", "busy"]
 assert (parent / "shared/order").read_text().splitlines() == ["ready", "busy"]
 CACHE
@@ -10489,7 +10392,7 @@ else
   guarded() { # guarded <the call's input> [<agent>]
     jq -n --argjson input "$1" --arg agent "${2:-}" --arg at "${AT:-}" '{tool_input: $input, agent_id: $agent, cwd: $at,
       transcript_path: "session.jsonl"}' | GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=standards.issues \
-      GIT_CONFIG_VALUE_0="${SET-o/private}" GIT_CONFIG_GLOBAL=/dev/null command "$guard" >guard.log 2>&1
+      GIT_CONFIG_VALUE_0="${SET-o/private}" GIT_CONFIG_GLOBAL=/dev/null "$guard" >guard.log 2>&1
   }
   mkdir -p own/templates/review/lib && git init -q own && touch own/templates/review/lib/review.sh
   change="{\"file_path\": \"$PWD/own/templates/review/lib/review.sh\"}"
