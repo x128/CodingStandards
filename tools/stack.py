@@ -281,7 +281,15 @@ def verify(base, heads, land):
             pending.unlink(missing_ok=True)
 
         retry = next((i for i in range(len(heads)) if str(i) == failed), -1)
-        for span in sorted(check_ranges(copies), key=lambda r: retry not in r):
+        spans = list(check_ranges(copies))
+        # During publication every landed prefix becomes the admission checker.
+        # A different runner cannot validate the original runner's group records
+        # for the remaining tail. Prepare those missing full receipts up front.
+        if land and len(spans) > 1:
+            boundary = next(i for i, root in enumerate(copies) if group_runner([root]) is None)
+            spans = [span for span in spans if span.stop <= boundary]
+            spans.extend(range(i, i + 1) for i in range(boundary, len(copies)))
+        for span in sorted(spans, key=lambda r: retry not in r):
             segment = copies[span.start:span.stop]
             local = str(retry - span.start) if retry in span else ""
             if len(span) > 1 and local:

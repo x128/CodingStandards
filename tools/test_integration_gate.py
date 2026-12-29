@@ -214,8 +214,11 @@ esac
     def test_long_chain_creates_stack_before_merge(self):
         self.land_chain(linked=False)
 
-    def land_chain(self, linked):
-        heads = self.tip_fixture([(i, f"true # change {i}") for i in range(4)], warm=True)
+    def test_land_across_restored_launcher(self):
+        self.land_chain(linked=True, heads=self.changed_launcher_chain())
+
+    def land_chain(self, linked, heads=None):
+        heads = heads or self.tip_fixture([(i, f"true # change {i}") for i in range(4)], warm=True)
         self.git("config", "standards.issues", "fixture/issues")
         home = self.repo.parent
         remote = home / "remote.git"
@@ -536,7 +539,7 @@ else:
         self.invoke("bash", "tools/merge.sh", "--check-stack", *heads, succeeds=False)
         self.assertEqual(self.log.read_text().splitlines(), ["p0", "extra"])
 
-    def test_runner_change_does_not_split_compatible_neighbours(self):
+    def changed_launcher_chain(self):
         heads = self.tip_fixture([(1, "true # lower"), (2, "true # upper")], warm=True)
         self.git("checkout", "-q", "series")
         script = self.repo / "templates/review/lib/selftest.sh"
@@ -546,6 +549,10 @@ else:
         heads.append(self.git("rev-parse", "HEAD"))
         script.write_text(old)
         heads.extend(self.write_series([(3, "true # restored"), (4, "true # last")]))
+        return heads
+
+    def test_runner_change_does_not_split_compatible_neighbours(self):
+        heads = self.changed_launcher_chain()
         result = subprocess.run(["bash", "tools/merge.sh", "--check-stack", *heads],
                                 cwd=self.repo, env=self.env, capture_output=True,
                                 text=True, timeout=180, check=True)
