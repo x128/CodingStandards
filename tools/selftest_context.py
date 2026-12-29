@@ -531,11 +531,15 @@ def required_parameter(command, nounset=False, *, document=False, display=False)
     if nounset and not document:
         # Arithmetic uses identifiers without a dollar sign. Even a simple
         # assignment can evaluate its value if the target has integer type.
-        if re.search(r"\(\([^)]*[a-zA-Z_]|^\s*\w+(?:\[.*?\])?\+?=", command):
+        if re.search(r"^\s*\(\(|\(\([^)]*[a-zA-Z_]|^\s*\w+(?:\[.*?\])?\+?=", command):
             return True
         try:
             word = effective_command(iter(shell_words(command)))
         except ValueError:
+            return True
+        # Builtins taking variable names can re-evaluate even quoted array subscripts.
+        variable_target = word in ("unset", "read", "mapfile", "readarray", "getopts")
+        if "[" in command and (variable_target or (word == "printf" and "-v" in command)):
             return True
         if word in ("let", "declare", "typeset", "local", "export", "readonly"):
             return True
