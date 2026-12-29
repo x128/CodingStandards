@@ -217,7 +217,30 @@ def retry_interrupted(groups, roots, common, failed):
         return
 
 
-def stack_groups(roots, common, *, run, failed="", offset=0):
+def has_full_pass(root, common):
+    try:
+        key = output(ROOT / "tools/scripts-key.sh", root)
+        record = common / "selftest" / key
+        if not key or record.is_symlink() or not record.is_file():
+            return False
+        expected = output(sys.executable, "-B", ROOT / "tools/selftest_context.py", key)
+        return bool(expected and (expected + "\n").encode() in record.read_bytes().splitlines(True))
+    except (OSError, subprocess.CalledProcessError):
+        # The first revision can repair a broken input in the base.
+        return False
+
+
+def confirmed_inputs(groups, common, environment, origin):
+    """Recover only identical group inputs from a full pass of the pinned base."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        unpack(origin, root)
+        if group_runner([root]) is None or not has_full_pass(root, common):
+            return {}
+        return inventory(groups, root, environment)
+
+
+def stack_groups(roots, common, *, origin, run, failed="", offset=0):
     """Require exact evidence for every step, including inputs inherited from the base."""
     groups = group_runner(roots)
     if not groups:
@@ -226,14 +249,18 @@ def stack_groups(roots, common, *, run, failed="", offset=0):
     env = contexts()[1] if contexts else groups.context()
     cache = common / "selftest/groups"
     final = inventory(groups, roots[-1], env)
-    if not final or not cache.is_dir():
+    if not final:
         return False
 
     def passed(name, key):
         path = cache / f"{name}-{key}"
         return path.is_file() and not path.is_symlink() and path.read_bytes() == key.encode()
 
-    require(all(passed(name, key) for name, key in final.items()), "Missing tip group evidence")
+    if not all(passed(name, key) for name, key in final.items()):
+        require(has_full_pass(roots[-1], common), "Missing tip group evidence")
+    if run:
+        cache.mkdir(exist_ok=True)
+    baseline = None
     pending = common / "stack-pending"
     for index in sorted(range(len(roots)-1), key=lambda i: str(i) != failed):
         root = roots[index]
@@ -242,11 +269,17 @@ def stack_groups(roots, common, *, run, failed="", offset=0):
         # without repeating unrelated parts or demanding it from earlier steps.
         if not keys:
             return False
-        missing = [name for name in keys if not passed(name, keys[name])]
+        missing = [name for name in keys if final.get(name) != keys[name] and not passed(name, keys[name])]
+        if missing and baseline is None:
+            baseline = confirmed_inputs(groups, common, env, origin)
+        if baseline:
+            missing = [name for name in missing if baseline.get(name) != keys[name]]
+        if missing and has_full_pass(root, common):
+            continue
         if missing and run:
             pending.write_text(str(offset + index))
             supplement(groups, root, missing, cache, env)
-        require(all(passed(n, keys[n]) for n in keys), "Missing intermediate group evidence")
+        require(all(passed(n, keys[n]) for n in missing), "Missing intermediate group evidence")
         if missing and run:
             pending.unlink(missing_ok=True)
     return True
@@ -297,7 +330,7 @@ def verify(base, heads, land):
             check(span[-1])
             if len(span) == 1:
                 continue
-            if stack_groups(segment, common, run=True, failed=local, offset=span.start):
+            if stack_groups(segment, common, origin=base, run=True, failed=local, offset=span.start):
                 for index in span[:-1]:
                     unchanged(index)
             else:
@@ -708,9 +741,14 @@ def check_lower(base, head, upper, work):
     previous = None
     with contextlib.suppress(subprocess.CalledProcessError):
         previous = output(ROOT / "tools/scripts-key.sh", work / "base")
+    chain = json.loads(os.environ.get("STACK_CHAIN") or "{}")
+    origin = chain.get("origin", base)
+    if origin != base:
+        require(rev(origin + "^{commit}") == origin and output("git", "merge-base", origin, base) == origin,
+                "Invalid original stack base")
     for span in check_ranges(roots):
         segment = roots[span.start:span.stop]
-        if len(span) > 1 and stack_groups(segment, common, run=False):
+        if len(span) > 1 and stack_groups(segment, common, origin=origin, run=False):
             previous = full_pass(segment[-1], common, None)
         else:
             for root in segment:
@@ -891,7 +929,7 @@ def long_stack(base, args):
                     check_reports()
                     land(root, parent, head, branch, name, (number, issue, snapshots[i]),
                          ",".join(remaining[1:]),
-                         dict(id=record["stack"], tracker=tracker,
+                         dict(id=record["stack"], tracker=tracker, origin=record["base"],
                               steps=[[s[0], h] for s, h in zip(steps[i:], remaining)]))
                 current = tip(url, branch)
             merged = confirmed_squash(url, branch, number, parent, head, current)

@@ -211,6 +211,13 @@ esac
     def test_long_stack_through_merge_command(self):
         self.land_chain(linked=True)
 
+    def test_land_with_only_the_full_base_pass(self):
+        heads = self.tip_fixture([(i, f"true # change {i}") for i in range(4)], warm=True)
+        (self.repo / ".git/selftest/groups").rename(self.repo.parent / "old-groups")
+        self.land_chain(linked=True, heads=heads)
+        self.assertCountEqual([row for row in self.log.read_text().splitlines()],
+                              ["closed", "gate"] * len(heads) + [f"p{n}" for n in range(21)] + ["publish", "setup", "update", "tools"])
+
     def test_long_chain_creates_stack_before_merge(self):
         self.land_chain(linked=False)
 
@@ -442,6 +449,12 @@ else:
                         "test", root, succeeds=succeeds)
         with tempfile.TemporaryDirectory() as work:
             admit(work, True)
+        # Losing the tip's group file must not discard the exact full tip pass.
+        candidates = [p for p in prior if not p.suffix and p.name.startswith("review-p2-")]
+        for candidate in candidates:
+            candidate.unlink()
+        with tempfile.TemporaryDirectory() as work:
+            admit(work, True)
         middle.unlink()
         with tempfile.TemporaryDirectory() as work:
             admit(work, False)
@@ -453,6 +466,35 @@ else:
                               [f"p{n}" for n in range(1, 9)] +
                               [f"p{n}" for n in range(21)] + ["publish", "setup", "update", "tools"])
         self.assertEqual(len([s for s in (self.repo / ".git/selftest").iterdir() if s.is_file()]), 1)
+
+    def test_tip_with_only_the_full_base_pass(self):
+        heads = self.tip_fixture([(n, f"true # change {n}") for n in range(9)], warm=True)
+        cache = self.repo / ".git/selftest"
+        (cache / "groups").rename(self.repo.parent / "old-groups")
+        self.invoke("bash", "tools/merge.sh", "--check-stack", *heads)
+        self.assertCountEqual(self.log.read_text().splitlines(),
+                              [f"p{n}" for n in range(21)] + ["publish", "setup", "update", "tools"])
+        self.assertEqual(len([s for s in cache.iterdir() if s.is_file()]), 2)
+
+    def test_damaged_base_pass_cannot_replace_missing_groups(self):
+        heads = self.tip_fixture([(1, "true # earlier"), (2, "true # later")], warm=True)
+        cache = self.repo / ".git/selftest"
+        (cache / "groups").rename(self.repo.parent / "old-groups")
+        receipt, = [s for s in cache.iterdir() if s.is_file()]
+        receipt.write_bytes(receipt.read_bytes()[:16])
+        self.invoke("bash", "tools/merge.sh", "--check-stack", *heads)
+        self.assertEqual(self.log.read_text().splitlines().count("p2"), 2)
+
+    def test_first_step_repairs_unreadable_base(self):
+        self.tip_fixture([])
+        link = self.repo / ".claude/missing"
+        link.symlink_to("absent")
+        self.commit("dangling input")
+        self.git("checkout", "-qb", "repair")
+        link.unlink()
+        heads = self.write_series([(1, "true # repair"), (2, "true # later")])
+        self.invoke("bash", "tools/merge.sh", "--check-stack", *heads)
+        self.assertEqual(self.log.read_text().splitlines().count("p2"), 2)
 
     def test_tip_warm_dispatch(self):
         heads = self.tip_fixture([(n, f"true # change {n}") for n in range(9)], warm=True)
