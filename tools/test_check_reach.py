@@ -4213,7 +4213,14 @@ holds "independent" true
             cache = Path(tmp, "cache")
             cache.mkdir()
             root = Path(tmp, "candidate")
-            copytree(CHECK.parents[1], root, symlinks=True, ignore=ignore_patterns(".git", "__pycache__"))
+            # Only the updater differs. Keep a real coverage assertion on both
+            # sides without parsing the full suite four times in this unit test.
+            baseline = Path(tmp, "baseline")
+            copytree(CHECK.parents[1], baseline, symlinks=True, ignore=ignore_patterns(".git", "__pycache__"))
+            (baseline / "templates/review/lib/selftest.sh").write_text(
+                'if test -r update.sh; then\n  echo "ok    updater is readable"\nfi\n')
+            self.assertIn("updater is readable", ways["cases_of"](baseline))
+            copytree(baseline, root, symlinks=True)
             with (root / "update.sh").open("a") as out:
                 out.write("\n# changed input\n")
             calls = []
@@ -4221,14 +4228,14 @@ holds "independent" true
             def probe(source, faults, check, progress, phase, shared, changed, clean, history, deferred):
                 calls.append((source, faults))
                 separate.append(changed)
-                return ["missed"] if Path(source) == CHECK.parents[1] else []
-            with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=probe):
-                self.assertTrue(gate(str(root), fault_cache=cache))
+                return ["missed"] if Path(source) == baseline else []
+            with patch.dict(gate.__globals__, HERE=str(baseline / "tools"), try_all=lambda *_: [], prove=probe):
+                self.assertIn("the changed check does not see: missed", gate(str(root), fault_cache=cache))
                 self.assertIn("an update of the standards", {f[0] for f in calls[0][1].values()})
-                key = ways["fault_key"](CHECK.parents[1], root / "tools/whole-way.py",
+                key = ways["fault_key"](baseline, root / "tools/whole-way.py",
                                         ways["load"](str(CHECK.with_name("faults.py")), "base").FAULTS)
                 (cache / key).write_text("broken")
-                self.assertTrue(gate(str(root), fault_cache=cache))
+                self.assertIn("the changed check does not see: missed", gate(str(root), fault_cache=cache))
                 (cache / key).write_text(key)
                 calls.clear()
                 self.assertFalse(gate(str(root), fault_cache=cache))
@@ -4239,7 +4246,7 @@ holds "independent" true
                 self.assertLessEqual(projects, separate[-1])
                 (root / "tools/check_workers.py").write_text("# changed runner")
                 with patch.dict(gate.__globals__, run_candidate=lambda *_, **kw: 0):
-                    self.assertTrue(gate(str(root), fault_cache=cache))
+                    self.assertIn("the changed check does not see: missed", gate(str(root), fault_cache=cache))
 
     def test_moving_imports_or_bindings_requires_full_pass(self):
         new = SOURCE.replace('def failed_qa(world):', 'def failed_qa(world):\n    print(1)')
