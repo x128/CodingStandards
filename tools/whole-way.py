@@ -1081,8 +1081,6 @@ def texts_name_what_is_there(world):
             if not script:
                 wrong.append(f"{where}, and there is no such script")
                 continue
-            if not said:
-                continue
             # What a comment or a message says of an option is not the script taking it.
             code = re.sub(r"(?m)^\s*#.*$|^.*\b(echo|printf|refuse|halt|turn|loop|stop)\b.*$",
                           "", Path(script).read_text(encoding="utf-8"))
@@ -1568,10 +1566,15 @@ def reference_inputs(standards, faults, presence=None):
                     if shared.is_file():
                         paths.add(shared)
                         contents.add(shared)
+    snapshot = tuple((str(path.relative_to(root)), path.read_bytes()) for path in sorted(paths))
     if presence is not None:
-        # A bare reference only needs a path, unless any caller reads its options.
-        presence.update(str(path.relative_to(root)) for path in paths - contents)
-    return tuple((str(path.relative_to(root)), path.read_bytes()) for path in sorted(paths))
+        # Even bare commands must be readable as UTF-8 before sharing a result.
+        bare = {str(path.relative_to(root)) for path in paths - contents}
+        for name, data in snapshot:
+            if name in bare:
+                data.decode("utf-8")
+        presence.update(bare)
+    return snapshot
 
 
 def shell_inputs(standards, way):

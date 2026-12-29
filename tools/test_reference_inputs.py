@@ -8,6 +8,14 @@ runner = runpy.run_path(str(Path(__file__).with_name("whole-way.py")))
 
 
 class ReferenceInputs(unittest.TestCase):
+    def test_unreadable_text_cannot_share_a_presence_only_result(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / "AGENTS.md").write_text("Run `sample.sh`.")
+            (root / "sample.sh").write_bytes(b"\xff")
+            with self.assertRaises(UnicodeDecodeError):
+                runner["reference_inputs"](root, {}, set())
+
     def test_only_named_commands_and_their_sources_affect_replay(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
