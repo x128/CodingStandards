@@ -483,6 +483,16 @@ else:
         self.assertEqual(pending.read_text(), "1")
         self.assertEqual(self.log.read_text().splitlines(), ["p2", "p2"])
 
+    def test_retry_failed_intermediate_before_new_tip_work(self):
+        heads = self.tip_fixture([(2, "exit 1"), (2, "true # masked")], warm=True)
+        self.invoke("bash", "tools/merge.sh", "--check-stack", *heads, succeeds=False)
+        self.assertEqual(self.log.read_text().splitlines(), ["p2", "p2"])
+        self.log.unlink()
+        self.git("checkout", "-q", "series")
+        more = self.write_series([(3, "true # unrelated")])
+        self.invoke("bash", "tools/merge.sh", "--check-stack", *heads, *more, succeeds=False)
+        self.assertEqual(self.log.read_text().splitlines(), ["p2"])
+
     def test_tip_masks_failure_across_files(self):
         self.tip_fixture([])
         manifest = self.repo / "templates/review/selftest-inputs.json"

@@ -169,6 +169,38 @@ def inventory(groups, root, environment):
     return keys
 
 
+def supplement(groups, root, missing, cache, env):
+    groups.ROOT = root
+    print("Additional checks", root.parent.name, *missing, flush=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        jobs = groups.sections(groups.pieces()[1])
+        order = groups.schedule({n: jobs[n] for n in missing}, cache)
+        if hasattr(groups.selftest_context, "contexts"):
+            workers = groups.runpy.run_path(str(ROOT / "tools/check_workers.py"))
+            capacity, options = workers["capacity"](), (workers["worker"],)
+        else:
+            capacity, options = os.cpu_count() or 1, ()
+        require(groups.run_groups(order, min(len(order), capacity),
+                                  Path(tmp), cache, env, *options), "Intermediate group failed")
+
+
+def retry_interrupted(groups, roots, common, failed):
+    """Retry only unfinished work at the prior step. This grants no merge evidence by itself."""
+    cache = common / "selftest/groups"
+    for index, root in enumerate(roots[:-1]):
+        if failed != str(index):
+            continue
+        groups.ROOT = root
+        interrupted = [name for name in groups.sections(groups.pieces()[1])
+                       if any((cache / (name + suffix)).is_file()
+                              for suffix in (".pending", ".unprepared"))]
+        if interrupted:
+            contexts = getattr(groups.selftest_context, "contexts", None)
+            env = contexts()[1] if contexts else groups.context()
+            supplement(groups, root, interrupted, cache, env)
+        return
+
+
 def stack_groups(roots, common, *, run, failed=""):
     """Require exact evidence for every step, including inputs inherited from the base."""
     groups = group_runner(roots)
@@ -195,17 +227,7 @@ def stack_groups(roots, common, *, run, failed=""):
         missing = [name for name in keys if not passed(name, keys[name])]
         if missing and run:
             pending.write_text(str(index))
-            print("Additional checks", root.parent.name, *missing, flush=True)
-            with tempfile.TemporaryDirectory() as tmp:
-                jobs = groups.sections(groups.pieces()[1])
-                order = groups.schedule({n: jobs[n] for n in missing}, cache)
-                if contexts:
-                    workers = groups.runpy.run_path(str(ROOT / "tools/check_workers.py"))
-                    capacity, options = workers["capacity"](), (workers["worker"],)
-                else:
-                    capacity, options = os.cpu_count() or 1, ()
-                require(groups.run_groups(order, min(len(order), capacity),
-                                          Path(tmp), cache, env, *options), "Intermediate group failed")
+            supplement(groups, root, missing, cache, env)
         require(all(passed(n, keys[n]) for n in keys), "Missing intermediate group evidence")
         if missing and run:
             pending.unlink(missing_ok=True)
@@ -240,10 +262,13 @@ def verify(base, heads, land):
             unchanged(index)
             pending.unlink(missing_ok=True)
 
-        if len(heads) == 1 or group_runner(copies) is None:
+        groups = group_runner(copies) if len(heads) > 1 else None
+        if groups is None:
             for index in sorted(range(len(heads)), key=lambda i: str(i) != failed):
                 check(index)
             return
+        if failed:
+            retry_interrupted(groups, copies, common, failed)
         check(len(heads)-1)
         if not stack_groups(copies, common, run=True, failed=failed):
             for index in sorted(range(len(heads)-1), key=lambda i: str(i) != failed):
