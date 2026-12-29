@@ -388,19 +388,27 @@ def submit(number, head, base, repo, target, record):
 
     def remember(request):
         with tempfile.NamedTemporaryFile("w", dir=record.parent, delete=False) as marker:
-            marker.write(inputs + request + "\n")
+            marker.write(inputs if request is None else inputs + request + "\n")
         os.replace(marker.name, record)
 
-    if record.exists():
-        # A previous PUT can still be active even when the stack has disappeared.
+    expected = json.loads(os.environ.get("STACK_CHAIN") or "null")
+    request = None
+    recovering = record.exists()
+    if recovering:
+        # A previous PUT can still be active. A known request is only polled.
         fields = record.read_text().splitlines()
-        require(len(fields) == 4 and fields[:3] == [head, base, pr["base"]["ref"]],
+        require(fields[:3] == [head, base, pr["base"]["ref"]]
+                and (len(fields) == 4 and fields[3] or len(fields) == 3 and expected),
                 f"Unknown merge outcome. Reconcile PR {number} and {record} before retrying.")
-        request = fields[3]
+        if len(fields) == 4:
+            request = fields[3]
+    if request:
         reply = {"status": "enqueued" if request == "@queue" else "pending"}
     else:
-        expected = json.loads(os.environ.get("STACK_CHAIN") or "null")
         stack = native_stack(repo, number)
+        # With no UUID, repeat only the SHA-bound async operation after checking
+        # the same chain again. A pending operation returns its details on 409.
+        require(not recovering or stack is not None, "Cannot recover outside the checked stack")
         if expected:
             require(output("git", "config", "--get", "standards.issues") == expected["tracker"],
                     "The issue tracker changed")
@@ -427,15 +435,16 @@ def submit(number, head, base, repo, target, record):
         require(latest["base"]["ref"] == pr["base"]["ref"] and latest["base"]["sha"] == base
                 and latest["head"]["sha"] == head and not latest["draft"]
                 and latest["state"] == "open" and not latest["merged"], "PR moved during checks")
-        with record.open("x") as marker:
-            marker.write(inputs)
+        if not recovering:
+            remember(None)
         try:
             result = subprocess.run(["gh", "api", f"repos/{repo}/{endpoint}", "--method", "PUT",
                                      "-f", "sha=" + head, "-f", "merge_method=squash", "-F",
                                      "bypass_rules=false"], cwd=ROOT, text=True, capture_output=True)
             if result.returncode:
                 if any(f"(HTTP {code})" in result.stderr for code in (400, 403, 404, 422)):
-                    record.unlink()
+                    if not recovering:
+                        record.unlink()
                     raise SystemExit(result.stderr.strip())
                 if "(HTTP 409)" not in result.stderr:
                     result.check_returncode()

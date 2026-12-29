@@ -144,3 +144,52 @@ class Submission(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, why):
                     stack.submit("1", "a", "base", "r", "main", Path(work)/"record")
                 send.assert_not_called()
+
+    def test_interruption_before_request_id_rechecks_the_exact_native_stack(self):
+        import json
+        import os
+        import subprocess
+        expected = dict(tracker="tracker", id=7, steps=[["1", "a"]])
+        for mode in ("unsent", "pending", "moved", "gone", "merged"):
+            row = dict(number=1, head=dict(sha="a", ref="one", repo=dict(full_name="r")),
+                       base=dict(ref="main", sha="base"), state="open", merged=mode=="merged", draft=False)
+            def output(command, *args):
+                if command == "git":
+                    return "tracker"
+                if args[1].endswith("stacks/7"):
+                    return json.dumps(dict(open=True, base=dict(ref="main"), pull_requests=[row]))
+                if args[1].endswith("merge-async/abc"):
+                    row["merged"] = True
+                    return '{"status":"merged"}'
+                return json.dumps(row)
+            def send(args, **kw):
+                self.assertEqual(args[1:3], ["api", "repos/r/pulls/1/merge-async"])
+                self.assertIn("sha=a", args)
+                if mode == "pending":
+                    details = dict(uuid="abc", expected_head_sha="a", merge_method="squash",
+                                   merge_action="default", bypass_rules=False)
+                    return subprocess.CompletedProcess(args, 1, json.dumps(dict(status="pending", details=details)),
+                                                       "gh: error (HTTP 409)")
+                row["merged"] = True
+                return subprocess.CompletedProcess(args, 0, '{"status":"merged"}')
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as work, \
+                    patch.dict(os.environ, STACK_CHAIN=json.dumps(expected)), \
+                    patch.object(stack, "native_stack", return_value=None if mode=="gone" else 7), \
+                    patch.object(stack, "output", output), patch.object(stack.time, "sleep"), \
+                    patch.object(stack.subprocess, "run", side_effect=send) as submit:
+                marker = Path(work)/"record"
+                if mode == "unsent":
+                    with patch.object(stack.subprocess, "run", side_effect=KeyboardInterrupt), \
+                            self.assertRaises(KeyboardInterrupt):
+                        stack.submit("1", "a", "base", "r", "main", marker)
+                    self.assertEqual(marker.read_text(), "a\nbase\nmain\n")
+                else:
+                    marker.write_text("a\nbase\nmain\n" if mode!="moved" else "a\nother\nmain\n")
+                if mode in ("moved", "gone"):
+                    with self.assertRaises(SystemExit):
+                        stack.submit("1", "a", "base", "r", "main", marker)
+                else:
+                    stack.submit("1", "a", "base", "r", "main", marker)
+                    stack.submit("1", "a", "base", "r", "main", marker)
+                    self.assertTrue(row["merged"])
+                self.assertEqual(submit.call_count, int(mode in ("unsent", "pending")))

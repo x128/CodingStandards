@@ -269,6 +269,10 @@ elif args[1].endswith("stacks/7"):
 elif args[1].endswith("/merge-async"):
     assert int(args[1].split("/")[-2])==start+1 and "sha="+heads[start] in args
     assert os.environ["STACK_UPPER"]==",".join(heads[start+1:])
+    if not data.get("interrupted"):
+        data["interrupted"] = True
+        state.write_text(json.dumps(data))
+        sys.exit(1)
     parent = git("commit-tree", heads[start]+"^{tree}", "-p", base, "-m", "squash")
     merged.append(parent)
     git("push", "-q", url, parent+":refs/heads/main")
@@ -285,6 +289,10 @@ else:
         row.update(merged=True, state="closed", base=dict(ref="main",sha=merged[i-1] if i else data["base"]))
     print(json.dumps(row))
 """)
+        self.invoke(*command, succeeds=False)
+        interrupted = json.loads(state.read_text())
+        self.assertTrue(interrupted["interrupted"])
+        self.assertEqual(interrupted["merged"], [])
         self.invoke(*command)
         self.invoke(*command)
         merged = json.loads(state.read_text())["merged"]
