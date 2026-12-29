@@ -180,6 +180,38 @@ class Chain(unittest.TestCase):
         self.assertEqual(self.calls, ["verify"])
 
 
+class Admission(unittest.TestCase):
+    def test_incompatible_chain_can_repair_a_broken_base_only_with_its_own_pass(self):
+        import subprocess
+        import os
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / "selftest").mkdir()
+            (root / "selftest" / "top").write_text("passed top")
+            def output(cmd, *args):
+                if cmd == "git":
+                    return "." if args[0] == "rev-parse" else "lower"
+                if args[-1] == root / "base":
+                    raise subprocess.CalledProcessError(1, ["scripts-key.sh"])
+                if args[-1] == root / "change":
+                    return "fixed"
+                if args[-1] == root / "upper":
+                    return "top"
+                return "passed " + args[-1]
+            with patch.dict(os.environ, STACK_BASE="base", STACK_HEAD="lower"), \
+                    patch.multiple(stack, ROOT=root, output=output, chain_receipts=lambda *_: None,
+                                   rev=lambda x: "base" if x == "HEAD" else "top",
+                                   unpack=lambda *_: None, stack_groups=lambda *a, **k: False), \
+                    patch.object(stack.subprocess, "run"):
+                proof = root / "selftest" / "fixed"
+                proof.write_text("stale")
+                with self.assertRaisesRegex(SystemExit, "Missing individual"):
+                    stack.check_lower("base", "lower", "top", root)
+                (root / "upper").rmdir()
+                proof.write_text("passed fixed")
+                stack.check_lower("base", "lower", "top", root)
+
+
 class Submission(unittest.TestCase):
     def test_refuse_lost_stack_changed_successor_or_changed_tracker(self):
         import json

@@ -642,7 +642,11 @@ def check_lower(base, head, upper, work):
     combined = stack_groups([*roots, top], common, run=False)
     # Standalone checks require a full pass when the scripts change. On an
     # incompatible chain apply that same rule at each boundary, including the tip.
-    previous = None if combined else output(ROOT / "tools/scripts-key.sh", work / "base")
+    previous = None
+    if not combined:
+        # A broken base has no reusable result. Its repair must pass on its own.
+        with contextlib.suppress(subprocess.CalledProcessError):
+            previous = output(ROOT / "tools/scripts-key.sh", work / "base")
     for root in ([top] if combined else [*roots, top]):
         key = output(ROOT / "tools/scripts-key.sh", root)
         require(key, "Missing script identity")
