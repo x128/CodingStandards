@@ -967,7 +967,7 @@ task_landed_at() {
     --format="%ct%x09%(trailers:key=Task-Id,$one)%x09%(trailers:key=Review-Run,$one)"\
 "%(trailers:key=Review-Runs,$one)" HEAD 2>/dev/null \
     | awk -F'\t' -v id="$1" '
-        $2 == id && $3 != "" && $1 + 0 > newest { newest = $1 + 0 }
+        ("id:" $2) == ("id:" id) && $3 != "" && $1 + 0 > newest { newest = $1 + 0 }
         END { printf "%d\n", newest }'
 }
 
@@ -1098,6 +1098,7 @@ commits_no_landing_made() {
   if landing_opens_pull_request "$level" \
      && git show-ref --verify --quiet "refs/remotes/$remote/$base"; then
     published="^refs/remotes/$remote/$base"
+    [ -z "${4:-}" ] || published+=$'\n'"^$4"
   else
     published="$(git ls-remote --heads "$remote" 2>/dev/null | cut -f1 \
                  | git cat-file --batch-check='%(objectname) %(objecttype)' \
@@ -2720,32 +2721,69 @@ task_reading() {
     | jq -c "$JQ_WORKS_FAILED$JQ_READING"
 }
 
+# Earlier updates of a squashed parent remain reachable from its verified head.
+integration_source() {
+  local revision="$1" destination="$2" predecessor="$3"
+  git merge-base --is-ancestor "$revision" "$destination" ||
+    { [ -n "$predecessor" ] && git merge-base --is-ancestor "$revision" "$predecessor"; }
+}
+
 # A declared dependency changes only the PR target. Keep the final destination protected.
 dependency_target() {
-  local data repo code closed mode="$3"
+  local data repo code closed mode="$3" pinned=""
   PR_TARGET="$1"
   VERIFIED_PARENT=""
+  DESTINATION_TIP=""
   CHILD_NUMBER=""
+  CHILD_HEAD=""
   DEPENDENT=no
+  PARENT_REVIEW=unknown
   TARGET_TIP=""
   RETARGET_FROM=""
   STACK_PENDING=false
   task_id_names_branch "$TASK_ID" || return 0
-  if [ ! -f ".review/runs/.dependencies/$TASK_ID.json" ]; then
-    [ -n "$TASK_FILE" ] && jq -e 'has("predecessor")' "$TASK_FILE" >/dev/null || return 0
+  # A fresh checkout has no local receipt. The landing records its dependency,
+  # but only a fresh GitHub check can confirm the actual review and stack.
+  local markers owner pin pattern='^[A-Za-z0-9._-]+ [1-9][0-9]* [0-9a-f]{40}$'
+  markers="$(git log --reverse --first-parent --regexp-ignore-case --grep=Task-Predecessor \
+    --format='%(trailers:key=Task-Id,valueonly,separator=%x2C)%x09%(trailers:key=Task-Predecessor,key_value_separator=%x3A,separator=%x2C)' HEAD)" ||
+    return 1
+  # An update without a trailer cannot cancel an earlier landing. Validate each transition in order.
+  while IFS=$'\t' read -r owner pin; do
+    [ -n "$pin" ] || continue
+    [[ ",$owner," == *",$TASK_ID,"* ]] || continue
+    pin="${pin#*:}"
+    [ "$owner" = "$TASK_ID" ] &&
+      [[ "$pin" =~ $pattern ]] ||
+      { echo "Invalid predecessor record for $TASK_ID" >&2; return 1; }
+    if [ -n "$pinned" ] && [ "$pin" != "$pinned" ]; then
+      [ "${pin% *}" = "${pinned% *}" ] &&
+        git merge-base --is-ancestor "${pinned##* }" "${pin##* }" ||
+        { echo "Conflicting predecessor records for $TASK_ID" >&2; return 1; }
+    fi
+    pinned="$pin"
+  done <<<"$markers"
+  PREDECESSOR_PIN=""
+  if [ ! -f ".review/runs/.dependencies/$TASK_ID.json" ] &&
+      ! { [ -n "$TASK_FILE" ] && jq -e 'has("predecessor")' "$TASK_FILE" >/dev/null; }; then
+    [ -z "$pinned" ] && return 0
+    echo "Restore the predecessor declaration from the task landing and verify it before publishing" >&2
+    return 1
   fi
   repo="$(remote_repository "$REMOTE")" || return 1
+  local offline_mode=offline-published
+  if [ "$mode" = land ]; then offline_mode=offline; fi
   local resolver=(python3 "$LIB_DIR/predecessor.py" "$repo" "$REMOTE" "$1" "$2" "$TASK_ID" "$TASK_FILE")
   case "$mode" in
-    land|review|work|reply|run|answers|qa|statuses|body|comments|owed) [ -z "${OFFLINE:-}" ] || mode=offline ;;
+    land|review|work|reply|run|answers|qa|statuses|body|comments|owed) [ -z "${OFFLINE:-}" ] || mode="$offline_mode" ;;
   esac
-  if data="$("${resolver[@]}" "$mode" "${4:-}")"; then :
+  if data="$("${resolver[@]}" "$mode" "${4:-}" "$pinned")"; then :
   else
     [ "$?" = 75 ] || return 1
     case "$mode" in
       land|review|work|reply|run|answers|qa|statuses|body|comments|owed)
         github_lost "$repo" || connection_lost "$REMOTE" || return 1
-        data="$("${resolver[@]}" offline)" || return 1
+        data="$("${resolver[@]}" "$offline_mode" "" "$pinned")" || return 1
         OFFLINE=GitHub ;;
       *) return 1 ;;
     esac
@@ -2757,13 +2795,31 @@ dependency_target() {
     halt "$code" "$closed was closed without a merge. Nothing was reopened." \
       user:only-theirs "reopen it, or say that the task ends here"
   fi
-  if jq -e '.independent' <<<"$data" >/dev/null; then return 0; fi
+  if jq -e '.independent' <<<"$data" >/dev/null; then
+    [ -z "$pinned" ] || { echo "Missing dependency for this landing" >&2; return 1; }
+    return 0
+  fi
+  PREDECESSOR_PIN="$(jq -er '.parent | [.task, .number, .head] | @tsv' <<<"$data")" || return 1
+  PREDECESSOR_PIN="${PREDECESSOR_PIN//$'\t'/ }"
+  if [ -n "$pinned" ] && [ "$pinned" != "$PREDECESSOR_PIN" ]; then
+    # A clean parent advance can be reviewed without an empty child commit.
+    [ "${pinned% *}" = "${PREDECESSOR_PIN% *}" ] &&
+      [[ "${pinned##* }" =~ ^[0-9a-f]{40}$ ]] &&
+      git merge-base --is-ancestor "${pinned##* }" "${PREDECESSOR_PIN##* }" ||
+      { echo "Predecessor identity or ancestry changed since landing" >&2; return 1; }
+  fi
   DEPENDENT=yes
+  PARENT_REVIEW="$(jq -r '.parent_review // "unknown"' <<<"$data")" || return 1
   PR_TARGET="$(jq -er .target <<<"$data")" || return 1
   TARGET_TIP="$(jq -er .tip <<<"$data")" || return 1
+  if [ "$PR_TARGET" != "$1" ] && [ -z "${OFFLINE:-}" ]; then
+    DESTINATION_TIP="$(jq -er .destination_tip <<<"$data")" || return 1
+    [[ "$DESTINATION_TIP" =~ ^[0-9a-f]{40}$ ]] || return 1
+  fi
   VERIFIED_PARENT="$(jq -r .exempt <<<"$data")" || return 1
   RETARGET_FROM="$(jq -r '.retarget // empty' <<<"$data")"
   STACK_PENDING="$(jq -r '.pending // false' <<<"$data")"
+  CHILD_HEAD="$(jq -r '.child_head // empty' <<<"$data")" || return 1
   CHILD_NUMBER="$(jq -r '.number // empty' <<<"$data")"
 }
 
@@ -2771,26 +2827,40 @@ dependency_target() {
 # each followed by a space. A commit with no Task-Id trailer is none: commits_no_landing_made
 # judges those.
 other_tasks_on() {
-  local commit commit_task
-  local range="$1..HEAD"
-  [ -z "${3:-}" ] || range="$3..HEAD"
-  git rev-list --no-merges "$range" "^$1" | while IFS= read -r commit; do
-    commit_task="$(task_id_of "$commit")"
-    [ -z "$commit_task" ] || [ "$commit_task" = "$2" ] || printf '%s\n' "$commit_task"
-  done | sort -u | tr '\n' ' '
+  # Merge commits can carry a different task even when neither parent
+  # has its trailer. Read the full range in a single Git command.
+  local tasks
+  local excluded=("^$1")
+  [ -z "${4:-}" ] || excluded+=("^$4")
+  tasks="$(git log --format='%(trailers:key=Task-Id,valueonly)' "${3:-$1}..HEAD" "${excluded[@]}")" || return 1
+  printf '%s\n' "$tasks" | awk -v own="$2" 'NF && ("id:" $0) != ("id:" own)' | sort -u | tr '\n' ' '
 }
 
 # The open pull request of <branch> into <base> in <repository>, from this repository and not
 # a fork, as {url, number, state, headRefOid}; {} when there is none. With "all" as the fourth
-# argument, the newest of any state.
+# argument, prefer the open PR, otherwise the newest one for that destination.
 pull_request_of() {
   local found
-  found="$(gh pr list --repo "$1" --head "$2" --base "$3" --state "${4:-open}" \
-    --json url,number,state,headRefOid,isCrossRepository)" || return 1
-  printf '%s' "$found" | jq -c --arg pinned "${CHILD_NUMBER:-}" '
-    [.[] | select(.isCrossRepository | not)][0] // {}
+  # A task branch may already have a child PR after a checkout lost its
+  # receipt. Unrelated destinations such as a hotfix remain separate.
+  found="$(gh pr list --repo "$1" --head "$2" --state "${4:-open}" --limit 100 \
+    --json url,number,state,headRefOid,isCrossRepository,baseRefName)" || return 1
+  printf '%s' "$found" | jq -c --arg pinned "${CHILD_NUMBER:-}" --arg target "$3" '
+    if type != "array" or length >= 100 then error("Incomplete PR history") else . end
+    | if any(.[]; (.isCrossRepository | type) != "boolean" or
+             (.state != "OPEN" and .state != "CLOSED" and .state != "MERGED"))
+        then error("Unknown PR origin or state") else . end
+    | map(select(.isCrossRepository == false))
+    | if any(.[]; (.baseRefName | type) != "string" or .baseRefName == "")
+        then error("Missing PR target") else . end
+    | if any(.[]; .baseRefName != $target and (.baseRefName | startswith("task/"))
+                   and .state != "MERGED")
+        then error("Restore the predecessor declaration for the existing task PR") else . end
+    | map(select(.baseRefName == $target))
+    | if (map(select(.state == "OPEN")) | length) > 1 then error("Ambiguous PR history")
+      else (map(select(.state == "OPEN"))[0] // .[0] // {}) end
     | if $pinned != "" and (.number | tostring) != $pinned then error("Child PR changed")
-      else del(.isCrossRepository) end'
+      else del(.isCrossRepository,.baseRefName) end'
 }
 
 # What people wrote on pull request <number> of <repository> that the loop has not settled, as
@@ -3508,7 +3578,7 @@ qa_failures_proven() {
     still="$(printf '%s\n' "$tags" | awk -F'\t' -v task="$task" '
       { split($1, tag, ": "); n = split(tag[1], ids, "+")
         for (i = 1; i <= n; i++)
-          if (ids[i] == task) { cases = cases " " tag[2]; files = files " " $2 } }
+          if (("id:" ids[i]) == ("id:" task)) { cases = cases " " tag[2]; files = files " " $2 } }
       END { if (cases != "")
               print substr(cases, 2) " is still skipped for " task " — make it pass:" files }')"
     [ -z "$still" ] || refuse 7 "the end-to-end test of $still"

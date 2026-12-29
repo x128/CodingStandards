@@ -168,14 +168,14 @@ fi
 
 # HEAD itself, unless a person merged the base into the branch on top of it: the
 # first-parent line then still ends in the commit of the landing.
-TASK_COMMIT="$(git rev-list -1 --no-merges --first-parent HEAD)"
+HEAD_COMMIT="$(git rev-parse HEAD)" || refuse "cannot read current commit"
+TASK_COMMIT="$(git rev-list -1 --no-merges --first-parent "$HEAD_COMMIT")"
 [ "$(task_id_of "$TASK_COMMIT")" = "$TASK_ID" ] || \
   refuse "HEAD does not carry the trailer Task-Id: $TASK_ID — "\
 "only a commit land.sh made for this task is published" \
     loop "land the task: at pr and merge land.sh commits on top of a commit made by hand and "\
 "takes it in; nothing is moved or forced"
 
-HEAD_COMMIT="$(git rev-parse HEAD)"
 
 DESTINATION="$BASE"
 DEPENDENT=no
@@ -192,14 +192,14 @@ if landing_opens_pull_request "$LANDING"; then
   [ -z "$TARGET_TIP" ] || [ "$TARGET_TIP" = "$(git rev-parse "$BASE_REF")" ] ||
     waiting "PR target changed during fetch. Recheck the dependency."
   if [ "$MODE" = publish ]; then
-    OTHER_TASKS="$(other_tasks_on "$BASE_REF" "$TASK_ID" "$VERIFIED_PARENT")" ||
+    OTHER_TASKS="$(other_tasks_on "$BASE_REF" "$TASK_ID" "$VERIFIED_PARENT" "$DESTINATION_TIP")" ||
       refuse "cannot read task history"
     [ -z "$OTHER_TASKS" ] || refuse "unexpected tasks before publication: $OTHER_TASKS" \
       user:only-theirs "decide whether to continue this undeclared work or start from the updated base"
   fi
 fi
 
-UNLANDED="$(commits_no_landing_made "$LANDING" "$REMOTE" "$BASE")"
+UNLANDED="$(commits_no_landing_made "$LANDING" "$REMOTE" "$BASE" "${DESTINATION_TIP:-${VERIFIED_PARENT:-}}")"
 if [ -n "$UNLANDED" ]; then
   UNLANDED="LANDING=$LANDING would publish commits no landing made: "\
 "$(printf '%s' "$UNLANDED" | tr '\n' ';')"
@@ -207,6 +207,22 @@ if [ -n "$UNLANDED" ]; then
     refuse "$UNLANDED" loop "land the task: land.sh commits on top of them and takes them in"
   refuse "$UNLANDED" \
     user:only-theirs "push or move them: the loop publishes only what its landings made"
+fi
+
+# Only an unmodified integration of the target may follow the task landing.
+# A merge can add files that neither parent contained, even with no trailer.
+if [ "$MODE" = publish ] && landing_opens_pull_request "$LANDING" && [ "$HEAD_COMMIT" != "$TASK_COMMIT" ]; then
+  merges="$(git rev-list --first-parent "$TASK_COMMIT..$HEAD_COMMIT")" ||
+    refuse "cannot verify the history after landing"
+  for commit in $merges; do
+    read -r first second extra <<<"$(git show -s --format=%P "$commit")"
+    [ -n "$second" ] && [ -z "$extra" ] &&
+      integration_source "$second" "$BASE_REF" "${DESTINATION_TIP:-$VERIFIED_PARENT}" &&
+      expected="$(git merge-tree --write-tree "$first" "$second")" &&
+      [ "$expected" = "$(git rev-parse "$commit^{tree}")" ] ||
+      refuse "unverified merge after landing: $commit" loop \
+        "review the assembled changes and land the task again before publishing"
+  done
 fi
 
 # ---------------------------------------------------------------------------
@@ -344,8 +360,18 @@ if [ "$MODE" = publish ]; then
   #    on stdout before git's `To`, and no line before that one is read.
   # -------------------------------------------------------------------------
 
-  PUSH_REFSPEC="refs/heads/$BRANCH:refs/heads/$BRANCH"
-  PUSH_OUTPUT="$(git push --porcelain -u "$REMOTE" "$PUSH_REFSPEC")"
+  if [ "${DEPENDENT:-no}" = yes ]; then
+    [ "$CHILD_NUMBER" = "$PR_NUMBER" ] &&
+      { [ -z "$PR_NUMBER" ] || { [ "$PR_HEAD" = "$CHILD_HEAD" ] &&
+        git merge-base --is-ancestor "$PR_HEAD" "$HEAD_COMMIT"; }; } ||
+      waiting "child PR or head changed. Fetch and check the branch before publishing."
+  fi
+  # Pin the source even if the local branch moves during push negotiation.
+  [ "$(git symbolic-ref -q HEAD)" = "refs/heads/$BRANCH" ] &&
+    [ "$(git rev-parse HEAD)" = "$HEAD_COMMIT" ] ||
+    refuse "local branch changed during publication. Recheck the new head."
+  PUSH_REFSPEC="$HEAD_COMMIT:refs/heads/$BRANCH"
+  PUSH_OUTPUT="$(git push --porcelain "$REMOTE" "$PUSH_REFSPEC")"
   PUSH_EXIT=$?
   [ -z "$PUSH_OUTPUT" ] || printf '%s\n' "$PUSH_OUTPUT"
   if [ "$PUSH_EXIT" -ne 0 ]; then
@@ -358,6 +384,13 @@ if [ "$MODE" = publish ]; then
     esac
   fi
 
+  [ "$(git symbolic-ref -q HEAD)" = "refs/heads/$BRANCH" ] &&
+    [ "$(git rev-parse HEAD)" = "$HEAD_COMMIT" ] ||
+    refuse "published the checked commit but the local branch moved. Recheck before continuing."
+  # Like push -u, record the upstream even with a narrow fetch refspec.
+  git config --local --replace-all "branch.$BRANCH.remote" "$REMOTE" &&
+    git config --local --replace-all "branch.$BRANCH.merge" "refs/heads/$BRANCH" ||
+    fail "published the checked commit but cannot set the upstream"
   if ! landing_opens_pull_request "$LANDING"; then
     echo "published $TASK_ID: $BRANCH on $REMOTE"
     exit 0
@@ -385,6 +418,19 @@ if [ "$MODE" = publish ]; then
       rm -f "$BODY_FILE"
       fail "the description of the pull request could not be written; pr-post.sh says why above"
     }
+    if [ "$DEPENDENT" = yes ]; then
+      original_tip="$TARGET_TIP"
+      original_parent="$PREDECESSOR_PIN"
+      if ! dependency_target "$DESTINATION" "$BRANCH" publish ||
+          ! remote_head="$(git ls-remote --exit-code "$REMOTE" "refs/heads/$BRANCH")" ||
+          [ "$remote_head" != "$HEAD_COMMIT"$'\t'"refs/heads/$BRANCH" ] ||
+          [ "$DEPENDENT" != yes ] || [ "$PR_TARGET" != "$BASE" ] ||
+          [ "$TARGET_TIP" != "$original_tip" ] || [ "$PREDECESSOR_PIN" != "$original_parent" ] ||
+          [ -n "$CHILD_NUMBER" ] || [ "$(git rev-parse HEAD)" != "$HEAD_COMMIT" ]; then
+        rm -f "$BODY_FILE"
+        waiting "publication inputs changed during description. Recheck before opening the PR."
+      fi
+    fi
     PR_URL="$(gh pr create --repo "$REPOSITORY" --base "$BASE" --head "$BRANCH" \
       --title "$TASK_ID: $(jq -r '.title // .id' "$TASK_FILE")" --body-file "$BODY_FILE")"
     CREATE_EXIT=$?
