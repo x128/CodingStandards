@@ -2942,7 +2942,9 @@ def cases_of(standards, memo=None):
     loop_body = {}
     scoped = set()
     arm_commands = {}
+    final_checks = set()
     sites = context["assertion_sites"](program, proofs, bindings=bindings, arm_commands=arm_commands, iterations=iterations, inactive=inactive, documents=documents,
+                                       final_checks=final_checks,
                                        loop_headers=loop_headers, loop_body=loop_body, scoped=scoped,
                                        preparations=preparations, conditions=conditions)
     for number, statement in arm_commands.items():
@@ -3008,6 +3010,11 @@ def cases_of(standards, memo=None):
             command = (command, iterations[number].pop())
         assertions = cases.setdefault(label, {})
         assertions[command] = assertions.get(command, 0) + 1
+        if number in final_checks:
+            # Preserve the execution and its effect on shell success separately.
+            # None cannot be a loop iteration. Adding this obligation does not
+            # displace the ordinary execution when comparing in reverse.
+            assertions[command, None] = 1
     if memo is not None:
         memo[program] = cases
     return cases

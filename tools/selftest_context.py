@@ -687,7 +687,7 @@ def counter_operand(command):
 
 def assertion_sites(program, proofs=None, *, paths=False, iterations=None, preparations=None, conditions=None, inactive=None,
                     documents=None, loop_headers=None, arm_commands=None, loop_body=None, scoped=None,
-                    bindings=None):
+                    bindings=None, final_checks=None):
     """Calls in the group body must run, even when two have identical labels.
     Shared shell helpers may be unused in a particular group.
     """
@@ -1465,7 +1465,7 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
                         preparations[n] = (*preparations.get(n, ()), *modes,
                                            *(nounset if reads else ()), *sorted(targets))
             # Bash returns the last foreground command's status even
-            # without errexit. Do not duplicate an existing assertion.
+            # without errexit. Its loss can mask a still-present assertion.
             if last_command:
                 row = expansion_rows[last_command - 1]
                 plain = joined_lines.get(last_command, lines[last_command - 1]).strip()
@@ -1475,6 +1475,8 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
                 # A check at the start of a list or pipeline says nothing
                 # about the status of the last command in that list.
                 single_check = word in checks and len(row) == 1
+                if single_check and final_checks is not None:
+                    final_checks.add(last_command)
                 if not single_check and word not in {"exit", "return"} and not display:
                     # The enclosing shell observes one result after the loop,
                     # independent of the number of times its body executed.

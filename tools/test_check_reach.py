@@ -3865,6 +3865,27 @@ holds "independent" true
                 with self.subTest(name=name):
                     self.assertIn("bad", ways["uncovered_cases"](cases("bad", 1), cases("good", 0)))
 
+    def test_final_assertion_can_control_shell_success(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as work:
+            script = Path(work, "templates/review/lib/selftest.sh")
+            script.parent.mkdir(parents=True)
+            def cases(tail, expected):
+                script.write_text('holds() { shift; "$@"; }\n' + tail)
+                result = subprocess.run(["bash", str(script)], timeout=5)
+                self.assertEqual(result.returncode, expected)
+                return ways["cases_of"](work)
+            for label in ('first', '"first"'):
+                line = 'holds ' + label + ' false\n'
+                with self.subTest(label=label):
+                    failed = cases(line, 1)
+                    masked = cases(line + 'true\n', 0)
+                    self.assertTrue(list(ways["uncovered_cases"](failed, masked)))
+                    self.assertEqual(list(ways["lost_cases"](masked, failed)), [])
+                    self.assertEqual(list(ways["lost_cases"](failed, cases(line + '# end\n', 1))), [])
+                    swapped = cases(line + 'holds "other" true\n', 0)
+                    self.assertTrue(list(ways["uncovered_cases"](failed, swapped)))
+
     def test_compound_final_status_after_a_check(self):
         import subprocess
         with tempfile.TemporaryDirectory() as work:
