@@ -49,10 +49,10 @@ How a product with screens looks is required too. The **design system** stands o
 features: both answer to the goals and the policies, and the screens of level 2 are made of both. It
 holds the direction the user chose, the colour schemes, the rules every screen keeps, and each
 component: its parts and sizes, its states, its texts in every language, and its picture. A colour
-is named by its role, and the sample shows it: the file of values the pictures are drawn from is not
-a requirement and stays with their source. What a press or a gesture does is level 2, and so is a
-screen: which components stand where, every state with its sample, what happens when the window
-narrows.
+is named by its role, and the sample shows it. A file that only the build of the pictures reads,
+such as colour values, icon sources or fonts, is not a requirement: it stays with their source. What
+a press or a gesture does is level 2, and so is a screen: which components stand where, every state
+with its sample, what happens when the window narrows.
 
 **The sample decides how a screen looks, the words what it does**; where the two disagree it is a
 question, never the developer's choice. A point such as "there is a button" says neither: it names
@@ -68,8 +68,8 @@ one, 375 by 812 points. A picture has another size only where this one cannot sh
 feature that lives on a tablet, in landscape or in a desktop window.
 
 **Colour schemes do not depend on the direction.** There is a light one, a dark one and each with
-high contrast, unless the user wants fewer; they follow the system's setting, and whatever a colour
-says can be told without it.
+high contrast, unless the user wants fewer; they follow the system's setting until the user of the
+product picks one, and whatever a colour says can be told without it.
 
 ## Pictures
 
@@ -82,10 +82,10 @@ the book from three, taps a friend's name. The row now shows the name and today'
 ```
 
 The picture is for people: it is shown at the size of its screen, so that its text is read without
-enlarging, and drawn at twice as many pixels. The `alt` tells an agent everything that happens in
-it, so that nobody spends tokens on opening it: an agent opens a picture only when it works on the
-look. Both come from one scene in the mock-up's source, and are made again when the look or the
-behaviour changes.
+enlarging, and drawn at twice as many pixels. One wider than the page is shown in parts, each at
+that size. The `alt` tells an agent everything that happens in it, so that nobody spends tokens on
+opening it: an agent opens a picture only when it works on the look. Both come from one scene in the
+mock-up's source, and are made again when the look or the behaviour changes.
 
 `CodingStandards/tools/requirements-page.py` makes one page of all the requirements with their
 pictures and links, for a person to read; with `--since <commit>`, of what changed, before and
