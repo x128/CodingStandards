@@ -3256,11 +3256,17 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
     shared = None
     original = Path(HERE, "whole-way.py")
     repeat = None
+    share_probes = False
     checker_changed = (inventory_unknown or not runner_same
                        or original.stat().st_mode != Path(its_check).stat().st_mode)
     if not checker_changed and original.read_bytes() != Path(its_check).read_bytes():
         try:
             repeat = changed_ways(original, its_check, WAYS, sharing=True)
+            share_probes = repeat is not None
+            if not share_probes:
+                # A changed input reader can invalidate mutation sharing without
+                # affecting which ordinary scenarios need another execution.
+                repeat = changed_ways(original, its_check, WAYS) or None
         except Exception as error:
             # Planning is optional. Do not lose independent failure reports
             # or grant any cached credit when the planner itself failed.
@@ -3357,7 +3363,7 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
     if prior and verified_faults(fault_cache, old_key):
         print("Previous fixture passed these fault probes with this checker", flush=True)
         prior = {}
-    if not full_batches or (repeat
+    if not full_batches or (repeat and share_probes
                                and getattr(new, "SHELL_PROBES", None) == SHELL_PROBES
                                and new.TEXT_PROBES == TEXT_PROBES):
         shared = set()

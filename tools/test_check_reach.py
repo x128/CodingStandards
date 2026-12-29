@@ -6107,6 +6107,63 @@ class MixedReaderPlan(unittest.TestCase):
                                           'def command_spans(text):\n    yield "example.sh --new"'))
             self.assertIsNone(ways["changed_ways"](CHECK, path, ways["WAYS"], sharing=True))
 
+    def test_no_github_calls_requires_readable_evidence(self):
+        import subprocess
+        source = (CHECK.parents[1] / "templates/review/lib/selftest.sh").read_text()
+        helpers = source[source.index("no_match() {"):source.index("jq_true() {")]
+        helpers += next(line for line in source.splitlines() if line.startswith("gh_not_called()"))
+        with tempfile.TemporaryDirectory() as work:
+            log = Path(work, "calls")
+            def absent(pattern):
+                return subprocess.run(["bash", "-c", helpers + '\ngh_not_called "$1"', "test", pattern],
+                                      env=dict(os.environ, GH_STATE=work), capture_output=True).returncode == 0
+            self.assertFalse(absent("pr merge"))
+            log.touch()
+            self.assertTrue(absent(""))
+            log.write_text("pr view\n")
+            self.assertFalse(absent(""))
+            self.assertTrue(absent("pr merge"))
+            log.write_text("pr merge 4\n")
+            self.assertFalse(absent("pr merge"))
+            log.unlink()
+            log.mkdir()
+            self.assertFalse(absent("pr merge"))
+
+    def test_repository_check_requires_the_call_log(self):
+        import subprocess
+        source = (CHECK.parents[1] / "templates/review/lib/selftest.sh").read_text()
+        start = source.index("gh_calls_name_repository()")
+        check = source[start:source.index("printed()", start)] + "gh_calls_name_repository"
+        with tempfile.TemporaryDirectory() as work:
+            for calls, expected in ((None, False), ("pr view", False), ("api user", False),
+                                    ("pr list --repo owner/repo\napi repos/owner/repo/pulls", True)):
+                if calls is not None:
+                    Path(work, "calls").write_text(calls + "\n")
+                result = subprocess.run(["bash", "-c", check], env=dict(os.environ, GH_STATE=work),
+                                        capture_output=True)
+                self.assertEqual(result.returncode == 0, expected, result.stderr)
+
+    def test_changed_discovery_repeats_only_text_but_shares_no_mutations(self):
+        from shutil import copytree, ignore_patterns
+        gate = ways["gate"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp, "candidate")
+            copytree(CHECK.parents[1], root, symlinks=True, ignore=ignore_patterns(".git", "__pycache__"))
+            (root / "tools" / CHECK.name).write_text(SOURCE.replace(
+                "def command_spans(text):", 'def command_spans(text):\n    yield "example.sh --new"'))
+            controls, sharing = [], []
+            def observe(tree, faults, check, progress, phase, shared, separate, *args):
+                sharing.append(shared is not None)
+                return []
+            def candidate(cmd, names, **kwargs):
+                controls.append(names)
+                return 0
+            with patch.dict(gate.__globals__, cases_of=lambda *_: {}, prove=observe,
+                            try_all=lambda *_: [], run_candidate=candidate):
+                self.assertFalse(gate(str(root)))
+            self.assertEqual(controls, [[ways["TEXT_WAY"]]])
+            self.assertEqual(sharing, [False, False])
+
     def test_isolated_edit_preserves_only_proven_reader_sharing(self):
         from shutil import copytree, ignore_patterns
 

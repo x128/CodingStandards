@@ -4506,6 +4506,7 @@ published_project() {
   GH_REMOTE="$repository.git"
   GH_STATE="$repository.gh"
   mkdir -p "$GH_STATE" "$repository/.review" "$repository/src" || fail_setup "published folders"
+  : >"$GH_STATE/calls" || fail_setup "prepare GitHub call log"
   printf 'passed\n' >"$GH_STATE/checks"
   printf '[]' >"$GH_STATE/prs.json"
   # Freeze only the initial commit and its bare remote. Every case gets independent
@@ -4726,11 +4727,12 @@ remote_is() { [ "$(git -C "$GH_REMOTE" rev-parse "refs/heads/$1")" = "$2" ]; }
 remote_log_has() { git -C "$GH_REMOTE" log "refs/heads/$1" --format=%B \
   | grep -F -- "$2" >/dev/null; }
 remote_file_has() { git -C "$GH_REMOTE" show "refs/heads/$1:$2" | grep -F -- "$3" >/dev/null; }
+gh_not_called() { no_match -F -- "$1" "$GH_STATE/calls"; }
 gh_called() { grep -qF -- "$1" "$GH_STATE/calls" 2>/dev/null; }
 gh_count_is() { [ "$(grep -cF -- "$1" "$GH_STATE/calls" 2>/dev/null)" -eq "$2" ]; }
-gh_call_without_repository() {
-  grep -E '^pr ' "$GH_STATE/calls" | grep -vF -- --repo >/dev/null ||
-    grep -E '^api ' "$GH_STATE/calls" | grep -vE '^api repos/[^/ ]+/[^/ ]+/' >/dev/null
+gh_calls_name_repository() {
+  awk '/^pr / && !/--repo/ {exit 1}
+       /^api / && $2 !~ "^repos/[^/]+/[^/]+/" {exit 1}' "$GH_STATE/calls"
 }
 printed() { grep -qF -- "$1" "$WORK/land.log" "$WORK/publish.log" 2>/dev/null; }
 # The newest status of a context at HEAD, as the stand-in of gh keeps them.
@@ -4896,7 +4898,7 @@ holds "push leaves the remote main where it was" remote_is main "$start"
 holds "push puts the commit on the remote branch" remote_is task/T-001 "$(git rev-parse HEAD)"
 holds "push sets the upstream of the branch" \
   [ "$(git rev-parse --abbrev-ref '@{upstream}')" = "origin/task/T-001" ]
-holds "push never asks gh" not test -e "$GH_STATE/calls"
+holds "push never asks gh" gh_not_called ""
 land_change "a second landing stays on the branch of the task" 0 "landed T-001 on task/T-001" push
 holds "a second landing pushes its commit" remote_is task/T-001 "$(git rev-parse HEAD)"
 
@@ -5309,7 +5311,7 @@ holds "the branch holds the record" branch_has_record
 published_project origin
 git switch -q -c feature
 merged_change "merge from a branch of its own merges" 0 "merged T-001"
-holds "that branch is not deleted: it is not the task's" not gh_called "--delete-branch"
+holds "that branch is not deleted: it is not the task's" gh_not_called "--delete-branch"
 holds "that branch stays on the remote" remote_has feature
 holds "that branch stays here" local_has feature
 
@@ -5410,7 +5412,7 @@ holds "its title is the task" gh_called "--title T-001: Answer 42 --body-file"
 holds "its description is the loop's, ending with the trailers" \
   jq_true '.[0].body | contains("<!-- loop:body -->") and contains("Task-Id: T-001")' \
   "$GH_STATE/prs.json"
-holds "it is never a draft" not gh_called "--draft"
+holds "it is never a draft" gh_not_called "--draft"
 holds "its head shows the review pending: the loop has not checked it yet" \
   status_is loop/review pending
 holds "and /qa pending" status_is loop/qa pending
@@ -5420,7 +5422,7 @@ land_change "a landing on an open pull request updates it" 0 \
   "pull request: https://example.test/pull/1" pr
 holds "that landing opens none" gh_count_is "pr create" 1
 holds "that landing pushes its commit" remote_is task/T-001 "$(git rev-parse HEAD)"
-holds "pr never merges" not gh_called "pr merge"
+holds "pr never merges" gh_not_called "pr merge"
 touch "$GH_STATE/list-fails"
 publish "a failed question about pull requests is an error" 1 "could not say whether"
 holds "it never opens a second pull request" gh_count_is "pr create" 1
@@ -5433,7 +5435,7 @@ land_change "a next task on the unmerged branch of the earlier one refuses: no s
   "HEAD carries T-001 which is not on main of origin" pr
 holds "that refusal comes before the gates" [ "$(ls -d .review/runs/land-* | wc -l)" = "$landings" ]
 holds "it commits nothing on the earlier branch" [ "$(git rev-parse HEAD)" = "$earlier" ]
-holds "it opens no pull request of its own" not gh_called "--head task/T-002"
+holds "it opens no pull request of its own" gh_not_called "--head task/T-002"
 
 # The numbers of cases and tasks (number.sh; numbers_clash, common.sh): a case or a task that
 # two branches add under one number.
@@ -5547,14 +5549,14 @@ holds "that rerun opens none" gh_count_is "pr create" 1
 
 published_project origin
 land_change "a pull request a person will close" 0 "pull request: https://example.test/pull/1" merge
-holds "at merge the landing does not merge either" not gh_called "pr merge"
+holds "at merge the landing does not merge either" gh_not_called "pr merge"
 on_pull_request 1 '.state = "CLOSED"'
 publish "a closed pull request is a no, and stays one" 5 "was closed without a merge"
 says "reopening it is the user's" \
   "   For the user, only they can: reopen it, or say that the task ends here" "$WORK/publish.log"
 publish "--merge of a closed pull request waits too" 5 "was closed without a merge" --merge
 holds "a closed pull request opens no other" gh_count_is "pr create" 1
-holds "a closed pull request merges nothing" not gh_called "pr merge"
+holds "a closed pull request merges nothing" gh_not_called "pr merge"
 pr_review "the autotests of a closed pull request are the user's: only they reopen it" 1 \
   "   For the user, only they can: reopen it"
 says "they say that it was closed" \
@@ -5601,7 +5603,7 @@ set_level pr
 pr_work
 pr_land "land.sh at pr takes no --run: it commits, pushes and opens the pull request" 0 \
   "pull request: https://example.test/pull/1"
-holds "and does not merge" not gh_called "pr merge"
+holds "and does not merge" gh_not_called "pr merge"
 holds "its gates measure the change from the merge base (REVIEW_BASE)" \
   [ "$(tail -1 "$WORK/review-base")" = "$(git rev-parse HEAD^)" ]
 holds "its gates are kept in a landing folder, which is no review run" \
@@ -5663,7 +5665,7 @@ publish "with no verdict nothing is merged either" 1 "is not known" --check
 asked_is "done"
 publish "--check at pr says ready" 0 "ready to merge: https://example.test/pull/1" --check
 says "and lists what was asked as done" "done       the order" "$WORK/publish.log"
-holds "--check merges nothing" not gh_called "pr merge"
+holds "--check merges nothing" gh_not_called "pr merge"
 printf '# Tracker\n\n- T-001 done\n' >TASK_TRACKER.md
 pr_land "the loop's files alone land on the open pull request" 0 \
   "landed T-001 on task/T-001: 1 file(s)"
@@ -6286,7 +6288,7 @@ says "the loop has /qa record the item, or claims what was checked" \
 criterion_is "after the merge: the release job"
 publish "nor is one that names an item a later /qa checked" 3 \
   "names no item /qa put off until then" --merge
-holds "nothing is merged on such a claim" not gh_called "pr merge"
+holds "nothing is merged on such a claim" gh_not_called "pr merge"
 criterion_is "after the merge:  the build of main "
 publish "an exit criterion that can be checked only after the merge is claimed by its item" 0 \
   "merged T-001" --merge
@@ -6467,7 +6469,7 @@ says "what /qa could not check is the loop's to try again first" \
 never_says "a /qa that left nothing unproven sends nothing back to the work" \
   "an unproven item" "$WORK/publish.log"
 never_says "the user is not asked before the loop tried again" "For the user" "$WORK/publish.log"
-holds "nothing is merged with an item not checked" not gh_called "pr merge"
+holds "nothing is merged with an item not checked" gh_not_called "pr merge"
 qa_checked '[]' "$(git rev-parse HEAD)"
 publish "a /qa of less than the whole pull request is no second try" 3 \
   "   The loop goes on: restore what failed" --merge
@@ -6585,7 +6587,7 @@ printf '{"verdicts":[]}' >"$WORK/maintainer.json"
 REVIEWER_CMD="cat $WORK/reviewer.json #" MAINTAINER_CMD="cat $WORK/maintainer.json #" \
   "$WORK/pass.sh" --task-file .review/task.json --dry-run >"$WORK/run.log" 2>&1
 check "--dry-run at pr reviews the uncommitted work" 0 "CLEAN — autotests green" $? "$WORK/run.log"
-holds "and asks gh nothing" not test -e "$GH_STATE/calls"
+holds "and asks gh nothing" gh_not_called ""
 pr_review "the autotests refuse work not committed" 1 "commit it with land.sh first"
 touch "$GH_STATE/create-fails"
 pr_land "a landing whose pull request could not be opened" 4 "could not open a pull request"
@@ -6982,7 +6984,7 @@ publish "at merge a /qa record whose items do not match its counts stops the mer
   "its items do not hold" --merge
 holds "and it says which record, and what" grep -qF \
   ".review/runs/qa-$qa_runs/qa.json: 2 item(s) say pass and counts.pass is 3" "$WORK/publish.log"
-holds "nothing is merged on such a record" not gh_called "pr merge"
+holds "nothing is merged on such a record" gh_not_called "pr merge"
 jq '. + {items: [{id: "TC-001", verdict: "pass"}, {id: "TC-002", verdict: "pass"},
                  {id: "the build", verdict: "pass"}]}' \
   "$WORK/qa.json" >".review/runs/qa-$qa_runs/qa.json"
@@ -7081,7 +7083,7 @@ for request in 'issues/.*/comments' 'pulls/.*/reviews' 'pulls/.*/comments'; do
 done
 # One guard for the four merges above: with the reviews unreadable too, the merge would
 # refuse on them whatever the read of the comments came to.
-holds "nothing is merged on a read that failed" not gh_called "pr merge"
+holds "nothing is merged on a read that failed" gh_not_called "pr merge"
 rm "$GH_STATE/api-fails"
 publish "answered, it does not stop the merge" 0 "merged T-001" --merge
 
@@ -7268,7 +7270,7 @@ printf 'none\npending\n' >"$GH_STATE/checks"
 reviewed_pull_request merge CHECKS_WAIT=3
 polling_publish "checks still pending after CHECKS_WAIT stop the merge" 5 \
   "checks are pending" --merge
-holds "a merge never beats the checks to it" not gh_called "pr merge"
+holds "a merge never beats the checks to it" gh_not_called "pr merge"
 holds "polling stops at the deadline" gh_count_is "pr checks" 3
 holds "the retries used the configured budget" awk 'NR > 1 && last >= 3 { exit 1 }
   { last = $1 } END { if (last < 3) exit 1 }' "$GH_STATE/polls"
@@ -7299,33 +7301,33 @@ published_project origin
 printf 'pending\n' >"$GH_STATE/checks"
 merged_change "merge with pending checks stops short of the merge" 5 \
   "checks are pending on https://example.test/pull/1"
-holds "pending checks do not merge" not gh_called "pr merge"
+holds "pending checks do not merge" gh_not_called "pr merge"
 holds "pending checks stay on the branch" on_branch task/T-001
 printf 'failing\n' >"$GH_STATE/checks"
 publish "publish.sh waits on failing checks" 5 "checks are failing on https://example.test/pull/1" \
   --merge
-holds "failing checks do not merge" not gh_called "pr merge"
+holds "failing checks do not merge" gh_not_called "pr merge"
 printf 'cancelled\n' >"$GH_STATE/checks"
 publish "a cancelled check did not pass" 5 "checks are failing on https://example.test/pull/1" \
   --merge
-holds "a cancelled check does not merge" not gh_called "pr merge"
+holds "a cancelled check does not merge" gh_not_called "pr merge"
 printf 'cancelled+pending\n' >"$GH_STATE/checks"
 publish "a cancelled check says so before a pending one" 5 \
   "checks are failing on https://example.test/pull/1" --merge
 printf 'unknown\n' >"$GH_STATE/checks"
 publish "a check of a kind nobody knows did not pass" 5 \
   "checks are failing on https://example.test/pull/1" --merge
-holds "that check does not merge" not gh_called "pr merge"
+holds "that check does not merge" gh_not_called "pr merge"
 printf 'passed\n' >"$GH_STATE/checks"
 on_pull_request 1 '.reviewDecision = "CHANGES_REQUESTED"'
 publish "publish.sh waits on requested changes" 5 \
   "changes are requested on https://example.test/pull/1" --merge
-holds "requested changes do not merge" not gh_called "pr merge"
+holds "requested changes do not merge" gh_not_called "pr merge"
 on_pull_request 1 '.reviewDecision = "APPROVED"'
 touch "$GH_STATE/view-fails"
 publish "an unreadable review decision stops the merge" 1 "could not read the review decision" \
   --merge
-holds "an unreadable review decision does not merge" not gh_called "pr merge"
+holds "an unreadable review decision does not merge" gh_not_called "pr merge"
 rm "$GH_STATE/view-fails"
 touch "$GH_STATE/refuses-merge"
 publish "a merge gh refuses waits with its reason" 5 "the base branch policy prohibits the merge" \
@@ -7350,7 +7352,7 @@ publish "a pull request that is ahead of HEAD waits" 5 \
 "task/T-001 from elsewhere" --merge
 says "its line says which head the pull request has" \
   "PUBLISHING WAITS — the head of https://example.test/pull/1 is " "$WORK/publish.log"
-holds "that commit is not merged" not gh_called "pr merge"
+holds "that commit is not merged" gh_not_called "pr merge"
 
 # The other way round: this copy is ahead of the pull request, by a landing of the loop's
 # files whose push failed. The work is the work the review saw.
@@ -7364,7 +7366,7 @@ publish "a pull request that is behind HEAD is the loop's to push" 5 \
   "   The loop goes on: run publish.sh alone, which pushes it, then publish.sh --merge again" \
   --merge
 never_says "and nothing of it goes to the user" "For the user" "$WORK/publish.log"
-holds "nothing is merged meanwhile" not gh_called "pr merge"
+holds "nothing is merged meanwhile" gh_not_called "pr merge"
 publish "publish.sh alone pushes what the landing could not" 0 \
   "pull request: https://example.test/pull/1"
 publish "and then it merges" 0 "merged T-001" --merge
@@ -7422,7 +7424,7 @@ git switch -q -c task/T-002 && git commit -q --allow-empty -m child -m "Task-Id:
 task_with_id T-002
 publish "no undeclared parent at pr" 3 "unexpected tasks before publication: T-001"
 holds "neither task was pushed" not remote_has task/T-002
-holds "no PR was created" not gh_called 'pr create'
+holds "no PR was created" gh_not_called 'pr create'
 for update in earlier latest; do
   git switch -q task/T-001 && echo "$update" >parent-update && git add parent-update &&
     git commit -q -m "$update" -m "Task-Id: T-001" && git switch -q task/T-002 &&
@@ -7436,7 +7438,7 @@ git switch -q main && echo base >progress && git add progress && git commit -q -
 set_level merge
 publish "a squash alone does not declare a parent at merge" 3 "unexpected tasks before publication: T-001"
 holds "the child stays local" not remote_has task/T-002
-holds "the child still has no PR" not gh_called 'pr create'
+holds "the child still has no PR" gh_not_called 'pr create'
 
 # Exercise the shared resolver and history check together on real Git objects.
 mkdir -p "$WORK/predecessor"
@@ -7576,7 +7578,7 @@ qa_checked
 publish "a stacked task waits for the earlier one" 5 "also carries T-001" --merge
 holds "the earlier task does not reach the base branch through it" \
   not remote_log_has main "Task-Id: T-001"
-holds "its pull request stays open" not gh_called "pr merge"
+holds "its pull request stays open" gh_not_called "pr merge"
 merged_by_a_person https://example.test/pull/1
 publish "after a squash of the earlier one it still waits: those commits never reach main" 5 \
   "also carries T-001" --merge
@@ -7747,20 +7749,20 @@ ready_pr origin merge
 printf 'word\n' >"$GH_STATE/checks"
 publish "a check whose description says no checks reported is still a check" 5 \
   "checks are failing on https://example.test/pull/1" --merge
-holds "the failing check beside it stops the merge" not gh_called "pr merge"
+holds "the failing check beside it stops the merge" gh_not_called "pr merge"
 printf 'passed\n' >"$GH_STATE/checks"
 touch "$GH_STATE/checks-fail"
 publish "checks that cannot be read are an error, not failing checks" 1 \
   "gh could not read the checks of https://example.test/pull/1" --merge
 says "what gh said is shown" "error connecting to api.github.com" "$WORK/publish.log"
 never_says "nothing says that checks are failing" "checks are failing" "$WORK/publish.log"
-holds "nothing is merged on checks that were not read" not gh_called "pr merge"
+holds "nothing is merged on checks that were not read" gh_not_called "pr merge"
 publish "--check says of checks that cannot be read what --merge says" 1 \
   "gh could not read the checks of https://example.test/pull/1" --check
 printf 'pr checks' >"$GH_STATE/checks-fail"
 publish "checks that gh could not list on a pull request that has some are not none" 1 \
   "gh could not read the checks of https://example.test/pull/1" --merge
-holds "that merges nothing either" not gh_called "pr merge"
+holds "that merges nothing either" gh_not_called "pr merge"
 rm "$GH_STATE/checks-fail"
 printf 'none\n' >"$GH_STATE/checks"
 cp "$GH_STATE/statuses.json" "$WORK/statuses.json"
@@ -7952,7 +7954,7 @@ git init -q --bare -b main "$repository-upstream.git" || fail_setup "second remo
 git remote add upstream "$repository-upstream.git"
 merged_change "gh acts on the repository of REMOTE, whatever other remotes there are" 0 \
   "merged T-001"
-holds "every question to gh names it" not gh_call_without_repository
+holds "every question to gh names it" gh_calls_name_repository
 
 published_project origin
 start="$(git rev-parse HEAD)"
@@ -8270,7 +8272,7 @@ owed_listed "in the order publish.sh sends it" "$WORK/publish.log" \
   "     the review of $offline_run" "     1 answer(s) of $found_run" \
   "     the report of $qa_folder" \
   "     the statuses and the description, made again when they are sent"
-holds "nothing is merged" not gh_called "pr merge"
+holds "nothing is merged" gh_not_called "pr merge"
 says "and the merge is not kept" \
   "   The merge is never kept: publish.sh --merge then checks the whole contract anew." \
   "$WORK/publish.log"
@@ -8462,7 +8464,7 @@ touch "$GH_STATE/down-at-checks"
 publish "checks that cannot be read for want of GitHub wait for it" 75 \
   "PUBLISHING WAITS FOR GITHUB" --merge
 never_says "they are not called an error" "PUBLISHING FAILED" "$WORK/publish.log"
-holds "nothing is merged then" not gh_called "pr merge"
+holds "nothing is merged then" gh_not_called "pr merge"
 
 offline_project
 reviewed_pull_request merge
