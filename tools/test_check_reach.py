@@ -2534,11 +2534,20 @@ main()
 
     def test_exception_type_does_not_authorize_a_process_call(self):
         handler = "except (ValueError, subprocess.SubprocessError, OSError) as error:"
-        self.assertIn(handler, SOURCE)
+        fixture = "\ndef sample():\n    try:\n        pass\n    " + handler + "\n        pass\n"
+        header = "def failed_qa(world):"
+        source = SOURCE.replace(header, fixture + "\n" + header)
+        self.assertIn(handler, source)
+        local = source.replace(header, header + "\n    print('seen')")
+        self.assertEqual(self.plan(source, local), ["stops: failed /qa"])
         for replacement in (handler + '\n        subprocess.run(["bash"])',
                             'except subprocess.run(["bash"]) as error:'):
             with self.subTest(replacement=replacement):
-                self.assertIsNone(self.plan(SOURCE, SOURCE.replace(handler, replacement)))
+                unsafe = source.replace(handler, replacement)
+                changed = local.replace(handler, replacement)
+                self.assertIsNone(self.plan(unsafe, changed))
+                self.assertIsNone(self.plan(changed, unsafe))
+                self.assertIsNone(self.plan(source, unsafe))
 
     def test_diagnostic_edits_do_not_expand_shell_inputs(self):
         header = "def one_source_of_names(world):"
@@ -3459,6 +3468,10 @@ done
             def cases(text):
                 script.write_text(text)
                 return ways["cases_of"](tmp)
+            # Dynamic code can also exit the shell. Its disappearance must
+            # be reported in addition to the loss of the variable producer.
+            indirect = {'eval "value=bad"': "value=bad", "source setup.sh": "source setup.sh",
+                        ". setup.sh": ". setup.sh"}
             for write in ('printf -v value %s "$(probe)"', 'read -r value <result',
                           'case x in x) value=$(probe) ;; esac',
                           'case x in z|x)read value <log;; esac',
@@ -3482,7 +3495,8 @@ done
                     before = 'value=ok\n'
                     after = 'holds "fresh" test "$value" = ok\n'
                     self.assertEqual(list(ways["uncovered_cases"](
-                        cases(before + write + "\n" + after), cases(before + after))), ["fresh"])
+                        cases(before + write + "\n" + after), cases(before + after))),
+                        [indirect[write], "fresh"] if write in indirect else ["fresh"])
 
     def test_unknown_output_cannot_reuse_a_previous_observation(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -3891,6 +3905,19 @@ holds "independent" true
                     if opening != "(":
                         plain = cases(group + "\ntrue", 1)
                         self.assertTrue(list(ways["uncovered_cases"](plain, masked)))
+
+            for opening, closing in (("{", "}"), ("{\n{", "}\n}"), ("(", ") || exit 1"),
+                                     ("if true; then", "fi"), ("for x in a; do", "done"),
+                                     ("case a in\na)", ";;\nesac")):
+                group = opening + "\n" + check + "\n" + closing + "\ntrue"
+                plain = cases(group, 1)
+                guard = "true ||" if opening == "(" else "false &&"
+                for prefix in ("true ||", guard + " # guard\n# continuation", "true ||\ntrue ||"):
+                    with self.subTest(group=opening, prefix=prefix):
+                        masked = cases(prefix + "\n" + group, 0)
+                        self.assertTrue(list(ways["uncovered_cases"](plain, masked)))
+                same = cases("# true ||\n" + group, 1)
+                self.assertFalse(list(ways["uncovered_cases"](plain, same)))
 
     def test_control_operators_survive_trailing_comments(self):
         import subprocess

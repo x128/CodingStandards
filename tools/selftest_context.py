@@ -375,7 +375,9 @@ def command_sites(line, state):
     # the physical line numbers used by the execution trace.
     if escaped:
         state.previous = line[-2] if len(line) > 1 else previous
-    operators = "".join(operators)
+    # In a clobber redirect the pipe belongs to the redirect itself.
+    # Mask it only after removing quoted and escaped operators.
+    operators = "".join(operators).replace(">|", "> ")
     end = len(line[:state.comment].rstrip(" \t"))
     state.pending_operator = operators[:end].endswith(("&&", "|", "|&"))
     state.arm_end = bool(re.search(r"(?:;;|;&|;;&)\s*$", operators))
@@ -425,7 +427,7 @@ def command_sites(line, state):
             yield True, command
 
 
-def success_conditions(lines, commands, alternatives, data_rows, standalone):
+def success_conditions(lines, commands, alternatives, data_rows, standalone, blocks_by_line):
     """Match shell branches at command boundaries, independently of indentation."""
     # Whitespace on either side of a newline inside quoted text or a
     # here-document is input. Normalize only standalone command lines.
@@ -455,6 +457,7 @@ def success_conditions(lines, commands, alternatives, data_rows, standalone):
                 terms.append([number, number])
             else:
                 stack.pop()
+                blocks_by_line.append((start, number))
                 if len(terms) == 2 and lines[terms[1][0]-1].strip() == "else":
                     alternatives.append((start, terms[1][0], number))
                     split = terms[1][0]
@@ -712,6 +715,7 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
     calls = []
     loops = []
     loop_starts = []
+    loop_origins = []
     pending_headers = []
     loop_conditions = {}
     dynamic_headers = {}
@@ -739,6 +743,7 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
     groups = []
     nested = []
     boundaries = []
+    blocks_by_line = []
     for line in lines:
         if state.heredocs:
             delimiter, literal, strip_tabs = state.heredocs[0]
@@ -869,6 +874,7 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
                     selectors.append(number)
                 elif selectors and re.match(r"esac(?:$|[\s;])", command):
                     origin = selectors.pop()
+                    blocks_by_line.append((origin, number))
                     # Earlier patterns determine whether a later arm can run.
                     block = tuple(lines[origin - 1:number])
                     for row in range(origin + 1, number):
@@ -985,6 +991,7 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
             unknown = re.search(r"\$@|\[[@*]\]|\$\{[@*]\}", words)
             bare = re.sub(r'"[^"]*"', "", words)
             dynamic = unknown or re.search(r"[$`*?\[]|\{[^{}]*(?:\.\.|,)[^{}]*\}", bare)
+            loop_origins.append(number)
             loop_starts.append(end)
             loops.append(None if dynamic else (loop[1], shlex.split(loop[2])))
         elif number not in known_openers:
@@ -1006,6 +1013,7 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
                     origin = pending_headers.pop() if pending_headers else number
                     loop_conditions[len(loops)] = tuple(lines[origin-1:number])
                     dynamic_headers[len(loops)] = origin
+                    loop_origins.append(origin)
                     loop_starts.append(None)
                     loops.append(None)
                 elif re.match(r"done(?=$|[\s;&|<>)])", command):
@@ -1013,6 +1021,7 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
                     # closed the loop early. Never trust its smaller count.
                     if not loops:
                         raise ValueError(f"unmatched loop end at line {number}")
+                    blocks_by_line.append((loop_origins.pop(), number))
                     start = loop_starts.pop()
                     if start is not None:
                         # If the word is data (for example inside a multiline
@@ -1565,7 +1574,7 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
                         preparations[n] = (*preparations.get(n, ()), *sorted(targets))
     alternatives = []
     if conditions is not None or paths or standalone:
-        guards = success_conditions(lines, commands, alternatives, data_rows, standalone)
+        guards = success_conditions(lines, commands, alternatives, data_rows, standalone, blocks_by_line)
         if conditions is not None:
             for line_number, branch in guards.items():
                 conditions[line_number] = conditions.get(line_number, ()) + branch
@@ -1580,13 +1589,8 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
                 count = len((iterations or {}).get(number, ())) or 1
                 calls.append((None, "assertion_passed", number, count))
     if preparations is not None:
-        for number in {row for owner, name, row, _ in calls if not owner and name in checks}:
-            for first, last in boundaries:
-                if first < number < last:
-                    preparations[number] = (*preparations.get(number, ()),
-                                            code[first], code[last])
-            # A preceding conditional or pipeline controls named assertions
-            # and standalone failures alike, across blank and comment lines.
+        def control_prefix(number):
+            # A condition can skip a whole group as well as a single command.
             prefix = []
             for row in range(number - 1, 0, -1):
                 previous = code.get(row, lines[row - 1])
@@ -1595,8 +1599,24 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
                 if row not in continuations and row not in pending_operators:
                     break
                 prefix.append(previous)
-            if prefix:
-                preparations[number] = (*preparations.get(number, ()), *reversed(prefix))
+            return tuple(reversed(prefix))
+
+        for number in {row for owner, name, row, _ in calls if not owner and name in checks}:
+            enclosing = []
+            for first, last in boundaries:
+                if first < number < last:
+                    enclosing.extend((*control_prefix(first), code[first], code[last]))
+            # Branches and loop iterations already carry their own inputs.
+            # Repeating the raw header would make enumeration order part of
+            # every check, even where only the final status depends on it.
+            for first, last in blocks_by_line:
+                if first < number < last:
+                    enclosing.extend(control_prefix(first))
+                    if code[last].strip() not in ("done", "fi", "esac"):
+                        enclosing.append(code[last])
+            prefix = control_prefix(number)
+            if enclosing or prefix:
+                preparations[number] = (*preparations.get(number, ()), *enclosing, *prefix)
     if paths:
         yield from assertion_paths(calls, checks, iterations or {}, alternatives)
         return
