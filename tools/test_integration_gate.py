@@ -189,6 +189,86 @@ esac
                                   [f"p{n}" for n in (faults if expected else range(9))])
             self.log.unlink()
 
+    def test_long_chain_recovers_real_squashes(self):
+        from unittest.mock import patch
+        import stack
+        heads = self.tip_fixture([(i, f"true # change {i}") for i in range(3)], warm=True)
+        base = self.git("rev-parse", "HEAD")
+        self.git("config", "standards.issues", "fixture/issues")
+        args, closed, landed = [], [], []
+        for i, head in enumerate(heads):
+            report = self.repo.parent / f"report{i}"
+            report.write_text(f"result {i}")
+            self.record_comparison(heads[i-1] if i else base, head, report)
+            args.extend((str(i+1), head, str(i+10), str(report)))
+        current = base
+        updated = heads.copy()
+        real_output = stack.output
+
+        def output(command, *words):
+            if command != "gh":
+                return real_output(command, *words)
+            if words[0] == "repo":
+                return str(self.repo) if words[3] == "url" else "fixture/repo"
+            if words[0] == "api":
+                if "?" in words[1]:
+                    return '[{"number":7,"open":true}]'
+                parent, name, rows = current, "main", []
+                for i in range(len(landed), len(heads)):
+                    row = dict(state="open", number=i+1, base=dict(ref=name, sha=parent),
+                               head=dict(ref=f"branch{i}", sha=updated[i]))
+                    rows.append(row)
+                    name, parent = f"branch{i}", updated[i]
+                return json.dumps(dict(open=True, number=7, base=dict(ref="main"), pull_requests=rows))
+            if words[0] == "issue":
+                return "CLOSED" if words[2] in closed else "OPEN"
+            self.assertEqual(words[:2], ("pr", "view"))
+            i = int(words[2])-1
+            if i < len(landed):
+                return json.dumps(dict(state="MERGED", headRefOid=updated[i], baseRefName="main",
+                                       mergeCommit=dict(oid=landed[i])))
+            return json.dumps(dict(state="OPEN", headRefOid=updated[i], headRefName=f"branch{i}",
+                                   baseRefName="main" if i == len(landed) else f"branch{i-1}",
+                                   isDraft=False, isCrossRepository=False, statusCheckRollup=[]))
+
+        def publish(root, parent, head, branch, name, step, upper):
+            nonlocal current
+            i = len(landed)
+            self.assertEqual(step[0], str(i+1))
+            self.assertEqual((parent, head), (current, updated[i]))
+            if upper:
+                with tempfile.TemporaryDirectory() as work:
+                    for part, rev in (("base", parent), ("change", head)):
+                        dest = Path(work) / part
+                        dest.mkdir()
+                        stack.unpack(rev, dest)
+                    with patch.object(stack, "ROOT", root), patch.dict(
+                            os.environ, STACK_HEAD=head, STACK_BASE=parent):
+                        stack.check_lower(parent, head, upper, Path(work))
+            current = self.git("commit-tree", head+"^{tree}", "-p", current, "-m", "squash")
+            landed.append(current)
+            parent = current
+            for j in range(i+1, len(heads)):
+                updated[j] = self.git("commit-tree", heads[j]+"^{tree}", "-p", parent, "-m", "rewrite")
+                parent = updated[j]
+            if i == 1:
+                raise SystemExit("lost connection")
+            closed.append(step[1])
+
+        with patch.dict(os.environ, self.env), patch.object(stack, "ROOT", self.repo), \
+                patch.object(stack, "output", output), patch.object(stack, "land", publish), \
+                patch.object(stack, "early", return_value=True), patch.object(stack, "tip", side_effect=lambda *_: current):
+            with self.assertRaisesRegex(SystemExit, "lost connection"):
+                stack.main("--stack", *args)
+            self.git("merge", "--ff-only", current)
+            stack.main("--stack", *args)
+            stack.main("--stack", *args)
+        self.assertEqual(len(landed), 3)
+        self.assertEqual(closed, ["10", "12"])
+        self.assertEqual(self.log.read_text().splitlines().count("closed"), 1)
+        self.assertEqual((self.repo.parent/"log.closed").read_text(), "result 1")
+        self.assertEqual(self.git("rev-parse", current+"^{tree}"), self.git("rev-parse", heads[-1]+"^{tree}"))
+
     def test_tip_dispatch(self):
         heads = self.tip_fixture([(n, f"true # change {n}") for n in range(9)])
         self.invoke("bash", "tools/merge.sh", "--check-stack", *heads)

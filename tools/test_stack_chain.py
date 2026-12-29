@@ -1,0 +1,120 @@
+"""Protocol tests with local substitutes for GitHub and the expensive verification."""
+from contextlib import contextmanager, ExitStack
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import stack
+
+
+class Chain(unittest.TestCase):
+    def setUp(self):
+        scope = ExitStack()
+        self.addCleanup(scope.close)
+        self.root = Path(scope.enter_context(tempfile.TemporaryDirectory()))
+        self.base = "initial"
+        self.interrupt_at = "2"
+        self.calls = []
+        self.ready = True
+        self.args = []
+        for n in "123":
+            path = self.root / (n+".md")
+            path.write_text("result " + n)
+            self.args.extend([n, "head" + n, "1" + n, str(path)])
+        scope.enter_context(patch.object(stack, "ROOT", self.root))
+        for name, value in dict(output=self.output, rev=lambda _: "initial", tip=lambda *_: self.base,
+                                native_stack=lambda *_: 44, native_members=self.members,
+                                verify=self.verify, gate=lambda *_: None, checkout=self.checkout,
+                                land=self.land, close_late=self.close, confirmed_squash=self.confirm,
+                                tree=lambda h: h[-1], retargeted=lambda *a: "updated" + a[1],
+                                chain_receipts=lambda *_: None).items():
+            scope.enter_context(patch.object(stack, name, value))
+        scope.enter_context(patch.object(stack.subprocess, "run"))
+
+    def output(self, *args):
+        return {"rev-parse": ".", "symbolic-ref": "main", "status": "",
+                "config": "tracker", "repo": "repo"}[args[1]]
+
+    @contextmanager
+    def checkout(self, *args):
+        yield self.root
+
+    def members(self, repo, url, stack_id, branch, base, steps, previous):
+        if not self.ready and base == "merged1":
+            raise SystemExit("middle changed")
+        return [["name"+p, True, h if base == "initial" else "updated"+p]
+                for p, h, _, _ in steps]
+
+    def verify(self, base, heads, land):
+        self.assertEqual(heads, ["head1", "head2", "head3"])
+        self.calls.append("verify")
+
+    def confirm(self, url, branch, n, parent, head, current):
+        self.assertEqual(current, "merged"+n)
+        self.assertEqual(head, ("head" if n == "1" else "updated")+n)
+        self.assertEqual(parent, "initial" if n == "1" else "merged"+str(int(n)-1))
+        return current
+
+    def land(self, root, parent, head, branch, name, step, upper):
+        n, issue, report = step
+        self.assertEqual(parent, self.base)
+        self.assertEqual(report.read_text(), "result " + n)
+        self.assertEqual(upper, {"1":"head2,head3", "2":"updated3", "3":""}[n])
+        self.base = "merged"+n
+        self.calls.append("land"+n)
+        if self.interrupt_at == n:
+            raise SystemExit("interrupted")
+
+    def close(self, merged, tracker, issue, report):
+        self.assertEqual(issue, "1"+merged[-1])
+        self.assertEqual(report.read_text(), "result "+merged[-1])
+        self.calls.append("close"+merged[-1])
+
+    def test_resume_after_each_merge(self):
+        for n in "123":
+            self.interrupt_at = n
+            with self.assertRaisesRegex(SystemExit, "interrupted"):
+                stack.main("--stack", *self.args)
+        stack.main("--stack", *self.args)
+        stack.main("--stack", *self.args)
+        self.assertEqual(self.calls, ["verify", "land1", "close1", "land2", "close2", "land3", "close3"])
+
+    def test_changed_middle_blocks_the_tail(self):
+        self.ready = False
+        with self.assertRaisesRegex(SystemExit, "middle changed"):
+            stack.main("--stack", *self.args)
+        self.assertEqual(self.calls, ["verify", "land1", "close1"])
+
+    def test_changed_report_stops_retry(self):
+        with self.assertRaisesRegex(SystemExit, "interrupted"):
+            stack.main("--stack", *self.args)
+        Path(self.args[7]).write_text("replacement")
+        with self.assertRaisesRegex(SystemExit, "Reports changed"):
+            stack.main("--stack", *self.args)
+        self.assertEqual(self.calls, ["verify", "land1", "close1", "land2"])
+
+    def test_recover_after_local_fast_forward(self):
+        with self.assertRaisesRegex(SystemExit, "interrupted"):
+            stack.main("--stack", *self.args)
+        with patch.object(stack, "rev", return_value="merged2"):
+            stack.main("--stack", *self.args)
+        self.assertEqual(self.calls, ["verify", "land1", "close1", "land2", "close2", "land3", "close3"])
+
+    def test_report_changed_during_first_merge(self):
+        def changed(*args):
+            self.land(*args)
+            Path(self.args[7]).write_text("replacement")
+        with patch.object(stack, "land", changed), self.assertRaisesRegex(SystemExit, "Reports changed"):
+            stack.main("--stack", *self.args)
+        self.assertNotIn("land2", self.calls)
+
+    def test_cannot_rewrite_before_first_merge(self):
+        def moved(*args):
+            rows = self.members(*args)
+            if args[-1][0]:
+                rows[1][2] = "amended2"
+            return rows
+        with patch.object(stack, "native_members", moved), self.assertRaisesRegex(SystemExit, "Original revision"):
+            stack.main("--stack", *self.args)
+        self.assertEqual(self.calls, ["verify"])

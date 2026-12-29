@@ -8,6 +8,7 @@ import io
 import json
 import os
 import platform
+import re
 import shutil
 import time
 from pathlib import Path
@@ -212,7 +213,7 @@ def verify(base, heads, land):
         require(tree(previous) != tree(head) and rev(head) == head, f"Empty or unpinned step {head}")
         subprocess.run(["git", "merge-base", "--is-ancestor", previous, head], cwd=ROOT, check=True)
     if land:
-        require(receipt(common, base, heads[0]) != receipt(common, heads[0], heads[1]), "Compare both tasks independently")
+        chain_receipts(common, base, heads)
     with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
         copies = [stack.enter_context(checkout(Path(tmp), str(i+1), h)) for i, h in enumerate(heads)]
         require(all([early(root) for root in copies]), "Repair the named step before integration")
@@ -578,10 +579,15 @@ def recovery_parent(local, current, original, saved):
 def check_lower(base, head, upper, work):
     """Reconstruct evidence at admission without giving the lower tree a whole-suite pass."""
     common = (ROOT / output("git", "rev-parse", "--git-common-dir")).resolve()
+    remaining = upper.split(",")
+    upper = remaining[-1]
     require(head == os.environ.get("STACK_HEAD") and base == os.environ.get("STACK_BASE")
             and base == rev("HEAD") and rev(upper + "^{commit}") == upper, "Stack changed")
     subprocess.run(["git", "merge-base", "--is-ancestor", head, upper], cwd=ROOT, check=True)
-    require(receipt(common, base, head) != receipt(common, head, upper), "Missing independent comparisons")
+    for parent, child in zip([head, *remaining], remaining):
+        require(rev(child + "^{commit}") == child and output("git", "merge-base", parent, child) == parent,
+                "Invalid stack ancestry")
+    chain_receipts(common, base, [head, *remaining])
     top = work / "upper"
     top.mkdir()
     unpack(upper, top)
@@ -591,6 +597,131 @@ def check_lower(base, head, upper, work):
             "Missing tip pass")
     require(stack_groups([work / "change", top], common, run=False),
             "No compatible stack evidence")
+
+
+def chain_receipts(common, base, heads):
+    proofs = [receipt(common, parent, head) for parent, head in zip([base, *heads], heads)]
+    require(len(set(proofs)) == len(heads), "Compare each task independently")
+
+
+def native_members(repo, url, stack, branch, base, steps, previous):
+    """Match the entire remaining prefix, including host rewrites after a squash."""
+    info = json.loads(output("gh", "api", f"repos/{repo}/stacks/{stack}"))
+    opened = [p for p in info["pull_requests"] if p["state"] == "open"]
+    require(info["number"] == stack and info["open"] and info["base"]["ref"] == branch
+            and len(opened) >= len(steps), "Stack changed or still updating")
+    members = []
+    for pr, (number, old, _, _), seen in zip(opened, steps, previous):
+        name, head = pr["head"]["ref"], pr["head"]["sha"]
+        require(str(pr["number"]) == number and (pr["base"]["ref"], pr["base"]["sha"])
+                == (branch, base), "Stack order or parent changed")
+        if seen:
+            require(name == seen[0], "Reviewed branch changed")
+        else:
+            require(head == old, "Original revision changed")
+        if head != old:
+            require(re.fullmatch(r"[a-f0-9]{40,64}", head), "Invalid host commit")
+            subprocess.run(["git", "fetch", "-q", url, head], cwd=ROOT, check=True)
+        require(tree(head) == tree(old) and output("git", "merge-base", base, head) == base,
+                "Rewritten change differs from the checked tree")
+        actual, checks = pull(number, head, branch, expected_checks=bool(seen and seen[1]))
+        require(actual == name, "Branch changed")
+        members.append([name, checks, head])
+        branch, base = name, head
+    require(len(members) == len(steps) == len({row[0] for row in members}), "Repeated branch")
+    return members
+
+
+def long_stack(base, args):
+    steps = [args[i:i+4] for i in range(0, len(args), 4)]
+    for column in (0, 2):
+        values = {row[column] for row in steps}
+        require(len(values) == len(steps) and all(re.fullmatch("[1-9][0-9]*", v) for v in values),
+                "Expected distinct PRs and issues")
+    reports = [Path(row[3]).resolve() for row in steps]
+    require(len({(p.stat().st_dev, p.stat().st_ino) for p in reports}) == len(steps)
+            and all(p.is_file() and p.read_bytes().strip() for p in reports), "Invalid reports")
+    branch = output("git", "symbolic-ref", "--short", "HEAD")
+    repo = output("gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner")
+    url = output("gh", "repo", "view", "--json", "url", "-q", ".url")
+    tracker = output("git", "config", "--get", "standards.issues")
+    require(not output("git", "status", "--porcelain"), "Update the base")
+    common = ROOT / output("git", "rev-parse", "--git-common-dir")
+    identity = [repo, url, branch, [row[:3] for row in steps]]
+    key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+    folder = common / "stack-continuations" / key
+    folder.mkdir(parents=True, exist_ok=True)
+    state = folder / "chain.json"
+
+    def save():
+        with tempfile.NamedTemporaryFile("w", dir=folder, delete=False) as tmp:
+            json.dump(record, tmp)
+        os.replace(tmp.name, state)
+
+    with (folder / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        snapshots = [folder / f"{n}.md" for n in range(len(steps))]
+        if not state.exists():
+            require(tip(url, branch) == base, "Update the base")
+            stack = native_stack(repo, steps[0][0])
+            require(stack is not None, "Expected an ordered GitHub stack")
+            members = native_members(repo, url, stack, branch, base, steps, [None]*len(steps))
+            for src, dst in zip(reports, snapshots):
+                dst.write_bytes(src.read_bytes())
+            heads = [row[1] for row in steps]
+            verify(base, heads, True)
+            gate(heads[0], snapshots[0], base)
+            for index in range(1, len(steps)):
+                with tempfile.TemporaryDirectory() as tmp, checkout(Path(tmp), "parent", heads[index-1]) as root:
+                    subprocess.run([sys.executable, "-B", root / "tools/stack.py", "--gate",
+                                    heads[index], snapshots[index]], cwd=root, check=True)
+            record = dict(base=base, tracker=tracker, stack=stack, members=members, done=[],
+                          reports=[hashlib.sha256(p.read_bytes()).hexdigest() for p in snapshots])
+            save()
+        else:
+            record = json.loads(state.read_text())
+        require(record["tracker"] == tracker, "Unexpected tracker")
+
+        def check_reports():
+            require(record["reports"] == [hashlib.sha256(p.read_bytes()).hexdigest() for p in snapshots]
+                    and all(a.read_bytes() == b.read_bytes() for a, b in zip(reports, snapshots)),
+                    f"Reports changed. Original reports in {folder}")
+
+        check_reports()
+        while len(record["done"]) < len(steps):
+            i = len(record["done"])
+            parent = (record["done"] or [record["base"]])[-1]
+            number, original, issue, _ = steps[i]
+            name, checks, head = record["members"][i]
+            current = tip(url, branch)
+            # If HEAD advanced during an interruption, confirm that exact squash
+            # before any further side effect, including delayed issue closure.
+            require(base in [record["base"], *record["done"]] or
+                    (current != parent and base == current), "Unexpected local base")
+            if current == parent:
+                if i and len(steps)-i == 1:
+                    head = retargeted(url, number, branch, name, original, parent, checks)
+                    require(head, "Waiting for final branch update")
+                    record["members"][i][2] = head
+                else:
+                    record["members"][i:] = native_members(repo, url, record["stack"], branch,
+                                                            parent, steps[i:], record["members"][i:])
+                    name, checks, head = record["members"][i]
+                remaining = [row[2] for row in record["members"][i:]]
+                require(i or remaining == [s[1] for s in steps], "Original revision changed")
+                chain_receipts(common, parent, remaining)
+                save()
+                with tempfile.TemporaryDirectory() as tmp, checkout(Path(tmp), "base", parent) as root:
+                    check_reports()
+                    land(root, parent, head, branch, name, (number, issue, snapshots[i]),
+                         ",".join(remaining[1:]))
+                current = tip(url, branch)
+            merged = confirmed_squash(url, branch, number, parent, head, current)
+            require(tree(merged) == tree(original), "Merged tree changed")
+            check_reports()
+            close_late(merged, tracker, issue, snapshots[i])
+            record["done"].append(merged)
+            save()
 
 
 def main(mode, *args):
@@ -606,8 +737,10 @@ def main(mode, *args):
     if mode == "--check-stack" and args:
         verify(base, [rev(arg + "^{commit}") for arg in args], False)
         return
+    if mode == "--stack" and len(args) > 8 and len(args) % 4 == 0:
+        return long_stack(base, args)
     require(mode == "--stack" and len(args) == 8,
-            "usage: merge.sh --check-stack rev [rev ...] | --stack PR SHA ISSUE RESULT PR SHA ISSUE RESULT")
+            "usage: merge.sh --check-stack rev [rev ...] | --stack PR SHA ISSUE RESULT PR SHA ISSUE RESULT [...]")
     p, a, i, f, q, b, j, g = args
     require(all(x.isdecimal() and x == str(int(x)) for x in (p, q, i, j))
             and p != q and i != j and not Path(f).samefile(g)
