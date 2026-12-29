@@ -528,8 +528,19 @@ def effective_command(tokens):
 
 def required_parameter(command, nounset=False, *, document=False, display=False):
     """Expansions can abort Bash before the command or its error handler runs."""
-    if nounset and "((" in command and re.search(r"\(\([^)]*[a-zA-Z_]", command):
-        return True
+    if nounset and not document:
+        # Arithmetic uses identifiers without a dollar sign. Even a simple
+        # assignment can evaluate its value if the target has integer type.
+        if re.search(r"\(\([^)]*[a-zA-Z_]|^\s*\w+(?:\[.*?\])?\+?=", command):
+            return True
+        try:
+            word = effective_command(iter(shell_words(command)))
+        except ValueError:
+            return True
+        if word in ("let", "declare", "typeset", "local", "export", "readonly"):
+            return True
+        if word == "[[" and re.search(r"-(?:eq|ne|gt|lt|ge|le)\b", command):
+            return True
     if not display and ("$" not in command or (not nounset and "?" not in command)):
         return False
     quote = None

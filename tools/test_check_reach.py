@@ -5154,6 +5154,33 @@ class HelperWrites(unittest.TestCase):
                          'shopt -s nullglob', 'shopt -so pipefail', 'echo "shopt -so errexit"'):
                 self.assertEqual(cases(text, 0), cases("", 0))
 
+    def test_bare_arithmetic_can_abort_under_nounset(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as work:
+            script = Path(work, "templates/review/lib/selftest.sh")
+            script.parent.mkdir(parents=True)
+            def cases(text, fails):
+                body = "unset missing\nset -u\n" + text + "\ntrue\n"
+                script.write_text(body)
+                for args in ([str(script)], ["-c", body]):
+                    run = subprocess.run(["bash", *args], capture_output=True, timeout=5,
+                                         env=dict(os.environ, LC_ALL="C"))
+                    self.assertEqual(b"unbound variable" in run.stderr, fails, run.stderr)
+                    if args[0] == "-c" or not fails:
+                        self.assertEqual(bool(run.returncode), fails, run.stderr)
+                return ways["cases_of"](work)
+            empty = cases("", False)
+            for read in ("let missing+1", "builtin let 'missing + 1'", "command let missing+1",
+                         "[[ missing -gt 0 ]]", "((missing+1))", "declare -i n\nn=missing+1",
+                         "verify() { let missing+1; }\nverify", "a[missing]=1"):
+                with self.subTest(read=read):
+                    failed = cases(read, True)
+                    self.assertTrue(list(ways["uncovered_cases"](failed, empty)))
+                    passed = cases(read.replace("missing", "2"), False)
+                    self.assertTrue(list(ways["uncovered_cases"](failed, passed)))
+            for safe in ("echo 'let missing'", "echo '[[ missing -gt 0 ]]'", "true # let missing"):
+                self.assertEqual(cases(safe, False), empty)
+
     def test_unbound_reads_can_abort_before_a_passing_check(self):
         import subprocess
         with tempfile.TemporaryDirectory() as work:
