@@ -5351,6 +5351,23 @@ class HelperWrites(unittest.TestCase):
                          'echo ${absent-?}', 'command -v exec'):
                 self.assertEqual(cases(text, 0), empty)
 
+    def test_output_failure_is_observable(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as work:
+            script = Path(work, "templates/review/lib/selftest.sh")
+            script.parent.mkdir(parents=True)
+            def cases(text, succeeds):
+                script.write_text(text + "\n")
+                run = subprocess.run(["bash", str(script)], capture_output=True, timeout=5)
+                self.assertEqual(run.returncode == 0, succeeds, run.stderr)
+                return ways["cases_of"](work)
+            for close in ("exec 1>&-", "close() { exec >&-; }\nclose"):
+                for write in ("echo message", "printf ok", 'printf "%s" message'):
+                    with self.subTest(close=close, write=write):
+                        failed = cases(close + "\n" + write, False)
+                        for passing in (write, close + "\ntrue", close + "\n" + write + "\ntrue"):
+                            self.assertTrue(list(ways["uncovered_cases"](failed, cases(passing, True))))
+
     def test_explicit_failure_paths_are_not_silent(self):
         import subprocess
         with tempfile.TemporaryDirectory() as work:
@@ -5376,7 +5393,8 @@ class HelperWrites(unittest.TestCase):
             self.assertEqual(cases("# exit 1", 0), empty)
             success = cases("true", 0)
             self.assertTrue(list(ways["uncovered_cases"](empty, success)))
-            for text in ('echo "exit 1"', 'true # exit 1', 'exit 0'):
+            # Test the quoted exit separately from the success of writing stdout.
+            for text in ('echo "exit 1"\ntrue', 'true # exit 1', 'exit 0'):
                 with self.subTest(text=text):
                     self.assertEqual(cases(text, 0), success)
 
@@ -5408,8 +5426,14 @@ class HelperWrites(unittest.TestCase):
                     script.write_text('fn=holds\nholds first true\n' + form + ' second false\n')
                     with self.assertRaises(ValueError):
                         ways["cases_of"](work)
-            script.write_text('fn=holds\nholds first true\nprintf "%s" "$fn"\n')
-            self.assertEqual(list(ways["cases_of"](work)), ["holds first true"])
+            # A command name used as data creates no indirect call. Only
+            # the terminal write itself carries an additional exit status.
+            output = 'fn=holds\nholds first true\nprintf "%s" "$fn"\n'
+            script.write_text(output + 'true\n')
+            plain = ways["cases_of"](work)
+            self.assertEqual(list(plain), ["holds first true"])
+            script.write_text(output)
+            self.assertEqual(len(list(ways["uncovered_cases"](ways["cases_of"](work), plain))), 1)
 
     def test_failure_status_is_observable_even_when_the_counter_is_unchanged(self):
         import subprocess

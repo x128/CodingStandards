@@ -612,21 +612,12 @@ def option_effect(command, short, long):
     return False
 
 
-def literal_display(command):
-    """Only plain output with no redirection or conversion that can fail."""
-    if re.search(r"[<>|&;]", command) or required_parameter(command, display=True):
-        return False
-    if re.match(r"^(?:true|:|echo)(?:\s|$)", command):
-        return True
-    if not command.startswith("printf ") or any(c in command for c in ("`", "$(", "${")):
-        return False
-    try:
-        args = shlex.split(command)
-    except ValueError:
-        return False
-    # A variable format, numeric conversion, assignment or escape can affect status.
-    return (len(args) >= 2 and not args[1].startswith("-")
-            and re.fullmatch(r"(?:[^%$\\]|%[%s])*", args[1]) is not None)
+def literal_success(command):
+    """Only no-ops without a redirect or fallible expansion are always green."""
+    # Even plain output can fail when an earlier command closed stdout.
+    return (re.match(r"^(?:true|:)(?:[ \t]|$)", command) is not None
+            and not re.search(r"[<>|&;]", command)
+            and not required_parameter(command, display=True))
 
 
 def failure_exit(command):
@@ -1549,14 +1540,13 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
                 row = expansion_rows[last_command - 1]
                 plain = joined_lines.get(last_command, lines[last_command - 1]).strip()
                 word = shell_invocation(plain)
-                display = (len(row) == 1 and word not in helpers
-                           and literal_display(plain))
+                always_passes = len(row) == 1 and word not in helpers and literal_success(plain)
                 # A check at the start of a list or pipeline says nothing
                 # about the status of the last command in that list.
                 single_check = word in checks and len(row) == 1
                 if single_check and final_checks is not None:
                     final_checks.add(last_command)
-                if not single_check and word not in {"exit", "return"} and not display:
+                if not single_check and word not in {"exit", "return"} and not always_passes:
                     # The enclosing shell observes one result after the loop,
                     # independent of the number of times its body executed.
                     if plain == "done" and iterations is not None:
