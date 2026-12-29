@@ -158,6 +158,22 @@ def group_runner(roots):
     return groups
 
 
+def check_ranges(roots):
+    """Keep contiguous runs understood by the base checker. Isolate other launchers."""
+    if len(roots) == 1 or group_runner(roots) is not None:
+        yield range(len(roots))
+        return
+    start = 0
+    for i, root in enumerate(roots):
+        if group_runner([root]) is None:
+            if start < i:
+                yield range(start, i)
+            yield range(i, i + 1)
+            start = i + 1
+    if start < len(roots):
+        yield range(start, len(roots))
+
+
 def inventory(groups, root, environment):
     groups.ROOT = root
     keys = {}
@@ -201,7 +217,7 @@ def retry_interrupted(groups, roots, common, failed):
         return
 
 
-def stack_groups(roots, common, *, run, failed=""):
+def stack_groups(roots, common, *, run, failed="", offset=0):
     """Require exact evidence for every step, including inputs inherited from the base."""
     groups = group_runner(roots)
     if not groups:
@@ -228,7 +244,7 @@ def stack_groups(roots, common, *, run, failed=""):
             return False
         missing = [name for name in keys if not passed(name, keys[name])]
         if missing and run:
-            pending.write_text(str(index))
+            pending.write_text(str(offset + index))
             supplement(groups, root, missing, cache, env)
         require(all(passed(n, keys[n]) for n in keys), "Missing intermediate group evidence")
         if missing and run:
@@ -264,20 +280,21 @@ def verify(base, heads, land):
             unchanged(index)
             pending.unlink(missing_ok=True)
 
-        groups = group_runner(copies) if len(heads) > 1 else None
-        if groups is None:
-            for index in sorted(range(len(heads)), key=lambda i: str(i) != failed):
-                check(index)
-            return
-        if failed:
-            retry_interrupted(groups, copies, common, failed)
-        check(len(heads)-1)
-        if not stack_groups(copies, common, run=True, failed=failed):
-            for index in sorted(range(len(heads)-1), key=lambda i: str(i) != failed):
-                check(index)
-        else:
-            for index in range(len(heads)-1):
-                unchanged(index)
+        retry = next((i for i in range(len(heads)) if str(i) == failed), -1)
+        for span in sorted(check_ranges(copies), key=lambda r: retry not in r):
+            segment = copies[span.start:span.stop]
+            local = str(retry - span.start) if retry in span else ""
+            if len(span) > 1 and local:
+                retry_interrupted(group_runner(segment), segment, common, local)
+            check(span[-1])
+            if len(span) == 1:
+                continue
+            if stack_groups(segment, common, run=True, failed=local, offset=span.start):
+                for index in span[:-1]:
+                    unchanged(index)
+            else:
+                for index in sorted(span[:-1], key=lambda i: i != retry):
+                    check(index)
 
 
 def gate(head, result, expected=None):
@@ -666,22 +683,29 @@ def check_lower(base, head, upper, work):
         middle.mkdir()
         unpack(revision, middle)
         roots.append(middle)
-    combined = stack_groups([*roots, top], common, run=False)
-    # Standalone checks require a full pass when the scripts change. On an
-    # incompatible chain apply that same rule at each boundary, including the tip.
+    roots.append(top)
+    # Use the same boundaries as verify. A shared segment still needs its own
+    # tip pass. Each incompatible step follows the standalone rule.
     previous = None
-    if not combined:
-        # A broken base has no reusable result. Its repair must pass on its own.
-        with contextlib.suppress(subprocess.CalledProcessError):
-            previous = output(ROOT / "tools/scripts-key.sh", work / "base")
-    for root in ([top] if combined else [*roots, top]):
-        key = output(ROOT / "tools/scripts-key.sh", root)
-        require(key, "Missing script identity")
-        if key != previous:
-            expected = output(sys.executable, "-B", ROOT / "tools/selftest_context.py", key)
-            require(expected and expected in (common / "selftest" / key).read_text().splitlines(),
-                    "Missing individual stack pass")
-        previous = key
+    with contextlib.suppress(subprocess.CalledProcessError):
+        previous = output(ROOT / "tools/scripts-key.sh", work / "base")
+    for span in check_ranges(roots):
+        segment = roots[span.start:span.stop]
+        if len(span) > 1 and stack_groups(segment, common, run=False):
+            previous = full_pass(segment[-1], common, None)
+        else:
+            for root in segment:
+                previous = full_pass(root, common, previous)
+
+
+def full_pass(root, common, previous):
+    key = output(ROOT / "tools/scripts-key.sh", root)
+    require(key, "Missing script identity")
+    if key != previous:
+        expected = output(sys.executable, "-B", ROOT / "tools/selftest_context.py", key)
+        require(expected and expected in (common / "selftest" / key).read_text().splitlines(),
+                "Missing individual stack pass")
+    return key
 
 
 def chain_receipts(common, base, heads):
@@ -862,7 +886,7 @@ def main(mode, *args):
     if mode == "--stack" and len(args) > 8 and len(args) % 4 == 0:
         return long_stack(base, args)
     require(mode == "--stack" and len(args) == 8,
-            "usage: merge.sh --check-stack rev [rev ...] | --stack PR SHA ISSUE RESULT PR SHA ISSUE RESULT [...]")
+            "usage: merge.sh --check-stack rev [rev ...] | --stack PR SHA ISSUE RESULT PR SHA ISSUE RESULT [...] (more than two PRs require a GitHub Stack)")
     p, a, i, f, q, b, j, g = args
     require(all(x.isdecimal() and x == str(int(x)) for x in (p, q, i, j))
             and p != q and i != j and not Path(f).samefile(g)

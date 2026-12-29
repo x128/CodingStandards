@@ -181,6 +181,39 @@ class Chain(unittest.TestCase):
 
 
 class Admission(unittest.TestCase):
+    def test_each_segment_tip_and_isolated_step_need_their_own_pass(self):
+        import os
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            proofs = root / "selftest"
+            proofs.mkdir()
+            names = ["intermediate-0", "intermediate-1", "upper"]
+            for name in names:
+                (proofs / name).write_text("passed " + name)
+            def output(cmd, *args):
+                if cmd == "git":
+                    return "." if args[0] == "rev-parse" else args[1]
+                if isinstance(args[-1], Path):
+                    return args[-1].name
+                return "passed " + args[-1]
+            def runner(roots):
+                return None if any(r.name == "intermediate-1" for r in roots) else True
+            with patch.dict(os.environ, STACK_BASE="base", STACK_HEAD="lower"), \
+                    patch.multiple(stack, ROOT=root, output=output, chain_receipts=lambda *_: None,
+                                   rev=lambda x: "base" if x == "HEAD" else x.split("^")[0],
+                                   unpack=lambda *_: None, group_runner=runner,
+                                   stack_groups=lambda *a, **k: True), \
+                    patch.object(stack.subprocess, "run"):
+                for i, name in enumerate(names):
+                    with self.subTest(name=name):
+                        (proofs / name).write_text("wrong")
+                        trial = root / str(i)
+                        trial.mkdir()
+                        with self.assertRaisesRegex(SystemExit, "Missing individual"):
+                            stack.check_lower("base", "lower", "b,c,d,e", trial)
+                        (proofs / name).write_text("passed " + name)
+                stack.check_lower("base", "lower", "b,c,d,e", root)
+
     def test_incompatible_chain_can_repair_a_broken_base_only_with_its_own_pass(self):
         import subprocess
         import os

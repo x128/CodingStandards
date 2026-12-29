@@ -521,6 +521,23 @@ else:
         self.invoke("bash", "tools/merge.sh", "--check-stack", *heads, succeeds=False)
         self.assertEqual(self.log.read_text().splitlines(), ["p0", "extra"])
 
+    def test_runner_change_does_not_split_compatible_neighbours(self):
+        heads = self.tip_fixture([(1, "true # lower"), (2, "true # upper")], warm=True)
+        self.git("checkout", "-q", "series")
+        script = self.repo / "templates/review/lib/selftest.sh"
+        old = script.read_text()
+        script.write_text(old.replace("# suite: fixtures", "# new launcher\n# suite: fixtures"))
+        self.commit("change launcher")
+        heads.append(self.git("rev-parse", "HEAD"))
+        script.write_text(old)
+        heads.extend(self.write_series([(3, "true # restored"), (4, "true # last")]))
+        result = subprocess.run(["bash", "tools/merge.sh", "--check-stack", *heads],
+                                cwd=self.repo, env=self.env, capture_output=True,
+                                text=True, timeout=180, check=True)
+        self.assertEqual([line for line in result.stdout.splitlines()
+                          if line.startswith("Checking ")],
+                         ["Checking " + heads[i] for i in (1, 2, 4)])
+
     def test_tip_masks_failure_across_files(self):
         self.tip_fixture([])
         manifest = self.repo / "templates/review/selftest-inputs.json"
