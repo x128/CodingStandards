@@ -5170,7 +5170,8 @@ class HelperWrites(unittest.TestCase):
                         self.assertEqual(bool(run.returncode), fails, run.stderr)
                 return ways["cases_of"](work)
             empty = cases("", False)
-            for read in ("(( (1) + missing ))", "a=(ok)\nunset 'a[missing]'",
+            for read in (': "${?:missing}"', ': "${0:0:missing}"', ': "${$:missing}"',
+                         "(( (1) + missing ))", "a=(ok)\nunset 'a[missing]'",
                          ': "$[missing+1]"', ': "$(( (1) + missing ))"',
                          ': "$((1 + (2) + missing))"', 'true "$[2 + missing]"',
                          "let missing+1", "builtin let 'missing + 1'", "command let missing+1",
