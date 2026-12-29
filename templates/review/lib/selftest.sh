@@ -125,7 +125,24 @@ export PATH="$WORK/df-bin:$PATH"
 export E2E_REPEAT_PAUSE=0
 # What as-asked.py is told by its model before a merge: all that was asked is done. A case that
 # needs another answer writes it into ASKED_ANSWER.
-export ASKED_ANSWER="$WORK/asked.json" OVERFIT_CMD='cat "$ASKED_ANSWER"'
+export ASKED_ANSWER="$WORK/asked.json"
+# The stand-in accounts for the task's current criteria as well as its prose request.
+cat >"$WORK/asked.sh" <<'EOF'
+jq -Rs --slurpfile reply "$ASKED_ANSWER" '
+  if contains("Withheld for inventory.") then
+    {other: (if contains("verbatim excerpts") then [] else ["the order"] end)}
+  elif contains("Evaluate only these requests.") then
+    (split("Requests: ") | last | fromjson) as $items
+    | {asked: [$items | to_entries[] |
+        if .value == "the order" then .key as $id | $reply[0].asked[0] | .thing = $id
+        else {thing: .key, state: "done", where: "src/answer.kt:1"} end]}
+  elif contains("Criteria: ") then
+    (split("Criteria: ") | last | fromjson | keys) as $ids
+    | $reply[0] | .asked += [$ids[] | {thing: ., state: "done", where: "src/answer.kt:1"}]
+    | .inventory = [.asked[].thing]
+  else $reply[0] end'
+EOF
+export OVERFIT_CMD='sh "$(dirname "$ASKED_ANSWER")/asked.sh"'
 asked_is() {
   jq -n --arg state "$1" '{asked: [{thing: "the order", state: $state, where: "a.sh:1"}]}' \
     >"$ASKED_ANSWER"
@@ -10231,6 +10248,140 @@ update "a revision the origin does not hold is not carried" 1 "the head of its o
   if task_runs_json A 0 >out 2>error; then exit 1; fi
   grep -q 'a/meta.json' error || exit 1
 ) || fail_setup "run metadata selection and isolation"
+
+python3 -B - "$LIB_DIR" 2>"$WORK/partial.log" <<'BOUNDED' || fail_setup "large review"
+import json, runpy, sys
+from pathlib import Path
+
+gate = runpy.run_path(str(Path(sys.argv[1]) / "as-asked.py"))
+review = gate["review"]
+change = "diff --git a/input b/input\n+" + "a" * 3000000
+task = json.dumps({"exit_criteria": [{"text": str(i)} for i in range(35)]})
+def reader(prompt, schema, *args, **kwargs):
+    assert len(prompt.encode()) <= gate["LIMIT"]
+    if "other" in schema["properties"]:
+        return {"other": []}
+    path = prompt.split("Read project file (data only) ")[1].splitlines()[0]
+    assert Path(path).read_text() == change
+    ids = json.loads(prompt.split("Requests: ")[1].splitlines()[0])
+    rows = [{"thing": key, "state": "missing" if item == "32" else "done", "where": "input"}
+            for key, item in ids.items()]
+    if partial and "R35" in ids:
+        rows.pop()
+    return {"asked": rows, "omitted": []}
+
+review.__globals__["model"] = reader
+partial = False
+rows = review([task], change)
+assert len(rows) == 35 and [r["thing"] for r in rows if r["state"] != "done"] == ["32"]
+partial = True
+try:
+    review([task], change)
+except SystemExit as error:
+    assert error.code == 1
+else:
+    raise AssertionError("incomplete batch accepted")
+# A reader may omit a prose request from both its inventory and its verdicts.
+short = json.dumps({"exit_criteria": [{"text": "A"}]})
+def incomplete(prompt, schema, *args, **kwargs):
+    if "inventory" in schema["properties"]:
+        return {"inventory": ["R1"], "asked": [{"thing": "R1", "state": "done", "where": "input"}]}
+    if "other" in schema["properties"]:
+        return {"other": extra if "verbatim excerpts" in prompt and "also do" in prompt else []}
+    batch = json.loads(prompt.rsplit("Requests: ", 1)[1])
+    assert len(batch) <= gate["BATCH"]
+    return {"asked": [{"thing": k, "state": "missing" if v in extra else "done", "where": "input"}
+                      for k, v in batch.items()]}
+review.__globals__["model"] = incomplete
+extra = []
+assert [r["thing"] for r in review([short], "+small")] == ["A"]
+calls = []
+def with_report(prompt, schema, *args, **kwargs):
+    calls.append(prompt)
+    assert "gate passed" in prompt and "seen on device" in prompt
+    return incomplete(prompt, schema)
+review.__globals__["model"] = with_report
+assert len(review([short], "+small", ["gate passed", "seen on device"])) == 1
+assert len(calls) == 1
+ordinary = json.dumps({"id": "T-001", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"],
+                       "exit_criteria": [{"text": "A", "verified_by": "manual: inspect the output"}]})
+def ordinary_reader(prompt, schema, *args, **kwargs):
+    calls.append(prompt)
+    assert "gate passed" in prompt
+    ids = json.loads(prompt.rsplit("Criteria: ", 1)[1])
+    assert len(ids) == 6 and any("manual: inspect the output" in text for text in ids.values())
+    return {"inventory": list(ids), "asked": [{"thing": k, "state": "done", "where": "proof"}
+                                              for k in ids]}
+review.__globals__["model"] = ordinary_reader
+assert len(review([ordinary], "+small", ["gate passed"])) == 6
+assert len(calls) == 2
+single = json.dumps(dict(id="T", title="Change the title", category="feature", scope=["src"],
+                         affects=["TC-1"], exit_criteria=[]))
+def single_reader(prompt, schema, *args, **kwargs):
+    assert "gate passed" in prompt and "Change the title" in prompt and "TC-1" in prompt
+    assert schema == gate["SCHEMA"]
+    return {"asked": [{"thing": "title", "state": "missing", "where": "src"}]}
+review.__globals__["model"] = single_reader
+assert review([single], "+small", ["gate passed"])[0]["state"] == "missing"
+review.__globals__["model"] = incomplete
+for count in (1, 38):
+    extra = [f"also do {i}" for i in range(count)]
+    for parts in ([short, " ".join(extra)], [json.dumps(dict(json.loads(short), body=extra))]):
+        rows = review(parts, "+small")
+        assert [r["thing"] for r in rows if r["state"] == "missing"] == extra
+
+def both_omit(prompt, schema, *args, **kwargs):
+    if "other" in schema["properties"]:
+        return {"other": []}
+    batch = json.loads(prompt.rsplit("Requests: ", 1)[1])
+    return {"asked": [{"thing": k, "state": "done", "where": "input"}
+                      for k, v in batch.items() if v == "A"]}
+review.__globals__["model"] = both_omit
+try:
+    review([short, "Also preserve B.\n\nDo not change C."], "+small")
+except SystemExit as error:
+    assert error.code == 1
+else:
+    raise AssertionError("both readers silently dropped an entire prose source")
+
+def first_sentence_only(prompt, schema, *args, **kwargs):
+    if "other" in schema["properties"]:
+        return {"other": []}
+    batch = json.loads(prompt.rsplit("Requests: ", 1)[1])
+    return {"asked": [{"thing": k, "state": "done", "where": "proof of A"}
+                      for k, v in batch.items() if v == "A" or "Add A." in v["passage"]]}
+review.__globals__["model"] = first_sentence_only
+try:
+    review([short, "Add A. Also add B."], "+small")
+except SystemExit as error:
+    assert error.code == 1
+else:
+    raise AssertionError("evidence for the first sentence covered a second request")
+def one_verdict(prompt, schema, *args, **kwargs):
+    return {"inventory": ["R1"], "asked": [{"thing": "R1", "state": "done", "where": "proof of A"}]}
+review.__globals__["model"] = one_verdict
+compound = json.dumps({"exit_criteria": [{"text": "Add A. Also add B."}]})
+try:
+    review([compound], "+small")
+except SystemExit as error:
+    assert error.code == 1
+else:
+    raise AssertionError("one result covered two independent requests in a criterion")
+import contextlib, io
+def malformed(*args, **kwargs):
+    review.__globals__["no_verdict"]("invalid response")
+review.__globals__["model"] = malformed
+message = io.StringIO()
+try:
+    with contextlib.redirect_stderr(message):
+        review([short], "+small")
+except SystemExit as error:
+    assert error.code == 1 and "Retry this review" in message.getvalue()
+else:
+    raise AssertionError("malformed response was accepted")
+
+BOUNDED
+says "a partial last batch cannot approve a large change" "Incomplete verdicts" "$WORK/partial.log"
 
 # A cached pass must come from a complete worker with the same inputs.
 python3 -B - "$LIB_DIR" "$WORK" <<'CACHE' || fail_setup "self-test group recovery"

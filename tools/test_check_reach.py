@@ -2326,6 +2326,41 @@ main()
             self.assertEqual(self.plan(SOURCE, SOURCE.replace(
                 header, header + "\n    " + expression)), expected)
 
+    def test_selftest_inventory_tracks_operations_multiplicity_and_control(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, "templates/review/lib/selftest.sh")
+            script.parent.mkdir(parents=True)
+
+            def inventory(source):
+                script.write_text(source)
+                return ways["cases_of"](tmp)
+
+            def lost(before, after):
+                return set(ways["lost_cases"](inventory(before), inventory(after)))
+
+            check = 'holds "same name" test -s "$file"\n'
+            for altered in ('holds "same name" true\n', 'if false; then\n' + check + 'fi\n',
+                            'cat <<EOF\n' + check + 'EOF\n', 'exit 0\n' + check,
+                            'unused() {\n' + check + '}\n'):
+                self.assertIn("same name", lost(check, altered))
+            self.assertIn("same name", lost(check * 2, check))
+            self.assertFalse(lost(check, check + 'says "new" yes\n'))
+            self.assertFalse(lost(check, '# comment\n' + check.rstrip() + ' # note\n'))
+            other = 'says "new" yes\n'
+            self.assertFalse(lost(check, 'mkdir -p tmp\n' + check + other))
+            self.assertTrue(lost(check + other, other + check))
+            self.assertIn("same name", lost(check, check.replace('"$file"', "'$file'")))
+            wrapper = 'ship() {\n check "$1" 0 "ok" $? "$log"\n}\n'
+            call = 'INPUT="a b" \\\n  ship "confirm refusal" 7 "wrong file" pr\n'
+            self.assertIn("confirm refusal", lost(wrapper + call, wrapper))
+            self.assertFalse(lost(wrapper + call, wrapper + call.replace("\\\n", " ")))
+            branch = 'if test -f "$path"; then\n echo "ok    created file"\nfi\n'
+            self.assertIn("created file", lost(branch, ""))
+            self.assertIn("created file", lost(branch, branch.replace("-f", "-d")))
+            self.assertIn("part: first", lost("# part: first\n" + check + 'says "x" y\n',
+                                              "# part: first\nexit 0\n" + check + 'says "x" y\n'))
+
+
     def test_report_checked_before_work_even_after_a_pass(self):
         from shutil import copytree, ignore_patterns
         gate = ways["gate"]

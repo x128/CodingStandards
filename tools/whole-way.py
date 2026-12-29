@@ -1776,9 +1776,64 @@ def same(one, other, name):
 
 
 def cases_of(standards):
-    """The cases of the scripts' own test, by what each says."""
-    with Path(standards, "templates/review/lib/selftest.sh").open(encoding="utf-8") as file:
-        return set(re.findall(r'^ *(?:check|holds|says|never_says) "([^"]+)"', file.read(), re.M))
+    """Report changed checks for review. Only the worker can certify execution."""
+    source = Path(standards, "templates/review/lib/selftest.sh").read_text(encoding="utf-8")
+    helpers = {"check", "holds", "says", "never_says", "land", "review"}
+    helpers.update(re.findall(r"^ *([\w-]+)\s*\(\)\s*\{", source, re.M))
+    cases = {}
+    section = "selftest"
+    if "# suite: fixtures\n" in source:
+        source = source[source.index("# suite: fixtures\n"):]
+    for raw in source.replace("\\\n", "").splitlines():
+        line = raw.strip()
+        if line.startswith(("# suite:", "# part:")):
+            section = line[2:]
+        if not line or line.startswith("#"):
+            continue
+        try:
+            words = shlex.split(line, comments=True)
+            signature = tuple(shlex.split(line, comments=True, posix=False))
+        except ValueError:
+            words, signature = [], (line,)
+        i = 0
+        while i < len(words) and re.match(r"^\w+=", words[i]):
+            i += 1
+        name = None
+        if i + 1 < len(words) and words[i] in helpers and words[i+1] != "=":
+            name = words[i+1]
+        elif words[:1] == ["echo"] and len(words) > 1 and words[1].startswith("ok "):
+            name = words[1][3:].strip()
+        if name:
+            counts = cases.setdefault(name, {})
+            key = section, signature
+            counts[key] = counts.get(key, 0) + 1
+        cases.setdefault((section,), []).append((name, signature))
+    return cases
+
+
+def lost_cases(before, after):
+    """Allow added checks. Report missing calls by name and a changed flow once."""
+    lost = {name for name, calls in before.items() if isinstance(name, str)
+            and any(after.get(name, {}).get(call, 0) < n for call, n in calls.items())}
+    yield from lost
+    for key, rows in before.items():
+        if isinstance(key, str):
+            continue
+        previous = iter(row for row in rows if row[0] not in lost)
+        wanted = next(previous, None)
+        for row in after.get(key, []):
+            if row == wanted:
+                wanted = next(previous, None)
+            elif not row[0] and re.search(
+                    r"(?:^|[;&| ])(?:if|for|while|until|case|exit|return|function|eval|exec)\b"
+                    r"|\(\)\s*\{|<<|^(?:else|elif|fi|done|esac|\})\b", " ".join(row[1])):
+                break
+        else:
+            if wanted is None:
+                continue
+        names = {name for name, _ in rows if name}
+        yield next(iter(names)) if len(names) == 1 else key[0]
+
 
 
 def says_why(result, case):
@@ -1855,7 +1910,7 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
     inventory_unknown = False
     try:
         before, after = cases_of(here), cases_of(change)
-        silent = sorted(case for case in set(before) - set(after) if not says_why(result, case))
+        silent = sorted(case for case in lost_cases(before, after) if not says_why(result, case))
         if silent:
             diagnostics.append("the self-test has lost cases; the result of the change names each with its "
                            "reason, <case> — <why>: " + "; ".join(silent))
