@@ -1,4 +1,5 @@
 """Resolve a declared PR dependency separately from the protected project destination."""
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -93,8 +94,17 @@ def identity(pr):
 def membership_pages(endpoint, *extra):
     pages = read_evidence(run("gh", "api", endpoint, *extra, "--paginate", "--slurp"))
     require(isinstance(pages, list) and pages and all(isinstance(p, list) for p in pages),
-            "Missing or malformed stack membership page")
+            "Missing or malformed GitHub list page")
     return [member for page in pages for member in page]
+
+
+def task_pr(items):
+    require(all(isinstance(p, dict) and p.get("state") in ("open", "closed")
+                and type(p.get("number")) is int and p["number"] > 0 for p in items)
+            and len({p["number"] for p in items}) == len(items)
+            and sum(p["state"] == "open" for p in items) <= 1,
+            "Ambiguous task PR history")
+    return next((p for p in items if p["state"] == "open"), items[0] if items else None)
 
 
 def open_stacks(api, number, states=None):
@@ -168,6 +178,26 @@ def register(api, chain):
                 and stack == created["number"] and count >= len(expected), "Stack not confirmed")
     print(f"Confirmed stack {stack}", file=sys.stderr)
     return stack
+
+
+def opened_after_close(parent, child, destination, saved, tip):
+    """Only live, non-overlapping PRs can prove no stack was possible."""
+    if (parent["state"] != "closed"
+            or parent["base"]["ref"] != destination or child["base"]["ref"] != destination
+            or any(key in saved for key in ("pending", "stack", "missed_registration", "recovered_stack"))):
+        return False
+    try:
+        if parent.get("merged") is True:
+            end = parent["merged_at"]
+        elif parent.get("merged") is False and not parent.get("merged_at") and ancestor(parent["head"]["sha"], tip):
+            end = parent["closed_at"]
+        else:
+            return False
+        times = (end, child["created_at"])
+        closed, opened = (datetime.strptime(t, "%Y-%m-%dT%H:%M:%SZ") for t in times)
+    except (KeyError, TypeError, ValueError):
+        return False
+    return closed < opened
 
 
 def registered_pair(api, parent, child):
@@ -347,17 +377,12 @@ def resolve(repo, remote, destination, branch, task, file, mode, url="", pinned=
 
     def api(path, *args):
         extra = ["--hostname", host] if host else []
-        if path.startswith("stacks?") and not args:
+        if path.startswith(("stacks?", "pulls?")) and not args:
             return membership_pages(f"repos/{name}/{path}", *extra)
         return read_evidence(run("gh", "api", f"repos/{name}/{path}", *extra, *args))
 
     def lookup(ref, status):
-        items = api(f"pulls?head={owner}:{ref}&state={status}&per_page=100")
-        require(isinstance(items, list) and len(items) < 100
-                and all(isinstance(p, dict) and p.get("state") in ("open", "closed") for p in items)
-                and sum(p["state"] == "open" for p in items) <= 1,
-                "Ambiguous task PR history")
-        return next((p for p in items if p["state"] == "open"), items[0] if items else None)
+        return task_pr(api(f"pulls?head={owner}:{ref}&state={status}&per_page=100"))
 
     def check(pr, ref):
         check_merge_state(pr)
@@ -511,12 +536,16 @@ def resolve(repo, remote, destination, branch, task, file, mode, url="", pinned=
         state["reviewed_parent"] = head
         # Records can disappear with a checkout. A prior receipt alone also
         # says nothing about a subsequent removal or reorder on GitHub.
-        stack = registered_pair(api, first, child)
-        require(stack, "Cannot confirm the original stack order after parent integration. "
-                "Inspect the parent and child in GitHub before merging.")
-        state["stack"] = stack
-        if saved.get("pending") or saved.get("missed_registration"):
-            state["recovered_stack"] = stack
+        if opened_after_close(first, child, destination, saved, tip):
+            state["opened_after_close"] = dict(closed=first.get("merged_at") or first["closed_at"],
+                                                opened=child["created_at"])
+        else:
+            stack = registered_pair(api, first, child)
+            require(stack, "Cannot confirm the original stack order after parent integration. "
+                    "Inspect the parent and child in GitHub before merging.")
+            state["stack"] = stack
+            if saved.get("pending") or saved.get("missed_registration"):
+                state["recovered_stack"] = stack
 
     def persist():
         record.parent.mkdir(parents=True, exist_ok=True)
@@ -563,9 +592,37 @@ def resolve(repo, remote, destination, branch, task, file, mode, url="", pinned=
     print(json.dumps(dict(state, destination_tip=destination_tip)))
 
 
+def resolved_content(first, second, commit):
+    """Only regular files with three conflicting stages can have a manual resolution."""
+    result = subprocess.run(["git", "merge-tree", "--write-tree", "--no-messages", "-z",
+                             first, second], stdout=subprocess.PIPE)
+    require(result.returncode == 1, "Expected a genuine conflict")
+    tree, *records = result.stdout.rstrip(b"\0").split(b"\0")
+    stages = {}
+    for record in records:
+        meta, path = record.split(b"\t", 1)
+        mode, _, stage = meta.split()
+        require(mode in (b"100644", b"100755"), "Not a regular file")
+        stages.setdefault(path, set()).add((stage, mode))
+    require(stages, "No conflicted paths")
+    for entries in stages.values():
+        require({stage for stage, _ in entries} == {b"1", b"2", b"3"} and
+                len({mode for _, mode in entries}) == 1, "Not a content conflict")
+    changes = subprocess.check_output(["git", "diff-tree", "-r", "--raw", "--no-renames",
+                                       "-z", tree, commit, "--"]).rstrip(b"\0").split(b"\0")
+    require(len(changes) == 2 * len(stages), "Unexpected resolution paths")
+    for meta, path in zip(changes[::2], changes[1::2]):
+        before, after, _, _, status = meta.split()
+        require(path in stages and before == b":" + after and status == b"M",
+                "Resolution changed other content")
+
+
 if __name__ == "__main__":
     try:
-        resolve(*sys.argv[1:])
+        if sys.argv[1:2] == ["--resolved-content"]:
+            resolved_content(*sys.argv[2:])
+        else:
+            resolve(*sys.argv[1:])
     except subprocess.CalledProcessError as error:
         print(f"Dependency check failed: {error}", file=sys.stderr)
         sys.exit(75 if error.cmd[0] == "gh" or error.cmd[:2] == ["git", "fetch"] else 1)

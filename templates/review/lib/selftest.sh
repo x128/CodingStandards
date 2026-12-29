@@ -7365,8 +7365,8 @@ cat >"$WORK/predecessor/gh" <<'EOF'
 #!/bin/sh
 case "$2" in
   */pulls\?head=*) if [ -f "$GH_STATE/closed-child" ]; then
-                     jq -s . "$GH_STATE/closed-child"
-                   else echo '[]'; fi ;;
+                     jq -s '[.]' "$GH_STATE/closed-child"
+                   else echo '[[]]'; fi ;;
   */pulls/2) cat "$GH_STATE/closed-child" ;;
   */pulls/1) cat "$GH_STATE/parent.json" ;;
   *) exit 1 ;;

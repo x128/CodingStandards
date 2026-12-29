@@ -209,7 +209,8 @@ if [ -n "$UNLANDED" ]; then
     user:only-theirs "push or move them: the loop publishes only what its landings made"
 fi
 
-# Only an unmodified integration of the target may follow the task landing.
+# A second copy of this task may have advanced without changing the reviewed tree.
+# The same-task exception still needs a clean merge and the actual tracked branch.
 # A merge can add files that neither parent contained, even with no trailer.
 if [ "$MODE" = publish ] && landing_opens_pull_request "$LANDING" && [ "$HEAD_COMMIT" != "$TASK_COMMIT" ]; then
   merges="$(git rev-list --first-parent "$TASK_COMMIT..$HEAD_COMMIT")" ||
@@ -217,9 +218,17 @@ if [ "$MODE" = publish ] && landing_opens_pull_request "$LANDING" && [ "$HEAD_CO
   for commit in $merges; do
     read -r first second extra <<<"$(git show -s --format=%P "$commit")"
     [ -n "$second" ] && [ -z "$extra" ] &&
-      integration_source "$second" "$BASE_REF" "${DESTINATION_TIP:-$VERIFIED_PARENT}" &&
-      expected="$(git merge-tree --write-tree "$first" "$second")" &&
-      [ "$expected" = "$(git rev-parse "$commit^{tree}")" ] ||
+      { integration_source "$second" "$BASE_REF" "${DESTINATION_TIP:-$VERIFIED_PARENT}" ||
+        { [ "$(task_id_of "$second")" = "$TASK_ID" ] &&
+          git merge-base --is-ancestor "$second" "refs/remotes/$REMOTE/$BRANCH" &&
+          git diff --quiet --ignore-submodules=none "$first" "$commit" --; }; } &&
+      { if expected="$(git merge-tree --write-tree "$first" "$second")"; then
+          [ "$expected" = "$(git rev-parse "$commit^{tree}")" ]
+        else
+          # A resolved destination conflict goes through review and /qa on the new head.
+          [ "$DEPENDENT" = no ] && [ "$second" = "$(git rev-parse "$BASE_REF")" ] &&
+            python3 "$LIB_DIR/predecessor.py" --resolved-content "$first" "$second" "$commit"
+        fi; } ||
       refuse "unverified merge after landing: $commit" loop \
         "review the assembled changes and land the task again before publishing"
   done
@@ -420,11 +429,13 @@ if [ "$MODE" = publish ]; then
     }
     if [ "$DEPENDENT" = yes ]; then
       original_tip="$TARGET_TIP"
+      original_destination="$DESTINATION_TIP"
       original_parent="$PREDECESSOR_PIN"
       if ! dependency_target "$DESTINATION" "$BRANCH" publish ||
           ! remote_head="$(git ls-remote --exit-code "$REMOTE" "refs/heads/$BRANCH")" ||
           [ "$remote_head" != "$HEAD_COMMIT"$'\t'"refs/heads/$BRANCH" ] ||
           [ "$DEPENDENT" != yes ] || [ "$PR_TARGET" != "$BASE" ] ||
+          [ "$DESTINATION_TIP" != "$original_destination" ] || \
           [ "$TARGET_TIP" != "$original_tip" ] || [ "$PREDECESSOR_PIN" != "$original_parent" ] ||
           [ -n "$CHILD_NUMBER" ] || [ "$(git rev-parse HEAD)" != "$HEAD_COMMIT" ]; then
         rm -f "$BODY_FILE"
@@ -676,9 +687,9 @@ fi
 OTHER_TASKS="$(other_tasks_on "refs/remotes/$REMOTE/$BASE" "$TASK_ID" "$VERIFIED_PARENT")" || refuse "cannot read task history"
 [ -z "$OTHER_TASKS" ] || \
   waiting "$PR_URL also carries ${OTHER_TASKS}outside $BASE. A squash leaves the original "\
-"commits out of $BASE." loop "Follow /next. For an approved dependency, declare the predecessor "\
-"PR and head, integrate $BASE after it lands, then republish and recheck. For undeclared work, "\
-"wait for the user's decision."
+"commits out of $BASE." user:only-theirs "decide whether to continue this undeclared work or "\
+"start from the updated base. For an approved dependency, declare the predecessor PR and head, "\
+"integrate $BASE after it lands, then republish and recheck."
 
 PR_VIEW="$(gh pr view "$PR_URL" --repo "$REPOSITORY" --json headRefOid,reviewDecision)" || \
   github_waits || fail "gh could not read the review decision of $PR_URL"

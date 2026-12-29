@@ -58,8 +58,14 @@ developer. QA reads the cases and checks the built product as a user.
 Use scripts in `CodingStandards/templates/review/lib/`.
 
 1. **Take the task** by number. For verbal requests prefer matching open tasks or use the request as
-   task and exit criteria. Otherwise take the first highest-priority unblocked open task. If
-   splitting, state the first delivery and what remains, then proceed. Keep the full goal and each
+   task and exit criteria. Resume assigned work when asked to continue. Before choosing new work,
+   refresh the tracker and comments. For TASK_TRACKER.md run
+   `python3 CodingStandards/templates/review/lib/ready_tasks.py`. Read `inspect` against the tracker
+   before choosing from `ready`. For confirmed prose rerun with `--prose TASK FIELD LINE TEXT`
+   for each confirmed line. Hold possible dependents of unclear links. Take the highest-priority
+   unblocked task, using the open list for other trackers. Keep independent work moving.
+
+   If splitting, state the first delivery and what remains. Proceed. Keep the full goal and each
    remaining part’s status in the plan through handoffs. Before an epic's first task, `/groom` it.
    Screens without an `agreed` look in `requirements/` wait for `/ui-design`. Write
    `.review/current-task.json` with `id`, `title`, `category`, `scope` (allowed code, test and

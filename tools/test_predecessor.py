@@ -20,6 +20,26 @@ class ParentReview(unittest.TestCase):
             with self.subTest(pr=pr), self.assertRaises(ValueError):
                 check(pr)
 
+    def test_only_strictly_disjoint_pr_lifetimes_can_establish_late_creation(self):
+        later = runpy.run_path(str(LIB / "predecessor.py"))["opened_after_close"]
+        parent = dict(merged=True, state="closed", base=dict(ref="main"), merged_at="2026-01-02T00:00:00Z")
+        child = dict(base=dict(ref="main"), created_at="2026-01-02T00:00:01Z")
+        self.assertTrue(later(parent, child, "main", {}, "tip"))
+        for value in (None, "", "2026-01-02", "2026-01-01T23:59:59Z", parent["merged_at"]):
+            self.assertFalse(later(parent, dict(child, created_at=value), "main", {}, "tip"))
+        for change in (dict(merged=False), dict(state="open"), dict(base=dict(ref="other")),
+                       dict(merged_at=None)):
+            self.assertFalse(later(dict(parent, **change), child, "main", {}, "tip"))
+        for key in ("pending", "stack", "missed_registration", "recovered_stack"):
+            self.assertFalse(later(parent, child, "main", {key: 1}, "tip"))
+
+        from unittest.mock import patch
+        retired = dict(parent, merged=False, merged_at=None, closed_at=parent["merged_at"],
+                       head=dict(sha="exact"))
+        for integrated in (True, False):
+            with patch.dict(later.__globals__, ancestor=lambda head, tip: integrated):
+                self.assertEqual(later(retired, child, "main", {}, "tip"), integrated)
+
     def test_only_one_current_success_counts(self):
         for revision, states, expected in (
                 ("old", ["success"], False), ("current", [], False),
@@ -90,7 +110,8 @@ pull_request_of a/b task/B main all
                 if cmd[2].endswith("pulls/2"):
                     return json.dumps(pr)
                 if "pulls?head=" in cmd[2]:
-                    return "[]"
+                    self.assertEqual(cmd[-2:], ("--paginate", "--slurp"))
+                    return "[[]]"
             self.fail(cmd)
 
         with patch.object(Path, "exists", return_value=False), patch.object(
@@ -561,6 +582,97 @@ class IntermediateLink(unittest.TestCase):
 
 
 class PublicationInputs(unittest.TestCase):
+    def test_only_actual_content_conflicts_can_differ_from_the_merge_tree(self):
+        import subprocess
+        import tempfile
+        fixture = r"""
+set -eu
+LIB_DIR="$1"
+. "$LIB_DIR/common.sh"
+git init -q -b main
+printf 'base\n' >'shared name'
+echo stable >other
+git add . && git commit -qm base
+git switch -qc task/T-001
+echo reviewed >'shared name'
+git commit -qam reviewed -m "Task-Id: T-001"
+TASK_COMMIT=$(git rev-parse HEAD)
+git switch -q main
+echo newer >'shared name'
+git commit -qam upstream
+git switch -q task/T-001
+git merge -q --no-edit main && exit 1
+echo resolved >'shared name'
+git add . && git commit -qm resolution
+REMOTE=origin BRANCH=task/T-001 TASK_ID=T-001 BASE_REF=main DESTINATION_TIP='' VERIFIED_PARENT=''
+DEPENDENT=no
+refuse(){ echo "$1";exit 3; }
+check_merge(){
+ HEAD_COMMIT=$(git rev-parse HEAD)
+ eval "$(sed -n '/^  merges=.*git rev-list --first-parent/,/^  done$/p' "$LIB_DIR/publish.sh")"
+ test -n "$merges"
+}
+check_merge
+reject(){
+ rc=0
+ (check_merge) || rc=$?
+ test "$rc" = 3
+}
+DEPENDENT=yes
+reject
+DEPENDENT=no
+echo smuggled >other
+git commit -qam patch --amend
+reject
+git restore --source=main -- other
+git rm -q 'shared name'
+ln -s other 'shared name'
+git add . && git commit -qm link --amend
+reject
+"""
+        with tempfile.TemporaryDirectory() as work:
+            subprocess.run(["bash", "-c", fixture, "resolution", str(LIB)], cwd=work,
+                           check=True, stdout=subprocess.PIPE, timeout=60)
+
+    def test_merge_of_a_second_copy_preserves_only_the_reviewed_tree(self):
+        import subprocess
+        import tempfile
+        fixture = r"""
+set -eu
+lib="$1"
+. "$lib/common.sh"
+git init -q -b main
+git commit -qm base --allow-empty
+git switch -qc task/T-001
+echo reviewed >work;git add work;git commit -qm reviewed -m "Task-Id: T-001"
+REMOTE=origin BRANCH=task/T-001 TASK_ID=T-001 BASE_REF=main DESTINATION_TIP='' VERIFIED_PARENT=''
+TASK_COMMIT=$(git rev-parse HEAD)
+landing_opens_pull_request(){ return 0; }
+refuse(){ echo "$1";exit 3; }
+check_merge(){
+ HEAD_COMMIT=$(git rev-parse HEAD)
+ eval "$(sed -n '/^  merges=.*git rev-list --first-parent/,/^  done$/p' "$lib/publish.sh")"
+ test -n "$merges"
+}
+for kind in same changed wrong unknown amended;do
+ git switch -q -c "peer-$kind" main
+ if [ "$kind" = changed ];then echo extra >extra;git add extra;fi
+ id=T-001
+ if [ "$kind" = wrong ];then id=T-002;fi
+ git commit -qm "peer-$kind" --allow-empty -m "Task-Id: $id"
+ if [ "$kind" != unknown ];then git update-ref refs/remotes/origin/task/T-001 HEAD;fi
+ git switch -q --detach "$TASK_COMMIT"
+ git merge -q --no-ff "peer-$kind" -m merge -m "Task-Id: T-001"
+ if [ "$kind" = amended ];then echo unreviewed >work;git commit -qam patch --amend;fi
+ status=0
+ (check_merge) || status=$?
+ if [ "$kind" = same ]; then test "$status" = 0; else test "$status" = 3; fi
+done
+"""
+        with tempfile.TemporaryDirectory() as work:
+            subprocess.run(["bash", "-c", fixture, "publish-test", str(LIB)], cwd=work,
+                           check=True, stdout=subprocess.PIPE, timeout=120)
+
     def test_change_during_description_prevents_creation(self):
         import subprocess
         import tempfile
@@ -569,7 +681,7 @@ class PublicationInputs(unittest.TestCase):
         guard = script[start:script.index('    PR_URL="$(gh pr create', start)]
         fixture = r"""
 set -eu
-DEPENDENT=yes TARGET_TIP=t PREDECESSOR_PIN=p CHILD_NUMBER="" PR_TARGET=task/A
+DEPENDENT=yes TARGET_TIP=t DESTINATION_TIP=d PREDECESSOR_PIN=p CHILD_NUMBER="" PR_TARGET=task/A
 BASE=task/A BRANCH=task/B DESTINATION=main HEAD_COMMIT=h REMOTE=origin BODY_FILE=body
 waiting() { exit 5; }
 dependency_target() {
@@ -577,6 +689,8 @@ dependency_target() {
   case "$scenario" in
     parent) PR_TARGET=main ;;
     moved) TARGET_TIP=u ;;
+    destination) DESTINATION_TIP=e ;;
+    missing) DESTINATION_TIP= ;;
     declaration) PREDECESSOR_PIN=q ;;
     removed) DEPENDENT=no ;;
     duplicate) CHILD_NUMBER=4 ;;
@@ -591,7 +705,7 @@ git() {
 }
 """
         with tempfile.TemporaryDirectory() as work:
-            for case in "stable parent moved declaration removed duplicate offline lost remote local".split():
+            for case in "stable parent moved destination missing declaration removed duplicate offline lost remote local".split():
                 body = Path(work, "body")
                 body.touch()
                 result = subprocess.run(["bash", "-p", "-c", "scenario="+case+"\n"+fixture+guard],
@@ -645,6 +759,22 @@ esac
                     expected = subprocess.check_output(["git", "rev-parse", ref],
                                                        cwd=Path(work)/"work", text=True).strip()
                     self.assertEqual(remote.split()[0], expected)
+
+    def test_open_child_beyond_first_page(self):
+        import json
+        from unittest.mock import patch
+        module = runpy.run_path(str(LIB / "predecessor.py"))
+        pages = module["membership_pages"]
+        choose = module["task_pr"]
+        closed = [dict(number=i+1, state="closed") for i in range(100)]
+        current = dict(number=101, state="open")
+        self.assertIsNone(choose([]))
+        self.assertEqual(choose(closed), closed[0])
+        with patch.dict(pages.__globals__, run=lambda *a: json.dumps([closed, [current]])):
+            self.assertEqual(choose(pages("pulls?head=a:branch")), current)
+        for extra in (closed[0], current, dict(number=102, state="open"), None):
+            with self.assertRaises(ValueError):
+                choose(closed + [current, extra])
 
     def test_stack_membership_includes_conflicts_on_later_pages(self):
         from unittest.mock import patch
