@@ -702,6 +702,7 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
     known_openers = set()
     owner = None
     owner_end = 0
+    last_definition = 0
     mixed_scope = set()
     owners = {}
     lines = program.splitlines()
@@ -869,6 +870,7 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
                 body = body[:-1] + lines[end]
                 end += 1
             function = first or second
+            last_definition = number
             owners[number] = function
             if bindings is not None:
                 bindings.setdefault(function, []).append(number)
@@ -1247,7 +1249,10 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
                     array = re.search(r"\w+\+?=\(\s*$", before)
                     adapter = name == "$@" and owners.get(number) in {
                         "holds", "not", "step", "polling_publish"}
-                    predicate = (owners.get(number) in checks and before.strip() == "if"
+                    # Static comparisons retain the full wrapper definition.
+                    # At runtime a positional condition can invoke another
+                    # assertion without a statically visible call site.
+                    predicate = (not paths and owners.get(number) in checks and before.strip() == "if"
                                  and command.strip() == f'"{name}"; then')
                     if name == "$@" and owners.get(number) in forwarded:
                         adapter = True
@@ -1466,7 +1471,9 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
                                            *(nounset if reads else ()), *sorted(targets))
             # Bash returns the last foreground command's status even
             # without errexit. Its loss can mask a still-present assertion.
-            if last_command:
+            # A trailing function definition succeeds without running its
+            # body. Its status replaces the preceding command's status.
+            if last_command and last_command > last_definition:
                 row = expansion_rows[last_command - 1]
                 plain = joined_lines.get(last_command, lines[last_command - 1]).strip()
                 word = shell_invocation(plain)

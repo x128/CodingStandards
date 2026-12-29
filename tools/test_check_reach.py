@@ -3883,6 +3883,10 @@ holds "independent" true
                     self.assertTrue(list(ways["uncovered_cases"](failed, masked)))
                     self.assertEqual(list(ways["lost_cases"](masked, failed)), [])
                     self.assertEqual(list(ways["lost_cases"](failed, cases(line + '# end\n', 1))), [])
+                    for definition in ("unused() { :; }\n", "unused() {\n  false\n}\n"):
+                        after = cases(line + definition, 0)
+                        self.assertTrue(list(ways["uncovered_cases"](failed, after)))
+                        self.assertFalse(list(ways["lost_cases"](after, failed)))
                     swapped = cases(line + 'holds "other" true\n', 0)
                     self.assertTrue(list(ways["uncovered_cases"](failed, swapped)))
 

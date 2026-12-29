@@ -562,6 +562,22 @@ fi
                     with self.assertRaises(ValueError):
                         list(runner["assertion_sites"](source, paths=True))
 
+    def test_positional_condition_inside_check_cannot_hide_a_nested_check(self):
+        import subprocess
+        for arg in ("$1", "$@", "${1}"):
+            for guard in ("true", "false"):
+                with self.subTest(arg=arg, guard=guard):
+                    source = ('holds() {\n  echo "$1"\n}\n'
+                              'nested() {\n  holds second true\n}\n'
+                              'wrapper() {\n  if ' + guard + '; then\n'
+                              '    if "' + arg + '"; then\n      :\n    fi\n  fi\n'
+                              '  holds first true\n}\nwrapper nested\n')
+                    run = subprocess.run(["bash", "-c", source], text=True,
+                                         capture_output=True, check=True, timeout=5)
+                    self.assertEqual("second" in run.stdout.splitlines(), guard == "true")
+                    with self.assertRaises(ValueError):
+                        list(runner["assertion_sites"](source, paths=True))
+
     def test_positional_dispatch_cannot_conceal_a_check(self):
         for arg in ("$1", "$@", "$*", "$2", "$9"):
             with self.subTest(arg=arg), self.assertRaises(ValueError):
