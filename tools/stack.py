@@ -1,7 +1,9 @@
 """One ordered check of trusted local changes. Only merge.sh lands a PR."""
 import contextlib
 import fcntl
+import functools
 import hashlib
+import io
 import json
 import os
 import platform
@@ -16,8 +18,23 @@ from preflight import early
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@functools.lru_cache(maxsize=1)
+def local_names():
+    return subprocess.check_output(["git", "rev-parse", "--local-env-vars"],
+                                   cwd=ROOT, text=True).splitlines()
+
+
+def git_environment():
+    env = os.environ.copy()
+    for key in local_names():
+        env.pop(key, None)
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    return env
+
+
 def output(*args):
-    return subprocess.check_output(args, cwd=ROOT, text=True).strip()
+    env = git_environment() if args[0] == "git" else None
+    return subprocess.check_output(args, cwd=ROOT, text=True, env=env).strip()
 
 
 def require(ok, why):
@@ -26,22 +43,66 @@ def require(ok, why):
 
 
 def rev(name):
-    return output("git", "rev-parse", "--verify", "--end-of-options", name)
+    return output("git", "--no-replace-objects", "rev-parse", "--verify", "--end-of-options", name)
 
 
 def tree(name):
     return rev(name + "^{tree}")
 
 
+def unpack(commit, destination):
+    """Read the actual Git blobs, without checkout filters or archive substitutions."""
+    def git_bytes(*args, data=None):
+        return subprocess.check_output(["git", "--no-replace-objects", *args], cwd=ROOT, input=data,
+                                       env=git_environment())
+
+    listing = git_bytes("ls-tree", "-rz", commit)
+    require(listing.endswith(b"\0"), "Missing or incomplete Git tree")
+    entries = []
+    for row in listing[:-1].split(b"\0"):
+        header, name = row.split(b"\t", 1)
+        mode, kind, oid = header.split()
+        require(kind == b"blob" and mode in (b"100644", b"100755", b"120000"),
+                f"Unsupported entry: {name!r}")
+        entries.append((mode, oid, os.fsdecode(name)))
+    request = b"".join(oid + b"\n" for _, oid, _ in entries)
+    blobs = io.BytesIO(git_bytes("cat-file", "--batch", data=request))
+    for mode, oid, name in entries:
+        actual, kind, size = blobs.readline().split()
+        require((actual, kind) == (oid, b"blob"), f"Unexpected Git object for {name}")
+        content = blobs.read(int(size))
+        require(len(content) == int(size) and blobs.read(1) == b"\n", f"Incomplete blob: {name}")
+        relative = Path(name)
+        require(not relative.is_absolute() and ".." not in relative.parts, f"Bad Git path: {name}")
+        parent = Path(destination)
+        for part in relative.parts[:-1]:
+            parent /= part
+            require(not parent.is_symlink(), f"Linked directory: {parent}")
+            parent.mkdir(exist_ok=True)
+        path = parent / relative.name
+        if mode == b"120000":
+            path.symlink_to(os.fsdecode(content))
+        else:
+            with path.open("xb") as stream:
+                stream.write(content)
+            path.chmod(0o755 if mode == b"100755" else 0o644)
+    require(not blobs.read(1), "Unexpected trailing Git data")
+
+
 @contextlib.contextmanager
 def checkout(parent, name, commit):
     root = parent / name / "CodingStandards"
     root.parent.mkdir()
-    subprocess.run(["git", "worktree", "add", "-q", "--detach", root, commit], cwd=ROOT, check=True)
+    subprocess.run(["git", "--no-replace-objects", "worktree", "add", "-q", "--detach",
+                    "--no-checkout", root, commit], cwd=ROOT, check=True, env=git_environment())
     try:
+        # Keep a real worktree for receipts, but use the same bytes as admission.
+        output("git", "--no-replace-objects", "-C", root, "read-tree", commit)
+        unpack(commit, root)
         yield root
     finally:
-        subprocess.run(["git", "worktree", "remove", "--force", root], cwd=ROOT, check=True)
+        subprocess.run(["git", "worktree", "remove", "--force", root], cwd=ROOT, check=True,
+                       env=git_environment())
 
 
 def receipt(common, previous, head):
@@ -112,8 +173,7 @@ def gate(head, result, expected=None):
         with tempfile.TemporaryDirectory() as tmp:
             change = Path(tmp) / "change"
             change.mkdir()
-            archive = subprocess.check_output(["git", "archive", head], cwd=ROOT)
-            subprocess.run(["tar", "xf", "-", "-C", change], input=archive, check=True)
+            unpack(head, change)
             snapshot = Path(tmp) / "result.md"
             snapshot.write_bytes(report)
             subprocess.run([sys.executable, "tools/whole-way.py", "--gate", change, "--result", snapshot],
@@ -531,6 +591,9 @@ def ordered(base, p, a, i, f, q, b, j, g):
 
 
 if __name__ == "__main__":
+    for key in local_names():
+        os.environ.pop(key, None)
+    os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
     try:
         main(*sys.argv[1:])
     except (OSError, ValueError, subprocess.CalledProcessError) as error:

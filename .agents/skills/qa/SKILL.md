@@ -35,9 +35,9 @@ with the check that will be made then.
 ### 1. What this run answers for
 
 Keep `qa/test-cases.md` per `templates/qa/test-cases.example.md`. Start missing files with this
-run’s list. Record user actions, visible results and the covering end-to-end test. Only that
-test replaces manual QA, never unit or integration tests. Where none can observe the case,
-`/qa` alone supplies `manual: <why>`.
+run’s list. Record user actions, visible results and the covering end-to-end test. Only that test
+replaces manual QA, never unit or integration tests. Where none can observe the case, `/qa` alone
+supplies `manual: <why>`.
 
 **Merged batch**: run `--full` once on its base commit for all merged tasks. Resume its report in
 `.review/runs/batch-<commit>/`. File defects for the next batch without reopening merged tasks. Skip
@@ -57,15 +57,16 @@ Before testing, write the report list privately. Lead with extent and reason fro
    the code around the change. Read what the change's author wrote it may affect, and the diff.
    Judge from the whole app which features the change can reach — through shared code, state, data,
    navigation and platforms — including what the author did not name, and take their cases. A
-   behaviour the change adds or changes gets its case added or changed in the file, a new one under
-   the id that `CodingStandards/templates/review/lib/number.sh case` prints. Keep the id (including
-   old numeric ids) when editing or merging cases. A case covered by an end-to-end test is not
-   walked by hand, except a few chosen anew each run to check the tests themselves; a case that
-   fails by hand while its test passes is reported as a fault of that test or its environment.
-   Verify defect links (including `— task: T-…`) in the live tracker. List reproductions assigned on
-   that platform to another open task in `report.md` with task and platform, outside verdicts and
-   counts. Keep other actions, platforms and acceptance checks. Test repairs and uncertain links
-   normally.
+   behaviour the change adds or changes gets its case added or changed in the file. For new cases
+   run `CodingStandards/templates/review/lib/number.sh case` once, appending their count for
+   several. Assign one printed id per new case. Keep the id (including old numeric ids) when editing
+   or merging cases. A case covered by an end-to-end test is not walked by hand, except a few chosen
+   anew each run to check the tests themselves; a case that fails by hand while its test passes is
+   reported as a fault of that test or its environment. At planning and reassignment check live
+   tracker links (including `— task: T-…`) for every uncovered or excluded item. Exclude only manual
+   repeats of the same defect owned by another open task on that platform. List them in `report.md`
+   with task and platform, outside verdicts and counts. Keep repairs, uncertain links, other
+   actions, platforms and acceptance checks.
 3. **The numbers the requirements set** for these behaviours — time, memory, size — and where each
    is written: `/qa` has each measured.
 4. **The time the run has**, set by what is at stake, and the share of each tester.
@@ -89,12 +90,12 @@ on every shipped platform. Withhold the list, suggested actions, developer reaso
 testers’ observations. Each acts as an intended user, choosing what, how and how much to explore,
 and reports actions, observations and every defect or requirement mismatch encountered.
 
-Assign each verdict from observations. Recheck ownership and give another tester every uncovered
-item except manual repeats of the same defect still assigned elsewhere on that platform. Every
-observed defect fails, even known or unlisted ones. Write its case and add it to `failures`. Give a
-distinct defect on a linked case its own case ID without inheriting the old task. For intact
-behaviour outside requirements, exit criteria and cases, report actions, results and location
-separately. Leave the verdict and case unwritten until expectations are settled (`/next`, "What goes
+Recheck transfers both ways. Exclude new repeats, restore expired exclusions to the list and counts,
+then reassign all uncovered items to another tester. Judge from observations. Every observed defect
+fails once, even known, excluded or unlisted ones. Restore its case or write it and add it to
+`failures`. Give distinct defects separate IDs without inherited tasks. Report intact behaviour
+outside requirements, exit criteria and cases separately with actions, results and location. `/qa`
+never sets expectations. Await that decision before writing a case or verdict (`/next`, "What goes
 to the user").
 
 An item is after the merge only when nothing can check it while the pull request is open. Its reason
