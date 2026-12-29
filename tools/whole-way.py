@@ -1650,6 +1650,11 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
                 return probe(name, slot.fileno())
         return checked(progress, phase, name, execute, None)
 
+    # The first call can fail independently of the mutation. Check a pristine
+    # first call in its own process, once per identical source fixture.
+    locks = {way: Lock() for way in SOURCE_PROBES}
+    controls = {}
+
     def probe(name, fd):
         way, script, right, wrong = faults[name]
         inputs = sources.get(way)
@@ -1694,6 +1699,16 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
             relative = Path("templates/review/lib") / script
             shutil.copyfile(Path(standards) / relative, clean / relative)
             control = str(clean)
+            baseline = [sys.executable, check, "--standards", clean, *options]
+            with locks[way]:
+                if not inputs or way not in controls:
+                    failed = run_candidate(baseline, [way])
+                    if inputs:
+                        controls[way] = failed
+                else:
+                    failed = controls[way]
+                if failed:
+                    return "failure on the pristine first call"
         if run_candidate(command, [way], fd, script, control):
             return f"not seen on: {way}"
         if key is not None:

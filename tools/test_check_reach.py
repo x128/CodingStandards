@@ -4375,13 +4375,14 @@ class Mutation(unittest.TestCase):
                     root = Path(command[command.index("--standards")+1])
                     seen.append(((root / "templates/review/lib/other.sh").read_text(),
                                  (root / "templates/review/lib/sample.sh").read_text()))
-                    return 1
+                    return int(bool(args))
                 faults = {"first": (way, "sample.sh", "ok", "bad"),
                           "second": (way, "sample.sh", "ok", "worse")}
                 with self.subTest(reader=reader), patch.dict(ways["prove"].__globals__,
                         run_candidate=run, **{reader: unittest.mock.Mock(side_effect=RuntimeError("read"))}):
                     self.assertEqual(ways["prove"](tmp, faults, shared=set()), ["first", "second"])
-                    self.assertCountEqual(seen, [("untouched", "bad"), ("untouched", "worse")])
+                    self.assertCountEqual(seen, [("untouched", "ok")]*2 +
+                                          [("untouched", "bad"), ("untouched", "worse")])
 
     def test_unavailable_target_keeps_the_other_probes_running(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):
@@ -4537,6 +4538,14 @@ main()
     raise Broken("sample.sh: unrelated")"""))
             self.assertEqual(ways["prove"](tmp, issue, str(checker), shared=set()), ["missing"])
 
+            # Failure on the first invocation alone is not fault detection.
+            helper = "def accepts_option(script, option):"
+            checker.write_text(SOURCE.replace(helper, helper + """
+    if not getattr(accepts_option, "seen", False):
+        accepts_option.seen = True
+        raise Broken("first call")"""))
+            self.assertEqual(ways["prove"](tmp, issue, str(checker), shared=set()), ["missing"])
+
     def test_reference_reuse_needs_the_same_paths_and_option_sources(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):
             root = Path(tmp)
@@ -4588,6 +4597,23 @@ main()
                 peer.write_text("case $1 in --check) ;; esac")
                 verify(3)
 
+    def test_multiple_mutations_use_one_pristine_first_call(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):
+            lib = Path(tmp, "templates/review/lib")
+            lib.mkdir(parents=True)
+            (lib / "sample.sh").write_text("echo ok")
+            Path(tmp, "update.sh").write_text("true")
+            faults = {name: (ways["NAMES_WAY"], "sample.sh", "echo ok", name)
+                      for name in ("broken", "different", "third")}
+            seen = []
+            def run(command, names, *args):
+                root = Path(command[command.index("--standards")+1])
+                seen.append((root / "templates/review/lib/sample.sh").read_text())
+                return 0
+            with patch.dict(ways["prove"].__globals__, run_candidate=run):
+                self.assertEqual(ways["prove"](tmp, faults, shared=set()), [])
+            self.assertCountEqual(seen, ["echo ok", *faults])
+
     def test_reference_probe_compares_documents_and_scripts(self):
         import subprocess
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):
@@ -4602,10 +4628,12 @@ main()
                 self.assertEqual(ways["prove"](tmp, faults, shared=shared), [])
                 (root / "README.md").write_text("outside agent texts")
                 self.assertEqual(ways["prove"](tmp, faults, shared=shared), [])
-                self.assertEqual(called.call_count, 1)
+                self.assertEqual(called.call_count, 2)
+                self.assertEqual(sum("pass_fds" in c.kwargs for c in called.call_args_list), 1)
                 (root / "AGENTS.md").write_text("No command")
                 self.assertEqual(ways["prove"](tmp, faults, shared=shared), ["example"])
-                self.assertEqual(called.call_count, 2)
+                self.assertEqual(called.call_count, 4)
+                self.assertEqual(sum("pass_fds" in c.kwargs for c in called.call_args_list), 2)
 
 
     def test_identical_broken_script_does_not_certify_another_control(self):
@@ -4669,13 +4697,16 @@ main()
                 (lib / "common.sh").write_text("not read by this check")
                 (lib / "selftest.sh").write_text("not read either")
                 self.assertEqual(run("git diff --name-only"), [])
-                self.assertEqual(called.call_count, 1)
+                self.assertEqual(called.call_count, 2)
+                self.assertEqual(sum("pass_fds" in c.kwargs for c in called.call_args_list), 1)
                 (root / "update.sh").write_text("echo changed")
                 self.assertEqual(run("git diff --name-only"), [])
-                self.assertEqual(called.call_count, 2)
-                self.assertEqual(run("true"), ["example"])
-                self.assertEqual(run("true"), ["example"])
                 self.assertEqual(called.call_count, 4)
+                self.assertEqual(sum("pass_fds" in c.kwargs for c in called.call_args_list), 2)
+                self.assertEqual(run("true"), ["example"])
+                self.assertEqual(run("true"), ["example"])
+                self.assertEqual(called.call_count, 8)
+                self.assertEqual(sum("pass_fds" in c.kwargs for c in called.call_args_list), 4)
 
 
 class Resume(unittest.TestCase):
@@ -6077,14 +6108,15 @@ class MixedReaderPlan(unittest.TestCase):
                 presence.add("update.sh")
                 return ways["shell_inputs"](root, shell)
             def record(command, names, *args):
-                calls.extend(names)
+                calls.extend((name, bool(args)) for name in names)
                 return 0
             prove = ways["prove"]
             with patch.dict(prove.__globals__, reference_inputs=references, run_candidate=record):
                 for value in ("one", "two"):
                     Path(tmp, "update.sh").write_text(value)
                     self.assertFalse(prove(tmp, faults, shared=shared))
-            self.assertCountEqual(calls, [text, shell, shell])
+            self.assertCountEqual(calls, [(way, probe) for way in (text, shell, shell)
+                                          for probe in (False, True)])
 
     def test_changed_argument_vector_cannot_hide_a_write(self):
         with tempfile.TemporaryDirectory() as tmp:
