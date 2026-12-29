@@ -5326,6 +5326,23 @@ class HelperWrites(unittest.TestCase):
                         self.assertTrue(list(ways["uncovered_cases"](
                             cases("test -s /dev/null", 1), cases("", 0))))
 
+    def test_computed_status_preserves_the_previous_check(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as work:
+            script = Path(work, "templates/review/lib/selftest.sh")
+            script.parent.mkdir(parents=True)
+            def cases(test, status):
+                script.write_text("true\n" + test + "\n" + command + "\n")
+                actual = subprocess.run(["bash", str(script)], capture_output=True, timeout=5)
+                self.assertEqual(actual.returncode, status, actual.stderr)
+                return ways["cases_of"](work)
+            for verb in ("exit", "builtin exit", "command exit"):
+                for value in ("$(( $? ))", '"$(( 0 + $? ))"', "$(( ${?} * 1 ))"):
+                    command = verb + " " + value
+                    with self.subTest(command=command):
+                        self.assertTrue(list(ways["uncovered_cases"](
+                            cases("test 1 = 2", 1), cases("", 0))))
+
     def test_implicit_exit_status_survives_descriptor_changes(self):
         import subprocess
         with tempfile.TemporaryDirectory() as work:

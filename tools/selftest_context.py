@@ -156,10 +156,10 @@ ARITHMETIC = rf"\$?\(\((?:{OPERAND}|\({OPERAND}*\))*\)\)"
 
 def shell_words(command):
     """Keep hashes in words. shlex would discard the remainder of MODE=a#b."""
-    # Literal arithmetic produces one numeric field, not a series
-    # of shell operators. Use the same grammar as command_sites.
+    # An arithmetic expansion is one field. Its value may depend on the
+    # previous command, so never substitute a literal success status.
     if "$((" in command:
-        command = re.sub(ARITHMETIC, lambda m: "0" if m[0].startswith("$((")
+        command = re.sub(ARITHMETIC, lambda m: "__arithmetic__" if m[0].startswith("$((")
                          and "$(" not in m[0][2:] else m[0], command)
     lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
@@ -304,6 +304,7 @@ def command_sites(line, state):
     operators = list(line)
     data_offsets = set()
     nested_shifts = set()
+    closing_ticks = []
     escaped = False
     boundary = not quote
     for i, char in enumerate(line):
@@ -330,6 +331,7 @@ def command_sites(line, state):
             quote = None
         elif quote != "'" and char == chr(96):
             if scopes and scopes[-1][0] == char:
+                closing_ticks.append(i)
                 _, quote = scopes.pop()
             else:
                 scopes.append((char, quote))
@@ -402,7 +404,15 @@ def command_sites(line, state):
         # substitutions still open their own executable scope.
         if offset >= 3 and line[offset-3:offset] == "$((":
             continue
-        command = pipeline_command(line[offset:])
+        # A closing backtick ends the nested executable word. Keep the
+        # complete outer command for redirections and computed command names.
+        if offset in closing_ticks or offset - 1 in closing_ticks:
+            continue
+        stop = next((i for i in closing_ticks if i >= offset), None)
+        if stop is not None and chr(96) in operators[offset:stop]:
+            stop = None
+        # Downstream offsets use the length of the suffix.
+        command = pipeline_command(line[offset:stop].ljust(len(line) - offset))
         yield bool(offset), command
         while keyword := re.match(r"(?:if|elif|then|else|do|while|until)\s+", command):
             command = pipeline_command(command[keyword.end():])
