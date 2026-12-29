@@ -37,6 +37,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # The places where the scripts may turn to the user. More of them is the owner's decision, and goes
@@ -62,6 +64,24 @@ TRACKER = "# App — Task Tracker\n\n## App\n\n### T-001: The work\n- **Status**
 
 class Broken(Exception):
     """A way that did not go as it must."""
+
+
+class Snapshot:
+    """One immutable input per try_all. Only the completed bare history is copied to workers."""
+
+    def __init__(self, source, folder):
+        self.source, self.folder = source, folder
+        self.lock = threading.Lock()
+        self.history = None
+
+    def copy_to(self, world):
+        with self.lock:
+            if self.history is None:
+                root = tempfile.mkdtemp(dir=self.folder)
+                self.history = world.build_history(self.source, root)
+            origin, world.old, world.new = self.history
+        world.origin = os.path.join(world.root, "s.git")
+        shutil.copytree(origin, world.origin, symlinks=True)
 
 
 class World:
@@ -131,19 +151,25 @@ class World:
             write(offline, "")
 
     def make_standards(self, standards):
+        if isinstance(standards, Snapshot):
+            standards.copy_to(self)
+        else:
+            self.origin, self.old, self.new = self.build_history(standards, self.root)
+
+    def build_history(self, standards, root):
         """Two revisions: each template has one line less in the first, so an update carries all."""
-        author, self.origin = os.path.join(self.root, "author"), os.path.join(self.root, "s.git")
+        author, origin = os.path.join(root, "author"), os.path.join(root, "s.git")
         shutil.copytree(standards, author, symlinks=True,
                         ignore=shutil.ignore_patterns(".git", "__pycache__"))
         self.git("init", "-q", cwd=author)
         self.git("add", "-Af", cwd=author)
         self.git("commit", "-qm", "now", cwd=author)
         now = self.git("rev-parse", "HEAD", cwd=author)
-        self.templates = []
+        templates = []
         for folder in ("templates/review/project", "templates/agents"):
             for top, _, names in os.walk(os.path.join(author, folder)):
-                self.templates += [os.path.join(top, name) for name in names]
-        for path in self.templates:
+                templates += [os.path.join(top, name) for name in names]
+        for path in templates:
             with open(path, encoding="utf-8") as file:
                 lines = file.read().split("\n")
             places = [at for at, line in enumerate(lines)
@@ -158,9 +184,12 @@ class World:
         before = self.git("rev-parse", "HEAD^{tree}", cwd=author)
         first = self.git("commit-tree", before, "-m", "before", cwd=author)
         second = self.git("commit-tree", now + "^{tree}", "-p", first, "-m", "now", cwd=author)
-        self.git("init", "-q", "--bare", self.origin, cwd=self.root)
-        self.git("push", "-q", self.origin, second + ":refs/heads/main", cwd=author)
-        self.old, self.new = first, second
+        self.git("init", "-q", "--bare", origin, cwd=root)
+        # Only the disposable receiver must stay still once the push returns.
+        # Neither the source configuration nor the workers' copies are modified.
+        self.git("push", "-q", "--receive-pack=git -c receive.autogc=false receive-pack",
+                 origin, second + ":refs/heads/main", cwd=author)
+        return origin, first, second
 
     def make_project(self):
         os.makedirs(self.project)
@@ -455,6 +484,25 @@ def files_way(standards, root, work):
     return world, lambda: whole(world)
 
 
+def collect(tries, report=False):
+    """Keep every result, even if a sibling crashed during setup."""
+    found, errors = [], []
+    for done in concurrent.futures.as_completed(tries) if report else tries:
+        try:
+            result = done.result()
+        except Exception as error:
+            # An incomplete run cannot count as detecting a seeded fault.
+            errors.append(f"{tries[done]}: {type(error).__name__}: {error}\n{traceback.format_exc()}")
+            continue
+        if report:
+            print(f"{'ok  ' if not result else 'FAIL'}  {tries[done]}", flush=True)
+        found.extend(result)
+    if errors:
+        errors.extend(f"{name}: {reason}\n{log}" for name, reason, log in found)
+        raise RuntimeError("\n".join(errors))
+    return found
+
+
 def halved(standards, folder, work, quick=False):
     """Which of these files a way cannot take: all at once, then by halves."""
     root = tempfile.mkdtemp(dir=folder)
@@ -471,7 +519,7 @@ def halved(standards, folder, work, quick=False):
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
             halves = [pool.submit(halved, standards, folder, half)
                       for half in (work[:middle], work[middle:])]
-        found = [fault for half in halves for fault in half.result()]
+        found = collect(dict(zip(halves, ("left", "right"))))
         return found or [(f"{len(work)} files together", str(broken), world.log)]
 
 
@@ -1144,20 +1192,21 @@ def try_all(standards, only=None, quick=False):
     """Every way, side by side; what does not hold, as (what, why, the output of its steps)."""
     folder = os.path.realpath(tempfile.mkdtemp(prefix="whole-way-"))
     try:
+        # Single-project runs have no second consumer of the prepared history.
+        if only in (None, "files") or only in WITH_EVERY_FILE:
+            standards = Snapshot(standards, folder)
         with concurrent.futures.ThreadPoolExecutor(max(2, (os.cpu_count() or 4) - 2)) as pool:
             tries = {}
             if only in (None, "files"):
-                sample = World(standards, tempfile.mkdtemp(dir=folder))
-                tries[pool.submit(halved, standards, folder, every_file(sample), quick)] = "files"
+                def files():
+                    sample = World(standards, tempfile.mkdtemp(dir=folder))
+                    return halved(standards, folder, every_file(sample), quick)
+
+                tries[pool.submit(files)] = "files"
             for name in WAYS:
                 if only in (None, name):
                     tries[pool.submit(try_way, standards, folder, name)] = name
-            found = []
-            for done in concurrent.futures.as_completed(tries):
-                result = done.result()
-                print(f"{'ok  ' if not result else 'FAIL'}  {tries[done]}", flush=True)
-                found += result
-            return found
+            return collect(tries, report=True)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
