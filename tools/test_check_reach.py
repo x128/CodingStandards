@@ -5154,6 +5154,23 @@ class HelperWrites(unittest.TestCase):
                          'shopt -s nullglob', 'shopt -so pipefail', 'echo "shopt -so errexit"'):
                 self.assertEqual(cases(text, 0), cases("", 0))
 
+    def test_substring_depends_on_prior_offset_assignment(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as work:
+            script = Path(work, "templates/review/lib/selftest.sh")
+            script.parent.mkdir(parents=True)
+            for parameter in ("?", "$", "0", "#", "1"):
+                with self.subTest(parameter=parameter):
+                    def run(binding, fails):
+                        body = 'set -- value\n' + binding + '\nset -u\n: "${' + parameter + ':missing}"\ntrue\n'
+                        result = subprocess.run(["bash", "-c", body], capture_output=True, timeout=5)
+                        self.assertEqual(bool(result.returncode), fails, result.stderr)
+                        script.write_text(body)
+                        return ways["cases_of"](work)
+                    failed = run("unset missing", True)
+                    passed = run("missing=1", False)
+                    self.assertTrue(list(ways["uncovered_cases"](failed, passed)))
+
     def test_bare_arithmetic_can_abort_under_nounset(self):
         import subprocess
         with tempfile.TemporaryDirectory() as work:

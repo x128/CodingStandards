@@ -1803,6 +1803,9 @@ def observed_sites(lines, conditions, preparations, sites, proofs, context, inac
         parts = shlex.split(token)
         return parts[0] if parts else token
 
+    # Array indices and substring bounds can also use positional or special parameters.
+    parameter = r"\$\{[#!]?(?:\w+|[@*#$?!-])"
+
     def arithmetic_writes(expression):
         # Look ahead without consuming the subscript. Both the array and
         # a nested assignment to its index may affect a later assertion.
@@ -1836,7 +1839,7 @@ def observed_sites(lines, conditions, preparations, sites, proofs, context, inac
         active = re.sub(r"'[^']*'|\\.", " ", text)
         # Bash evaluates indices and both slice bounds in the current shell.
         # Keep the whole expression for nested indices and assignments.
-        for match in re.finditer(r"\$\{[#!]?[A-Za-z_]\w*(?:\[|:(?![-+=?]))([^}]*)", active):
+        for match in re.finditer(parameter + r"(?:\[|:(?![-+=?]))([^}]*)", active):
             yield match[1]
         for match in re.finditer(r"(?:^|[\s;(])\w*\[(.*?)\]\+?=", active):
             yield match[1]
@@ -2225,7 +2228,7 @@ def observed_sites(lines, conditions, preparations, sites, proofs, context, inac
         if "${!" in text:
             yield from values
         # Indexed subscripts and slice offsets accept bare arithmetic names.
-        for expression in re.findall(r"\$\{[#!]?[A-Za-z_]\w*(?:\[|:(?![-+=?]))([^}]*)", text):
+        for expression in re.findall(parameter + r"(?:\[|:(?![-+=?]))([^}]*)", text):
             yield from re.findall(r"\b[A-Za-z_]\w*", expression)
 
     # A writer can reach the same file through a hard link or a symlink.
@@ -2403,7 +2406,7 @@ def observed_sites(lines, conditions, preparations, sites, proofs, context, inac
                     continue
             result.update(prior_writes)
             break
-        if re.search(r"\$\{[#!]?[A-Za-z_]\w*(?:\[(?![*@]\]\})|:(?![-+=?]))", text):
+        if re.search(parameter + r"(?:\[(?![*@]\]\})|:(?![-+=?]))", text):
             result.update(prior_writes)
         return result
 
