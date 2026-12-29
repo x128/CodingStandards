@@ -1969,6 +1969,26 @@ nested() {
             runner = runpy.run_path(str(before))
             self.assertIsNone(runner["changed_ways"](before, after, runner["WAYS"]))
 
+    def test_escaped_whitespace_is_part_of_a_word_not_a_separator(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as work:
+            script = Path(work, "templates/review/lib/selftest.sh")
+            script.parent.mkdir(parents=True)
+            def run(args, fails):
+                script.write_text("test " + args + " || exit 1\ntrue\n")
+                result = subprocess.run(["bash", str(script)], capture_output=True, timeout=5)
+                self.assertEqual(bool(result.returncode), fails, result.stderr)
+                return ways["cases_of"](work)
+            for literal in (" ", "\t"):
+                word = "a\\" + literal
+                passed = run(word + "b", False)
+                for separator in (" ", "\t", "   ", "\\\n "):
+                    with self.subTest(literal=literal, separator=separator):
+                        failed = run(word + separator + "b", True)
+                        self.assertTrue(list(ways["uncovered_cases"](failed, passed)))
+            command = ways["assertion_command"]
+            self.assertEqual(command("test a\\  \n", iter(())), "test a\\ ")
+
     def test_assertions_ignore_only_spacing_between_arguments(self):
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp, "templates/review/lib/selftest.sh")

@@ -1746,7 +1746,8 @@ def assertion_command(line, lines):
                 if char == "\n":
                     parts.pop()
                 else:
-                    parts.append(char)
+                    # Keep an escape and its byte together, including literal blanks.
+                    parts[-1] += char
                 escaped = False
                 continue
             if char == "\\" and quote != "'":
@@ -1757,7 +1758,9 @@ def assertion_command(line, lines):
             elif char in ("'", '"'):
                 quote = char
             elif char == "\n":
-                return "".join(parts).rstrip()
+                if parts and parts[-1] == " ":
+                    parts.pop()
+                return "".join(parts)
             elif char in " \t":
                 if not parts or parts[-1] == " ":
                     continue
