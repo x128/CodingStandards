@@ -2476,6 +2476,15 @@ def observed_sites(lines, conditions, preparations, sites, proofs, context, inac
         changed_outputs.add(key)
         links.observe(key)
         record_alias(key, {start})
+        # A descendant write can create ancestors or change a directory listing.
+        # Keep this effect separate from overwrites of the descendant itself.
+        parent = key
+        while "/" in parent:
+            parent = parent.rsplit("/", 1)[0]
+            if parent:
+                changed_paths.add(parent)
+                changed_outputs.add(parent)
+                pending.setdefault(parent, set()).add(start)
         # Brace expansion runs before globbing and can create several
         # operands, including nested alternatives and large ranges. Bound
         # the analysis by known paths, never enumerate the expansion.

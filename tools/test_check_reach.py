@@ -1969,6 +1969,24 @@ nested() {
             runner = runpy.run_path(str(before))
             self.assertIsNone(runner["changed_ways"](before, after, runner["WAYS"]))
 
+    def test_directory_checks_observe_descendant_creation(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as work:
+            script = Path(work, "templates/review/lib/selftest.sh")
+            script.parent.mkdir(parents=True)
+            def run(setup, check, fails):
+                script.write_text("set -uo pipefail\n" + setup + "\n" + check + "\n")
+                with tempfile.TemporaryDirectory() as cwd:
+                    result = subprocess.run(["bash", str(script)], cwd=cwd, timeout=5)
+                self.assertEqual(bool(result.returncode), fails)
+                return ways["cases_of"](work)
+            for check in ("test ! -d dir || exit 1", "[ ! -e dir/a ] || exit 1",
+                          "test -z \"$(ls dir 2>/dev/null)\" || exit 1"):
+                with self.subTest(check=check):
+                    failed = run("mkdir -p dir/a/b", check, True)
+                    passed = run("true", check, False)
+                    self.assertTrue(list(ways["uncovered_cases"](failed, passed)))
+
     def test_escaped_whitespace_is_part_of_a_word_not_a_separator(self):
         import subprocess
         with tempfile.TemporaryDirectory() as work:
