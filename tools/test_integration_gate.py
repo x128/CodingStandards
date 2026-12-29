@@ -189,6 +189,91 @@ esac
                                   [f"p{n}" for n in (faults if expected else range(9))])
             self.log.unlink()
 
+    def test_long_stack_through_merge_command(self):
+        heads = self.tip_fixture([(i, f"true # change {i}") for i in range(4)], warm=True)
+        self.git("config", "standards.issues", "fixture/issues")
+        home = self.repo.parent
+        remote = home / "remote.git"
+        self.git("clone", "--bare", "-q", ".", str(remote))
+        self.env["URL"] = str(remote)
+        command = ["bash", "tools/merge.sh", "--stack"]
+        base = self.git("rev-parse", "HEAD")
+        for i, head in enumerate(heads, 1):
+            report = home / f"step{i}"
+            report.write_text(f"task {i}")
+            self.record_comparison(base, head, report)
+            command.extend([str(i), head, str(i), str(report)])
+            base = head
+        state = home / "state.json"
+        state.write_text(json.dumps(dict(heads=heads, merged=[], base=self.git("rev-parse", "HEAD"))))
+        (home / "gh").write_text(r"""#!/usr/bin/env python3
+import json, os, subprocess, sys
+from pathlib import Path
+url = os.environ["URL"]
+state = Path(url).with_name("state.json")
+data = json.loads(state.read_text())
+heads, merged = data["heads"], data["merged"]
+start = len(merged)
+base = (merged or [data["base"]])[-1]
+args = sys.argv[1:]
+def git(*words):
+    return subprocess.check_output(["git", *words], text=True).strip()
+def pr(i):
+    return dict(number=i+1, state="open", merged=False, draft=False,
+                head=dict(ref=f"branch{i}", sha=heads[i], repo=dict(full_name="fixture/repo")),
+                base=dict(ref="main" if i==start else f"branch{i-1}",
+                          sha=base if i==start else heads[i-1]))
+if args[0]=="repo":
+    print(url if args[3]=="url" else "fixture/repo")
+elif args[0]=="issue":
+    print("CLOSED")
+elif args[0]=="pr":
+    i = int(args[2])-1
+    row = pr(i)
+    fields = args[4]
+    if fields=="mergeCommit":
+        print(merged[i])
+    elif fields=="headRefOid,baseRefName" and "-q" in args:
+        print(heads[i]+"\tmain")
+    elif fields=="headRefOid,headRefName,baseRefName":
+        print(heads[i], f"branch{i}", "main")
+    else:
+        print(json.dumps(dict(state="MERGED" if i<start else "OPEN", headRefOid=heads[i],
+              baseRefName="main" if i<=start else row["base"]["ref"], headRefName=row["head"]["ref"],
+              mergeCommit=dict(oid=merged[i]) if i<start else None, isDraft=False,
+              isCrossRepository=False, statusCheckRollup=[])))
+elif "stacks?" in args[1]:
+    print('[{"number":7,"open":true}]')
+elif args[1].endswith("stacks/7"):
+    print(json.dumps(dict(number=7, open=True, base=dict(ref="main"),
+                          pull_requests=[pr(i) for i in range(start,len(heads))])))
+elif args[1].endswith("/merge-async"):
+    assert int(args[1].split("/")[-2])==start+1 and "sha="+heads[start] in args
+    assert os.environ["STACK_UPPER"]==",".join(heads[start+1:])
+    parent = git("commit-tree", heads[start]+"^{tree}", "-p", base, "-m", "squash")
+    merged.append(parent)
+    git("push", "-q", url, parent+":refs/heads/main")
+    for j in range(start+1,len(heads)):
+        parent = git("commit-tree", heads[j]+"^{tree}", "-p", parent, "-m", "rewrite")
+        heads[j] = parent
+        git("push", "-q", url, parent+f":refs/heads/update{start}-{j}")
+    state.write_text(json.dumps(data))
+    print('{"status":"merged"}')
+else:
+    i = int(args[1].split("/")[-1])-1
+    row = pr(i)
+    if i<start:
+        row.update(merged=True, state="closed", base=dict(ref="main",sha=merged[i-1] if i else data["base"]))
+    print(json.dumps(row))
+""")
+        self.invoke(*command)
+        self.invoke(*command)
+        merged = json.loads(state.read_text())["merged"]
+        self.assertEqual(len(merged), len(heads))
+        self.assertEqual(self.log.read_text().splitlines().count("closed"), len(heads))
+        for commit, head in zip(merged, heads):
+            self.assertEqual(self.git("rev-parse", commit+"^{tree}"), self.git("rev-parse", head+"^{tree}"))
+
     def test_long_chain_recovers_real_squashes(self):
         from unittest.mock import patch
         import stack
