@@ -110,8 +110,11 @@ esac
     def tip_fixture(self, edits, *, warm=False, broken=None):
         source = Path(__file__).resolve().parents[1]
         lib = Path("templates/review/lib")
-        for path in (lib / "selftest_groups.py", Path("tools/selftest_context.py"),
-                     Path("tools/scripts-key.sh")):
+        paths = [lib / "selftest_groups.py", Path("tools/selftest_context.py"),
+                 Path("tools/scripts-key.sh")]
+        if (source / "tools/check_workers.py").is_file():
+            paths.append(Path("tools/check_workers.py"))
+        for path in paths:
             shutil.copy2(source / path, self.repo / path)
         for directory in (".claude", ".githooks"):
             (self.repo / directory).mkdir()

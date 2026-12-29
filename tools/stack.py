@@ -144,6 +144,12 @@ def group_runner(roots):
         if not marker or (launcher is not None and prefix != launcher):
             return None
         launcher = prefix
+    workers = Path("tools/check_workers.py")
+    if (ROOT / workers).exists():
+        for root in roots:
+            if ((root / workers).is_symlink() or not (root / workers).is_file()
+                    or (root / workers).read_bytes() != (ROOT / workers).read_bytes()):
+                return None
     spec = importlib.util.spec_from_file_location("groups", ROOT / runner)
     groups = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(groups)
@@ -166,7 +172,8 @@ def stack_groups(roots, common, *, run):
     groups = group_runner(roots)
     if not groups:
         return False
-    env = groups.context()
+    contexts = getattr(groups.selftest_context, "contexts", None)
+    env = contexts()[1] if contexts else groups.context()
     cache = common / "selftest/groups"
     final = inventory(groups, roots[-1], env)
     if not final or not cache.is_dir():
@@ -187,8 +194,13 @@ def stack_groups(roots, common, *, run):
             with tempfile.TemporaryDirectory() as tmp:
                 jobs = groups.sections(groups.pieces()[1])
                 order = groups.schedule({n: jobs[n] for n in missing}, cache)
-                require(groups.run_groups(order, min(len(order), os.cpu_count() or 1),
-                                          Path(tmp), cache, env), "Intermediate group failed")
+                if contexts:
+                    workers = groups.runpy.run_path(str(ROOT / "tools/check_workers.py"))
+                    capacity, options = workers["capacity"](), (workers["worker"],)
+                else:
+                    capacity, options = os.cpu_count() or 1, ()
+                require(groups.run_groups(order, min(len(order), capacity),
+                                          Path(tmp), cache, env, *options), "Intermediate group failed")
         require(all(passed(n, keys[n]) for n in keys), "Missing intermediate group evidence")
     return True
 
