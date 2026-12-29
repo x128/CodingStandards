@@ -1315,9 +1315,9 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
         inactive.update(number for number, owner in owners.items() if owner)
         inactive.update(data_rows.difference(arm_commands or {}))
     if proofs is not None:
-        # Bind each call to the actual functions it uses. The reporting sink
-        # records line numbers in newer suites and has no assertion of its own.
-        helpers = set(definitions) - {"assertion_passed"}
+        # Even the function that writes receipts can affect the outcome.
+        # It ends a runtime path, but its body belongs to the static proof.
+        helpers = set(definitions)
         children = {name: set() for name in helpers}
         # Follow possible command references even inside a pipeline, a compact
         # definition, or an argument to a shell predicate. Extra edges only

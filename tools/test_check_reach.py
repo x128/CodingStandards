@@ -5326,6 +5326,23 @@ class HelperWrites(unittest.TestCase):
                         self.assertTrue(list(ways["uncovered_cases"](
                             cases("test -s /dev/null", 1), cases("", 0))))
 
+    def test_reporting_helper_keeps_its_own_predicates(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as work:
+            script = Path(work, "templates/review/lib/selftest.sh")
+            script.parent.mkdir(parents=True)
+            def cases(test, status):
+                script.write_text('assertion_passed() {\n  ' + test +
+                                  '\n  echo "ok    $1"\n}\n' + call + '\n')
+                actual = subprocess.run(["bash", str(script)], capture_output=True, timeout=5)
+                self.assertEqual(actual.returncode, status, actual.stderr)
+                return ways["cases_of"](work)
+            for call in ('assertion_passed "one"',
+                         'report() {\n  assertion_passed "$1"\n}\nreport "one"'):
+                with self.subTest(call=call):
+                    self.assertTrue(list(ways["uncovered_cases"](
+                        cases("test 1 = 2 || exit 1", 1), cases(":", 0))))
+
     def test_computed_status_preserves_the_previous_check(self):
         import subprocess
         with tempfile.TemporaryDirectory() as work:
