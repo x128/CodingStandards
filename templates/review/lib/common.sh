@@ -1804,6 +1804,41 @@ whole_set_passed() {
     | while IFS= read -r tree; do git update-ref -d "$tree"; done
 }
 
+# Git separates records with NUL. Only the first two tabs delimit fields.
+app_lines() {
+  local row file pattern weight add del lines=0
+  local LC_ALL="${LC_ALL:-}" locale="${LC_ALL:-}"
+  local -a paths=() risks=()
+  read -r -a paths <<<"$1"
+  read -r -a risks <<<"$2"
+  while IFS= read -r -d '' row; do
+    [ "$LC_ALL" = "$locale" ] || LC_ALL="$locale"
+    [[ "$row" == $'-\t-\t'* ]] && continue
+    if ! [[ "$row" =~ ^([0-9]+)$'\t'([0-9]+)$'\t'(.+)$ ]]; then
+      # Git permits paths outside the active locale. Only retry this record as bytes.
+      LC_ALL=C
+      [[ "$row" =~ ^([0-9]+)$'\t'([0-9]+)$'\t'(.+)$ ]] || return 1
+    fi
+    add="${BASH_REMATCH[1]}"; del="${BASH_REMATCH[2]}"; file="${BASH_REMATCH[3]}"
+    # Only the separator before the path can mark its root.
+    [[ $'\t'"${file//$'\t'/ }" =~ $NO_APP_CODE ]] && continue
+    for pattern in ${paths[@]+"${paths[@]}"}; do
+      # shellcheck disable=SC2053
+      [[ "$file" == $pattern ]] || continue
+      weight=1
+      for pattern in ${risks[@]+"${risks[@]}"}; do
+        # shellcheck disable=SC2053
+        if [[ "$file" == $pattern ]]; then weight=10; break; fi
+      done
+      lines=$((lines + (add + del) * weight))
+      break
+    done
+  done
+  [ -z "$row" ] || return 1
+  printf '%s\n' "$lines"
+}
+
+
 # The end-to-end tests a task runs before its merge: those of its area, or the whole set
 # where much has changed since a whole set passed — in the tasks merged since and in this one
 # together, so that no small changes add up unseen. e2e_extent <land.conf> <tree of the work>
@@ -1811,30 +1846,39 @@ whole_set_passed() {
 # of the app since the nearest such tree, tests, texts and data left out, one of RISK_PATHS
 # counted as ten; the rest, the settings it was decided by, for times.sh to compare.
 e2e_extent() {
-  local config="$1" tree="$2" after paths ref changed lines best="" harness="" why="" scratch
+  local config="$1" tree="$2" after paths risk refs ref lines best="" harness="" why=""
   after="$(read_conf "$config" WHOLE_SET_AFTER 2000)"
   case "$after" in ""|*[!0-9]*)
     echo "WHOLE_SET_AFTER in $config must be a whole number of lines, not '$after'" >&2
     return 1 ;;
   esac
   paths="$(read_conf "$config" E2E_PATHS "")"
-  scratch="$(mktemp)" || return 1
-  for ref in $(git for-each-ref --format='%(refname)' refs/e2e/whole); do
-    changed="$(changed_lines "$ref" "$tree" -- 2>/dev/null | grep -vE "$NO_APP_CODE")"
-    cut -f3- <<<"$changed" | inside_globs "${paths:-*}" >"$scratch"
-    inside_globs "$(read_conf "$config" RISK_PATHS "")" <"$scratch" | sed 's/^/risk:/' \
-      >"$scratch.risk"
-    cat "$scratch.risk" >>"$scratch"
-    lines="$(awk -F'\t' 'NR == FNR { app[$0]; next }
-      $3 in app { n += ($1 + $2) * (("risk:" $3) in app ? 10 : 1) } END { print n + 0 }' \
-      "$scratch" - <<<"$changed")"
+  risk="$(read_conf "$config" RISK_PATHS "")"
+  if ! refs="$(git for-each-ref --format='%(objectname)' refs/e2e/whole)"; then
+    why="cannot read the saved snapshots"
+  fi
+  while IFS= read -r ref && [ -n "$ref" ]; do
+    if ! lines="$(set -o pipefail
+        git diff --numstat --no-renames -z "$ref" "$tree" -- | app_lines "${paths:-*}" "$risk")"; then
+      why="cannot compare the saved snapshots"
+      best=""
+      break
+    fi
     [ -z "$best" ] || [ "$lines" -le "$best" ] || continue
     best="$lines"
     harness=""
-    git diff --quiet "$ref" "$tree" -- "${HARNESS[@]}" 2>/dev/null || harness=changed
-  done
-  rm -f "$scratch" "$scratch.risk"
-  if ! harness_takes_tests; then why="the harness cannot run chosen tests"
+    git diff --quiet "$ref" "$tree" -- "${HARNESS[@]}" || {
+      if [ "$?" -eq 1 ]; then
+        harness=changed
+      else
+        why="cannot compare the test harness"
+        best=""
+        break
+      fi
+    }
+  done <<<"$refs"
+  if [ -n "$why" ]; then : # Preserve snapshot errors even without a usable harness.
+  elif ! harness_takes_tests; then why="the harness cannot run chosen tests"
   elif [ -z "$(case_words)" ]; then why="qa/test-cases.md has no case to name an area by"
   elif [ -z "$best" ]; then why="no whole set has passed yet"
   elif [ -n "$harness" ]; then why=".review/e2e.sh changed since the last one"
