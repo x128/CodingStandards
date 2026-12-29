@@ -189,6 +189,25 @@ esac
                                   [f"p{n}" for n in (faults if expected else range(9))])
             self.log.unlink()
 
+    def test_closure_checks_the_destination_before_contacting_github(self):
+        self.git("config", "standards.issues", "other/issues")
+        self.env["STACK_ISSUES"] = "fixture/issues"
+        (self.repo.parent / "gh").write_text("""#!/bin/sh
+echo "$1 $2" >>"$LOG"
+case "$1 $2" in
+  "repo view") echo PRIVATE;;
+  "issue close") test "$5" = "fixture/issues";;
+  *) exit 1;;
+esac
+""")
+        script = Path(__file__).resolve().parents[1] / "templates/review/lib/standards-issue.sh"
+        args = ("bash", str(script), "--close", "1", str(self.result))
+        self.invoke(*args, succeeds=False)
+        self.assertFalse(self.log.exists())
+        self.git("config", "standards.issues", "fixture/issues")
+        self.invoke(*args)
+        self.assertEqual(self.log.read_text().splitlines(), ["repo view", "issue close"])
+
     def test_long_stack_through_merge_command(self):
         heads = self.tip_fixture([(i, f"true # change {i}") for i in range(4)], warm=True)
         self.git("config", "standards.issues", "fixture/issues")
@@ -316,7 +335,7 @@ else:
                                    baseRefName="main" if i == len(landed) else f"branch{i-1}",
                                    isDraft=False, isCrossRepository=False, statusCheckRollup=[]))
 
-        def publish(root, parent, head, branch, name, step, upper):
+        def publish(root, parent, head, branch, name, step, upper, chain):
             nonlocal current
             i = len(landed)
             self.assertEqual(step[0], str(i+1))
@@ -414,6 +433,14 @@ else:
         self.invoke("bash", "tools/merge.sh", "--check-stack", *heads, bad, succeeds=False)
         self.assertFalse(self.log.exists())
         self.assertEqual(pending.read_text(), "2")
+
+    def test_tip_retries_failed_supplement_before_other_steps(self):
+        heads = self.tip_fixture([(2, "exit 1"), (2, "exit 2"), (2, "true # fixed")], warm=True)
+        pending = self.repo / ".git/stack-pending"
+        pending.write_text("1")
+        self.invoke("bash", "tools/merge.sh", "--check-stack", *heads, succeeds=False)
+        self.assertEqual(pending.read_text(), "1")
+        self.assertEqual(self.log.read_text().splitlines(), ["p2", "p2"])
 
     def test_tip_masks_failure_across_files(self):
         self.tip_fixture([])

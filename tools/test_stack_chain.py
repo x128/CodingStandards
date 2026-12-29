@@ -56,7 +56,7 @@ class Chain(unittest.TestCase):
         self.assertEqual(parent, "initial" if n == "1" else "merged"+str(int(n)-1))
         return current
 
-    def land(self, root, parent, head, branch, name, step, upper):
+    def land(self, root, parent, head, branch, name, step, upper, chain):
         n, issue, report = step
         self.assertEqual(parent, self.base)
         self.assertEqual(report.read_text(), "result " + n)
@@ -118,3 +118,29 @@ class Chain(unittest.TestCase):
         with patch.object(stack, "native_members", moved), self.assertRaisesRegex(SystemExit, "Original revision"):
             stack.main("--stack", *self.args)
         self.assertEqual(self.calls, ["verify"])
+
+
+class Submission(unittest.TestCase):
+    def test_refuse_lost_stack_changed_successor_or_changed_tracker(self):
+        import json
+        import os
+        first = dict(number=1, head=dict(sha="a", ref="one", repo=dict(full_name="r")),
+                     base=dict(ref="main", sha="base"), state="open", merged=False, draft=False)
+        second = dict(number=2, head=dict(sha="different", ref="two"),
+                      base=dict(ref="one", sha="a"), state="open")
+        expected = dict(tracker="tracker", id=7, steps=[["1", "a"], ["2", "b"]])
+        def output(command, *args):
+            if command == "git":
+                return tracker
+            if args[1].endswith("stacks/7"):
+                return json.dumps(dict(open=True, base=dict(ref="main"), pull_requests=[first, second]))
+            return json.dumps(first)
+        for actual, tracker, why in ((None, "tracker", "stack changed"), (9, "tracker", "stack changed"),
+                                     (7, "other", "tracker changed"), (7, "tracker", "chain changed")):
+            with self.subTest(why=why), tempfile.TemporaryDirectory() as work, \
+                    patch.dict(os.environ, STACK_CHAIN=json.dumps(expected)), \
+                    patch.object(stack, "native_stack", return_value=actual), \
+                    patch.object(stack, "output", output), patch.object(stack.subprocess, "run") as send:
+                with self.assertRaisesRegex(SystemExit, why):
+                    stack.submit("1", "a", "base", "r", "main", Path(work)/"record")
+                send.assert_not_called()

@@ -168,7 +168,7 @@ def inventory(groups, root, environment):
     return keys
 
 
-def stack_groups(roots, common, *, run):
+def stack_groups(roots, common, *, run, failed=""):
     """Require exact evidence for every step, including inputs inherited from the base."""
     groups = group_runner(roots)
     if not groups:
@@ -185,12 +185,15 @@ def stack_groups(roots, common, *, run):
         return path.is_file() and not path.is_symlink() and path.read_bytes() == key.encode()
 
     require(all(passed(name, key) for name, key in final.items()), "Missing tip group evidence")
-    for root in roots[:-1]:
+    pending = common / "stack-pending"
+    for index in sorted(range(len(roots)-1), key=lambda i: str(i) != failed):
+        root = roots[index]
         keys = inventory(groups, root, env)
         if keys.keys() != final.keys():
             return False
         missing = [name for name in keys if not passed(name, keys[name])]
         if missing and run:
+            pending.write_text(str(index))
             print("Additional checks", root.parent.name, *missing, flush=True)
             with tempfile.TemporaryDirectory() as tmp:
                 jobs = groups.sections(groups.pieces()[1])
@@ -203,6 +206,8 @@ def stack_groups(roots, common, *, run):
                 require(groups.run_groups(order, min(len(order), capacity),
                                           Path(tmp), cache, env, *options), "Intermediate group failed")
         require(all(passed(n, keys[n]) for n in keys), "Missing intermediate group evidence")
+        if missing and run:
+            pending.unlink(missing_ok=True)
     return True
 
 
@@ -239,7 +244,7 @@ def verify(base, heads, land):
                 check(index)
             return
         check(len(heads)-1)
-        if not stack_groups(copies, common, run=True):
+        if not stack_groups(copies, common, run=True, failed=failed):
             for index in sorted(range(len(heads)-1), key=lambda i: str(i) != failed):
                 check(index)
         else:
@@ -317,10 +322,12 @@ def tip(url, branch):
     return output("git", "ls-remote", "--exit-code", url, "refs/heads/" + branch).split()[0]
 
 
-def land(root, base, head, branch, name, step, upper=""):
+def land(root, base, head, branch, name, step, upper="", chain=None):
     subprocess.run([root / "tools/merge.sh", *step], cwd=root, check=True,
                    env=dict(os.environ, STACK_BASE=base, STACK_HEAD=head,
-                            STACK_BRANCH=branch, STACK_NAME=name, STACK_UPPER=upper))
+                            STACK_BRANCH=branch, STACK_NAME=name, STACK_UPPER=upper,
+                            STACK_CHAIN=json.dumps(chain) if chain else "",
+                            STACK_ISSUES=chain["tracker"] if chain else ""))
 
 
 def native_stack(repo, number):
@@ -392,7 +399,13 @@ def submit(number, head, base, repo, target, record):
         request = fields[3]
         reply = {"status": "enqueued" if request == "@queue" else "pending"}
     else:
+        expected = json.loads(os.environ.get("STACK_CHAIN") or "null")
         stack = native_stack(repo, number)
+        if expected:
+            require(output("git", "config", "--get", "standards.issues") == expected["tracker"],
+                    "The issue tracker changed")
+            require(stack == expected["id"] or (stack is None and len(expected["steps"]) == 1),
+                    "The checked stack changed")
         if stack is None:
             subprocess.run(["gh", "pr", "merge", number, "--repo", repo, "--squash",
                             "--match-head-commit", head], cwd=ROOT, check=True, stdout=sys.stderr)
@@ -404,6 +417,12 @@ def submit(number, head, base, repo, target, record):
                 and sum(str(p["number"]) == number for p in opened) == 1
                 and opened[0]["head"]["sha"] == head and opened[0]["base"]["sha"] == base
                 and chain["base"]["ref"] == pr["base"]["ref"], "Check the bottom of the stack first")
+        if expected:
+            prefix = opened[:len(expected["steps"])]
+            require([[str(row["number"]), row["head"]["sha"]] for row in prefix] == expected["steps"]
+                    and all((child["base"]["sha"], child["base"]["ref"]) ==
+                            (parent["head"]["sha"], parent["head"]["ref"])
+                            for parent, child in zip(prefix, prefix[1:])), "The checked chain changed")
         latest = api(path)
         require(latest["base"]["ref"] == pr["base"]["ref"] and latest["base"]["sha"] == base
                 and latest["head"]["sha"] == head and not latest["draft"]
@@ -543,7 +562,7 @@ def close_late(merged, tracker, issue, result):
     require(state == "OPEN", "Issue state not confirmed")
     with tempfile.TemporaryDirectory() as tmp, checkout(Path(tmp), "landed", merged) as root:
         subprocess.run([root / "templates/review/lib/standards-issue.sh", "--close", issue,
-                        Path(result).resolve()], cwd=root, check=True)
+                        Path(result).resolve()], cwd=root, check=True, env=dict(os.environ, STACK_ISSUES=tracker))
 
 
 def next_native(url, branch, q, b, j, g, second, merged, checks, saved):
@@ -714,7 +733,9 @@ def long_stack(base, args):
                 with tempfile.TemporaryDirectory() as tmp, checkout(Path(tmp), "base", parent) as root:
                     check_reports()
                     land(root, parent, head, branch, name, (number, issue, snapshots[i]),
-                         ",".join(remaining[1:]))
+                         ",".join(remaining[1:]),
+                         dict(id=record["stack"], tracker=tracker,
+                              steps=[[s[0], h] for s, h in zip(steps[i:], remaining)]))
                 current = tip(url, branch)
             merged = confirmed_squash(url, branch, number, parent, head, current)
             require(tree(merged) == tree(original), "Merged tree changed")
