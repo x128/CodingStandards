@@ -1466,7 +1466,10 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
                 word = shell_invocation(plain)
                 display = (len(row) == 1 and word not in helpers
                            and literal_display(plain))
-                if word not in checks and word not in {"exit", "return"} and not display:
+                # A check at the start of a list or pipeline says nothing
+                # about the status of the last command in that list.
+                single_check = word in checks and len(row) == 1
+                if not single_check and word not in {"exit", "return"} and not display:
                     # The enclosing shell observes one result after the loop,
                     # independent of the number of times its body executed.
                     if plain == "done" and iterations is not None:

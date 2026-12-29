@@ -3852,6 +3852,33 @@ holds "independent" true
             before, after = cases("bad", 1), cases("ok", 0)
             self.assertIn("bad", ways["uncovered_cases"](before, after))
 
+    def test_defined_commands_may_consume_argument_one(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as work:
+            script = Path(work, "templates/review/lib/selftest.sh")
+            script.parent.mkdir(parents=True)
+            def cases(value, expected):
+                script.write_text(name + '() { test "$1" = good; }\n' + name + ' "' + value + '"\n')
+                self.assertEqual(subprocess.run(["bash", str(script)], timeout=5).returncode, expected)
+                return ways["cases_of"](work)
+            for name in ("check", "assertion_passed", "holds", "says", "never_says"):
+                with self.subTest(name=name):
+                    self.assertIn("bad", ways["uncovered_cases"](cases("bad", 1), cases("good", 0)))
+
+    def test_compound_final_status_after_a_check(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as work:
+            script = Path(work, "templates/review/lib/selftest.sh")
+            script.parent.mkdir(parents=True)
+            def cases(tail, expected):
+                script.write_text('holds() { shift; "$@"; }\n' + line + '\n' + tail)
+                self.assertEqual(subprocess.run(["bash", str(script)], timeout=5).returncode, expected)
+                return ways["cases_of"](work)
+            for join in ("; ", " && ", " | "):
+                line = 'holds "first" true' + join + 'test 1 = 2'
+                with self.subTest(join=join):
+                    self.assertTrue(list(ways["uncovered_cases"](cases("", 1), cases("true\n", 0))))
+
     def test_guarded_rename_keeps_the_predicate(self):
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp, "templates/review/lib/selftest.sh")
@@ -3875,6 +3902,21 @@ holds "independent" true
                 failures = gate(Path(root), "second — covered under another name")
                 self.assertTrue(any("second" in text for text in failures))
 
+    def test_defined_check_rename_is_not_an_output_only_change(self):
+        source = (CHECK.parents[1] / "templates/review/lib/selftest.sh").read_text()
+        start = source.index("assertion_passed() {")
+        end = source.index("\n}\n", source.index("check() {", start))
+        case = "outside a git repository /qa is held back, not let through"
+        call = source.index('check "' + case + '"')
+        real = source[start:end+3] + source[call:].split("\n", 2)[0] + "\n" + source[call:].split("\n", 2)[1] + "\n"
+        with tempfile.TemporaryDirectory() as work:
+            test = Path(work, "templates/review/lib/selftest.sh")
+            test.parent.mkdir(parents=True)
+            test.write_text(real)
+            before = ways["cases_of"](work)
+            test.write_text(real.replace(case, "renamed case", 1))
+            self.assertIn(case, ways["uncovered_cases"](before, ways["cases_of"](work)))
+
     def test_report_checked_before_work_even_after_a_pass(self):
         from shutil import copytree, ignore_patterns
         gate = ways["gate"]
@@ -3887,7 +3929,12 @@ holds "independent" true
             copytree(CHECK.parents[1], baseline, symlinks=True, ignore=ignore_patterns(".git", "__pycache__"))
             copytree(baseline, root, symlinks=True)
             test = root / "templates/review/lib/selftest.sh"
-            case = "outside a git repository /qa is held back, not let through"
+            # Exercise the report cache with a pure display rename. A
+            # locally defined shell function can consume its label as data.
+            case = "readable output"
+            display = 'if test -r README.md; then\n  echo "ok    readable output"\nfi\n'
+            (baseline / "templates/review/lib/selftest.sh").write_text(display)
+            test.write_text(display)
             self.assertIn(case, ways["cases_of"](root))
             test.write_text(test.read_text().replace(case, "renamed case", 1))
             reason = case + " — covered under another name"

@@ -3033,6 +3033,10 @@ def uncovered_cases(before, after):
                           r'\1""', command, count=1)
         if isinstance(command[-1], str):
             guards, helpers, call = command
+            # A local function can read any argument, even when it shares
+            # the name of a legacy display-only interface.
+            if helpers:
+                return command
             normalized = identity(call, label)
             # Direct successes also occur in their captured if/else block.
             guards = tuple(tuple(normalized if text == call else text for text in block)
