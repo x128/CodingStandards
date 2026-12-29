@@ -2067,7 +2067,7 @@ review_batch() {
     [ -z "$rows" ] || printf '%s\n' "$rows"
   else
     half=$(($# / 2))
-    review_batch "$id" "${@:1:half}" || :
+    review_batch "$id" "${@:1:half}"
     review_batch "$id" "${@:half+1}"
   fi
 }
@@ -2084,13 +2084,17 @@ review_runs_of() {
       [ -f "$meta" ] || continue
       case "$meta" in .review/runs/land-*|.review/runs/qa-*) continue ;; esac
       if [ "${#batch[@]}" -eq 128 ]; then
-        review_batch "$1" "${batch[@]}" || :
+        review_batch "$1" "${batch[@]}"
         batch=()
       fi
       last=yes
       batch+=("$meta")
     done
-    if [ "${#batch[@]}" -gt 0 ]; then review_batch "$1" "${batch[@]}" || status=$?; fi
+    # A conditional call would suppress errexit throughout the recursive reader.
+    if [ "${#batch[@]}" -gt 0 ]; then
+      review_batch "$1" "${batch[@]}"
+      status=$?
+    fi
     if [ "$last" = yes ]; then return "$status"; fi
   } | jq -sr 'sort_by(.time) | .[].run'
 }
