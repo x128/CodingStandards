@@ -1494,6 +1494,32 @@ if __name__ == "__main__": main()
                 return ways["run_candidate"](fixture_command(script), ["stops: a red check"])
             self.assertEqual(verify(), 0)
             valid = script.read_text()
+            # A different real application edit must reach the operation.
+            current = valid.replace("SimpleNamespace(log=", "SimpleNamespace(project=str(Path(__file__).parent), log=")
+            source = Path(tmp, "src/app.txt")
+            edited = current.replace('"two\\n"', '"revised\\n"')
+            for invalid in (edited.replace('"revised\\n"', '"two\\n" + ""'),
+                            edited.replace("path.write_text(text)", "pass"),
+                            edited.replace("src/app.txt", "src/other.txt")):
+                script.write_text(invalid)
+                self.assertNotEqual(verify(), 0)
+            source.write_text("original\\n")
+            script.write_text(edited.replace("path.write_text(text)", "pass"))
+            self.assertNotEqual(verify(), 0)
+            delayed = edited.replace("path.write_text(text)",
+                "if name != 'src/app.txt': Path(__file__).with_name('src').joinpath('app.txt').write_text('revised\\n')")
+            script.write_text(delayed)
+            self.assertNotEqual(verify(), 0)
+            source.write_text("original\n")
+            Path(tmp, "src/other.txt").write_text("different\n")
+            change = 'world.put("src/app.txt", "revised\\n")'
+            twice = edited.replace(change, change + "; " + change.replace("app.txt", "other.txt"))
+            script.write_text(twice.replace("path.write_text(text)",
+                                            "if name != 'src/app.txt': path.write_text(text)"))
+            self.assertNotEqual(verify(), 0)
+            script.write_text(edited)
+            self.assertEqual(verify(), 0)
+            self.assertNotEqual(verify(), 0)  # unchanged since the previous operation
             # Moving setup into a new function keeps its original order and receiver.
             setup, check = scenario.split("    before_review(", 1)
             extracted = (setup.replace("def red_gate(", "def prepare(")

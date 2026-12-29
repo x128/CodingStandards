@@ -528,6 +528,45 @@ def observe(script, arguments, receipt):
             return result
         return run
 
+    def initial_edit(definition):
+        # The fixture task covers src/*. Only the payload of the initial
+        # application edit may vary. Scripts and expected results stay exact.
+        for i, first in enumerate(definition.body):
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                continue
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Call):
+                call = first.value
+                if (ast.unparse(call.func) == "world.put" and not call.keywords
+                        and len(call.args) == 2 and all(isinstance(arg, ast.Constant)
+                        and type(arg.value) is str for arg in call.args)):
+                    path, text = (arg.value for arg in call.args)
+                    if Path(path).parent == Path("src") and text.strip():
+                        return i, path, text.encode()
+            break
+        return None
+
+    def observe_edit(checks, world):
+        expected.edit = None
+        expected.changed = None
+        put = getattr(world, "put", None)
+        if not callable(put) or not getattr(world, "project", None):
+            return
+
+        def write(*args, **kwargs):
+            if (len(args) != 2 or kwargs or not all(type(a) is str for a in args)
+                    or Path(args[0]).parent != Path("src") or expected.work):
+                return put(*args, **kwargs)
+            path = Path(world.project).resolve() / args[0]
+            before = path.read_bytes() if path.resolve() == path and path.is_file() else None
+            result = put(*args)
+            data = args[1].encode()
+            expected.edit = None
+            if (before is not None and before != data and path.resolve() == path
+                    and path.is_file() and path.read_bytes() == data):
+                expected.edit = path, args[0], data, sys._getframe(1).f_lineno
+            return result
+        checks.enter_context(patch.object(world, "put", write))
+
     def postconditions(name, line, fn):
         code = getattr(fn, "__code__", None)
         definition = candidate.get(getattr(code, "co_firstlineno", None))
@@ -545,7 +584,13 @@ def observe(script, arguments, receipt):
                     expanded.body.extend(helper.body)
                 else:
                     expanded.body.append(statement)
-            if preserves_steps(base_sources[line], expanded):
+            reference = base_sources[line]
+            edit = initial_edit(expanded)
+            prior = initial_edit(reference)
+            if (edit and prior and edit[1] == prior[1]
+                    and expected.changed == (edit[1], edit[2], expanded.body[edit[0]].lineno)):
+                expanded.body[edit[0]] = reference.body[prior[0]]
+            if preserves_steps(reference, expanded):
                 return expanded
         sys.exit(f"{name}: required setup or checks missing or skipped")
 
@@ -587,6 +632,11 @@ def observe(script, arguments, receipt):
 
     def operation(world, name, method):
         def run(*args, **kwargs):
+            if getattr(expected, "edit", None) is not None:
+                path, relative, data, line = expected.edit
+                expected.edit = None
+                if path.resolve() == path and path.is_file() and path.read_bytes() == data:
+                    expected.changed = relative, data, line
             start = len(expected.work)
             if name == "merge":
                 remote = Path(world.remote).resolve()
@@ -699,10 +749,13 @@ def observe(script, arguments, receipt):
             expected.executed = set()
             expected.fixture = args[0] if args else None
             expected.setup = {}
+            expected.changed = None
+            expected.edit = None
             expected.asserted = Counter()
             try:
                 with ExitStack() as checks:
                     if expected.active and name not in source_checks and args:
+                        observe_edit(checks, args[0])
                         observe_operations(checks, args[0])
                     result = synchronous_result(name, fn(*args, **kwargs))
             except broken as error:
