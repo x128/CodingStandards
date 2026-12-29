@@ -258,6 +258,20 @@ esac
         with patch.dict(os.environ, self.env), patch.object(stack, "ROOT", self.repo), \
                 patch.object(stack, "output", output), patch.object(stack, "land", publish), \
                 patch.object(stack, "early", return_value=True), patch.object(stack, "tip", side_effect=lambda *_: current):
+            with patch.object(stack, "land", side_effect=SystemExit("offline")):
+                with self.assertRaisesRegex(SystemExit, "offline"):
+                    stack.main("--stack", *args)
+            updated[1] = self.git("commit-tree", heads[0]+"^{tree}", "-p", heads[0], "-m", "changed")
+            with self.assertRaisesRegex(SystemExit, "Rewritten change differs"):
+                stack.main("--stack", *args)
+            updated[1] = heads[1]
+            proof = self.repo / ".git/unseen/steps" / self.git("rev-parse", heads[1]+"^{tree}")
+            original = proof.read_bytes()
+            proof.write_text(json.dumps(dict(json.loads(original), base=self.git("rev-parse", base+"^{tree}"))))
+            with self.assertRaisesRegex(SystemExit, "comparison inputs changed"):
+                stack.main("--stack", *args)
+            self.assertEqual((landed, closed), ([], []))
+            proof.write_bytes(original)
             with self.assertRaisesRegex(SystemExit, "lost connection"):
                 stack.main("--stack", *args)
             self.git("merge", "--ff-only", current)
