@@ -122,18 +122,66 @@ def receipt(common, previous, head):
     return task
 
 
+SOURCE_CHECKS = (Path("tools/preflight.py"), Path("tools/whole-way.py"))
+
+
+def changed_source_check(root, reference=ROOT):
+    return any((root / path).read_bytes() != (reference / path).read_bytes()
+               for path in SOURCE_CHECKS)
+
+
+def check_successors(roots):
+    # After each squash, merge.sh applies that predecessor's rules to the next PR.
+    # Check this transition before publishing any part of the chain.
+    for previous, current in zip(roots, roots[1:]):
+        if ((previous / "tools/faults.py").is_file()
+                and changed_source_check(previous) and changed_source_check(current, previous)):
+            subprocess.run([sys.executable, "-B", previous / "tools/preflight.py", current],
+                           cwd=previous, check=True)
+
+
+def source_checks(roots, common, run):
+    """Check revised source rules separately. Never let this stand for a suite pass."""
+    if not any(map(changed_source_check, roots)):
+        return
+    folder = common / "stack-source-checks"
+    if run:
+        folder.mkdir(exist_ok=True)
+    for root in roots[:-1]:
+        # A later squash may replace the base's source rules. Keep evidence
+        # for every lower step, including one that restores the original rules.
+        key = output(ROOT / "tools/scripts-key.sh", root)
+        expected = output(sys.executable, "-B", ROOT / "tools/selftest_context.py", key)
+        require(key and expected, "Missing source check identity")
+        record = folder / key
+        if run:
+            if changed_source_check(root):
+                subprocess.run([sys.executable, "-B", root / "tools/preflight.py", root],
+                               cwd=root, check=True)
+            with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out:
+                out.write(expected.encode())
+            os.replace(out.name, record)
+        else:
+            # A change in the launcher may have forced a full run before
+            # the preceding squash made these steps compatible again.
+            require((record.is_file() and not record.is_symlink()
+                     and record.read_bytes() == expected.encode()) or has_full_pass(root, common),
+                    "Missing stack source check")
+
+
 def group_runner(roots):
     """Use only the base runner. Changed execution machinery needs its own full run."""
     lib = Path("templates/review/lib")
     runner = lib / "selftest_groups.py"
     for path in (runner, Path("tools/selftest_context.py"), Path("tools/scripts-key.sh"),
-                 Path("tools/preflight.py"), Path("tools/whole-way.py")):
+                 *SOURCE_CHECKS):
         if not (ROOT / path).is_file():
             return None
         original = (ROOT / path).read_bytes()
         if any((root / path).is_symlink() or not (root / path).is_file()
                or (root / path).stat().st_mode & 0o111 != (ROOT / path).stat().st_mode & 0o111
-               or (root / path).read_bytes() != original for root in roots):
+               or (path not in SOURCE_CHECKS and (root / path).read_bytes() != original)
+               for root in roots):
             return None
     script = lib / "selftest.sh"
     launcher = None
@@ -301,6 +349,7 @@ def verify(base, heads, land):
     with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
         copies = [stack.enter_context(checkout(Path(tmp), str(i+1), h)) for i, h in enumerate(heads)]
         require(all([early(root) for root in copies]), "Repair the named step before integration")
+        check_successors(copies)
         # Each runner checks the actual group contents and environment, even on a warm run.
         pending = common / "stack-pending"
         failed = pending.read_text() if pending.is_file() else ""
@@ -330,6 +379,8 @@ def verify(base, heads, land):
         for span in sorted(spans, key=lambda r: retry not in r):
             segment = copies[span.start:span.stop]
             local = str(retry - span.start) if retry in span else ""
+            if len(span) > 1:
+                source_checks(segment, common, run=True)
             if len(span) > 1 and local:
                 retry_interrupted(group_runner(segment), segment, common, local)
             check(span[-1])
@@ -754,6 +805,7 @@ def check_lower(base, head, upper, work):
     for span in check_ranges(roots):
         segment = roots[span.start:span.stop]
         if len(span) > 1 and stack_groups(segment, common, origin=origin, run=False):
+            source_checks(segment, common, run=False)
             previous = full_pass(segment[-1], common, None)
         else:
             for root in segment:

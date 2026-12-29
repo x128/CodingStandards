@@ -602,6 +602,93 @@ else:
                           if line.startswith("Checking ")],
                          ["Checking " + heads[i] for i in (1, 2, 4)])
 
+    def changed_source_check(self, reject=False):
+        (self.repo / "tools/faults.py").touch()
+        self.tip_fixture([])
+        self.git("checkout", "-q", "series")
+        source = self.repo / "tools/preflight.py"
+        source.write_text(source.read_text() + """
+if __name__ == "__main__":
+    import pathlib, sys
+    body = (pathlib.Path(sys.argv[1]) / "templates/review/lib/selftest.sh").read_text()
+    sys.exit(1 if "bad-middle" in body else 0)
+""")
+        return self.write_series([(1, "true # one"),
+                                  (2, "true # bad-middle" if reject else "true # two"),
+                                  (2, "true # final")])
+
+    def test_previous_source_check_catches_rollback_before_publication(self):
+        (self.repo / "tools/faults.py").touch()
+        self.tip_fixture([])
+        self.git("checkout", "-q", "series")
+        source = self.repo / "tools/preflight.py"
+        original = source.read_text()
+        source.write_text(original + """
+if __name__ == "__main__":
+    import pathlib, sys
+    sys.exit(int((pathlib.Path(sys.argv[1]) / "reject").exists()))
+""")
+        self.commit("add admission check")
+        first = self.git("rev-parse", "HEAD")
+        source.write_text(original)
+        (self.repo / "reject").touch()
+        self.commit("restore original checks")
+        second = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "main")
+        self.invoke("bash", "tools/merge.sh", "--check-stack", first, second, succeeds=False)
+        self.assertFalse(self.log.exists())
+
+    def test_land_new_launcher_then_inherited_source_check(self):
+        (self.repo / "tools/faults.py").touch()
+        self.tip_fixture([])
+        self.git("checkout", "-q", "series")
+        script = self.repo / "templates/review/lib/selftest.sh"
+        script.write_text(script.read_text().replace("# suite: fixtures", "# new launcher\n# suite: fixtures"))
+        self.commit("change launcher")
+        first = self.git("rev-parse", "HEAD")
+        source = self.repo / "tools/preflight.py"
+        source.write_text(source.read_text() + "# revised source checks\n")
+        tail = self.write_series([(1, "true # one"), (2, "true # two")])
+        self.land_chain(linked=True, heads=[first, *tail])
+
+    def test_land_inherited_source_check(self):
+        self.land_chain(linked=True, heads=self.changed_source_check())
+
+    def test_inherited_source_check_does_not_repeat_the_suite(self):
+        heads = self.changed_source_check()
+        result = subprocess.run(["bash", "tools/merge.sh", "--check-stack", *heads],
+                                cwd=self.repo, env=self.env, capture_output=True,
+                                text=True, timeout=180, check=True)
+        self.assertEqual([line for line in result.stdout.splitlines()
+                          if line.startswith("Checking ")], ["Checking " + heads[-1]])
+
+        base = self.git("rev-parse", "HEAD")
+        for i, head in enumerate(heads):
+            task = self.repo.parent / f"task{i}"
+            task.write_text(f"task {i}")
+            self.record_comparison(heads[i-1] if i else base, head, task)
+        self.env.update(STACK_BASE=base, STACK_HEAD=heads[0])
+
+        def admit(expected):
+            with tempfile.TemporaryDirectory() as work:
+                change = Path(work) / "change"
+                change.mkdir()
+                self.invoke("python3", "-B", "-c",
+                            "import sys; sys.path.insert(0,'tools'); import stack; stack.unpack(*sys.argv[1:])",
+                            heads[0], str(change))
+                self.invoke("python3", "-B", "tools/stack.py", "--check-lower", base,
+                            heads[0], ",".join(heads[1:]), work, succeeds=expected)
+
+        admit(True)
+        records = list((self.repo / ".git/stack-source-checks").iterdir())
+        self.assertEqual(len(records), 2)
+        records[0].write_bytes(records[1].read_bytes())
+        admit(False)
+
+    def test_inherited_source_check_rejects_bad_middle_even_when_tip_passes(self):
+        heads = self.changed_source_check(reject=True)
+        self.invoke("bash", "tools/merge.sh", "--check-stack", *heads, succeeds=False)
+
     def test_inherited_manifest_uses_one_tip(self):
         self.tip_fixture([])
         self.git("checkout", "-q", "series")

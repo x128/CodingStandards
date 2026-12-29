@@ -255,6 +255,7 @@ class Admission(unittest.TestCase):
                     patch.multiple(stack, ROOT=root, output=output, chain_receipts=lambda *_: None,
                                    rev=lambda x: "base" if x == "HEAD" else x.split("^")[0],
                                    unpack=lambda *_: None, group_runner=runner,
+                                   changed_source_check=lambda root: False,
                                    stack_groups=lambda *a, **k: True), \
                     patch.object(stack.subprocess, "run"):
                 for i, name in enumerate(names):
