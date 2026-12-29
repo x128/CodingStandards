@@ -80,6 +80,24 @@ class Chain(unittest.TestCase):
         stack.main("--stack", *self.args)
         self.assertEqual(self.calls, ["verify", "land1", "close1", "land2", "close2", "land3", "close3"])
 
+    def test_recover_after_temporary_reports_expire(self):
+        with self.assertRaisesRegex(SystemExit, "interrupted"):
+            stack.main("--stack", *self.args)
+        for name in self.args[3::4]:
+            Path(name).unlink()
+        stack.main("--stack", *self.args)
+        self.assertEqual(self.calls, ["verify", "land1", "close1", "land2", "close2", "land3", "close3"])
+
+    def test_expired_input_cannot_hide_a_changed_snapshot(self):
+        with self.assertRaisesRegex(SystemExit, "interrupted"):
+            stack.main("--stack", *self.args)
+        Path(self.args[7]).unlink()
+        saved, = self.root.glob("stack-continuations/*/1.md")
+        saved.write_text("changed")
+        with self.assertRaisesRegex(SystemExit, "Reports changed"):
+            stack.main("--stack", *self.args)
+        self.assertNotIn("close2", self.calls)
+
     def test_changed_middle_blocks_the_tail(self):
         self.ready = False
         with self.assertRaisesRegex(SystemExit, "middle changed"):

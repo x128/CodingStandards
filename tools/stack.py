@@ -1,5 +1,6 @@
 """One ordered check of trusted local changes. Only merge.sh lands a PR."""
 import contextlib
+import errno
 import fcntl
 import functools
 import hashlib
@@ -441,7 +442,13 @@ def submit(number, head, base, repo, target, record):
             with tempfile.NamedTemporaryFile("w", dir=record.parent) as marker:
                 marker.write(inputs)
                 marker.flush()
-                os.link(marker.name, record)
+                try:
+                    os.link(marker.name, record)
+                except OSError as error:
+                    if error.errno not in (errno.ENOTSUP, errno.EPERM, errno.ENOSYS):
+                        raise
+                    with record.open("x") as exclusive:
+                        exclusive.write(inputs)
         try:
             result = subprocess.run(["gh", "api", f"repos/{repo}/{endpoint}", "--method", "PUT",
                                      "-f", "sha=" + head, "-f", "merge_method=squash", "-F",
@@ -672,8 +679,6 @@ def long_stack(base, args):
         require(len(values) == len(steps) and all(re.fullmatch("[1-9][0-9]*", v) for v in values),
                 "Expected distinct PRs and issues")
     reports = [Path(row[3]).resolve() for row in steps]
-    require(len({(p.stat().st_dev, p.stat().st_ino) for p in reports}) == len(steps)
-            and all(p.is_file() and p.read_bytes().strip() for p in reports), "Invalid reports")
     branch = output("git", "symbolic-ref", "--short", "HEAD")
     repo = output("gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner")
     url = output("gh", "repo", "view", "--json", "url", "-q", ".url")
@@ -695,6 +700,8 @@ def long_stack(base, args):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         snapshots = [folder / f"{n}.md" for n in range(len(steps))]
         if not state.exists():
+            require(len({(p.stat().st_dev, p.stat().st_ino) for p in reports}) == len(steps)
+                    and all(p.is_file() and p.read_bytes().strip() for p in reports), "Invalid reports")
             require(tip(url, branch) == base, "Update the base")
             stack = native_stack(repo, steps[0][0])
             require(stack is not None, "Expected an ordered GitHub stack")
@@ -709,10 +716,16 @@ def long_stack(base, args):
                     subprocess.run([sys.executable, "-B", root / "tools/stack.py", "--gate",
                                     heads[index], snapshots[index]], cwd=root, check=True)
             record = dict(base=base, tracker=tracker, stack=stack, members=members, done=[],
+                          sources=list(map(str, reports)),
                           reports=[hashlib.sha256(p.read_bytes()).hexdigest() for p in snapshots])
             save()
         else:
             record = json.loads(state.read_text())
+            # Only recover a missing original at its recorded path. A replacement
+            # or an invalid snapshot must still fail the checks below.
+            for index, name in enumerate(record.get("sources", [])):
+                if str(reports[index]) == name and not reports[index].exists():
+                    reports[index] = snapshots[index]
         require(record["tracker"] == tracker, "Unexpected tracker")
 
         def check_reports():
