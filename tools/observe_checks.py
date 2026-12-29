@@ -285,17 +285,18 @@ def observe(script, arguments, receipt):
     def verify_options(accepts):
         # A true result on a valid script alone cannot distinguish a check
         # from a constant answer. Challenge each accepted pair once against
-        # an empty script of the same kind without touching the real tree.
+        # empty and nonempty scripts without an option declaration.
         def checked(script, option):
             accepted = synchronous_result(option, accepts(script, option))
             if accepted and getattr(expected, "active", False):
                 pair = (script, option)
                 if pair not in expected.options:
                     with tempfile.TemporaryDirectory() as folder:
-                        empty = Path(folder, Path(script).name)
-                        empty.touch()
-                        if accepts(str(empty), option):
-                            sys.exit(f"{script}: accepted undeclared option {option}")
+                        sample = Path(folder, Path(script).name)
+                        for text in ("", "pass\n" if sample.suffix == ".py" else "true\n"):
+                            sample.write_text(text)
+                            if accepts(str(sample), option):
+                                sys.exit(f"{script}: accepted undeclared option {option}")
                     expected.options.add(pair)
             return accepted
         return checked

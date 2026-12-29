@@ -1702,7 +1702,10 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
             baseline = [sys.executable, check, "--standards", clean, *options]
             with locks[way]:
                 if not inputs or way not in controls:
-                    failed = run_candidate(baseline, [way])
+                    # The complete-fixture fallback uses --only, which acquires
+                    # a worker unless it inherits the slot we already hold.
+                    slot = {} if inputs else {"control_fd": fd}
+                    failed = run_candidate(baseline, [way], **slot)
                     if inputs:
                         controls[way] = failed
                 else:
@@ -3146,7 +3149,8 @@ def changed_ways(previous, candidate, ways, *, sharing=False):
     return planner["changed_ways"](previous, candidate, ways, SOURCE_PROBES, sharing=sharing)
 
 
-def run_candidate(command, expected, probe_fd=None, target="", control="", *, passed_controls=None, confirmed=None, priority=()):
+def run_candidate(command, expected, probe_fd=None, target="", control="", *, control_fd=None,
+                  passed_controls=None, confirmed=None, priority=()):
     """The base counts actual completed callbacks, independently of printed lines."""
     with tempfile.TemporaryDirectory() as tmp:
         receipt = Path(tmp, "completed.json")
@@ -3155,6 +3159,9 @@ def run_candidate(command, expected, probe_fd=None, target="", control="", *, pa
         options = dict(capture_output=True, text=True, pass_fds=(probe_fd,),
                        env=dict(os.environ, STANDARDS_PROBE_FD=str(probe_fd),
                                 STANDARDS_PROBE_TARGET=target, STANDARDS_PROBE_CONTROL=control)) if probe else {}
+        if control_fd is not None:
+            options.update(pass_fds=(control_fd,),
+                           env=dict(os.environ, STANDARDS_PROBE_FD=str(control_fd)))
         if priority:
             options["env"] = dict(os.environ, STANDARDS_RETRY_FIRST="\n".join(priority))
         result = subprocess.run([command[0], "-B", observer, receipt, *command[1:]], **options)

@@ -1638,12 +1638,12 @@ if __name__ == "__main__": main()
             for name in ("check_workers.py", "faults.py", "stand-ins"):
                 (root / name).symlink_to(CHECK.parent / name)
             script = root / CHECK.name
-            for bypass in (False, True):
+            for bypass in ("", "True", "bool(Path(script).read_bytes())"):
                 with self.subTest(bypass=bypass):
                     header = "def accepts_option(script, option):"
                     script.write_text(SOURCE.replace(header, header +
-                        '\n    if option == "--task-file": return True') if bypass else SOURCE)
-                    receipt = root / str(bypass)
+                        '\n    if option == "--task-file": return ' + bypass) if bypass else SOURCE)
+                    receipt = root / (str(bypass) or "baseline")
                     result = subprocess.run([sys.executable, "-B", str(CHECK.with_name("observe_checks.py")),
                                              str(receipt), str(script), "--standards", str(CHECK.parents[1]),
                                              "--only", ways["TEXT_WAY"]], capture_output=True, text=True, timeout=60)
@@ -4371,7 +4371,9 @@ class Mutation(unittest.TestCase):
             (lib / "other.sh").write_text("untouched")
             for reader, way in (("shell_inputs", ways["STOP_WAY"]), ("reference_inputs", ways["TEXT_WAY"])):
                 seen = []
-                def run(command, names, *args):
+                def run(command, names, *args, **kwargs):
+                    if not args:
+                        self.assertIsInstance(kwargs.get("control_fd"), int)
                     root = Path(command[command.index("--standards")+1])
                     seen.append(((root / "templates/review/lib/other.sh").read_text(),
                                  (root / "templates/review/lib/sample.sh").read_text()))
@@ -4963,6 +4965,25 @@ class SharedLimit(unittest.TestCase):
             stop.clear()
             with other["worker"](stop) as slot:
                 self.assertIsNotNone(slot)
+
+    def test_pristine_fallback_child_does_not_acquire_another_slot(self):
+        with tempfile.TemporaryDirectory() as tmp, self.pool["worker"]() as slot:
+            root = Path(tmp)
+            for name in ("faults.py", "stand-ins"):
+                (root / name).symlink_to(CHECK.parent / name)
+            checker = root / CHECK.name
+            checker.write_text(SOURCE)
+            workers = CHECK.with_name("check_workers.py").read_text()
+            (root / "check_workers.py").write_text(workers + """
+def capacity():
+    return 1
+def worker(stop=None):
+    raise AssertionError("child requested a second slot")
+""")
+            command = [sys.executable, str(checker), "--standards", str(CHECK.parents[1]),
+                       "--only", ways["TEXT_WAY"]]
+            self.assertEqual(ways["run_candidate"](command, [ways["TEXT_WAY"]],
+                                                   control_fd=slot.fileno()), 0)
 
     def test_normal_mode_single_probe_uses_its_parent_slot(self):
         run = ways["try_all"]
