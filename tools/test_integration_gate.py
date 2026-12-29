@@ -395,6 +395,33 @@ else:
         self.assertEqual((self.repo.parent/"log.closed").read_text(), "result 1")
         self.assertEqual(self.git("rev-parse", current+"^{tree}"), self.git("rev-parse", heads[-1]+"^{tree}"))
 
+    def test_missing_middle_group_prevents_first_merge(self):
+        heads = self.tip_fixture([(2, f"true # change {i}") for i in range(3)], warm=True)
+        for i, head in enumerate(heads):
+            task = self.repo.parent / f"task{i}"
+            task.write_text(f"task {i}")
+            self.record_comparison(heads[i-1] if i else "main", head, task)
+        cache = self.repo / ".git/selftest/groups"
+        self.invoke("bash", "tools/merge.sh", "--check-stack", *heads[:1])
+        self.invoke("bash", "tools/merge.sh", "--check-stack", *heads[2:])
+        prior = set(cache.iterdir())
+        self.invoke("bash", "tools/merge.sh", "--check-stack", *heads)
+        middle, = [p for p in set(cache.iterdir())-prior if not p.suffix and p.name.startswith("review-p2-")]
+        self.env.update(STACK_BASE=self.git("rev-parse", "HEAD"), STACK_HEAD=heads[0])
+        def admit(root, succeeds):
+            path = Path(root)
+            (path/"change").mkdir()
+            self.invoke("python3", "-B", "-c",
+                        "import sys; sys.path.insert(0,'tools'); import stack; stack.unpack(*sys.argv[1:])",
+                        heads[0], str(path/"change"))
+            self.invoke("python3", "-B", "tools/stack.py", "--check-lower", self.env["STACK_BASE"],
+                        heads[0], ",".join(heads[1:]), root, succeeds=succeeds)
+        with tempfile.TemporaryDirectory() as work:
+            admit(work, True)
+        middle.unlink()
+        with tempfile.TemporaryDirectory() as work:
+            admit(work, False)
+
     def test_tip_dispatch(self):
         heads = self.tip_fixture([(n, f"true # change {n}") for n in range(9)])
         self.invoke("bash", "tools/merge.sh", "--check-stack", *heads)
