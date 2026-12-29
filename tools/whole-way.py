@@ -1767,7 +1767,7 @@ def assertion_command(line, lines):
     return "".join(parts)
 
 
-def observed_sites(lines, conditions, preparations, sites, proofs, context, inactive, documents, loop_headers, loop_body, scoped):
+def observed_sites(lines, conditions, preparations, sites, proofs, context, inactive, documents, loop_headers, loop_body, scoped, bindings):
     """Keep the producers of shell values, including conditional writes and aliases."""
 
     invocation = context["shell_invocation"]
@@ -1993,6 +1993,7 @@ def observed_sites(lines, conditions, preparations, sites, proofs, context, inac
     consumers = {}
     # Consume the parser before reading the definitions it collected.
     sites = list(sites)
+    definitions = {row for rows in bindings.values() for row in rows}
     bodies = {}
     for helper, group in proofs.items():
         bodies[helper] = tuple(line for key, defs in group if key == helper
@@ -2581,6 +2582,13 @@ def observed_sites(lines, conditions, preparations, sites, proofs, context, inac
             start = next_line
             text = lines[start - 1].strip()
             next_line += 1
+            # A function declaration succeeds without running its body.
+            if start in definitions:
+                statements[start] = ("function declaration",)
+                values["?"] = {start}
+                if compound_status:
+                    compound_status[-1][1].add(start)
+                continue
             if start in inactive or not text or text.startswith("#"):
                 continue
             while text.endswith(chr(92)) and next_line < number:
@@ -2972,7 +2980,7 @@ def cases_of(standards, memo=None):
         return guard_helpers[fragment]
 
     for number, command, guards in observed_sites(
-            lines, conditions, preparations, sites, proofs, context, inactive, documents, loop_headers, loop_body, scoped):
+            lines, conditions, preparations, sites, proofs, context, inactive, documents, loop_headers, loop_body, scoped, bindings):
         line = lines[number - 1]
         match = re.match(r'\s*[\w.:+-]+ "([^"]+)"', line)
         label = match[1] if match else command

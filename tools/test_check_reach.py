@@ -3865,6 +3865,33 @@ holds "independent" true
                 with self.subTest(name=name):
                     self.assertIn("bad", ways["uncovered_cases"](cases("bad", 1), cases("good", 0)))
 
+    def test_status_and_scope_cannot_hide_a_failure(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as work:
+            script = Path(work, "templates/review/lib/selftest.sh")
+            script.parent.mkdir(parents=True)
+            def cases(text, code):
+                script.write_text(text + "\n")
+                run = subprocess.run(["bash", str(script)], capture_output=True, timeout=5)
+                self.assertEqual(run.returncode, code, run.stderr)
+                return ways["cases_of"](work)
+            for finish in ("exit", 'exit "$?"'):
+                failed = cases("false\n" + finish, 1)
+                for definition in ("f() { :; }", "f() {\n  false\n}"):
+                    with self.subTest(finish=finish, definition=definition):
+                        masked = cases("false\n" + definition + "\n" + finish, 0)
+                        self.assertTrue(list(ways["uncovered_cases"](failed, masked)))
+            check = "false || exit 1"
+            failed = cases(check + "\ntrue", 1)
+            for opening, closing in (("{", "}"), ("(", ")"), ("{\n{", "}\n}")):
+                with self.subTest(opening=opening):
+                    group = opening + "\n" + check + "\n" + closing
+                    masked = cases(group + " <" + work + "/missing\ntrue", 0)
+                    self.assertTrue(list(ways["uncovered_cases"](failed, masked)))
+                    if opening != "(":
+                        plain = cases(group + "\ntrue", 1)
+                        self.assertTrue(list(ways["uncovered_cases"](plain, masked)))
+
     def test_control_operators_survive_trailing_comments(self):
         import subprocess
         with tempfile.TemporaryDirectory() as work:

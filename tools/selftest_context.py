@@ -736,7 +736,9 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
     code = {}
     pending_operators = set()
     continued = []
-    groups = 0
+    groups = []
+    nested = []
+    boundaries = []
     for line in lines:
         if state.heredocs:
             delimiter, literal, strip_tabs = state.heredocs[0]
@@ -779,15 +781,26 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
         word = quoted or len(state.scopes) in state.arrays
         if word:
             data_rows.add(len(commands) + 1)
+        previous_scopes = tuple(state.scopes)
         commands.append([(inline, text) for inline, text in command_sites(line, state)
                          if inline or not word])
         # A trailing pipe or background marker can put a whole group in a
         # separate shell. Its assignments need not outlive the group.
         for _, piece in commands[-1]:
             if re.match(r"^\{(?:\s|$)", piece):
-                groups += 1
+                groups.append(opener)
             elif re.match(r"^\}(?:[\s;&|]|$)", piece):
-                groups = max(0, groups - 1)
+                if groups:
+                    boundaries.append((groups.pop(), opener))
+        # A closing redirect can prevent execution of every command inside.
+        shared = 0
+        for old, new in zip(previous_scopes, state.scopes):
+            if old is not new:
+                break
+            shared += 1
+        while len(nested) > shared:
+            boundaries.append((nested.pop(), opener))
+        nested.extend([opener] * (len(state.scopes) - shared))
         # A comment can follow a control operator or contain one as text.
         # Only the command scanner knows which hash starts a comment.
         code[opener] = line[:state.comment].rstrip(" \t")
@@ -1568,6 +1581,10 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
                 calls.append((None, "assertion_passed", number, count))
     if preparations is not None:
         for number in {row for owner, name, row, _ in calls if not owner and name in checks}:
+            for first, last in boundaries:
+                if first < number < last:
+                    preparations[number] = (*preparations.get(number, ()),
+                                            code[first], code[last])
             # A preceding conditional or pipeline controls named assertions
             # and standalone failures alike, across blank and comment lines.
             prefix = []
