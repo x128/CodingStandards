@@ -3879,6 +3879,23 @@ holds "independent" true
                 with self.subTest(join=join):
                     self.assertTrue(list(ways["uncovered_cases"](cases("", 1), cases("true\n", 0))))
 
+    def test_condition_keeps_multiline_shell_data(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as work:
+            script = Path(work, "templates/review/lib/selftest.sh")
+            script.parent.mkdir(parents=True)
+            def cases(value, expected):
+                script.write_text('if test ' + quote + value + quote +
+                                  ' = "a\nb"; then\n  echo "ok    exact"\nelse\n  exit 1\nfi\n')
+                actual = subprocess.run(["bash", str(script)], capture_output=True, timeout=5)
+                self.assertEqual(actual.returncode, expected, actual.stderr)
+                return ways["cases_of"](work)
+            for quote in ("'", '"'):
+                for value in ("a  \nb", "a\n  b", "a\n \nb"):
+                    with self.subTest(quote=quote, value=value):
+                        self.assertTrue(list(ways["uncovered_cases"](
+                            cases(value, 1), cases("a\nb", 0))))
+
     def test_guarded_rename_keeps_the_predicate(self):
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp, "templates/review/lib/selftest.sh")

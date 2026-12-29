@@ -421,6 +421,10 @@ def command_sites(line, state):
 
 def success_conditions(lines, commands, alternatives, data_rows, standalone):
     """Match shell branches at command boundaries, independently of indentation."""
+    # Whitespace on either side of a newline inside quoted text or a
+    # here-document is input. Normalize only standalone command lines.
+    evidence = [text if i in data_rows or i + 1 in data_rows else text.strip()
+                for i, text in enumerate(lines, 1)]
     stack = []
     conditions = {}
     blocks = {}
@@ -458,12 +462,12 @@ def success_conditions(lines, commands, alternatives, data_rows, standalone):
                     # display label part of a second, unrelated check.
                     standalone.discard(number)
                 if successes:
-                    block = tuple(item.strip() for item in lines[start-1:number])
+                    block = tuple(evidence[start-1:number])
                     for success in successes:
                         blocks[success] = block
         if stack:
             conditions[number] = tuple(
-                tuple(item.strip() for a, b in terms for item in lines[a-1:b or number])
+                tuple(item for a, b in terms for item in evidence[a-1:b or number])
                 for _, terms, _ in stack)
             if line.lstrip().startswith("assertion_passed "):
                 stack[-1][2].append(number)
