@@ -178,6 +178,11 @@ def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
         if any(isinstance(node, ast.Attribute) and node.attr in scans and node not in direct
                for node in ast.walk(module)):
             return None
+        # Tracebacks include the physical source line. Only the original diagnostic
+        # on an already failed file batch uses this without deciding its outcome.
+        for part in module.body:
+            if "format_exception" in names(part) and ast.dump(part) != ast.dump(base["halved"]):
+                return None
         # Format fields can inspect source positions without an attribute node.
         if names(module) & {"format", "format_map", "__code__", "__traceback__"}:
             return None

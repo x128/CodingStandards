@@ -1899,6 +1899,16 @@ fi
             script.write_text('run_records "done" ".state"\n')
             self.assertIn("done", ways["cases_of"](tmp))
 
+    def test_traceback_can_observe_even_a_comment_edit(self):
+        entry = "def no_review(world):"
+        source = SOURCE.replace(entry, entry + """
+    try:
+        raise ValueError("fixture")  # marker
+    except ValueError as error:
+        assert "marker" in "".join(format_exception(error))
+""")
+        self.assertIsNone(self.plan(source, source.replace("# marker", "# edited")))
+
     def test_context_manager_can_observe_source_positions(self):
         s = SOURCE.replace("def try_way(standards, folder, name):", """class Guard:
     def __enter__(self):
@@ -5153,6 +5163,19 @@ class HelperWrites(unittest.TestCase):
             for text in ('echo "set -e"', '# set -e', 'set -- -e', 'set -uo pipefail',
                          'shopt -s nullglob', 'shopt -so pipefail', 'echo "shopt -so errexit"'):
                 self.assertEqual(cases(text, 0), cases("", 0))
+
+    def test_caller_location_can_control_a_helper_failure(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as work:
+            script = Path(work, "templates/review/lib/selftest.sh")
+            script.parent.mkdir(parents=True)
+            def run(gap, fails):
+                body = 'guard() {\n if [ "${BASH_LINENO[0]}" = 6 ]; then\n test -s /dev/null || exit 1\n fi\n}\n'
+                script.write_text(body + gap + "guard\ntrue\n")
+                result = subprocess.run(["bash", str(script)], capture_output=True, timeout=5)
+                self.assertEqual(bool(result.returncode), fails, result.stderr)
+                return ways["cases_of"](work)
+            self.assertTrue(list(ways["uncovered_cases"](run("", True), run("# moved\n", False))))
 
     def test_line_sensitive_checks_keep_their_source_location(self):
         import subprocess

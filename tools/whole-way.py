@@ -2942,6 +2942,11 @@ def cases_of(standards, memo=None):
     location = re.compile(r"\bLINENO\b")
     positions = tuple(f"{i} {line.strip()}" for i, line in enumerate(context["shell_lines"](program), 1)
                       if not line.lstrip().startswith("#") and location.search(line))
+    # BASH_LINENO observes the caller. Receipt output records the call chain
+    # for the current run but does not choose which assertions execute.
+    recorder = 'printf \'%s%s\\n\' "${BASH_LINENO[*]}" "${__test_inputs-}" >>"$WORK/assertions" || exit 1'
+    caller_sensitive = any("BASH_LINENO" in line and not line.lstrip().startswith("#")
+                           and line.strip() != recorder for line in context["shell_lines"](program))
     # Only suites predating receipts used echo as a check. A migration back
     # to display-only output within a receipt-enabled suite loses evidence.
     if not re.search(r"(?m)^\s*assertion_passed\s*\(\)", program):
@@ -3028,6 +3033,8 @@ def cases_of(standards, memo=None):
             helpers = (roots, tuple(sorted(visible.items())))
         if positions and location.search(str((command, guards, helpers))):
             guards += (positions,)
+        if caller_sensitive and "BASH_LINENO" in str((command, guards, helpers)):
+            guards += ((f"caller at line {number}",),)
         if helpers or guards:
             command = (guards, helpers, command)
         if number in iterations:
