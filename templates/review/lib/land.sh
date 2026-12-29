@@ -371,12 +371,9 @@ if landing_publishes "$LANDING"; then
   fi
 fi
 
-#    At pr and merge a task never stacks: the pull request is merged with a squash,
-#    which never puts the commits of another task on the base branch, so a pull
-#    request on top of them could never merge. They are measured against the base
-#    branch as the remote has it now, which is also where the change the gates
-#    measure starts (REVIEW_BASE).
 if landing_opens_pull_request "$LANDING"; then
+  dependency_target "$BASE_BRANCH" "$LANDING_BRANCH" land || refuse 8 "verify the predecessor PR"
+  BASE_BRANCH="$PR_TARGET"
   BASE_REF="refs/remotes/$REMOTE/$BASE_BRANCH"
   # Offline, the base is the one last fetched.
   if [ "$REMOTE_SILENT" -eq 1 ] || \
@@ -387,11 +384,13 @@ if landing_opens_pull_request "$LANDING"; then
     git show-ref --verify --quiet "$BASE_REF" || \
       refuse 8 "$(remote_gives_no_answer "$REMOTE"), and its $BASE_BRANCH was never fetched here"
   fi
-  OTHER_TASKS="$(other_tasks_on "$BASE_REF" "$TASK_ID")"
+  [ -z "$TARGET_TIP" ] || [ "$TARGET_TIP" = "$(git rev-parse "$BASE_REF")" ] ||
+    refuse 8 "PR target changed during fetch. Recheck the dependency."
+  OTHER_TASKS="$(other_tasks_on "$BASE_REF" "$TASK_ID" "$VERIFIED_PARENT" "$DESTINATION_TIP")" || refuse 8 "cannot read task history"
   [ -z "$OTHER_TASKS" ] || \
-    refuse 8 "HEAD carries ${OTHER_TASKS}which is not on $BASE_BRANCH of $REMOTE: a squash never "\
-"puts those commits there, so a pull request on top of them could never merge — the task "\
-"starts from $BASE_BRANCH, updated"
+    refuse 8 "HEAD carries ${OTHER_TASKS}which is not on $BASE_BRANCH of $REMOTE. A squash leaves "\
+"the original commits out of the destination." user:only-theirs \
+"decide whether to continue this undeclared work or start from the updated base"
   CHANGE_BASE="$(git merge-base "$BASE_REF" HEAD)" || \
     refuse 8 "HEAD has no commit in common with $BASE_BRANCH of $REMOTE"
   # A case or a task of this work under a number another has (numbers_clash, common.sh).
@@ -402,7 +401,7 @@ if landing_opens_pull_request "$LANDING"; then
   # the review and the conditions of the merge are of the whole pull request
   # (commits_no_landing_made). With nothing of its own to commit it is a commit that
   # changes no file; it is a landing of work when they hold any.
-  UNLANDED="$(commits_no_landing_made "$LANDING" "$REMOTE" "$BASE_BRANCH")"
+  UNLANDED="$(commits_no_landing_made "$LANDING" "$REMOTE" "$BASE_BRANCH" "${DESTINATION_TIP:-$VERIFIED_PARENT}")"
   [ "${#TO_COMMIT[@]}" -gt 0 ] || [ -n "$UNLANDED" ] || \
     refuse 6 "nothing to commit: no work of the task, no file of the loop's own and no record "\
 "it lands (WITH_RECORDS=$WITH_RECORDS) changed"
@@ -777,6 +776,10 @@ $REGRESSION"
   fi
   [ -z "$(standards_version)" ] || COMMIT_BODY="$COMMIT_BODY
 Standards: $(standards_version)"
+fi
+if [ "${DEPENDENT:-no}" = yes ]; then
+  COMMIT_BODY="$COMMIT_BODY
+Task-Predecessor: $PREDECESSOR_PIN"
 fi
 if [ -z "$MESSAGE" ]; then
   MESSAGE="$TASK_ID: $(jq -r '.title // .id' "$TASK_FILE")"

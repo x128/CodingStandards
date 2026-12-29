@@ -30,6 +30,7 @@ done, each order of steps, ban or limit it states, and the purpose it is made fo
 examples, history and what it names as not wanted or as another task's. What the task only offers \
 ("could be", "to discuss", one of several ways) is no demand: ask there for the need behind it. \
 A question that the task leaves open for whoever asked is a thing too.
+Use the exact text of every listed exit criterion as thing, once for each occurrence.
 2. For each, `state`:
 - "done": the change or the code does it, also in another way than the task pictured, where \
 whoever asked gets all of what they asked for. Where the thing can be seen only outside the code, a \
@@ -96,6 +97,11 @@ def criteria(parts, *, deferred=False):
 
 
 def outstanding(parts, asked):
+    from collections import Counter
+    expected = Counter(criteria(parts))
+    actual = Counter(item["thing"] for item in asked)
+    if any(actual[text] != count for text, count in expected.items()):
+        no_verdict("Review each exit criterion exactly once using its original text.")
     pending = set(criteria(parts, deferred=True))
     for title in pending:
         if sum(item["thing"] == title for item in asked) != 1:
@@ -156,6 +162,7 @@ def main():
     if not change.strip() or not any(text.strip() for text in parts):
         no_verdict("there is no task, or no change")
     prompt = ASK.format(task="\n\n".join(parts), change=change)
+    prompt += "\nRequired criterion texts: " + json.dumps(list(criteria(parts)), ensure_ascii=False)
     asked = model(prompt, SCHEMA, "Read,Grep,Glob", report=True)["asked"]
     if any(not item["thing"].strip() or not item["where"].strip() for item in asked):
         no_verdict("Missing request or evidence. Retry before merging.")

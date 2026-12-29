@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
 #
 # selftest.sh — runs autotests.sh, review.sh, land.sh and publish.sh end to end on throwaway
 # repositories, with the reviewer, the maintainer and gh replaced by fixed
@@ -19,6 +19,11 @@
 # Usage: CodingStandards/templates/review/lib/selftest.sh
 # Exit:  0 — every case behaved; 1 — at least one did not (each is printed)
 
+# Ignore shell startup files in the launcher and in the copy it starts.
+unset BASH_ENV ENV TAR_OPTIONS CDPATH
+# This offline copy belongs to the launcher's checkout, even when called from a Git hook.
+for variable in "${!GIT_@}"; do unset "$variable"; done
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1
 set -uo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
@@ -50,22 +55,29 @@ if [ "${SELFTEST_RUN:-}" != "$$" ] || [ "${SELFTEST_COPY:-}" != "$STANDARDS" ] \
   }
   SELFTEST_COPY="$(cd "$(mktemp -d)" && pwd -P)" \
     || { echo "setup failed: no temporary folder"; exit 1; }
-  ( cd "$STANDARDS" || exit 1
+  if ! ( cd "$STANDARDS" || exit 1
     if git rev-parse --show-toplevel >/dev/null 2>&1; then
-      git ls-files -co --exclude-standard -z
+      # Only the project's ignore rules define the untracked inputs of this copy.
+      git ls-files -co --exclude-per-directory=.gitignore -z
     else
-      find . -type f -not -path './.git/*' -print0
-    fi | tar cf - --null -T - 2>/dev/null ) | tar xf - -C "$SELFTEST_COPY" 2>/dev/null
-  [ -f "$SELFTEST_COPY/templates/review/lib/selftest.sh" ] || {
+      find . \( -type f -o -type l \) -not -path './.git/*' -print0
+    fi | python3 -B tools/selftest_context.py --copy "$SELFTEST_COPY" ) ||
+     [ ! -f "$SELFTEST_COPY/templates/review/lib/selftest.sh" ]; then
     rm -rf "$SELFTEST_COPY"
     echo "setup failed: no copy of $STANDARDS to test"
     exit 1
-  }
+  fi
   SELFTEST_RUN="$$"
   # Where a whole pass over these scripts is kept, for tools/merge.sh.
-  SELFTEST_PASS="$(cd "$STANDARDS" && cd "$(git rev-parse --git-common-dir 2>/dev/null)" && pwd)" \
-    && SELFTEST_PASS="$SELFTEST_PASS/selftest/$("$SELFTEST_COPY/tools/scripts-key.sh" \
-      "$SELFTEST_COPY")" || SELFTEST_PASS=""
+  SELFTEST_PASS=""
+  if common="$(cd "$STANDARDS" && cd "$(git rev-parse --git-common-dir 2>/dev/null)" && pwd)"; then
+    key="$("$SELFTEST_COPY/tools/scripts-key.sh" "$SELFTEST_COPY")" && [ -n "$key" ] || {
+      rm -rf "$SELFTEST_COPY"
+      echo "setup failed: cannot identify the self-test inputs" >&2
+      exit 1
+    }
+    SELFTEST_PASS="$common/selftest/$key"
+  fi
   export SELFTEST_COPY SELFTEST_LOCK SELFTEST_RUN SELFTEST_PASS
   exec bash "$SELFTEST_COPY/templates/review/lib/selftest.sh" "$@"
 fi
@@ -88,7 +100,6 @@ stop_groups() {
 trap stop_groups HUP INT TERM
 wait "$worker" || exit 1
 trap - HUP INT TERM
-[ -z "${SELFTEST_PASS:-}" ] || { mkdir -p "${SELFTEST_PASS%/*}" && : >"$SELFTEST_PASS"; }
 echo "all cases behaved"
 exit 0
 
@@ -114,7 +125,12 @@ export PATH="$WORK/df-bin:$PATH"
 export E2E_REPEAT_PAUSE=0
 # What as-asked.py is told by its model before a merge: all that was asked is done. A case that
 # needs another answer writes it into ASKED_ANSWER.
-export ASKED_ANSWER="$WORK/asked.json" OVERFIT_CMD='cat "$ASKED_ANSWER"'
+export ASKED_ANSWER="$WORK/asked.json" OVERFIT_CMD='sh "$(dirname "$ASKED_ANSWER")/asked.sh"'
+cat >"$WORK/asked.sh" <<'EOF'
+jq -Rs --slurpfile reply "$ASKED_ANSWER" '
+  (split("Required criterion texts: ") | last | fromjson) as $criteria
+  | $reply[0] | .asked += [$criteria[] | {thing: ., state: "done", where: "src/answer.kt:1"}]'
+EOF
 asked_is() {
   jq -n --arg state "$1" '{asked: [{thing: "the order", state: $state, where: "a.sh:1"}]}' \
     >"$ASKED_ANSWER"
@@ -192,7 +208,7 @@ mkdir -p "$(dirname "$report")"
 [ -z "${E2E_TOUCH:-}" ] || printf 'touched\n' >>"$E2E_TOUCH"
 [ -z "${E2E_STAMPS:-}" ] || echo "$1 start $$" >>"$E2E_STAMPS"
 if [ -n "${E2E_WAIT_LOG:-}" ]; then
-  until grep -q 'android: waiting' "$E2E_WAIT_LOG" 2>/dev/null; do
+  until grep -Fq '── android: waiting — held by .review/runs/' "$E2E_WAIT_LOG" 2>/dev/null; do
     [ "$SECONDS" -lt 60 ] || exit 1
     sleep 0.1
   done
@@ -1771,6 +1787,15 @@ hold_by_another() {
       >"$holds/android.lock/holder" \
     || fail_setup "a hold of another copy"
 }
+# Hold until the test ends the process. A busy host can take minutes between checks.
+start_holder() {
+  python3 -c 'import os, time
+parent = os.getppid()
+while parent > 1 and os.getppid() == parent:
+    time.sleep(2)' &
+  holder_pid=$!
+  hold_by_another 600 "$holder_pid"
+}
 held_start() {
   local copy="$1" log="$2"
   shift 2
@@ -1831,9 +1856,7 @@ else
   FAILURES=$((FAILURES + 1))
 fi
 rm -f "$WORK/reviewer-ran"
-sleep 300 &
-holder_pid=$!
-hold_by_another 600 "$holder_pid"
+start_holder
 printf 'E2E_WAIT=1\nE2E_TRIES=1\n' >>.review/land.conf
 held_review "$repository" "$WORK/run.log" --again
 check "a platform still busy after E2E_WAIT is the environment's" 75 \
@@ -1973,11 +1996,11 @@ wait "$gone_pid"
 hold_by_another -5 "$gone_pid"
 rm -f "$WORK/reviewer-ran" "$WORK/reading"
 : >"$WORK/stamps"
-PATH="$WORK/until-jq:$PATH" E2E_SLEEP=3 E2E_STAMPS="$WORK/stamps" \
-  held_start "$copy" "$WORK/second.log" --again
+PATH="$WORK/until-jq:$PATH" E2E_WAIT_LOG="$WORK/second.log" E2E_STAMPS="$WORK/stamps" \
+  gate_start "$copy" "$WORK/second.log"
 second_pid="$held_pid"
 arrives "$WORK/reading" || fail_setup "the slow run did not read the hold"
-E2E_SLEEP=3 E2E_STAMPS="$WORK/stamps" held_review "$repository" "$WORK/first.log" --again
+E2E_WAIT_LOG="$WORK/second.log" E2E_STAMPS="$WORK/stamps" gate_wait "$repository" "$WORK/first.log"
 first_exit=$?
 wait "$second_pid"
 second_exit=$?
@@ -2177,7 +2200,9 @@ held_until() { jq -r '.until' "$holds/$1.lock/holder" 2>/dev/null; }
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
 rm -f "$WORK/reviewer-ran"
 : >"$WORK/stamps"
-E2E_SLEEP=3 E2E_STAMPS="$WORK/stamps" held_start "$repository" "$WORK/run.log" --again
+: >"$WORK/device-take.log"
+: >"$WORK/run.log"
+E2E_WAIT_LOG="$WORK/device-take.log" E2E_STAMPS="$WORK/stamps" gate_start "$repository" "$WORK/run.log"
 stamped "android start" || fail_setup "the tests of the run a check waits for did not start"
 device "$repository" "$WORK/device-take.log" take android
 take_exit=$?
@@ -2204,17 +2229,22 @@ held_review "$repository" "$WORK/run.log" --again
 check "while a check of another copy holds the platform a run waits" 75 \
   "android: busy — held by a check by hand of " $? "$WORK/run.log"
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nE2E_WAIT=60\n' >.review/land.conf
-held_start "$repository" "$WORK/run.log" --again
-tenths=0
-until grep -q "waiting — held by a check by hand of " "$WORK/run.log" 2>/dev/null; do
-  tenths=$((tenths + 1))
-  [ "$tenths" -lt 300 ] || break
-  sleep 0.1
-done
+waits_in() {
+  local deadline=$((SECONDS + 300))
+  until grep -Fq "android: waiting — held by ${3:-.review/runs/elsewhere of /elsewhere/project} since " "$1" 2>/dev/null; do
+    kill -0 "$2" 2>/dev/null && [ "$SECONDS" -lt "$deadline" ] || return 1
+    sleep 0.1
+  done
+}
+: >"$WORK/run.log"
+gate_start "$repository" "$WORK/run.log"
+observed=no
+waits_in "$WORK/run.log" "$held_pid" "a check by hand of $copy" && observed=yes
 device "$copy" "$WORK/device-release.log" release android
 release_exit=$?
 wait "$held_pid"
 check "its release lets the run go" 0 "── e2e: pass on android" $? "$WORK/run.log"
+holds "the contender saw the manual holder before release" test "$observed" = yes
 check "device.sh release gives the platform back" 0 "── android: given back" "$release_exit" \
   "$WORK/device-release.log"
 device "$repository" "$WORK/device-take.log" take ios android
@@ -2302,9 +2332,7 @@ else
   sed 's/^/      /' "$WORK/device-release.log"
   FAILURES=$((FAILURES + 1))
 fi
-sleep 300 &
-holder_pid=$!
-hold_by_another 600 "$holder_pid"
+start_holder
 cp "$WORK/device.log" "$WORK/device.log.before"
 device "$repository" "$WORK/device-off.log" off android android emulator-5554
 check "off refuses while another holds the platform" 1 \
@@ -2351,22 +2379,16 @@ rm -rf "$holds/ios.lock" "$holds/android.lock"
 # A take that still waits is ended by a release of its own copy: the process the take recorded.
 # The take of another copy that waits for the same platform goes on, and so does the holder.
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nE2E_WAIT=120\n' >.review/land.conf
-sleep 300 &
-holder_pid=$!
-hold_by_another 600 "$holder_pid"
-waits_in() {
-  local tenths=0
-  until grep -q "android: waiting — held by" "$1" 2>/dev/null; do
-    tenths=$((tenths + 1))
-    [ "$tenths" -lt 300 ] || return 1
-    sleep 0.1
-  done
+start_holder
+start_take() {
+  : >"$2" || fail_setup "the waiting log of a take"
+  device "$1" "$2" take android &
 }
-device "$repository" "$WORK/device-take.log" take android &
+start_take "$repository" "$WORK/device-take.log"
 take_pid=$!
-device "$copy" "$WORK/device-take-copy.log" take android &
+start_take "$copy" "$WORK/device-take-copy.log"
 other_take_pid=$!
-waits_in "$WORK/device-take.log" && waits_in "$WORK/device-take-copy.log" \
+waits_in "$WORK/device-take.log" "$take_pid" && waits_in "$WORK/device-take-copy.log" "$other_take_pid" \
   || fail_setup "the takes that wait for a held platform"
 device "$repository" "$WORK/device-release.log" release android
 check "device.sh release ends the take of its copy that still waits" 0 \
@@ -2391,9 +2413,9 @@ none_waits() { ! ls "$holds"/android.waiting.* >/dev/null 2>&1; }
 holds "no record of a waiting take is left" none_waits
 # Where a check of this copy holds the platform, its release gives the hold back and ends no
 # take: a take of the same copy that still waits, a tester after the first, gets the platform.
-device "$repository" "$WORK/device-take.log" take android &
+start_take "$repository" "$WORK/device-take.log"
 take_pid=$!
-waits_in "$WORK/device-take.log" || fail_setup "the take of a second tester that waits"
+waits_in "$WORK/device-take.log" "$take_pid" || fail_setup "the take of a second tester that waits"
 jq -n --arg root "$repository" '{pid: 1, pid_started: "", root: $root, who: "a check by hand",
     kind: "agent", since: (now | floor), until: ((now | floor) + 600)}' \
   >"$holds/android.lock/holder.new" \
@@ -2461,9 +2483,7 @@ check "and switches a device off with no hold" 0 "── android: switched off e
   "$WORK/device-off.log"
 rm -f "$WORK/device.log.before" "$WORK/reviewer-ran"
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
-sleep 300 &
-holder_pid=$!
-hold_by_another 600 "$holder_pid"
+start_holder
 rm -rf "$copy/app"
 mkdir -p "$copy/app/App.xcodeproj" && \
   printf 'SDKROOT = iphoneos;\nproductType = "com.apple.product-type.application";\n' \
@@ -5393,6 +5413,14 @@ wait
 holds "five asked at once get five numbers" \
   [ "$(cat "$WORK"/number-[1-5].log | sort -u | grep -c '^T-00[4-8]$')" = 5 ]
 
+"$LIB_DIR/number.sh" task 7 >"$WORK/task-batch" || fail_setup "batch of task numbers"
+holds "one batch reserves seven different task numbers" \
+  [ "$(sort -u "$WORK/task-batch" | grep -c '^T-[0-9]')" = 7 ]
+"$LIB_DIR/number.sh" case 7 >"$WORK/case-batch" || fail_setup "batch of case numbers"
+holds "seven cases have seven independent names" \
+  [ "$(sort -u "$WORK/case-batch" | grep -cE '^TC-u[0-9a-f]{32}$')" = 7 ]
+holds "no empty batch" not "$LIB_DIR/number.sh" task 0
+
 pr_work
 case_is TC-007 "Deleting. It is gone."
 land_change "a case under a number of another task's branch does not land" 3 \
@@ -5907,7 +5935,7 @@ never_says "the user is not asked about an item put off" "For the user" "$WORK/q
 holds "the status of /qa says so" qa_status_ends success ", 0 not checked, 1 after the merge"
 publish "--check says what is owed after the merge" 0 \
   "ready to merge: https://example.test/pull/1" --check
-says "and names each check" "   after the merge /qa owes 1 check(s): the build of main" \
+says "and names each check" "   after the merge the task owes 1 check(s): the build of main" \
   "$WORK/publish.log"
 holds "the description lists it under the /qa runs" \
   jq_true --arg line "- After the merge: the build of main — the run of the build workflow on main, at the merge commit" \
@@ -5995,6 +6023,60 @@ pr_post "posted again, it is there once" 0 \
   after-merge "$owed"
 holds "its marker is on the pull request once" \
   posted_count_is "<!-- loop:after-merge T-001 -->" 1
+
+batch_case() (
+  set -eo pipefail
+  . "$LIB_DIR/common.sh"
+  mkdir -p "$WORK/batch/.review/runs"
+  cd "$WORK/batch"
+  TASK_ID=T-001
+  refuse() { exit 7; }
+  task_landed_at() { echo 0; }
+  tracker_tasks() { echo "$open_tasks"; }
+  open_tasks='["T-002"]'
+  echo '{"id":"T-001","exit_criteria":[{"text":"start","verified_by":"startup.log:1"},
+    {"text":"scan","deferred":{"id":"D1","reason":"reader offline","check":"scan card",
+     "when":"reader attached","task":"T-002"}}]}' >task
+  criteria_verified task
+  test "$(criteria_summary task)" = "Exit-Criteria: 1 verified, 1 to check after the merge"
+  jq '.left = [{"by":"human","task":"T-003","what":"start","why":"new scope"}]
+      | .exit_criteria[0].verified_by = "manual"' task >moved
+  test "$(criteria_summary moved)" = "Exit-Criteria: 0 verified, 1 transferred, 1 to check after the merge"
+  items="$(merge_checks task T-001)"
+  jq 'del(.exit_criteria[1].deferred.task)' task >missing
+  if (criteria_verified missing); then exit 1; fi
+  open_tasks='[]'
+  if (criteria_verified task); then exit 1; fi
+  open_tasks='["T-002"]'
+  owe_after_merge T-001 fixture/1 1 main "$items"
+  owe_after_merge T-001 fixture/1 1 main "$items"
+  list=.review/runs/after-merge-T-001
+  jq -e '.items | length == 1 and .[0].id == "D1"' "$list/owed.json" >/dev/null
+  after_merge_unsettled | jq -se 'length == 1' >/dev/null
+  echo '[{"id":"D1","verdict":"pass","evidence":"card read"}]' >"$list/results.json"
+  after_merge_unsettled | jq -se 'length == 0' >/dev/null
+  python3 -B - "$LIB_DIR" <<'BATCH'
+import json, runpy, sys
+from pathlib import Path
+gate = runpy.run_path(str(Path(sys.argv[1]) / "as-asked.py"))
+parts = [Path("task").read_text()]
+done = {"thing": "start", "state": "done", "where": "startup.log:1"}
+later = {"thing": "scan", "state": "deferred", "where": "reader offline"}
+assert gate["outstanding"](parts, [done, later]) == ([], 1)
+available = dict(later, state="missing", where="reader connected")
+assert gate["outstanding"](parts, [done, available])[0] == [available]
+try:
+    gate["outstanding"](parts, [later])
+except SystemExit as error:
+    assert error.code == 1
+else:
+    raise AssertionError("an omitted verification counted as done")
+BATCH
+  jq '.exit_criteria[0].verified_by="TBD"' task >unchecked
+  if (criteria_verified unchecked); then exit 1; fi
+)
+batch_case
+holds "external checks survive a batch and require evidence" test "$?" = 0
 
 # A task may name a manual case before /qa knows who can check it.
 manual_case() (
@@ -6241,7 +6323,7 @@ holds "that merge ends with what the loop does now" \
 ready_pr origin pr
 qa_checked '[]' "" 0 "$put_off"
 publish "at pr --check says what is owed after the merge" 0 \
-  "   after the merge /qa owes 1 check(s): the build of main" --check
+  "   after the merge the task owes 1 check(s): the build of main" --check
 says "with the pull request ready to merge" "ready to merge: https://example.test/pull/1" \
   "$WORK/publish.log"
 holds "at pr nothing is owed before the user merged" not test -e "$owed"
@@ -6281,14 +6363,14 @@ holds "the status of /qa waits on such a count" \
   "$GH_STATE/statuses.json"
 qa_checked '[]' "" 0 "$put_off"
 publish "a later /qa of the whole pull request that lists what it puts off clears it" 0 \
-  "   after the merge /qa owes 1 check(s): the build of main" --check
+  "   after the merge the task owes 1 check(s): the build of main" --check
 later_check="the run of the build workflow on main, and of the deploy that follows it"
 qa_checked '[]' "$(git rev-parse HEAD)" 0 "$(with_items '{"id": "the build of main",
   "verdict": "after_merge", "reason": "the workflow runs only on a push to the base branch",
   "check": "'"$later_check"'"}, {"id": "the release job", "verdict": "after_merge",
   "reason": "it runs when the pull request closes", "check": "the release job of the merge"}')"
 publish "what a later /qa puts off is owed beside what an earlier one did" 0 \
-  "   after the merge /qa owes 2 check(s): the build of main; the release job" --check
+  "   after the merge the task owes 2 check(s): the build of main; the release job" --check
 holds "of an item two records put off the newest says the check" \
   jq_true --arg line "- After the merge: the build of main — $later_check" \
   '.[0].body | contains($line)' "$GH_STATE/prs.json"
@@ -6297,7 +6379,7 @@ holds "the status counts what the task puts off" \
 qa_checked '[]' "$(git rev-parse HEAD)" 0 \
   "$(with_items '{"id": "the release job", "verdict": "pass"}')"
 publish "an item a later /qa checked is owed no more" 0 \
-  "   after the merge /qa owes 1 check(s): the build of main" --check
+  "   after the merge the task owes 1 check(s): the build of main" --check
 never_says "and is not named among what is owed" "the release job" "$WORK/publish.log"
 criterion_is() {
   jq --arg claim "$1" '.exit_criteria = [{text: "the build of main stays green",
@@ -6333,7 +6415,7 @@ ready_pr origin merge
 qa_checked '[]' "" 0 "$put_off"
 printf 'a file where the folder goes\n' >"$owed"
 publish "a merge that cannot write down what is owed says so" 1 \
-  "https://example.test/pull/1 is merged into main, but the checks /qa put off until after the merge could not be written down" \
+  "https://example.test/pull/1 is merged into main, but its checks could not be saved" \
   --merge
 says "and says what the loop does about it" \
   "   The loop goes on: run publish.sh again on this branch: it writes the list and merges nothing twice" \
@@ -6349,7 +6431,7 @@ later_task T-001
 publish "a task that takes the id of one that merged is ready with its own /qa" 0 \
   "ready to merge: https://example.test/pull/2" --check
 never_says "what the task that landed put off is not owed by the one that took its id" \
-  "after the merge /qa owes" "$WORK/publish.log"
+  "after the merge the task owes" "$WORK/publish.log"
 later_check="the run of the build workflow on main, at the second merge commit"
 qa_checked '[]' "" 0 "$(with_items "$passed_case, "'{"id": "the build of main",
   "verdict": "after_merge", "reason": "the workflow runs only on a push to the base branch",
@@ -6375,6 +6457,8 @@ says "repairing it is the loop's" \
   "   The loop goes on: repair it — {task, pr_url, pr_number, base, time, items: [{id, reason, check, from}]}, as publish.sh wrote it after the merge" \
   "$WORK/publish.log"
 holds "nothing is merged past a list that cannot be read" gh_count_is "pr merge" 2
+holds "history recovery leaves the unreadable list for repair" \
+  grep -Fxq "not JSON" "$owed-pr2/owed.json"
 
 # A file that is there and empty says nothing: it is no list of this pull request, no
 # acceptance of the user and no record of a report that is posted. jq 1.6 ends -e with 0
@@ -7257,16 +7341,45 @@ published_project origin
 printf 'skipped\n' >"$GH_STATE/checks"
 merged_change "skipped checks do not stop a merge" 0 "merged T-001"
 
+polling_publish() {
+  local name="$1" expected_exit="$2" expected_line="$3"; shift 3
+  set -- "$LIB_DIR/publish.sh" --task-file .review/task.json "$@"
+  # Limit real time too, even if a defect removes sleep from the polling loop.
+  local BASH_ENV="$WORK/poll-clock"
+  export BASH_ENV
+  set -- python3 -c 'import os, signal, sys; signal.alarm(300); os.execv(sys.argv[1], sys.argv[1:])' "$@"
+  "$@" >"$WORK/publish.log" 2>&1
+  check "$name" "$expected_exit" "$expected_line" $? "$WORK/publish.log"
+}
+
+# The stand-in advances on each query. Advance time on each sleep too, so a
+# loaded test host cannot spend the whole polling budget reading the first reply.
+cat >"$WORK/poll-clock" <<'CLOCK'
+unset BASH_ENV SECONDS
+SECONDS=0
+sleep() {
+  case "$1" in ''|0|*[!0-9]*) exit 98 ;; esac
+  SECONDS=$((SECONDS + $1))
+  printf '%s\n' "$SECONDS" >>"$GH_STATE/polls"
+}
+CLOCK
+
 published_project origin
 printf 'none\npending\n' >"$GH_STATE/checks"
-merged_change "checks still pending after CHECKS_WAIT stop the merge" 5 \
-  "checks are pending" CHECKS_WAIT=3
+reviewed_pull_request merge CHECKS_WAIT=3
+polling_publish "checks still pending after CHECKS_WAIT stop the merge" 5 \
+  "checks are pending" --merge
 holds "a merge never beats the checks to it" not gh_called "pr merge"
+holds "polling stops at the deadline" gh_count_is "pr checks" 3
+holds "the retries used the configured budget" awk 'NR > 1 && last >= 3 { exit 1 }
+  { last = $1 } END { if (last < 3) exit 1 }' "$GH_STATE/polls"
 
 published_project origin
 printf 'none\npending\npassed\n' >"$GH_STATE/checks"
-merged_change "checks that appear and finish within CHECKS_WAIT merge in one run" 0 \
-  "merged T-001" CHECKS_WAIT=5
+reviewed_pull_request merge CHECKS_WAIT=5
+polling_publish "checks that appear and finish within CHECKS_WAIT merge in one run" 0 \
+  "merged T-001" --merge
+holds "it waited through both states" gh_count_is "pr checks" 3
 
 published_project origin
 printf 'none\nnone\npassed\n' >"$GH_STATE/checks"
@@ -7274,7 +7387,7 @@ printf 'THRESHOLD=major\nASK_AFTER_RUNS=100\nLANDING=merge\n' >.review/land.conf
 pr_work
 step "the landing of the work" "$WORK/land.log" "$LIB_DIR/land.sh" --task-file .review/task.json
 pr_review_quietly && qa_checked
-publish "a land.conf with no CHECKS_WAIT still gives checks time to appear" 0 "merged T-001" \
+polling_publish "a land.conf with no CHECKS_WAIT still gives checks time to appear" 0 "merged T-001" \
   --merge
 holds "it asked until they did" gh_count_is "pr checks" 3
 
@@ -7368,14 +7481,196 @@ publish "a push just before the merge is not merged: gh is told the head checked
   "gh did not merge" --merge
 holds "that push does not reach the base branch" not remote_log_has main "someone else"
 
+# A task introduced after landing must not be published silently, even after squash.
+published_project origin
+git commit -q --allow-empty -m numeric -m "Task-Id: 001" || fail_setup "numeric task"
+numeric_tasks() (
+  . "$LIB_DIR/common.sh"
+  other_tasks_on HEAD~1 "$1"
+)
+holds "numeric identifiers retain leading zeroes" [ "$(numeric_tasks 1)" = "001 " ]
+holds "the identical numeric identifier is excluded" [ -z "$(numeric_tasks 001)" ]
+
+for integration in clean altered; do
+  published_project origin
+  set_level pr
+  git switch -q -c task/T-001 && pr_work && git add src/answer.kt &&
+    git commit -q -m landed -m "Task-Id: T-001" || fail_setup "land task before integration"
+  git switch -q main && echo base >progress && git add progress && git commit -q -m progress &&
+    git push -q origin main && git switch -q task/T-001 &&
+    git merge -q --no-commit main || fail_setup "prepare integration"
+  if [ "$integration" = altered ]; then
+    echo extra >unreviewed && git add unreviewed || fail_setup "alter integration"
+  fi
+  git commit -q -m integrate || fail_setup "commit integration"
+  task_with_id T-001
+  if [ "$integration" = altered ]; then
+    publish "unreviewed files on a merge stop publication" 3 "unverified merge after landing"
+    holds "the altered integration stays local" not remote_has task/T-001
+  else
+    publish "a clean integration of the base can be published" 0 "pull request: https://example.test/pull/1"
+  fi
+done
+
+published_project origin
+set_level pr
+git switch -q -c task/T-001 && pr_work && git add src/answer.kt &&
+  git commit -q -m parent -m "Task-Id: T-001" || fail_setup "parent commit"
+parent_head="$(git rev-parse HEAD)"
+git switch -q -c task/T-002 && git commit -q --allow-empty -m child -m "Task-Id: T-002" ||
+  fail_setup "child commit"
+task_with_id T-002
+publish "no undeclared parent at pr" 3 "unexpected tasks before publication: T-001"
+holds "neither task was pushed" not remote_has task/T-002
+holds "no PR was created" not gh_called 'pr create'
+for update in earlier latest; do
+  git switch -q task/T-001 && echo "$update" >parent-update && git add parent-update &&
+    git commit -q -m "$update" -m "Task-Id: T-001" && git switch -q task/T-002 &&
+    git merge -q --no-edit task/T-001 || fail_setup "update predecessor"
+done
+parent_head="$(git rev-parse task/T-001)"
+git switch -q main && echo base >progress && git add progress && git commit -q -m progress &&
+  git merge -q --squash task/T-001 && git commit -q -m squash &&
+  git push -q origin main && git switch -q task/T-002 && git merge -q --no-edit main ||
+  fail_setup "integrate squash"
+set_level merge
+publish "a squash alone does not declare a parent at merge" 3 "unexpected tasks before publication: T-001"
+holds "the child stays local" not remote_has task/T-002
+holds "the child still has no PR" not gh_called 'pr create'
+
+# Exercise the shared resolver and history check together on real Git objects.
+mkdir -p "$WORK/predecessor"
+cat >"$WORK/predecessor/gh" <<'EOF'
+#!/bin/sh
+case "$2" in
+  */pulls\?head=*) if [ -f "$GH_STATE/closed-child" ]; then
+                     jq -s '[.]' "$GH_STATE/closed-child"
+                   else echo '[[]]'; fi ;;
+  */pulls/2) cat "$GH_STATE/closed-child" ;;
+  */pulls/1) cat "$GH_STATE/parent.json" ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$WORK/predecessor/gh"
+parent_history() (
+  . "$LIB_DIR/common.sh"
+  local TASK_FILE=.review/child.json REMOTE=origin TASK_ID=T-002
+  export PATH="$WORK/predecessor:$PATH"
+  jq -n --arg head "$parent_head" '{id:"T-002",predecessor:{task:"T-001",number:1,head:$head}}' \
+    >"$TASK_FILE" || exit 1
+  jq -n --arg repo "$(remote_repository origin)" --arg head "$parent_head" --arg base "$1" \
+    --argjson merged "$2" --arg commit "$3" --arg state "${5:-closed}" '
+    {full_name:$repo} as $repo |
+    {number:1,state:$state,draft:false,merged:$merged,merge_commit_sha:$commit,
+     base:{repo:$repo,ref:$base},head:{repo:$repo,ref:"task/T-001",sha:$head}}' \
+    >"$GH_STATE/parent.json" || exit 1
+  dependency_target main task/T-002 land || exit 1
+  [ "$PR_TARGET" = main ] && [ "$VERIFIED_PARENT" = "$4" ] || exit 1
+  other_tasks_on refs/remotes/origin/main T-002 "$VERIFIED_PARENT"
+)
+null_predecessor() (
+  . "$LIB_DIR/common.sh"
+  export PATH="$WORK/predecessor:$PATH"
+  printf '%s\n' '{"predecessor":null}' >.review/null.json
+  python3 "$LIB_DIR/predecessor.py" "$(remote_repository origin)" origin main task/T-002 \
+    T-002 .review/null.json publish
+)
+null_predecessor >"$WORK/null-parent.log" 2>&1
+check "a null declaration cannot release a child" 1 "Expected a predecessor record" $? "$WORK/null-parent.log"
+squash="$(git rev-parse main)"
+holds "the verified squash releases only its parent" \
+  [ "$(parent_history main true "$squash" "$parent_head" && echo accepted)" = accepted ]
+from_parent() (
+  . "$LIB_DIR/common.sh"
+  integration_source "$1" main "$2"
+)
+holds "an earlier parent update stays verified after squash" from_parent "$parent_head^" "$parent_head"
+holds "an undeclared update stays outside the destination" not from_parent "$parent_head^" ""
+holds "a child merge is not a parent update" not from_parent HEAD "$parent_head"
+holds "an unmerged PR cannot attest to a squash" not parent_history main false "$squash" "$parent_head"
+holds "a squash needs a reachable integration" not parent_history main true "" "$parent_head"
+holds "the same task id with a different tree is no squash" \
+  not parent_history main true "$(git rev-parse main^)" "$parent_head"
+git commit -q --allow-empty -m extra -m "Task-Id: T-003" || fail_setup "foreign commit"
+holds "another task stays visible after verified squash" \
+  [ "$(parent_history main true "$squash" "$parent_head")" = "T-003 " ]
+
+git switch -q -c side main && git commit -q --allow-empty -m side &&
+  git switch -q task/T-002 && git merge -q --no-ff side -m merged -m "Task-Id: T-004" ||
+  fail_setup "foreign merge"
+holds "another task stays visible on a merge commit" \
+  [ "$(parent_history main true "$squash" "$parent_head")" = "T-003 T-004 " ]
+
+lost_declaration() (
+  . "$LIB_DIR/common.sh"
+  local TASK_ID=T-002 TASK_FILE="" REMOTE=origin TASK_COMMIT
+  TASK_COMMIT="$(git commit-tree HEAD^{tree} -p HEAD -m child -m "Task-Id: T-002
+Task-Predecessor: T-001 1 $parent_head")" || exit 2
+  if [ -n "${2:-}" ]; then
+    TASK_COMMIT="$(git commit-tree HEAD^{tree} -p "$TASK_COMMIT" -m update -m "$2")" || exit 2
+  fi
+  local next_pin
+  for next_pin in "${@:4}"; do
+    TASK_COMMIT="$(git commit-tree HEAD^{tree} -p "$TASK_COMMIT" -m update -m "Task-Id: T-002
+Task-Predecessor: T-001 1 $next_pin")" || exit 2
+  done
+  local checkout="$WORK/fresh-child-$1-${3:-original}"
+  git worktree add -q --detach "$checkout" "$TASK_COMMIT" || exit 2
+  cd "$checkout" || exit 2
+  export PATH="$WORK/predecessor:$PATH"
+  unset TASK_COMMIT
+  dependency_target main task/T-002 "$1"
+)
+lost_declaration check >"$WORK/lost-parent.log" 2>&1
+check "a fresh checkout cannot discard the landed dependency" 1 "Restore the predecessor" $? "$WORK/lost-parent.log"
+
+lost_declaration land >"$WORK/lost-landing.log" 2>&1
+check "a new landing cannot erase its predecessor" 1 "Restore the predecessor" $? "$WORK/lost-landing.log"
+
+lost_declaration check "Task-Id: T-002" update >"$WORK/later.log" 2>&1
+check "a later update without a pin cannot hide the earlier one" 1 "Restore the predecessor" $? "$WORK/later.log"
+lost_declaration land "Task-Id: T-002
+Task-Predecessor: T-003 3 $parent_head" conflict >"$WORK/conflict.log" 2>&1
+check "a different predecessor cannot replace the first one" 1 "Conflicting predecessor" $? "$WORK/conflict.log"
+
+new_parent="$(git commit-tree HEAD^{tree} -p "$parent_head" -m advance)" || fail_setup "advance"
+last_parent="$(git commit-tree HEAD^{tree} -p "$new_parent" -m another)" || fail_setup "another"
+lost_declaration check "" rewind "$new_parent" "$parent_head" "$last_parent" >"$WORK/rewind.log" 2>&1
+check "a later advance cannot hide a predecessor rewind" 1 "Conflicting predecessor" $? "$WORK/rewind.log"
+lost_declaration check "" forward "$new_parent" "$last_parent" >"$WORK/forward.log" 2>&1
+check "a chain of forward updates still needs its declaration" 1 "Restore the predecessor" $? "$WORK/forward.log"
+
+# A merge through another task branch preserves ancestry without a squash on main.
+published_project origin
+git switch -q -c task/T-001 && pr_work && git add src/answer.kt &&
+  git commit -q -m parent -m "Task-Id: T-001" || fail_setup "ordinary parent"
+parent_head="$(git rev-parse HEAD)"
+git switch -q -c task/T-002 && git commit -q --allow-empty -m child -m "Task-Id: T-002" ||
+  fail_setup "ordinary child"
+holds "a closed parent alone does not put its commits on main" not parent_history task/earlier false "" ""
+git push -q origin task/T-001:main || fail_setup "ordinary ancestry"
+holds "a stale open PR cannot hold an integrated parent" \
+  [ "$(parent_history main false "" "" open && echo accepted)" = accepted ]
+holds "ordinary ancestry needs no squash on main" \
+  [ "$(parent_history task/earlier true "" "" && echo accepted)" = accepted ]
+holds "the exact parent on main releases the child even if its PR was closed" \
+  [ "$(parent_history task/earlier false "" "" && echo accepted)" = accepted ]
+jq --arg head "$(git rev-parse HEAD)" '.number=2 | .head.ref="task/T-002" | .head.sha=$head |
+  .merged=false | .html_url="https://example.test/pull/2"' "$GH_STATE/parent.json" \
+  >"$GH_STATE/closed-child" || fail_setup "closed child"
+parent_history task/earlier false "" "" >"$WORK/closed-child.log" 2>&1
+check "the child stays closed" 3 "pull/2 was closed without a merge" $? "$WORK/closed-child.log"
+holds "ancestry cannot reopen a closed unmerged PR" grep -q "Nothing was reopened" "$WORK/closed-child.log"
+
 # A task whose branch holds another task's commits, which land.sh refuses at these
 # levels: a squash of the earlier task never puts them on the base branch.
 ready_pr origin merge
 git switch -q -c task/T-002
 git commit -q --allow-empty -m "T-002: made on top by hand" -m "Task-Id: T-002"
 task_with_id T-002
-step "publish.sh alone opens the stacked pull request" "$WORK/publish.log" \
-  "$LIB_DIR/publish.sh" --task-file .review/task.json
+# An existing PR can predate the refusal to publish another task's commits.
+git push -q origin task/T-002 && pull_request_exists task/T-002 main 2 &&
+  on_pull_request 2 '.checks = "passed"' || fail_setup "existing stacked pull request"
 pr_review_quietly && qa_checked
 publish "a stacked task waits for the earlier one" 5 "also carries T-001" --merge
 holds "the earlier task does not reach the base branch through it" \
@@ -7384,6 +7679,8 @@ holds "its pull request stays open" not gh_called "pr merge"
 merged_by_a_person https://example.test/pull/1
 publish "after a squash of the earlier one it still waits: those commits never reach main" 5 \
   "also carries T-001" --merge
+says "a squash needs integration and a fresh check" \
+  "integrate main after it lands, then republish and recheck" "$WORK/publish.log"
 holds "the base branch holds the earlier task, squashed" remote_log_has main "Task-Id: T-001"
 holds "and not the stacked one" not remote_log_has main "Task-Id: T-002"
 
@@ -7575,8 +7872,9 @@ publish "a repository with no checks is still told from one that cannot be read"
 
 published_project origin
 printf 'unread\npassed\n' >"$GH_STATE/checks"
-merged_change "checks that could not be read at first are asked for again within CHECKS_WAIT" 0 \
-  "merged T-001" CHECKS_WAIT=5
+reviewed_pull_request merge CHECKS_WAIT=5
+polling_publish "checks that could not be read at first are asked for again within CHECKS_WAIT" 0 \
+  "merged T-001" --merge
 holds "it asked until gh answered" gh_count_is "pr checks" 2
 
 # ---- the end of a merge ----------------------------------------------------
@@ -10021,9 +10319,101 @@ holds "and keeps what the hand changed" grep -qx THRESHOLD=nit .review/land.conf
 update "a revision the origin does not hold is not carried" 1 "the head of its origin does not hold"
 
 # suite: tools
+# A differently formatted failure supersedes a pass. Damaged adjacent records
+# must not consume the valid record between them.
+(
+  set -e
+  . "$LIB_DIR/common.sh"
+  mkdir "$WORK/history"
+  cd "$WORK/history"
+  mkdir -p .review/runs/{a,b,c}
+  echo '{"kind":"autotests","task":"A","time":1}' >.review/runs/a/meta.json
+  echo '{"kind" : "autotests","task":"A","time":2}' >.review/runs/b/meta.json
+  [ "$(autotests_run_of A)" = .review/runs/b ] || exit 1
+  # Both autotests and landings can supply a prior gate report.
+  echo true >.review/gates.sh
+  hash="$(git hash-object .review/gates.sh)"
+  mkdir -p .review/runs/land-check
+  echo '{}' >.review/runs/a/gates.json
+  echo '{"time":1,"work":"old","diff_from":"base","gates":{"script":"'"$hash"'","passed":true}}' >.review/runs/a/prior
+  mv .review/runs/a/meta.json .review/runs/a/original
+  cp .review/runs/a/prior .review/runs/a/meta.json
+  for record in c/meta.json land-check/landing.json; do
+    echo '{}' >".review/runs/${record%/*}/gates.json"
+    echo '{"time":2,"work":"old","diff_from":"base","gates":' >".review/runs/$record"
+    [ -z "$(gates_passed_on old base 2>error)" ] && grep -q "$record" error || exit 1
+    echo '{"time":2,"work":"old","diff_from":"base","gates":"bad"}' >".review/runs/$record"
+    [ -z "$(gates_passed_on old base 2>error)" ] && grep -q "$record" error || exit 1
+    echo '{"time":2,"work":"other"}' >".review/runs/$record"
+    [ "$(gates_passed_on old base)" = .review/runs/a/gates.json ] || exit 1
+    rm ".review/runs/$record" ".review/runs/${record%/*}/gates.json"
+  done
+  # A review copies its gate report. That copy never supersedes a real result.
+  echo '{}' >.review/runs/c/gates.json
+  echo '{"kind":"review","time":2,"work":"old","diff_from":"base","gates":{"script":"'"$hash"'","passed":false}}' >.review/runs/c/meta.json
+  [ "$(gates_passed_on old base)" = .review/runs/a/gates.json ] || exit 1
+  rm .review/runs/c/gates.json
+  echo '{"kind":"autotests","time":2,"work":"old","diff_from":"base","gates":{"script":"'"$hash"'","passed":false}}' >.review/runs/c/meta.json
+  [ -z "$(gates_passed_on old base 2>error)" ] && grep -q 'c/gates.json' error || exit 1
+  sed 's/"passed":false/"passed":true/' .review/runs/c/meta.json >new
+  mv new .review/runs/c/meta.json
+  for invalid in '{' '[]' '{} {}' '{"lint":{"status":"fail","blocking":true}}'; do
+    echo "$invalid" >.review/runs/c/gates.json
+    [ -z "$(gates_passed_on old base 2>error)" ] && grep -q 'c/gates.json' error || exit 1
+  done
+  echo '{"lint":{"status":"fail","blocking":false}}' >.review/runs/c/gates.json
+  [ "$(gates_passed_on old base)" = .review/runs/c/gates.json ] || exit 1
+  rm .review/runs/c/gates.json
+  mv .review/runs/a/original .review/runs/a/meta.json
+  # Unrelated legacy reviews cannot prevent reading another task.
+  printf '%s\n' '{"task":"B"}' '{"kind":"review","task":"C"}' >.review/runs/c/meta.json
+  [ "$(task_runs_json other 0)" = '[]' ] || exit 1
+  if task_runs_json C 0 >out 2>error; then exit 1; fi
+  [ ! -s out ] && grep -q 'c/meta.json' error || exit 1
+  echo '{"task":null,"kind":"review"}' >>.review/runs/c/meta.json
+  [ "$(task_runs_json other 0)" = '[]' ] || exit 1
+  [ "$(autotests_run_of A)" = .review/runs/b ] || exit 1
+  # A separate legacy review stream cannot hide an ambiguous autotest.
+  printf '%s\n' '{"task":"B"}' '{"kind":"review","task":"A"}' >.review/runs/c/meta.json
+  [ "$(autotests_run_of A)" = .review/runs/b ] || exit 1
+  echo '{"kind":"autotests","task":"A","time":3}' >>.review/runs/c/meta.json
+  if autotests_run_of A >out 2>error; then exit 1; fi
+  [ ! -s out ] && grep -q 'c/meta.json' error || exit 1
+  rm .review/runs/c/meta.json
+  # Reports cannot replace an autotest, even with a matching kind and task.
+  for report in qa-other land-other; do
+    mkdir ".review/runs/$report"
+    echo '{"kind":"autotests","task":"A","time":99}' >".review/runs/$report/meta.json"
+    [ "$(autotests_run_of A)" = .review/runs/b ] || exit 1
+    echo '{' >".review/runs/$report/meta.json"
+    [ "$(autotests_run_of A)" = .review/runs/b ] || exit 1
+  done
+  echo '{"kind":"autotests","task":"A"}' >.review/runs/c/meta.json
+  if autotests_run_of A >out 2>error; then exit 1; fi
+  [ ! -s out ] && grep -q 'c/meta.json' error || exit 1
+  echo '{"kind":"autotests","time":1}' >.review/runs/c/meta.json
+  echo '{' >.review/runs/b/meta.json
+  mkdir -p .review/runs/z/meta.json
+  if autotests_run_of "" >out 2>error; then exit 1; fi
+  [ ! -s out ] && grep -q 'b/meta.json' error || exit 1
+  echo '{"kind":"autotests","task":"A","time":2}' >.review/runs/b/meta.json
+  # Equal times on either side of a batch boundary retain folder order.
+  for ((n=0; n<128; n++)); do
+    mkdir ".review/runs/m$n"
+    echo '{"kind":"autotests","task":"other","time":9}' >".review/runs/m$n/meta.json"
+  done
+  mkdir .review/runs/y
+  cp .review/runs/b/meta.json .review/runs/y/meta.json
+  [ "$(autotests_run_of A)" = .review/runs/y ] || exit 1
+  echo '{"task":"B","time":' >.review/runs/a/meta.json
+  echo '}' >.review/runs/c/meta.json
+  if task_runs_json A 0 >out 2>error; then exit 1; fi
+  grep -q 'a/meta.json' error || exit 1
+) || fail_setup "run metadata selection and isolation"
+
 # A cached pass must come from a complete worker with the same inputs.
 python3 -B - "$LIB_DIR" "$WORK" <<'CACHE' || fail_setup "self-test group recovery"
-import sys, contextlib, io
+import sys, contextlib, io, json
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import selftest_groups as groups
@@ -10031,22 +10421,41 @@ import selftest_groups as groups
 parent = Path(sys.argv[2]) / "recovery"
 groups.ROOT = parent / "source"
 (groups.ROOT / groups.LIB).mkdir(parents=True)
+table = {name: dict(files=[], exclude=[]) for name in groups.GROUPS}
+(groups.ROOT / "templates/review/selftest-inputs.json").write_text(json.dumps(table))
 cache = parent / "records"
 cache.mkdir()
-count = parent / "starts"
+def started():
+    return sorted(p.parent.parent.name for p in parent.glob("*/review-work/started"))
 def attempt(number, command):
     sections = "".join("# suite: " + name + "\ntrue\n" for name in groups.GROUPS)
     (groups.ROOT / groups.SCRIPT).write_text(
-        f'# suite: fixtures\necho run >>"{count}"\n{command}\n{sections}# suite: finish\ntrue\n')
+        f'# suite: fixtures\necho run >started\n{command}\n{sections}# suite: finish\ntrue\n')
     with contextlib.redirect_stdout(io.StringIO()):
         return groups.run("review", parent / str(number), cache, "fixture")
 
 assert attempt(1, "true") and attempt(2, "true")
-assert count.read_text() == "run\n"
+assert started() == ["1"]
 (groups.ROOT / groups.LIB / "common.sh").touch()
-assert attempt(3, "true") and count.read_text() == "run\n" * 2
+assert attempt(3, "true") and started() == ["1", "3"]
 assert not attempt(4, "exit 0") and not attempt(5, "exit 0")
-assert count.read_text() == "run\n" * 4
+assert started() == ["1", "3", "4", "5"]
+
+# With one worker a busy peer must not delay an independent group.
+from unittest.mock import patch
+seen = []
+def fixture(group, root):
+    root.mkdir(parents=True)
+    (root / "run-group").write_text('echo ' + group + ' >>../order\necho passed >"$1/finished"\n')
+    return ""
+def lock_once(file, flags):
+    seen.append(Path(file.name).name.split("-")[0])
+    if len(seen) == 1:
+        raise BlockingIOError
+with patch.object(groups, "prepare", fixture), patch.object(groups.fcntl, "flock", lock_once):
+    assert groups.run_groups(["busy", "ready"], 1, parent / "shared", cache, "fixture")
+assert seen == ["busy", "ready", "busy"]
+assert (parent / "shared/order").read_text().splitlines() == ["ready", "busy"]
 CACHE
 # --- what notices that the work goes wrong, and where it is filed ---------------------------
 lib="$LIB_DIR"
@@ -10156,7 +10565,9 @@ issue o/private PRIVATE "A title" none.md
 check "an empty body is not sent" 1 "empty or not there" $? issue.log
 
 guard="$lib/../../../.claude/hooks/by-self-improve.sh"
-if [ -x "$guard" ]; then
+if [ ! -f "$guard" ] || [ ! -x "$guard" ]; then
+  fail_setup "missing or non-executable guard: $guard"
+else
   guarded() { # guarded <the call's input> [<agent>]
     jq -n --argjson input "$1" --arg agent "${2:-}" --arg at "${AT:-}" '{tool_input: $input, agent_id: $agent, cwd: $at,
       transcript_path: "session.jsonl"}' | GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=standards.issues \
@@ -10224,14 +10635,15 @@ if [ -x "$guard" ]; then
   # merge.sh in a checkout of the base branch, with a GitHub that knows one pull request.
   base_copy="$PWD/base-copy"
   ( git init -q --bare merged.git && git clone -q merged.git base-copy 2>/dev/null && cd base-copy \
-    && git checkout -q -b master && mkdir -p tools templates/review/lib .claude \
-    && cp "$lib/../../../tools/merge.sh" "$lib/../../../tools/scripts-key.sh" tools/ \
+    && git checkout -q -b master && mkdir -p tools templates/review/lib .claude .githooks && touch .githooks/probe VERSION \
+    && ln -s missing templates/stale \
+    && cp "$lib/../../../tools/"{merge.sh,scripts-key.sh,stack.py,preflight.py,selftest_context.py} tools/ \
     && printf 'import os, sys\nsys.exit(os.path.exists(os.environ["GH_DOES"] + "/uneven"))\n' \
       >tools/whole-way.py \
     && printf '#!/bin/sh\necho "$@" >"$GH_DOES/closed"\n' >templates/review/lib/standards-issue.sh \
     && chmod +x templates/review/lib/standards-issue.sh && touch update.sh .claude/x && git add -A \
     && git -c user.name=t -c user.email=t@t commit -qm base && git push -q origin master \
-    && git checkout -q -b change && echo 1 >templates/new && git add -A \
+    && git checkout -q -b change && unlink templates/stale && echo 1 >templates/new && git add -A \
     && git -c user.name=t -c user.email=t@t commit -qm change && git push -q origin change \
     && git checkout -q master ) >/dev/null 2>&1 || fail_setup "base-copy"
   mkdir -p gh-does gh-merge; echo done >result.md
@@ -10239,14 +10651,26 @@ if [ -x "$guard" ]; then
 #!/usr/bin/env bash
 case "$*" in
   *headRefOid*) printf '%s\tmaster\n' "$(git rev-parse origin/change)" ;;
+  "pr view change --json url -q .url"|"pr view "*/pull/5" --json url -q .url")
+    echo "$(git remote get-url origin)/pull/5" ;;
+  *nameWithOwner*) echo example/project ;;
   "repo view"*) git remote get-url origin ;;
+  "api repos/example/project/pulls/5")
+    printf '{"number":5,"head":{"sha":"%s"},"base":{"ref":"master","sha":"%s"},"state":"open","draft":false,"merged":false}\n' \
+      "$(git rev-parse origin/change)" "$(git rev-parse origin/master)" ;;
+  "api repos/example/project/stacks?pull_request=5") echo '[]' ;;
   "pr merge"*) echo "$@" >"$GH_DOES/merged" ;;
-  *mergeCommit*) git rev-parse origin/change ;;
+  *mergeCommit*)
+    # An unrelated commit reached the base while this standalone PR was merging.
+    commit() { git --git-dir=../merged.git -c user.name=t -c user.email=t@t commit-tree "$@"; }
+    parent="$(commit 'master^{tree}' -p master -m intervening)" || exit 1
+    commit 'change^{tree}' -p "$parent" -m merged ;;
+
 esac
 EOF
   chmod +x gh-merge/gh
   merges() {
-    GH_DOES="$PWD/gh-does" PATH="$PWD/gh-merge:$PATH" "$base_copy/tools/merge.sh" 5 7 result.md \
+    GH_DOES="$PWD/gh-does" PATH="$PWD/gh-merge:$PATH" "$base_copy/tools/merge.sh" "${1:-5}" 7 result.md \
       >merge.log 2>&1
   }
   kept_for() { # kept_for unseen|selftest: the pass of the change as it is
@@ -10258,9 +10682,36 @@ EOF
   }
   merges
   check "nothing is merged that the unseen cases did not pass" 1 "unseen.py" $? merge.log
+  merges change
+  check "the branch reaches the same checks" 1 "unseen.py" $? merge.log
+  merges "$(git -C "$base_copy" remote get-url origin)/pull/5"
+  check "the PR URL reaches the same checks" 1 "unseen.py" $? merge.log
   kept_for unseen; merges
   check "nor whose scripts did not pass this test" 1 "selftest.sh" $? merge.log
   kept_for selftest; touch gh-does/uneven; merges
+  check "an unqualified pass is insufficient" 1 "selftest.sh" $? merge.log
+  record_pass() {
+    local key
+    key="$("$base_copy/tools/scripts-key.sh" gh-tree)" || return 1
+    PATH="$PWD/gh-merge:$PATH" python3 -B "$base_copy/tools/selftest_context.py" "$key" \
+      >>"$base_copy/.git/selftest/$key"
+  }
+  EVAL_FALLBACK="${EVAL_FALLBACK:-}-other" record_pass; merges
+  check "another environment cannot stand in for this one" 1 "selftest.sh" $? merge.log
+  EVAL_PROVIDER="" CODEX_THREAD_ID="" record_pass
+  EVAL_PROVIDER="" CODEX_THREAD_ID=first merges
+  check "implicit skill discovery needs its own pass" 1 "selftest.sh" $? merge.log
+  EVAL_PROVIDER="" CODEX_THREAD_ID=first record_pass
+  EVAL_PROVIDER="" CODEX_THREAD_ID=second merges
+  check "changing only the session keeps the pass" 1 "whole-way.py" $? merge.log
+  EVAL_PROVIDER=claude CODEX_THREAD_ID=first merges
+  check "explicit providers need their own pass" 1 "selftest.sh" $? merge.log
+  EVAL_PROVIDER=claude CODEX_THREAD_ID=first record_pass
+  EVAL_PROVIDER=claude CODEX_THREAD_ID="" merges
+  check "explicit providers ignore the session" 1 "whole-way.py" $? merge.log
+  EVAL_PROVIDER="" CODEX_THREAD_ID="" merges
+  check "the first environment still has its pass" 1 "whole-way.py" $? merge.log
+  record_pass; merges
   check "nor whose steps do not agree" 1 "whole-way.py" $? merge.log
   rm gh-does/uneven; echo "# weaker" >>"$base_copy/tools/whole-way.py"; merges
   check "nor by checks that are not those of the base branch" 1 "are not those of" $? merge.log
@@ -10274,6 +10725,159 @@ EOF
     && git checkout -q master ) >/dev/null 2>&1
   merges
   check "and a change made after it passes anew" 1 "unseen.py" $? merge.log
+  PYTHONPATH="$base_copy/tools" python3 -B - <<'PYTHON' || fail_setup "stack merge"
+import json, subprocess, tempfile
+from pathlib import Path
+from unittest.mock import patch
+import stack
+
+for case in ("success", "failed", "lost", "below", "changed", "moved", "conflict", "foreign", "concurrent",
+             "queued", "queued-late", "queued-moved", "queued-timeout"):
+    with tempfile.TemporaryDirectory() as folder:
+        pr = dict(number=5, state="open", merged=False, draft=False, base=dict(ref="main", sha="b"),
+                  head=dict(sha="h", repo=dict(full_name="a/b")))
+        writes, reads = [], []
+        def read(*args):
+            if args[0] == "git":
+                return folder
+            path = args[2].split("/")[-1]
+            if path == "5":
+                if writes and case.startswith("queued"):
+                    reads.append(1)
+                    if case == "queued-moved":
+                        pr["head"]["sha"] = "other"
+                    elif len(reads) >= 3 and case != "queued-timeout":
+                        pr["merged"] = True
+                return json.dumps(pr)
+            if path.startswith("stacks?"):
+                return '[{"open":true,"number":6}]'
+            if path == "6":
+                rows = [pr]
+                if case == "below":
+                    rows.insert(0, dict(number=4, state="open"))
+                if case == "changed":
+                    pr["head"]["sha"] = "other"
+                snapshot = json.dumps(dict(open=True, base=pr["base"], pull_requests=rows))
+                if case == "moved":
+                    pr["base"]["ref"] = "elsewhere"
+                return snapshot
+            assert path == "ticket" and writes
+            if case == "queued-late":
+                return json.dumps(dict(status="enqueued"))
+            pr["merged"] = case in ("success", "conflict", "concurrent")
+            return json.dumps(dict(status="merged" if pr["merged"] else "failed"))
+        def send(args, **kw):
+            assert args[2].endswith("/merge-async") and "sha=h" in args and "bypass_rules=false" in args
+            writes.append(args)
+            if case in ("queued", "queued-timeout", "queued-moved"):
+                return subprocess.CompletedProcess(args, 0, '{"status":"enqueued"}')
+            if case == "lost":
+                pr["merged"] = True
+                raise OSError
+            pending = dict(status="pending", details=dict(uuid="ticket", expected_head_sha="h"))
+            if case in ("conflict", "foreign"):
+                pending["details"].update(merge_method="squash", bypass_rules=case == "foreign",
+                                          merge_action="default")
+                return subprocess.CompletedProcess(args, 1, json.dumps(pending), "gh: error (HTTP 409)")
+            if case == "concurrent":
+                try:
+                    stack.merge_pr("5", "h", "b", "a/b", "main")
+                except SystemExit as error:
+                    assert "Another process" in str(error)
+                else:
+                    raise AssertionError("second submitter admitted")
+            return subprocess.CompletedProcess(args, 0, json.dumps(pending))
+        with patch.object(stack, "output", read), patch.object(subprocess, "run", send), \
+                patch.object(stack.time, "sleep"):
+            try:
+                stack.merge_pr("5", "h", "b", "a/b", "main")
+            except SystemExit:
+                assert case in ("failed", "below", "changed", "moved", "foreign", "queued-moved", "queued-timeout")
+            else:
+                assert case in ("success", "lost", "conflict", "concurrent", "queued", "queued-late") and pr["merged"]
+            if case == "queued-timeout":
+                assert not pr["merged"]
+                case = "queued"
+                reads.clear()
+                stack.merge_pr("5", "h", "b", "a/b", "main")
+                assert pr["merged"]
+            assert len(writes) == int(case not in ("below", "changed", "moved"))
+
+# Later steps may wait above the pair, but none may be inserted between them.
+for memberships, sequence in (((7, 7), [1, 2, 3]), ((7, 7), [1, 3, 2]), ((7, 8), [1, 2])):
+    steps = [dict(number=n, state="open", head=dict(ref=str(n), sha=str(n)),
+                  base=dict(ref=str(n-1), sha=str(n-1))) for n in sequence]
+    data = dict(number=7, open=True, base=dict(ref="0"), pull_requests=steps)
+    with patch.object(stack, "native_stack", side_effect=memberships), \
+            patch.object(stack, "output", return_value=json.dumps(data)):
+        expected = memberships == (7, 7) and sequence[:2] == [1, 2]
+        try:
+            pair = stack.native_pair("a/b", "0", "0", ("1", "1", "1"), ("2", "2", "2"))
+        except SystemExit:
+            assert not expected
+        else:
+            assert expected and pair == 7
+
+# A late result must identify the checked head and its exact squash.
+for state, parents, same in (("MERGED", "base", True), ("OPEN", "base", True),
+                             ("MERGED", "base extra", True), ("MERGED", "base", False)):
+    answer = dict(state=state, headRefOid="reviewed", baseRefName="main",
+                  mergeCommit={"oid": "merged"})
+    with patch.object(stack, "output", side_effect=[json.dumps(answer), parents]), \
+            patch.object(subprocess, "run"), \
+            patch.object(stack, "tree", side_effect=["tree", "tree" if same else "changed"]):
+        expected = state == "MERGED" and parents == "base" and same
+        try:
+            result = stack.confirmed_squash("remote", "main", "5", "base", "reviewed", "merged")
+        except SystemExit:
+            assert not expected
+        else:
+            assert expected and result == "merged"
+
+# Reopening the checkout after a fast-forward must retain the pre-merge parent.
+with tempfile.TemporaryDirectory() as tmp:
+    saved = Path(tmp) / "continuation"
+    for seen in (False, True, True):
+        stack.remember_checks(saved, "base", "upper", seen, "tracker")
+    for args in (("base", "upper", False, "tracker"), ("other", "upper", True, "tracker"),
+                 ("base", "renamed", True, "tracker"), ("base", "upper", True, "other")):
+        try:
+            stack.remember_checks(saved, *args)
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError("lost checks or changed inputs accepted")
+    assert json.loads(saved.read_text()) == ["base", "upper", True, "tracker"]
+    for local in ("base", "first"):
+        assert stack.recovery_parent(local, "first", "base", saved) == "base"
+    saved.with_suffix(".joined").write_text(json.dumps(["first", "joined"]))
+    for local in ("base", "first", "second"):
+        assert stack.recovery_parent(local, "second", "base", saved) == "base"
+    try:
+        stack.recovery_parent("unrelated", "second", "base", saved)
+    except SystemExit:
+        pass
+    else:
+        raise AssertionError("unrelated local checkout accepted")
+
+def rebased(*args):
+    if args[0] == "gh":
+        return '{"headRefOid":"new","baseRefName":"main"}'
+    assert args == ("git", "merge-base", "merged", "new")
+    return ancestor
+
+with patch.object(stack, "output", rebased), \
+        patch.object(subprocess, "run"), patch.object(stack, "rev", return_value="middle"), \
+        patch.object(stack, "pull", return_value=("branch", True)), patch.object(stack, "tree") as tree:
+    for ancestor, same in (("merged", True), ("merged", False), ("unrelated", True)):
+        tree.side_effect = ["reviewed", "reviewed" if same else "other"]
+        try:
+            new = stack.retargeted("remote", "6", "main", "branch", "old", "merged", True)
+        except SystemExit:
+            assert not same or ancestor != "merged"
+        else:
+            assert same and ancestor == "merged" and new == "new"
+PYTHON
   holds "cases that stay wrong, a gain of none and a broken neighbour fail" python3 -c "
 import sys; sys.path.insert(0, '$lib/../../../tools/evals'); from unseen import judge
 one = lambda *c: [(n, b == '1', a == '1') for n, (b, a) in zip(
@@ -10281,6 +10885,8 @@ one = lambda *c: [(n, b == '1', a == '1') for n, (b, a) in zip(
 assert not judge(one('01', '01', '00', '11', '11')) and not judge(one('01', '11', '00', '00', '11'))
 assert judge(one('01', '00', '00', '11', '11')) and judge(one('11', '11', '00', '11', '11'))
 assert judge(one('01', '01', '01', '10', '11'))
+assert 'cause-1' in judge(one('10', '01', '11', '11', '11'), True)
+assert 'cause-2' in judge(one('01', '10', '01', '11', '11'))
 assert not judge(one('00', '11', '00', '11', '11'), True) and judge(one('10', '11', '00', '11', '11'), True)"
   holds "a case shown on the base alone is what the change broke, one shown on neither is replaced" \
     python3 -c "
