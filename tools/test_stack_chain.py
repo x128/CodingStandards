@@ -242,7 +242,7 @@ class Admission(unittest.TestCase):
             proofs.mkdir()
             names = ["intermediate-0", "intermediate-1", "upper"]
             for name in names:
-                (proofs / name).write_text("passed " + name)
+                (proofs / name).write_text("passed " + name + "\n")
             def output(cmd, *args):
                 if cmd == "git":
                     return "." if args[0] == "rev-parse" else args[1]
@@ -265,7 +265,7 @@ class Admission(unittest.TestCase):
                         trial.mkdir()
                         with self.assertRaisesRegex(SystemExit, "Missing individual"):
                             stack.check_lower("base", "lower", "b,c,d,e", trial)
-                        (proofs / name).write_text("passed " + name)
+                        (proofs / name).write_text("passed " + name + "\n")
                 stack.check_lower("base", "lower", "b,c,d,e", root)
 
     def test_incompatible_chain_can_repair_a_broken_base_only_with_its_own_pass(self):
@@ -274,7 +274,7 @@ class Admission(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
             (root / "selftest").mkdir()
-            (root / "selftest" / "top").write_text("passed top")
+            (root / "selftest" / "top").write_text("passed top\n")
             def output(cmd, *args):
                 if cmd == "git":
                     return "." if args[0] == "rev-parse" else "lower"
@@ -296,6 +296,10 @@ class Admission(unittest.TestCase):
                     stack.check_lower("base", "lower", "top", root)
                 (root / "upper").rmdir()
                 proof.write_text("passed fixed")
+                with self.assertRaisesRegex(SystemExit, "Missing individual"):
+                    stack.check_lower("base", "lower", "top", root)
+                (root / "upper").rmdir()
+                proof.write_text("passed fixed\n")
                 stack.check_lower("base", "lower", "top", root)
 
 

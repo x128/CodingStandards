@@ -309,7 +309,12 @@ def main():
         with path.open("a+b") as output:
             fcntl.flock(output, fcntl.LOCK_EX)
             output.seek(0)
-            if line not in output:
+            records = output.readlines()
+            if line not in records:
+                # A torn final record must neither absorb the new pass nor
+                # become a valid pass for an earlier environment.
+                if records and not records[-1].endswith(b"\n"):
+                    output.write(b"!\n")
                 output.write(line)
     return 0
 

@@ -467,6 +467,53 @@ else:
                               [f"p{n}" for n in range(21)] + ["publish", "setup", "update", "tools"])
         self.assertEqual(len([s for s in (self.repo / ".git/selftest").iterdir() if s.is_file()]), 1)
 
+    def test_warm_tip_cannot_skip_its_own_source_rules(self):
+        heads = self.tip_fixture([(1, "true # lower")])
+        self.git("checkout", "-q", "series")
+        source = self.repo / "tools/preflight.py"
+        source.write_text(source.read_text() + """
+if __name__ == "__main__":
+    import pathlib, sys
+    sys.exit(int((pathlib.Path(sys.argv[1]) / "reject").exists()))
+""")
+        self.commit("check a document outside suite inputs")
+        first = self.git("rev-parse", "HEAD")
+        (self.repo / "reject").touch()
+        self.commit("document violates the rule")
+        revised = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "main")
+        self.invoke("bash", "tools/merge.sh", "--check-stack", *heads, first)
+        self.invoke("bash", "tools/merge.sh", "--check-stack", *heads, revised, succeeds=False)
+
+    def test_resume_verified_tip_without_another_suite_dispatch(self):
+        heads = self.tip_fixture([(n, f"true # change {n}") for n in range(3)])
+
+        def check(expected):
+            result = subprocess.run(["bash", "tools/merge.sh", "--check-stack", *heads],
+                                    cwd=self.repo, env=self.env, capture_output=True,
+                                    text=True, timeout=180, check=True)
+            dispatches = [line for line in result.stdout.splitlines() if line.startswith("Checking ")]
+            self.assertEqual(dispatches, ["Checking " + heads[-1]] if expected else [])
+
+        check(True)
+        pending = self.repo / ".git/stack-pending"
+        pending.write_text("0")
+        check(False)
+        self.assertFalse(pending.exists())
+        cache = self.repo / ".git/selftest"
+        record, = [path for path in cache.iterdir() if path.is_file()]
+        record.write_bytes(record.read_bytes().rstrip(b"\n"))
+        previous = self.env.get("EVAL_PROVIDER")
+        self.env["EVAL_PROVIDER"] = "codex" if previous != "codex" else "claude"
+        check(True)
+        check(False)
+        if previous is None:
+            self.env.pop("EVAL_PROVIDER")
+        else:
+            self.env["EVAL_PROVIDER"] = previous
+        check(True)
+        check(False)
+
     def test_tip_with_only_the_full_base_pass(self):
         heads = self.tip_fixture([(n, f"true # change {n}") for n in range(9)], warm=True)
         cache = self.repo / ".git/selftest"

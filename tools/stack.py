@@ -140,6 +140,14 @@ def check_successors(roots):
                            cwd=previous, check=True)
 
 
+def check_revised_rules(root):
+    # The suite receipt excludes documentation checked by the source rules.
+    # early() already applied the original rules to every checkout.
+    if changed_source_check(root):
+        subprocess.run([sys.executable, "-B", root / "tools/preflight.py", root],
+                       cwd=root, check=True)
+
+
 def source_checks(roots, common, run):
     """Check revised source rules separately. Never let this stand for a suite pass."""
     if not any(map(changed_source_check, roots)):
@@ -155,9 +163,7 @@ def source_checks(roots, common, run):
         require(key and expected, "Missing source check identity")
         record = folder / key
         if run:
-            if changed_source_check(root):
-                subprocess.run([sys.executable, "-B", root / "tools/preflight.py", root],
-                               cwd=root, check=True)
+            check_revised_rules(root)
             with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out:
                 out.write(expected.encode())
             os.replace(out.name, record)
@@ -266,14 +272,17 @@ def retry_interrupted(groups, roots, common, failed):
         return
 
 
+def recorded_pass(common, key):
+    record = common / "selftest" / key
+    if not key or record.is_symlink() or not record.is_file():
+        return False
+    expected = output(sys.executable, "-B", ROOT / "tools/selftest_context.py", key)
+    return bool(expected and (expected + "\n").encode() in record.read_bytes().splitlines(True))
+
+
 def has_full_pass(root, common):
     try:
-        key = output(ROOT / "tools/scripts-key.sh", root)
-        record = common / "selftest" / key
-        if not key or record.is_symlink() or not record.is_file():
-            return False
-        expected = output(sys.executable, "-B", ROOT / "tools/selftest_context.py", key)
-        return bool(expected and (expected + "\n").encode() in record.read_bytes().splitlines(True))
+        return recorded_pass(common, output(ROOT / "tools/scripts-key.sh", root))
     except (OSError, subprocess.CalledProcessError):
         # The first revision can repair a broken input in the base.
         return False
@@ -383,12 +392,20 @@ def verify(base, heads, land):
                 source_checks(segment, common, run=True)
             if len(span) > 1 and local:
                 retry_interrupted(group_runner(segment), segment, common, local)
-            check(span[-1])
+            tip = span[-1]
+            if len(span) > 1 and tip != retry and has_full_pass(copies[tip], common):
+                check_revised_rules(copies[tip])
+                print("Verified tip", heads[tip], flush=True)
+                unchanged(tip)
+            else:
+                check(tip)
             if len(span) == 1:
                 continue
             if stack_groups(segment, common, origin=base, run=True, failed=local, offset=span.start):
                 for index in span[:-1]:
                     unchanged(index)
+                if local and pending.is_file() and pending.read_text() == failed:
+                    pending.unlink(missing_ok=True)
             else:
                 for index in sorted(span[:-1], key=lambda i: i != retry):
                     check(index)
@@ -816,9 +833,7 @@ def full_pass(root, common, previous):
     key = output(ROOT / "tools/scripts-key.sh", root)
     require(key, "Missing script identity")
     if key != previous:
-        expected = output(sys.executable, "-B", ROOT / "tools/selftest_context.py", key)
-        require(expected and expected in (common / "selftest" / key).read_text().splitlines(),
-                "Missing individual stack pass")
+        require(recorded_pass(common, key), "Missing individual stack pass")
     return key
 
 
