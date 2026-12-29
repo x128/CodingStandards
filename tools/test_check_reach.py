@@ -5154,6 +5154,26 @@ class HelperWrites(unittest.TestCase):
                          'shopt -s nullglob', 'shopt -so pipefail', 'echo "shopt -so errexit"'):
                 self.assertEqual(cases(text, 0), cases("", 0))
 
+    def test_line_sensitive_checks_keep_their_source_location(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as work:
+            script = Path(work, "templates/review/lib/selftest.sh")
+            script.parent.mkdir(parents=True)
+            def run(body, fails):
+                script.write_text(body)
+                result = subprocess.run(["bash", str(script)], capture_output=True, timeout=5)
+                self.assertEqual(bool(result.returncode), fails, result.stderr)
+                return ways["cases_of"](work)
+            for guard in ('[ "$LINENO" = 1 ]', '(( LINENO == 1 ))', '[ "${LINENO}" = 1 ]'):
+                body = f"if {guard}; then\n test -s /dev/null || exit 1\nfi\ntrue\n"
+                with self.subTest(guard=guard):
+                    failed = run(body, True)
+                    moved = run("# comment\n" + body, False)
+                    self.assertTrue(list(ways["uncovered_cases"](failed, moved)))
+                    self.assertEqual(failed, run(body + "# comment\n", True))
+            plain = "test -s /dev/null || exit 1\ntrue\n"
+            self.assertEqual(run(plain, True), run("# comment\n" + plain, True))
+
     def test_substring_depends_on_prior_offset_assignment(self):
         import subprocess
         with tempfile.TemporaryDirectory() as work:

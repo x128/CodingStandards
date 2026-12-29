@@ -2937,6 +2937,11 @@ def cases_of(standards, memo=None):
     if memo is not None and program in memo:
         return memo[program]
     context = runpy.run_path(str(Path(__file__).with_name("selftest_context.py")))
+    # LINENO is an implicit arithmetic input. Record the original physical lines
+    # before compact legacy loops are expanded, without pinning ordinary checks.
+    location = re.compile(r"\bLINENO\b")
+    positions = tuple(f"{i} {line.strip()}" for i, line in enumerate(context["shell_lines"](program), 1)
+                      if not line.lstrip().startswith("#") and location.search(line))
     # Only suites predating receipts used echo as a check. A migration back
     # to display-only output within a receipt-enabled suite loses evidence.
     if not re.search(r"(?m)^\s*assertion_passed\s*\(\)", program):
@@ -3021,6 +3026,8 @@ def cases_of(standards, memo=None):
                             for key in possible_helpers(fragment):
                                 pending.update(proofs[key])
             helpers = (roots, tuple(sorted(visible.items())))
+        if positions and location.search(str((command, guards, helpers))):
+            guards += (positions,)
         if helpers or guards:
             command = (guards, helpers, command)
         if number in iterations:
