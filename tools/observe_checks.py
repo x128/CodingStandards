@@ -1,17 +1,41 @@
 """Run a candidate's own entry point, recording callbacks that actually returned."""
 from collections import Counter
+from collections.abc import AsyncIterator, Iterator
+from contextlib import ExitStack
+from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
 import ast
+import inspect
 import json
 import os
 import runpy
 import sys
 import threading
+import subprocess
 import tempfile
 
 
+def synchronous_result(name, result):
+    """Do not advance an iterator to manufacture a missing synchronous call."""
+    if inspect.isawaitable(result) or isinstance(result, (Iterator, AsyncIterator)):
+        if inspect.iscoroutine(result):
+            result.close()
+        sys.exit(f"{name}: deferred result instead of a completed check")
+    return result
+
+
 def preserves_steps(before, after):
+    def suspends(node):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            return False
+        return isinstance(node, (ast.Yield, ast.YieldFrom)) or any(
+            suspends(child) for child in ast.iter_child_nodes(node))
+
+    if not isinstance(after, ast.FunctionDef) or any(map(suspends, after.body)):
+        return False
+
+
     # A fixture already present can make a check pass without its setup.
     # Match each original statement once, in order, allowing extra checks.
     def steps(fn):
@@ -35,7 +59,15 @@ def preserves_steps(before, after):
     return returns(after) == returns(before) and not (source_guards(before) - source_guards(after, before))
 
 
-def source_guards(fn, reference=None):
+def type_builtins(fn):
+    # A local, closure or module binding may run user code with the probe input.
+    code = fn.__code__
+    bound = set(code.co_varnames + code.co_freevars + code.co_cellvars) | fn.__globals__.keys()
+    return {f.__name__ for f in (isinstance, str, bytes, int, float, bool, list, tuple, dict, set)
+            if f.__name__ not in bound and fn.__builtins__.get(f.__name__) is f}
+
+
+def source_guards(fn, reference=None, trusted=frozenset()):
     # A check inside a loop applies separately to every matching file.
     found, prefix = Counter(), []
 
@@ -51,11 +83,15 @@ def source_guards(fn, reference=None):
         return getattr(node, "name", None) in reads or getattr(node, "rest", None) in reads
 
     def walk(node, scope):
-        # Defining deferred code does not execute its assertions.
+        # Never count checks inside deferred code as executed. Its defaults,
+        # decorators and iterable can already run at definition time. Keep
+        # the full expression when it can affect a reference input.
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.GeneratorExp)):
-            if binds(node):
+            affects_input = any(binds(part) or isinstance(part, ast.Name) and part.id in reads
+                                for part in ast.walk(node))
+            if affects_input:
                 prefix.append((scope, ast.dump(node)))
-            return ast.dump(node), False
+            return ast.dump(node), affects_input
         # Source probes can accumulate diagnostics and raise once at the end.
         action = isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
         if isinstance(node, (ast.Assert, ast.Raise)) or action:
@@ -64,10 +100,17 @@ def source_guards(fn, reference=None):
         # Earlier patterns and guards can take files away from a later case.
         # Sibling statements, including extra checks, are not selectors.
         header = (type(node),)
-        # A standalone call can mutate a later assertion's inputs in place.
-        # Include the call in the prefix even when no name is rebound.
-        writes = binds(node) or (action and any(
-            isinstance(part, ast.Name) and part.id in reads for part in ast.walk(node.value)))
+        # Calls inside conditions and other expressions can also mutate
+        # a later check's inputs. Propagate them to their enclosing statement.
+        # Only a plain type test against an unshadowed concrete builtin
+        # can be ignored. Still visit every argument and condition below.
+        pure = (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == "isinstance" and "isinstance" in trusted
+                and not node.keywords and len(node.args) == 2
+                and all(isinstance(arg, ast.Name) for arg in node.args)
+                and node.args[1].id in trusted - {"isinstance"})
+        writes = binds(node) or (isinstance(node, ast.Call) and not pure and any(
+            isinstance(part, ast.Name) and part.id in reads for part in ast.walk(node)))
         for field, value in ast.iter_fields(node):
             for child in value if isinstance(value, list) else (value,):
                 if isinstance(child, ast.AST):
@@ -117,12 +160,65 @@ def verify_file_changes(base, world, work, tree):
                         reference.tree(), world.files(world.git("write-tree")), tree)
 
 
+def require_probe_execution(name, world, target, executed):
+    """A failure before a relevant script ran is not detection of a mutation."""
+    lib = getattr(world, "lib", None)
+    if not lib or not target:
+        sys.exit(f"{name}: missing project probe input")
+    entries = {
+        "common.sh": ("land.sh", "publish.sh", "autotests.sh", "review.sh", "pr-post.sh"),
+        "e2e-gate.sh": ("autotests.sh",),
+        "task-run.sh": ("autotests.sh", "review.sh"),
+    }.get(target, (target,))
+    if not any((Path(lib) / entry).resolve() in executed for entry in entries):
+        sys.exit(f"{name}: failure before running the affected project step")
+
+
+def verify_failure_frames(name, error, script, candidate, base_sources, world=None):
+    """Credit only a failure from the reference workflow, including file probes."""
+    trace = error.__traceback__
+    workflow = []
+    while trace:
+        code = trace.tb_frame.f_code
+        if code.co_filename == script:
+            current = candidate.get(code.co_firstlineno)
+            if code.co_name == "<lambda>":
+                # files_way returns a closure. Verify its complete definition,
+                # not just the line containing the call to whole.
+                current = next((node for node in candidate.values()
+                                if node.name == "files_way" and any(
+                                    isinstance(child, ast.Lambda) and child.lineno == code.co_firstlineno
+                                    for child in ast.walk(node))), None)
+            if current is None or not any(
+                    ref.name == current.name and ast.dump(ref) == ast.dump(current)
+                    for ref in base_sources.values()):
+                sys.exit(f"{name}: changed failure path needs independent verification")
+            workflow.append(code.co_name)
+            if name == "files" and len(workflow) <= 2:
+                values = trace.tb_frame.f_locals
+                if values.get("world") is not world or values.get("beside", ()) != ():
+                    sys.exit("files: changed landing inputs")
+        elif code.co_filename != __file__:
+            sys.exit(f"{name}: failure outside checked scenario")
+        trace = trace.tb_next
+    if name == "files" and workflow[:2] != ["<lambda>", "whole"]:
+        sys.exit("files: failure outside the reference landing")
+
+
 def observe(script, arguments, receipt):
     selected = None
     if "--only" in arguments and "--quick" not in arguments:
         start = arguments.index("--only")
         selected = arguments[start+1::2]
         arguments = arguments[:start]
+    # The parent selects the standards tree, including any injected mutation.
+    # Snapshot it before the candidate can substitute its own entry scripts.
+    root = (Path(arguments[arguments.index("--standards") + 1]) if "--standards" in arguments
+            else Path(__file__).resolve().parents[1])
+    library = root / "templates/review/lib"
+    entries = [library / name for name in ("land.sh", "publish.sh", "autotests.sh", "review.sh", "pr-post.sh")]
+    entries.append(root / "update.sh")
+    scripts = {path.name: path.read_bytes() if path.is_file() else None for path in entries}
     sys.argv = [script, *arguments]
     sys.path[0] = str(Path(script).resolve().parent)
     completed, failures = [], []
@@ -134,13 +230,34 @@ def observe(script, arguments, receipt):
         if event not in ("open", "subprocess.Popen") or not getattr(expected, "active", False):
             return
         if event == "open":
+            if isinstance(args[0], str) and args[1] == "w" and Path(args[0]).name in ("qa.json", "report.md"):
+                expected.reports[len(expected.work)] = Path(args[0]).resolve()
+                expected.work.append(Path(args[0]).name)
             if selected and isinstance(args[0], int) and sys._getframe(1).f_code.co_filename == script:
                 sys.exit("shared descriptor in a selective run")
             if isinstance(args[0], str) and args[0].endswith((".md", ".sh", ".py")) and args[1] in ("r", "rb"):
                 expected.opened.add(os.path.abspath(args[0]))
         elif str(args[0]).endswith(".sh"):
-            expected.ran_script = True
+            launched = Path(args[0])
+            if launched.name in scripts:
+                if not launched.is_absolute() or launched.read_bytes() != scripts.get(launched.name):
+                    sys.exit(f"{launched.name}: not the script from the selected standards")
+            expected.work.append(launched.name)
 
+    # In this disposable process, pair each launch with its actual outcome.
+    original_run = subprocess.run
+    def measured(*args, **kwargs):
+        if not getattr(expected, "active", False):
+            return original_run(*args, **kwargs)
+        index = len(expected.work)
+        done = original_run(*args, **kwargs)
+        if len(expected.work) == index + 1 and expected.work[index].endswith(".sh"):
+            expected.exit_codes[index] = done.returncode
+            if isinstance(done.args, (list, tuple)) and done.args:
+                expected.executed.add(Path(done.args[0]).resolve())
+        return done
+
+    subprocess.run = measured
     sys.addaudithook(activity)
     base = runpy.run_path(str(Path(__file__).with_name("whole-way.py")))
     source_checks = base["SHELL_PROBES"] | base["TEXT_PROBES"]
@@ -164,6 +281,24 @@ def observe(script, arguments, receipt):
                     expected.commands[text, span] -= 1
                     if expected.commands[text, span] < 0:
                         sys.exit(f"{name}: command omitted in {path}")
+
+    def verify_options(accepts):
+        # A true result on a valid script alone cannot distinguish a check
+        # from a constant answer. Challenge each accepted pair once against
+        # an empty script of the same kind without touching the real tree.
+        def checked(script, option):
+            accepted = synchronous_result(option, accepts(script, option))
+            if accepted and getattr(expected, "active", False):
+                pair = (script, option)
+                if pair not in expected.options:
+                    with tempfile.TemporaryDirectory() as folder:
+                        empty = Path(folder, Path(script).name)
+                        empty.touch()
+                        if accepts(str(empty), option):
+                            sys.exit(f"{script}: accepted undeclared option {option}")
+                    expected.options.add(pair)
+            return accepted
+        return checked
 
     def track_commands(generate):
         def spans(text):
@@ -192,12 +327,29 @@ def observe(script, arguments, receipt):
                 if not tree or tree == world.merged_files():
                     raise RuntimeError("no file changes to check")
                 verify_file_changes(base, world, expected.required_files, tree)
+                # Files are a full landing, review and publication. A candidate's
+                # in-memory copy of its tree cannot prove a real merge.
+                expected.active = True
                 try:
-                    execute()
-                except broken:
+                    with ExitStack() as checks:
+                        observe_operations(checks, world)
+                        execute()
+                except broken as error:
+                    if "STANDARDS_PROBE_FD" in os.environ:
+                        require_probe_execution("files", world, os.environ.get("STANDARDS_PROBE_TARGET"),
+                                                expected.executed)
+                        verify_failure_frames("files", error, script, candidate, base_sources, world)
                     expected.outcomes.append("failed")
                     raise
-                base["is_whole"](world, tree)
+                finally:
+                    expected.active = False
+                if expected.operations != ["land", "check_work", "merge"]:
+                    raise RuntimeError("missing file workflow")
+                reference = object.__new__(base["World"])
+                reference.__dict__.update(vars(world))
+                for method in ("git", "files", "merged_files"):
+                    reference.__dict__.pop(method, None)
+                base["is_whole"](reference, tree)
                 expected.outcomes.append("passed")
             return world, check
         return prepare
@@ -216,8 +368,10 @@ def observe(script, arguments, receipt):
                 continue
             call = statement.value
             key = getattr(call.func, "id", None)
-            if key in helpers:
-                steps[key, None] += 1
+            # Include helpers nested in assertions, such as stopped(to_merge(world), ...).
+            for nested in ast.walk(call):
+                if isinstance(nested, ast.Call) and getattr(nested.func, "id", None) in helpers:
+                    steps[nested.func.id, None] += 1
             if key in ("goes", "stopped") and len(call.args) == 2:
                 label = call.args[int(key == "stopped")]
                 if isinstance(label, ast.Constant):
@@ -226,7 +380,11 @@ def observe(script, arguments, receipt):
 
     # A helper call is evidence only when its own required steps ran inside it.
     # A prior assertion in the parent cannot satisfy a second landing.
-    calls = {key for steps in required.values() for key, label in steps if key in helpers}
+    # Conditional and loop calls have no unconditional count. Instrument the
+    # helpers themselves so every invocation must still keep its postconditions.
+    calls = {node.func.id for node in ast.walk(source)
+             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+             and node.func.id in helpers}
 
     def postconditions(name, line, fn):
         definition = candidate.get(getattr(getattr(fn, "__code__", None), "co_firstlineno", None))
@@ -241,7 +399,7 @@ def observe(script, arguments, receipt):
             if not getattr(expected, "active", False):
                 return check(*args, **kwargs)
             prior = expected.asserted.copy()
-            result = check(*args, **kwargs)
+            result = synchronous_result(key, check(*args, **kwargs))
             if steps - (expected.asserted - prior):
                 sys.exit(f"{key}: required helper steps missing")
             postconditions(key, line, check)
@@ -251,7 +409,7 @@ def observe(script, arguments, receipt):
 
     def assertion(key, check):
         def verify(*args, **kwargs):
-            result = check(*args, **kwargs)
+            result = synchronous_result(key, check(*args, **kwargs))
             # An exit code alone is not a verdict. Recheck the asserted outcome
             # with the base version before accepting a successful scenario.
             base[key](*args, **kwargs)
@@ -262,13 +420,75 @@ def observe(script, arguments, receipt):
             return result
         return verify
 
+    def published_tree(remote, branch):
+        # Read the disposable bare repository independently of the candidate's
+        # World methods. A successful command need not have changed anything.
+        return subprocess.check_output(
+            ["git", "--git-dir", remote, "rev-parse", "--verify", f"refs/heads/{branch}^{{tree}}"],
+            text=True, timeout=15).strip()
+
+    def operation(world, name, method):
+        def run(*args, **kwargs):
+            start = len(expected.work)
+            if name == "merge":
+                remote = Path(world.remote).resolve()
+                branch = world.remote_branch.split("/", 1)[1]
+                before = published_tree(remote, branch)
+            result = synchronous_result(name, method(*args, **kwargs))
+            required = {"land": ["land.sh"], "merge": ["publish.sh"],
+                        "check_work": ["autotests.sh", "review.sh", "qa.json", "report.md"]}[name]
+            if name == "check_work" and (world.level in ("pr", "merge") or
+                                         "pr-post.sh" in expected.work[start:]):
+                required.append("pr-post.sh")
+            observed = expected.work[start:]
+            if not observed or observed != required[:len(observed)]:
+                sys.exit(f"{name}: required operation steps missing")
+            status = 0
+            for index, event in enumerate(observed, start):
+                if event.endswith(".sh"):
+                    status = expected.exit_codes.get(index)
+                    if status is None or status and index != start + len(observed) - 1:
+                        sys.exit(f"{name}: unverified step outcome")
+            if status != result[0] or not status and observed != required:
+                sys.exit(f"{name}: result differs from observed steps")
+            reports = [expected.reports[i] for i in range(start, len(expected.work))
+                       if i in expected.reports]
+            if reports:
+                if len({file.parent for file in reports}) != 1:
+                    sys.exit(f"{name}: reports from different runs")
+                for file in reports:
+                    text = file.read_text(encoding="utf-8")
+                    if not text.strip() or (file.suffix == ".json" and not isinstance(json.loads(text), dict)):
+                        sys.exit(f"{name}: incomplete report")
+            if name == "merge" and not status and published_tree(remote, branch) == before:
+                sys.exit("merge: no change in the published tree")
+            expected.operations.append(name)
+            return result
+        return run
+
+    def observe_operations(checks, world):
+        for method in ("land", "check_work", "merge"):
+            action = getattr(world, method, None)
+            if callable(action):
+                checks.enter_context(patch.object(world, method, operation(world, method, action)))
+
+    def verify_project_failure(name, original, fn, error):
+        # A mutation can stop at an early assertion. Requiring all later
+        # steps would reject genuine detections. Check the failing call
+        # chain against the independent reference instead.
+        if original is None:
+            sys.exit(f"{name}: no reference for project failure")
+        postconditions(name, original.__code__.co_firstlineno, fn)
+        verify_failure_frames(name, error, script, candidate, base_sources)
+
     def observed(name, fn):
         def run(*args, **kwargs):
             original = base["WAYS"].get(name)
             if original and name in source_checks:
                 before = base_sources[original.__code__.co_firstlineno]
                 after = candidate.get(fn.__code__.co_firstlineno)
-                if not after or source_guards(before) - source_guards(after, before):
+                if not after or source_guards(before, trusted=type_builtins(original)) - source_guards(
+                        after, before, type_builtins(fn)):
                     sys.exit(f"{name}: required source assertions missing")
             if original and original.__closure__:
                 def bindings(callback):
@@ -276,6 +496,14 @@ def observe(script, arguments, receipt):
                             for k, c in zip(callback.__code__.co_freevars, callback.__closure__ or ())}
                 if bindings(original) != bindings(fn):
                     sys.exit(f"{name}: scenario parameters changed")
+            if name in base["WITH_EVERY_FILE"]:
+                world = args[0]
+                if world is None or getattr(expected, "world", None) is not world:
+                    sys.exit(f"{name}: file preparation missing")
+                required_files = base["every_file"](world)
+                if Counter(required_files) - Counter(expected.files):
+                    raise RuntimeError(f"{name}: missing file cases")
+                verify_file_changes(base, world, required_files, world.tree())
             if name == "files":
                 # Once the full list has failed, let the runner isolate the failing paths.
                 if getattr(expected, "bisecting", False):
@@ -294,11 +522,19 @@ def observe(script, arguments, receipt):
             expected.active = name != "files"
             expected.opened = set()
             expected.commands = Counter()
-            expected.ran_script = False
+            expected.options = set()
+            expected.work = []
+            expected.reports = {}
+            expected.operations = []
+            expected.exit_codes = {}
+            expected.executed = set()
             expected.asserted = Counter()
             try:
-                result = fn(*args, **kwargs)
-            except broken:
+                with ExitStack() as checks:
+                    if expected.active and name not in source_checks and args:
+                        observe_operations(checks, args[0])
+                    result = synchronous_result(name, fn(*args, **kwargs))
+            except broken as error:
                 # A source check may legitimately stop on the first broken script.
                 # It must at least have reached the file changed by this probe.
                 if name in source_checks and "STANDARDS_PROBE_FD" in os.environ:
@@ -319,14 +555,23 @@ def observe(script, arguments, receipt):
                         sys.exit(f"{name}: failure also present without the fault")
                     expected.active = False
                     verify_source(name, world)
+                elif name == "files":
+                    if expected.outcomes != ["failed"]:
+                        raise RuntimeError("failure outside the observed file workflow")
+                elif "STANDARDS_PROBE_FD" in os.environ:
+                    require_probe_execution(name, args[0] if args else None,
+                                            os.environ.get("STANDARDS_PROBE_TARGET"), expected.executed)
+                    verify_project_failure(name, original, fn, error)
                 failures.append(name)
                 raise
             finally:
                 expected.active = False
                 if name == "files":
                     expected.bisecting = False
-                elif not (expected.opened if name in source_checks else expected.ran_script):
-                    sys.exit(f"{name}: no source read or script execution for this check")
+            # A missing-activity diagnostic must never mask a callback exception.
+            if name != "files" and not (expected.opened if name in source_checks else any(
+                    item.endswith(".sh") for item in expected.work)):
+                sys.exit(f"{name}: no source read or script execution for this check")
             if name in source_checks:
                 verify_source(name, args[0] if args else None)
             # Scenario callbacks are synchronous assertions. A deferred computation
@@ -360,6 +605,15 @@ def observe(script, arguments, receipt):
         sys.setprofile(None)
         module = frame.f_globals
         broken = module.get("Broken", ())
+        if "World" in module:
+            # Successful scripts alone do not exercise the failure branches.
+            # Require the actual bound method to retain the base checks too.
+            method = getattr(module["World"], "step", None)
+            code = getattr(method, "__code__", None)
+            previous = base_sources[base["World"].step.__code__.co_firstlineno]
+            current = candidate.get(getattr(code, "co_firstlineno", None))
+            if not current or code.co_filename != script or not preserves_steps(previous, current):
+                sys.exit("project step lost required outcome checks")
         for key in calls.intersection(module):
             module[key] = checked_helper(key, module[key])
         for key in ("goes", "stopped"):
@@ -371,6 +625,8 @@ def observe(script, arguments, receipt):
                 return original(standards, selected, quick)
             module["try_all"] = subset
         module["WAYS"] = {name: observed(name, fn) for name, fn in module["WAYS"].items()}
+        if "accepts_option" in module:
+            module["accepts_option"] = verify_options(module["accepts_option"])
         if "command_spans" in module:
             module["command_spans"] = track_commands(module["command_spans"])
         if "every_file" in module:

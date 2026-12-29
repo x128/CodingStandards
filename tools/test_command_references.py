@@ -13,10 +13,29 @@ class References(unittest.TestCase):
         self.root = Path(tmp.name) / "CodingStandards"
         self.root.mkdir()
         self.guide = self.root / "AGENTS.md"
-        self.world = SimpleNamespace(project=tmp.name)
+        self.world = SimpleNamespace(project=tmp.name, lib=str(self.root / "templates/review/lib"))
         checker = runpy.run_path(str(Path(__file__).with_name("whole-way.py")))
         self.check = checker["texts_name_what_is_there"]
         self.broken = checker["Broken"]
+
+    def test_other_argument_count_does_not_confirm_a_command(self):
+        script = self.root / "allocate.sh"
+        for count, args in [(1, "task"), (2, "task 4")]:
+            self.guide.write_text(f"Run `allocate.sh {args}`.")
+            source = ('case "$#:${1:-}" in\n  1:case|1:task) ;;\n  2:case|2:task) ;;\nesac\n'
+                      'kind="$(lookup task)"\n')
+            script.write_text(source)
+            self.check(self.world)
+            script.write_text(source.replace(f"{count}:task", f"{count}:tasks"))
+            with self.assertRaisesRegex(self.broken, "allocate.sh knows no task"):
+                self.check(self.world)
+
+    def test_partial_dispatch_keeps_other_commands_and_wildcards(self):
+        script = self.root / "allocate.sh"
+        self.guide.write_text("Run `allocate.sh status` and `allocate.sh task 2`.")
+        script.write_text('if [ "$1" = status ]; then exit; fi\n'
+                          'case "$#:${1:-}" in\n  1:task|*:task) ;;\nesac\n')
+        self.check(self.world)
 
     def test_option_in_nested_standard(self):
         self.guide.touch()

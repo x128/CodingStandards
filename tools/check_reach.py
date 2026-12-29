@@ -4,36 +4,280 @@ import builtins
 import copy
 import sys
 import symtable
+import tokenize
 from pathlib import Path
 
 
-def changed_ways(previous, candidate, ways, text_probes=()):
+def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
     """Repeat only isolated scenario bodies and their callers. None means the full second pass."""
     def names(node):
         return {part.id for part in ast.walk(node) if isinstance(part, ast.Name)} | {
             part.attr for part in ast.walk(node) if isinstance(part, ast.Attribute)}
 
+    read_methods = {"read_text", "read_bytes", "open", "read", "readlines", "readline"}
+    # Only the gate manages whole snapshots, receipts and mutation targets.
+    # Scenario reads use a project path or the registered source inspection.
+    # Describe the input of each controller, not an exemption for its body.
+    gate_inputs = {
+        "main": ("Path(options.result)",),
+        "snapshot_key": ("path",), "verified_faults": ("record",), "checked": ("record",),
+        "broken": ("path",), "reference_inputs": ("path", "script"), "shell_inputs": ("path",),
+        "prove": ("target",), "asks_of_user": ("Path(lib, name)",),
+        "same": ("Path(one, name)", "Path(other, name)", "first", "two"),
+        "cases_of": ('Path(standards, "templates/review/lib/selftest.sh")',),
+        "run_candidate": ("receipt",), "run_gate": ("original", "Path(its_check)", "record"),
+    }
+    fixture_paths = {ast.dump(ast.parse(expr, mode="eval").body) for expr in (
+        "Path(world.shown)", "Path(world.project, path)", "Path(world.lib, name)",
+        'Path(world.project, ".review/land.conf")')}
+    text_inputs = {ways[name].__name__ for name in text_probes if name in ways}
+
+    def signature(fn):
+        # Literal output adds no input, unless print is rebound.
+        fn = copy.copy(fn)
+        fn.body = [stmt for stmt in fn.body if not (
+            isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+            and getattr(stmt.value.func, "id", None) == "print"
+            and not stmt.value.keywords
+            and all(isinstance(arg, ast.Constant) for arg in stmt.value.args))]
+        return ast.dump(fn)
+
+    source = Path(__file__).with_name("whole-way.py").read_text(encoding="utf-8")
+    base = {node.name: node for node in ast.parse(source).body
+            if isinstance(node, (ast.FunctionDef, ast.ClassDef))}
+
     def split(path):
-        with open(path, encoding="utf-8") as file:
+        with tokenize.open(path) as file:
+            if file.encoding.lower() not in ("utf-8", "utf-8-sig"):
+                return None
             source = file.read()
         module = ast.parse(source, path)
         if any(isinstance(item, ast.Constant) and item.value == "__main__"
                for statement in module.body if not isinstance(statement, ast.If)
                for item in ast.walk(statement)):
             return None
+        # Certify the complete uses of module paths, not path fragments that
+        # can become input to a different file operation in a surrounding call.
+        # The gate is a distinct invocation, not part of a scenario replay.
+        safe_statements = {
+            ast.dump(ast.parse(statement).body[0])
+            for statement in (
+                'spec = importlib.util.spec_from_file_location(name, path)',
+                'module = importlib.util.module_from_spec(spec)',
+                'add(str(path.lstat().st_mode).encode())',
+                'return (os.fstat(first.fileno()).st_mode == os.fstat(two.fileno()).st_mode'
+                ' and first.read() == two.read())',
+                'HERE = os.path.dirname(os.path.abspath(__file__))',
+                'shutil.copy(os.path.join(HERE, "stand-ins/gh"), bin_folder)',
+                'return runpy.run_path(os.path.join(HERE, "check_workers.py"))',
+                'parser.add_argument("--standards", default=os.path.dirname(HERE))',
+                'context = runpy.run_path(str(Path(__file__).with_name("selftest_context.py")))',
+                'planner = runpy.run_path(str(Path(__file__).with_name("check_reach.py")))',
+                'observer = Path(__file__).with_name("observe_checks.py").resolve()',
+                'return snapshot_key([root, HERE, Path(checker).parent], json.dumps(faults, sort_keys=True))',
+            )}
+        # Module loaders expose file origins and can execute arbitrary code.
+        # Only the gate's explicit fixture loader needs that capability.
+        loaders = {alias.asname or alias.name.split(".")[0] for stmt in module.body
+                   if isinstance(stmt, ast.Import) for alias in stmt.names
+                   if alias.name in {"importlib.util", "runpy"}}
+        for part in module.body:
+            if isinstance(part, ast.FunctionDef) and part.name == "run_gate":
+                continue
+            exempt = set()
+            if isinstance(part, ast.FunctionDef) and part.name == "prove":
+                for arg, value in zip(reversed(part.args.args), reversed(part.args.defaults)):
+                    if arg.arg == "check" and ast.dump(value) == ast.dump(
+                            ast.parse("os.path.abspath(__file__)", mode="eval").body):
+                        exempt.update(ast.walk(value))
+            for node in ast.walk(part):
+                if node in exempt:
+                    continue
+                if isinstance(node, (ast.Assign, ast.Expr, ast.Return)) and ast.dump(node) in safe_statements:
+                    exempt.update(ast.walk(node))
+                elif isinstance(node, ast.Name) and node.id in loaders:
+                    return None
+                elif isinstance(node, ast.Attribute) and node.attr in {
+                        "stat", "lstat", "fstat", "getsize", "getmtime", "getctime", "find_spec"}:
+                    return None
+                elif isinstance(node, ast.Name) and node.id in {"HERE", "__file__"}:
+                    return None
+                elif (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                      and node.value.endswith("whole-way.py")):
+                    return None
+        # Argument converters may open streams. Only the reviewed parser
+        # construction belongs to the command line, never a scenario.
+        parser_modules = {a.asname or a.name for stmt in module.body if isinstance(stmt, ast.Import)
+                          for a in stmt.names if a.name == "argparse"}
+        for part in module.body:
+            refs = {node for node in ast.walk(part) if isinstance(node, ast.Name) and node.id in parser_modules}
+            if not refs:
+                continue
+            if not isinstance(part, ast.FunctionDef) or part.name != "main":
+                return None
+            constructors = {node.func.value for node in ast.walk(part) if isinstance(node, ast.Call)
+                            and isinstance(node.func, ast.Attribute) and node.func.attr == "ArgumentParser"}
+            if refs - constructors or signature(part) != signature(base["main"]):
+                return None
+        # Only known filesystem operations belong to the fixture. Passing the
+        # module itself or reaching process launchers invalidates the proof.
+        os_names = {a.asname or a.name for stmt in module.body if isinstance(stmt, ast.Import)
+                    for a in stmt.names if a.name == "os"}
+        allowed = {"chmod", "environ", "fsencode", "fstat", "getcwd", "listdir", "makedirs",
+                   "path", "readlink", "remove", "rename", "replace", "symlink", "walk"}
+        direct = {node.value for node in ast.walk(module) if isinstance(node, ast.Attribute)
+                  and node.attr in allowed}
+        for node in ast.walk(module):
+            if isinstance(node, ast.Name) and node.id in os_names and node not in direct:
+                return None
+            if isinstance(node, ast.Attribute) and node.attr in {"os", "argv", "orig_argv"}:
+                return None
+        # External commands can read arbitrary files, including the checker.
+        # Only the existing fixture and child launcher own that capability.
+        processes = {a.asname or a.name for stmt in module.body if isinstance(stmt, ast.Import)
+                     for a in stmt.names if a.name == "subprocess"}
+        for part in module.body:
+            if isinstance(part, ast.ImportFrom) and part.module == "subprocess":
+                return None
+            if isinstance(part, ast.FunctionDef) and part.name == "run_candidate":
+                continue
+            if isinstance(part, ast.ClassDef) and part.name == "World":
+                if any(names(member) & processes for member in part.body
+                       if getattr(member, "name", None) not in {"git", "shell", "step", "tree"}):
+                    return None
+            elif names(part) & processes:
+                # A subprocess exception class in a handler cannot launch a
+                # command. Keep every other module reference disqualifying.
+                exceptions = set()
+                for handler in ast.walk(part):
+                    if not isinstance(handler, ast.ExceptHandler):
+                        continue
+                    types = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+                    exceptions.update(t.value for t in types if isinstance(t, ast.Attribute)
+                                      and t.attr == "SubprocessError" and isinstance(t.value, ast.Name))
+                if any((isinstance(n, ast.Name) and n.id in processes and n not in exceptions)
+                       or (isinstance(n, ast.Attribute) and n.attr in processes) for n in ast.walk(part)):
+                    return None
+        # The entry point may dispatch the gate and select a mode. Never assume
+        # an additional read in it is independent of the checker itself.
+        for part in module.body:
+            if isinstance(part, ast.FunctionDef) and part.name == "main":
+                if names(part) & {"read_text", "read_bytes", "readlines", "readline"}:
+                    return None
+        # A scan can reach the source without any module or filename reference.
+        # Only known non-Python patterns and the fixture directories are bounded.
+        scans = {"rglob", "glob", "iterdir", "walk", "scandir", "listdir"}
+        bounded = {ast.dump(ast.parse(expr, mode="eval").body) for expr in (
+            'lib.glob("*.sh")', 'os.listdir(runs)', 'os.listdir(world.lib)', 'os.listdir(lib)',
+            'os.walk(os.path.join(author, folder))', 'os.walk(os.path.join(standards, folder))',
+            'os.walk(root, onerror=failed)')}
+        direct = {node.func for node in ast.walk(module) if isinstance(node, ast.Call)
+                  and isinstance(node.func, ast.Attribute) and node.func.attr in scans
+                  and (ast.dump(node) in bounded or (node.func.attr == "walk"
+                       and getattr(node.func.value, "id", None) == "ast"))}
+        if any(isinstance(node, ast.Attribute) and node.attr in scans and node not in direct
+               for node in ast.walk(module)):
+            return None
+        # Format fields can inspect source positions without an attribute node.
+        if names(module) & {"format", "format_map", "__code__", "__traceback__"}:
+            return None
         # An unchanged case omitted from a partial replay can set up shared
         # process state for the changed case. Inspect both entire modules.
         if names(module) & {"chdir", "fchdir", "putenv", "unsetenv", "umask", "chroot", "dup2"}:
             return None
-        # Path construction rejects integer descriptors. Even an unchanged
-        # callback using builtin open could close another callback's output.
-        for node in ast.walk(module):
-            if isinstance(node, ast.Name) and node.id == "open":
-                return None
-            if isinstance(node, ast.Attribute) and node.attr == "open":
-                if not (isinstance(node.value, ast.Call) and
-                        isinstance(node.value.func, ast.Name) and node.value.func.id == "Path"):
+        # Inspect reads even for identical syntax. A caller constructing
+        # its own path can observe a spelling-only change in the checker.
+        definitions = {fn.name: fn for fn in module.body if isinstance(fn, ast.FunctionDef)}
+        text_helpers = set(text_inputs)
+        for key in text_inputs & definitions.keys():
+            text_helpers.update(names(definitions[key]) & definitions.keys())
+        for part in module.body:
+            key = getattr(part, "name", None)
+            # A local variable named file is not proof of what it reads.
+            # Only a lexical binding to a checked Path.open may supply the stream.
+            reads = set()
+            for block in ast.walk(part):
+                if not isinstance(block, ast.With) or len(block.items) != 1:
+                    continue
+                item = block.items[0]
+                opened = item.context_expr
+                if (getattr(item.optional_vars, "id", None) != "file" or not isinstance(opened, ast.Call)
+                        or getattr(opened.func, "attr", None) != "open"):
+                    continue
+                body = [node for statement in block.body for node in ast.walk(statement)]
+                if any(isinstance(node, ast.Name) and node.id == "file"
+                       and not isinstance(node.ctx, ast.Load) for node in body):
                     return None
+                reads.update(node for node in body if isinstance(node, ast.Attribute)
+                             and getattr(node.value, "id", None) == "file" and node.attr == "read")
+            # A temporary stream can consume a copy through iteration or any
+            # binary reader. Only the receipt writer needs a named stream.
+            writers = set()
+            for block in ast.walk(part):
+                if not isinstance(block, ast.With) or len(block.items) != 1:
+                    continue
+                item = block.items[0]
+                if (ast.unparse(item.context_expr) == "tempfile.NamedTemporaryFile(dir=root, delete=False)"
+                        and getattr(item.optional_vars, "id", None) == "out"
+                        and len(block.body) == 1 and ast.unparse(block.body[0]) == "out.write(identity)"
+                        and all(isinstance(n.ctx, ast.Store) or isinstance(parent, ast.Attribute)
+                                and parent.attr in {"name", "write"}
+                                for parent in ast.walk(part) for n in ast.iter_child_nodes(parent)
+                                if isinstance(n, ast.Name) and n.id == "out")):
+                    writers.add(item.context_expr.func)
+            calls = {node.func: node for node in ast.walk(part) if isinstance(node, ast.Call)}
+            for node in ast.walk(part):
+                if (isinstance(node, ast.Attribute) and getattr(node.value, "id", None) == "tempfile"
+                        and node.attr not in {"TemporaryDirectory", "mkdtemp"} and node not in writers):
+                    return None
+                if isinstance(node, ast.Name) and node.id == "open":
+                    return None
+                if not isinstance(node, ast.Attribute) or node.attr not in read_methods:
+                    continue
+                if node not in calls:
+                    return None
+                path = node.value
+                constructor = isinstance(path, ast.Call) and getattr(path.func, "id", None) == "Path"
+                if node.attr == "open" and not constructor:
+                    return None
+                if node in reads:
+                    continue
+                if any(ast.dump(path) == ast.dump(ast.parse(expr, mode="eval").body)
+                       for expr in gate_inputs.get(key, ())):
+                    continue
+                if ast.dump(path) in fixture_paths:
+                    # A receiver alone proves nothing about who bound its variables
+                    # or the mode of open. Require the reviewed fixture operation.
+                    if key not in base or signature(part) != signature(base[key]):
+                        return None
+                    continue
+                if not constructor or len(path.args) != 1 or path.keywords:
+                    return None
+                arg = getattr(path.args[0], "id", None)
+                if key in text_helpers and arg in {"text", "script", "shared"}:
+                    # A registered reader can be handed an unrelated path by
+                    # another caller, even before the scenario dispatch.
+                    if key not in base or signature(part) != signature(base[key]):
+                        return None
+                    if key not in text_inputs and any(
+                            key in names(caller) and getattr(caller, "name", None) not in text_inputs
+                            for caller in module.body):
+                        return None
+                    continue
+                if key in {"World", "write"} and arg in {"path", "meta"}:
+                    # Check the method binding the path, not the spelling of
+                    # the local variable. Other methods may change independently.
+                    method = next((fn for fn in part.body if isinstance(fn, ast.FunctionDef)
+                                   and node in ast.walk(fn)), None) if key == "World" else part
+                    if method is None or key not in base:
+                        return None
+                    trusted = base[key] if key == "write" else next((
+                        fn for fn in base[key].body if isinstance(fn, ast.FunctionDef)
+                        and fn.name == method.name), None)
+                    if trusted is None or signature(method) != signature(trusted):
+                        return None
+                    continue
+                return None
         # A file descriptor belongs to the entire interpreter. An omitted
         # callback can close or move it even when the changed callback only reads.
         if names(module) & {"close", "closerange", "dup", "fdopen", "lseek", "set_inheritable",
@@ -46,6 +290,13 @@ def changed_ways(previous, candidate, ways, text_probes=()):
         safe = {node.value for node in ast.walk(module) if isinstance(node, ast.Attribute)
                 and isinstance(node.ctx, ast.Load)
                 and node.attr in {"version", "executable", "exit"}}
+        # An identity check neither invokes nor exposes the output stream.
+        safe.update(test.left.value for test in ast.walk(module)
+                    if isinstance(test, ast.Compare) and len(test.ops) == 1
+                    and isinstance(test.ops[0], ast.Is)
+                    and isinstance(test.left, ast.Attribute) and test.left.attr == "stdout"
+                    and isinstance(test.comparators[0], ast.Constant)
+                    and test.comparators[0].value is None)
         safe.update(kw.value.value for call in ast.walk(module) if isinstance(call, ast.Call)
                     and getattr(call.func, "id", None) == "print" for kw in call.keywords
                     if kw.arg == "file" and isinstance(kw.value, ast.Attribute)
@@ -63,8 +314,13 @@ def changed_ways(previous, candidate, ways, text_probes=()):
                for node in ast.walk(module)):
             return None
         scopes = symtable.symtable(source, str(path), "exec").get_children()
+        # A shared history belongs to one run. Never assume a scenario
+        # can mutate it safely or that it can escape into another callback.
+        if any("Snapshot" in names(part) and getattr(part, "name", None) not in
+               {"World", "try_all"} for part in module.body):
+            return None
         methods = {(method.get_lineno(), method.get_name())
-                   for cls in scopes if cls.get_type() == "class" and cls.get_name() == "World"
+                   for cls in scopes if cls.get_type() == "class" and cls.get_name() in {"World", "Snapshot"}
                    for method in cls.get_children() for symbol in method.get_symbols()
                    if symbol.get_name() == "self" and symbol.is_parameter()
                    and not symbol.is_assigned() and not symbol.is_imported()}
@@ -121,9 +377,11 @@ def changed_ways(previous, candidate, ways, text_probes=()):
                 # An omitted callback may change interpreter state through another
                 # module even if the changed callback never imports it. Restrict
                 # partial replay to the checker imports covered by this analysis.
-                known = {"argparse", "ast", "shlex", "concurrent.futures", "hashlib",
+                known = {"argparse", "ast", "shlex", "concurrent.futures", "fnmatch", "hashlib",
                          "importlib.util", "pathlib", "types", "json", "os", "re",
                          "shutil", "runpy", "subprocess", "sys", "tempfile"}
+                if isinstance(node, ast.ImportFrom):
+                    known.update(("threading", "traceback"))
                 modules = ([node.module] if isinstance(node, ast.ImportFrom)
                            else [alias.name for alias in node.names])
                 if node not in module.body or not known.issuperset(modules):
@@ -132,12 +390,15 @@ def changed_ways(previous, candidate, ways, text_probes=()):
                 # writer in an omitted callback. Only known constructors
                 # have a direct binding that the checks below understand.
                 if isinstance(node, ast.ImportFrom):
-                    direct = {("pathlib", "Path"), ("types", "SimpleNamespace")}
+                    direct = {("pathlib", "Path"), ("types", "SimpleNamespace"),
+                              ("threading", "Lock"), ("traceback", "format_exception")}
                     if node.level or any(alias.asname or (node.module, alias.name) not in direct
                                          for alias in node.names):
                         return None
             if isinstance(node, ast.Attribute):
-                if node.attr.startswith("__") or node.attr in {
+                # Frame, traceback and code-object metadata expose line
+                # positions even when compilation gives identical syntax.
+                if node.attr.startswith(("_", "tb_", "co_", "f_")) or node.attr in {
                         "f_globals", "import_module", "getmodule", "_getframe", "currentframe"}:
                     return None
                 if node.attr in {"sys", "modules", "attrgetter", "methodcaller"}:
@@ -195,7 +456,7 @@ def changed_ways(previous, candidate, ways, text_probes=()):
         return None
     changed = {k for k in right if k not in left or ast.dump(left[k]) != ast.dump(right[k])}
     added = after - before
-    if added & (left.keys() | right.keys()) or not changed:
+    if added & (left.keys() | right.keys()) or (not changed and original != current):
         return None
     # A writer can change the behaviour of readers that never call it.
     tables = {key for key, binding in right.items() if isinstance(binding, ast.Assign)}
@@ -204,6 +465,12 @@ def changed_ways(previous, candidate, ways, text_probes=()):
     # and assignments inside expressions. A later constant cannot erase a writer.
     for part in common:
         if isinstance(part, (ast.Assign, ast.AnnAssign)) and isinstance(part.value, ast.Constant):
+            continue
+        # A tuple of literals cannot carry mutable state between scenarios.
+        # Other assignments to the same name still contribute their own bindings.
+        if (isinstance(part, ast.Assign) and len(part.targets) == 1
+                and isinstance(part.targets[0], ast.Name) and isinstance(part.value, ast.Tuple)
+                and all(isinstance(item, ast.Constant) for item in part.value.elts)):
             continue
         scope = symtable.symtable(ast.unparse(part), "<shared>", "exec")
         globals_read.update(item.get_name() for item in scope.get_symbols()
@@ -297,20 +564,44 @@ def changed_ways(previous, candidate, ways, text_probes=()):
     # Scenario objects expose commands with effects outside their own worktree.
     # An indirect reference can escape too. Compare uses in both directions.
     scenarios = {fn.__name__ for fn in ways.values()}
+    # The scheduler loads a neighbouring module. Only the exact calls to its
+    # slot API are independent of module metadata. Any additional read must
+    # remain visible in the dependency graph, even in an unchanged driver.
+    slot_binding = ast.dump(ast.parse('workers = check_workers()').body[0])
+    slot_calls = {ast.dump(ast.parse(expr, mode="eval").body) for expr in (
+        'workers["inherited"]()', 'workers["worker"]()', 'workers["capacity"]()',
+        'check_workers()["inherited"]()')}
+
+    def driver_names(fn):
+        refs = names(fn)
+        if fn.name not in {"try_all", "halved"}:
+            return refs
+        allowed = set()
+        for node in ast.walk(fn):
+            if ((isinstance(node, ast.Assign) and ast.dump(node) == slot_binding)
+                    or (isinstance(node, ast.Call) and ast.dump(node) in slot_calls)):
+                allowed.update(ast.walk(node))
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Name) and node.id in {"workers", "check_workers"} and node not in allowed:
+                return refs | {"__file__"}
+        return refs - {"check_workers"}
+
     # A scenario may depend on the checker as data, including through a
     # module alias, a helper, or a method. Such a read crosses call boundaries.
     for revision in (left, right):
         sources = {"__file__"}
-        dependencies = {key: names(fn) for key, fn in revision.items()}
+        class_inputs = set()
+        dependencies = {key: driver_names(fn) if isinstance(fn, ast.FunctionDef) else names(fn)
+                        for key, fn in revision.items()}
         for part in common:
             if isinstance(part, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                dependencies.setdefault(part.name, set()).update(names(part))
+                dependencies.setdefault(part.name, set()).update(driver_names(part))
             elif isinstance(part, ast.ClassDef):
                 for member in part.body:
                     if isinstance(member, ast.FunctionDef):
                         dependencies.setdefault(member.name, set()).update(names(member))
-                    elif names(member) & {"__file__"}:
-                        return None
+                    else:
+                        class_inputs.update(names(member))
             else:
                 for binding in ast.walk(part):
                     if isinstance(binding, ast.Name) and isinstance(binding.ctx, ast.Store):
@@ -320,8 +611,14 @@ def changed_ways(previous, candidate, ways, text_probes=()):
             if readers <= sources:
                 break
             sources.update(readers)
-        if sources & (scenarios | {"WAYS", "ACTS", "every_file", "files_way"}):
+        if sources & class_inputs:
             return None
+        if sources & (scenarios | {"try_all", "try_way", "WAYS", "ACTS", "every_file", "files_way"}):
+            return None
+
+    # Even spelling edits can affect a callback that reads this file.
+    if not changed:
+        return []
 
     methods = {method.name for cls in common if isinstance(cls, ast.ClassDef)
                for method in cls.body if isinstance(method, ast.FunctionDef)}
@@ -349,11 +646,8 @@ def changed_ways(previous, candidate, ways, text_probes=()):
     # sharing a helper's name or a new caller that can pass it a shared path.
     probes = {ways[name].__name__ for name in text_probes if name in ways}
     readers = set()
-    if effects & scenarios and effects & scenarios <= probes:
-        source = Path(__file__).with_name("whole-way.py").read_text(encoding="utf-8")
-        base = {node.name: node for node in ast.parse(source).body
-                if isinstance(node, (ast.FunctionDef, ast.ClassDef))}
-        chain = set(effects & scenarios)
+    if effects & scenarios & probes:
+        chain = effects & scenarios & probes
         pending = list(chain)
         while pending:
             key = pending.pop()
@@ -364,21 +658,16 @@ def changed_ways(previous, candidate, ways, text_probes=()):
             chain.update(dependencies)
         readers = {key for key in chain if names(base[key]) & {"os", "Path"}}
 
-        def signature(fn):
-            # Literal output adds no input, unless print is rebound.
-            fn = copy.copy(fn)
-            fn.body = [stmt for stmt in fn.body if not (
-                isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
-                and getattr(stmt.value.func, "id", None) == "print"
-                and not stmt.value.keywords
-                and all(isinstance(arg, ast.Constant) for arg in stmt.value.args))]
-            return ast.dump(fn)
-
+        # Selecting a scenario for replay does not by itself prove that
+        # its previous input inventory can identify the candidate's reads.
+        if sharing and "SHARED_ARGUMENTS" in changed:
+            return None
+        required = chain if sharing else readers
         for revision in (left, right):
             definitions = {**revision, **{c.name: c for c in common if isinstance(c, ast.ClassDef)}}
             if "print" in definitions or "print" in imported | globals_read:
                 return None
-            for key in readers | probes | {"World", "try_way"}:
+            for key in required | probes | {"World", "try_way"}:
                 if key not in definitions or key not in base or signature(definitions[key]) != signature(base[key]):
                     return None
             if any(names(revision[key]) & readers for key in effects - readers if key in revision):
@@ -388,6 +677,7 @@ def changed_ways(previous, candidate, ways, text_probes=()):
         "re": {"M", "S", "escape", "findall", "finditer", "fullmatch", "match", "search",
                "split", "sub", "subn"},
         "shlex": {"join", "split"},
+        "fnmatch": {"fnmatchcase"},
         "ast": {"parse", "walk", "dump"} | {name for name, value in vars(ast).items()
                                             if isinstance(value, type) and issubclass(value, ast.AST)},
         "os": {"getcwd"},
@@ -434,12 +724,12 @@ def changed_ways(previous, candidate, ways, text_probes=()):
         return None
     # A name reaching setup, the runner, or a factory cannot be isolated by scenario.
     # Dispatch through a registry or another runner can hide any scenario as a callee.
-    runners = {"main", "try_way", "try_all", "gate", "prove"}
+    runners = {"main", "try_way", "try_all", "gate", "run_gate", "prove"}
     if any(names(fn) & (runners | {"WAYS", "SHELL_PROBES"}) for key, fn in right.items()
            if key not in runners):
         return None
     direct = {fn.__name__ for fn in ways.values() if fn.__name__ in left}
-    if changed & {"main", "try_way", "try_all", "halved", "gate", "prove", "broken"}:
+    if changed & (runners | {"halved", "broken"}):
         return None
     for part in common:
         if isinstance(part, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "WAYS"
