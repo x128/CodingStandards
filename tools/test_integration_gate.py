@@ -107,6 +107,86 @@ esac
                     self.env["HEAD_ID"], str(target), succeeds=succeeds)
         return target
 
+    def tip_fixture(self, edits, *, warm=False, broken=None):
+        source = Path(__file__).resolve().parents[1]
+        lib = Path("templates/review/lib")
+        for path in (lib / "selftest_groups.py", Path("tools/selftest_context.py"),
+                     Path("tools/scripts-key.sh")):
+            shutil.copy2(source / path, self.repo / path)
+        for directory in (".claude", ".githooks"):
+            (self.repo / directory).mkdir()
+            (self.repo / directory / "marker").touch()
+        for path in ("update.sh", "VERSION"):
+            (self.repo / path).touch()
+        suites = ("review", "publish", "setup", "update", "tools")
+        manifest = {s: dict(files=[], exclude=["selftest.sh"]) for s in suites}
+        (self.repo / lib.parent / "selftest-inputs.json").write_text(json.dumps(manifest))
+        script = self.repo / lib / "selftest.sh"
+        launcher = (source / lib / "selftest.sh").read_text().split("# suite: fixtures")[0]
+        body = launcher + "# suite: fixtures\ntrue\n# suite: review\n"
+        for n in range(21):
+            body += f"# part: p{n}\necho p{n} >>'{self.log}'\ntrue # v{n}\n"
+        for suite in suites[1:]:
+            body += f"# suite: {suite}\necho {suite} >>'{self.log}'\n"
+        body += "# suite: finish\ntrue\n"
+        if broken is not None:
+            body = body.replace(f"true # v{broken}\n", "exit 1\n")
+        script.write_text(body)
+        self.commit("group fixture")
+        if warm:
+            self.invoke(str(script))
+            self.log.unlink()
+        self.git("checkout", "-qb", "series")
+        heads = []
+        for n, command in edits:
+            start = body.index(f"# part: p{n}\n")
+            pos = body.index("\n", body.index("echo ", start)) + 1
+            body = body[:pos] + command + body[body.index("\n", pos):]
+            script.write_text(body)
+            self.commit(f"change {len(heads)}")
+            heads.append(self.git("rev-parse", "HEAD"))
+        self.git("checkout", "-q", "main")
+        return heads
+
+    def test_tip_dispatch(self):
+        heads = self.tip_fixture([(n, f"true # change {n}") for n in range(9)])
+        self.invoke("bash", "tools/merge.sh", "--check-stack", *heads)
+        self.assertCountEqual(self.log.read_text().splitlines(),
+                              [f"p{n}" for n in range(1, 9)] +
+                              [f"p{n}" for n in range(21)] + ["publish", "setup", "update", "tools"])
+        self.assertEqual(len([s for s in (self.repo / ".git/selftest").iterdir() if s.is_file()]), 1)
+
+    def test_tip_warm_dispatch(self):
+        heads = self.tip_fixture([(n, f"true # change {n}") for n in range(9)], warm=True)
+        self.invoke("bash", "tools/merge.sh", "--check-stack", *heads)
+        self.assertCountEqual(self.log.read_text().splitlines(), [f"p{n}" for n in range(9)])
+
+    def test_tip_cannot_assume_a_green_base(self):
+        heads = self.tip_fixture([(2, "true # lower"), (1, "true # repair")], broken=1)
+        self.invoke("bash", "tools/merge.sh", "--check-stack", *heads, succeeds=False)
+        self.assertEqual(self.log.read_text().splitlines().count("p1"), 2)
+
+    def test_tip_cannot_hide_a_broken_launcher(self):
+        heads = self.tip_fixture([(1, "true # lower")])
+        self.git("checkout", "-q", "series")
+        script = self.repo / "templates/review/lib/selftest.sh"
+        body = script.read_text()
+        script.write_text(body.replace("#!/bin/bash -p", "#!/bin/bash -p\nexit 1", 1))
+        self.commit("broken launcher")
+        lower = self.git("rev-parse", "HEAD")
+        script.write_text(body)
+        self.commit("repair launcher")
+        upper = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "main")
+        self.invoke("bash", "tools/merge.sh", "--check-stack", lower, upper, succeeds=False)
+        self.assertEqual(len(self.log.read_text().splitlines()), 25)
+
+    def test_tip_masks_failure(self):
+        heads = self.tip_fixture([(2, "exit 1"), (2, "true # fixed")])
+        self.invoke("bash", "tools/merge.sh", "--check-stack", *heads, succeeds=False)
+        self.assertEqual(self.log.read_text().splitlines().count("p2"), 2)
+        self.assertEqual(len(self.log.read_text().splitlines()), 26)
+
     def test_replaced_commit_uses_original_tree(self):
         head = self.env["HEAD_ID"]
         expected = self.git("rev-parse", head + "^{tree}")
@@ -181,6 +261,15 @@ with stack.checkout(Path.cwd().parent, 'trial', sys.argv[1]) as root:
         self.propose("b")
         upper = self.env["HEAD_ID"]
         self.git("checkout", "-q", "main")
+        self.ordered_retry(lower, upper)
+
+    def test_tip_lands_two_steps(self):
+        lower, upper = self.tip_fixture([(1, "true # lower"), (2, "true # upper")])
+        self.git("branch", "-f", "candidate", lower)
+        self.git("branch", "upper", upper)
+        self.ordered_retry(lower, upper, groups=26)
+
+    def ordered_retry(self, lower, upper, groups=0):
         second = self.result.with_name("second")
         second.write_text("second")
         # Task definitions remain fixed when a publication report changes.
@@ -234,13 +323,13 @@ esac
         pause.touch()
         self.env["CHANGE_REPORT"] = str(second)
         self.invoke(*command, succeeds=False)
-        self.assertEqual(self.log.read_text().splitlines(), ["gate", "gate", "publish 1"])
+        self.assertEqual(self.log.read_text().splitlines()[groups:], ["gate", "gate", "publish 1"])
         pause.unlink()
         saved, = (self.repo / ".git").glob("ordered-results-*")
         self.assertEqual(second.read_text().strip(), "changed")
         self.assertEqual((saved / "second.md").read_text(), "second")
         self.invoke(*command[:-1], str(saved / "second.md"))
-        self.assertEqual(self.log.read_text().splitlines(),
+        self.assertEqual(self.log.read_text().splitlines()[groups:],
                          ["gate", "gate", "publish 1", "publish 1", "closed", "publish 2", "closed"])
         self.assertEqual(self.git("--git-dir=" + str(remote), "rev-parse", "main^{tree}"),
                          self.git("rev-parse", upper + "^{tree}"))

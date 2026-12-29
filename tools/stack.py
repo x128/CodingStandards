@@ -3,6 +3,7 @@ import contextlib
 import fcntl
 import functools
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -119,6 +120,79 @@ def receipt(common, previous, head):
     return task
 
 
+def group_runner(roots):
+    """Use only the base runner. Changed execution machinery needs its own full run."""
+    lib = Path("templates/review/lib")
+    runner = lib / "selftest_groups.py"
+    for path in (runner, Path("tools/selftest_context.py"), Path("tools/scripts-key.sh"),
+                 Path("tools/preflight.py"), Path("tools/whole-way.py"),
+                 lib.parent / "selftest-inputs.json"):
+        if not (ROOT / path).is_file():
+            return None
+        original = (ROOT / path).read_bytes()
+        if any((root / path).is_symlink() or not (root / path).is_file()
+               or (root / path).stat().st_mode & 0o111 != (ROOT / path).stat().st_mode & 0o111
+               or (root / path).read_bytes() != original for root in roots):
+            return None
+    script = lib / "selftest.sh"
+    launcher = None
+    for root in (ROOT, *roots):
+        path = root / script
+        if not path.is_file() or path.is_symlink() or not os.access(path, os.X_OK):
+            return None
+        prefix, marker, _ = path.read_bytes().partition(b"\n# suite: fixtures\n")
+        if not marker or (launcher is not None and prefix != launcher):
+            return None
+        launcher = prefix
+    spec = importlib.util.spec_from_file_location("groups", ROOT / runner)
+    groups = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(groups)
+    return groups
+
+
+def inventory(groups, root, environment):
+    groups.ROOT = root
+    keys = {}
+    with tempfile.TemporaryDirectory() as folder:
+        for name in groups.sections(groups.pieces()[1]):
+            worker = Path(folder) / name
+            launcher = groups.prepare(name, worker)
+            keys[name] = groups.fingerprint(worker, launcher, environment)
+    return keys
+
+
+def stack_groups(roots, common, *, run):
+    """Require exact evidence for every step, including inputs inherited from the base."""
+    groups = group_runner(roots)
+    if not groups:
+        return False
+    env = groups.context()
+    cache = common / "selftest/groups"
+    final = inventory(groups, roots[-1], env)
+    if not final or not cache.is_dir():
+        return False
+
+    def passed(name, key):
+        path = cache / f"{name}-{key}"
+        return path.is_file() and not path.is_symlink() and path.read_bytes() == key.encode()
+
+    require(all(passed(name, key) for name, key in final.items()), "Missing tip group evidence")
+    for root in roots[:-1]:
+        keys = inventory(groups, root, env)
+        if keys.keys() != final.keys():
+            return False
+        missing = [name for name in keys if not passed(name, keys[name])]
+        if missing and run:
+            print("Additional checks", root.parent.name, *missing, flush=True)
+            with tempfile.TemporaryDirectory() as tmp:
+                jobs = groups.sections(groups.pieces()[1])
+                order = groups.schedule({n: jobs[n] for n in missing}, cache)
+                require(groups.run_groups(order, min(len(order), os.cpu_count() or 1),
+                                          Path(tmp), cache, env), "Intermediate group failed")
+        require(all(passed(n, keys[n]) for n in keys), "Missing intermediate group evidence")
+    return True
+
+
 def verify(base, heads, land):
     common = (ROOT / output("git", "rev-parse", "--git-common-dir")).resolve()
     steps = [base, *heads]
@@ -133,7 +207,7 @@ def verify(base, heads, land):
         # Each runner checks the actual group contents and environment, even on a warm run.
         pending = common / "stack-pending"
         failed = pending.read_text() if pending.is_file() else ""
-        for index in sorted(range(len(heads)), key=lambda i: str(i) != failed):
+        def check(index):
             head, root = heads[index], copies[index]
             pending.write_text(str(index))
             print("Checking", head, flush=True)
@@ -141,6 +215,12 @@ def verify(base, heads, land):
             require(rev(head + "^{tree}") == output("git", "-C", root, "write-tree")
                     and not output("git", "-C", root, "status", "--porcelain"), "Test changed its checkout")
             pending.unlink(missing_ok=True)
+
+        check(len(heads)-1)
+        if len(heads) > 1:
+            if not stack_groups(copies, common, run=True):
+                for index in sorted(range(len(heads)-1), key=lambda i: str(i) != failed):
+                    check(index)
 
 
 def gate(head, result, expected=None):
@@ -213,10 +293,10 @@ def tip(url, branch):
     return output("git", "ls-remote", "--exit-code", url, "refs/heads/" + branch).split()[0]
 
 
-def land(root, base, head, branch, name, step):
+def land(root, base, head, branch, name, step, upper=""):
     subprocess.run([root / "tools/merge.sh", *step], cwd=root, check=True,
                    env=dict(os.environ, STACK_BASE=base, STACK_HEAD=head,
-                            STACK_BRANCH=branch, STACK_NAME=name))
+                            STACK_BRANCH=branch, STACK_NAME=name, STACK_UPPER=upper))
 
 
 def native_stack(repo, number):
@@ -472,7 +552,27 @@ def recovery_parent(local, current, original, saved):
     return original
 
 
+def check_lower(base, head, upper, work):
+    """Reconstruct evidence at admission without giving the lower tree a whole-suite pass."""
+    common = (ROOT / output("git", "rev-parse", "--git-common-dir")).resolve()
+    require(head == os.environ.get("STACK_HEAD") and base == os.environ.get("STACK_BASE")
+            and base == rev("HEAD") and rev(upper + "^{commit}") == upper, "Stack changed")
+    subprocess.run(["git", "merge-base", "--is-ancestor", head, upper], cwd=ROOT, check=True)
+    require(receipt(common, base, head) != receipt(common, head, upper), "Missing independent comparisons")
+    top = work / "upper"
+    top.mkdir()
+    unpack(upper, top)
+    key = output(ROOT / "tools/scripts-key.sh", top)
+    expected = output(sys.executable, "-B", ROOT / "tools/selftest_context.py", key)
+    require(expected and expected in (common / "selftest" / key).read_text().splitlines(),
+            "Missing tip pass")
+    require(stack_groups([work / "change", top], common, run=False),
+            "No compatible stack evidence")
+
+
 def main(mode, *args):
+    if mode == "--check-lower" and len(args) == 4:
+        return check_lower(*args[:3], Path(args[3]))
     if mode == "--link-stack":
         return link(args)
     base = rev("HEAD")
@@ -480,11 +580,11 @@ def main(mode, *args):
         return gate(*args)
     if mode in ("--gate", "--check-merge") and len(args) == 2:
         return gate(*args)
-    if mode == "--check-stack" and len(args) in (1, 2):
+    if mode == "--check-stack" and args:
         verify(base, [rev(arg + "^{commit}") for arg in args], False)
         return
     require(mode == "--stack" and len(args) == 8,
-            "usage: merge.sh --check-stack rev [rev] | --stack PR SHA ISSUE RESULT PR SHA ISSUE RESULT")
+            "usage: merge.sh --check-stack rev [rev ...] | --stack PR SHA ISSUE RESULT PR SHA ISSUE RESULT")
     p, a, i, f, q, b, j, g = args
     require(all(x.isdecimal() and x == str(int(x)) for x in (p, q, i, j))
             and p != q and i != j and not Path(f).samefile(g)
@@ -565,11 +665,11 @@ def ordered(base, p, a, i, f, q, b, j, g):
         with saved.with_suffix(".lock").open("a") as record:
             fcntl.flock(record, fcntl.LOCK_EX | fcntl.LOCK_NB)
             remember_checks(saved, base, second, checks, tracker)
-            land(ROOT, base, a, branch, first, (p, i, Path(f).resolve()))
+            land(ROOT, base, a, branch, first, (p, i, Path(f).resolve()), b)
             merged = confirmed_squash(url, branch, p, base, a, tip(url, branch))
             next_native(url, branch, q, b, j, g, second, merged, checks, saved)
         return
-    land(ROOT, base, a, branch, first, (p, i, Path(f).resolve()))
+    land(ROOT, base, a, branch, first, (p, i, Path(f).resolve()), b)
     merged = confirmed_squash(url, branch, p, base, a, tip(url, branch))
     if target == first and output("gh", "pr", "view", q, "--json", "baseRefName",
                                   "-q", ".baseRefName") == first:
