@@ -1791,6 +1791,28 @@ def assertion_command(line, lines):
     return "".join(parts)
 
 
+def site_command(lines, number, documents):
+    """A physical assertion can start inside a continued shell substitution."""
+    start = number - 1
+    command = assertion_command(lines[start], iter(lines[start + 1:]))
+    try:
+        shlex.split(command)
+    except ValueError:
+        # A closing quote on this row belongs to an earlier line. Rebuild
+        # only a recorded continuation, never skip an unparseable assertion.
+        while start and lines[start - 1].endswith("\\\n"):
+            start -= 1
+        for first, rows in documents.items():
+            if first <= start < first + len(rows):
+                start = first - 1
+                break
+        if start == number - 1:
+            raise
+        command = assertion_command(lines[start], iter(lines[start + 1:]))
+        shlex.split(command)
+    return command
+
+
 def observed_sites(lines, conditions, preparations, sites, proofs, context, inactive, documents, loop_headers, loop_body, scoped, bindings):
     """Keep the producers of shell values, including conditional writes and aliases."""
 
@@ -2610,7 +2632,7 @@ def observed_sites(lines, conditions, preparations, sites, proofs, context, inac
         return result
 
     for number in sites:
-        command = assertion_command(lines[number - 1], iter(lines[number:]))
+        command = site_command(lines, number, documents)
         guards = conditions.get(number, ())
         if preparations.get(number):
             guards += (preparations[number],)

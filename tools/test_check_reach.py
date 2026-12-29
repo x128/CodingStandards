@@ -5013,6 +5013,17 @@ def worker(stop=None):
 
 
 class ProofInputs(unittest.TestCase):
+    def test_continued_substitution_keeps_the_opening_quote(self):
+        lines = ['v="$(printf \'first\n', 'second\' ' + chr(92) + '\n',
+                 ' input)" && holds "value" test -n "$v"\n', 'holds "other" true\n']
+        rows = {1: [(False, lines[1].rstrip())]}
+        command = ways["site_command"](lines, 3, rows)
+        self.assertIn("first", command)
+        self.assertIn('holds "value"', command)
+        self.assertNotIn("other", command)
+        with self.assertRaises(ValueError):
+            ways["site_command"](lines[2:], 1, {})
+
     def test_pool_metadata_is_not_a_scenario_input_unless_read(self):
         for line, extra in (
                 ('    workers = check_workers()', '    snapshot_key([os.path.dirname(workers["__file__"])])'),
