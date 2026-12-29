@@ -699,15 +699,16 @@ def long_stack(base, args):
     folder.mkdir(parents=True, exist_ok=True)
     state = folder / "chain.json"
 
-    def save():
+    def save(destination=state):
         with tempfile.NamedTemporaryFile("w", dir=folder, delete=False) as tmp:
             json.dump(record, tmp)
-        os.replace(tmp.name, state)
+        os.replace(tmp.name, destination)
 
     with (folder / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         snapshots = [folder / f"{n}.md" for n in range(len(steps))]
-        if not state.exists():
+        pending = folder / "preparing.json"
+        if not state.exists() and (not pending.exists() or all(p.exists() for p in reports)):
             require(len({(p.stat().st_dev, p.stat().st_ino) for p in reports}) == len(steps)
                     and all(p.is_file() and p.read_bytes().strip() for p in reports), "Invalid reports")
             require(tip(url, branch) == base, "Update the base")
@@ -716,24 +717,24 @@ def long_stack(base, args):
             members = native_members(repo, url, stack, branch, base, steps, [None]*len(steps))
             for src, dst in zip(reports, snapshots):
                 dst.write_bytes(src.read_bytes())
-            heads = [row[1] for row in steps]
-            verify(base, heads, True)
-            gate(heads[0], snapshots[0], base)
-            for index in range(1, len(steps)):
-                with tempfile.TemporaryDirectory() as tmp, checkout(Path(tmp), "parent", heads[index-1]) as root:
-                    subprocess.run([sys.executable, "-B", root / "tools/stack.py", "--gate",
-                                    heads[index], snapshots[index]], cwd=root, check=True)
             record = dict(base=base, tracker=tracker, stack=stack, members=members, done=[],
                           sources=list(map(str, reports)),
                           reports=[hashlib.sha256(p.read_bytes()).hexdigest() for p in snapshots])
-            save()
+            save(pending)
         else:
-            record = json.loads(state.read_text())
+            record = json.loads((state if state.exists() else pending).read_text())
             # Only recover a missing original at its recorded path. A replacement
             # or an invalid snapshot must still fail the checks below.
             for index, name in enumerate(record.get("sources", [])):
                 if str(reports[index]) == name and not reports[index].exists():
                     reports[index] = snapshots[index]
+            if not state.exists():
+                # A saved input is not a successful check. Revalidate the chain before retrying.
+                require(record["base"] == base == tip(url, branch), "Update the base")
+                require(record["stack"] == native_stack(repo, steps[0][0]), "Stack changed")
+                require(record["members"] == native_members(repo, url, record["stack"], branch,
+                                                             base, steps, [None]*len(steps)),
+                        "Members changed")
         require(record["tracker"] == tracker, "Unexpected tracker")
 
         def check_reports():
@@ -742,6 +743,17 @@ def long_stack(base, args):
                     f"Reports changed. Original reports in {folder}")
 
         check_reports()
+        if not state.exists():
+            heads = [row[1] for row in steps]
+            verify(base, heads, True)
+            gate(heads[0], snapshots[0], base)
+            for index in range(1, len(steps)):
+                with tempfile.TemporaryDirectory() as tmp, checkout(Path(tmp), "parent", heads[index-1]) as root:
+                    subprocess.run([sys.executable, "-B", root / "tools/stack.py", "--gate",
+                                    heads[index], snapshots[index]], cwd=root, check=True)
+            check_reports()
+            save()
+            pending.unlink(missing_ok=True)
         while len(record["done"]) < len(steps):
             i = len(record["done"])
             parent = (record["done"] or [record["base"]])[-1]
