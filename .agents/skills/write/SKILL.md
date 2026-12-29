@@ -31,8 +31,10 @@ reader decides. It leaves out how the work is organised. This skill is that meth
    - Before explaining a departure, say what following the rule or plan meant for the reader.
    - Give the finding or cost that prompted action. "There were still problems" explains nothing.
    - Claim completion or act on it only when current evidence confirms every requirement in scope.
-     Reuse valid checks. Verify gaps or name them. Label plans. For partial results name what
-     remains and who is working on it or whether it is paused or unstarted.
+     Reuse valid checks. Verify gaps or name them. Label plans. For partial work say what remains
+     and who is working on it or whether it is paused or unstarted. Keep claims within the evidence.
+     A result alone identifies no verifier. Known items need not be the full list. Name relevant
+     gaps.
    - State rules faithfully. Identify extra steps as your proposals and explain why.
 6. **Name each thing as the reader meets it**, by what it does for them, in words they use. One
    thing per sentence. A number comes with what it counts. Two numbers that count related things
