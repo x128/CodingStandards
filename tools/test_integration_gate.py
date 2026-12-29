@@ -137,6 +137,11 @@ esac
             self.invoke(str(script))
             self.log.unlink()
         self.git("checkout", "-qb", "series")
+        return self.write_series(edits)
+
+    def write_series(self, edits):
+        script = self.repo / "templates/review/lib/selftest.sh"
+        body = script.read_text()
         heads = []
         for n, command in edits:
             start = body.index(f"# part: p{n}\n")
@@ -147,6 +152,39 @@ esac
             heads.append(self.git("rev-parse", "HEAD"))
         self.git("checkout", "-q", "main")
         return heads
+
+    def test_tip_rejects_reversed_ancestry(self):
+        heads = self.tip_fixture([(1, "true # lower"), (2, "true # upper")])
+        self.invoke("bash", "tools/merge.sh", "--check-stack", *reversed(heads), succeeds=False)
+        self.assertFalse(self.log.exists())
+
+    def test_tip_rejects_failed_lower_preflight(self):
+        (self.repo / "tools/preflight.py").write_text(
+            "def early(root): return 'reject-this' not in "
+            "(root / 'templates/review/lib/selftest.sh').read_text()\n")
+        heads = self.tip_fixture([(1, "true # reject-this"), (1, "true # repaired")])
+        self.invoke("bash", "tools/merge.sh", "--check-stack", *heads, succeeds=False)
+        self.assertFalse(self.log.exists())
+
+    def test_tip_two_rounds_after_local_repairs(self):
+        faults = {2, 6}
+        edits = [(n, f"true # change {n}") for n in range(9)]
+        broken = [(n, "exit 1" if n in faults else text) for n, text in edits]
+        heads = self.tip_fixture(broken, warm=True)
+        for expected, chain in [(False, heads), (True, None)]:
+            if chain is None:
+                self.git("checkout", "-qb", "repaired")
+                chain = self.write_series(edits)
+            result = subprocess.run(["bash", "tools/merge.sh", "--check-stack", *chain],
+                                    cwd=self.repo, env=self.env, capture_output=True,
+                                    text=True, timeout=180)
+            self.assertEqual(result.returncode == 0, expected, result.stdout + result.stderr)
+            self.assertEqual([line for line in result.stdout.splitlines()
+                              if line.startswith("Checking ")], ["Checking " + chain[-1]])
+            self.assertNotIn("Additional checks", result.stdout)
+            self.assertCountEqual(self.log.read_text().splitlines(),
+                                  [f"p{n}" for n in (faults if expected else range(9))])
+            self.log.unlink()
 
     def test_tip_dispatch(self):
         heads = self.tip_fixture([(n, f"true # change {n}") for n in range(9)])
