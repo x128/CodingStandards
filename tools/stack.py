@@ -563,7 +563,7 @@ def retargeted(url, number, branch, name, old, merged, checks):
     return None
 
 
-def link(numbers):
+def link(numbers, *, checked=None):
     require(len(numbers) >= 2 and len(set(numbers)) == len(numbers)
             and all(n.isascii() and n.isdecimal() and not n.startswith("0") for n in numbers),
             "Give distinct PR numbers from bottom to top")
@@ -579,6 +579,14 @@ def link(numbers):
     expected = [identity(pr) for pr in pulls]
     require(all(pr["state"] == "open" and pr["head"]["repo"]["full_name"] == repo
                 and str(pr["number"]) == n for n, pr in zip(numbers, pulls)), "Expected local open PRs")
+    if checked is not None:
+        project, parent, revision, members = checked
+        require(repo == project and len(members) == len(pulls), "Stack destination changed")
+        for pr, (name, _, head) in zip(pulls, members):
+            require(not pr["draft"] and (pr["base"]["ref"], pr["base"]["sha"]) == (parent, revision)
+                    and (pr["head"]["ref"], pr["head"]["sha"]) == (name, head),
+                    "Checked stack changed before linking")
+            parent, revision = name, head
     branches = [expected[0][1], *(p[2] for p in expected)]
     require(len(set(branches)) == len(branches) and branches[:-1] == [p[1] for p in expected],
             "Each PR must target its predecessor's branch")
@@ -596,6 +604,8 @@ def link(numbers):
         return stack, len(members)
 
     stack, count = membership()
+    if checked is not None:
+        require(count in (0, len(numbers)), "Refusing to extend a different stack")
     if count < len(numbers):
         path = f"stacks/{stack}/add" if stack else "stacks"
         fields = [arg for n in numbers[count:] for arg in ("-F", "pull_requests[]=" + n)]
@@ -603,6 +613,7 @@ def link(numbers):
         stack, count = membership()
         require(stack == created["number"] and count == len(numbers), "Stack not confirmed")
     print(f"https://github.com/{repo}/stack/{stack}")
+    return stack
 
 
 def confirmed_squash(url, branch, number, base, head, current):
@@ -715,10 +726,15 @@ def chain_receipts(common, base, heads):
 
 def native_members(repo, url, stack, branch, base, steps, previous):
     """Match the entire remaining prefix, including host rewrites after a squash."""
-    info = json.loads(output("gh", "api", f"repos/{repo}/stacks/{stack}"))
-    opened = [p for p in info["pull_requests"] if p["state"] == "open"]
-    require(info["number"] == stack and info["open"] and info["base"]["ref"] == branch
-            and len(opened) >= len(steps), "Stack changed or still updating")
+    if stack is None:
+        require(all(native_stack(repo, row[0]) is None for row in steps),
+                "A branch already belongs to a stack")
+        opened = [json.loads(output("gh", "api", f"repos/{repo}/pulls/{row[0]}")) for row in steps]
+    else:
+        info = json.loads(output("gh", "api", f"repos/{repo}/stacks/{stack}"))
+        opened = [p for p in info["pull_requests"] if p["state"] == "open"]
+        require(info["number"] == stack and info["open"] and info["base"]["ref"] == branch
+                and len(opened) >= len(steps), "Stack changed or still updating")
     members = []
     for pr, (number, old, _, _), seen in zip(opened, steps, previous):
         name, head = pr["head"]["ref"], pr["head"]["sha"]
@@ -775,7 +791,6 @@ def long_stack(base, args):
                     and all(p.is_file() and p.read_bytes().strip() for p in reports), "Invalid reports")
             require(tip(url, branch) == base, "Update the base")
             stack = native_stack(repo, steps[0][0])
-            require(stack is not None, "Expected an ordered GitHub stack")
             members = native_members(repo, url, stack, branch, base, steps, [None]*len(steps))
             # Persist the complete input atomically before materializing any report.
             payload = [p.read_bytes() for p in reports]
@@ -793,7 +808,9 @@ def long_stack(base, args):
             if not state.exists():
                 # A saved input is not a successful check. Revalidate the chain before retrying.
                 require(record["base"] == base == tip(url, branch), "Update the base")
-                require(record["stack"] == native_stack(repo, steps[0][0]), "Stack changed")
+                current_stack = native_stack(repo, steps[0][0])
+                require(record["stack"] in (None, current_stack), "Stack changed")
+                record["stack"] = current_stack
                 require(record["members"] == native_members(repo, url, record["stack"], branch,
                                                              base, steps, [None]*len(steps)),
                         "Members changed")
@@ -829,6 +846,14 @@ def long_stack(base, args):
                     subprocess.run([sys.executable, "-B", root / "tools/stack.py", "--gate",
                                     heads[index], snapshots[index]], cwd=root, check=True)
             check_reports()
+            if record["stack"] is None:
+                require(tip(url, branch) == base, "Update the base")
+                record["stack"] = link([row[0] for row in steps],
+                                       checked=(repo, branch, base, record["members"]))
+                require(record["stack"] is not None and
+                        record["members"] == native_members(repo, url, record["stack"], branch,
+                                                            base, steps, record["members"]),
+                        "Cannot confirm the checked chain after linking")
             save()
             pending.unlink(missing_ok=True)
         while len(record["done"]) < len(steps):
@@ -886,7 +911,7 @@ def main(mode, *args):
     if mode == "--stack" and len(args) > 8 and len(args) % 4 == 0:
         return long_stack(base, args)
     require(mode == "--stack" and len(args) == 8,
-            "usage: merge.sh --check-stack rev [rev ...] | --stack PR SHA ISSUE RESULT PR SHA ISSUE RESULT [...] (more than two PRs require a GitHub Stack)")
+            "usage: merge.sh --check-stack rev [rev ...] | --stack PR SHA ISSUE RESULT PR SHA ISSUE RESULT [...] (longer chains link checked predecessor branches into a GitHub Stack)")
     p, a, i, f, q, b, j, g = args
     require(all(x.isdecimal() and x == str(int(x)) for x in (p, q, i, j))
             and p != q and i != j and not Path(f).samefile(g)

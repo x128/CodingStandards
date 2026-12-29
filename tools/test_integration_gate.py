@@ -209,6 +209,12 @@ esac
         self.assertEqual(self.log.read_text().splitlines(), ["repo view", "issue close"])
 
     def test_long_stack_through_merge_command(self):
+        self.land_chain(linked=True)
+
+    def test_long_chain_creates_stack_before_merge(self):
+        self.land_chain(linked=False)
+
+    def land_chain(self, linked):
         heads = self.tip_fixture([(i, f"true # change {i}") for i in range(4)], warm=True)
         self.git("config", "standards.issues", "fixture/issues")
         home = self.repo.parent
@@ -224,7 +230,7 @@ esac
             command.extend([str(i), head, str(i), str(report)])
             base = head
         state = home / "state.json"
-        state.write_text(json.dumps(dict(heads=heads, merged=[], base=self.git("rev-parse", "HEAD"))))
+        state.write_text(json.dumps(dict(heads=heads, linked=linked, merged=[], base=self.git("rev-parse", "HEAD"))))
         (home / "gh").write_text(r"""#!/usr/bin/env python3
 import json, os, subprocess, sys
 from pathlib import Path
@@ -261,6 +267,14 @@ elif args[0]=="pr":
               baseRefName="main" if i<=start else row["base"]["ref"], headRefName=row["head"]["ref"],
               mergeCommit=dict(oid=merged[i]) if i<start else None, isDraft=False,
               isCrossRepository=False, statusCheckRollup=[])))
+elif args[1].endswith("/stacks"):
+    assert not data["linked"] and not merged and args[2:4]==["--method","POST"]
+    assert args[4:]==[arg for n in range(1,len(heads)+1) for arg in ("-F",f"pull_requests[]={n}")]
+    data["linked"] = True
+    state.write_text(json.dumps(data))
+    print('{"number":7}')
+elif "stacks?" in args[1] and not data["linked"]:
+    print("[]")
 elif "stacks?" in args[1]:
     print('[{"number":7,"open":true}]')
 elif args[1].endswith("stacks/7"):
@@ -291,6 +305,7 @@ else:
 """)
         self.invoke(*command, succeeds=False)
         interrupted = json.loads(state.read_text())
+        self.assertTrue(interrupted["linked"])
         self.assertTrue(interrupted["interrupted"])
         self.assertEqual(interrupted["merged"], [])
         self.invoke(*command)

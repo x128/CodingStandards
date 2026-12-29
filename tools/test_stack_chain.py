@@ -71,6 +71,33 @@ class Chain(unittest.TestCase):
         self.assertEqual(report.read_text(), "result "+merged[-1])
         self.calls.append("close"+merged[-1])
 
+    def test_link_plain_chain_only_after_checks_and_recover_missing_reply(self):
+        self.interrupt_at = None
+        created = []
+        def link(numbers, **kwargs):
+            self.assertEqual(self.calls, ["verify"])
+            self.assertEqual(numbers, ["1", "2", "3"])
+            created.append(44)
+            raise OSError("lost response")
+        with patch.object(stack, "native_stack", lambda *_: created[0] if created else None), \
+                patch.object(stack, "link", link):
+            with self.assertRaisesRegex(OSError, "lost response"):
+                stack.main("--stack", *self.args)
+            Path(self.args[3]).unlink()
+            stack.main("--stack", *self.args)
+        self.assertEqual(created, [44])
+        self.assertEqual(self.calls, ["verify", "verify", "land1", "close1",
+                                      "land2", "close2", "land3", "close3"])
+
+    def test_plain_chain_failed_check_creates_no_stack(self):
+        with patch.object(stack, "native_stack", return_value=None), \
+                patch.object(stack, "gate", side_effect=SystemExit("failed gate")), \
+                patch.object(stack, "link") as link:
+            with self.assertRaisesRegex(SystemExit, "failed gate"):
+                stack.main("--stack", *self.args)
+            link.assert_not_called()
+        self.assertEqual(self.calls, ["verify"])
+
     def test_resume_after_each_merge(self):
         for n in "123":
             self.interrupt_at = n
@@ -178,6 +205,32 @@ class Chain(unittest.TestCase):
         with patch.object(stack, "native_members", moved), self.assertRaisesRegex(SystemExit, "Original revision"):
             stack.main("--stack", *self.args)
         self.assertEqual(self.calls, ["verify"])
+
+
+class Link(unittest.TestCase):
+    def test_changed_heads_parents_and_partial_membership_never_post(self):
+        import json
+        members = [[f"b{i}", True, f"head{i}"] for i in range(1, 4)]
+        checked = ("fixture/repo", "b0", "head0", members)
+        for change in ("head", "parent", "partial", "draft", "fork"):
+            with self.subTest(change=change):
+                def pr(i):
+                    return dict(number=i, state="open", draft=change == "draft" and i == 2,
+                                head=dict(ref=f"b{i}", sha="new" if change=="head" and i==2 else f"head{i}",
+                                          repo=dict(full_name="other/repo" if change=="fork" else "fixture/repo")),
+                                base=dict(ref=f"b{i-1}", sha="new" if change=="parent" and i==2 else f"head{i-1}"))
+                def output(*args):
+                    self.assertNotIn("POST", args)
+                    if args[1]=="repo":
+                        return "fixture/repo"
+                    path = args[2]
+                    if "pulls/" in path:
+                        return json.dumps(pr(int(path.split("/")[-1])))
+                    if "stacks?" in path:
+                        return '[{"number":7,"open":true}]' if change=="partial" else "[]"
+                    return json.dumps(dict(open=True, pull_requests=[pr(1),pr(2)]))
+                with patch.object(stack, "output", output), self.assertRaises(SystemExit):
+                    stack.link(["1","2","3"], checked=checked)
 
 
 class Admission(unittest.TestCase):
