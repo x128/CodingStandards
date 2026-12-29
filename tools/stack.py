@@ -127,8 +127,7 @@ def group_runner(roots):
     lib = Path("templates/review/lib")
     runner = lib / "selftest_groups.py"
     for path in (runner, Path("tools/selftest_context.py"), Path("tools/scripts-key.sh"),
-                 Path("tools/preflight.py"), Path("tools/whole-way.py"),
-                 lib.parent / "selftest-inputs.json"):
+                 Path("tools/preflight.py"), Path("tools/whole-way.py")):
         if not (ROOT / path).is_file():
             return None
         original = (ROOT / path).read_bytes()
@@ -175,6 +174,8 @@ def check_ranges(roots):
 
 
 def inventory(groups, root, environment):
+    # The base runner validates each revision's declarations and fingerprints
+    # the files actually supplied. A manifest is data, never imported code.
     groups.ROOT = root
     keys = {}
     with tempfile.TemporaryDirectory() as folder:
@@ -237,7 +238,11 @@ def confirmed_inputs(groups, common, environment, origin):
         unpack(origin, root)
         if group_runner([root]) is None or not has_full_pass(root, common):
             return {}
-        return inventory(groups, root, environment)
+        try:
+            return inventory(groups, root, environment)
+        except (OSError, ValueError):
+            # A changed declaration can repair invalid inputs in the base.
+            return {}
 
 
 def stack_groups(roots, common, *, origin, run, failed="", offset=0):

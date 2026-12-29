@@ -602,6 +602,40 @@ else:
                           if line.startswith("Checking ")],
                          ["Checking " + heads[i] for i in (1, 2, 4)])
 
+    def test_inherited_manifest_uses_one_tip(self):
+        self.tip_fixture([])
+        self.git("checkout", "-q", "series")
+        manifest = self.repo / "templates/review/selftest-inputs.json"
+        suites = json.loads(manifest.read_text())
+        suites["update"]["files"] = ["VERSION"]
+        manifest.write_text(json.dumps(suites))
+        heads = self.write_series([(n, f"true # change {n}") for n in range(3)])
+        result = subprocess.run(["bash", "tools/merge.sh", "--check-stack", *heads],
+                                cwd=self.repo, env=self.env, capture_output=True,
+                                text=True, timeout=180, check=True)
+        self.assertEqual([line for line in result.stdout.splitlines()
+                          if line.startswith("Checking ")], ["Checking " + heads[-1]])
+        self.assertEqual(self.log.read_text().splitlines().count("update"), 1)
+
+    def test_manifest_cannot_hide_a_missing_input(self):
+        self.tip_fixture([])
+        self.git("checkout", "-q", "series")
+        lib = self.repo / "templates/review/lib"
+        script = lib / "selftest.sh"
+        check = 'test -f "$LIB_DIR/../../../VERSION" || exit 1'
+        script.write_text(script.read_text().replace("# suite: tools", check + "\n# suite: tools"))
+        self.commit("requires a declared input")
+        first = self.git("rev-parse", "HEAD")
+        manifest = lib.parent / "selftest-inputs.json"
+        suites = json.loads(manifest.read_text())
+        suites["update"]["files"] = ["VERSION"]
+        manifest.write_text(json.dumps(suites))
+        self.commit("provide the missing input")
+        last = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "main")
+        self.invoke("bash", "tools/merge.sh", "--check-stack", first, last, succeeds=False)
+        self.assertEqual(self.log.read_text().splitlines().count("update"), 2)
+
     def test_tip_masks_failure_across_files(self):
         self.tip_fixture([])
         manifest = self.repo / "templates/review/selftest-inputs.json"
