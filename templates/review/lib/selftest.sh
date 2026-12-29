@@ -136,11 +136,11 @@ jq -Rs --slurpfile reply "$ASKED_ANSWER" '
     | {asked: [$items | to_entries[] |
         if .value == "the order" then .key as $id | $reply[0].asked[0] | .thing = $id
         else {thing: .key, state: "done", where: "src/answer.kt:1"} end]}
-  else
+  elif contains("Criteria: ") then
     (split("Criteria: ") | last | fromjson | keys) as $ids
     | $reply[0] | .asked += [$ids[] | {thing: ., state: "done", where: "src/answer.kt:1"}]
     | .inventory = [.asked[].thing]
-  end'
+  else $reply[0] end'
 EOF
 export OVERFIT_CMD='sh "$(dirname "$ASKED_ANSWER")/asked.sh"'
 asked_is() {
@@ -10315,6 +10315,14 @@ def ordinary_reader(prompt, schema, *args, **kwargs):
 review.__globals__["model"] = ordinary_reader
 assert len(review([ordinary], "+small", ["gate passed"])) == 6
 assert len(calls) == 2
+single = json.dumps(dict(id="T", title="Change the title", category="feature", scope=["src"],
+                         affects=["TC-1"], exit_criteria=[]))
+def single_reader(prompt, schema, *args, **kwargs):
+    assert "gate passed" in prompt and "Change the title" in prompt and "TC-1" in prompt
+    assert schema == gate["SCHEMA"]
+    return {"asked": [{"thing": "title", "state": "missing", "where": "src"}]}
+review.__globals__["model"] = single_reader
+assert review([single], "+small", ["gate passed"])[0]["state"] == "missing"
 review.__globals__["model"] = incomplete
 for count in (1, 38):
     extra = [f"also do {i}" for i in range(count)]

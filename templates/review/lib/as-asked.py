@@ -127,6 +127,20 @@ def only_criteria(parts):
     return True
 
 
+def single_request(parts):
+    """A small title-only request has no list to reconcile with a second reader."""
+    if len(parts) != 1:
+        return False
+    try:
+        task = json.loads(parts[0])
+    except ValueError:
+        return False
+    fields = {"id", "title", "category", "scope", "affects", "exit_criteria"}
+    return (isinstance(task, dict) and not set(task) - fields
+            and not task.get("exit_criteria") and isinstance(task.get("title"), str)
+            and len(passages_of(task["title"])) == 1)
+
+
 def short_targets(parts, known):
     """Cover the ordinary task fields explicitly in the same bounded call."""
     targets = list(known)
@@ -162,6 +176,8 @@ def review(parts, diff, evidence=()):
         known.extend(passages_of(criterion))
     if len(known) <= BATCH and len(task.encode()) + len(diff.encode()) < LIMIT - 5000:
         prompt = ASK.format(task=task, change=diff)
+        if single_request(parts):
+            return ask(prompt)["asked"]
         short = short_targets(parts, known) if known else []
         if short and len(short) <= BATCH:
             # Position distinguishes repeated criteria and survives paraphrasing.
