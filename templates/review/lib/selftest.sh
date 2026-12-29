@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
 #
 # selftest.sh — runs autotests.sh, review.sh, land.sh and publish.sh end to end on throwaway
 # repositories, with the reviewer, the maintainer and gh replaced by fixed
@@ -19,6 +19,11 @@
 # Usage: CodingStandards/templates/review/lib/selftest.sh
 # Exit:  0 — every case behaved; 1 — at least one did not (each is printed)
 
+# Ignore shell startup files in the launcher and in the copy it starts.
+unset BASH_ENV ENV TAR_OPTIONS CDPATH
+# This offline copy belongs to the launcher's checkout, even when called from a Git hook.
+for variable in "${!GIT_@}"; do unset "$variable"; done
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1
 set -uo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
@@ -50,22 +55,29 @@ if [ "${SELFTEST_RUN:-}" != "$$" ] || [ "${SELFTEST_COPY:-}" != "$STANDARDS" ] \
   }
   SELFTEST_COPY="$(cd "$(mktemp -d)" && pwd -P)" \
     || { echo "setup failed: no temporary folder"; exit 1; }
-  ( cd "$STANDARDS" || exit 1
+  if ! ( cd "$STANDARDS" || exit 1
     if git rev-parse --show-toplevel >/dev/null 2>&1; then
-      git ls-files -co --exclude-standard -z
+      # Only the project's ignore rules define the untracked inputs of this copy.
+      git ls-files -co --exclude-per-directory=.gitignore -z
     else
-      find . -type f -not -path './.git/*' -print0
-    fi | tar cf - --null -T - 2>/dev/null ) | tar xf - -C "$SELFTEST_COPY" 2>/dev/null
-  [ -f "$SELFTEST_COPY/templates/review/lib/selftest.sh" ] || {
+      find . \( -type f -o -type l \) -not -path './.git/*' -print0
+    fi | python3 -B tools/selftest_context.py --copy "$SELFTEST_COPY" ) ||
+     [ ! -f "$SELFTEST_COPY/templates/review/lib/selftest.sh" ]; then
     rm -rf "$SELFTEST_COPY"
     echo "setup failed: no copy of $STANDARDS to test"
     exit 1
-  }
+  fi
   SELFTEST_RUN="$$"
   # Where a whole pass over these scripts is kept, for tools/merge.sh.
-  SELFTEST_PASS="$(cd "$STANDARDS" && cd "$(git rev-parse --git-common-dir 2>/dev/null)" && pwd)" \
-    && SELFTEST_PASS="$SELFTEST_PASS/selftest/$("$SELFTEST_COPY/tools/scripts-key.sh" \
-      "$SELFTEST_COPY")" || SELFTEST_PASS=""
+  SELFTEST_PASS=""
+  if common="$(cd "$STANDARDS" && cd "$(git rev-parse --git-common-dir 2>/dev/null)" && pwd)"; then
+    key="$("$SELFTEST_COPY/tools/scripts-key.sh" "$SELFTEST_COPY")" && [ -n "$key" ] || {
+      rm -rf "$SELFTEST_COPY"
+      echo "setup failed: cannot identify the self-test inputs" >&2
+      exit 1
+    }
+    SELFTEST_PASS="$common/selftest/$key"
+  fi
   export SELFTEST_COPY SELFTEST_LOCK SELFTEST_RUN SELFTEST_PASS
   exec bash "$SELFTEST_COPY/templates/review/lib/selftest.sh" "$@"
 fi
@@ -88,7 +100,6 @@ stop_groups() {
 trap stop_groups HUP INT TERM
 wait "$worker" || exit 1
 trap - HUP INT TERM
-[ -z "${SELFTEST_PASS:-}" ] || { mkdir -p "${SELFTEST_PASS%/*}" && : >"$SELFTEST_PASS"; }
 echo "all cases behaved"
 exit 0
 
@@ -192,7 +203,7 @@ mkdir -p "$(dirname "$report")"
 [ -z "${E2E_TOUCH:-}" ] || printf 'touched\n' >>"$E2E_TOUCH"
 [ -z "${E2E_STAMPS:-}" ] || echo "$1 start $$" >>"$E2E_STAMPS"
 if [ -n "${E2E_WAIT_LOG:-}" ]; then
-  until grep -q 'android: waiting' "$E2E_WAIT_LOG" 2>/dev/null; do
+  until grep -Fq '── android: waiting — held by .review/runs/' "$E2E_WAIT_LOG" 2>/dev/null; do
     [ "$SECONDS" -lt 60 ] || exit 1
     sleep 0.1
   done
@@ -1771,6 +1782,15 @@ hold_by_another() {
       >"$holds/android.lock/holder" \
     || fail_setup "a hold of another copy"
 }
+# Hold until the test ends the process. A busy host can take minutes between checks.
+start_holder() {
+  python3 -c 'import os, time
+parent = os.getppid()
+while parent > 1 and os.getppid() == parent:
+    time.sleep(2)' &
+  holder_pid=$!
+  hold_by_another 600 "$holder_pid"
+}
 held_start() {
   local copy="$1" log="$2"
   shift 2
@@ -1831,9 +1851,7 @@ else
   FAILURES=$((FAILURES + 1))
 fi
 rm -f "$WORK/reviewer-ran"
-sleep 300 &
-holder_pid=$!
-hold_by_another 600 "$holder_pid"
+start_holder
 printf 'E2E_WAIT=1\nE2E_TRIES=1\n' >>.review/land.conf
 held_review "$repository" "$WORK/run.log" --again
 check "a platform still busy after E2E_WAIT is the environment's" 75 \
@@ -1973,11 +1991,11 @@ wait "$gone_pid"
 hold_by_another -5 "$gone_pid"
 rm -f "$WORK/reviewer-ran" "$WORK/reading"
 : >"$WORK/stamps"
-PATH="$WORK/until-jq:$PATH" E2E_SLEEP=3 E2E_STAMPS="$WORK/stamps" \
-  held_start "$copy" "$WORK/second.log" --again
+PATH="$WORK/until-jq:$PATH" E2E_WAIT_LOG="$WORK/second.log" E2E_STAMPS="$WORK/stamps" \
+  gate_start "$copy" "$WORK/second.log"
 second_pid="$held_pid"
 arrives "$WORK/reading" || fail_setup "the slow run did not read the hold"
-E2E_SLEEP=3 E2E_STAMPS="$WORK/stamps" held_review "$repository" "$WORK/first.log" --again
+E2E_WAIT_LOG="$WORK/second.log" E2E_STAMPS="$WORK/stamps" gate_wait "$repository" "$WORK/first.log"
 first_exit=$?
 wait "$second_pid"
 second_exit=$?
@@ -2177,7 +2195,9 @@ held_until() { jq -r '.until' "$holds/$1.lock/holder" 2>/dev/null; }
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
 rm -f "$WORK/reviewer-ran"
 : >"$WORK/stamps"
-E2E_SLEEP=3 E2E_STAMPS="$WORK/stamps" held_start "$repository" "$WORK/run.log" --again
+: >"$WORK/device-take.log"
+: >"$WORK/run.log"
+E2E_WAIT_LOG="$WORK/device-take.log" E2E_STAMPS="$WORK/stamps" gate_start "$repository" "$WORK/run.log"
 stamped "android start" || fail_setup "the tests of the run a check waits for did not start"
 device "$repository" "$WORK/device-take.log" take android
 take_exit=$?
@@ -2204,17 +2224,22 @@ held_review "$repository" "$WORK/run.log" --again
 check "while a check of another copy holds the platform a run waits" 75 \
   "android: busy — held by a check by hand of " $? "$WORK/run.log"
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nE2E_WAIT=60\n' >.review/land.conf
-held_start "$repository" "$WORK/run.log" --again
-tenths=0
-until grep -q "waiting — held by a check by hand of " "$WORK/run.log" 2>/dev/null; do
-  tenths=$((tenths + 1))
-  [ "$tenths" -lt 300 ] || break
-  sleep 0.1
-done
+waits_in() {
+  local deadline=$((SECONDS + 300))
+  until grep -Fq "android: waiting — held by ${3:-.review/runs/elsewhere of /elsewhere/project} since " "$1" 2>/dev/null; do
+    kill -0 "$2" 2>/dev/null && [ "$SECONDS" -lt "$deadline" ] || return 1
+    sleep 0.1
+  done
+}
+: >"$WORK/run.log"
+gate_start "$repository" "$WORK/run.log"
+observed=no
+waits_in "$WORK/run.log" "$held_pid" "a check by hand of $copy" && observed=yes
 device "$copy" "$WORK/device-release.log" release android
 release_exit=$?
 wait "$held_pid"
 check "its release lets the run go" 0 "── e2e: pass on android" $? "$WORK/run.log"
+holds "the contender saw the manual holder before release" test "$observed" = yes
 check "device.sh release gives the platform back" 0 "── android: given back" "$release_exit" \
   "$WORK/device-release.log"
 device "$repository" "$WORK/device-take.log" take ios android
@@ -2302,9 +2327,7 @@ else
   sed 's/^/      /' "$WORK/device-release.log"
   FAILURES=$((FAILURES + 1))
 fi
-sleep 300 &
-holder_pid=$!
-hold_by_another 600 "$holder_pid"
+start_holder
 cp "$WORK/device.log" "$WORK/device.log.before"
 device "$repository" "$WORK/device-off.log" off android android emulator-5554
 check "off refuses while another holds the platform" 1 \
@@ -2351,22 +2374,16 @@ rm -rf "$holds/ios.lock" "$holds/android.lock"
 # A take that still waits is ended by a release of its own copy: the process the take recorded.
 # The take of another copy that waits for the same platform goes on, and so does the holder.
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nE2E_WAIT=120\n' >.review/land.conf
-sleep 300 &
-holder_pid=$!
-hold_by_another 600 "$holder_pid"
-waits_in() {
-  local tenths=0
-  until grep -q "android: waiting — held by" "$1" 2>/dev/null; do
-    tenths=$((tenths + 1))
-    [ "$tenths" -lt 300 ] || return 1
-    sleep 0.1
-  done
+start_holder
+start_take() {
+  : >"$2" || fail_setup "the waiting log of a take"
+  device "$1" "$2" take android &
 }
-device "$repository" "$WORK/device-take.log" take android &
+start_take "$repository" "$WORK/device-take.log"
 take_pid=$!
-device "$copy" "$WORK/device-take-copy.log" take android &
+start_take "$copy" "$WORK/device-take-copy.log"
 other_take_pid=$!
-waits_in "$WORK/device-take.log" && waits_in "$WORK/device-take-copy.log" \
+waits_in "$WORK/device-take.log" "$take_pid" && waits_in "$WORK/device-take-copy.log" "$other_take_pid" \
   || fail_setup "the takes that wait for a held platform"
 device "$repository" "$WORK/device-release.log" release android
 check "device.sh release ends the take of its copy that still waits" 0 \
@@ -2391,9 +2408,9 @@ none_waits() { ! ls "$holds"/android.waiting.* >/dev/null 2>&1; }
 holds "no record of a waiting take is left" none_waits
 # Where a check of this copy holds the platform, its release gives the hold back and ends no
 # take: a take of the same copy that still waits, a tester after the first, gets the platform.
-device "$repository" "$WORK/device-take.log" take android &
+start_take "$repository" "$WORK/device-take.log"
 take_pid=$!
-waits_in "$WORK/device-take.log" || fail_setup "the take of a second tester that waits"
+waits_in "$WORK/device-take.log" "$take_pid" || fail_setup "the take of a second tester that waits"
 jq -n --arg root "$repository" '{pid: 1, pid_started: "", root: $root, who: "a check by hand",
     kind: "agent", since: (now | floor), until: ((now | floor) + 600)}' \
   >"$holds/android.lock/holder.new" \
@@ -2461,9 +2478,7 @@ check "and switches a device off with no hold" 0 "── android: switched off e
   "$WORK/device-off.log"
 rm -f "$WORK/device.log.before" "$WORK/reviewer-ran"
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
-sleep 300 &
-holder_pid=$!
-hold_by_another 600 "$holder_pid"
+start_holder
 rm -rf "$copy/app"
 mkdir -p "$copy/app/App.xcodeproj" && \
   printf 'SDKROOT = iphoneos;\nproductType = "com.apple.product-type.application";\n' \
@@ -7139,16 +7154,45 @@ published_project origin
 printf 'skipped\n' >"$GH_STATE/checks"
 merged_change "skipped checks do not stop a merge" 0 "merged T-001"
 
+polling_publish() {
+  local name="$1" expected_exit="$2" expected_line="$3"; shift 3
+  set -- "$LIB_DIR/publish.sh" --task-file .review/task.json "$@"
+  # Limit real time too, even if a defect removes sleep from the polling loop.
+  local BASH_ENV="$WORK/poll-clock"
+  export BASH_ENV
+  set -- python3 -c 'import os, signal, sys; signal.alarm(300); os.execv(sys.argv[1], sys.argv[1:])' "$@"
+  "$@" >"$WORK/publish.log" 2>&1
+  check "$name" "$expected_exit" "$expected_line" $? "$WORK/publish.log"
+}
+
+# The stand-in advances on each query. Advance time on each sleep too, so a
+# loaded test host cannot spend the whole polling budget reading the first reply.
+cat >"$WORK/poll-clock" <<'CLOCK'
+unset BASH_ENV SECONDS
+SECONDS=0
+sleep() {
+  case "$1" in ''|0|*[!0-9]*) exit 98 ;; esac
+  SECONDS=$((SECONDS + $1))
+  printf '%s\n' "$SECONDS" >>"$GH_STATE/polls"
+}
+CLOCK
+
 published_project origin
 printf 'none\npending\n' >"$GH_STATE/checks"
-merged_change "checks still pending after CHECKS_WAIT stop the merge" 5 \
-  "checks are pending" CHECKS_WAIT=3
+reviewed_pull_request merge CHECKS_WAIT=3
+polling_publish "checks still pending after CHECKS_WAIT stop the merge" 5 \
+  "checks are pending" --merge
 holds "a merge never beats the checks to it" not gh_called "pr merge"
+holds "polling stops at the deadline" gh_count_is "pr checks" 3
+holds "the retries used the configured budget" awk 'NR > 1 && last >= 3 { exit 1 }
+  { last = $1 } END { if (last < 3) exit 1 }' "$GH_STATE/polls"
 
 published_project origin
 printf 'none\npending\npassed\n' >"$GH_STATE/checks"
-merged_change "checks that appear and finish within CHECKS_WAIT merge in one run" 0 \
-  "merged T-001" CHECKS_WAIT=5
+reviewed_pull_request merge CHECKS_WAIT=5
+polling_publish "checks that appear and finish within CHECKS_WAIT merge in one run" 0 \
+  "merged T-001" --merge
+holds "it waited through both states" gh_count_is "pr checks" 3
 
 published_project origin
 printf 'none\nnone\npassed\n' >"$GH_STATE/checks"
@@ -7156,7 +7200,7 @@ printf 'THRESHOLD=major\nASK_AFTER_RUNS=100\nLANDING=merge\n' >.review/land.conf
 pr_work
 step "the landing of the work" "$WORK/land.log" "$LIB_DIR/land.sh" --task-file .review/task.json
 pr_review_quietly && qa_checked
-publish "a land.conf with no CHECKS_WAIT still gives checks time to appear" 0 "merged T-001" \
+polling_publish "a land.conf with no CHECKS_WAIT still gives checks time to appear" 0 "merged T-001" \
   --merge
 holds "it asked until they did" gh_count_is "pr checks" 3
 
@@ -7542,8 +7586,9 @@ publish "a repository with no checks is still told from one that cannot be read"
 
 published_project origin
 printf 'unread\npassed\n' >"$GH_STATE/checks"
-merged_change "checks that could not be read at first are asked for again within CHECKS_WAIT" 0 \
-  "merged T-001" CHECKS_WAIT=5
+reviewed_pull_request merge CHECKS_WAIT=5
+polling_publish "checks that could not be read at first are asked for again within CHECKS_WAIT" 0 \
+  "merged T-001" --merge
 holds "it asked until gh answered" gh_count_is "pr checks" 2
 
 # ---- the end of a merge ----------------------------------------------------
@@ -9990,7 +10035,7 @@ update "a revision the origin does not hold is not carried" 1 "the head of its o
 # suite: tools
 # A cached pass must come from a complete worker with the same inputs.
 python3 -B - "$LIB_DIR" "$WORK" <<'CACHE' || fail_setup "self-test group recovery"
-import sys, contextlib, io
+import sys, contextlib, io, json
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import selftest_groups as groups
@@ -9998,22 +10043,41 @@ import selftest_groups as groups
 parent = Path(sys.argv[2]) / "recovery"
 groups.ROOT = parent / "source"
 (groups.ROOT / groups.LIB).mkdir(parents=True)
+table = {name: dict(files=[], exclude=[]) for name in groups.GROUPS}
+(groups.ROOT / "templates/review/selftest-inputs.json").write_text(json.dumps(table))
 cache = parent / "records"
 cache.mkdir()
-count = parent / "starts"
+def started():
+    return sorted(p.parent.parent.name for p in parent.glob("*/review-work/started"))
 def attempt(number, command):
     sections = "".join("# suite: " + name + "\ntrue\n" for name in groups.GROUPS)
     (groups.ROOT / groups.SCRIPT).write_text(
-        f'# suite: fixtures\necho run >>"{count}"\n{command}\n{sections}# suite: finish\ntrue\n')
+        f'# suite: fixtures\necho run >started\n{command}\n{sections}# suite: finish\ntrue\n')
     with contextlib.redirect_stdout(io.StringIO()):
         return groups.run("review", parent / str(number), cache, "fixture")
 
 assert attempt(1, "true") and attempt(2, "true")
-assert count.read_text() == "run\n"
+assert started() == ["1"]
 (groups.ROOT / groups.LIB / "common.sh").touch()
-assert attempt(3, "true") and count.read_text() == "run\n" * 2
+assert attempt(3, "true") and started() == ["1", "3"]
 assert not attempt(4, "exit 0") and not attempt(5, "exit 0")
-assert count.read_text() == "run\n" * 4
+assert started() == ["1", "3", "4", "5"]
+
+# With one worker a busy peer must not delay an independent group.
+from unittest.mock import patch
+seen = []
+def fixture(group, root):
+    root.mkdir(parents=True)
+    (root / "run-group").write_text('echo ' + group + ' >>../order\necho passed >"$1/finished"\n')
+    return ""
+def lock_once(file, flags):
+    seen.append(Path(file.name).name.split("-")[0])
+    if len(seen) == 1:
+        raise BlockingIOError
+with patch.object(groups, "prepare", fixture), patch.object(groups.fcntl, "flock", lock_once):
+    assert groups.run_groups(["busy", "ready"], 1, parent / "shared", cache, "fixture")
+assert seen == ["busy", "ready", "busy"]
+assert (parent / "shared/order").read_text().splitlines() == ["ready", "busy"]
 CACHE
 # --- what notices that the work goes wrong, and where it is filed ---------------------------
 lib="$LIB_DIR"
@@ -10123,7 +10187,9 @@ issue o/private PRIVATE "A title" none.md
 check "an empty body is not sent" 1 "empty or not there" $? issue.log
 
 guard="$lib/../../../.claude/hooks/by-self-improve.sh"
-if [ -x "$guard" ]; then
+if [ ! -f "$guard" ] || [ ! -x "$guard" ]; then
+  fail_setup "missing or non-executable guard: $guard"
+else
   guarded() { # guarded <the call's input> [<agent>]
     jq -n --argjson input "$1" --arg agent "${2:-}" --arg at "${AT:-}" '{tool_input: $input, agent_id: $agent, cwd: $at,
       transcript_path: "session.jsonl"}' | GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=standards.issues \
@@ -10191,14 +10257,15 @@ if [ -x "$guard" ]; then
   # merge.sh in a checkout of the base branch, with a GitHub that knows one pull request.
   base_copy="$PWD/base-copy"
   ( git init -q --bare merged.git && git clone -q merged.git base-copy 2>/dev/null && cd base-copy \
-    && git checkout -q -b master && mkdir -p tools templates/review/lib .claude \
-    && cp "$lib/../../../tools/merge.sh" "$lib/../../../tools/scripts-key.sh" tools/ \
+    && git checkout -q -b master && mkdir -p tools templates/review/lib .claude .githooks && touch .githooks/probe VERSION \
+    && ln -s missing templates/stale \
+    && cp "$lib/../../../tools/"{merge.sh,scripts-key.sh,stack.py,preflight.py,selftest_context.py} tools/ \
     && printf 'import os, sys\nsys.exit(os.path.exists(os.environ["GH_DOES"] + "/uneven"))\n' \
       >tools/whole-way.py \
     && printf '#!/bin/sh\necho "$@" >"$GH_DOES/closed"\n' >templates/review/lib/standards-issue.sh \
     && chmod +x templates/review/lib/standards-issue.sh && touch update.sh .claude/x && git add -A \
     && git -c user.name=t -c user.email=t@t commit -qm base && git push -q origin master \
-    && git checkout -q -b change && echo 1 >templates/new && git add -A \
+    && git checkout -q -b change && unlink templates/stale && echo 1 >templates/new && git add -A \
     && git -c user.name=t -c user.email=t@t commit -qm change && git push -q origin change \
     && git checkout -q master ) >/dev/null 2>&1 || fail_setup "base-copy"
   mkdir -p gh-does gh-merge; echo done >result.md
@@ -10206,14 +10273,26 @@ if [ -x "$guard" ]; then
 #!/usr/bin/env bash
 case "$*" in
   *headRefOid*) printf '%s\tmaster\n' "$(git rev-parse origin/change)" ;;
+  "pr view change --json url -q .url"|"pr view "*/pull/5" --json url -q .url")
+    echo "$(git remote get-url origin)/pull/5" ;;
+  *nameWithOwner*) echo example/project ;;
   "repo view"*) git remote get-url origin ;;
+  "api repos/example/project/pulls/5")
+    printf '{"number":5,"head":{"sha":"%s"},"base":{"ref":"master","sha":"%s"},"state":"open","draft":false,"merged":false}\n' \
+      "$(git rev-parse origin/change)" "$(git rev-parse origin/master)" ;;
+  "api repos/example/project/stacks?pull_request=5") echo '[]' ;;
   "pr merge"*) echo "$@" >"$GH_DOES/merged" ;;
-  *mergeCommit*) git rev-parse origin/change ;;
+  *mergeCommit*)
+    # An unrelated commit reached the base while this standalone PR was merging.
+    commit() { git --git-dir=../merged.git -c user.name=t -c user.email=t@t commit-tree "$@"; }
+    parent="$(commit 'master^{tree}' -p master -m intervening)" || exit 1
+    commit 'change^{tree}' -p "$parent" -m merged ;;
+
 esac
 EOF
   chmod +x gh-merge/gh
   merges() {
-    GH_DOES="$PWD/gh-does" PATH="$PWD/gh-merge:$PATH" "$base_copy/tools/merge.sh" 5 7 result.md \
+    GH_DOES="$PWD/gh-does" PATH="$PWD/gh-merge:$PATH" "$base_copy/tools/merge.sh" "${1:-5}" 7 result.md \
       >merge.log 2>&1
   }
   kept_for() { # kept_for unseen|selftest: the pass of the change as it is
@@ -10225,9 +10304,36 @@ EOF
   }
   merges
   check "nothing is merged that the unseen cases did not pass" 1 "unseen.py" $? merge.log
+  merges change
+  check "the branch reaches the same checks" 1 "unseen.py" $? merge.log
+  merges "$(git -C "$base_copy" remote get-url origin)/pull/5"
+  check "the PR URL reaches the same checks" 1 "unseen.py" $? merge.log
   kept_for unseen; merges
   check "nor whose scripts did not pass this test" 1 "selftest.sh" $? merge.log
   kept_for selftest; touch gh-does/uneven; merges
+  check "an unqualified pass is insufficient" 1 "selftest.sh" $? merge.log
+  record_pass() {
+    local key
+    key="$("$base_copy/tools/scripts-key.sh" gh-tree)" || return 1
+    PATH="$PWD/gh-merge:$PATH" python3 -B "$base_copy/tools/selftest_context.py" "$key" \
+      >>"$base_copy/.git/selftest/$key"
+  }
+  EVAL_FALLBACK="${EVAL_FALLBACK:-}-other" record_pass; merges
+  check "another environment cannot stand in for this one" 1 "selftest.sh" $? merge.log
+  EVAL_PROVIDER="" CODEX_THREAD_ID="" record_pass
+  EVAL_PROVIDER="" CODEX_THREAD_ID=first merges
+  check "implicit skill discovery needs its own pass" 1 "selftest.sh" $? merge.log
+  EVAL_PROVIDER="" CODEX_THREAD_ID=first record_pass
+  EVAL_PROVIDER="" CODEX_THREAD_ID=second merges
+  check "changing only the session keeps the pass" 1 "whole-way.py" $? merge.log
+  EVAL_PROVIDER=claude CODEX_THREAD_ID=first merges
+  check "explicit providers need their own pass" 1 "selftest.sh" $? merge.log
+  EVAL_PROVIDER=claude CODEX_THREAD_ID=first record_pass
+  EVAL_PROVIDER=claude CODEX_THREAD_ID="" merges
+  check "explicit providers ignore the session" 1 "whole-way.py" $? merge.log
+  EVAL_PROVIDER="" CODEX_THREAD_ID="" merges
+  check "the first environment still has its pass" 1 "whole-way.py" $? merge.log
+  record_pass; merges
   check "nor whose steps do not agree" 1 "whole-way.py" $? merge.log
   rm gh-does/uneven; echo "# weaker" >>"$base_copy/tools/whole-way.py"; merges
   check "nor by checks that are not those of the base branch" 1 "are not those of" $? merge.log
@@ -10241,6 +10347,159 @@ EOF
     && git checkout -q master ) >/dev/null 2>&1
   merges
   check "and a change made after it passes anew" 1 "unseen.py" $? merge.log
+  PYTHONPATH="$base_copy/tools" python3 -B - <<'PYTHON' || fail_setup "stack merge"
+import json, subprocess, tempfile
+from pathlib import Path
+from unittest.mock import patch
+import stack
+
+for case in ("success", "failed", "lost", "below", "changed", "moved", "conflict", "foreign", "concurrent",
+             "queued", "queued-late", "queued-moved", "queued-timeout"):
+    with tempfile.TemporaryDirectory() as folder:
+        pr = dict(number=5, state="open", merged=False, draft=False, base=dict(ref="main", sha="b"),
+                  head=dict(sha="h", repo=dict(full_name="a/b")))
+        writes, reads = [], []
+        def read(*args):
+            if args[0] == "git":
+                return folder
+            path = args[2].split("/")[-1]
+            if path == "5":
+                if writes and case.startswith("queued"):
+                    reads.append(1)
+                    if case == "queued-moved":
+                        pr["head"]["sha"] = "other"
+                    elif len(reads) >= 3 and case != "queued-timeout":
+                        pr["merged"] = True
+                return json.dumps(pr)
+            if path.startswith("stacks?"):
+                return '[{"open":true,"number":6}]'
+            if path == "6":
+                rows = [pr]
+                if case == "below":
+                    rows.insert(0, dict(number=4, state="open"))
+                if case == "changed":
+                    pr["head"]["sha"] = "other"
+                snapshot = json.dumps(dict(open=True, base=pr["base"], pull_requests=rows))
+                if case == "moved":
+                    pr["base"]["ref"] = "elsewhere"
+                return snapshot
+            assert path == "ticket" and writes
+            if case == "queued-late":
+                return json.dumps(dict(status="enqueued"))
+            pr["merged"] = case in ("success", "conflict", "concurrent")
+            return json.dumps(dict(status="merged" if pr["merged"] else "failed"))
+        def send(args, **kw):
+            assert args[2].endswith("/merge-async") and "sha=h" in args and "bypass_rules=false" in args
+            writes.append(args)
+            if case in ("queued", "queued-timeout", "queued-moved"):
+                return subprocess.CompletedProcess(args, 0, '{"status":"enqueued"}')
+            if case == "lost":
+                pr["merged"] = True
+                raise OSError
+            pending = dict(status="pending", details=dict(uuid="ticket", expected_head_sha="h"))
+            if case in ("conflict", "foreign"):
+                pending["details"].update(merge_method="squash", bypass_rules=case == "foreign",
+                                          merge_action="default")
+                return subprocess.CompletedProcess(args, 1, json.dumps(pending), "gh: error (HTTP 409)")
+            if case == "concurrent":
+                try:
+                    stack.merge_pr("5", "h", "b", "a/b", "main")
+                except SystemExit as error:
+                    assert "Another process" in str(error)
+                else:
+                    raise AssertionError("second submitter admitted")
+            return subprocess.CompletedProcess(args, 0, json.dumps(pending))
+        with patch.object(stack, "output", read), patch.object(subprocess, "run", send), \
+                patch.object(stack.time, "sleep"):
+            try:
+                stack.merge_pr("5", "h", "b", "a/b", "main")
+            except SystemExit:
+                assert case in ("failed", "below", "changed", "moved", "foreign", "queued-moved", "queued-timeout")
+            else:
+                assert case in ("success", "lost", "conflict", "concurrent", "queued", "queued-late") and pr["merged"]
+            if case == "queued-timeout":
+                assert not pr["merged"]
+                case = "queued"
+                reads.clear()
+                stack.merge_pr("5", "h", "b", "a/b", "main")
+                assert pr["merged"]
+            assert len(writes) == int(case not in ("below", "changed", "moved"))
+
+# Later steps may wait above the pair, but none may be inserted between them.
+for memberships, sequence in (((7, 7), [1, 2, 3]), ((7, 7), [1, 3, 2]), ((7, 8), [1, 2])):
+    steps = [dict(number=n, state="open", head=dict(ref=str(n), sha=str(n)),
+                  base=dict(ref=str(n-1), sha=str(n-1))) for n in sequence]
+    data = dict(number=7, open=True, base=dict(ref="0"), pull_requests=steps)
+    with patch.object(stack, "native_stack", side_effect=memberships), \
+            patch.object(stack, "output", return_value=json.dumps(data)):
+        expected = memberships == (7, 7) and sequence[:2] == [1, 2]
+        try:
+            pair = stack.native_pair("a/b", "0", "0", ("1", "1", "1"), ("2", "2", "2"))
+        except SystemExit:
+            assert not expected
+        else:
+            assert expected and pair == 7
+
+# A late result must identify the checked head and its exact squash.
+for state, parents, same in (("MERGED", "base", True), ("OPEN", "base", True),
+                             ("MERGED", "base extra", True), ("MERGED", "base", False)):
+    answer = dict(state=state, headRefOid="reviewed", baseRefName="main",
+                  mergeCommit={"oid": "merged"})
+    with patch.object(stack, "output", side_effect=[json.dumps(answer), parents]), \
+            patch.object(subprocess, "run"), \
+            patch.object(stack, "tree", side_effect=["tree", "tree" if same else "changed"]):
+        expected = state == "MERGED" and parents == "base" and same
+        try:
+            result = stack.confirmed_squash("remote", "main", "5", "base", "reviewed", "merged")
+        except SystemExit:
+            assert not expected
+        else:
+            assert expected and result == "merged"
+
+# Reopening the checkout after a fast-forward must retain the pre-merge parent.
+with tempfile.TemporaryDirectory() as tmp:
+    saved = Path(tmp) / "continuation"
+    for seen in (False, True, True):
+        stack.remember_checks(saved, "base", "upper", seen, "tracker")
+    for args in (("base", "upper", False, "tracker"), ("other", "upper", True, "tracker"),
+                 ("base", "renamed", True, "tracker"), ("base", "upper", True, "other")):
+        try:
+            stack.remember_checks(saved, *args)
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError("lost checks or changed inputs accepted")
+    assert json.loads(saved.read_text()) == ["base", "upper", True, "tracker"]
+    for local in ("base", "first"):
+        assert stack.recovery_parent(local, "first", "base", saved) == "base"
+    saved.with_suffix(".joined").write_text(json.dumps(["first", "joined"]))
+    for local in ("base", "first", "second"):
+        assert stack.recovery_parent(local, "second", "base", saved) == "base"
+    try:
+        stack.recovery_parent("unrelated", "second", "base", saved)
+    except SystemExit:
+        pass
+    else:
+        raise AssertionError("unrelated local checkout accepted")
+
+def rebased(*args):
+    if args[0] == "gh":
+        return '{"headRefOid":"new","baseRefName":"main"}'
+    assert args == ("git", "merge-base", "merged", "new")
+    return ancestor
+
+with patch.object(stack, "output", rebased), \
+        patch.object(subprocess, "run"), patch.object(stack, "rev", return_value="middle"), \
+        patch.object(stack, "pull", return_value=("branch", True)), patch.object(stack, "tree") as tree:
+    for ancestor, same in (("merged", True), ("merged", False), ("unrelated", True)):
+        tree.side_effect = ["reviewed", "reviewed" if same else "other"]
+        try:
+            new = stack.retargeted("remote", "6", "main", "branch", "old", "merged", True)
+        except SystemExit:
+            assert not same or ancestor != "merged"
+        else:
+            assert same and ancestor == "merged" and new == "new"
+PYTHON
   holds "cases that stay wrong, a gain of none and a broken neighbour fail" python3 -c "
 import sys; sys.path.insert(0, '$lib/../../../tools/evals'); from unseen import judge
 one = lambda *c: [(n, b == '1', a == '1') for n, (b, a) in zip(
@@ -10248,6 +10507,8 @@ one = lambda *c: [(n, b == '1', a == '1') for n, (b, a) in zip(
 assert not judge(one('01', '01', '00', '11', '11')) and not judge(one('01', '11', '00', '00', '11'))
 assert judge(one('01', '00', '00', '11', '11')) and judge(one('11', '11', '00', '11', '11'))
 assert judge(one('01', '01', '01', '10', '11'))
+assert 'cause-1' in judge(one('10', '01', '11', '11', '11'), True)
+assert 'cause-2' in judge(one('01', '10', '01', '11', '11'))
 assert not judge(one('00', '11', '00', '11', '11'), True) and judge(one('10', '11', '00', '11', '11'), True)"
   holds "a case shown on the base alone is what the change broke, one shown on neither is replaced" \
     python3 -c "

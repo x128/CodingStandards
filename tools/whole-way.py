@@ -26,6 +26,8 @@ Usage: tools/whole-way.py [--only <way>] [--full] [--quick] [--standards <folder
 Exit: 0 all hold; 1 one does not
 """
 import argparse
+import ast
+import shlex
 import concurrent.futures
 import importlib.util
 import json
@@ -35,6 +37,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # The places where the scripts may turn to the user. More of them is the owner's decision, and goes
@@ -60,6 +64,24 @@ TRACKER = "# App — Task Tracker\n\n## App\n\n### T-001: The work\n- **Status**
 
 class Broken(Exception):
     """A way that did not go as it must."""
+
+
+class Snapshot:
+    """One immutable input per try_all. Only the completed bare history is copied to workers."""
+
+    def __init__(self, source, folder):
+        self.source, self.folder = source, folder
+        self.lock = threading.Lock()
+        self.history = None
+
+    def copy_to(self, world):
+        with self.lock:
+            if self.history is None:
+                root = tempfile.mkdtemp(dir=self.folder)
+                self.history = world.build_history(self.source, root)
+            origin, world.old, world.new = self.history
+        world.origin = os.path.join(world.root, "s.git")
+        shutil.copytree(origin, world.origin, symlinks=True)
 
 
 class World:
@@ -129,19 +151,25 @@ class World:
             write(offline, "")
 
     def make_standards(self, standards):
+        if isinstance(standards, Snapshot):
+            standards.copy_to(self)
+        else:
+            self.origin, self.old, self.new = self.build_history(standards, self.root)
+
+    def build_history(self, standards, root):
         """Two revisions: each template has one line less in the first, so an update carries all."""
-        author, self.origin = os.path.join(self.root, "author"), os.path.join(self.root, "s.git")
+        author, origin = os.path.join(root, "author"), os.path.join(root, "s.git")
         shutil.copytree(standards, author, symlinks=True,
                         ignore=shutil.ignore_patterns(".git", "__pycache__"))
         self.git("init", "-q", cwd=author)
         self.git("add", "-Af", cwd=author)
         self.git("commit", "-qm", "now", cwd=author)
         now = self.git("rev-parse", "HEAD", cwd=author)
-        self.templates = []
+        templates = []
         for folder in ("templates/review/project", "templates/agents"):
             for top, _, names in os.walk(os.path.join(author, folder)):
-                self.templates += [os.path.join(top, name) for name in names]
-        for path in self.templates:
+                templates += [os.path.join(top, name) for name in names]
+        for path in templates:
             with open(path, encoding="utf-8") as file:
                 lines = file.read().split("\n")
             places = [at for at, line in enumerate(lines)
@@ -156,9 +184,12 @@ class World:
         before = self.git("rev-parse", "HEAD^{tree}", cwd=author)
         first = self.git("commit-tree", before, "-m", "before", cwd=author)
         second = self.git("commit-tree", now + "^{tree}", "-p", first, "-m", "now", cwd=author)
-        self.git("init", "-q", "--bare", self.origin, cwd=self.root)
-        self.git("push", "-q", self.origin, second + ":refs/heads/main", cwd=author)
-        self.old, self.new = first, second
+        self.git("init", "-q", "--bare", origin, cwd=root)
+        # Only the disposable receiver must stay still once the push returns.
+        # Neither the source configuration nor the workers' copies are modified.
+        self.git("push", "-q", "--receive-pack=git -c receive.autogc=false receive-pack",
+                 origin, second + ":refs/heads/main", cwd=author)
+        return origin, first, second
 
     def make_project(self):
         os.makedirs(self.project)
@@ -453,6 +484,25 @@ def files_way(standards, root, work):
     return world, lambda: whole(world)
 
 
+def collect(tries, report=False):
+    """Keep every result, even if a sibling crashed during setup."""
+    found, errors = [], []
+    for done in concurrent.futures.as_completed(tries) if report else tries:
+        try:
+            result = done.result()
+        except Exception as error:
+            # An incomplete run cannot count as detecting a seeded fault.
+            errors.append(f"{tries[done]}: {type(error).__name__}: {error}\n{traceback.format_exc()}")
+            continue
+        if report:
+            print(f"{'ok  ' if not result else 'FAIL'}  {tries[done]}", flush=True)
+        found.extend(result)
+    if errors:
+        errors.extend(f"{name}: {reason}\n{log}" for name, reason, log in found)
+        raise RuntimeError("\n".join(errors))
+    return found
+
+
 def halved(standards, folder, work, quick=False):
     """Which of these files a way cannot take: all at once, then by halves."""
     root = tempfile.mkdtemp(dir=folder)
@@ -469,7 +519,7 @@ def halved(standards, folder, work, quick=False):
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
             halves = [pool.submit(halved, standards, folder, half)
                       for half in (work[:middle], work[middle:])]
-        found = [fault for half in halves for fault in half.result()]
+        found = collect(dict(zip(halves, ("left", "right"))))
         return found or [(f"{len(work)} files together", str(broken), world.log)]
 
 
@@ -668,6 +718,8 @@ SETTINGS = {
     "CHECKS_WAIT": "1", "ASK_AFTER_RUNS": "50", "FULL_REVIEW_AFTER": "1", "MIN_FREE_GB": "1",
     "E2E_PATHS": '"src/*"', "WHOLE_SET_AFTER": "1", "AREA_ESTIMATE": "careful", "AREA_SECOND": "yes",
     "E2E_LOCK": "off", "E2E_WAIT": "60", "E2E_TIMEOUT": "60", "E2E_TRIES": "1",
+    "E2E_IOS_TARGETED": "yes", "E2E_IOS_MODEL": '"com.apple.CoreSimulator.SimDeviceType.iPhone-15"',
+    "E2E_IOS_RUNTIME": '"com.apple.CoreSimulator.SimRuntime.iOS-17-0"',
     "DEVICE_LOCK_DIR": "", "ADVANCE": "auto", "ADVANCE_CATEGORIES": '"feature"',
     "RISK_PATHS": '"src/*"', "CONFIRM_AFTER": "1", "LANDING": "merge",
 }
@@ -681,8 +733,12 @@ def set_otherwise(world, landing):
         raise Broken("settings no way tries: " + ", ".join(untried))
     world.git("branch", "-m", "main", "trunk")
     world.git("remote", "rename", "origin", "upstream")
-    world.settings(**{**SETTINGS, "LANDING": landing,
-                      "DEVICE_LOCK_DIR": os.path.join(world.root, "devices")})
+    expected = {**SETTINGS, "LANDING": landing, "DEVICE_LOCK_DIR": os.path.join(world.root, "devices")}
+    world.settings(**expected)
+    with open(os.path.join(world.project, ".review/land.conf"), encoding="utf-8") as file:
+        written = dict(re.findall(r"(?m)^([A-Z][A-Z0-9_]*)=(.*)$", file.read()))
+    if missing := sorted(key for key, value in expected.items() if written.get(key) != value):
+        raise Broken("alternate settings were not written: " + ", ".join(missing))
     world.put("PLAN.md", "# Plan\n")
     world.put(".review/review-policy.md", "# Policy\n")
     world.git("add", "-A")
@@ -780,12 +836,163 @@ def one_source_of_names(world):
             raise Broken(f"{name} asks git for the names of changed files itself: {found[0]}")
 
 
+def python_options(tree):
+    """The Python commands declare options with argparse or check argv directly."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "add_argument":
+            for arg in node.args:
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    yield arg.value
+        if (isinstance(node, ast.For) and isinstance(node.target, ast.Tuple)
+                and isinstance(node.iter, (ast.List, ast.Tuple))):
+            # Some parsers build "--" + name from a table of names and defaults.
+            for call in ast.walk(node):
+                if not (isinstance(call, ast.Call) and getattr(call.func, "attr", "") == "add_argument"):
+                    continue
+                for arg in call.args:
+                    if not (isinstance(arg, ast.BinOp) and isinstance(arg.op, ast.Add)
+                            and isinstance(arg.left, ast.Constant) and arg.left.value == "--"
+                            and isinstance(arg.right, ast.Name)):
+                        continue
+                    for i, target in enumerate(node.target.elts):
+                        if isinstance(target, ast.Name) and target.id == arg.right.id:
+                            for row in node.iter.elts:
+                                if isinstance(row, (ast.List, ast.Tuple)) and i < len(row.elts):
+                                    value = row.elts[i]
+                                    if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                                        yield "--" + value.value
+        if isinstance(node, ast.Compare) and isinstance(node.left, ast.Constant):
+            for op, value in zip(node.ops, node.comparators):
+                if (isinstance(op, (ast.In, ast.NotIn)) and isinstance(value, ast.Attribute)
+                        and value.attr == "argv" and isinstance(value.value, ast.Name)
+                        and value.value.id == "sys"):
+                    yield node.left.value
+
+
+def shell_options(text, caller):
+    """Read argument case labels and comparisons, never mentions in calls or messages."""
+    selectors = []
+    position = r"\$(?:[1-9]|\{[1-9][0-9]*(?::-)?\})"
+    message = None
+    for line in text.splitlines():
+        if message:
+            if (line.lstrip("\t") if message["tabs"] else line) == message["end"]:
+                message = None
+            continue
+        message = re.match(
+            r"""\s*cat\s*<<(?P<tabs>-?)\s*(?P<quote>['"]?)(?P<end>\w+)(?P=quote)(?:\s|$)""", line)
+        if message:
+            continue
+        try:
+            words = shlex.split(line)
+            words = words[:next((i for i, w in enumerate(words) if w.startswith("#")), len(words))]
+        except ValueError:
+            continue  # Incomplete shell lines do not declare options.
+        if not words:
+            continue
+        if words[0] == "esac":
+            if selectors:
+                selectors.pop()
+            continue
+        if len(words) >= 3 and words[0] == "case" and words[2] == "in":
+            selectors.append(words[1])
+            words = words[3:]
+        if selectors and words and ")" in words[0]:
+            selector = selectors[-1]
+            for label in words[0].partition(")")[0].split("|"):
+                if selector.startswith("$SCRIPT:"):
+                    prefix, colon, label = label.partition(":")
+                    if not colon or prefix not in ("*", caller):
+                        continue
+                if selector.startswith("$#:"):
+                    count, colon, label = label.partition(":")
+                    if not colon or not count.isdecimal() or not int(count):
+                        continue
+                if re.fullmatch(position, selector.removeprefix("$SCRIPT:").removeprefix("$#:")):
+                    yield label.removesuffix("=*")
+        for i, word in enumerate(words[:-3]):
+            if i and words[i-1] not in ("if", "elif", "!", "&&", "||", "while", "then", "{"):
+                continue
+            if word in ("[", "[[") and words[i+2] in ("=", "==", "!="):
+                left, right = words[i+1], words[i+3]
+                if re.fullmatch(position, left):
+                    yield right
+                if re.fullmatch(position, right):
+                    yield left
+
+
+def accepts_option(script, option):
+    with open(script, encoding="utf-8") as file:
+        source = file.read()
+    if script.endswith(".py"):
+        return option in python_options(ast.parse(source, filename=script))
+    caller = os.path.basename(script)
+    if option in shell_options(source, caller):
+        return True
+    for name in re.findall(r'(?m)^\s*(?:source|\.) +"\$LIB_DIR/([\w-]+\.sh)"', source):
+        shared = os.path.join(os.path.dirname(script), name)
+        if os.path.isfile(shared):
+            with open(shared, encoding="utf-8") as file:
+                if option in shell_options(file.read(), caller):
+                    return True
+    return False
+
+
+# Retry instructions apply to all three steps, even in a paragraph naming none.
+# Keep the expected callers independent of the implementations under test.
+SHARED_ARGUMENTS = {
+    ("--past-limit", "--because"): ("autotests.sh", "review.sh", "land.sh"),
+}
+
+
+def command_spans(text):
+    """Keep wrapped inline commands and explicit links from a switch to its script."""
+    fences = re.split(r"(?m)^[ \t]*```[^\n]*$", text)
+    for block in fences[1::2]:
+        for command in block.replace("\\\n", " ").splitlines():
+            try:
+                words = shlex.split(command, comments=True)
+            except ValueError:
+                continue
+            if words[:1] == ["env"]:
+                words = words[1:]
+            while words and re.match(r"[a-zA-Z_]\w*=", words[0]):
+                words = words[1:]
+            if words and words[0] in ("bash", "python3"):
+                words = words[1:]
+            if words and re.fullmatch(r"[\w./-]+\.(?:sh|py)", words[0]):
+                yield shlex.join(words)
+    text = "\n\n".join(fences[::2])
+    for paragraph in re.split(r"\n\s*\n|\n(?= *(?:[-*]|\d+\.) )", text):
+        owner = None
+        line = re.sub(r"\n[ \t]*", " ", paragraph)
+        for span in re.findall(r"`([^`]+)`", line):
+            if re.search(r"\b[\w-]+\.(?:sh|py)\b", span):
+                yield span
+                match = re.match(r"(?:python3 |bash )?([\w./-]+\.(?:sh|py))\b", span)
+                owner = match[1] if match else None
+            elif span.startswith(("/", "git ")):
+                owner = None
+            elif span.startswith("--"):
+                flag = span.split()[0].partition("=")[0]
+                if owner:
+                    yield f"{owner} {flag}"
+                else:
+                    for arguments, callers in SHARED_ARGUMENTS.items():
+                        if flag in arguments:
+                            for caller in callers:
+                                yield f"{caller} {flag}"
+        for switch, script in re.findall(
+                r"`(--[^`]+)` +(?:to|for|with) +`([^` ]+\.(?:py|sh))`", line):
+            yield f"{script} {switch}"
+
+
 def texts_name_what_is_there(world):
     """A command that a text for agents names is there, with the word after it and its options: a
     text that orders what the script refuses stops the work as a script does."""
     standards = os.path.join(world.project, "CodingStandards")
     texts = [os.path.join(standards, "AGENTS.md")]
-    for folder in (".agents/skills", "templates/agents", "templates/review/lib/prompts",
+    for folder in ("standards", ".agents/skills", "templates/agents", "templates/review/lib/prompts",
                    "templates/review/lib"):
         for top, _, names in os.walk(os.path.join(standards, folder)):
             texts += [os.path.join(top, name) for name in names if name.endswith(".md")
@@ -793,10 +1000,21 @@ def texts_name_what_is_there(world):
     wrong = []
     for text in sorted(texts):
         with open(text, encoding="utf-8") as file:
-            spans = re.findall(r"`([^`\n]*\b[\w-]+\.(?:sh|py)\b[^`\n]*)`", file.read())
+            spans = command_spans(file.read())
         for span in spans:
-            called = re.search(r"(\S*?)([\w-]+\.(?:sh|py))((?: +\S+)*)", span)
-            before, name, said = called[1], called[2], called[3].split()
+            try:
+                words = shlex.split(span)
+            except ValueError:
+                # The span may be prose or an incomplete shell example.
+                words = span.split()
+            for index, word in enumerate(words):
+                called = re.search(r"([\w-]+\.(?:sh|py))\b", word)
+                if called:
+                    before, name, said = word[:called.start()], called[1], words[index + 1:]
+                    break
+            else:
+                wrong.append(f"{os.path.relpath(text, standards)} has an unreadable command `{span}`")
+                continue
             places = [os.path.dirname(text), os.path.join(os.path.dirname(text), "scripts")] \
                 if before.endswith("SKILL/") else [os.path.join(standards, "templates/review/project")] \
                 if before.endswith(".review/") or name in ("gates.sh", "e2e.sh") else [
@@ -814,7 +1032,9 @@ def texts_name_what_is_there(world):
                 code = re.sub(r"(?m)^\s*#.*$|^.*\b(echo|printf|refuse|halt|turn|loop|stop)\b.*$",
                               "", file.read())
             for word in said:
-                if word.startswith("--") and word.split("=")[0] not in code:
+                word = word.lstrip("[").removesuffix("]...").removesuffix("]")
+                option = word.partition("=")[0]
+                if option.startswith("--") and not accepts_option(script, option):
                     wrong.append(f"{where}, and {name} knows no {word}")
             if said and re.fullmatch(r"[a-z][a-z-]+", said[0]) and not re.search(
                     rf"[ (|:\"']{re.escape(said[0])}[)|\"' ]", code):
@@ -972,20 +1192,21 @@ def try_all(standards, only=None, quick=False):
     """Every way, side by side; what does not hold, as (what, why, the output of its steps)."""
     folder = os.path.realpath(tempfile.mkdtemp(prefix="whole-way-"))
     try:
+        # Single-project runs have no second consumer of the prepared history.
+        if only in (None, "files") or only in WITH_EVERY_FILE:
+            standards = Snapshot(standards, folder)
         with concurrent.futures.ThreadPoolExecutor(max(2, (os.cpu_count() or 4) - 2)) as pool:
             tries = {}
             if only in (None, "files"):
-                sample = World(standards, tempfile.mkdtemp(dir=folder))
-                tries[pool.submit(halved, standards, folder, every_file(sample), quick)] = "files"
+                def files():
+                    sample = World(standards, tempfile.mkdtemp(dir=folder))
+                    return halved(standards, folder, every_file(sample), quick)
+
+                tries[pool.submit(files)] = "files"
             for name in WAYS:
                 if only in (None, name):
                     tries[pool.submit(try_way, standards, folder, name)] = name
-            found = []
-            for done in concurrent.futures.as_completed(tries):
-                result = done.result()
-                print(f"{'ok  ' if not result else 'FAIL'}  {tries[done]}", flush=True)
-                found += result
-            return found
+            return collect(tries, report=True)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
