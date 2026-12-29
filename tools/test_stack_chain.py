@@ -8,6 +8,39 @@ from unittest.mock import patch
 import stack
 
 
+class SourceEvidence(unittest.TestCase):
+    def test_changed_checker_rechecks_sources_after_partial_merge(self):
+        with tempfile.TemporaryDirectory() as work:
+            common = Path(work)
+            roots = [common / name for name in ("lower", "middle", "tip")]
+            with patch.multiple(stack, changed_source_check=lambda root: True,
+                                output=lambda *args: "tools/stack.py"), \
+                    patch.object(stack, "check_revised_rules") as check:
+                def admit():
+                    stack.source_checks(roots, common, False, ["a", "b", "c"],
+                                        origin="old", base="new")
+                admit()
+                self.assertEqual([item.args[0] for item in check.call_args_list], roots[:-1])
+                check.side_effect = SystemExit("invalid document")
+                with self.assertRaisesRegex(SystemExit, "invalid document"):
+                    admit()
+                self.assertFalse(list(common.iterdir()))
+
+
+    def test_same_scripts_cannot_authorize_changed_documentation(self):
+        with tempfile.TemporaryDirectory() as work:
+            common = Path(work)
+            roots = [common / "lower", common / "tip"]
+            with patch.multiple(stack, changed_source_check=lambda root: True,
+                                check_revised_rules=lambda root: None, tree=lambda rev: rev,
+                                output=lambda *args: "context-" + str(args[-1]),
+                                has_full_pass=lambda *_: True):
+                stack.source_checks(roots, common, True, ["first", "tip"])
+                stack.source_checks(roots, common, False, ["first", "tip"])
+                with self.assertRaisesRegex(SystemExit, "Missing stack source check"):
+                    stack.source_checks(roots, common, False, ["edited", "tip"])
+
+
 class Chain(unittest.TestCase):
     def setUp(self):
         scope = ExitStack()
@@ -288,7 +321,8 @@ class Admission(unittest.TestCase):
             with patch.dict(os.environ, STACK_BASE="base", STACK_HEAD="lower"), \
                     patch.multiple(stack, ROOT=root, output=output, chain_receipts=lambda *_: None,
                                    rev=lambda x: "base" if x == "HEAD" else "top",
-                                   unpack=lambda *_: None, stack_groups=lambda *a, **k: False), \
+                                   unpack=lambda *_: None, changed_source_check=lambda root: False,
+                                   stack_groups=lambda *a, **k: False), \
                     patch.object(stack.subprocess, "run"):
                 proof = root / "selftest" / "fixed"
                 proof.write_text("stale")

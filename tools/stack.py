@@ -148,17 +148,25 @@ def check_revised_rules(root):
                        cwd=root, check=True)
 
 
-def source_checks(roots, common, run):
+def source_checks(roots, common, run, revisions, *, origin=None, base=None):
     """Check revised source rules separately. Never let this stand for a suite pass."""
     if not any(map(changed_source_check, roots)):
+        return
+    # A previous squash can replace the checker that wrote these records.
+    # Recheck source files only, without turning a suite pass into source evidence.
+    if origin != base and output("git", "diff", "--name-only", origin, base, "--",
+                                 "tools/stack.py", "tools/selftest_context.py"):
+        for root in roots[:-1]:
+            check_revised_rules(root)
         return
     folder = common / "stack-source-checks"
     if run:
         folder.mkdir(exist_ok=True)
-    for root in roots[:-1]:
+    require(len(roots) == len(revisions), "Missing source check revision")
+    for root, revision in zip(roots[:-1], revisions[:-1]):
         # A later squash may replace the base's source rules. Keep evidence
         # for every lower step, including one that restores the original rules.
-        key = output(ROOT / "tools/scripts-key.sh", root)
+        key = tree(revision)
         expected = output(sys.executable, "-B", ROOT / "tools/selftest_context.py", key)
         require(key and expected, "Missing source check identity")
         record = folder / key
@@ -168,11 +176,8 @@ def source_checks(roots, common, run):
                 out.write(expected.encode())
             os.replace(out.name, record)
         else:
-            # A change in the launcher may have forced a full run before
-            # the preceding squash made these steps compatible again.
-            require((record.is_file() and not record.is_symlink()
-                     and record.read_bytes() == expected.encode()) or has_full_pass(root, common),
-                    "Missing stack source check")
+            require(record.is_file() and not record.is_symlink()
+                    and record.read_bytes() == expected.encode(), "Missing stack source check")
 
 
 def group_runner(roots):
@@ -359,6 +364,10 @@ def verify(base, heads, land):
         copies = [stack.enter_context(checkout(Path(tmp), str(i+1), h)) for i, h in enumerate(heads)]
         require(all([early(root) for root in copies]), "Repair the named step before integration")
         check_successors(copies)
+        # A launcher change can split this chain today and disappear after a squash.
+        # Source rules see the entire tree, including files outside the suite key.
+        if len(copies) > 1:
+            source_checks(copies, common, True, heads)
         # Each runner checks the actual group contents and environment, even on a warm run.
         pending = common / "stack-pending"
         failed = pending.read_text() if pending.is_file() else ""
@@ -388,8 +397,6 @@ def verify(base, heads, land):
         for span in sorted(spans, key=lambda r: retry not in r):
             segment = copies[span.start:span.stop]
             local = str(retry - span.start) if retry in span else ""
-            if len(span) > 1:
-                source_checks(segment, common, run=True)
             if len(span) > 1 and local:
                 retry_interrupted(group_runner(segment), segment, common, local)
             tip = span[-1]
@@ -819,10 +826,10 @@ def check_lower(base, head, upper, work):
     if origin != base:
         require(rev(origin + "^{commit}") == origin and output("git", "merge-base", origin, base) == origin,
                 "Invalid original stack base")
+    source_checks(roots, common, False, [head, *remaining], origin=origin, base=base)
     for span in check_ranges(roots):
         segment = roots[span.start:span.stop]
         if len(span) > 1 and stack_groups(segment, common, origin=origin, run=False):
-            source_checks(segment, common, run=False)
             previous = full_pass(segment[-1], common, None)
         else:
             for root in segment:
