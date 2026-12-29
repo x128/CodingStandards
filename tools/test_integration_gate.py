@@ -493,6 +493,34 @@ else:
         self.invoke("bash", "tools/merge.sh", "--check-stack", *heads, *more, succeeds=False)
         self.assertEqual(self.log.read_text().splitlines(), ["p2"])
 
+    def changed_parts(self, command):
+        heads = self.tip_fixture([(0, "true # lower")], warm=True)
+        self.git("checkout", "-q", "series")
+        script = self.repo / "templates/review/lib/selftest.sh"
+        old = script.read_text()
+        extra = f"echo extra >>'{self.log}'\n{command}\n"
+        for name in ("extra", "renamed", ""):
+            block = f"# part: {name}\n{extra}" if name else ""
+            script.write_text(old.replace("# suite: publish", block + "# suite: publish"))
+            self.commit("change parts " + name)
+            heads.append(self.git("rev-parse", "HEAD"))
+        self.git("checkout", "-q", "main")
+        return heads
+
+    def test_tip_tracks_parts_added_renamed_then_removed(self):
+        heads = self.changed_parts("true")
+        result = subprocess.run(["bash", "tools/merge.sh", "--check-stack", *heads],
+                                cwd=self.repo, env=self.env, capture_output=True,
+                                text=True, timeout=180, check=True)
+        self.assertEqual([line for line in result.stdout.splitlines()
+                          if line.startswith("Checking ")], ["Checking " + heads[-1]])
+        self.assertCountEqual(self.log.read_text().splitlines(), ["p0", "extra", "extra"])
+
+    def test_removed_part_cannot_hide_a_failure(self):
+        heads = self.changed_parts("exit 1")
+        self.invoke("bash", "tools/merge.sh", "--check-stack", *heads, succeeds=False)
+        self.assertEqual(self.log.read_text().splitlines(), ["p0", "extra"])
+
     def test_tip_masks_failure_across_files(self):
         self.tip_fixture([])
         manifest = self.repo / "templates/review/selftest-inputs.json"

@@ -222,7 +222,9 @@ def stack_groups(roots, common, *, run, failed=""):
     for index in sorted(range(len(roots)-1), key=lambda i: str(i) != failed):
         root = roots[index]
         keys = inventory(groups, root, env)
-        if keys.keys() != final.keys():
+        # A part can disappear before the tip. Require its own result here,
+        # without repeating unrelated parts or demanding it from earlier steps.
+        if not keys:
             return False
         missing = [name for name in keys if not passed(name, keys[name])]
         if missing and run:
