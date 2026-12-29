@@ -117,6 +117,47 @@ def extended_test(old, new, scalar_names):
     return ast.dump(prefix) == ast.dump(old)
 
 
+def application_edits(definition):
+    # Only direct literal edits to application files can vary. Match the
+    # writes in order, even when several operations edit the same file.
+    for index, statement in enumerate(definition.body):
+        if not isinstance(statement, ast.Expr) or not isinstance(statement.value, ast.Call):
+            continue
+        call = statement.value
+        if (ast.unparse(call.func) == "world.put" and not call.keywords
+                and len(call.args) == 2 and all(isinstance(arg, ast.Constant)
+                and type(arg.value) is str for arg in call.args)):
+            path, text = (arg.value for arg in call.args)
+            if Path(path).parent == Path("src") and text.strip():
+                yield index, path, text.encode()
+
+
+def verified_edits(reference, expanded, observed):
+    """Credit a revised input only if every edit of that file reached an operation."""
+    actual = list(application_edits(expanded))
+    original = list(application_edits(reference))
+    if [a[1] for a in actual] != [a[1] for a in original]:
+        return False
+    revised = {a[1] for a, b in zip(actual, original) if a[2] != b[2]}
+    writes = {path: [] for path in revised}
+    for path, data, line, changed in observed:
+        if path in revised:
+            writes[path].append((data, line, changed))
+    for path, events in writes.items():
+        edits = [(edit, old) for edit, old in zip(actual, original) if edit[1] == path]
+        if len(events) != len(edits):
+            return False
+        for position, ((edit, old), event) in enumerate(zip(edits, events)):
+            index, _, data = edit
+            if event[:2] != (data, expanded.body[index].lineno):
+                return False
+            # Only the original opening value can already be in the fixture.
+            if not event[2] and (position or data != old[2]):
+                return False
+            expanded.body[index] = reference.body[old[0]]
+    return True
+
+
 def preserves_steps(before, after):
     def suspends(node):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
@@ -528,42 +569,24 @@ def observe(script, arguments, receipt):
             return result
         return run
 
-    def initial_edit(definition):
-        # The fixture task covers src/*. Only the payload of the initial
-        # application edit may vary. Scripts and expected results stay exact.
-        for i, first in enumerate(definition.body):
-            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
-                continue
-            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Call):
-                call = first.value
-                if (ast.unparse(call.func) == "world.put" and not call.keywords
-                        and len(call.args) == 2 and all(isinstance(arg, ast.Constant)
-                        and type(arg.value) is str for arg in call.args)):
-                    path, text = (arg.value for arg in call.args)
-                    if Path(path).parent == Path("src") and text.strip():
-                        return i, path, text.encode()
-            break
-        return None
-
     def observe_edit(checks, world):
-        expected.edit = None
-        expected.changed = None
         put = getattr(world, "put", None)
-        if not callable(put) or not getattr(world, "project", None):
+        project = getattr(world, "project", None)
+        if not callable(put) or not isinstance(project, (str, Path)) or not project:
             return
 
         def write(*args, **kwargs):
             if (len(args) != 2 or kwargs or not all(type(a) is str for a in args)
-                    or Path(args[0]).parent != Path("src") or expected.work):
+                    or Path(args[0]).parent != Path("src")):
                 return put(*args, **kwargs)
             path = Path(world.project).resolve() / args[0]
             before = path.read_bytes() if path.resolve() == path and path.is_file() else None
             result = put(*args)
             data = args[1].encode()
-            expected.edit = None
-            if (before is not None and before != data and path.resolve() == path
+            expected.pending.pop(path, None)
+            if (path.resolve() == path
                     and path.is_file() and path.read_bytes() == data):
-                expected.edit = path, args[0], data, sys._getframe(1).f_lineno
+                expected.pending[path] = args[0], data, sys._getframe(1).f_lineno, before != data
             return result
         checks.enter_context(patch.object(world, "put", write))
 
@@ -585,12 +608,7 @@ def observe(script, arguments, receipt):
                 else:
                     expanded.body.append(statement)
             reference = base_sources[line]
-            edit = initial_edit(expanded)
-            prior = initial_edit(reference)
-            if (edit and prior and edit[1] == prior[1]
-                    and expected.changed == (edit[1], edit[2], expanded.body[edit[0]].lineno)):
-                expanded.body[edit[0]] = reference.body[prior[0]]
-            if preserves_steps(reference, expanded):
+            if verified_edits(reference, expanded, expected.changed) and preserves_steps(reference, expanded):
                 return expanded
         sys.exit(f"{name}: required setup or checks missing or skipped")
 
@@ -632,11 +650,10 @@ def observe(script, arguments, receipt):
 
     def operation(world, name, method):
         def run(*args, **kwargs):
-            if getattr(expected, "edit", None) is not None:
-                path, relative, data, line = expected.edit
-                expected.edit = None
-                if path.resolve() == path and path.is_file() and path.read_bytes() == data:
-                    expected.changed = relative, data, line
+            for path, evidence in expected.pending.items():
+                if path.resolve() == path and path.is_file() and path.read_bytes() == evidence[1]:
+                    expected.changed.append(evidence)
+            expected.pending.clear()
             start = len(expected.work)
             if name == "merge":
                 remote = Path(world.remote).resolve()
@@ -749,8 +766,8 @@ def observe(script, arguments, receipt):
             expected.executed = set()
             expected.fixture = args[0] if args else None
             expected.setup = {}
-            expected.changed = None
-            expected.edit = None
+            expected.changed = []
+            expected.pending = {}
             expected.asserted = Counter()
             try:
                 with ExitStack() as checks:

@@ -47,6 +47,29 @@ world.check_work = verify_work
 
 
 class SiblingResults(unittest.TestCase):
+    def test_only_standalone_unit_edits_can_share_project_probes(self):
+        check = ways["only_unit_tests_changed"]
+        with tempfile.TemporaryDirectory() as work:
+            a, b = Path(work) / "old", Path(work) / "new"
+            for root in (a, b):
+                (root / "tools").mkdir(parents=True)
+                (root / "tools/test_widget.py").write_text(root.name)
+                (root / "tools/worker.py").write_text("worker")
+                (root / ".claude/skills").mkdir(parents=True)
+                (root / ".agents/skills/example").mkdir(parents=True)
+                (root / ".claude/skills/example").symlink_to("../../.agents/skills/example")
+            self.assertTrue(check(a, b))
+            for root in (a, b):
+                (root / "alias").symlink_to("tools/test_widget.py")
+            self.assertFalse(check(a, b))
+            for root in (a, b):
+                (root / "alias").unlink()
+            (b / "tools/test_widget.py").chmod(0o755)
+            self.assertFalse(check(a, b))
+            (b / "tools/test_widget.py").chmod((a / "tools/test_widget.py").stat().st_mode)
+            (b / "tools/worker.py").write_text("changed")
+            self.assertFalse(check(a, b))
+
     def test_ignored_subdirectory_cannot_hide_a_link_in_probe_tools(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
@@ -3313,6 +3336,29 @@ class ProofInputs(unittest.TestCase):
         self.assertIsNone(Repeat().plan(altered, altered + '\n# changed\n'))
 
 class MixedReaderPlan(unittest.TestCase):
+    def test_test_only_edit_preserves_candidate_and_skips_duplicate_project_batch(self):
+        from shutil import copytree, ignore_patterns
+        gate = ways["gate"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp, "candidate")
+            copytree(CHECK.parents[1], root, symlinks=True, ignore=ignore_patterns(".git", "__pycache__"))
+            calls = []
+            def record(tree, faults, *args):
+                calls.append((Path(tree), set(faults)))
+                return []
+            with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=record,
+                            run_candidate=lambda *a, **k: 0):
+                for name in ("test_check_reach.py", "check_workers.py"):
+                    with (root / "tools" / name).open("a") as out:
+                        out.write("\n# another test or helper edit\n")
+                    calls.clear()
+                    self.assertFalse(gate(str(root)))
+                    faults = runpy.run_path(str(root / "tools/faults.py"))["FAULTS"]
+                    self.assertTrue(faults)
+                    self.assertEqual(calls[-1], (root, set(faults)))
+                    self.assertEqual(len(calls), 1 if name == "test_check_reach.py" else 2)
+
+
     def test_text_presence_does_not_hide_shell_content(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):
             lib = Path(tmp, "templates/review/lib")

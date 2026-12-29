@@ -1319,6 +1319,36 @@ def trusted_probe_tools(base_tools, candidate, *, equivalent=None):
     return snapshot_key([tools], equivalent=equivalent) == snapshot_key([base_tools], equivalent=equivalent)
 
 
+def only_unit_tests_changed(base, candidate):
+    """The project probes use the runtime tools, never discover Python unit tests.
+
+    Restrict this exception to existing top-level test modules. The complete
+    inventory still checks names, modes, helpers, fixtures and the checker.
+    No saved result uses this comparison.
+    """
+    base = Path(base)
+    candidate = Path(candidate)
+    omitted = set()
+    for root in (base, candidate):
+        for parent, directories, files in checked_walk(root):
+            directories[:] = sorted(set(directories) - {".git", "__pycache__"})
+            for name in directories + files:
+                path = Path(parent, name)
+                if (parent == str(root / "tools") and name in files
+                        and re.fullmatch(r"test_[a-zA-Z0-9_]+[.]py", name)):
+                    if not path.is_file():
+                        return False
+                    omitted.add(path.relative_to(root))
+                if not path.is_symlink():
+                    continue
+                if (path.parent != root / ".claude/skills"
+                        or os.readlink(path) != f"../../.agents/skills/{name}"
+                        or not path.is_dir()):
+                    return False
+    return (snapshot_key([base], ignore_content=omitted)
+            == snapshot_key([candidate], ignore_content=omitted))
+
+
 def verified_faults(cache, key):
     if not cache:
         return False
@@ -2034,7 +2064,7 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
         same_tools = trusted_probe_tools(HERE, change)
         # A proven non-executable edit counts as the same checker only for
         # selecting jobs. Stored evidence still requires the exact source.
-        same_readers = same_tools or (share_probes and repeat == [] and
+        same_readers = same_tools or only_unit_tests_changed(here, change) or (share_probes and repeat == [] and
                                       trusted_probe_tools(HERE, change, equivalent=Path(original.name)))
         excluded = (Path("tools/whole-way.py"), Path("README.md"))
         local_edit = (repeat and share_probes and not failed and not absent_ways

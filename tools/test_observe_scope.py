@@ -23,6 +23,51 @@ MATCH = '''        match name:
                 assert valid(name)'''
 
 
+class RevisedEdits(unittest.TestCase):
+    def test_same_line_cannot_reuse_an_earlier_effect(self):
+        def task(last):
+            return ast.parse(f'def run(world): world.put("src/app", "two"); world.land(); '
+                             f'world.put("src/app", "{last}"); world.land()').body[0]
+
+        verify = observer["verified_edits"]
+        first = ("src/app", b"two", 1, True)
+        same = (*first[:3], False)
+        for calls in ([first], [first, same]):
+            self.assertFalse(verify(task("three"), task("two"), calls))
+        self.assertTrue(verify(task("three"), task("later"),
+                               [first, ("src/app", b"later", 1, True)]))
+
+    def test_second_write_needs_its_own_effect(self):
+        def task(first, second):
+            return ast.parse(f"""def again(world):
+    world.put("src/app.txt", "{first}")
+    world.land()
+    world.put("src/app.txt", "{second}")
+    world.put("src/more.txt", "more")
+    world.land()
+""").body[0]
+
+        before = task("two", "three")
+        app = "src/app.txt"
+        other = ("src/more.txt", b"more", 5, True)
+        first = (app, b"two", 2, True)
+        second = (app, b"later", 4, True)
+        verify = observer["verified_edits"]
+        for observed in ([first, other], [second, other], [first, other, (app, b"later", 5, True)]):
+            self.assertFalse(verify(before, task("two", "later"), observed))
+        self.assertFalse(verify(before, task("three", "three"), [(app, b"three", 2, True), other]))
+        existing = (*first[:3], False)
+        self.assertTrue(verify(before, task("two", "later"), [existing, second, other]))
+        self.assertFalse(verify(before, task("two", "later"), [existing, (*second[:3], False)]))
+        self.assertFalse(verify(before, task("changed", "three"),
+                                [(app, b"changed", 2, False), (app, b"three", 4, True)]))
+        self.assertFalse(verify(before, task("three", "three"),
+                                [(app, b"three", 2, True), (app, b"three", 4, False)]))
+        changed = task("two", "later")
+        self.assertTrue(verify(before, changed, [first, second, other]))
+        self.assertTrue(observer["preserves_steps"](before, changed))
+
+
 class SourceScope(unittest.TestCase):
     def test_move_into_one_case(self):
         self.assertTrue(checks(ALL) - checks(MATCH.replace('case _', 'case "land.sh"')))
