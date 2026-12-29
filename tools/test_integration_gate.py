@@ -496,8 +496,9 @@ if __name__ == "__main__":
             self.assertEqual(dispatches, ["Checking " + heads[-1]] if expected else [])
 
         check(True)
-        pending = self.repo / ".git/stack-pending"
-        pending.write_text("0")
+        pending = self.repo / ".git/stack-retries" / heads[0]
+        pending.parent.mkdir(exist_ok=True)
+        pending.write_text("review-p0")
         check(False)
         self.assertFalse(pending.exists())
         cache = self.repo / ".git/selftest"
@@ -576,25 +577,29 @@ if __name__ == "__main__":
         self.commit("changed launcher")
         bad = self.git("rev-parse", "HEAD")
         self.git("checkout", "-q", "main")
-        pending = self.repo / ".git/stack-pending"
-        pending.write_text("2")
+        pending = self.repo / ".git/stack-retries" / bad
+        pending.parent.mkdir(exist_ok=True)
+        pending.write_text("")
         self.invoke("bash", "tools/merge.sh", "--check-stack", *heads, bad, succeeds=False)
         self.assertFalse(self.log.exists())
-        self.assertEqual(pending.read_text(), "2")
+        self.assertEqual(pending.read_text(), "")
 
     def test_tip_retries_failed_supplement_before_other_steps(self):
         heads = self.tip_fixture([(2, "exit 1"), (2, "exit 2"), (2, "true # fixed")], warm=True)
-        pending = self.repo / ".git/stack-pending"
-        pending.write_text("1")
+        pending = self.repo / ".git/stack-retries" / heads[1]
+        pending.parent.mkdir(exist_ok=True)
+        pending.write_text("review-p2")
         self.invoke("bash", "tools/merge.sh", "--check-stack", *heads, succeeds=False)
-        self.assertEqual(pending.read_text(), "1")
-        self.assertEqual(self.log.read_text().splitlines(), ["p2", "p2"])
+        self.assertEqual(pending.read_text(), "review-p2")
+        self.assertEqual(self.log.read_text().splitlines(), ["p2"])
 
     def test_retry_failed_intermediate_before_new_tip_work(self):
         heads = self.tip_fixture([(2, "exit 1"), (2, "true # masked")], warm=True)
         self.invoke("bash", "tools/merge.sh", "--check-stack", *heads, succeeds=False)
         self.assertEqual(self.log.read_text().splitlines(), ["p2", "p2"])
         self.log.unlink()
+        # A sibling passed the same group name with different inputs.
+        (self.repo / ".git/selftest/groups/review-p2.pending").unlink(missing_ok=True)
         self.git("checkout", "-q", "series")
         more = self.write_series([(3, "true # unrelated")])
         self.invoke("bash", "tools/merge.sh", "--check-stack", *heads, *more, succeeds=False)
@@ -628,17 +633,76 @@ if __name__ == "__main__":
         self.invoke("bash", "tools/merge.sh", "--check-stack", *heads, succeeds=False)
         self.assertEqual(self.log.read_text().splitlines(), ["p0", "extra"])
 
+    def test_documented_launcher_runs_once_for_five_changes(self):
+        self.tip_fixture([])
+        self.git("checkout", "-q", "series")
+        lib = self.repo / "templates/review/lib"
+        runner = lib / "selftest_groups.py"
+        runner.write_text(runner.read_text() + "\n# Scheduling notes.\n")
+        script = lib / "selftest.sh"
+        script.write_text(script.read_text().replace("# suite: fixtures", "# Notes\n# suite: fixtures"))
+        heads = []
+        for n in range(5):
+            (self.repo / "README.md").write_text(str(n))
+            self.commit(f"example {n}")
+            heads.append(self.git("rev-parse", "HEAD"))
+        self.git("checkout", "-q", "main")
+        result = subprocess.run(["bash", "tools/merge.sh", "--check-stack", *heads],
+                                cwd=self.repo, env=self.env, capture_output=True,
+                                text=True, timeout=180, check=True)
+        self.assertEqual([line for line in result.stdout.splitlines()
+                          if line.startswith("Checking ")], ["Checking " + heads[-1]])
+        self.assertEqual(len(self.log.read_text().splitlines()), 25)
+
+    def test_inherited_python_guard_still_rejects_middle(self):
+        self.tip_fixture([])
+        self.git("checkout", "-q", "series")
+        runner = self.repo / "templates/review/lib/selftest_groups.py"
+        guard = ('    if "true # bad-middle" in (ROOT / SCRIPT).read_text():\n'
+                 '        Path(os.environ["LOG"]).write_text("rejected\\n")\n'
+                 '        raise SystemExit(1)\n')
+        runner.write_text(runner.read_text().replace("    if ROOT !=", guard + "    if ROOT !=", 1))
+        heads = self.write_series([(1, "true # bad-middle"), (1, "true # repair")])
+        self.invoke("bash", "tools/merge.sh", "--check-stack", *heads, succeeds=False)
+        self.assertIn("rejected", self.log.read_text().splitlines())
+
     def changed_launcher_chain(self):
         heads = self.tip_fixture([(1, "true # lower"), (2, "true # upper")], warm=True)
         self.git("checkout", "-q", "series")
         script = self.repo / "templates/review/lib/selftest.sh"
         old = script.read_text()
-        script.write_text(old.replace("# suite: fixtures", "# new launcher\n# suite: fixtures"))
+        script.write_text(old.replace("\nstarted_at()", '\ntest -r "$LIB_DIR/selftest.sh" || exit 1\nstarted_at()', 1))
         self.commit("change launcher")
         heads.append(self.git("rev-parse", "HEAD"))
         script.write_text(old)
         heads.extend(self.write_series([(3, "true # restored"), (4, "true # last")]))
         return heads
+
+    def test_inherited_launcher_stops_at_failing_tip_before_lower_work(self):
+        self.tip_fixture([])
+        self.git("checkout", "-q", "series")
+        script = self.repo / "templates/review/lib/selftest.sh"
+        script.write_text(script.read_text().replace("\nstarted_at()",
+                          '\ntest -r "$LIB_DIR/selftest.sh" || exit 1\nstarted_at()', 1))
+        heads = self.write_series([(1, "true # lower"), (2, "true # middle"), (3, "exit 1")])
+        result = subprocess.run(["bash", "tools/merge.sh", "--check-stack", *heads],
+                                cwd=self.repo, env=self.env, capture_output=True,
+                                text=True, timeout=180)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual([line for line in result.stdout.splitlines()
+                          if line.startswith("Checking ")], ["Checking " + heads[-1]])
+        self.assertEqual(self.log.read_text().splitlines().count("p3"), 1)
+        self.assertTrue((self.repo / ".git/stack-retries" / heads[-1]).exists())
+
+    def test_inherited_launcher_cannot_hide_a_lower_failure(self):
+        self.tip_fixture([])
+        self.git("checkout", "-q", "series")
+        script = self.repo / "templates/review/lib/selftest.sh"
+        guard = """grep -q '^true # bad-middle$' "$LIB_DIR/selftest.sh" && { echo rejected >>"$LOG"; exit 1; }"""
+        script.write_text(script.read_text().replace("\nstarted_at()", "\n" + guard + "\nstarted_at()", 1))
+        heads = self.write_series([(1, "true # bad-middle"), (1, "true # repair")])
+        self.invoke("bash", "tools/merge.sh", "--check-stack", *heads, succeeds=False)
+        self.assertIn("rejected", self.log.read_text().splitlines())
 
     def test_runner_change_does_not_split_compatible_neighbours(self):
         heads = self.changed_launcher_chain()
@@ -690,7 +754,7 @@ if __name__ == "__main__":
         self.tip_fixture([])
         self.git("checkout", "-q", "series")
         script = self.repo / "templates/review/lib/selftest.sh"
-        script.write_text(script.read_text().replace("# suite: fixtures", "# new launcher\n# suite: fixtures"))
+        script.write_text(script.read_text().replace("\nstarted_at()", '\ntest -r "$LIB_DIR/selftest.sh" || exit 1\nstarted_at()', 1))
         self.commit("change launcher")
         first = self.git("rev-parse", "HEAD")
         source = self.repo / "tools/preflight.py"

@@ -1,4 +1,5 @@
 """One ordered check of trusted local changes. Only merge.sh lands a PR."""
+import ast
 import contextlib
 import errno
 import fcntl
@@ -180,6 +181,27 @@ def source_checks(roots, common, run, revisions, *, origin=None, base=None):
                     and record.read_bytes() == expected.encode(), "Missing stack source check")
 
 
+def same_runner(before, after):
+    """Compare Python programs as data. Never load a candidate runner."""
+    if before == after:
+        return True
+    try:
+        # Parsing alone accepts invalid scopes and unbound control flow.
+        compile(after, "runner", "exec", dont_inherit=True)
+        return ast.dump(ast.parse(before)) == ast.dump(ast.parse(after))
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+
+
+def launcher_program(prefix):
+    """Only documentation after the base launcher's final exit is inert."""
+    program, end, notes = prefix.rpartition(b"\nexit 0\n")
+    if end and b"# suite:" not in notes and all(not line.strip() or line.lstrip().startswith(b"#")
+                   for line in notes.split(b"\n")):
+        return program + end
+    return prefix
+
+
 def group_runner(roots):
     """Use only the base runner. Changed execution machinery needs its own full run."""
     lib = Path("templates/review/lib")
@@ -191,7 +213,8 @@ def group_runner(roots):
         original = (ROOT / path).read_bytes()
         if any((root / path).is_symlink() or not (root / path).is_file()
                or (root / path).stat().st_mode & 0o111 != (ROOT / path).stat().st_mode & 0o111
-               or (path not in SOURCE_CHECKS and (root / path).read_bytes() != original)
+               or (path == runner and not same_runner(original, (root / path).read_bytes()))
+               or (path != runner and path not in SOURCE_CHECKS and (root / path).read_bytes() != original)
                for root in roots):
             return None
     script = lib / "selftest.sh"
@@ -201,6 +224,7 @@ def group_runner(roots):
         if not path.is_file() or path.is_symlink() or not os.access(path, os.X_OK):
             return None
         prefix, marker, _ = path.read_bytes().partition(b"\n# suite: fixtures\n")
+        prefix = launcher_program(prefix)
         if not marker or (launcher is not None and prefix != launcher):
             return None
         launcher = prefix
@@ -232,20 +256,53 @@ def check_ranges(roots):
         yield range(start, len(roots))
 
 
+def launch_identity(root):
+    """Used only for ordering. Never authorize a check or import candidate code."""
+    root = root.resolve()
+    lib = root / "templates/review/lib"
+    paths = (lib / "selftest.sh", lib / "selftest_groups.py",
+             root / "tools/selftest_context.py", root / "tools/scripts-key.sh")
+    try:
+        if any(path.resolve() != path or not path.is_file() for path in paths):
+            return None
+        prefix, marker, _ = paths[0].read_bytes().partition(b"\n# suite: fixtures\n")
+        if marker:
+            return (prefix, *(p.read_bytes() for p in paths[1:]))
+    except OSError:
+        pass
+    return None
+
+
+def execution_order(roots, spans, retry):
+    """Prime the shared group results at the tip of each inherited launcher.
+
+    Earlier launchers still execute their own guards. Their workers need only
+    the groups not covered at the tip. Admission and publication stay ordered.
+    """
+    order = []
+    first = 0
+    while first < len(spans):
+        end = first + 1
+        if len(spans[first]) == 1 and end < len(spans) and len(spans[end]) == 1:
+            identity = launch_identity(roots[spans[first].start])
+            while (identity and end < len(spans) and len(spans[end]) == 1
+                   and launch_identity(roots[spans[end].start]) == identity):
+                end += 1
+        order.append(spans[end - 1])
+        order.extend(spans[first:end - 1])
+        first = end
+    return sorted(order, key=lambda span: retry not in span)
+
+
 def inventory(groups, root, environment):
     # The base runner validates each revision's declarations and fingerprints
     # the files actually supplied. A manifest is data, never imported code.
     groups.ROOT = root
-    keys = {}
-    with tempfile.TemporaryDirectory() as folder:
-        for name in groups.sections(groups.pieces()[1]):
-            worker = Path(folder) / name
-            launcher = groups.prepare(name, worker)
-            keys[name] = groups.fingerprint(worker, launcher, environment)
-    return keys
+    return groups.inventory(environment)
 
 
 def supplement(groups, root, missing, cache, env):
+    cache.mkdir(parents=True, exist_ok=True)
     groups.ROOT = root
     print("Additional checks", root.parent.name, *missing, flush=True)
     with tempfile.TemporaryDirectory() as tmp:
@@ -260,21 +317,22 @@ def supplement(groups, root, missing, cache, env):
                                   Path(tmp), cache, env, *options), "Intermediate group failed")
 
 
-def retry_interrupted(groups, roots, common, failed):
-    """Retry only unfinished work at the prior step. This grants no merge evidence by itself."""
-    cache = common / "selftest/groups"
-    for index, root in enumerate(roots[:-1]):
-        if failed != str(index):
-            continue
-        groups.ROOT = root
-        interrupted = [name for name in groups.sections(groups.pieces()[1])
-                       if any((cache / (name + suffix)).is_file()
-                              for suffix in (".pending", ".unprepared"))]
-        if interrupted:
-            contexts = getattr(groups.selftest_context, "contexts", None)
-            env = contexts()[1] if contexts else groups.context()
-            supplement(groups, root, interrupted, cache, env)
+def retry_interrupted(groups, root, common, marker, check, index):
+    """Retry this revision before checking an appended tip, even if a sibling ran."""
+    try:
+        requested = set(marker.read_text().splitlines())
+    except FileNotFoundError:
         return
+    if not requested:
+        check(index)
+        return
+    groups.ROOT = root
+    interrupted = [name for name in groups.sections(groups.pieces()[1]) if name in requested]
+    if interrupted:
+        contexts = getattr(groups.selftest_context, "contexts", None)
+        env = contexts()[1] if contexts else groups.context()
+        supplement(groups, root, interrupted, common / "selftest/groups", env)
+    marker.unlink(missing_ok=True)
 
 
 def recorded_pass(common, key):
@@ -307,7 +365,7 @@ def confirmed_inputs(groups, common, environment, origin):
             return {}
 
 
-def stack_groups(roots, common, *, origin, run, failed="", offset=0):
+def stack_groups(roots, common, *, origin, run, failed="", markers=()):
     """Require exact evidence for every step, including inputs inherited from the base."""
     groups = group_runner(roots)
     if not groups:
@@ -328,7 +386,6 @@ def stack_groups(roots, common, *, origin, run, failed="", offset=0):
     if run:
         cache.mkdir(exist_ok=True)
     baseline = None
-    pending = common / "stack-pending"
     for index in sorted(range(len(roots)-1), key=lambda i: str(i) != failed):
         root = roots[index]
         keys = inventory(groups, root, env)
@@ -342,13 +399,14 @@ def stack_groups(roots, common, *, origin, run, failed="", offset=0):
         if baseline:
             missing = [name for name in missing if baseline.get(name) != keys[name]]
         if missing and has_full_pass(root, common):
-            continue
+            missing = []
         if missing and run:
-            pending.write_text(str(offset + index))
+            markers[index].write_text("\n".join(missing))
             supplement(groups, root, missing, cache, env)
         require(all(passed(n, keys[n]) for n in missing), "Missing intermediate group evidence")
-        if missing and run:
-            pending.unlink(missing_ok=True)
+        if run:
+            markers[index].unlink(missing_ok=True)
+
     return True
 
 
@@ -369,8 +427,11 @@ def verify(base, heads, land):
         if len(copies) > 1:
             source_checks(copies, common, True, heads)
         # Each runner checks the actual group contents and environment, even on a warm run.
-        pending = common / "stack-pending"
-        failed = pending.read_text() if pending.is_file() else ""
+        retries = common / "stack-retries"
+        retries.mkdir(exist_ok=True)
+        markers = [retries / head for head in heads]
+
+
         def unchanged(index):
             root = copies[index]
             require(tree(heads[index]) == output("git", "-C", root, "write-tree")
@@ -379,13 +440,15 @@ def verify(base, heads, land):
 
         def check(index):
             head, root = heads[index], copies[index]
-            pending.write_text(str(index))
+            markers[index].write_text("")
             print("Checking", head, flush=True)
-            subprocess.run([root / "templates/review/lib/selftest.sh"], cwd=root, check=True)
+            env = dict(os.environ)
+            env["SELFTEST_STACK"] = "1" if len(heads) > 1 else ""
+            subprocess.run([root / "templates/review/lib/selftest.sh"], cwd=root, env=env, check=True)
             unchanged(index)
-            pending.unlink(missing_ok=True)
+            markers[index].unlink(missing_ok=True)
 
-        retry = next((i for i in range(len(heads)) if str(i) == failed), -1)
+        retry = next((i for i, marker in enumerate(markers) if marker.is_file()), -1)
         spans = list(check_ranges(copies))
         # During publication every landed prefix becomes the admission checker.
         # A different runner cannot validate the original runner's group records
@@ -394,11 +457,12 @@ def verify(base, heads, land):
             boundary = next(i for i, root in enumerate(copies) if group_runner([root]) is None)
             spans = [span for span in spans if span.stop <= boundary]
             spans.extend(range(i, i + 1) for i in range(boundary, len(copies)))
-        for span in sorted(spans, key=lambda r: retry not in r):
+        for span in execution_order(copies, spans, retry):
             segment = copies[span.start:span.stop]
             local = str(retry - span.start) if retry in span else ""
-            if len(span) > 1 and local:
-                retry_interrupted(group_runner(segment), segment, common, local)
+            if retry in span[:-1]:
+                retry_interrupted(group_runner(segment), copies[retry], common, markers[retry],
+                                  check, retry)
             tip = span[-1]
             if len(span) > 1 and tip != retry and has_full_pass(copies[tip], common):
                 check_revised_rules(copies[tip])
@@ -408,11 +472,10 @@ def verify(base, heads, land):
                 check(tip)
             if len(span) == 1:
                 continue
-            if stack_groups(segment, common, origin=base, run=True, failed=local, offset=span.start):
+            if stack_groups(segment, common, origin=base, run=True, failed=local,
+                            markers=markers[span.start:span.stop]):
                 for index in span[:-1]:
                     unchanged(index)
-                if local and pending.is_file() and pending.read_text() == failed:
-                    pending.unlink(missing_ok=True)
             else:
                 for index in sorted(span[:-1], key=lambda i: i != retry):
                     check(index)

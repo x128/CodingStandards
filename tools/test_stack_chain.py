@@ -8,6 +8,162 @@ from unittest.mock import patch
 import stack
 
 
+class Launcher(unittest.TestCase):
+    def test_only_inert_changes(self):
+        self.assertTrue(stack.same_runner(b"pass", b"pass # note"))
+        self.assertFalse(stack.same_runner(b"pass", b"raise SystemExit"))
+        self.assertFalse(stack.same_runner(b"pass", b"return"))
+        base = b"run\nexit 0\n"
+        self.assertEqual(stack.launcher_program(base + b"# note"), base)
+        for addition in (b"run", b"# suite: review", b"run\nexit 0\n"):
+            self.assertNotEqual(stack.launcher_program(base + addition), base)
+
+
+    def test_inherited_launchers_keep_their_own_boundaries_and_retry(self):
+        roots = ["a", "a", "b", "b", "b", None, None, "a", "a"]
+        spans = [range(i, i + 1) for i in range(7)] + [range(7, 9)]
+        with patch.object(stack, "launch_identity", side_effect=lambda root: root):
+            order = stack.execution_order(roots, spans, -1)
+            self.assertEqual([span.start for span in order], [1, 0, 4, 2, 3, 5, 6, 7])
+            self.assertEqual(order[-1], range(7, 9))
+            retry = stack.execution_order(roots, spans, 3)
+            self.assertEqual([span.start for span in retry], [3, 1, 0, 4, 2, 5, 6, 7])
+
+
+class Resume(unittest.TestCase):
+    def test_retry_after_group_directory_was_cleaned(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            marker = root / "failed"
+            marker.write_text("test")
+            groups = Mock()
+            groups.pieces.return_value = (None, {})
+            groups.sections.return_value = {"test": "test"}
+            groups.schedule.return_value = ["test"]
+            groups.selftest_context = None
+            def run(order, count, folder, cache, env):
+                (cache / "test.lock").touch()
+                return True
+            groups.run_groups.side_effect = run
+            stack.retry_interrupted(groups, root, root, marker, self.fail, 0)
+            self.assertTrue((root / "selftest/groups/test.lock").exists())
+            self.assertFalse(marker.exists())
+
+    def test_sibling_cannot_consume_or_clear_another_tips_failure(self):
+        from contextlib import nullcontext
+        from subprocess import CalledProcessError
+        with tempfile.TemporaryDirectory() as work:
+            common = Path(work)
+            first = ["a"*40, "b"*40]
+            other = ["c"*40, "d"*40]
+            calls = []
+
+            def output(cmd, *args):
+                if "--git-common-dir" in args:
+                    return work
+                return Path(args[1]).name if "write-tree" in args else ""
+
+            def run(command, cwd, **kwargs):
+                if Path(command[0]).name == "selftest.sh":
+                    calls.append(cwd.name)
+                    if len(calls) == 1:
+                        raise CalledProcessError(1, command)
+
+            with patch.multiple(stack, output=output, tree=str, rev=str,
+                                checkout=lambda folder, name, head: nullcontext(common / head),
+                                early=lambda *_: True, check_successors=lambda *_: None,
+                                source_checks=lambda *_: None, check_revised_rules=lambda *_: None,
+                                check_ranges=lambda roots: [range(len(roots))],
+                                has_full_pass=lambda *_: bool(calls),
+                                stack_groups=lambda *a, **kw: True), patch.object(stack.subprocess, "run", run):
+                with self.assertRaises(CalledProcessError):
+                    stack.verify("0"*40, first, False)
+                stack.verify("0"*40, other, False)
+                self.assertEqual(calls, [first[-1]])
+                stack.verify("0"*40, first, False)
+                self.assertEqual(calls, [first[-1], first[-1]])
+
+
+class Inventory(unittest.TestCase):
+    def test_inventory_matches_private_worker_copies(self):
+        groups = stack.group_runner([stack.ROOT])
+        with patch.object(groups, "prepare", wraps=groups.prepare) as prepare:
+            keys = stack.inventory(groups, stack.ROOT, "fixture")
+            self.assertEqual(prepare.call_count, len(groups.GROUPS))
+        expected = {}
+        with tempfile.TemporaryDirectory() as work:
+            for name in groups.sections(groups.pieces()[1]):
+                worker = Path(work) / name
+                launcher = groups.prepare(name, worker)
+                expected[name] = groups.fingerprint(worker, launcher, "fixture")
+        self.assertEqual(keys, expected)
+
+
+    def test_warm_launcher_dispatches_only_missing_or_uncertain_groups(self):
+        import fcntl
+        groups = stack.group_runner([stack.ROOT])
+        with tempfile.TemporaryDirectory() as work:
+            cache = Path(work)
+            keys = {"one": "a", "two": "b", "three": "c"}
+            order = ["three", "two", "one"]
+            with patch.object(groups, "inventory", return_value=keys) as read:
+                def remaining():
+                    return groups.outstanding(order, cache, "env")
+                self.assertEqual(remaining(), order)
+                (cache / "one.seconds").write_text("1")
+                (cache / "one-a.lock").touch()
+                self.assertEqual(remaining(), order)
+                read.assert_not_called()
+                for name, key in keys.items():
+                    (cache / (name + "-" + key)).write_text(key)
+                self.assertEqual(remaining(), [])
+                (cache / "one-a").write_text("wrong")
+                (cache / "three-c").unlink()
+                self.assertEqual(remaining(), ["three", "one"])
+                (cache / "three-c").symlink_to(cache / "one-a")
+                (cache / "one-a").write_text("c")
+                self.assertEqual(remaining(), ["three", "one"])
+                with (cache / "two-b.lock").open("a") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    self.assertEqual(remaining(), order)
+                for error in (ValueError("unreadable group"), TypeError("null input")):
+                    read.side_effect = error
+                    self.assertEqual(remaining(), order)
+
+    def test_no_inventory_on_an_ordinary_run(self):
+        import os
+        import sys
+        groups = stack.group_runner([stack.ROOT])
+        with tempfile.TemporaryDirectory() as work, ExitStack() as context:
+            context.enter_context(patch.dict(os.environ, SELFTEST_COPY=str(groups.ROOT),
+                                             SELFTEST_PASS="", SELFTEST_STACK=""))
+            context.enter_context(patch.object(groups, "ROOT", Path(work)))
+            os.environ["SELFTEST_COPY"] = work
+            context.enter_context(patch.object(sys, "argv", ["test", work]))
+            context.enter_context(patch.object(groups.signal, "signal"))
+            context.enter_context(patch.object(groups, "pieces", return_value=("", {"fixtures": ""})))
+            context.enter_context(patch.object(groups, "sections", return_value={"a": "", "b": ""}))
+            context.enter_context(patch.object(groups, "schedule", return_value=["a", "b"]))
+            preview = context.enter_context(patch.object(groups, "outstanding", return_value=[]))
+            pool = context.enter_context(patch.object(groups, "run_groups", return_value=True))
+            self.assertEqual(groups.main(), 0)
+            preview.assert_not_called()
+            self.assertEqual(pool.call_args.args[0], ["a", "b"])
+            os.environ["SELFTEST_STACK"] = "1"
+            self.assertEqual(groups.main(), 0)
+            preview.assert_called_once()
+            pool.assert_called_once()
+
+    def test_inventory_stops_before_another_copy(self):
+        groups = stack.group_runner([stack.ROOT])
+        with patch.object(groups, "STOP") as stop, patch.object(groups, "prepare") as prepare:
+            stop.is_set.return_value = True
+            with self.assertRaises(InterruptedError):
+                groups.inventory("test")
+            prepare.assert_not_called()
+
+
 class SourceEvidence(unittest.TestCase):
     def test_changed_checker_rechecks_sources_after_partial_merge(self):
         with tempfile.TemporaryDirectory() as work:
