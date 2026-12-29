@@ -1173,16 +1173,28 @@ def try_all(standards, only=None, quick=False):
         with concurrent.futures.ThreadPoolExecutor(max(2, (os.cpu_count() or 4) - 2)) as pool:
             tries = {}
             if only in (None, "files"):
-                sample = World(standards, tempfile.mkdtemp(dir=folder))
-                tries[pool.submit(halved, standards, folder, every_file(sample), quick)] = "files"
+                def files():
+                    sample = World(standards, tempfile.mkdtemp(dir=folder))
+                    return halved(standards, folder, every_file(sample), quick)
+
+                tries[pool.submit(files)] = "files"
             for name in WAYS:
                 if only in (None, name):
                     tries[pool.submit(try_way, standards, folder, name)] = name
-            found = []
+            found, errors = [], []
             for done in concurrent.futures.as_completed(tries):
-                result = done.result()
+                # A worker error is not evidence that a seeded fault was detected.
+                # Drain every worker before reporting an incomplete run.
+                try:
+                    result = done.result()
+                except Exception as error:
+                    errors.append(f"{tries[done]}: {type(error).__name__}: {error}")
+                    continue
                 print(f"{'ok  ' if not result else 'FAIL'}  {tries[done]}", flush=True)
                 found += result
+            if errors:
+                errors.extend(f"{name}: {reason}" for name, reason, _ in found)
+                raise RuntimeError("\n".join(errors))
             return found
     finally:
         shutil.rmtree(folder, ignore_errors=True)
