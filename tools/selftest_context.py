@@ -575,6 +575,11 @@ def option_effect(command, short, long):
     plain = command.translate(str.maketrans("", "", "'\"\\"))
     if "set" not in plain and "shopt" not in plain:
         return False
+    # Brace expansion and pathname expansion can produce several flags.
+    # Only a single literal option word is safe to rule out statically.
+    def literal_option(arg):
+        return re.fullmatch(r"[a-zA-Z0-9_+-]*", arg)
+
     tokens = iter(shell_words(pipeline_command(command)))
     try:
         word = effective_command(tokens)
@@ -585,7 +590,7 @@ def option_effect(command, short, long):
             for arg in tokens:
                 if arg.startswith("#") or arg in {";", "&&", "||", "|", "&", ")"}:
                     break
-                if "$" in arg or "`" in arg:
+                if not literal_option(arg):
                     return True
                 if arg.startswith("-"):
                     flags.update(arg[1:])
@@ -597,7 +602,7 @@ def option_effect(command, short, long):
         for arg in tokens:
             if arg in {"--", "-"} or arg.startswith("#"):
                 break
-            if "$" in arg or "`" in arg:
+            if not literal_option(arg):
                 return True
             if not arg.startswith(("-", "+")):
                 break
@@ -605,7 +610,7 @@ def option_effect(command, short, long):
                 return True
             if arg.endswith("o"):
                 option = next(tokens, "")
-                if option == long or "$" in option or "`" in option:
+                if option == long or not literal_option(option):
                     return True
     except ValueError:
         return True

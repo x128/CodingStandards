@@ -5139,6 +5139,8 @@ class HelperWrites(unittest.TestCase):
             for option in ("set -e", "set -eu", "set -uo pipefail -e", "set -o errexit",
                            "builtin set -e", "set -e; echo ready",
                            'flag=-e\nset "$flag"', 'flag=-eu\nset "$flag"',
+                           "shopt -so {errexit,nounset}", "shopt -so err{exit,exit}",
+                           "set -o {errexit,pipefail}", "set {-e,-u}", "set -{e,u}",
                            "shopt -s -o errexit", "builtin shopt -so errexit",
                            "command shopt -os pipefail errexit", "mode=errexit; shopt -so \"$mode\""):
                 for predicate in ("test -s /dev/null", "false", "grep x /dev/null",
