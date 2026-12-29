@@ -32,7 +32,7 @@ requirements/
 ├── L0-business-goals.md
 ├── L0-policies.md
 ├── L1-product-features.md
-├── L1-design-system/         # design-system.md and tokens.json: colours, type, spacing, by name
+├── L1-design-system/         # design-system.md
 ├── L2-system-requirements.md
 └── media/                    # recordings of the features, pictures of components and screens
 ```
@@ -47,10 +47,12 @@ them, in the next change of the requirements.
 
 How a product with screens looks is required too. The **design system** stands on level 1 beside the
 features: both answer to the goals and the policies, and the screens of level 2 are made of both. It
-holds the direction the user chose, the rules every screen keeps, and each component: its parts and
-sizes by the names of the tokens, its states, its texts in every language, and its picture. What a
-press or a gesture does is level 2, and so is a screen: which components stand where, every state
-with its sample, what happens when the window narrows.
+holds the direction the user chose, the colour schemes, the rules every screen keeps, and each
+component: its parts and sizes, its states, its texts in every language, and its picture. A colour
+is named by its role, and the sample shows it: the file of values the pictures are drawn from is not
+a requirement and stays with their source. What a press or a gesture does is level 2, and so is a
+screen: which components stand where, every state with its sample, what happens when the window
+narrows.
 
 **The sample decides how a screen looks, the words what it does**; where the two disagree it is a
 question, never the developer's choice. A point such as "there is a button" says neither: it names
@@ -60,19 +62,30 @@ made: it is written here first, and what was not chosen is taken out.
 A task that builds a screen starts when its direction, components and samples are `agreed`. The
 skill `/ui-design` makes them.
 
+**The screen the product is made for first** is a policy, `policy.<name>`, with its size: every
+sample and recording is made at that size. Where the user named a phone and no size, it is a small
+one, 375 by 812 points. A picture has another size only where this one cannot show the point: a
+feature that lives on a tablet, in landscape or in a desktop window.
+
+**Colour schemes do not depend on the direction.** There is a light one, a dark one and each with
+high contrast, unless the user wants fewer; they follow the system's setting, and whatever a colour
+says can be told without it.
+
 ## Pictures
 
 A feature that is seen on a screen has one recording of it, in the current design system, at its
 right; a component has its picture:
 
 ```markdown
-<img align="right" width="420" src="media/lend-a-book.gif" alt="The owner types two letters, picks
+<img align="right" width="375" src="media/lend-a-book.gif" alt="The owner types two letters, picks
 the book from three, taps a friend's name. The row now shows the name and today's date.">
 ```
 
-The picture is for people. The `alt` tells an agent everything that happens in it, so that nobody
-spends tokens on opening it: an agent opens a picture only when it works on the look. Both come from
-one scene in the mock-up's source, and are made again when the look or the behaviour changes.
+The picture is for people: it is shown at the size of its screen, so that its text is read without
+enlarging, and drawn at twice as many pixels. The `alt` tells an agent everything that happens in
+it, so that nobody spends tokens on opening it: an agent opens a picture only when it works on the
+look. Both come from one scene in the mock-up's source, and are made again when the look or the
+behaviour changes.
 
 `CodingStandards/tools/requirements-page.py` makes one page of all the requirements with their
 pictures and links, for a person to read; with `--since <commit>`, of what changed, before and

@@ -24,9 +24,11 @@ The steps go in this order. Each ends with its result written into `requirements
 Read the requirements of the feature up to the goals. Each screen gets a requirement of its own
 beside those of the behaviour it shows, with a table: the state, the requirement it comes from, its
 sample. The states are those the platform has: the usual one, empty, loading, each failure, the
-longest text, the narrowest window, each theme and language. A state that no requirement names is
-written into the one it belongs to; a theme or a text size the platform brings is a rule of the
-design system. What is not known yet has the status `waiting for an answer`.
+longest text, the narrowest window, each language. A state that no requirement names is written into
+the one it belongs to; a text size the platform brings is a rule of the design system. The screen
+the product is made for first stands in a policy (requirements.md, "The look"); where none names it,
+the user is asked together with the direction, and the pictures are of the one you would choose.
+What is not known yet has the status `waiting for an answer`.
 
 ### 2. What decides the look
 
@@ -41,12 +43,15 @@ Where no direction is `agreed`, write it into the design system with
 `Status: waiting for an answer`: two to four directions, each with a name that stays, how the screen
 is arranged, what it is good for, what it costs and its picture, and the one you would choose. Each
 picture is the main screen in its usual state with believable content. They differ in where things
-stand and how the screen is used; one arrangement in other colours is one direction. The user gets
-the pictures themselves, laid out for the screen they look from, and one question.
+stand and how the screen is used; one arrangement in other colours is one direction, and what it
+costs is never a missing colour scheme. The user gets the pictures themselves, laid out for the
+screen they look from, and one question.
 
-Their answer makes the direction they chose `agreed`; the others go out of the requirements, the
-tokens and `mockups/`. What is drawn before the answer is in the direction you would choose, says
-so, and is made again by the same script when they choose another.
+Their answer makes the direction they chose `agreed`; the others go out of the requirements and
+`mockups/`. Then the colour schemes of requirements.md, "The look", are made in it, each with a
+sample of the main screen, and how the user chooses one is a feature. What is drawn before the
+answer is in the direction you would choose, says so, and is made again by the same script when they
+choose another.
 
 ### 4. Components
 
@@ -57,24 +62,25 @@ Everything on the screens is made of components, each in
 | What | Says |
 |---|---|
 | Name | the one the code will use |
-| Parts and sizes | in the units of the platform, by the names of `tokens.json` |
+| Parts and sizes | in the units of the platform; colours by their role |
 | States | usual, pointed at, pressed, focused, switched off, and its own |
 | Texts | word for word, in every language; what happens to one that does not fit |
 
 What a click, a key, a gesture or a narrower window does is a system requirement. A new component is
 added only where no existing one, or a state of it, will do. `mockups/src/` draws each once, from
-the tokens, and the samples and the working model are both made of that.
+the values in `mockups/tokens.json`, and the samples and the working model are both made of that.
 
 ### 5. Samples
 
 One picture for every row of a screen's states, `requirements/media/<screen>-<state>.png`, placed in
-that row as an `<img>` with its `alt` and made by a script from the components at a fixed size, time
-and content. A picture is never corrected by hand: the requirement is, then the source, then the
-picture is made again.
+that row as an `<img>` with its `alt` and made by a script from the components at a fixed time and
+content, at the size requirements.md, "The look", says, two pixels to a point. A picture is never
+corrected by hand: the requirement is, then the source, then the picture is made again.
 
 Each feature seen on a screen gets its recording the same way, `requirements/media/<feature>.gif`,
 placed as requirements.md, "Pictures", says: three to eight seconds of a user doing the thing, the
-pointer seen, the last picture held. The scene, its `alt` and the feature say the same.
+pointer or the fingers seen, the last picture held, at the same size as the samples. The scene, its
+`alt` and the feature say the same.
 
 ### 6. A working model, where a picture leaves a question
 
@@ -86,10 +92,12 @@ What a picture settles, or a page cannot show, is not put into it.
 
 ### 7. The check, before the user sees it
 
-- Text is readable on its real ground (4.5:1; 3:1 from 24 px or points); nothing is cut or overlaps,
+- Text is readable on its real ground in every colour scheme (4.5:1; 3:1 from 24 px or points; 7:1
+  in high contrast), counted by the script that builds the pictures; nothing is cut or overlaps,
   in the narrowest window and the longest language.
-- Every picture was opened and looked at in full size: a font draws the letters of each language as
-  its readers write them, and no sign is broken.
+- Every picture was opened and looked at in the size the requirements show it, and its text read;
+  then in full size: a font draws the letters of each language as its readers write them, and no
+  sign is broken.
 - Every state has its picture, every feature seen on a screen its recording, and the source does
   nothing that no requirement says.
 - A fresh agent gets `requirements/` alone, without `mockups/` and without this conversation. It

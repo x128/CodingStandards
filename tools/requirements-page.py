@@ -50,7 +50,7 @@ class Requirement:
         body = re.sub(r"^(- \*\*[^*]+\*\*: .*(?:\n  .*)+)$", lambda m: " ".join(m[1].split()), body, flags=re.M)
         self.fields = dict(re.findall(r"^- \*\*([^*]+)\*\*: (.*)$", body, re.M))
         self.media = [
-            (self.place(tag_value(tag, "src")), tag_value(tag, "alt"))
+            (self.place(tag_value(tag, "src")), tag_value(tag, "alt"), tag_value(tag, "width"))
             for tag in re.findall(r"<img[^>]*>", body)
         ]
         body = re.sub(r"^- \*\*(Status|Serves|Decided by)\*\*: .*\n?", "", body, flags=re.M)
@@ -71,7 +71,7 @@ class Requirement:
     def compared(self):
         return "\n".join([self.title, *(f"{k}: {v}" for k, v in sorted(self.fields.items())),
                           *(["Section serves: " + ", ".join(self.shared)] if self.shared else []), self.text,
-                          *(f"Picture: {alt}" for _, alt in self.media)])
+                          *(f"Picture: {alt}" for _, alt, _ in self.media)])
 
 
 def tag_value(tag, name):
@@ -162,7 +162,7 @@ class Page:
         self.out, self.faults = out, []
         os.makedirs(os.path.join(out, "media"), exist_ok=True)
 
-    def picture(self, path, alt, blobs, side=""):
+    def picture(self, path, alt, width, blobs, side=""):
         if path not in blobs:
             self.faults.append(f"no picture: {path}")
             return ""
@@ -171,7 +171,8 @@ class Page:
         name = side + os.path.relpath(path, ROOT).replace("media/", "").replace("/", "-")
         with open(os.path.join(self.out, "media", name), "wb") as file:
             file.write(blobs[path])
-        return f'<img src="media/{name}" alt="{html.escape(alt)}" loading="lazy">'
+        size = f' width="{width}"' if width else ""
+        return f'<img src="media/{name}"{size} alt="{html.escape(alt)}" loading="lazy">'
 
     def head(self, r, label=""):
         status = r.fields.get("Status", "")
@@ -185,7 +186,7 @@ class Page:
         down = [inline(f"`{i}`", known) for i in served.get(r.id, [])]
         links = (f"<p class=links>Serves: {', '.join(up)}</p>" if up else "") + (
             f"<p class=links>Served by: {', '.join(down)}</p>" if down else "")
-        shown = {p: self.picture(p, a, blobs) for p, a in r.media}
+        shown = {p: self.picture(p, a, w, blobs) for p, a, w in r.media}
         media = "".join(picture for p, picture in shown.items() if p not in r.in_table)
         text = blocks(re.sub(r"<img[^>]*>", lambda m: f"\0{r.place(tag_value(m[0], 'src'))}\0", r.text), known)
         text = re.sub("\0(.*?)\0", lambda m: shown.get(html.unescape(m[1]), ""), text)
@@ -207,7 +208,7 @@ article.with{grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);align-items:sta
 img{display:block;max-width:100%;height:auto;border-radius:6px}.marks{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:13px;color:var(--soft);margin:4px 0 8px!important}
 .wait{color:light-dark(#8a5300,#f0c25a);font-weight:600}.gone{color:light-dark(#b3261e,#ff9a92);font-weight:600}
 a{color:var(--link)}.links{font-size:14px;color:var(--soft)}code{font-size:.88em;overflow-wrap:anywhere}
-.wide{overflow-x:auto;margin:12px 0}table{border-collapse:collapse;font-size:14px}th,td{text-align:left;vertical-align:top;padding:6px 14px 6px 0;border-bottom:1px solid var(--line);min-width:90px}td img{width:260px;max-width:none}
+.wide{overflow-x:auto;margin:12px 0}table{border-collapse:collapse;font-size:14px}th,td{text-align:left;vertical-align:top;padding:6px 14px 6px 0;border-bottom:1px solid var(--line);min-width:90px}td img{max-width:calc(100vw - 32px)}
 .words{white-space:pre-wrap;max-width:80ch;margin-top:8px}ins{background:light-dark(#d2f0dc,#164a2c);text-decoration:none}del{background:light-dark(#fbd9d6,#5c2320)}
 @media(max-width:760px){article.with{grid-template-columns:minmax(0,1fr)}h2{margin-top:48px}}"""
 
@@ -252,8 +253,8 @@ def changes(page, old, new):
     out, count = [], {"Added": 0, "Changed": 0, "Removed": 0}
     for name in [*known1, *(n for n in known0 if n not in known1)]:
         a, b = known0.get(name), known1.get(name)
-        media0, media1 = ([(p, t) for p, t in r.media] if r else [] for r in (a, b))
-        same_media = [blobs0.get(p) for p, _ in media0] == [blobs1.get(p) for p, _ in media1]
+        media0, media1 = (list(r.media) if r else [] for r in (a, b))
+        same_media = [blobs0.get(p) for p, *_ in media0] == [blobs1.get(p) for p, *_ in media1]
         if a and b and a.compared() == b.compared() and same_media:
             continue
         kind = "Changed" if a and b else "Added" if b else "Removed"
@@ -261,8 +262,8 @@ def changes(page, old, new):
         words = changed_words(a.compared() if a else "", b.compared() if b else "") if a and b else blocks((b or a).text, known1 if b else known0)
         pictures = ""
         if not same_media:
-            before = "".join(page.picture(p, t, blobs0, "before-") for p, t in media0)
-            after = "".join(page.picture(p, t, blobs1) for p, t in media1)
+            before = "".join(page.picture(*m, blobs0, "before-") for m in media0)
+            after = "".join(page.picture(*m, blobs1) for m in media1)
             pictures = (f"<figure>{'<p class=links>Before</p>' + before if before else ''}"
                         f"{'<p class=links>After</p>' if before else ''}{after}</figure>")
         out.append(f'<article class="{"with" if pictures else ""}"><div>{page.head(b or a, f"<b>{kind}</b>")}{words}</div>{pictures}</article>')
