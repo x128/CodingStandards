@@ -29,6 +29,7 @@ import argparse
 import ast
 import shlex
 import concurrent.futures
+import fnmatch
 import importlib.util
 import json
 import os
@@ -869,7 +870,7 @@ def python_options(tree):
                     yield node.left.value
 
 
-def shell_options(text, caller):
+def shell_options(text, caller, commands=None):
     """Read argument case labels and comparisons, never mentions in calls or messages."""
     selectors = []
     position = r"\$(?:[1-9]|\{[1-9][0-9]*(?::-)?\})"
@@ -906,6 +907,8 @@ def shell_options(text, caller):
                         continue
                 if selector.startswith("$#:"):
                     count, colon, label = label.partition(":")
+                    if colon and commands is not None and selector in ("$#:$1", "$#:${1}", "$#:${1:-}"):
+                        commands.add((count, label))
                     if not colon or not count.isdecimal() or not int(count):
                         continue
                 if re.fullmatch(position, selector.removeprefix("$SCRIPT:").removeprefix("$#:")):
@@ -1036,9 +1039,18 @@ def texts_name_what_is_there(world):
                 option = word.partition("=")[0]
                 if option.startswith("--") and not accepts_option(script, option):
                     wrong.append(f"{where}, and {name} knows no {word}")
-            if said and re.fullmatch(r"[a-z][a-z-]+", said[0]) and not re.search(
-                    rf"[ (|:\"']{re.escape(said[0])}[)|\"' ]", code):
-                wrong.append(f"{where}, and {name} knows no {said[0]}")
+            if said and re.fullmatch(r"[a-z][a-z-]+", said[0]):
+                commands = set()
+                if script.endswith(".sh") and "$#:" in code:
+                    list(shell_options(code, name, commands))
+                # A partial dispatcher does not own every command.
+                patterns = [count for count, pattern in commands if fnmatch.fnmatchcase(said[0], pattern)]
+                if patterns:
+                    known = any(fnmatch.fnmatchcase(str(len(said)), count) for count in patterns)
+                else:
+                    known = re.search(rf"""[ (|:"']{re.escape(said[0])}[)|"' ]""", code)
+                if not known:
+                    wrong.append(f"{where}, and {name} knows no {said[0]}")
     if wrong:
         raise Broken("; ".join(wrong))
 
