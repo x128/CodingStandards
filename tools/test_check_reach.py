@@ -4206,6 +4206,60 @@ holds "independent" true
                 self.assertFalse(gate(str(root), reason, progress, cache))
                 self.assertEqual(len(calls), 3)
 
+    def test_reuse_only_the_verified_baseline_fault_batch(self):
+        from shutil import copytree, ignore_patterns
+        gate = ways["gate"]
+        with tempfile.TemporaryDirectory() as tmp:
+            cache, work = Path(tmp, "cache"), Path(tmp, "progress")
+            cache.mkdir()
+            base, candidate = Path(tmp, "base"), Path(tmp, "candidate")
+            copytree(CHECK.parents[1], base, symlinks=True, ignore=ignore_patterns(".git", "__pycache__"))
+            (base / "templates/review/lib/selftest.sh").write_text(
+                'if test -r update.sh; then\n  echo "ok    updater is readable"\nfi\n')
+            copytree(base, candidate, symlinks=True)
+            calls = []
+            def probe(source, batch, *_):
+                calls.append((Path(source), set(batch)))
+                return []
+            def check(marker, expected):
+                (candidate / "README.md").write_text(marker)
+                calls.clear()
+                self.assertFalse(gate(str(candidate), "", work, cache))
+                self.assertEqual([root for root, _ in calls], expected)
+            with patch.dict(gate.__globals__, HERE=str(base / "tools"), try_all=lambda *_: [],
+                            run_candidate=lambda *a, **k: 0, prove=probe):
+                check("first", [base, candidate])
+                first_batch = calls[0][1]
+                staged = work / "base-faults"
+                key = staged.read_text()
+                staged.replace(cache / key)
+                check("second", [candidate])
+                updater = candidate / "update.sh"
+                original = updater.read_bytes()
+                updater.write_bytes(original + b"\n# revised updater\n")
+                check("larger batch", [base, candidate])
+                self.assertTrue(calls[0][1] > first_batch)
+                updater.write_bytes(original)
+                (cache / key).write_text("partial")
+                check("third", [base, candidate])
+                (cache / key).write_text(key)
+                staged.unlink(missing_ok=True)
+                checker = candidate / "tools/whole-way.py"
+                original_checker = checker.read_bytes()
+                checker.write_bytes(original_checker + b"\n# another reader may load files outside tools\n")
+                check("different checker", [base, candidate])
+                self.assertFalse(staged.exists())
+                checker.write_bytes(original_checker)
+                helper = candidate / "tools/stand-ins/gh"
+                helper.rename(candidate / "helper")
+                helper.symlink_to("../../helper")
+                check("linked reader", [base, candidate])
+                self.assertFalse(staged.exists())
+                helper.unlink()
+                (candidate / "helper").rename(helper)
+                (base / "README.md").write_text("changed base")
+                check("fourth", [base, candidate])
+
     def test_update_dependency_requires_previous_probe_until_verified(self):
         from shutil import copytree, ignore_patterns
         gate = ways["gate"]
@@ -4911,8 +4965,8 @@ class Resume(unittest.TestCase):
                 folder = command[command.index("--progress") + 1]
                 attempts.append(folder)
                 folder.mkdir(exist_ok=True)
-                for name in ("candidate-faults", "verified-inputs"):
-                    (folder / name).write_text(str(len(attempts)) * 64)
+                for name in ("candidate-faults", "verified-inputs", "base-faults"):
+                    (folder / name).write_text(str(len(attempts) + (5 if name == "base-faults" else 0)) * 64)
                 if len(attempts) == 1:
                     raise InterruptedError
                 if len(attempts) == 5:
@@ -4945,7 +4999,7 @@ class Resume(unittest.TestCase):
                 self.assertFalse(attempts[-1].exists())
                 self.assertEqual({p.name for p in root.glob("stack-gates/faults-*/*")},
                                  {prefix + digit * 64 for prefix in ("", "inputs-")
-                                  for digit in "234"})
+                                  for digit in "234"} | {digit * 64 for digit in "789"})
 
 
 class SharedLimit(unittest.TestCase):

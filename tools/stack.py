@@ -206,7 +206,8 @@ def gate(head, result, expected=None):
             # Scope reusable fault results to the same runtime as the full gate.
             runtime = hashlib.sha256(json.dumps([inputs[0], *inputs[4:]]).encode()).hexdigest()
             cache = folder / ("faults-" + runtime)
-            receipts = [(progress / "candidate-faults", ""), (progress / "verified-inputs", "inputs-")]
+            receipts = [(progress / "base-faults", ""), (progress / "candidate-faults", ""),
+                        (progress / "verified-inputs", "inputs-")]
             for staged, _ in receipts:
                 staged.unlink(missing_ok=True)
             try:

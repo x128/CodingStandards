@@ -1302,6 +1302,20 @@ def fault_key(root, checker, faults):
     return snapshot_key([root, HERE, Path(checker).parent], json.dumps(faults, sort_keys=True))
 
 
+def trusted_probe_tools(candidate):
+    """A different reader could consult files outside its own tools directory."""
+    tools = Path(candidate) / "tools"
+    def fail(error):
+        raise error
+    for root in (Path(HERE), tools):
+        if not root.is_dir() or root.is_symlink():
+            return False
+        for parent, directories, files in os.walk(root, onerror=fail):
+            if any((Path(parent) / name).is_symlink() for name in directories + files):
+                return False
+    return snapshot_key([tools]) == snapshot_key([HERE])
+
+
 def verified_faults(cache, key):
     if not cache:
         return False
@@ -3364,7 +3378,7 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
             old_text = reference_inputs(here, faults)
             same_text = old_text is not None and old_text == reference_inputs(change, faults)
         same_fixture = snapshot_key([here]) == snapshot_key([change])
-        old_key = fault_key(here, its_check, faults)
+        old_key = fault_key(here, its_check, faults) if fault_cache and trusted_probe_tools(change) else None
         new_key = fault_key(change, its_check, its_faults)
     except Exception as error:
         diagnostics.append(f"probe inventory unverified: {error}")
@@ -3404,7 +3418,13 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
         if same_fixture:
             prior = {key: fault for key, fault in prior.items() if fault[0] not in unavailable}
         its_faults = {key: fault for key, fault in its_faults.items() if fault[0] not in unavailable}
-    if prior and verified_faults(fault_cache, old_key):
+    # The same base can serve many independent PRs. Bind its exact subset
+    # to the entire fixture, fault definitions and both checker versions.
+    # A subset must never become evidence for the full set.
+    batch_key = None
+    if prior and old_key and fault_cache:
+        batch_key = hashlib.sha256(json.dumps(["base-faults", old_key, sorted(prior)]).encode()).hexdigest()
+    if batch_key and (verified_faults(fault_cache, old_key) or verified_faults(fault_cache, batch_key)):
         print("Previous fixture passed these fault probes with this checker", flush=True)
         prior = {}
     if not full_batches or (repeat and share_probes
@@ -3448,6 +3468,8 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
         if inputs != snapshot_key([here, change]) or new_key != fault_key(change, its_check, its_faults):
             against.append("candidate changed during fault checks")
         else:
+            if prior and batch_key:
+                (progress.parent / "base-faults").write_text(batch_key)
             (progress.parent / "candidate-faults").write_text(new_key)
             (progress.parent / "verified-inputs").write_text(inputs)
     return diagnostics + against
