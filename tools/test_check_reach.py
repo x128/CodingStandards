@@ -5192,6 +5192,24 @@ class HelperWrites(unittest.TestCase):
             after = run("# comment\n", "", False)
             self.assertTrue(list(ways["uncovered_cases"](before, after)))
 
+    def test_posix_mode_can_make_special_builtin_redirections_fatal(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as work:
+            script = Path(work, "templates/review/lib/selftest.sh")
+            script.parent.mkdir(parents=True)
+            def run(body, fails):
+                script.write_text(body + "\ntrue\n")
+                result = subprocess.run(["bash", str(script)], capture_output=True, timeout=5)
+                self.assertEqual(bool(result.returncode), fails, result.stderr)
+                return ways["cases_of"](work)
+            for mode in ("set -o posix", "shopt -so posix", "POSIXLY_CORRECT=1"):
+                for body in (": < /dev/null/missing", "export x=1 > /dev/null/missing",
+                             "f() { : < /dev/null/missing; }\nf"):
+                    with self.subTest(mode=mode, body=body):
+                        failed = run(mode + "\n" + body, True)
+                        self.assertTrue(list(ways["uncovered_cases"](failed, run(mode, False))))
+                        self.assertTrue(list(ways["uncovered_cases"](failed, run(body, False))))
+
     def test_line_sensitive_checks_keep_their_source_location(self):
         import subprocess
         with tempfile.TemporaryDirectory() as work:

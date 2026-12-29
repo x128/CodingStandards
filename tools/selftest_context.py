@@ -626,7 +626,7 @@ def option_effect(command, short, long):
                 return True
             if not arg.startswith(("-", "+")):
                 break
-            if short in arg[1:]:
+            if short and short in arg[1:]:
                 return True
             if arg.endswith("o"):
                 option = next(tokens, "")
@@ -1509,13 +1509,19 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
                     if len(expansion_rows[n-1]) != 1 or any(
                             w.startswith("-v") or "%n" in w or "$" in w or "`" in w for w in words):
                         break
+            # POSIX mode can also terminate Bash on special builtin errors
+            # even if a later command would succeed and errexit is off.
+            def fatal_errors(cmd, preceding=""):
+                return (changes_option(cmd, preceding) or changes_option(cmd, preceding, None, "posix")
+                        or "POSIXLY_CORRECT" in cmd)
+
             # With errexit an arbitrary command can enforce a check.
             # Bind every subsequent invocation to the entire sequence of
             # option changes, even when a branch might restore the mode.
             modes, nounset = [], []
             if lines and lines[0].startswith("#!"):
                 options = "set " + lines[0].partition(" ")[2]
-                if changes_option(options):
+                if fatal_errors(options) or "--posix" in options:
                     modes.append(lines[0])
                 if changes_option(options, "", "u", "nounset"):
                     nounset.append(lines[0])
@@ -1536,7 +1542,7 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
                             and not owners.get(n) and not owners.get(n - 1)
                             and n - 1 not in data_rows and n - 1 not in continuations)
                 preceding = lines[n - 2] if adjacent else ""
-                if any(changes_option(cmd, preceding) for _, cmd in row):
+                if any(fatal_errors(cmd, preceding) for _, cmd in row):
                     modes.append(lines[n - 1])
                 if any(changes_option(cmd, preceding, "u", "nounset") for _, cmd in row):
                     nounset.append(lines[n - 1])
