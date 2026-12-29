@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from io import StringIO
+import json
 import os
 from pathlib import Path
 import runpy
@@ -63,6 +64,41 @@ class History(unittest.TestCase):
         changed = Project(self.root, Snapshot(self.source, self.root))
         self.assertNotEqual(changed.history(), original.history())
 
+    def test_single_project_skips_copy_but_paired_scenarios_share(self):
+        run = runner["try_all"]
+        pair = runner["WITH_EVERY_FILE"][0]
+        with patch.dict(run.__globals__, WAYS={"single": None, pair: None}), \
+                patch.dict(run.__globals__, try_way=lambda src, folder, name:
+                           self.assertEqual(isinstance(src, Snapshot), name == pair) or []), \
+                redirect_stdout(StringIO()):
+            for name in ("single", pair):
+                self.assertEqual(run(self.source, name), [])
+
+    def test_both_template_revisions_have_expected_contents(self):
+        project = Project(self.root, self.shared)
+        for ref, expected in ((project.old, "header\n# original (before)"),
+                              (project.new, "header\n# original")):
+            contents = project.git("show", ref + ":templates/agents/config", cwd=project.origin)
+            self.assertEqual(contents, expected)
+
+    def test_published_snapshot_has_no_background_maintenance(self):
+        trace = self.root / "transfer.jsonl"
+
+        class Traced(Project):
+            def git(self, *args, cwd=None, may_fail=False):
+                if args[0] in ("push", "fetch"):
+                    with patch.dict(self.env, GIT_TRACE2_EVENT=str(trace)):
+                        return super().git(*args, cwd=cwd, may_fail=may_fail)
+                return super().git(*args, cwd=cwd, may_fail=may_fail)
+
+        copy = Traced(self.root, self.shared)
+        events = [json.loads(line) for line in trace.read_text().splitlines()]
+        commands = [event["name"] for event in events if event["event"] == "cmd_name"]
+        self.assertTrue({"push", "fetch"}.intersection(commands), commands)
+        self.assertFalse({"maintenance", "gc"}.intersection(commands), commands)
+        self.assertFalse(list(Path(copy.origin).rglob("*.lock")))
+        self.assertEqual(copy.git("fsck", "--full", cwd=copy.origin), "")
+
     def test_failed_setup_does_not_publish_partial_history(self):
         with patch.object(Project, "build_history", side_effect=OSError("interrupted")):
             with self.assertRaises(OSError):
@@ -80,3 +116,20 @@ class History(unittest.TestCase):
         self.assertNotIn("FAIL  files", output.getvalue())
         for name in ("one", "two"):
             self.assertIn("FAIL  " + name, output.getvalue())
+
+    def test_halves_keep_both_setup_failures_and_sibling_results(self):
+        split = runner["halved"]
+        def prepare(source, root, work):
+            if len(work) == 1 and work[0][1] == "left":
+                raise OSError("setup-left")
+            def check():
+                raise runner["Broken"]("failed-" + work[-1][1])
+            return unittest.mock.Mock(log=["details"]), check
+
+        with patch.dict(split.__globals__, files_way=prepare):
+            with self.assertRaises(RuntimeError) as error:
+                split(self.shared, self.root, [("add", "left"), ("add", "right")])
+        self.assertIn("setup-left", str(error.exception))
+        self.assertIn("failed-right", str(error.exception))
+        self.assertIn("details", str(error.exception))
+        self.assertIn("in prepare", str(error.exception))

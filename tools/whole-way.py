@@ -38,6 +38,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # The places where the scripts may turn to the user. More of them is the owner's decision, and goes
@@ -184,7 +185,10 @@ class World:
         first = self.git("commit-tree", before, "-m", "before", cwd=author)
         second = self.git("commit-tree", now + "^{tree}", "-p", first, "-m", "now", cwd=author)
         self.git("init", "-q", "--bare", origin, cwd=root)
-        self.git("push", "-q", origin, second + ":refs/heads/main", cwd=author)
+        # Only the disposable receiver must stay still once the push returns.
+        # Neither the source configuration nor the workers' copies are modified.
+        self.git("push", "-q", "--receive-pack=git -c receive.autogc=false receive-pack",
+                 origin, second + ":refs/heads/main", cwd=author)
         return origin, first, second
 
     def make_project(self):
@@ -480,6 +484,25 @@ def files_way(standards, root, work):
     return world, lambda: whole(world)
 
 
+def collect(tries, report=False):
+    """Keep every result, even if a sibling crashed during setup."""
+    found, errors = [], []
+    for done in concurrent.futures.as_completed(tries) if report else tries:
+        try:
+            result = done.result()
+        except Exception as error:
+            # An incomplete run cannot count as detecting a seeded fault.
+            errors.append(f"{tries[done]}: {type(error).__name__}: {error}\n{traceback.format_exc()}")
+            continue
+        if report:
+            print(f"{'ok  ' if not result else 'FAIL'}  {tries[done]}", flush=True)
+        found.extend(result)
+    if errors:
+        errors.extend(f"{name}: {reason}\n{log}" for name, reason, log in found)
+        raise RuntimeError("\n".join(errors))
+    return found
+
+
 def halved(standards, folder, work, quick=False):
     """Which of these files a way cannot take: all at once, then by halves."""
     root = tempfile.mkdtemp(dir=folder)
@@ -496,7 +519,7 @@ def halved(standards, folder, work, quick=False):
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
             halves = [pool.submit(halved, standards, folder, half)
                       for half in (work[:middle], work[middle:])]
-        found = [fault for half in halves for fault in half.result()]
+        found = collect(dict(zip(halves, ("left", "right"))))
         return found or [(f"{len(work)} files together", str(broken), world.log)]
 
 
@@ -1169,7 +1192,9 @@ def try_all(standards, only=None, quick=False):
     """Every way, side by side; what does not hold, as (what, why, the output of its steps)."""
     folder = os.path.realpath(tempfile.mkdtemp(prefix="whole-way-"))
     try:
-        standards = Snapshot(standards, folder)
+        # Single-project runs have no second consumer of the prepared history.
+        if only in (None, "files") or only in WITH_EVERY_FILE:
+            standards = Snapshot(standards, folder)
         with concurrent.futures.ThreadPoolExecutor(max(2, (os.cpu_count() or 4) - 2)) as pool:
             tries = {}
             if only in (None, "files"):
@@ -1181,21 +1206,7 @@ def try_all(standards, only=None, quick=False):
             for name in WAYS:
                 if only in (None, name):
                     tries[pool.submit(try_way, standards, folder, name)] = name
-            found, errors = [], []
-            for done in concurrent.futures.as_completed(tries):
-                # A worker error is not evidence that a seeded fault was detected.
-                # Drain every worker before reporting an incomplete run.
-                try:
-                    result = done.result()
-                except Exception as error:
-                    errors.append(f"{tries[done]}: {type(error).__name__}: {error}")
-                    continue
-                print(f"{'ok  ' if not result else 'FAIL'}  {tries[done]}", flush=True)
-                found += result
-            if errors:
-                errors.extend(f"{name}: {reason}" for name, reason, _ in found)
-                raise RuntimeError("\n".join(errors))
-            return found
+            return collect(tries, report=True)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
