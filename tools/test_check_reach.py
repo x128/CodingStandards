@@ -3865,6 +3865,29 @@ holds "independent" true
                 with self.subTest(name=name):
                     self.assertIn("bad", ways["uncovered_cases"](cases("bad", 1), cases("good", 0)))
 
+    def test_control_operators_survive_trailing_comments(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as work:
+            script = Path(work, "templates/review/lib/selftest.sh")
+            script.parent.mkdir(parents=True)
+            def cases(text, code):
+                raw = 'holds() { shift; "$@"; }\n' + text
+                script.write_text(raw)
+                run = subprocess.run(["bash", str(script)], capture_output=True, timeout=5)
+                self.assertEqual(run.returncode, code, run.stderr)
+                return ways["cases_of"](work)
+            for check in ('test 1 = 2 || exit 1', 'holds "case" false || exit 1'):
+                failed = cases(check + '\ntrue\n', 1)
+                for prefix in ('true || # skip', 'true || # skip\n\n# another',
+                               'true && true || # skip', 'true || # first\nfalse || # second'):
+                    with self.subTest(check=check, prefix=prefix):
+                        masked = cases(prefix + '\n' + check + '\ntrue\n', 0)
+                        self.assertTrue(list(ways["uncovered_cases"](failed, masked)))
+                for prefix in ('echo "||" # output', 'true # not an operator ||', r'echo \|'):
+                    with self.subTest(prefix=prefix):
+                        same = cases(prefix + '\n' + check + '\ntrue\n', 1)
+                        self.assertFalse(list(ways["uncovered_cases"](failed, same)))
+
     def test_shell_line_boundaries_are_only_line_feeds(self):
         import subprocess
         from test_selftest_schedule import runner

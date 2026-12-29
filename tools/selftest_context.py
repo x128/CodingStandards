@@ -295,6 +295,7 @@ def command_sites(line, state):
     previous, state.previous = state.previous, ""
     state.arm_end = False
     state.comment = len(line)
+    state.pending_operator = False
     state.continued = False
     if not quote and line.lstrip().startswith("#"):
         state.comment = 0
@@ -375,6 +376,8 @@ def command_sites(line, state):
     if escaped:
         state.previous = line[-2] if len(line) > 1 else previous
     operators = "".join(operators)
+    end = len(line[:state.comment].rstrip(" \t"))
+    state.pending_operator = operators[:end].endswith(("&&", "|", "|&"))
     state.arm_end = bool(re.search(r"(?:;;|;&|;;&)\s*$", operators))
     # Only an unquoted operator can start a here-document. Retain the
     # delimiter, its quoting and the tab-stripping mode until it closes.
@@ -730,6 +733,8 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
     expanding = {}
     arm_ends = set()
     continuations = set()
+    code = {}
+    pending_operators = set()
     continued = []
     groups = 0
     for line in lines:
@@ -783,6 +788,11 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
                 groups += 1
             elif re.match(r"^\}(?:[\s;&|]|$)", piece):
                 groups = max(0, groups - 1)
+        # A comment can follow a control operator or contain one as text.
+        # Only the command scanner knows which hash starts a comment.
+        code[opener] = line[:state.comment].rstrip(" \t")
+        if state.pending_operator:
+            pending_operators.add(opener)
         if state.continued:
             continuations.add(len(commands))
         if state.arm_end:
@@ -1553,21 +1563,23 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
         if paths:
             raise ValueError(f"missing direct success for failure counter at line {min(standalone)}")
         for number in standalone:
-            if preparations is not None:
-                # The predicate may end on the preceding physical line.
-                first = number - 1
-                while first:
-                    previous = lines[first - 1].strip()
-                    if previous and not previous.startswith("#") and not (
-                            previous.endswith(("&&", "||", "|")) or first in continuations):
-                        break
-                    first -= 1
-                prefix = lines[first:number - 1]
-                if any(part.strip() and not part.lstrip().startswith("#") for part in prefix):
-                    preparations[number] = (*preparations.get(number, ()), *prefix)
             if not any(row == number and name in checks for _, name, row, _ in calls):
                 count = len((iterations or {}).get(number, ())) or 1
                 calls.append((None, "assertion_passed", number, count))
+    if preparations is not None:
+        for number in {row for owner, name, row, _ in calls if not owner and name in checks}:
+            # A preceding conditional or pipeline controls named assertions
+            # and standalone failures alike, across blank and comment lines.
+            prefix = []
+            for row in range(number - 1, 0, -1):
+                previous = code.get(row, lines[row - 1])
+                if not previous and row not in data_rows:
+                    continue
+                if row not in continuations and row not in pending_operators:
+                    break
+                prefix.append(previous)
+            if prefix:
+                preparations[number] = (*preparations.get(number, ()), *reversed(prefix))
     if paths:
         yield from assertion_paths(calls, checks, iterations or {}, alternatives)
         return
