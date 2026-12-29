@@ -3834,6 +3834,24 @@ holds "independent" true
                 self.assertTrue(before)
                 self.assertEqual(list(ways["uncovered_cases"](before, cases(helper, "0"))), ["3"])
 
+    def test_predicate_can_read_the_callers_label(self):
+        import subprocess
+        source = (CHECK.parents[1] / "templates/review/lib/selftest.sh").read_text()
+        helpers = "".join(source[source.index(name + "() {"):].split("\n}", 1)[0] + "\n}\n"
+                          for name in ("assertion_passed", "holds"))
+        with tempfile.TemporaryDirectory() as work:
+            script = Path(work, "templates/review/lib/selftest.sh")
+            script.parent.mkdir(parents=True)
+            def cases(label, expected):
+                script.write_text(helpers + 'FAILURES=0\nprobe() {\n  test "$name" = ok\n}\n'
+                                  + f'holds "{label}" probe\nexit "$FAILURES"\n')
+                actual = subprocess.run(["bash", str(script)], env=dict(os.environ, WORK=work),
+                                        capture_output=True, timeout=5)
+                self.assertEqual(actual.returncode, expected, actual.stderr)
+                return ways["cases_of"](work)
+            before, after = cases("bad", 1), cases("ok", 0)
+            self.assertIn("bad", ways["uncovered_cases"](before, after))
+
     def test_guarded_rename_keeps_the_predicate(self):
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp, "templates/review/lib/selftest.sh")

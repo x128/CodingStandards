@@ -487,10 +487,16 @@ def complete_fragment(fragment):
 
 def function_end(lines, number, header):
     """The first complete definition ends the helper, even mid-statement."""
+    # A brace group cannot end with a right parenthesis. For a body
+    # starting on another line keep both possibilities and ask Bash.
+    opener = header.string[header.start(3)-1] if header[3] is not None else None
     body = []
     for index in range(number - 1, len(lines)):
-        line = header if index == number - 1 else lines[index]
+        line = lines[index]
         for brace in re.finditer(r"(?:[)]|(?<![^\s;&])})(?=$|[\s;&|<>()])", line):
+            if opener and (brace[0] != ("}" if opener == "{" else ")")
+                           or (index == number - 1 and brace.start() < header.start(3))):
+                continue
             if complete_fragment("\n".join([*body, line[:brace.end()]])):
                 return index + 1, line[brace.end():]
         body.append(line)
@@ -863,15 +869,24 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
             definitions.setdefault(function, []).append([])
             if body.strip() and not body.lstrip().startswith("#"):
                 definitions[function][-1].append(body.rstrip())
-            owner_end, suffix = function_end(lines, number, line)
+            owner_end, suffix = function_end(lines, number, header)
             # A line shared by a definition and its caller cannot be
             # attributed to the helper alone. Bind the entire program as
             # for opaque loops, including inputs to the trailing command.
             if not re.fullmatch(r"\s*;?\s*(?:#.*)?", suffix):
-                if paths or preparations is None:
-                    raise ValueError(f"put commands after a helper on a new line at line {owner_end}")
-                mixed_scope.add(owner_end)
-                preparations[owner_end] = ("mixed scope", hashlib.sha256(program.encode()).hexdigest())
+                # Literal redirects on a definition apply to the function.
+                # A trailing null command cannot execute another assertion.
+                # Keep the entire suffix in the static comparison either way.
+                if paths:
+                    literal = r"(?:\s*\d*(?:>>?|<)(?:&\d+|\s*[\w./-]+))*"
+                    if (not re.fullmatch(literal + r"\s*(?:(?:;|&&)\s*:\s*)?;?\s*", suffix)
+                            or (":" in suffix and re.search(r"(?m)^\s*(?:function\s+)?:\s*\(", program))):
+                        raise ValueError(f"put commands after a helper on a new line at line {owner_end}")
+                elif preparations is not None:
+                    mixed_scope.add(owner_end)
+                    preparations[owner_end] = ("mixed scope", hashlib.sha256(program.encode()).hexdigest())
+                else:
+                    raise ValueError(f"ambiguous helper ending at line {owner_end}")
             if owner_end > number:
                 owner = function
             if not headers:

@@ -819,6 +819,25 @@ fi
                 with self.assertRaises(ValueError):
                     list(runner["assertion_sites"](source, paths=True))
 
+    def test_braced_helpers_do_not_parse_every_closing_parenthesis(self):
+        context = runner["selftest_context"]
+        for opening in ("probe() {", "function probe {", "function probe() {"):
+            source = opening + "\n  a=$(true)\n  b=$(true)\n}\nholds next true\n"
+            with self.subTest(opening=opening), patch.object(
+                    context, "complete_fragment", wraps=context.complete_fragment) as parse:
+                self.assertEqual(list(runner["assertion_sites"](source, paths=True)),
+                                 [frozenset({(5,)})])
+                self.assertEqual(parse.call_count, 1)
+        for opening, closing in (("probe() (", ")"), ("probe()\n{", "}")):
+            source = opening + "\n  (true)\n" + closing + "\nholds next true\n"
+            self.assertEqual(list(runner["assertion_sites"](source, paths=True)),
+                             [frozenset({(len(source.splitlines()),)})])
+
+    def test_unknown_suffix_cannot_hide_a_check(self):
+        for suffix in ("; holds missing true", " && probe", " >$(probe)", "; : $(probe)"):
+            with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                list(runner["assertion_sites"]("unused() { :; }" + suffix + "\n", paths=True))
+
     def test_bash_function_boundary_precedes_the_next_statement(self):
         for close in (":; }; :", ":; } && :", ":; } > /dev/null; :", "{ :; }; }; :",
                       "echo 'x; }'; }; :", "echo \"${x:-none}\"; }; :"):

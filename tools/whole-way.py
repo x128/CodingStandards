@@ -3024,11 +3024,10 @@ def uncovered_cases(before, after):
     """Match renames one-to-one. Keep helpers, guards, inputs and multiplicity."""
     def identity(command, label):
         if isinstance(command, str):
-            # Only these assertion interfaces reserve argument one for
-            # display. Other wrappers may consume it as an exit code, path
-            # or predicate even when it doubles as the inventory key.
+            # A predicate passed to holds can read the caller's local name
+            # through Bash dynamic scope. Its label is part of the input.
             if command.split(None, 1)[0] not in {
-                    "assertion_passed", "check", "holds", "says", "never_says"}:
+                    "assertion_passed", "check", "says", "never_says"}:
                 return command
             return re.sub(r'^(\s*[\w-]+ )"' + re.escape(label) + '"(?= |$)',
                           r'\1""', command, count=1)
