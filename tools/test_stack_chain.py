@@ -80,6 +80,23 @@ class Chain(unittest.TestCase):
         stack.main("--stack", *self.args)
         self.assertEqual(self.calls, ["verify", "land1", "close1", "land2", "close2", "land3", "close3"])
 
+    def test_interruption_copying_reports_and_cleanup_after_completion(self):
+        write = Path.write_bytes
+        def interrupted(path, data):
+            if path.name == "1.part":
+                raise KeyboardInterrupt
+            return write(path, data)
+        self.interrupt_at = None
+        with patch.object(Path, "write_bytes", interrupted), self.assertRaises(KeyboardInterrupt):
+            stack.main("--stack", *self.args)
+        for name in self.args[3::4]:
+            Path(name).unlink()
+        stack.main("--stack", *self.args)
+        stack.main("--stack", *self.args)
+        self.assertEqual(self.calls, ["verify", "land1", "close1", "land2", "close2", "land3", "close3"])
+        for pattern in ("*.md", "preparing.json"):
+            self.assertFalse(list(self.root.glob("stack-continuations/*/" + pattern)))
+
     def test_expired_reports_during_verification_do_not_skip_verification(self):
         self.interrupt_at = None
         with patch.object(stack, "verify", side_effect=KeyboardInterrupt):

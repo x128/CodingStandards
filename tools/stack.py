@@ -708,18 +708,19 @@ def long_stack(base, args):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         snapshots = [folder / f"{n}.md" for n in range(len(steps))]
         pending = folder / "preparing.json"
-        if not state.exists() and (not pending.exists() or all(p.exists() for p in reports)):
+        fresh = not state.exists() and (not pending.exists() or all(p.exists() for p in reports))
+        if fresh:
             require(len({(p.stat().st_dev, p.stat().st_ino) for p in reports}) == len(steps)
                     and all(p.is_file() and p.read_bytes().strip() for p in reports), "Invalid reports")
             require(tip(url, branch) == base, "Update the base")
             stack = native_stack(repo, steps[0][0])
             require(stack is not None, "Expected an ordered GitHub stack")
             members = native_members(repo, url, stack, branch, base, steps, [None]*len(steps))
-            for src, dst in zip(reports, snapshots):
-                dst.write_bytes(src.read_bytes())
+            # Persist the complete input atomically before materializing any report.
+            payload = [p.read_bytes() for p in reports]
             record = dict(base=base, tracker=tracker, stack=stack, members=members, done=[],
-                          sources=list(map(str, reports)),
-                          reports=[hashlib.sha256(p.read_bytes()).hexdigest() for p in snapshots])
+                          sources=list(map(str, reports)), payload=[data.hex() for data in payload],
+                          reports=[hashlib.sha256(data).hexdigest() for data in payload])
             save(pending)
         else:
             record = json.loads((state if state.exists() else pending).read_text())
@@ -736,6 +737,21 @@ def long_stack(base, args):
                                                              base, steps, [None]*len(steps)),
                         "Members changed")
         require(record["tracker"] == tracker, "Unexpected tracker")
+
+        def cleanup():
+            pending.unlink(missing_ok=True)
+            for path in snapshots:
+                path.unlink(missing_ok=True)
+
+        if len(record["done"]) == len(steps):
+            cleanup()
+            return
+        if not state.exists():
+            for path, data in zip(snapshots, record.pop("payload", [])):
+                if fresh or not path.exists():
+                    partial = path.with_suffix(".part")
+                    partial.write_bytes(bytes.fromhex(data))
+                    os.replace(partial, path)
 
         def check_reports():
             require(record["reports"] == [hashlib.sha256(p.read_bytes()).hexdigest() for p in snapshots]
@@ -790,6 +806,7 @@ def long_stack(base, args):
             close_late(merged, tracker, issue, snapshots[i])
             record["done"].append(merged)
             save()
+        cleanup()
 
 
 def main(mode, *args):
