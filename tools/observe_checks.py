@@ -516,10 +516,38 @@ def observe(script, arguments, receipt):
              if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
              and node.func.id in helpers}
 
+    def record_setup(check, definition):
+        # Credit only a completed call from this exact statement on the same
+        # fixture. A matching declaration alone says nothing about execution.
+        def run(*args, **kwargs):
+            result = check(*args, **kwargs)
+            if (getattr(expected, "active", False) and len(args) == 1
+                    and args[0] is expected.fixture and not kwargs):
+                caller = sys._getframe(1)
+                expected.setup[caller.f_code, caller.f_lineno] = definition
+            return result
+        return run
+
     def postconditions(name, line, fn):
-        definition = candidate.get(getattr(getattr(fn, "__code__", None), "co_firstlineno", None))
-        if not definition or not preserves_steps(base_sources[line], definition):
-            sys.exit(f"{name}: required setup or checks missing or skipped")
+        code = getattr(fn, "__code__", None)
+        definition = candidate.get(getattr(code, "co_firstlineno", None))
+        if definition and preserves_steps(base_sources[line], definition):
+            return definition
+        if definition and code.co_filename == script:
+            expanded = copy.copy(definition)
+            expanded.body = []
+            for statement in definition.body:
+                helper = expected.setup.pop((code, statement.lineno), None)
+                call = statement.value if isinstance(statement, ast.Expr) else None
+                if (helper and isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                        and call.func.id == helper.name and len(call.args) == 1
+                        and getattr(call.args[0], "id", None) == "world" and not call.keywords):
+                    expanded.body.extend(helper.body)
+                else:
+                    expanded.body.append(statement)
+            if preserves_steps(base_sources[line], expanded):
+                return expanded
+        sys.exit(f"{name}: required setup or checks missing or skipped")
 
     def checked_helper(key, check):
         line = base[key].__code__.co_firstlineno
@@ -617,8 +645,10 @@ def observe(script, arguments, receipt):
         # chain against the independent reference instead.
         if original is None:
             sys.exit(f"{name}: no reference for project failure")
-        postconditions(name, original.__code__.co_firstlineno, fn)
-        verify_failure_frames(name, error, script, candidate, base_sources)
+        verified = postconditions(name, original.__code__.co_firstlineno, fn)
+        frames = dict(candidate)
+        frames[fn.__code__.co_firstlineno] = verified
+        verify_failure_frames(name, error, script, frames, base_sources)
 
     def observed(name, fn):
         def run(*args, **kwargs):
@@ -667,6 +697,8 @@ def observe(script, arguments, receipt):
             expected.operations = []
             expected.exit_codes = {}
             expected.executed = set()
+            expected.fixture = args[0] if args else None
+            expected.setup = {}
             expected.asserted = Counter()
             try:
                 with ExitStack() as checks:
@@ -753,6 +785,18 @@ def observe(script, arguments, receipt):
             current = candidate.get(getattr(code, "co_firstlineno", None))
             if not current or code.co_filename != script or not preserves_steps(previous, current):
                 sys.exit("project step lost required outcome checks")
+        for key in module.keys() - base.keys():
+            fn = module[key]
+            if not inspect.isfunction(fn) or inspect.isgeneratorfunction(fn):
+                continue
+            code = fn.__code__
+            definition = candidate.get(getattr(code, "co_firstlineno", None))
+            if (definition and definition.name == key and code.co_filename == script
+                    and not definition.decorator_list and code.co_argcount == 1
+                    and code.co_varnames == ("world",) and not code.co_freevars
+                    and all(isinstance(item, ast.Expr) and isinstance(item.value, ast.Call)
+                            for item in definition.body)):
+                module[key] = record_setup(fn, definition)
         for key in calls.intersection(module):
             module[key] = checked_helper(key, module[key])
         for key in ("goes", "stopped"):

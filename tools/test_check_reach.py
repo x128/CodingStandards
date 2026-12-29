@@ -1494,6 +1494,18 @@ if __name__ == "__main__": main()
                 return ways["run_candidate"](fixture_command(script), ["stops: a red check"])
             self.assertEqual(verify(), 0)
             valid = script.read_text()
+            # Moving setup into a new function keeps its original order and receiver.
+            setup, check = scenario.split("    before_review(", 1)
+            extracted = (setup.replace("def red_gate(", "def prepare(")
+                         + "def red_gate(world):\n    prepare(world)\n    before_review(" + check)
+            for edit in (extracted.replace("prepare(world)\n", "if False: prepare(world)\n"),
+                         extracted.replace("prepare(world)\n", "prepare(SimpleNamespace(put=put))\n"),
+                         extracted.replace("def red_gate", "prepare = lambda world: None\ndef red_gate"),
+                         extracted.replace("def prepare(world):", "def prepare(world):\n    return")):
+                script.write_text(valid.replace(scenario, edit))
+                self.assertNotEqual(verify(), 0)
+            script.write_text(valid.replace(scenario, extracted))
+            self.assertEqual(verify(), 0)
             step.write_text("#!/bin/sh\nexit 0\n")
             script.write_text(valid.replace(".returncode,", ".returncode + 1,"))
             self.assertEqual(verify(), 1)
