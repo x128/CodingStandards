@@ -635,7 +635,15 @@ def check_lower(base, head, upper, work):
     expected = output(sys.executable, "-B", ROOT / "tools/selftest_context.py", key)
     require(expected and expected in (common / "selftest" / key).read_text().splitlines(),
             "Missing tip pass")
-    require(stack_groups([work / "change", top], common, run=False),
+    # A later edit can hide a failure in a middle step. Read its evidence
+    # without running any tests or recording a new pass during admission.
+    roots = [work / "change"]
+    for index, revision in enumerate(remaining[:-1]):
+        middle = work / f"intermediate-{index}"
+        middle.mkdir()
+        unpack(revision, middle)
+        roots.append(middle)
+    require(stack_groups([*roots, top], common, run=False),
             "No compatible stack evidence")
 
 
