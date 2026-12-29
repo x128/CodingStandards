@@ -47,6 +47,61 @@ world.check_work = verify_work
 
 
 class SiblingResults(unittest.TestCase):
+    def test_ignored_subdirectory_cannot_hide_a_link_in_probe_tools(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            base, candidate = root / "base", root / "candidate"
+            for tools in (base, candidate / "tools"):
+                (tools / "__pycache__").mkdir(parents=True)
+            self.assertTrue(ways["trusted_probe_tools"](base, candidate))
+            (candidate / "tools/__pycache__/linked.py").symlink_to(base)
+            self.assertFalse(ways["trusted_probe_tools"](base, candidate))
+
+    def test_base_claim_tracks_parent_until_publication_or_exit(self):
+        import fcntl
+        busy = ways["check_workers"]()["sibling_busy"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "cache"
+            a, b = [root / (letter * 64 + ".partial") for letter in "ab"]
+            with a.with_suffix(".lock").open("a") as first, b.with_suffix(".lock").open("a") as second:
+                for owner in first, second:
+                    fcntl.flock(owner, fcntl.LOCK_EX)
+                self.assertFalse(busy(cache, "batch", a / "inputs"))
+                self.assertFalse(busy(cache, "batch", a / "retry"))
+                self.assertTrue(busy(cache, "batch", b / "inputs"))
+                self.assertFalse(busy(cache, "other", b / "inputs"))
+                fcntl.flock(first, fcntl.LOCK_UN)
+                self.assertFalse(busy(cache, "batch", b / "inputs"))
+                self.assertFalse(ways["verified_faults"](cache, "batch"))
+                self.assertTrue((cache / "batch.owner").samefile(second.name))
+
+    def test_busy_base_does_not_hold_up_candidate_or_wait_after_publication(self):
+        run = ways["check_workers"]()["run_during_base_check"]
+        for published, expected in ((True, ["claim", "candidate", "result"]),
+                                    (False, ["claim", "candidate", "result", "claim"])):
+            calls = []
+            def busy(*args):
+                calls.append("claim")
+                return len(calls) == 1
+            def ready():
+                calls.append("result")
+                return published
+            with patch.dict(run.__globals__, sibling_busy=busy):
+                self.assertTrue(run(None, None, None, lambda: calls.append("candidate"), ready))
+            self.assertEqual(calls, expected)
+
+    def test_slow_publisher_does_not_block_indefinitely(self):
+        from unittest.mock import Mock
+        run = ways["check_workers"]()["run_during_base_check"]
+        clock = Mock()
+        clock.monotonic.side_effect = [0, 3, 5, 6]
+        candidate = Mock()
+        with patch.dict(run.__globals__, sibling_busy=lambda *_: True, time=clock):
+            self.assertTrue(run(None, None, None, candidate, lambda: False))
+        candidate.assert_called_once_with()
+        clock.sleep.assert_called_once()
+
     def test_worker_error_keeps_other_results_and_retry_hints(self):
         import concurrent.futures
         import io
@@ -4232,7 +4287,21 @@ holds "independent" true
                 first_batch = calls[0][1]
                 staged = work / "base-faults"
                 key = staged.read_text()
-                staged.replace(cache / key)
+                def concurrent(directory, batch, progress, verify_candidate, published):
+                    self.assertEqual(batch, key)
+                    verify_candidate()
+                    self.assertFalse(published())
+                    if finish:
+                        staged.replace(cache / key)
+                        self.assertTrue(published())
+                    return True
+
+                workers = dict(ways["check_workers"](), run_during_base_check=concurrent)
+                with patch.dict(gate.__globals__, check_workers=lambda: workers):
+                    finish = False
+                    check("owner interrupted", [candidate, base])
+                    finish = True
+                    check("owner published", [candidate])
                 check("second", [candidate])
                 updater = candidate / "update.sh"
                 original = updater.read_bytes()

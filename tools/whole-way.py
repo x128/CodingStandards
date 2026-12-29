@@ -1262,19 +1262,23 @@ def check_workers():
     return runpy.run_path(os.path.join(HERE, "check_workers.py"))
 
 
+def checked_walk(root):
+    def failed(error):
+        raise error
+    return os.walk(root, onerror=failed)
+
+
 def snapshot_key(roots, report=""):
     """Identify the files copied to the fixture, including modes and symlink targets."""
     digest = hashlib.sha256()
     def add(data):
         digest.update(len(data).to_bytes(8, "big"))
         digest.update(data)
-    def failed(error):
-        raise error
     add(report.encode())
     add(sys.version.encode())
     for root in roots:
         add(b"root")
-        for parent, directories, files in os.walk(root, onerror=failed):
+        for parent, directories, files in checked_walk(root):
             directories[:] = sorted(set(directories) - {".git", "__pycache__"})
             for name in sorted(directories + files):
                 if name in {".git", "__pycache__"}:
@@ -1302,25 +1306,23 @@ def fault_key(root, checker, faults):
     return snapshot_key([root, HERE, Path(checker).parent], json.dumps(faults, sort_keys=True))
 
 
-def trusted_probe_tools(candidate):
+def trusted_probe_tools(base_tools, candidate):
     """A different reader could consult files outside its own tools directory."""
     tools = Path(candidate) / "tools"
-    def fail(error):
-        raise error
-    for root in (Path(HERE), tools):
+    for root in (Path(base_tools), tools):
         if not root.is_dir() or root.is_symlink():
             return False
-        for parent, directories, files in os.walk(root, onerror=fail):
+        for parent, directories, files in checked_walk(root):
             if any((Path(parent) / name).is_symlink() for name in directories + files):
                 return False
-    return snapshot_key([tools]) == snapshot_key([HERE])
+    return snapshot_key([tools]) == snapshot_key([base_tools])
 
 
 def verified_faults(cache, key):
     if not cache:
         return False
     record = Path(cache) / key
-    return record.is_file() and record.read_bytes() == key.encode()
+    return record.is_file() and not record.is_symlink() and record.read_bytes() == key.encode()
 
 
 def checked(progress, phase, name, job, passed):
@@ -3378,7 +3380,7 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
             old_text = reference_inputs(here, faults)
             same_text = old_text is not None and old_text == reference_inputs(change, faults)
         same_fixture = snapshot_key([here]) == snapshot_key([change])
-        old_key = fault_key(here, its_check, faults) if fault_cache and trusted_probe_tools(change) else None
+        old_key = fault_key(here, its_check, faults) if fault_cache and trusted_probe_tools(HERE, change) else None
         new_key = fault_key(change, its_check, its_faults)
     except Exception as error:
         diagnostics.append(f"probe inventory unverified: {error}")
@@ -3424,7 +3426,11 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
     batch_key = None
     if prior and old_key and fault_cache:
         batch_key = hashlib.sha256(json.dumps(["base-faults", old_key, sorted(prior)]).encode()).hexdigest()
-    if batch_key and (verified_faults(fault_cache, old_key) or verified_faults(fault_cache, batch_key)):
+    def published():
+        return batch_key and (verified_faults(fault_cache, old_key)
+                              or verified_faults(fault_cache, batch_key))
+
+    if published():
         print("Previous fixture passed these fault probes with this checker", flush=True)
         prior = {}
     if not full_batches or (repeat and share_probes
@@ -3458,11 +3464,22 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
             mode.errors.setdefault(phase, error)
             against.append(f"{phase}: {name}: {error}")
 
+    # Different candidates can share exactly the same base probes. Keep all
+    # candidate work independent. A lock alone never supplies a passing result.
+    def candidate():
+        announce("── the faults put back into the changed standards")
+        probes(change, its_faults, "candidate faults", clean, "a fault is not seen")
+    deferred = (prior and batch_key and progress
+                and check_workers()["run_during_base_check"](fault_cache, batch_key, progress,
+                                                              candidate, published))
+    # Publication may have raced acquisition of the base claim.
+    if prior and published():
+        prior = {}
     if prior:
         announce("── the faults of before, by the changed check")
         probes(here, prior, "base faults", clean if same_fixture else (), "the changed check does not see")
-    announce("── the faults put back into the changed standards")
-    probes(change, its_faults, "candidate faults", clean, "a fault is not seen")
+    if not deferred:
+        candidate()
     if not diagnostics and not against and fault_cache and progress:
         # Only stack.py publishes this staged receipt after the clean-tree check.
         if inputs != snapshot_key([here, change]) or new_key != fault_key(change, its_check, its_faults):
