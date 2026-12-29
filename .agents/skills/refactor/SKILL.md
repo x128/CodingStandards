@@ -7,16 +7,15 @@ description: >-
 
 # Refactor Skill
 
-Refactor code to the standards: a named file, function or smell, or the whole project in rounds.
+Refactor the named file, function or smell to the standards. With no target, refactor the whole
+project in rounds.
 
 ## Instructions
 
-Refactor the named target or, without one, the project in rounds. Respect project and user
-restrictions, including offline builds. Fetch declared build dependencies from official repositories
-without asking. Record resolved packages with version and source. For any other download, identify
-the file and source, flag unverified sources and ask first unless already authorized. Report missing
-packages and what blocks them. Keep restricted or unanswered downloads, dependent work and
-verification pending in the plan. Continue independent work. Silence grants no permission or scope
+Respect project and user restrictions, including offline mode. Fetch declared build dependencies
+from official repositories without asking. For other downloads, say what you need and where it comes
+from, flag unverified sources and ask unless already authorized. Keep blocked downloads, dependent
+work and verification pending. Continue independent work. Silence grants no permission or scope
 change.
 
 1. **Identify scope**: Determine what code needs refactoring:
@@ -197,6 +196,9 @@ skill become an issue, which [/reflect](../reflect/SKILL.md) files.
 
 ### Changes Made
 - [File]: [Description of change]
+
+### Downloads
+[List resolved packages with versions and sources, missing packages and what blocks them, or "none"]
 
 ### Verification
 - [ ] Tests pass
