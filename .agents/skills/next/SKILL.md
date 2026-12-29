@@ -55,17 +55,17 @@ developer. QA reads the cases and checks the built product as a user.
 
 #### The steps
 
-Use scripts in `CodingStandards/templates/review/lib/`.
+Scripts: `CodingStandards/templates/review/lib/`.
 
 1. **Take the task** by number. For verbal requests prefer matching open tasks or use the request as
    task and exit criteria. Resume assigned work when asked to continue. Before choosing new work,
    refresh the tracker and comments. For TASK_TRACKER.md run
    `python3 CodingStandards/templates/review/lib/ready_tasks.py`. Read `inspect` against the tracker
    before choosing from `ready`. For confirmed prose rerun with `--prose TASK FIELD LINE TEXT`
-   for each confirmed line. Hold possible dependents of unclear links. Take the highest-priority
-   unblocked task, using the open list for other trackers. Keep independent work moving.
+   for each confirmed line. Hold possible dependents of unclear links. Take the top unblocked task,
+   from the open list in other trackers. Keep independent work moving.
 
-   If splitting, state the first delivery and what remains. Proceed. Keep the full goal and each
+   If splitting, state the first delivery and the rest, then proceed. Keep the full goal and each
    remaining part’s status in the plan through handoffs. Before an epic's first task, `/groom` it.
    Screens without an `agreed` look in `requirements/` wait for `/ui-design`. Write
    `.review/current-task.json` with `id`, `title`, `category`, `scope` (allowed code, test and
@@ -76,9 +76,10 @@ Use scripts in `CodingStandards/templates/review/lib/`.
    the new head, update the pin and recheck. Keep one PR per task. Review against the immediate
    predecessor. Report a GitHub stack only after confirmation. If registration fails, keep the PRs
    and retry publication.
-2. **Work** within scope. Read task requirements and stack checklists first. Ask before widening
-   scope. Update requirements and tests with the code. Number each point. Mark choices left open
-   `Decided by: agent`. Record affected uses, shared state and visible risks for the batch.
+2. **Work** within scope. First read task requirements and stack checklists. Check outside facts
+   they call unchecked at the source. Ask before widening scope. Update requirements and tests with
+   the code. Number each point. Mark choices left open `Decided by: agent`. Record affected uses,
+   shared state and visible risks for the batch.
 3. **Commit and publish** with `land.sh --task-file .review/current-task.json`. It checks scope,
    runs the build and fast gates, commits on `task/<id>`, pushes and opens the PR.
 4. **Autotests** via `autotests.sh --task-file .review/current-task.json`. Run end-to-end tests for
@@ -254,9 +255,9 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
 ## Example Usage
 
 ```
-/next --init       # set up or update .review/ for this stack
-/next              # next unblocked task
+/next --init       # set up or update the loop
+/next              # next task
 /next T-014        # named task
-/next login errors # matching tasks first, else use these words as the task
-/next --dry-run    # stop before land.sh commits
+/next login errors # a request in words
+/next --dry-run    # commit nothing
 ```

@@ -89,6 +89,12 @@ after.
 - **Decide by the chain.** With the goal and the feature in front of you, make the technical
   decisions yourself. Ask the user only what the levels above do not settle and what changes the
   product a user gets.
+- **A fact about someone else's service, platform, format or law is checked at its source** before a
+  requirement that rests on it is `agreed`, whoever stated it, the user or their specification
+  included: what they want is theirs to say, what others do is not. The source is a request, real
+  data or, where these cannot be had, the current documentation; exact behaviour is compared with
+  real data. The user is not asked what can be looked up. What could not be checked is named in the
+  requirement, with what will check it, and is checked before anything is built on it.
 - **Text and code agree when the change is done.** Requirements may run ahead of the code, never
   behind it.
 

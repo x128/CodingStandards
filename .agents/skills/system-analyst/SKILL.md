@@ -21,6 +21,9 @@ on any level from what can be known, and asks the user only what cannot be known
      reason";
    - behaviour of the code that no requirement names;
    - a point of a requirement that can be read two ways, or that no test could check;
+   - a requirement that rests on an unchecked fact about someone else's service, platform, format or
+     law (requirements.md, "Working with them"): check it now, and where it is false, look again at
+     all that was built on it;
    - two requirements that contradict each other;
    - a screen or a component whose look no requirement says, or that has no sample: `/ui-design`;
    - a feature seen on a screen with no recording beside it, or with one that shows an old look:
