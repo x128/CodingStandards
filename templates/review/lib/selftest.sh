@@ -9990,7 +9990,7 @@ def lock_once(file, flags):
     if len(seen) == 1:
         raise BlockingIOError
 with patch.object(groups, "prepare", fixture), patch.object(groups.fcntl, "flock", lock_once):
-    assert groups.schedule(["busy", "ready"], parent / "shared", cache, "fixture", 1)
+    assert groups.run_groups(["busy", "ready"], 1, parent / "shared", cache, "fixture")
 assert seen == ["busy", "ready", "busy"]
 assert (parent / "shared/order").read_text().splitlines() == ["ready", "busy"]
 CACHE
