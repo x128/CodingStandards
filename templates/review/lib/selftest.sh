@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
 #
 # selftest.sh — runs autotests.sh, review.sh, land.sh and publish.sh end to end on throwaway
 # repositories, with the reviewer, the maintainer and gh replaced by fixed
@@ -19,6 +19,11 @@
 # Usage: CodingStandards/templates/review/lib/selftest.sh
 # Exit:  0 — every case behaved; 1 — at least one did not (each is printed)
 
+# Ignore shell startup files in the launcher and in the copy it starts.
+unset BASH_ENV ENV TAR_OPTIONS CDPATH
+# This offline copy belongs to the launcher's checkout, even when called from a Git hook.
+for variable in "${!GIT_@}"; do unset "$variable"; done
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1
 set -uo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
@@ -50,22 +55,29 @@ if [ "${SELFTEST_RUN:-}" != "$$" ] || [ "${SELFTEST_COPY:-}" != "$STANDARDS" ] \
   }
   SELFTEST_COPY="$(cd "$(mktemp -d)" && pwd -P)" \
     || { echo "setup failed: no temporary folder"; exit 1; }
-  ( cd "$STANDARDS" || exit 1
+  if ! ( cd "$STANDARDS" || exit 1
     if git rev-parse --show-toplevel >/dev/null 2>&1; then
-      git ls-files -co --exclude-standard -z
+      # Only the project's ignore rules define the untracked inputs of this copy.
+      git ls-files -co --exclude-per-directory=.gitignore -z
     else
-      find . -type f -not -path './.git/*' -print0
-    fi | tar cf - --null -T - 2>/dev/null ) | tar xf - -C "$SELFTEST_COPY" 2>/dev/null
-  [ -f "$SELFTEST_COPY/templates/review/lib/selftest.sh" ] || {
+      find . \( -type f -o -type l \) -not -path './.git/*' -print0
+    fi | python3 -B tools/selftest_context.py --copy "$SELFTEST_COPY" ) ||
+     [ ! -f "$SELFTEST_COPY/templates/review/lib/selftest.sh" ]; then
     rm -rf "$SELFTEST_COPY"
     echo "setup failed: no copy of $STANDARDS to test"
     exit 1
-  }
+  fi
   SELFTEST_RUN="$$"
   # Where a whole pass over these scripts is kept, for tools/merge.sh.
-  SELFTEST_PASS="$(cd "$STANDARDS" && cd "$(git rev-parse --git-common-dir 2>/dev/null)" && pwd)" \
-    && SELFTEST_PASS="$SELFTEST_PASS/selftest/$("$SELFTEST_COPY/tools/scripts-key.sh" \
-      "$SELFTEST_COPY")" || SELFTEST_PASS=""
+  SELFTEST_PASS=""
+  if common="$(cd "$STANDARDS" && cd "$(git rev-parse --git-common-dir 2>/dev/null)" && pwd)"; then
+    key="$("$SELFTEST_COPY/tools/scripts-key.sh" "$SELFTEST_COPY")" && [ -n "$key" ] || {
+      rm -rf "$SELFTEST_COPY"
+      echo "setup failed: cannot identify the self-test inputs" >&2
+      exit 1
+    }
+    SELFTEST_PASS="$common/selftest/$key"
+  fi
   export SELFTEST_COPY SELFTEST_LOCK SELFTEST_RUN SELFTEST_PASS
   exec bash "$SELFTEST_COPY/templates/review/lib/selftest.sh" "$@"
 fi
@@ -88,7 +100,6 @@ stop_groups() {
 trap stop_groups HUP INT TERM
 wait "$worker" || exit 1
 trap - HUP INT TERM
-[ -z "${SELFTEST_PASS:-}" ] || { mkdir -p "${SELFTEST_PASS%/*}" && : >"$SELFTEST_PASS"; }
 echo "all cases behaved"
 exit 0
 
@@ -7143,16 +7154,45 @@ published_project origin
 printf 'skipped\n' >"$GH_STATE/checks"
 merged_change "skipped checks do not stop a merge" 0 "merged T-001"
 
+polling_publish() {
+  local name="$1" expected_exit="$2" expected_line="$3"; shift 3
+  set -- "$LIB_DIR/publish.sh" --task-file .review/task.json "$@"
+  # Limit real time too, even if a defect removes sleep from the polling loop.
+  local BASH_ENV="$WORK/poll-clock"
+  export BASH_ENV
+  set -- python3 -c 'import os, signal, sys; signal.alarm(300); os.execv(sys.argv[1], sys.argv[1:])' "$@"
+  "$@" >"$WORK/publish.log" 2>&1
+  check "$name" "$expected_exit" "$expected_line" $? "$WORK/publish.log"
+}
+
+# The stand-in advances on each query. Advance time on each sleep too, so a
+# loaded test host cannot spend the whole polling budget reading the first reply.
+cat >"$WORK/poll-clock" <<'CLOCK'
+unset BASH_ENV SECONDS
+SECONDS=0
+sleep() {
+  case "$1" in ''|0|*[!0-9]*) exit 98 ;; esac
+  SECONDS=$((SECONDS + $1))
+  printf '%s\n' "$SECONDS" >>"$GH_STATE/polls"
+}
+CLOCK
+
 published_project origin
 printf 'none\npending\n' >"$GH_STATE/checks"
-merged_change "checks still pending after CHECKS_WAIT stop the merge" 5 \
-  "checks are pending" CHECKS_WAIT=3
+reviewed_pull_request merge CHECKS_WAIT=3
+polling_publish "checks still pending after CHECKS_WAIT stop the merge" 5 \
+  "checks are pending" --merge
 holds "a merge never beats the checks to it" not gh_called "pr merge"
+holds "polling stops at the deadline" gh_count_is "pr checks" 3
+holds "the retries used the configured budget" awk 'NR > 1 && last >= 3 { exit 1 }
+  { last = $1 } END { if (last < 3) exit 1 }' "$GH_STATE/polls"
 
 published_project origin
 printf 'none\npending\npassed\n' >"$GH_STATE/checks"
-merged_change "checks that appear and finish within CHECKS_WAIT merge in one run" 0 \
-  "merged T-001" CHECKS_WAIT=5
+reviewed_pull_request merge CHECKS_WAIT=5
+polling_publish "checks that appear and finish within CHECKS_WAIT merge in one run" 0 \
+  "merged T-001" --merge
+holds "it waited through both states" gh_count_is "pr checks" 3
 
 published_project origin
 printf 'none\nnone\npassed\n' >"$GH_STATE/checks"
@@ -7160,7 +7200,7 @@ printf 'THRESHOLD=major\nASK_AFTER_RUNS=100\nLANDING=merge\n' >.review/land.conf
 pr_work
 step "the landing of the work" "$WORK/land.log" "$LIB_DIR/land.sh" --task-file .review/task.json
 pr_review_quietly && qa_checked
-publish "a land.conf with no CHECKS_WAIT still gives checks time to appear" 0 "merged T-001" \
+polling_publish "a land.conf with no CHECKS_WAIT still gives checks time to appear" 0 "merged T-001" \
   --merge
 holds "it asked until they did" gh_count_is "pr checks" 3
 
@@ -7461,8 +7501,9 @@ publish "a repository with no checks is still told from one that cannot be read"
 
 published_project origin
 printf 'unread\npassed\n' >"$GH_STATE/checks"
-merged_change "checks that could not be read at first are asked for again within CHECKS_WAIT" 0 \
-  "merged T-001" CHECKS_WAIT=5
+reviewed_pull_request merge CHECKS_WAIT=5
+polling_publish "checks that could not be read at first are asked for again within CHECKS_WAIT" 0 \
+  "merged T-001" --merge
 holds "it asked until gh answered" gh_count_is "pr checks" 2
 
 # ---- the end of a merge ----------------------------------------------------
@@ -9909,7 +9950,7 @@ update "a revision the origin does not hold is not carried" 1 "the head of its o
 # suite: tools
 # A cached pass must come from a complete worker with the same inputs.
 python3 -B - "$LIB_DIR" "$WORK" <<'CACHE' || fail_setup "self-test group recovery"
-import sys, contextlib, io
+import sys, contextlib, io, json
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import selftest_groups as groups
@@ -9917,22 +9958,41 @@ import selftest_groups as groups
 parent = Path(sys.argv[2]) / "recovery"
 groups.ROOT = parent / "source"
 (groups.ROOT / groups.LIB).mkdir(parents=True)
+table = {name: dict(files=[], exclude=[]) for name in groups.GROUPS}
+(groups.ROOT / "templates/review/selftest-inputs.json").write_text(json.dumps(table))
 cache = parent / "records"
 cache.mkdir()
-count = parent / "starts"
+def started():
+    return sorted(p.parent.parent.name for p in parent.glob("*/review-work/started"))
 def attempt(number, command):
     sections = "".join("# suite: " + name + "\ntrue\n" for name in groups.GROUPS)
     (groups.ROOT / groups.SCRIPT).write_text(
-        f'# suite: fixtures\necho run >>"{count}"\n{command}\n{sections}# suite: finish\ntrue\n')
+        f'# suite: fixtures\necho run >started\n{command}\n{sections}# suite: finish\ntrue\n')
     with contextlib.redirect_stdout(io.StringIO()):
         return groups.run("review", parent / str(number), cache, "fixture")
 
 assert attempt(1, "true") and attempt(2, "true")
-assert count.read_text() == "run\n"
+assert started() == ["1"]
 (groups.ROOT / groups.LIB / "common.sh").touch()
-assert attempt(3, "true") and count.read_text() == "run\n" * 2
+assert attempt(3, "true") and started() == ["1", "3"]
 assert not attempt(4, "exit 0") and not attempt(5, "exit 0")
-assert count.read_text() == "run\n" * 4
+assert started() == ["1", "3", "4", "5"]
+
+# With one worker a busy peer must not delay an independent group.
+from unittest.mock import patch
+seen = []
+def fixture(group, root):
+    root.mkdir(parents=True)
+    (root / "run-group").write_text('echo ' + group + ' >>../order\necho passed >"$1/finished"\n')
+    return ""
+def lock_once(file, flags):
+    seen.append(Path(file.name).name.split("-")[0])
+    if len(seen) == 1:
+        raise BlockingIOError
+with patch.object(groups, "prepare", fixture), patch.object(groups.fcntl, "flock", lock_once):
+    assert groups.run_groups(["busy", "ready"], 1, parent / "shared", cache, "fixture")
+assert seen == ["busy", "ready", "busy"]
+assert (parent / "shared/order").read_text().splitlines() == ["ready", "busy"]
 CACHE
 # --- what notices that the work goes wrong, and where it is filed ---------------------------
 lib="$LIB_DIR"
@@ -10042,7 +10102,9 @@ issue o/private PRIVATE "A title" none.md
 check "an empty body is not sent" 1 "empty or not there" $? issue.log
 
 guard="$lib/../../../.claude/hooks/by-self-improve.sh"
-if [ -x "$guard" ]; then
+if [ ! -f "$guard" ] || [ ! -x "$guard" ]; then
+  fail_setup "missing or non-executable guard: $guard"
+else
   guarded() { # guarded <the call's input> [<agent>]
     jq -n --argjson input "$1" --arg agent "${2:-}" --arg at "${AT:-}" '{tool_input: $input, agent_id: $agent, cwd: $at,
       transcript_path: "session.jsonl"}' | GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=standards.issues \
@@ -10110,14 +10172,15 @@ if [ -x "$guard" ]; then
   # merge.sh in a checkout of the base branch, with a GitHub that knows one pull request.
   base_copy="$PWD/base-copy"
   ( git init -q --bare merged.git && git clone -q merged.git base-copy 2>/dev/null && cd base-copy \
-    && git checkout -q -b master && mkdir -p tools templates/review/lib .claude \
-    && cp "$lib/../../../tools/"{merge.sh,scripts-key.sh,stack.py,preflight.py} tools/ \
+    && git checkout -q -b master && mkdir -p tools templates/review/lib .claude .githooks && touch .githooks/probe VERSION \
+    && ln -s missing templates/stale \
+    && cp "$lib/../../../tools/"{merge.sh,scripts-key.sh,stack.py,preflight.py,selftest_context.py} tools/ \
     && printf 'import os, sys\nsys.exit(os.path.exists(os.environ["GH_DOES"] + "/uneven"))\n' \
       >tools/whole-way.py \
     && printf '#!/bin/sh\necho "$@" >"$GH_DOES/closed"\n' >templates/review/lib/standards-issue.sh \
     && chmod +x templates/review/lib/standards-issue.sh && touch update.sh .claude/x && git add -A \
     && git -c user.name=t -c user.email=t@t commit -qm base && git push -q origin master \
-    && git checkout -q -b change && echo 1 >templates/new && git add -A \
+    && git checkout -q -b change && unlink templates/stale && echo 1 >templates/new && git add -A \
     && git -c user.name=t -c user.email=t@t commit -qm change && git push -q origin change \
     && git checkout -q master ) >/dev/null 2>&1 || fail_setup "base-copy"
   mkdir -p gh-does gh-merge; echo done >result.md
@@ -10163,6 +10226,29 @@ EOF
   kept_for unseen; merges
   check "nor whose scripts did not pass this test" 1 "selftest.sh" $? merge.log
   kept_for selftest; touch gh-does/uneven; merges
+  check "an unqualified pass is insufficient" 1 "selftest.sh" $? merge.log
+  record_pass() {
+    local key
+    key="$("$base_copy/tools/scripts-key.sh" gh-tree)" || return 1
+    PATH="$PWD/gh-merge:$PATH" python3 -B "$base_copy/tools/selftest_context.py" "$key" \
+      >>"$base_copy/.git/selftest/$key"
+  }
+  EVAL_FALLBACK="${EVAL_FALLBACK:-}-other" record_pass; merges
+  check "another environment cannot stand in for this one" 1 "selftest.sh" $? merge.log
+  EVAL_PROVIDER="" CODEX_THREAD_ID="" record_pass
+  EVAL_PROVIDER="" CODEX_THREAD_ID=first merges
+  check "implicit skill discovery needs its own pass" 1 "selftest.sh" $? merge.log
+  EVAL_PROVIDER="" CODEX_THREAD_ID=first record_pass
+  EVAL_PROVIDER="" CODEX_THREAD_ID=second merges
+  check "changing only the session keeps the pass" 1 "whole-way.py" $? merge.log
+  EVAL_PROVIDER=claude CODEX_THREAD_ID=first merges
+  check "explicit providers need their own pass" 1 "selftest.sh" $? merge.log
+  EVAL_PROVIDER=claude CODEX_THREAD_ID=first record_pass
+  EVAL_PROVIDER=claude CODEX_THREAD_ID="" merges
+  check "explicit providers ignore the session" 1 "whole-way.py" $? merge.log
+  EVAL_PROVIDER="" CODEX_THREAD_ID="" merges
+  check "the first environment still has its pass" 1 "whole-way.py" $? merge.log
+  record_pass; merges
   check "nor whose steps do not agree" 1 "whole-way.py" $? merge.log
   rm gh-does/uneven; echo "# weaker" >>"$base_copy/tools/whole-way.py"; merges
   check "nor by checks that are not those of the base branch" 1 "are not those of" $? merge.log
