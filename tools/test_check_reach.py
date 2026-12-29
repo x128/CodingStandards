@@ -5170,7 +5170,9 @@ class HelperWrites(unittest.TestCase):
                         self.assertEqual(bool(run.returncode), fails, run.stderr)
                 return ways["cases_of"](work)
             empty = cases("", False)
-            for read in ("let missing+1", "builtin let 'missing + 1'", "command let missing+1",
+            for read in (': "$[missing+1]"', ': "$(( (1) + missing ))"',
+                         ': "$((1 + (2) + missing))"', 'true "$[2 + missing]"',
+                         "let missing+1", "builtin let 'missing + 1'", "command let missing+1",
                          "[[ missing -gt 0 ]]", "((missing+1))", "declare -i n\nn=missing+1",
                          "verify() { let missing+1; }\nverify", "a[missing]=1"):
                 with self.subTest(read=read):

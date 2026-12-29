@@ -560,6 +560,9 @@ def required_parameter(command, nounset=False, *, document=False, display=False)
             return True
         elif char == "$" and quote != "'":
             tail = command[i:]
+            # Bash resolves bare names at any nesting depth in either arithmetic form.
+            if nounset and tail.startswith(("$((", "$[")):
+                return True
             # Even quoted arguments must expand before the builtin runs.
             # Only a plain braced name is known to need no further evaluation.
             if display and (tail.startswith(("$(", "$[")) or
