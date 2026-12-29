@@ -5192,6 +5192,23 @@ class HelperWrites(unittest.TestCase):
             after = run("# comment\n", "", False)
             self.assertTrue(list(ways["uncovered_cases"](before, after)))
 
+    def test_required_nested_indices_cannot_disappear(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as work:
+            script = Path(work, "templates/review/lib/selftest.sh")
+            script.parent.mkdir(parents=True)
+            def run(check, fails):
+                script.write_text("i=(1)\nj=(0)\na=(ok)\n" + check + "\ntrue\n")
+                result = subprocess.run(["bash", str(script)], capture_output=True, timeout=5)
+                self.assertEqual(bool(result.returncode), fails, result.stderr)
+                return ways["cases_of"](work)
+            empty = run("", False)
+            for expr in ("${a[i[0]]:?required}", "${a[i[j[0]]]?missing}", "${a[${i[0]}]:?missing}"):
+                for form in (': "' + expr + '"', ': <<EOF\n' + expr + '\nEOF'):
+                    with self.subTest(form=form):
+                        self.assertTrue(list(ways["uncovered_cases"](run(form, True), empty)))
+                self.assertEqual(run(": '" + expr + "'", False), empty)
+
     def test_posix_mode_can_make_special_builtin_redirections_fatal(self):
         import subprocess
         with tempfile.TemporaryDirectory() as work:

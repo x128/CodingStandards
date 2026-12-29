@@ -574,7 +574,11 @@ def required_parameter(command, nounset=False, *, document=False, display=False)
             if display and (tail.startswith(("$(", "$[")) or
                             tail.startswith("${") and not re.match(r"\$\{[a-zA-Z_]\w*\}", tail)):
                 return True
-            if re.match(r"\$\{!?(?:\w+|[@*#$?!-])(?:\[[^]]+\])?:?\?", tail):
+            # Subscripts can contain arbitrary nested expressions. The first
+            # closing bracket is not necessarily the end of the parameter.
+            if re.match(r"\$\{!?\w+\[", tail) and (nounset or "?" in tail):
+                return True
+            if re.match(r"\$\{!?(?:\w+|[@*#$?!-]):?\?", tail):
                 return True
             if nounset and re.match(
                     r"\$(?:[a-zA-Z_1-9!]|\{[!#]?(?:\w+|!)(?:\[[^]]+\])?(?!\w|:?[-+=]))", tail):
