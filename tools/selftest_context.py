@@ -307,6 +307,7 @@ def command_sites(line, state):
     closing_ticks = []
     escaped = False
     boundary = not quote
+    dollar = -2
     for i, char in enumerate(line):
         # Square brackets can also contain multiline arithmetic, notably
         # array subscripts and the older arithmetic expansion syntax.
@@ -337,7 +338,9 @@ def command_sites(line, state):
                 scopes.append((char, quote))
                 quote = None
             continue
-        elif char == "(" and (not quote or (quote == '"' and i and line[i-1] == "$")):
+        elif char == "$" and quote == '"':
+            dollar = i
+        elif char == "(" and (not quote or dollar == i - 1):
             # Extended globs are words, not subshells. Reject ambiguous
             # grammar before tokenizing it as separate commands.
             before = line[i-1] if i else previous
@@ -517,11 +520,11 @@ def effective_command(tokens):
     return word
 
 
-def required_parameter(command, nounset=False, *, document=False):
+def required_parameter(command, nounset=False, *, document=False, arithmetic=False):
     """Expansions can abort Bash before the command or its error handler runs."""
     if nounset and "((" in command and re.search(r"\(\([^)]*[a-zA-Z_]", command):
         return True
-    if "$" not in command or (not nounset and "?" not in command):
+    if "$" not in command or (not nounset and not arithmetic and "?" not in command):
         return False
     quote = None
     escaped = False
@@ -536,6 +539,11 @@ def required_parameter(command, nounset=False, *, document=False):
             quote = char
         elif char == "$" and quote != "'":
             tail = command[i:]
+            # Expansion happens before even a no-op runs. Its arithmetic
+            # can fail or evaluate a variable as another expression.
+            if arithmetic and (tail.startswith(("$((", "$[")) or
+                               re.match(r"\$\{[#!]?[A-Za-z_]\w*(?:\[|:(?![-+=?]))", tail)):
+                return True
             if re.match(r"\$\{!?(?:\w+|[@*#$?!-])(?:\[[^]]+\])?:?\?", tail):
                 return True
             if nounset and re.match(
@@ -596,7 +604,7 @@ def option_effect(command, short, long):
 
 def literal_display(command):
     """Only plain output with no redirection or conversion that can fail."""
-    if re.search(r"[<>|&;]", command):
+    if re.search(r"[<>|&;]", command) or required_parameter(command, arithmetic=True):
         return False
     if re.match(r"^(?:true|:|echo)(?:\s|$)", command):
         return True

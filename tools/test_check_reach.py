@@ -4875,6 +4875,30 @@ holds "separate" true
 
 
 class ArithmeticInputs(unittest.TestCase):
+    def test_expansion_failure_precedes_successful_builtin(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as work:
+            script = Path(work, "templates/review/lib/selftest.sh")
+            script.parent.mkdir(parents=True)
+            def cases(text, succeeds):
+                text = "word=abc\narr=(abc)\n" + text
+                script.write_text(text)
+                run = subprocess.run(["bash", "-c", text], capture_output=True, timeout=5)
+                self.assertEqual(run.returncode == 0, succeeds, run.stderr)
+                return ways["cases_of"](work)
+            empty = cases("count=0\ntrue\n", True)
+            for head in (":", "true", "echo", 'printf "%s"'):
+                for expr in ("$((10 / count))", '"$((10 % count))"', '$[10/count]',
+                             '"${word:10/count:1}"', '"${word:0:10/count}"', '"${arr[10/count]}"'):
+                    with self.subTest(head=head, expr=expr):
+                        text = "count=0\n" + head + " " + expr + "\n"
+                        failed = cases(text, False)
+                        self.assertTrue(list(ways["uncovered_cases"](failed, empty)))
+                        passed = cases(text.replace("count=0", "count=2"), True)
+                        self.assertTrue(list(ways["uncovered_cases"](failed, passed)))
+            for arg in ("'$((10 / count))'", '"\\$((10 / count))"', 'ok # $((10 / count))'):
+                self.assertEqual(cases("count=0\n: " + arg + "\n", True), empty)
+
     def test_arithmetic_operands_can_themselves_write_to_other_names(self):
         import subprocess
         with tempfile.TemporaryDirectory() as tmp:
