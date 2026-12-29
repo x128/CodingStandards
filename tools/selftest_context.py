@@ -635,7 +635,9 @@ def failure_exit(command):
         if word not in ("exit", "return"):
             return False
         # Termination can expose an earlier status even without a new counter write.
-        return next(tokens, None) != "0"
+        # Only a single literal zero is unconditionally successful.
+        # Extra arguments can make even "exit 0" fail.
+        return list(tokens) != ["0"]
     except ValueError:
         return True
 
@@ -830,7 +832,7 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
                 elif selectors and re.match(r"esac(?:$|[\s;])", command):
                     origin = selectors.pop()
                     # Earlier patterns determine whether a later arm can run.
-                    block = tuple(row.strip() for row in lines[origin - 1:number])
+                    block = tuple(lines[origin - 1:number])
                     for row in range(origin + 1, number):
                         conditions[row] = conditions.get(row, ()) + (block,)
         pattern_due = bool(number in arm_ends or any(
@@ -846,7 +848,7 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
             if not rest:
                 owners[number] = owner
                 if owner:
-                    definitions[owner][-1].append(line.rstrip())
+                    definitions[owner][-1].append(lines[number - 1])
                 continue
             line = rest[0]
         headers = [cmd for _, cmd in commands[number - 1]
@@ -872,7 +874,7 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
                 bindings.setdefault(function, []).append(number)
             definitions.setdefault(function, []).append([])
             if body.strip() and not body.lstrip().startswith("#"):
-                definitions[function][-1].append(body.rstrip())
+                definitions[function][-1].append(body)
             owner_end, suffix = function_end(lines, number, header)
             # A line shared by a definition and its caller cannot be
             # attributed to the helper alone. Bind the entire program as
@@ -928,7 +930,7 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
             if not same_line and not next_line:
                 raise ValueError(f"unresolved loop body at line {number}")
         if not header and owner and line.strip() and not line.lstrip().startswith("#"):
-            definitions[owner][-1].append(line.rstrip())
+            definitions[owner][-1].append(lines[number - 1])
         if loop_body is not None and loops:
             # Even an enumerated body can skip writes via break or continue.
             loop_body[number] = tuple(start or dynamic_headers[depth]
@@ -963,7 +965,7 @@ def assertion_sites(program, proofs=None, *, paths=False, iterations=None, prepa
                         raise ValueError(f"ambiguous loop keyword at line {number}")
                 if re.match(r"do(?:\s|$)", command):
                     origin = pending_headers.pop() if pending_headers else number
-                    loop_conditions[len(loops)] = tuple(row.strip() for row in lines[origin-1:number])
+                    loop_conditions[len(loops)] = tuple(lines[origin-1:number])
                     dynamic_headers[len(loops)] = origin
                     loop_starts.append(None)
                     loops.append(None)

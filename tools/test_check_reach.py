@@ -3879,6 +3879,34 @@ holds "independent" true
                 with self.subTest(join=join):
                     self.assertTrue(list(ways["uncovered_cases"](cases("", 1), cases("true\n", 0))))
 
+    def test_preserve_failures_in_multiline_helpers_and_exit_arguments(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as work:
+            script = Path(work, "templates/review/lib/selftest.sh")
+            script.parent.mkdir(parents=True)
+            def cases(text, succeeds, *, command=False):
+                script.write_text(text)
+                args = ["-c", text] if command else [str(script)]
+                run = subprocess.run(["bash", *args], capture_output=True, timeout=5)
+                self.assertEqual(run.returncode == 0, succeeds, run.stderr)
+                return ways["cases_of"](work)
+            for verb in ("exit", "builtin exit", "command exit"):
+                failed = "test 1 = 2 || " + verb + " 0 1\ntrue\n"
+                with self.subTest(verb=verb):
+                    # Bash 3 can continue on the next line of a file after
+                    # this diagnostic. The same text with -c exits nonzero.
+                    before = cases(failed, False, command=True)
+                    after = cases("true\n", True, command=True)
+                    self.assertTrue(list(ways["uncovered_cases"](before, after)))
+            for opening in ("probe() { ", "probe() {\n  "):
+                for value in ("a  \nb", "a\nb  \nc"):
+                    clean = value.replace("  ", "")
+                    failed = (opening + 'test "' + value + '" = "' + clean +
+                              '" || exit 1\n}\nprobe\ntrue\n')
+                    with self.subTest(opening=opening, value=value):
+                        self.assertTrue(list(ways["uncovered_cases"](
+                            cases(failed, False), cases(failed.replace(value, clean), True))))
+
     def test_condition_keeps_multiline_shell_data(self):
         import subprocess
         with tempfile.TemporaryDirectory() as work:
