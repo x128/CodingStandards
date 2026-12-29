@@ -631,10 +631,6 @@ def check_lower(base, head, upper, work):
     top = work / "upper"
     top.mkdir()
     unpack(upper, top)
-    key = output(ROOT / "tools/scripts-key.sh", top)
-    expected = output(sys.executable, "-B", ROOT / "tools/selftest_context.py", key)
-    require(expected and expected in (common / "selftest" / key).read_text().splitlines(),
-            "Missing tip pass")
     # A later edit can hide a failure in a middle step. Read its evidence
     # without running any tests or recording a new pass during admission.
     roots = [work / "change"]
@@ -643,8 +639,18 @@ def check_lower(base, head, upper, work):
         middle.mkdir()
         unpack(revision, middle)
         roots.append(middle)
-    require(stack_groups([*roots, top], common, run=False),
-            "No compatible stack evidence")
+    combined = stack_groups([*roots, top], common, run=False)
+    # Standalone checks require a full pass when the scripts change. On an
+    # incompatible chain apply that same rule at each boundary, including the tip.
+    previous = None if combined else output(ROOT / "tools/scripts-key.sh", work / "base")
+    for root in ([top] if combined else [*roots, top]):
+        key = output(ROOT / "tools/scripts-key.sh", root)
+        require(key, "Missing script identity")
+        if key != previous:
+            expected = output(sys.executable, "-B", ROOT / "tools/selftest_context.py", key)
+            require(expected and expected in (common / "selftest" / key).read_text().splitlines(),
+                    "Missing individual stack pass")
+        previous = key
 
 
 def chain_receipts(common, base, heads):

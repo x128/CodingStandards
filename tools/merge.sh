@@ -79,12 +79,13 @@ fi
 key="$(tools/scripts-key.sh "$work/change")" && [ -n "$key" ] \
   || stop "NOT MERGED — cannot identify change"
 # A repair can remove a broken input. Require its own pass if the base cannot be compared.
-if ! original="$(tools/scripts-key.sh "$work/base")" || [ "$key" != "$original" ]; then
+if [ -n "${STACK_UPPER:-}" ]; then
+  python3 -B tools/stack.py --check-lower "$base" "$head" "$STACK_UPPER" "$work" \
+    || stop "NOT MERGED — restore the missing stack checks"
+elif ! original="$(tools/scripts-key.sh "$work/base")" || [ "$key" != "$original" ]; then
   pass="$(cd "$(git rev-parse --git-common-dir)" && pwd)/selftest/$key" || exit 1
   expected="$(python3 -B tools/selftest_context.py "$key")" && [ -n "$expected" ] \
     && grep -Fqx "$expected" "$pass" 2>/dev/null \
-    || { [ -n "${STACK_UPPER:-}" ] &&
-         python3 -B tools/stack.py --check-lower "$base" "$head" "$STACK_UPPER" "$work"; } \
     || stop "NOT MERGED — run templates/review/lib/selftest.sh in this environment"
 fi
 # What a release would refuse is refused here, while the change is still open.

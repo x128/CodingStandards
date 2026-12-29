@@ -414,8 +414,14 @@ else:
             self.invoke("python3", "-B", "-c",
                         "import sys; sys.path.insert(0,'tools'); import stack; stack.unpack(*sys.argv[1:])",
                         heads[0], str(path/"change"))
-            self.invoke("python3", "-B", "tools/stack.py", "--check-lower", self.env["STACK_BASE"],
-                        heads[0], ",".join(heads[1:]), root, succeeds=succeeds)
+            # Exercise the actual admission decision including a valid lower pass.
+            shell = (self.repo / "tools/merge.sh").read_text()
+            start = shell.index('key="$(tools/scripts-key.sh "$work/change")')
+            block = shell[start:shell.index("# What a release", start)]
+            self.env["STACK_UPPER"] = ",".join(heads[1:])
+            self.invoke("bash", "-c", 'stop() { echo "$1"; exit 1; }; '
+                        'base=$STACK_BASE; head=$STACK_HEAD; work=$1; ' + block,
+                        "test", root, succeeds=succeeds)
         with tempfile.TemporaryDirectory() as work:
             admit(work, True)
         middle.unlink()
