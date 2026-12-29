@@ -10140,6 +10140,98 @@ holds "and keeps what the hand changed" grep -qx THRESHOLD=nit .review/land.conf
 update "a revision the origin does not hold is not carried" 1 "the head of its origin does not hold"
 
 # suite: tools
+# A differently formatted failure supersedes a pass. Damaged adjacent records
+# must not consume the valid record between them.
+(
+  set -e
+  . "$LIB_DIR/common.sh"
+  mkdir "$WORK/history"
+  cd "$WORK/history"
+  mkdir -p .review/runs/{a,b,c}
+  echo '{"kind":"autotests","task":"A","time":1}' >.review/runs/a/meta.json
+  echo '{"kind" : "autotests","task":"A","time":2}' >.review/runs/b/meta.json
+  [ "$(autotests_run_of A)" = .review/runs/b ] || exit 1
+  # Both autotests and landings can supply a prior gate report.
+  echo true >.review/gates.sh
+  hash="$(git hash-object .review/gates.sh)"
+  mkdir -p .review/runs/land-check
+  echo '{}' >.review/runs/a/gates.json
+  echo '{"time":1,"work":"old","diff_from":"base","gates":{"script":"'"$hash"'","passed":true}}' >.review/runs/a/prior
+  mv .review/runs/a/meta.json .review/runs/a/original
+  cp .review/runs/a/prior .review/runs/a/meta.json
+  for record in c/meta.json land-check/landing.json; do
+    echo '{}' >".review/runs/${record%/*}/gates.json"
+    echo '{"time":2,"work":"old","diff_from":"base","gates":' >".review/runs/$record"
+    [ -z "$(gates_passed_on old base 2>error)" ] && grep -q "$record" error || exit 1
+    echo '{"time":2,"work":"old","diff_from":"base","gates":"bad"}' >".review/runs/$record"
+    [ -z "$(gates_passed_on old base 2>error)" ] && grep -q "$record" error || exit 1
+    echo '{"time":2,"work":"other"}' >".review/runs/$record"
+    [ "$(gates_passed_on old base)" = .review/runs/a/gates.json ] || exit 1
+    rm ".review/runs/$record" ".review/runs/${record%/*}/gates.json"
+  done
+  # A review copies its gate report. That copy never supersedes a real result.
+  echo '{}' >.review/runs/c/gates.json
+  echo '{"kind":"review","time":2,"work":"old","diff_from":"base","gates":{"script":"'"$hash"'","passed":false}}' >.review/runs/c/meta.json
+  [ "$(gates_passed_on old base)" = .review/runs/a/gates.json ] || exit 1
+  rm .review/runs/c/gates.json
+  echo '{"kind":"autotests","time":2,"work":"old","diff_from":"base","gates":{"script":"'"$hash"'","passed":false}}' >.review/runs/c/meta.json
+  [ -z "$(gates_passed_on old base 2>error)" ] && grep -q 'c/gates.json' error || exit 1
+  sed 's/"passed":false/"passed":true/' .review/runs/c/meta.json >new
+  mv new .review/runs/c/meta.json
+  for invalid in '{' '[]' '{} {}' '{"lint":{"status":"fail","blocking":true}}'; do
+    echo "$invalid" >.review/runs/c/gates.json
+    [ -z "$(gates_passed_on old base 2>error)" ] && grep -q 'c/gates.json' error || exit 1
+  done
+  echo '{"lint":{"status":"fail","blocking":false}}' >.review/runs/c/gates.json
+  [ "$(gates_passed_on old base)" = .review/runs/c/gates.json ] || exit 1
+  rm .review/runs/c/gates.json
+  mv .review/runs/a/original .review/runs/a/meta.json
+  # Unrelated legacy reviews cannot prevent reading another task.
+  printf '%s\n' '{"task":"B"}' '{"kind":"review","task":"C"}' >.review/runs/c/meta.json
+  [ "$(task_runs_json other 0)" = '[]' ] || exit 1
+  if task_runs_json C 0 >out 2>error; then exit 1; fi
+  [ ! -s out ] && grep -q 'c/meta.json' error || exit 1
+  echo '{"task":null,"kind":"review"}' >>.review/runs/c/meta.json
+  [ "$(task_runs_json other 0)" = '[]' ] || exit 1
+  [ "$(autotests_run_of A)" = .review/runs/b ] || exit 1
+  # A separate legacy review stream cannot hide an ambiguous autotest.
+  printf '%s\n' '{"task":"B"}' '{"kind":"review","task":"A"}' >.review/runs/c/meta.json
+  [ "$(autotests_run_of A)" = .review/runs/b ] || exit 1
+  echo '{"kind":"autotests","task":"A","time":3}' >>.review/runs/c/meta.json
+  if autotests_run_of A >out 2>error; then exit 1; fi
+  [ ! -s out ] && grep -q 'c/meta.json' error || exit 1
+  rm .review/runs/c/meta.json
+  # Reports cannot replace an autotest, even with a matching kind and task.
+  for report in qa-other land-other; do
+    mkdir ".review/runs/$report"
+    echo '{"kind":"autotests","task":"A","time":99}' >".review/runs/$report/meta.json"
+    [ "$(autotests_run_of A)" = .review/runs/b ] || exit 1
+    echo '{' >".review/runs/$report/meta.json"
+    [ "$(autotests_run_of A)" = .review/runs/b ] || exit 1
+  done
+  echo '{"kind":"autotests","task":"A"}' >.review/runs/c/meta.json
+  if autotests_run_of A >out 2>error; then exit 1; fi
+  [ ! -s out ] && grep -q 'c/meta.json' error || exit 1
+  echo '{"kind":"autotests","time":1}' >.review/runs/c/meta.json
+  echo '{' >.review/runs/b/meta.json
+  mkdir -p .review/runs/z/meta.json
+  if autotests_run_of "" >out 2>error; then exit 1; fi
+  [ ! -s out ] && grep -q 'b/meta.json' error || exit 1
+  echo '{"kind":"autotests","task":"A","time":2}' >.review/runs/b/meta.json
+  # Equal times on either side of a batch boundary retain folder order.
+  for ((n=0; n<128; n++)); do
+    mkdir ".review/runs/m$n"
+    echo '{"kind":"autotests","task":"other","time":9}' >".review/runs/m$n/meta.json"
+  done
+  mkdir .review/runs/y
+  cp .review/runs/b/meta.json .review/runs/y/meta.json
+  [ "$(autotests_run_of A)" = .review/runs/y ] || exit 1
+  echo '{"task":"B","time":' >.review/runs/a/meta.json
+  echo '}' >.review/runs/c/meta.json
+  if task_runs_json A 0 >out 2>error; then exit 1; fi
+  grep -q 'a/meta.json' error || exit 1
+) || fail_setup "run metadata selection and isolation"
+
 # A cached pass must come from a complete worker with the same inputs.
 python3 -B - "$LIB_DIR" "$WORK" <<'CACHE' || fail_setup "self-test group recovery"
 import sys, contextlib, io, json

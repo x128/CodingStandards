@@ -2050,32 +2050,56 @@ pull_request_outside_scope() {
 
 # Keep each file a separate JSON stream. One unfinished record must never absorb
 # the next. Split a failed batch before emitting anything from it.
-review_batch() {
-  local id="$1" rows half file
+run_batch() {
+  local id="$1" kind="$2" after="$3" rows half file filter
   local -a inputs=()
-  shift
-  local filter='select(.task == $id and .kind != "autotests")
-    | {time: (.time // 0), run: ($file | rtrimstr("/meta.json"))}'
-  if [ "$#" -eq 1 ]; then
-    jq -c --arg id "$id" --arg file "$1" "$filter" "$1" 2>/dev/null
-    return
-  fi
+  shift 3
   for file in "$@"; do inputs+=(--slurpfile "$file" "$file"); done
-  if rows="$(jq -cn --arg id "$id" "${inputs[@]}" '
-    $ARGS.named | del(.id) | to_entries[] | .key as $file | .value[] |
-    '"$filter" 2>/dev/null)"; then
+  filter="$JQ_LANDED_SINCE"'
+    $ARGS.named | del(.id,.kind,.after) | to_entries[] | .key as $file |
+    if $kind != "review" and (.value | length) > 1 and
+       all(.value[]; type == "object" and (.kind == null or .kind == "review") and
+           has("task") and (.task == null or (.task | type) == "string") and
+           ($kind == "autotests" or (.task // "") != $id))
+    then empty
+    elif $kind == "autotests" and ((.value | length) != 1 or (.value[0] | type) != "object")
+    then error("invalid record")
+    elif $kind == "history" then
+      if (.value | length) != 1 or (.value[0] | type) != "object" then error("invalid record")
+      else .value[0] | select(.task == $id and landed_since($after)) | $file end
+    else
+      .value[] | select(if $kind == "review" then .task == $id and .kind != "autotests"
+                        else .kind == "autotests" and (.task // "") == $id end)
+      | if $kind == "autotests" and (.time | type) != "number"
+        then error("missing autotest time") else . end
+      | {time: (.time // 0), run: ($file | rtrimstr("/meta.json"))}
+    end'
+  if rows="$(jq -cnr --arg id "$id" --arg kind "$kind" --argjson after "$after"       "${inputs[@]}" "$filter" 2>/dev/null)"; then
     [ -z "$rows" ] || printf '%s\n' "$rows"
-  else
+  elif [ "$#" -gt 1 ]; then
     half=$(($# / 2))
-    review_batch "$id" "${@:1:half}"
-    review_batch "$id" "${@:half+1}"
+    if [ "$kind" = review ]; then
+      run_batch "$id" "$kind" "$after" "${@:1:half}"
+    else
+      run_batch "$id" "$kind" "$after" "${@:1:half}" || return 1
+    fi
+    run_batch "$id" "$kind" "$after" "${@:half+1}"
+  elif [ "$kind" != review ]; then
+    unreadable_meta "$1"
+    return 1
+  else
+    # Preserve complete documents preceding a damaged one in a legacy stream.
+    jq -c --arg id "$id" --arg kind "$kind" --arg file "$1" '
+      select(if $kind == "review" then .task == $id and .kind != "autotests"
+             else .kind == "autotests" and (.task // "") == $id end)
+      | {time: (.time // 0), run: ($file | rtrimstr("/meta.json"))}' "$1" 2>/dev/null
   fi
 }
 
 # The review runs of a task, oldest first by the time each records, one folder per line. A
 # folder of a landing (land-*), of /qa (qa-*) or of the autotests is no review run. One made before
 # the autotests were apart from the review (no `kind`) is, whatever ended it.
-review_runs_of() {
+selected_runs() {
   local meta last=no status=0
   local -a batch=()
   {
@@ -2084,29 +2108,41 @@ review_runs_of() {
       [ -f "$meta" ] || continue
       case "$meta" in .review/runs/land-*|.review/runs/qa-*) continue ;; esac
       if [ "${#batch[@]}" -eq 128 ]; then
-        review_batch "$1" "${batch[@]}"
+        if [ "$2" = review ]; then
+          run_batch "$1" "$2" 0 "${batch[@]}"
+        else
+          run_batch "$1" "$2" 0 "${batch[@]}" || return 1
+        fi
         batch=()
       fi
       last=yes
       batch+=("$meta")
     done
-    # A conditional call would suppress errexit throughout the recursive reader.
     if [ "${#batch[@]}" -gt 0 ]; then
-      review_batch "$1" "${batch[@]}"
+      run_batch "$1" "$2" 0 "${batch[@]}"
       status=$?
     fi
-    if [ "$last" = yes ]; then return "$status"; fi
-  } | jq -sr 'sort_by(.time) | .[].run'
+    if [ "$2" = autotests ] || [ "$last" = yes ]; then return "$status"; fi
+  }
 }
 
-# The newest run of the autotests of a task, or with an empty id of work with no task.
+review_runs_of() {
+  selected_runs "$1" review | jq -sr 'sort_by(.time) | .[].run'
+}
+
 autotests_run_of() {
-  grep -l '"kind": *"autotests"' .review/runs/*/meta.json 2>/dev/null \
-    | while IFS= read -r meta; do
-        jq -c --arg id "$1" --arg run "${meta%/meta.json}" \
-          'select(.kind == "autotests" and (.task // "") == $id)
-           | {time: (.time // 0), run: $run}' "$meta" 2>/dev/null
-      done | jq -sr 'sort_by(.time) | last | .run // empty'
+  local rows
+  rows="$(selected_runs "$1" autotests)" || return 1
+  printf '%s\n' "$rows" | jq -sr 'sort_by(.time) | last | .run // empty'
+}
+
+# Only a single readable gate object can support a green result. An advisory
+# failure is allowed. A project with no configured gates writes an empty object.
+green_gate_report() {
+  [ -f "$1" ] && [ -r "$1" ] && jq -se '
+    length == 1 and (.[0] | type == "object" and all(.[];
+      type == "object" and (.status == "pass" or
+        (.status == "fail" and .blocking == false))))' "$1" >/dev/null 2>&1
 }
 
 # Why the autotests do not stand for the work as it is, in words; nothing where they do:
@@ -2127,6 +2163,9 @@ autotests_lack() {
     elif .gates.script != $script then ".review/gates.sh has changed since they ran"
     elif .paths != $paths then "E2E_PATHS of .review/land.conf has changed since they ran"
     else "" end' "$run/meta.json" 2>/dev/null)" || lack="their record cannot be read"
+  if [ -z "$lack" ] && ! green_gate_report "$run/gates.json"; then
+    lack="$run/gates.json is missing, damaged or not green"
+  fi
   [ -n "$lack" ] || lack="$(why_not run_e2e_passed "$run" "$(tree_fingerprint)")"
   [ -z "$lack" ] || printf '%s (%s)\n' "$lack" "$(basename "$run")"
 }
@@ -2144,20 +2183,67 @@ why_not() {
 }
 
 # The report of the project's checks where they are green on this very work, nothing otherwise:
-# gates_passed_on <fingerprint> <from>. It is the newest report, of a run of the autotests or of a
-# landing, made on the work of that fingerprint by the gates.sh that is there now, with the
-# change starting at the commit <from>: `gates` of meta.json or landing.json is {script, passed}.
+# Buffer a complete batch. A partial result cannot authorize reuse, even if a
+# caller captures stdout without checking the status of the pipeline.
+gate_reports() {
+  local work="$1" from="$2" script="$3" record
+  local -a inputs=()
+  shift 3
+  for record in "$@"; do inputs+=(--slurpfile "$record" "$record"); done
+  jq -cn --arg work "$work" --arg from "$from" --arg script "$script" "${inputs[@]}" '
+    $ARGS.named | del(.work,.from,.script) | to_entries[] | .key as $file |
+    if (.value | length) > 1 and ($file | endswith("/meta.json")) and
+       all(.value[]; type == "object" and (.kind == null or .kind == "review") and
+           has("task") and (.task == null or (.task | type) == "string") and
+           (.kind == "review" or (.tree_fingerprint // .work) != $work or .diff_from != $from))
+    then empty
+    elif (.value | length) != 1 or (.value[0] | type) != "object" then error($file)
+    else .value[0] end |
+    select(($file | endswith("/landing.json")) or .kind == null or .kind == "autotests") |
+    select((.tree_fingerprint // .work) == $work and .diff_from == $from
+           and .gates != null) |
+    if (.gates | type) != "object" or (.gates.script | type) != "string"
+       or .gates.script == "" then error($file)
+    elif .gates.script != $script then empty
+    elif (.time | type) != "number" or (.gates.passed | type) != "boolean"
+    then error($file) else
+      {time, passed: .gates.passed, report: ($file | sub("[^/]+$"; "gates.json"))}
+    end'
+}
+
+gate_history() {
+  local record script="$3"
+  local -a batch=()
+  for record in .review/runs/*/meta.json .review/runs/land-*/landing.json; do
+    case "$record" in .review/runs/qa-*/meta.json|.review/runs/land-*/meta.json) continue ;; esac
+    [ -f "$record" ] || continue
+    batch+=("$record")
+    if [ "${#batch[@]}" -eq 128 ]; then
+      gate_reports "$1" "$2" "$script" "${batch[@]}" || exit 1
+      batch=()
+    fi
+  done
+  if [ "${#batch[@]}" -gt 0 ]; then
+    gate_reports "$1" "$2" "$script" "${batch[@]}" || exit 1
+  fi
+}
+
+# gates_passed_on <fingerprint> <from>. An uncertain history requires fresh gates.
 gates_passed_on() {
-  local record
-  grep -lF -- "$1" .review/runs/*/meta.json .review/runs/land-*/landing.json 2>/dev/null \
-    | while IFS= read -r record; do
-        [ -f "${record%/*}/gates.json" ] || continue
-        jq -c --arg work "$1" --arg from "$2" --arg report "${record%/*}/gates.json" \
-          --arg script "$(git hash-object .review/gates.sh 2>/dev/null)" \
-          'select((.tree_fingerprint // .work) == $work and .diff_from == $from
-                  and .gates != null and .gates.script == $script)
-           | {time: (.time // 0), passed: .gates.passed, report: $report}' "$record" 2>/dev/null
-      done | jq -sr 'sort_by(.time) | last | select(.passed == true) | .report'
+  local script rows latest report
+  script="$(git hash-object .review/gates.sh 2>/dev/null)" || return 0
+  [ -n "$script" ] || return 0
+  rows="$(gate_history "$1" "$2" "$script")" || return 0
+  # Choose by metadata first. A lost report must never expose an older pass.
+  latest="$(printf '%s\n' "$rows" | jq -sr 'sort_by(.time) | last | objects |
+    (if .passed then "+" else "-" end) + .report')" || return 0
+  [ -n "$latest" ] || return 0
+  report="${latest#?}"
+  if ! green_gate_report "$report"; then
+    printf '%s is missing, damaged or not green; running fresh gates\n' "$report" >&2
+  elif [ "${latest:0:1}" = + ]; then
+    printf '%s\n' "$report"
+  fi
 }
 
 # The review runs of a task made on a pull request, oldest first: those whose meta.json names
@@ -2544,7 +2630,7 @@ unreadable_meta() {
 "remove that run folder" >&2
 }
 
-# The run folders are read 500 at a time, one jq for each 500: a project keeps hundreds of
+# The run folders are read 128 at a time, one jq for each group: a project keeps hundreds of
 # them, and every run of autotests.sh and review.sh reads them all.
 task_runs_json() {
   local meta from=0 entries
@@ -2555,16 +2641,10 @@ task_runs_json() {
     [ -s "$meta" ] || { unreadable_meta "$meta"; return 1; }
     metas+=("$meta")
   done
-  entries="$(while [ "$from" -lt "${#metas[@]}" ]; do
-      jq -r --arg id "$1" --argjson after "${2:-0}" "$JQ_LANDED_SINCE"'
-        if type == "object" then select(.task == $id and landed_since($after)) | input_filename
-        else error("no object") end' "${metas[@]:from:500}" 2>/dev/null || {
-        for meta in "${metas[@]:from:500}"; do
-          jq -e 'type == "object"' "$meta" >/dev/null 2>&1 || { unreadable_meta "$meta"; break; }
-        done
-        exit 1
-      }
-      from=$((from + 500))
+  entries="$(set -o pipefail
+    while [ "$from" -lt "${#metas[@]}" ]; do
+      run_batch "$1" history "${2:-0}" "${metas[@]:from:128}" || exit 1
+      from=$((from + 128))
     done | while IFS= read -r meta; do
       task_run_json "${meta%/meta.json}" || exit 1
     done)" || return 1
