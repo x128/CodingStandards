@@ -62,11 +62,12 @@ testers do not get it.
    the code around the change. Read what the change's author wrote it may affect, and the diff.
    Judge from the whole app which features the change can reach — through shared code, state, data,
    navigation and platforms — including what the author did not name, and take their cases. A
-   behaviour the change adds or changes gets its case added or changed in the file, a new one under
-   the id that `CodingStandards/templates/review/lib/number.sh case` prints. Keep the id (including
-   old numeric ids) when editing or merging cases. A case covered by an end-to-end test is not
-   walked by hand, except a few chosen anew each run to check the tests themselves; a case that
-   fails by hand while its test passes is reported as a fault of that test or its environment.
+   behaviour the change adds or changes gets its case added or changed in the file. For new cases
+   run `CodingStandards/templates/review/lib/number.sh case` once, appending their count for
+   several. Assign one printed id per new case. Keep the id (including old numeric ids) when editing
+   or merging cases. A case covered by an end-to-end test is not walked by hand, except a few chosen
+   anew each run to check the tests themselves; a case that fails by hand while its test passes is
+   reported as a fault of that test or its environment.
 3. **The numbers the requirements set** for these behaviours — time, memory, size — and where each
    is written: `/qa` has each measured.
 4. **The time the run has**, set by what is at stake, and the share of each tester.
