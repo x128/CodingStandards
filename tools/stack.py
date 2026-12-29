@@ -388,7 +388,7 @@ def submit(number, head, base, repo, target, record):
 
     def remember(request):
         with tempfile.NamedTemporaryFile("w", dir=record.parent, delete=False) as marker:
-            marker.write(inputs if request is None else inputs + request + "\n")
+            marker.write(inputs + request + "\n")
         os.replace(marker.name, record)
 
     expected = json.loads(os.environ.get("STACK_CHAIN") or "null")
@@ -436,7 +436,12 @@ def submit(number, head, base, repo, target, record):
                 and latest["head"]["sha"] == head and not latest["draft"]
                 and latest["state"] == "open" and not latest["merged"], "PR moved during checks")
         if not recovering:
-            remember(None)
+            # Install a complete marker exclusively, even if a different caller
+            # reached submission after our first read. Never replace its ticket.
+            with tempfile.NamedTemporaryFile("w", dir=record.parent) as marker:
+                marker.write(inputs)
+                marker.flush()
+                os.link(marker.name, record)
         try:
             result = subprocess.run(["gh", "api", f"repos/{repo}/{endpoint}", "--method", "PUT",
                                      "-f", "sha=" + head, "-f", "merge_method=squash", "-F",

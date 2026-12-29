@@ -193,3 +193,26 @@ class Submission(unittest.TestCase):
                     stack.submit("1", "a", "base", "r", "main", marker)
                     self.assertTrue(row["merged"])
                 self.assertEqual(submit.call_count, int(mode in ("unsent", "pending")))
+
+    def test_concurrent_marker_is_never_replaced_by_a_new_submission(self):
+        import json
+        import os
+        row = dict(number=1, head=dict(sha="a", ref="one", repo=dict(full_name="r")),
+                   base=dict(ref="main", sha="base"), state="open", merged=False, draft=False)
+        def output(command, *args):
+            if command == "git":
+                return "tracker"
+            if args[1].endswith("stacks/7"):
+                record.write_text("a\nbase\nmain\nother-ticket\n")
+                return json.dumps(dict(open=True, base=dict(ref="main"), pull_requests=[row]))
+            return json.dumps(row)
+        for expected in (None, dict(id=7, tracker="tracker", steps=[["1", "a"]])):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as work, \
+                    patch.dict(os.environ, STACK_CHAIN=json.dumps(expected)), \
+                    patch.object(stack, "native_stack", return_value=7), \
+                    patch.object(stack, "output", output), patch.object(stack.subprocess, "run") as send:
+                record = Path(work)/"record"
+                with self.assertRaises(FileExistsError):
+                    stack.submit("1", "a", "base", "r", "main", record)
+                self.assertEqual(record.read_text(), "a\nbase\nmain\nother-ticket\n")
+                send.assert_not_called()
