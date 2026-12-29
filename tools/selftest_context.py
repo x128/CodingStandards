@@ -526,11 +526,11 @@ def effective_command(tokens):
     return word
 
 
-def required_parameter(command, nounset=False, *, document=False, arithmetic=False):
+def required_parameter(command, nounset=False, *, document=False, display=False):
     """Expansions can abort Bash before the command or its error handler runs."""
     if nounset and "((" in command and re.search(r"\(\([^)]*[a-zA-Z_]", command):
         return True
-    if "$" not in command or (not nounset and not arithmetic and "?" not in command):
+    if not display and ("$" not in command or (not nounset and "?" not in command)):
         return False
     quote = None
     escaped = False
@@ -543,12 +543,16 @@ def required_parameter(command, nounset=False, *, document=False, arithmetic=Fal
             quote = None
         elif not document and not quote and char in ("'", '"'):
             quote = char
+        elif display and not quote and char in "*?[$`":
+            # failglob can abort expansion even for true or colon. An
+            # unquoted substitution can supply the pattern at runtime.
+            return True
         elif char == "$" and quote != "'":
             tail = command[i:]
-            # Expansion happens before even a no-op runs. Its arithmetic
-            # can fail or evaluate a variable as another expression.
-            if arithmetic and (tail.startswith(("$((", "$[")) or
-                               re.match(r"\$\{[#!]?[A-Za-z_]\w*(?:\[|:(?![-+=?]))", tail)):
+            # Even quoted arguments must expand before the builtin runs.
+            # Only a plain braced name is known to need no further evaluation.
+            if display and (tail.startswith(("$(", "$[")) or
+                            tail.startswith("${") and not re.match(r"\$\{[a-zA-Z_]\w*\}", tail)):
                 return True
             if re.match(r"\$\{!?(?:\w+|[@*#$?!-])(?:\[[^]]+\])?:?\?", tail):
                 return True
@@ -610,7 +614,7 @@ def option_effect(command, short, long):
 
 def literal_display(command):
     """Only plain output with no redirection or conversion that can fail."""
-    if re.search(r"[<>|&;]", command) or required_parameter(command, arithmetic=True):
+    if re.search(r"[<>|&;]", command) or required_parameter(command, display=True):
         return False
     if re.match(r"^(?:true|:|echo)(?:\s|$)", command):
         return True

@@ -4979,6 +4979,29 @@ holds "separate" true
 
 
 class ArithmeticInputs(unittest.TestCase):
+    def test_pathname_expansion_precedes_successful_builtin(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as work:
+            script = Path(work, "templates/review/lib/selftest.sh")
+            script.parent.mkdir(parents=True)
+            def cases(text, succeeds):
+                script.write_text(text + "\n")
+                run = subprocess.run(["bash", str(script)], cwd=work, capture_output=True, timeout=5)
+                self.assertEqual(run.returncode == 0, succeeds, run.stderr)
+                return ways["cases_of"](work)
+            setup = "pattern='missing/*'\nshopt -s failglob\n"
+            empty = cases(setup + "true", True)
+            for head in (":", "true", "echo", 'printf "%s"'):
+                for arg in ("missing/*", "missing/?", "missing/[ab]", "$pattern", '"missing/"*'):
+                    with self.subTest(head=head, arg=arg):
+                        text = setup + head + " " + arg
+                        failed = cases(text, False)
+                        self.assertTrue(list(ways["uncovered_cases"](failed, empty)))
+                        passing = cases(text.replace("-s failglob", "-u failglob"), True)
+                        self.assertTrue(list(ways["uncovered_cases"](failed, passing)))
+            for arg in ("'missing/*'", '"$pattern"', r"missing/\*", "ok # missing/*"):
+                self.assertEqual(cases(setup + ": " + arg, True), empty)
+
     def test_expansion_failure_precedes_successful_builtin(self):
         import subprocess
         with tempfile.TemporaryDirectory() as work:
@@ -4992,13 +5015,13 @@ class ArithmeticInputs(unittest.TestCase):
                 return ways["cases_of"](work)
             empty = cases("count=0\ntrue\n", True)
             for head in (":", "true", "echo", 'printf "%s"'):
-                for expr in ("$((10 / count))", '"$((10 % count))"', '$[10/count]',
+                for expr in ('"${word!bad}"', "$((10 / count))", '"$((10 % count))"', '$[10/count]',
                              '"${word:10/count:1}"', '"${word:0:10/count}"', '"${arr[10/count]}"'):
                     with self.subTest(head=head, expr=expr):
                         text = "count=0\n" + head + " " + expr + "\n"
                         failed = cases(text, False)
                         self.assertTrue(list(ways["uncovered_cases"](failed, empty)))
-                        passed = cases(text.replace("count=0", "count=2"), True)
+                        passed = cases(text.replace("count=0", "count=2").replace("word!bad", "word"), True)
                         self.assertTrue(list(ways["uncovered_cases"](failed, passed)))
             for arg in ("'$((10 / count))'", '"\\$((10 / count))"', 'ok # $((10 / count))'):
                 self.assertEqual(cases("count=0\n: " + arg + "\n", True), empty)
@@ -5225,6 +5248,9 @@ class HelperWrites(unittest.TestCase):
                     self.assertTrue(list(ways["uncovered_cases"](before, cases(end + "\ntrue"))))
             branch = cases("if true; then\n false\nfi", True)
             self.assertTrue(list(ways["uncovered_cases"](branch, cases("if true; then\n true\nfi"))))
+            # The documents below end with true. Match that final status
+            # so the control differs only in the document expansion.
+            empty = cases("true")
             for mode, value in (("", "${v:?required}"), ("set -u", "$v")):
                 for payload in (value, "# " + value, "'" + value + "'", "item " + chr(92) + "\n" + value):
                     with self.subTest(mode=mode, payload=payload):
@@ -5345,9 +5371,14 @@ class HelperWrites(unittest.TestCase):
                 with self.subTest(failure=failure):
                     previous = cases(failure, 1)
                     self.assertTrue(list(ways["uncovered_cases"](previous, empty)))
-            for text in ('echo "exit 1"', '# exit 1', 'true # exit 1', 'exit 0'):
+            # A comment leaves the prior assertion in charge of the status.
+            # A successful command replaces that status without adding a check.
+            self.assertEqual(cases("# exit 1", 0), empty)
+            success = cases("true", 0)
+            self.assertTrue(list(ways["uncovered_cases"](empty, success)))
+            for text in ('echo "exit 1"', 'true # exit 1', 'exit 0'):
                 with self.subTest(text=text):
-                    self.assertEqual(cases(text, 0), empty)
+                    self.assertEqual(cases(text, 0), success)
 
     def test_static_forwarder_keeps_its_calls_and_definition(self):
         with tempfile.TemporaryDirectory() as work:
@@ -5752,6 +5783,8 @@ class HelperWrites(unittest.TestCase):
                 with self.subTest(command=command):
                     writer = 'holds "write" ' + command + '\n'
                     def trial(pair):
+                        # Keep the terminal command constant to isolate file dependencies.
+                        pair += "true\n"
                         script.write_text(pair)
                         with tempfile.TemporaryDirectory() as folder:
                             run = subprocess.run(["bash", "-pc", 'holds() { shift; "$@" || exit 1; }\n'
