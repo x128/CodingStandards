@@ -265,7 +265,7 @@ def relinquish(key, entry, devices, until=None, run=None):
                 observed = ios_identity(latest, tag=expected[3])
                 if observed is None and latest[1]["state"] != "Shutdown":
                     raise
-                if observed == expected:
+                if same_ios_launch(observed, expected):
                     if until is None:
                         # A watcher retries outside the scheduler. A manual
                         # release can confirm a transient failure immediately.
