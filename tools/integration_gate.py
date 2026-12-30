@@ -135,7 +135,11 @@ def record_assertions(program):
     """Observe the original helper arguments, including duplicate labels on different paths."""
     # Compare control flow as well as helper calls. This includes direct
     # shell tests and short-circuit conditions that never print a label.
-    source = """trap 'builtin echo "$LINENO" >>"$SITE_LOG" || exit 1' DEBUG
+    # Trace functions and subshells too. The six assertion helpers have
+    # their own argument trace. A line number alone cannot distinguish
+    # the branches of a one-line conditional.
+    source = r"""set -T
+trap 'case "${FUNCNAME[0]:-}" in holds|check|says|never_says|record_holds|run_records) ;; *) builtin printf "%s\0%s\0" "$LINENO" "$BASH_COMMAND" >>"$SITE_LOG" || exit 1 ;; esac' DEBUG
 """ + program.read_text()
     helper = r'^(holds|check|says|never_says|record_holds|run_records)\(\) \{$'
     def record(match):
@@ -145,16 +149,17 @@ def record_assertions(program):
 
 
 def executed_sites(log, program, original, added):
-    executed = [int(value) for value in log.read_text().splitlines()]
-    if not executed:
-        raise ValueError("missing command trace")
+    entries = log.read_bytes().split(b"\0")
+    if len(entries) < 3 or len(entries) % 2 != 1 or entries[-1]:
+        raise ValueError("incomplete command trace")
+    events = [(int(n), command) for n, command in zip(entries[::2], entries[1::2])]
     if not added:
-        active = set(executed)
+        active = {n for n, _ in events}
         if len(program) != len(original) or any(
                 n not in active for n, (old, new) in enumerate(zip(original, program), 1)
                 if old != new):
             raise ValueError("inactive revision")
-        return executed
+        return events
     # Align retained commands across insertions before comparing paths.
     mapping = {}
     for n, line in enumerate(program, 1):
@@ -162,7 +167,7 @@ def executed_sites(log, program, original, added):
             mapping[n] = len(mapping) + 1
     if len(mapping) != len(original):
         raise ValueError("old command lost")
-    return [mapping[n] for n in executed if n in mapping]
+    return [(mapping[n], cmd) for n, cmd in events if n in mapping]
 
 
 def operations(trace, program, target, added, names):
@@ -273,7 +278,13 @@ def verified_revision(here, change, load, workers):
                         continue
                     rows = [row for row in rows if row not in {"ok    " + name for name in expected}
                             and not any(row.startswith("ok    " + name + " (exit ") for name in expected)]
-                    if (rows, calls, path) != observed.setdefault(group, (rows, calls, path)):
+                    before_rows, before_calls, before_path = observed.setdefault(group, (rows, calls, path))
+                    # revised_groups accepted only single literal edits.
+                    # Every unchanged line must execute the same commands.
+                    changed_path = len(path) != len(before_path) or any(
+                        n != old or (cmd != prior and (added or program[n-1] == originals[group][n-1]))
+                        for (n, cmd), (old, prior) in zip(path, before_path))
+                    if changed_path or rows != before_rows or calls != before_calls:
                         failures.append(f"{version} {group}: executed checks differ")
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                 failures.append(f"{version} {group}: {type(error).__name__}")
