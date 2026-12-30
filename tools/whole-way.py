@@ -1281,7 +1281,7 @@ def check_workers():
     return api
 
 
-def checked_walk(root, *, optional=False):
+def checked_walk(root, optional):
     def failed(error):
         # A project may omit a whole document tree. A partial scan
         # of an existing tree cannot establish which documents agree.
@@ -1323,7 +1323,7 @@ def snapshot_key(roots, report="", *, equivalent=None, ignore_content=()):
     add(sys.version.encode())
     for root in roots:
         add(b"root")
-        for parent, directories, files in checked_walk(root):
+        for parent, directories, files in checked_walk(root, optional=False):
             directories[:] = sorted(set(directories) - {".git", "__pycache__"})
             for name in sorted(directories + files):
                 if name in {".git", "__pycache__"}:
@@ -1359,7 +1359,7 @@ def trusted_probe_tools(base_tools, candidate, *, equivalent=None, ignore_units=
     for root in (Path(base_tools), tools):
         if not root.is_dir() or root.is_symlink():
             return False
-        for parent, directories, files in checked_walk(root):
+        for parent, directories, files in checked_walk(root, optional=False):
             if any((Path(parent) / name).is_symlink() for name in directories + files):
                 return False
             if ignore_units and Path(parent) == root:
@@ -1385,7 +1385,7 @@ def only_unit_tests_changed(base, candidate, *, scenario_file=None):
         # probes retain both versions even when project probes can share.
         omitted.update((scenario_file, Path("README.md")))
     for root in (base, candidate):
-        for parent, directories, files in checked_walk(root):
+        for parent, directories, files in checked_walk(root, optional=False):
             directories[:] = sorted(set(directories) - {".git", "__pycache__"})
             for name in directories + files:
                 path = Path(parent, name)
@@ -1930,6 +1930,14 @@ def cases_of(standards):
     helpers.update(re.findall(r"^ *([\w-]+)\s*\(\)\s*\{", source, re.M))
     cases = {("multiline shell source",): [(None, ("<literal>", line))
                                              for line in literal_lines(source)]}
+    # Nested substitutions have independent quote scopes. A physically
+    # balanced line can leave an argument open across an apparent comment.
+    if any("$(" in line and line.count('"') >= 2 and line.count("$(") > line.count(")")
+           for line in source.split("\n")):
+        cases[("nested shell input",)] = [
+            (None, ("<physical>", index, line))
+            for index, line in enumerate(source.split("\n"))
+            if not line.strip() or "#" in line]
     if "LINENO" in source:
         cases[("line-sensitive program",)] = [(None, ("<physical>", source))]
     section = suite = "selftest"
@@ -1968,11 +1976,15 @@ def cases_of(standards):
         try:
             # A # inside a shell word is data (notably the argument count).
             # Only discard a separate, unquoted comment after a check.
+            # Strip comments only after complete, simple shell words.
+            # shlex can split a quote-adjacent hash into a separate token.
+            code, marker, _ = line.partition("#")
+            if (marker and code.endswith((" ", "\t")) and
+                    re.fullmatch(r"""(?:(?:[a-zA-Z0-9_./:=+-]+|"[^"\\$]*"|"\$\w+"|'[^']*')[ \t]+)+""",
+                                 code) is not None):
+                line = code.rstrip(" \t")
             tokens = shlex.split(line, posix=False)
             words = shlex.split(line)
-            if tokens and tokens[0] in helpers and "#" in tokens:
-                tokens = tokens[:tokens.index("#")]
-                words = shlex.split(line, comments=True)
             # Quoted shell words can touch. Keep their true argument boundaries
             # as well as quoting, which distinguishes expansion from literals.
             signature = tuple(tokens) + ("argv:", *words)
