@@ -1408,6 +1408,31 @@ if __name__ == "__main__": main()
                 self.assertIn("inventory unavailable", failures[0])
                 self.assertEqual(sum("faults failure" in reason for reason in failures), 2)
 
+    def test_link_change_cannot_claim_cached_pass(self):
+        import shutil
+        gate = ways["gate"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp, "candidate")
+            shutil.copytree(CHECK.parents[1], root, symlinks=True,
+                            ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            outside = Path(tmp, "external")
+            outside.write_text("before")
+            (root / "AGENTS.md").unlink()
+            (root / "AGENTS.md").symlink_to(outside)
+            cache = Path(tmp, "cache")
+            cache.mkdir()
+            key = ways["snapshot_key"]([str(CHECK.parents[1]), str(root)])
+            (cache / ("inputs-" + key)).write_text(key)
+            outside.write_text("after")
+            seen = []
+            def run(tree, names, mode, progress, history):
+                seen.append((progress, history))
+                return []
+            with patch.dict(gate.__globals__, try_all=run, prove=lambda *args: [],
+                            failed_controls=lambda *args: set(), asks_of_user=lambda _: 0):
+                self.assertFalse(gate(str(root), progress=Path(tmp, "work"), fault_cache=cache))
+            self.assertEqual(seen, [(None, None)])
+
     def test_failed_initial_snapshot_disables_reuse_before_controls(self):
         for error in (OSError, RuntimeError):
             with self.subTest(error=error):
@@ -2948,7 +2973,14 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
                 with self.assertRaises(ValueError):
                     gate.verify_runner(base, root)
 
-            for before, after in (('+ body +', '+ "" +'), ('run_groups(pending,', 'run_groups(pending[1:],')):
+            for before, after in (('+ body +', '+ "" +'), ('run_groups(pending,', 'run_groups(pending[1:],'),
+                                  ('result = attempt(group,', 'result = True if group == order[0] else attempt(group,'),
+                                  ('passed = passed and result', 'passed = True'),
+                                  ('if STOP.is_set() or result.returncode or', 'if False and result.returncode or'),
+                                  ('def outstanding(order, cache, environment):',
+                                   'def outstanding(order, cache, environment):\n    return order[1:]'),
+                                  ('def attempt(group, parent, cache, environment, key, acquire):',
+                                   'def attempt(group, parent, cache, environment, key, acquire):\n    return True')):
                 with self.subTest(edit=after):
                     self.assertIn(before, original)
                     runner.write_text(original.replace(before, after))
@@ -3985,6 +4017,27 @@ class Resume(unittest.TestCase):
                 # The completed second report clears its scratch records.
                 self.assertEqual(checks, ["one", "one"])
 
+    def test_linked_candidate_never_publishes_outer_pass(self):
+        import stack
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report = root / "report"
+            report.write_text("pass")
+            target = root / "external"
+            target.write_text("before")
+            def unpack(head, folder):
+                (folder / "AGENTS.md").symlink_to(target)
+            with patch.object(stack, "ROOT", root), patch.object(stack, "output") as output, \
+                    patch.object(stack, "rev", side_effect=lambda name: name), \
+                    patch.object(stack, "tree", side_effect=lambda name: name), \
+                    patch.object(stack, "unpack", unpack), patch("platform.platform", return_value="test"), \
+                    patch("subprocess.run") as launch:
+                output.side_effect = lambda *args: "" if "status" in args else "."
+                stack.gate("tip", report)
+                target.write_text("after")
+                stack.gate("tip", report)
+                self.assertEqual(launch.call_count, 2)
+
     def test_stack_reuses_only_exact_inputs_and_drops_dirty_progress(self):
         import stack
         with tempfile.TemporaryDirectory() as tmp:
@@ -4034,7 +4087,7 @@ class Resume(unittest.TestCase):
                 with patch.dict(os.environ, LANG="synthetic-locale"), self.assertRaises(SystemExit):
                     stack.gate("other", report)
                 self.assertEqual([call.args[0] for call in unpack.call_args_list],
-                                 ["tip", "tip", "other", "other", "other"])
+                                 ["tip", "tip", "tip", "other", "other", "other"])
                 self.assertEqual(len(set(attempts)), 3)
                 self.assertEqual(attempts[2], attempts[3])
                 self.assertFalse(attempts[-1].exists())
