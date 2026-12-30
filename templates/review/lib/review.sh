@@ -153,7 +153,7 @@ THRESHOLD="$(read_conf "$REVIEW_DIR/land.conf" THRESHOLD major)"
 # The gate before the review. Nothing is read by a model until the checks and the end-to-end tests
 # of this very work are green (autotests_lack, common.sh): what a free test can send back costs
 # no review. A refusal is no run: it leaves no folder and counts nothing.
-AUTOTESTS="$(autotests_run_of "$TASK_ID")"
+AUTOTESTS="$(autotests_run_of "$TASK_ID")" || exit 1
 LACK="$(autotests_lack "$AUTOTESTS" "$TASK_FILE" "$DIFF_FROM_COMMIT")"
 if [ -n "$LACK" ]; then
   THEN="$LIB_DIR/autotests.sh"
