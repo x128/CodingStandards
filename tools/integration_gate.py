@@ -170,9 +170,7 @@ def record_assertions(program):
     # Trace functions and subshells too. The six assertion helpers have
     # their own argument trace. A line number alone cannot distinguish
     # the branches of a one-line conditional.
-    source = r"""set -T
-trap 'case "${FUNCNAME[0]:-}" in holds|check|says|never_says|record_holds|run_records) ;; *) builtin printf "%s\0%s\0" "$LINENO" "$BASH_COMMAND" >>"$SITE_LOG" || exit 1 ;; esac' DEBUG
-""" + program.read_text()
+    source = r"""set -T; trap 'case "${FUNCNAME[0]:-}" in holds|check|says|never_says|record_holds|run_records) ;; *) builtin printf "%s\0%s\0" "$LINENO" "$BASH_COMMAND" >>"$SITE_LOG" || exit 1 ;; esac' DEBUG; """ + program.read_text()
     helper = r'^(holds|check|says|never_says|record_holds|run_records)\(\) \{$'
     def record(match):
         return match[0] + r""" builtin printf '%s\0' "${FUNCNAME[0]}" "${BASH_LINENO[0]}" "$#" "$@" >>"$ASSERTION_LOG" || exit 1"""
@@ -258,6 +256,14 @@ def verified_revision(here, change, load, workers):
         # A partial or malformed suite cannot prove a revision.
         return False
     if prefix != launcher or any(old[key] != new[key] for key in ("fixtures", "finish")):
+        return False
+    # A DEBUG event describes a compound command, not the operands
+    # actually reached. Only the standard failure counter is independent
+    # of the revised inputs. Never excuse a line-sensitive revision.
+    counter = '[ "$FAILURES" -eq 0 ] || { echo "$FAILURES case(s) failed"; exit 1; }'
+    if old["finish"].strip() != counter:
+        return False
+    if any("LINENO" in section for parts in (old, new) for section in parts.values()):
         return False
     previous, current = groups.sections(old), groups.sections(new)
     revised = revised_groups(previous, current)

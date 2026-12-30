@@ -2846,6 +2846,14 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
             sample(base, "before", "before")
             sample(tip, "after", "after")
             self.assertTrue(passed())
+            for condition in ('[[ "$answer" != before || -d /tmp ]]', 'test "$LINENO" -gt 0'):
+                with self.subTest(condition=condition):
+                    for root in (base, tip):
+                        original = (root / script).read_text().split("# suite: finish\n")[0]
+                        (root / script).write_text(original + "# suite: finish\n" +
+                                                   condition + " || exit 1\n" + finish)
+                    self.assertFalse(passed())
+            sample(base, "before", "before")
             sample(tip, "after", "wrong")
             self.assertFalse(passed())
             sample(base, "before", "wrong")
@@ -2962,6 +2970,10 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
             for setup in ("# suite: tools\nfalse\n", "# suite: tools\n"):
                 body = '# part: triage\nif [ "$?" -ne 0 ]; then\n' + check + 'fi\n'
                 self.assertTrue(lost(setup + body, setup + 'says "added" yes\n' + body))
+            for split in ("", "# part: first\n"):
+                setup = "# suite: tools\n" + split + "false\n"
+                finish = '# suite: finish\nif [ "$?" -ne 0 ]; then\n' + check + 'fi\n'
+                self.assertTrue(lost(setup + finish, setup + 'says "added" yes\n' + finish))
             for expression in ("${x// /}", "${x# }", "${x% }"):
                 before = 'x="a b"\nif [ ' + expression + ' = ab ]; then\n' + check + 'fi\n'
                 with self.subTest(expression=expression):
