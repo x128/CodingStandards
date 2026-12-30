@@ -240,6 +240,65 @@ def operations(trace, program, target, added, names):
     return calls
 
 
+def verify_runner(base, candidate):
+    """Compare both launchers on the same candidate shell source."""
+    path = Path("templates/review/lib/selftest_groups.py")
+    old, new = Path(base) / path, Path(candidate) / path
+    if not old.exists() and not new.exists():
+        return
+    if not old.is_file() or not new.is_file() or new.is_symlink():
+        raise ValueError("unverified group launcher")
+    if old.read_bytes() == new.read_bytes():
+        return
+    # Keep module globals and imports separate. Include the bodies and
+    # common setup so preserving just the group names is insufficient.
+    probe = """
+import hashlib, json, runpy, sys
+from pathlib import Path
+runner = runpy.run_path(sys.argv[1])
+runner["pieces"].__globals__["ROOT"] = Path(sys.argv[2])
+prefix, parts = runner["pieces"]()
+jobs = runner["sections"](parts)
+if not jobs:
+    raise ValueError("empty group inventory")
+import os, tempfile
+from unittest.mock import patch
+programs = {}
+dispatched = []
+scope = runner["main"].__globals__
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder)
+    for name, body in jobs.items():
+        program = root / "run-group"
+        program.unlink(missing_ok=True)
+        runner["write_program"](root, parts, body)
+        programs[name] = hashlib.sha256(program.read_bytes()).hexdigest()
+    def capture(order, *args, **kwargs):
+        dispatched.extend(order)
+        return True
+    scope.update(ROOT=root, run_groups=capture, pieces=lambda: (prefix, parts))
+    scope["selftest_context"].contexts = lambda: ("", "")
+    sys.argv = ["probe", folder]
+    os.environ.pop("SELFTEST_PASS", None)
+    os.environ.update(SELFTEST_COPY=folder, SELFTEST_STACK="0")
+    workers = dict(capacity=lambda: 1, worker=None)
+    with patch.object(runpy, "run_path", return_value=workers):
+        result = runner["main"]()
+    if result or sorted(dispatched) != sorted(jobs):
+        print("incomplete dispatch")
+        sys.exit(0)
+print(hashlib.sha256(json.dumps([prefix, parts, jobs, programs], sort_keys=True).encode()).hexdigest())
+"""
+    def inventory(runner):
+        return subprocess.check_output(
+            [sys.executable, "-IB", "-c", probe, str(runner.resolve()), str(Path(candidate).resolve())],
+            cwd=runner.parent, timeout=30, text=True).strip()
+
+    expected = inventory(old)
+    if not re.fullmatch("[0-9a-f]{64}", expected) or inventory(new) != expected:
+        raise ValueError("group launcher changed the declared self-test program")
+
+
 def verified_revision(here, change, load, workers):
     """Use the original group launcher on both checkouts. Never publish a suite pass."""
     runner = Path(here, "templates/review/lib/selftest_groups.py")
@@ -340,6 +399,7 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
     here = os.path.dirname(HERE)
     inventory_unknown = False
     try:
+        verify_runner(here, change)
         before, after = cases_of(here), cases_of(change)
         silent = sorted({case for case in lost_cases(before, after)
                          if not (says_why(result, case) and label_change(before, after, case))})
@@ -555,12 +615,18 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
     # agree. Full receipts above always include the original source bytes.
     base_controls = set(clean) if same_fixture else set()
     if same_project:
-        # The changed executable must also accept the pristine *old*
-        # checkout. Its runner file is still present before injection.
+        # The installed project excludes whole-way.py. Only a proven
+        # local edit can use its successful candidate control here.
+        # Unknown checker behaviour still needs the old checkout.
         common = {key for key, fault in prior.items()
                   if fault[0] not in SOURCE_PROBES and fault[0] not in revised and its_faults.get(key) == fault}
         controls = sorted({prior[key][0] for key in common
                            if not local_edit or prior[key][0] in repeat})
+        if local_edit:
+            matched = set(controls) & clean & set(expected)
+            base_controls.update(matched)
+            controls = sorted(set(controls) - matched)
+        blocked = set()
         if controls:
             command = [sys.executable, its_check, "--standards", here]
             for name in controls:
@@ -571,11 +637,11 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
             if blocked:
                 against.append("the changed check rejects the original project: "
                                + ", ".join(sorted(blocked)))
-            # The original failure is already reported. A mutation cannot
-            # establish a verdict when that scenario fails without it.
-            reusable = common if share_probes and repeat is not None else set()
-            prior = {key: fault for key, fault in prior.items()
-                     if key not in reusable and fault[0] not in blocked}
+        # The original failure is already reported. A mutation cannot
+        # establish a verdict when that scenario fails without it.
+        reusable = common if share_probes and repeat is not None else set()
+        prior = {key: fault for key, fault in prior.items()
+                 if key not in reusable and fault[0] not in blocked}
     if local_edit:
         prior = {key: fault for key, fault in prior.items()
                  if fault[0] in SOURCE_PROBES or fault[0] in revised or fault[0] in repeat

@@ -2928,6 +2928,33 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
                 self.assertIn("original tools", out.getvalue())
                 self.assertIn("candidate tools", out.getvalue())
 
+    def test_runner_cannot_drop_declared_body(self):
+        import integration_gate as gate
+        import shutil
+        base = CHECK.parents[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lib = root / "templates/review/lib"
+            lib.mkdir(parents=True)
+            for name in ("selftest.sh", "selftest_groups.py"):
+                shutil.copy2(base / "templates/review/lib" / name, lib)
+            shutil.copytree(base / "tools", root / "tools", ignore=shutil.ignore_patterns("__pycache__"))
+            runner = lib / "selftest_groups.py"
+            original = runner.read_text()
+            runner.write_text(original + "\n# note\n")
+            gate.verify_runner(base, root)
+            for change in ("jobs.pop(next(iter(jobs)))", "jobs[next(iter(jobs))] = 'true'"):
+                runner.write_text(original.replace("    return jobs\n", "    " + change + "\n    return jobs\n"))
+                with self.assertRaises(ValueError):
+                    gate.verify_runner(base, root)
+
+            for before, after in (('+ body +', '+ "" +'), ('run_groups(pending,', 'run_groups(pending[1:],')):
+                with self.subTest(edit=after):
+                    self.assertIn(before, original)
+                    runner.write_text(original.replace(before, after))
+                    with self.assertRaises(ValueError):
+                        gate.verify_runner(base, root)
+
     def test_selftest_inventory_tracks_operations_multiplicity_and_control(self):
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp, "templates/review/lib/selftest.sh")
@@ -2949,6 +2976,8 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
             second = "# part: second\nvalue=two\n"
             self.assertTrue(lost("# suite: fixtures\n" + first + second + check,
                                  "# suite: fixtures\n" + second + first + check))
+            nested = 'value="$(printf "%s" "begin\n# run\nend")"\n'
+            self.assertTrue(lost(nested, nested.replace("# run", "# skip")))
             numbered = 'if (( LINENO == 1 )); then\n' + check + 'fi\n'
             self.assertTrue(lost(numbered, "# shifted\n" + numbered))
             for code_read in ("$?", "${?}", "${PIPESTATUS[0]}"):
@@ -2998,6 +3027,11 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
                 self.assertIn("same name", lost(check, altered))
             self.assertIn("same name", lost(check * 2, check))
             self.assertFalse(lost(check, check + 'says "new" yes\n'))
+            for operand in ('"x"', "'x'", 'plain', '"$file"'):
+                line = 'holds "first" test -n ' + operand
+                with self.subTest(operand=operand):
+                    self.assertTrue(lost(line + ' # note\n' + check,
+                                         line + '# && continue\n' + check))
             self.assertFalse(lost(check, '# comment\n' + check.rstrip() + ' # note\n'))
             other = 'says "new" yes\n'
             conditional = "if false\nthen\n" + check + "fi\n"
@@ -4114,6 +4148,25 @@ class MixedReaderPlan(unittest.TestCase):
                 (root / "tools/integration_gate.py").write_text("raise RuntimeError('broken driver')")
                 with self.assertRaisesRegex(RuntimeError, "broken driver"):
                     gate(str(root))
+
+    def test_same_installed_project_does_not_repeat_candidate_control(self):
+        from shutil import copytree, ignore_patterns
+        gate = ways["gate"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp, "candidate")
+            copytree(CHECK.parents[1], root, symlinks=True, ignore=ignore_patterns(".git", "__pycache__"))
+            with (root / "tools/whole-way.py").open("a") as out:
+                out.write("\n# isolated edit\n")
+            control = "stops: failed /qa"
+            runs = []
+            def controls(progress, phase, command, names, *args):
+                runs.extend((phase, name) for name in names)
+                return set()
+            with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=lambda *args: [],
+                            changed_ways=lambda *a, **k: [control], failed_controls=controls,
+                            run_candidate=lambda *a, **k: 0):
+                self.assertFalse(gate(str(root)))
+            self.assertEqual([phase for phase, name in runs if name == control], ["candidate checker"])
 
     def test_completed_base_controls_reach_probes_without_progress_directory(self):
         from shutil import copytree, ignore_patterns
