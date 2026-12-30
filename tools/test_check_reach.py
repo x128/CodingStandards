@@ -2955,6 +2955,13 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
                                  "# suite: fixtures\n" + second + first + check))
             numbered = 'if (( LINENO == 1 )); then\n' + check + 'fi\n'
             self.assertTrue(lost(numbered, "# shifted\n" + numbered))
+            for code_read in ("$?", "${?}", "${PIPESTATUS[0]}"):
+                setup = "# suite: fixtures\nfalse\n"
+                group = '# suite: tools\nif [ "' + code_read + '" -ne 0 ]; then\n' + check + 'fi\n'
+                self.assertTrue(lost(setup + group, setup + 'says "added" yes\n' + group))
+            for setup in ("# suite: tools\nfalse\n", "# suite: tools\n"):
+                body = '# part: triage\nif [ "$?" -ne 0 ]; then\n' + check + 'fi\n'
+                self.assertTrue(lost(setup + body, setup + 'says "added" yes\n' + body))
             for expression in ("${x// /}", "${x# }", "${x% }"):
                 before = 'x="a b"\nif [ ' + expression + ' = ab ]; then\n' + check + 'fi\n'
                 with self.subTest(expression=expression):

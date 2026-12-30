@@ -127,6 +127,16 @@ def detection(extra):
 
 
 class SourceBindings(unittest.TestCase):
+    def test_external_state_is_shared_across_different_names(self):
+        check = "        if os.path.exists('flag'): raise Broken(name)"
+        before = scenario(check)
+        for extra in ("Path('flag').unlink(missing_ok=True)", "clear_state()",
+                      "if clear_state(): pass", "def helper(x=clear_state()): pass"):
+            with self.subTest(extra=extra):
+                after = scenario("        " + extra + "\n" + check)
+                self.assertTrue(source_guards(before) - source_guards(after, before))
+
+
     def test_only_plain_builtin_type_guards_preserve_inputs(self):
         before = scenario(ALL)
         for expr, safe in (("isinstance(name, str)", True),
