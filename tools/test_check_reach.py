@@ -2891,6 +2891,12 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
             for prefix in ("\r", "\v", "# comment " + chr(92) + "\nreturn 0\n"):
                 with self.subTest(prefix=prefix):
                     self.assertTrue(lost(check, prefix + check))
+            for marker in ("# part: first step", "# suite: first step", "# part: name "):
+                one = marker + "\nenabled=0\n"
+                two = marker.replace("first", "second").replace("name", "other") + "\nenabled=1\n"
+                tail = "# part: observed\nif [ $enabled = 1 ]; then\n" + check + "fi\n"
+                with self.subTest(marker=marker):
+                    self.assertTrue(lost(one + two + tail, two + one + tail))
             section = "# suite: fixtures\n" + check
             for indent in ("", "  "):
                 hidden = (indent + "# part: inserted\nreturn 0\n" +
