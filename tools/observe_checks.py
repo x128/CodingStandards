@@ -215,12 +215,31 @@ def relocated_code(code):
     return code.replace(co_firstlineno=1, co_consts=constants)
 
 
+class InputPairs(set):
+    """Preserve shared objects in both directions, including cyclic inputs."""
+    def __init__(self):
+        super().__init__()
+        self.forward = {}
+        self.reverse = {}
+
+    def matches(self, before, after):
+        return (self.forward.setdefault(id(before), after) is after and
+                self.reverse.setdefault(id(after), before) is before)
+
+
 def same_policy(name, before, after, monitored, seen):
     """Inspect class state without invoking descriptors or user-defined equality."""
-    if before is after:
-        return True
     if type(before) is not type(after):
         return False
+    if type(before) in (tuple, list, dict, type) or inspect.isfunction(before):
+        if not seen.matches(before, after):
+            return False
+        pair = (id(before), id(after))
+        if pair in seen:
+            return True
+        seen.add(pair)
+    if before is after:
+        return True
     if type(before) is type:
         if before.__qualname__ != after.__qualname__ or len(before.__bases__) != len(after.__bases__):
             return False
@@ -230,7 +249,7 @@ def same_policy(name, before, after, monitored, seen):
         if not all(same_policy(name, left, right, monitored, seen)
                    for left, right in zip(before.__bases__, after.__bases__)):
             return False
-        metadata = {"__module__", "__doc__", "__dict__", "__weakref__", "__firstlineno__"}
+        metadata = {"__module__", "__dict__", "__weakref__", "__firstlineno__"}
         fields = [key for key in vars(before) if key not in metadata]
         return fields == [key for key in vars(after) if key not in metadata] and all(
             same_policy(name, vars(before)[key], vars(after)[key], monitored, seen)
@@ -263,11 +282,13 @@ def check_scenario_inputs(name, original, candidate, monitored=(), seen=None):
     if not inspect.isfunction(original) or not inspect.isfunction(candidate):
         sys.exit(f"{name}: scenario is not a function")
     if seen is None:
-        seen = set()
+        seen = InputPairs()
+    if not seen.matches(original, candidate):
+        sys.exit(f"{name}: function sharing changed")
     if (original, candidate) in seen:
         return
     seen.add((original, candidate))
-    for field in ("__dict__", "__defaults__", "__kwdefaults__", "__annotations__"):
+    for field in ("__doc__", "__dict__", "__defaults__", "__kwdefaults__", "__annotations__"):
         if not same_policy(name, getattr(original, field), getattr(candidate, field), monitored, seen):
             sys.exit(f"{name}: scenario {field} changed")
     old = inspect.getclosurevars(original)
@@ -278,7 +299,7 @@ def check_scenario_inputs(name, original, candidate, monitored=(), seen=None):
     for previous, current in ((old.globals, candidate.__globals__), (old.nonlocals, new.nonlocals)):
         for key, value in previous.items():
             other = current.get(key)
-            if key in current and other is value:
+            if key in current and other is value and type(value) not in (dict, list, tuple):
                 continue
             if inspect.isfunction(value):
                 if key not in current:
@@ -964,7 +985,8 @@ def observe(script, arguments, receipt):
                     required_args = scenario_arguments(original, None)
                 except (TypeError, ValueError):
                     sys.exit(f"{name}: incompatible scenario arguments")
-                if not same_policy(name, actual, required_args, monitored, set()):
+                inputs = InputPairs()
+                if not same_policy(name, required_args, actual, monitored, inputs):
                     sys.exit(f"{name}: scenario arguments changed")
             if original and name in source_checks:
                 before = base_sources[original.__code__.co_firstlineno]
@@ -984,7 +1006,7 @@ def observe(script, arguments, receipt):
                     raise RuntimeError(f"{name}: missing file cases")
                 verify_file_changes(base, world, required_files, world.tree())
             if original:
-                check_scenario_inputs(name, original, fn, monitored)
+                check_scenario_inputs(name, original, fn, monitored, inputs)
             if name == "files":
                 # Once the full list has failed, let the runner isolate the failing paths.
                 if getattr(expected, "bisecting", False):

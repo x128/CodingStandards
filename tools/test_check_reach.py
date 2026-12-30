@@ -922,7 +922,10 @@ SHELL_PROBES = TEXT_PROBES = WITH_EVERY_FILE = set()
 def goes(step, result): assert result[0] == 0
 ACTIVE = True
 ENABLED = True
+FIRST = []
+SECOND = FIRST
 class Policy:
+    "enabled"
     enabled = True
     other = True
 class Settings(Policy):
@@ -935,6 +938,7 @@ def scenario(world, *, active=ACTIVE):
     done = subprocess.run([{str(step)!r}])
     goes("the step", (done.returncode, ""))
     if (Settings.required.enabled and POLICY["enabled"] is True and next(iter(POLICY)) == "enabled"
+            and Policy.__doc__ == "enabled" and FIRST is SECOND
             and list(vars(Policy)).index("enabled") < list(vars(Policy)).index("other")
             and active and Settings.enabled and Settings.required() and ENABLED and needed() and any([True])):
         goes("the second check", (done.returncode, ""))
@@ -947,6 +951,8 @@ if __name__ == "__main__": main()
             for version, expected in (
                 (source, 0),
                 (source.replace("enabled = True\n    other = True", "other = True\n    enabled = True"), 1),
+                (source.replace("SECOND = FIRST", "SECOND = []"), 1),
+                (source.replace('    "enabled"', '    "disabled"'), 1),
                 (source.replace("required.enabled = True", "required.enabled = False"), 1),
                 (source.replace('"enabled": True', '"enabled": 1'), 1),
                 (source.replace('"enabled": True, "other": 1', '"other": 1, "enabled": True'), 1),
@@ -1044,7 +1050,7 @@ if __name__ == "__main__": main()
             script.write_text(f"""import subprocess
 from unittest.mock import Mock
 def goes(step, result): assert result[0] == 0
-class Broken(Exception): pass
+class Broken(Exception): {ways["Broken"].__doc__!r}
 NAMES = {ways["NAMES"]!r}
 {factory}
 world = Mock(remote_branch="origin/main")
@@ -1331,7 +1337,7 @@ if __name__ == "__main__": main()
             original = SOURCE[SOURCE.index("def records_stay("):SOURCE.index("# The ways that must end")]
             script.write_text(f"""import os, subprocess
 from unittest.mock import Mock
-class Broken(Exception): pass
+class Broken(Exception): {ways["Broken"].__doc__!r}
 def goes(step, result): assert result[0] == 0
 {original}
 world = Mock(project={tmp!r})
@@ -1879,7 +1885,7 @@ if __name__ == "__main__": main()
             script.write_text(f"""import subprocess
 from pathlib import Path
 from types import SimpleNamespace
-class Broken(Exception): pass
+class Broken(Exception): {ways["Broken"].__doc__!r}
 GATES = {ways['GATES']!r}
 def put(name, text, executable=False):
     path = Path(__file__).parent / name
@@ -2420,7 +2426,7 @@ if __name__ == "__main__": main()
             helper = SOURCE[SOURCE.index("def is_at_the_end("):SOURCE.index("def finding(")]
             source = f"""import subprocess
 from types import SimpleNamespace
-class Broken(Exception): pass
+class Broken(Exception): {ways["Broken"].__doc__!r}
 def goes(step, result): assert result[0] == 0
 {helper}
 def scenario(world):
