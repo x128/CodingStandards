@@ -23,7 +23,15 @@ def label_change(before, after, name):
                 return False
             if len(call) < 2 or call[1] != f'"{old}"' or call[0] not in {"check", "holds", "says", "never_says"}:
                 return False
-            if replacement != (call[0], f'"{new}"', *call[2:]):
+            expected = [call[0], f'"{new}"', *call[2:]]
+            # The inventory keeps both shell spelling and parsed arguments.
+            # Only replace the display label in each representation.
+            if "argv:" in call:
+                label = call.index("argv:") + 2
+                if label >= len(call) or call[label] != old:
+                    return False
+                expected[label] = new
+            if replacement != tuple(expected):
                 return False
             found = True
     return found
@@ -39,7 +47,8 @@ def run_gate(change, result, progress, fault_cache, full, history, failures, dia
     inventory_unknown = False
     try:
         before, after = cases_of(here), cases_of(change)
-        silent = sorted(case for case in lost_cases(before, after) if not (says_why(result, case) and label_change(before, after, case)))
+        silent = sorted({case for case in lost_cases(before, after)
+                         if not (says_why(result, case) and label_change(before, after, case))})
         if silent:
             diagnostics.append("restore missing self-test checks or explain a verified label change "
                                "(<case> — <why>): " + "; ".join(silent))
@@ -166,7 +175,18 @@ def run_gate(change, result, progress, fault_cache, full, history, failures, dia
                           and old == shell_inputs(change, way)}
             old_text = reference_inputs(here, faults)
             same_text = old_text is not None and old_text == reference_inputs(change, faults)
-        same_fixture = snapshot_key([here]) == snapshot_key([change])
+        # A link can retain its spelling while its target changes outside
+        # the installed directories. Never follow it to authorize reuse.
+        def has_link(root):
+            if Path(root, ".agents").is_symlink():
+                return True
+            for name in ("templates", ".agents/skills", ".githooks", "update.sh", "VERSION", ".gitattributes"):
+                path = Path(root, name)
+                if path.is_symlink() or (path.is_dir() and any(p.is_symlink() for p in path.rglob("*"))):
+                    return True
+            return False
+        linked = has_link(here) or has_link(change)
+        same_fixture = not linked and snapshot_key([here]) == snapshot_key([change])
         same_tools = trusted_probe_tools(HERE, change)
         # A proven non-executable edit counts as the same checker only for
         # selecting jobs. Stored evidence still requires the exact source.
@@ -208,6 +228,9 @@ def run_gate(change, result, progress, fault_cache, full, history, failures, dia
             omitted = {original.relative_to(here)}
             same_project = snapshot_key([here], ignore_content=omitted) == snapshot_key(
                 [change], ignore_content=omitted)
+        if linked:
+            same_readers = same_project = local_edit = False
+            progress = fault_cache = None
         old_key = fault_key(here, its_check, faults) if fault_cache and same_tools else None
         new_key = fault_key(change, its_check, its_faults)
     except Exception as error:
