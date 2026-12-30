@@ -14,7 +14,7 @@ set -eu
 if [[ $1 == check-stack || $1 == check-prefix ]]; then exec "$WORK/deliver.sh" "$@"; fi
 test "$*" = "verify-stack 1 --member A" || exit 99
 jq -cn --arg a "$A" --arg b "${replacement:-$B}" --arg g "$WORK" \
-  '{shared_build:{repository:"example/example",stack:"1",group:$g,heads:[$a,$b],numbers:[1,2]}}'
+  '{shared_build:{repository:"example/example",stack:"1",group:$g,run:($g+"/full"),heads:[$a,$b],numbers:[1,2]}}'
 CHECK
 cat >publish.sh <<'CHECK'
 #!/bin/bash
@@ -25,12 +25,27 @@ echo "$member" >>"$WORK/reviewed"
 [ "${reject:-no}" != yes ] && [ "${reject:-no}" != "$member" ] || exit 3
 case "$member" in A) index=0 ;; B) index=1 ;; *) exit 99 ;; esac
 jq -cn --arg a "$A" --arg b "$B" --arg g "$WORK" --argjson i "$index" \
-  '{repository:"example/example",stack:"1",group:$g,index:$i,heads:[$a,$b],numbers:[1,2],
-    delivery:{task:("T"+($i|tostring)),url:("pr/"+($i|tostring)),base:"main",items:[{id:"flow"}]}}' >&3
+  '{repository:"example/example",stack:"1",group:$g,run:($g+"/full"),index:$i,heads:[$a,$b],numbers:[1,2],
+    delivery:{wanted:["loop/review"],task:("T"+($i|tostring)),url:("pr/"+($i|tostring)),base:"main",items:[{id:"flow"}]}}' >&3
 CHECK
 cat >bin/gh <<'GITHUB'
 #!/bin/bash
 set -eu
+if [ "$1" = pr ]; then
+  test "$4" = --repo && test "$5" = example/example || exit 99
+  if [ "$2" = view ]; then
+    sha=$A; if [ "$3" = 2 ]; then sha=$B; fi
+    jq -cn --arg sha "$sha" '{headRefOid:$sha,isDraft:false,state:"OPEN"}'
+  else
+    jq -cn --arg state "${later_status:-pass}" '[{name:"loop/review",bucket:$state}]'
+  fi
+  exit 0
+fi
+case "$2" in
+  repos/example/example/pulls/[12]/reviews)
+    jq -cn --arg state "${later_review:-APPROVED}" '[{user:{login:"owner"},state:$state}]'
+    exit 0 ;;
+esac
 test "$1" = api
 echo "$*" >>"$WORK/calls"
 case "$2" in
@@ -66,7 +81,8 @@ echo '.review/' >tested/.gitignore
 mv tested/.gitignore .git/info/exclude
 echo '{"base":"start","members":[{"task":{"id":"a"}},{"task":{"id":"b"}}]}' >.review/current-task.json
 echo '{"id":"a"}' >tested/.review/current-task.json
-echo '{"status":"pass"}' >tested/.review/result
+echo '{"status":"pass","harness":"current","platforms":["ios","android"]}' >full
+cp full tested/.review/result
 cat >>common.sh <<'STUB'
 autotests_run_of(){ test "$1" = a && echo .review; }
 run_e2e_record(){ echo "$1/result"; }
@@ -110,9 +126,13 @@ refuse() {
 refuse A
 refuse --through 1 A
 failure=failed refuse --through 1 tested A
+for change in '.status="unreached"' '.platforms=["ios"]' '.harness="stale"'; do
+  jq "$change" full >tested/.review/result
+  refuse --through 1 tested A
+done
 echo '{"status":"shared"}' >tested/.review/result
 refuse --through 1 tested A
-echo '{"status":"pass"}' >tested/.review/result
+cp full tested/.review/result
 echo changed >>tested/file
 refuse --through 1 tested A
 git -C tested commit -qam changed
@@ -126,5 +146,8 @@ refuse --through 2 tested A
 refuse --through 1 tested A B
 refuse --through 2 tested A A
 replacement=stale refuse --through 1 tested A
+later_review=CHANGES_REQUESTED refuse A B
+later_status=pending refuse A B
+later_status=fail refuse A B
 reject=A refuse --through 1 tested A
 echo "Ready prefix accepted. Skips, mismatches, stale evidence and failed reviews rejected."

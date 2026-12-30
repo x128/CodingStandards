@@ -29,8 +29,8 @@ while [ $# -gt 0 ]; do
     *:--past-limit) PAST_LIMIT=true; shift ;;
     *:--because) require_value "--because" $#; BECAUSE_GIVEN=true; BECAUSE="$2"; shift 2 ;;
     autotests.sh:--shared-stack)
-      [[ $# -ge 3 && $2 =~ ^[1-9][0-9]*$ && -d $3 ]] || {
-        echo "Use --shared-stack <number> <group-worktree>" >&2; exit 1
+      [[ $# -ge 3 && ( $2 == local || $2 =~ ^[1-9][0-9]*$ ) && -d $3 ]] || {
+        echo "Use --shared-stack <number|local> <group-worktree>" >&2; exit 1
       }
       SHARED_STACK=$2
       SHARED_ROOT=$(abspath "$3") || exit 1
@@ -541,12 +541,14 @@ elif landing_opens_pull_request "$LANDING" && [ "$DRY_RUN" = false ]; then
       *) pr_refuse "$PROBLEM" ;;
     esac
   fi
-  if [ -n "$SHARED_STACK" ] || [ "$SCRIPT" = review.sh ]; then
-    BASE_BRANCH=$(stack_target "$TASK_ID" "$BASE_BRANCH" "$SHARED_ROOT" "$SHARED_STACK") ||
-      pr_refuse "the shared run no longer identifies this PR and its base"
-  fi
   BRANCH="$(current_branch)"
   [ -n "$BRANCH" ] || pr_refuse "HEAD is detached — there is no pull request to look at"
+  dependency_target "$BASE_BRANCH" "$BRANCH" review || pr_refuse "verify the predecessor PR"
+  BASE_BRANCH="$PR_TARGET"
+  if [ -n "$SHARED_STACK" ] || [ "$SCRIPT" = review.sh ]; then
+    BASE_BRANCH=$(member_target "$TASK_ID" "$BASE_BRANCH" "$SHARED_ROOT" "$SHARED_STACK") ||
+      pr_refuse "the shared run no longer identifies this PR and its base"
+  fi
   UNCOMMITTED="$(uncommitted_task_work)"
   [ -z "$UNCOMMITTED" ] || \
     pr_refuse "the task's work is not committed: $(printf '%s\n' "$UNCOMMITTED" | tr '\n' ' ')"\
@@ -561,6 +563,8 @@ elif landing_opens_pull_request "$LANDING" && [ "$DRY_RUN" = false ]; then
     git show-ref --verify --quiet "refs/remotes/$REMOTE/$BASE_BRANCH" || \
       pr_refuse "$(remote_gives_no_answer "$REMOTE"), and its $BASE_BRANCH was never fetched here"
   fi
+  [ -z "$TARGET_TIP" ] || [ "$TARGET_TIP" = "$(git rev-parse "refs/remotes/$REMOTE/$BASE_BRANCH")" ] ||
+    pr_refuse "PR target changed during fetch. Recheck the dependency."
   if [ -z "$OFFLINE" ]; then
     PULL_REQUEST="$(pull_request_of "$(remote_repository "$REMOTE")" "$BRANCH" "$BASE_BRANCH" all)"
     if [ $? -ne 0 ]; then
@@ -572,7 +576,7 @@ elif landing_opens_pull_request "$LANDING" && [ "$DRY_RUN" = false ]; then
 fi
 if [ -n "$OFFLINE" ]; then
   PR_URL="$(last_heard_pull "$TASK_ID" "$BRANCH")"
-  MERGE_BASE="$(git merge-base "refs/remotes/$REMOTE/$BASE_BRANCH" HEAD)" || \
+  MERGE_BASE="$(git merge-base "${TARGET_TIP:-refs/remotes/$REMOTE/$BASE_BRANCH}" HEAD)" || \
     pr_refuse "HEAD has no commit in common with $BASE_BRANCH of $REMOTE"
   echo "── $OFFLINE gives no answer: going on here, from $BASE_BRANCH as last fetched "\
 "($(git rev-parse --short "refs/remotes/$REMOTE/$BASE_BRANCH")); the run is posted when it "\
@@ -594,7 +598,7 @@ elif [ -z "$BASE" ] && landing_opens_pull_request "$LANDING" && [ "$DRY_RUN" = f
     pr_refuse "the head of $PR_URL is $PR_HEAD, which HEAD does not contain" \
       user:only-theirs "bring the two together: that commit was pushed to $BRANCH from elsewhere"
   fi
-  MERGE_BASE="$(git merge-base "refs/remotes/$REMOTE/$BASE_BRANCH" HEAD)" || \
+  MERGE_BASE="$(git merge-base "${TARGET_TIP:-refs/remotes/$REMOTE/$BASE_BRANCH}" HEAD)" || \
     pr_refuse "HEAD has no commit in common with $BASE_BRANCH of $REMOTE"
 fi
 
@@ -607,8 +611,7 @@ fi
 # — land.sh does not see those files as changed, so it would refuse forever.
 # --base <ref> widens the review to a whole branch for a final pass; landing
 # still only ever commits the uncommitted work. At the pull request levels the work
-# is committed first, and the branch holds this task alone — land.sh refuses another
-# task's commits on it — so the review is of the pull request, from its merge base.
+# is committed first. Review this task alone from its verified PR target.
 if [ -n "$BASE" ]; then
   DIFF_FROM="$(git merge-base "$BASE" HEAD)" || exit 1
 elif [ -n "$MERGE_BASE" ]; then

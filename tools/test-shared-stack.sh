@@ -11,11 +11,13 @@ mkdir .review
 # Repeat with --pr to exercise the temporary build in a project requiring PRs.
 case ${1:-} in
   --pr) echo LANDING=pr ;;
+  --push|--missing) echo LANDING=push ;;
   "") echo LANDING=off ;;
   *) exit 2 ;;
 esac >.review/land.conf
 # The fixture writes only a tiny XML report and uses no SDK or device.
 echo MIN_FREE_GB=1 >>.review/land.conf
+if [ "${1:-}" = --missing ]; then echo E2E_PATHS=A >>.review/land.conf; fi
 export DEVICE_LOCK_DIR="$WORK/locks"
 cat >.review/gates.sh <<'GATES'
 #!/bin/bash
@@ -32,6 +34,11 @@ printf ".review/current-task.json\n.review/runs/\n" >.gitignore
 git config commit.gpgsign false
 git config user.name Tester
 git config user.email test@example.org
+if [ "${1:-}" = --push ]; then
+  git init -q --bare ../offline.git
+  git remote add origin "$WORK/offline.git"
+  cp "$LIB_DIR/../project/review-policy.md" .review/
+fi
 git add .review .gitignore
 git -c user.name=Tester -c user.email=test@example.org commit -qm base
 for id in A B C; do
@@ -39,7 +46,7 @@ for id in A B C; do
   echo "$id" >"../$id/$id"
   git -C "../$id" add "$id"
   printf '{"id":"%s","title":"test","scope":["%s"],"category":"feature","regression":"after-merge",
-    "exit_criteria":["works"],"affects":["TC-%s","TC-common"]}\n' "$id" "$id" "$id" \
+    "exit_criteria":[{"text":"opens","verified_by":"test: opens in the combined report"}],"affects":["TC-%s","TC-common"]}\n' "$id" "$id" "$id" \
     >"../$id/.review/current-task.json"
 done
 
@@ -47,6 +54,60 @@ git switch -qc task/trio
 "$LIB_DIR/batch.sh" combine ../A ../B ../C
 git commit -qm group
 base=$(git rev-parse HEAD^)
+if [ "${1:-}" = --missing ]; then
+  "$LIB_DIR/autotests.sh" --base "$base" --task-file .review/current-task.json
+  if "$LIB_DIR/batch.sh" verify-stack local --member ../B >"$WORK/log" 2>&1; then exit 1; fi
+  grep -F 'Missing device coverage' "$WORK/log"
+  exit 0
+fi
+if [ "${1:-}" = --push ]; then
+  "$LIB_DIR/autotests.sh" --base "$base" --task-file .review/current-task.json
+  (cd ../B && "$LIB_DIR/autotests.sh" --base "$base" --task-file .review/current-task.json \
+    --shared-stack local ../shared)
+  jq -e '.status == "shared" and .shared_build.stack == "local"' ../B/.review/runs/*/e2e.json
+  git -C ../A commit -qm A
+  "$LIB_DIR/batch.sh" verify-stack local --member ../B >/dev/null
+  git push -q origin "$base:refs/heads/main"
+  (
+    cd ../B
+    printf '{"findings":[]}' >"$WORK/reviewer.json"
+    printf '{"verdicts":[]}' >"$WORK/maintainer.json"
+    REVIEWER_CMD="cat $WORK/reviewer.json #" MAINTAINER_CMD="cat $WORK/maintainer.json #" \
+      "$LIB_DIR/review.sh" --task-file .review/current-task.json
+    run=$(dirname "$(grep -l '"shared"' .review/runs/*/e2e.json | tail -1)")
+    hook=../offline.git/hooks/pre-receive
+    printf '#!/bin/sh\nexit 1\n' >"$hook"
+    chmod +x "$hook"
+    if "$LIB_DIR/land.sh" --task-file .review/current-task.json --run "$run"; then exit 1; fi
+    test "$(git rev-parse HEAD^)" = "$base"
+    mv "$hook" "$WORK/rejected"
+    echo changed >../C/C
+    git -C ../C add C
+    if "$LIB_DIR/publish.sh" --task-file .review/current-task.json; then exit 1; fi
+    if git --git-dir=../offline.git show-ref --verify --quiet refs/heads/task/B; then exit 1; fi
+    echo C >../C/C
+    git -C ../C add C
+    "$LIB_DIR/publish.sh" --task-file .review/current-task.json
+    test "$(git rev-parse HEAD)" = "$(git --git-dir=../offline.git rev-parse refs/heads/task/B)"
+  )
+  # A merge on top of the reviewed task has no device trailer of its own.
+  (
+    cd ../B
+    task=$(git rev-parse HEAD)
+    other=$(git commit-tree "$base^{tree}" -p "$base" -m independent)
+    merged=$(git commit-tree HEAD^{tree} -p "$task" -p "$other" -m merge)
+    git update-ref refs/heads/task/B "$merged" "$task"
+    if "$LIB_DIR/publish.sh" --task-file .review/current-task.json >"$WORK/merged" 2>&1; then exit 1; fi
+    cat "$WORK/merged"; grep -F "commit changed after shared review" "$WORK/merged"
+    test "$task" = "$(git --git-dir=../offline.git rev-parse refs/heads/task/B)"
+    git update-ref refs/heads/task/B "$task" "$merged"
+  )
+  echo changed >../C/C
+  git -C ../C add C
+  if "$LIB_DIR/batch.sh" verify-stack local --member ../B; then exit 1; fi
+  echo 'A changed sibling invalidates the combined proof'
+  exit 0
+fi
 first=$(git commit-tree "$(git -C ../A write-tree)" -p "$base" -m A)
 middle=$(git -C ../B write-tree)
 wrong=$(git commit-tree "$middle" -p "$first" -m wrong)

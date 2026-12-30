@@ -67,7 +67,15 @@ def member(folder, base, common):
     names = git(folder, "diff", "--no-renames", "--name-only", "-z", base, tree).split(b"\0")[:-1]
     require(names and not any(b"\n" in n or n.startswith(b".review/") for n in names),
             "Empty or incompatible change")
-    return dict(task=task, branch=branch, head=head, tree=tree, paths=list(map(os.fsdecode, names)))
+    result = dict(task=task, branch=branch, head=head, tree=tree, paths=list(map(os.fsdecode, names)))
+    if "predecessor" in task:
+        saved = folder / ".review/runs/.dependencies" / (task["id"] + ".json")
+        if saved.is_file():
+            import predecessor
+            evidence = predecessor.read_evidence(saved.read_text())
+            if evidence.get("parent") == task["predecessor"] and evidence.get("squash"):
+                result["parent_squash"] = evidence["squash"]
+    return result
 
 
 def check_scope(folder, member):
@@ -82,16 +90,64 @@ def check_scope(folder, member):
 
 
 
+def integrated_parent(member, base):
+    """The first live task may still name a predecessor already in the base."""
+    import predecessor
+    task = member["task"]
+    parent = task["predecessor"]
+    head = predecessor.verified_head(parent, task["id"], member["head"])
+    if predecessor.ancestor(head, base):
+        return
+    merged = member.get("parent_squash")
+    require(merged, "Include the first task in the stack or verify its integration")
+    predecessor.verified_squash(merged, head, base, member["head"])
+
+
+def declared_stack(members, base, prs=None):
+    """Match the landing pin to the previous task, commit and live pull request."""
+    pinned = any("predecessor" in m["task"] for m in members)
+    if not pinned:
+        if not any("stack_after" in m["task"] for m in members):
+            return False
+        for i, member in enumerate(members):
+            prior = members[i-1]["task"]["id"] if i else None
+            require(member["task"].get("stack_after") == prior, "Check the declared PR order")
+        return True
+    for i, member in enumerate(members):
+        task = member["task"]
+        require("stack_after" not in task, "Use a single predecessor declaration")
+        if not i:
+            if "predecessor" in task:
+                integrated_parent(member, base)
+                previous = task["predecessor"]
+                require(all(m["task"]["id"] != previous["task"] for m in members),
+                        "An active task cannot be its own integrated predecessor")
+                if prs is not None:
+                    require(all(type(row.get("number")) is int and row["number"] != previous["number"]
+                                for row in prs), "An integrated predecessor cannot still be open")
+            continue
+        parent = task.get("predecessor")
+        previous = members[i-1]
+        require(isinstance(parent, dict) and parent.get("task") == previous["task"]["id"]
+                and parent.get("head") == previous["head"]
+                and type(parent.get("number")) is int and parent["number"] > 0,
+                "Check the predecessor task, PR and head")
+        if prs is not None:
+            number = prs[i-1].get("number")
+            require(type(number) is int and number == parent["number"],
+                    "The predecessor PR changed")
+    return True
+
+
 def combined_patch(folder, base, members):
     names = [name for member in members for name in member["paths"]]
     paths = set(names)
     require(len(paths) == len({p.casefold() for p in paths}), "Case-colliding paths")
     # Published heads already contain their predecessors. Reapplying each
     # cumulative diff would turn an intentional later edit into a conflict.
-    if any("stack_after" in m["task"] for m in members):
+    if declared_stack(members, base):
         prior = None
         for item in members:
-            require(item["task"].get("stack_after") == prior, "Check the declared PR order")
             head = item["head"]
             require(head != base and ref(folder, "rev-parse", head + "^{tree}") == item["tree"],
                     "Publish the staged work before combining a declared stack")
@@ -261,6 +317,53 @@ def combine(folders, expected=None):
           " Verify the entire stack before delivery. Never use a group pass for a subset.")
 
 
+def local_member(folder):
+    """Match staged push-level work against a tested local group before any push."""
+    here = Path.cwd()
+    folder = Path(folder).resolve()
+    group = json.loads(TASK.read_text())
+    base, members = group["base"], group["members"]
+    require(ref(here, "rev-list", "--parents", "-1", "HEAD").split()[1:] == [base]
+            and not git(here, "status", "--porcelain"), "Refresh the clean local group")
+    require(len(members) >= 2 and not declared_stack(members, base)
+            and len({m["branch"] for m in members}) == len(members), "Use independent tasks")
+    copies = {}
+    for entry in git(here, "worktree", "list", "--porcelain", "-z").split(b"\0\0"):
+        fields = dict(field.partition(b" ")[::2] for field in entry.split(b"\0"))
+        if b"branch" in fields:
+            branch = os.fsdecode(fields[b"branch"]).removeprefix("refs/heads/")
+            require(branch not in copies, "Ambiguous task worktree")
+            copies[branch] = Path(os.fsdecode(fields[b"worktree"])).resolve()
+    common = repository(here)
+    current = None
+    for item in members:
+        require(item["head"] == base, "Use the same starting commit for all staged tasks")
+        names = git(here, "diff", "--no-renames", "--name-only", "-z", base, item["tree"])
+        item["paths"] = list(map(os.fsdecode, names.split(b"\0")[:-1]))
+        source = copies[item["branch"]]
+        live = member(source, base, common)
+        if live["head"] != base:
+            require(ref(source, "rev-list", "--parents", "-1", "HEAD").split()[1:] == [base]
+                    and ref(source, "rev-parse", "HEAD^{tree}") == item["tree"],
+                    "Task commit differs from the shared run")
+        require(dict(live, head=base) == item, "Task or staged files changed")
+        check_scope(source, live)
+        if source == folder:
+            current = item
+    require(current is not None, "Not a member of this group")
+    delta = combined_patch(here, base, members)
+    with tempfile.TemporaryDirectory() as scratch:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(scratch) / "index"))
+        sp.run(["git", "read-tree", base], env=env, check=True)
+        sp.run(["git", "apply", "--cached"], input=delta, env=env, check=True)
+        tree = sp.check_output(["git", "write-tree"], env=env, text=True).strip()
+    require(tree == ref(here, "rev-parse", "HEAD^{tree}"), "Local group changed")
+    print(json.dumps(dict(group=str(here), group_head=ref(here, "rev-parse", "HEAD"),
+                          stack="local", base=base, tree=tree, task=current["task"]["id"],
+                          member_tree=current["tree"], start=base)))
+
+
+
 def verify_stack(number, target, remote, folder=None):
     """Match each pinned PR head with the exact prefix of the shared candidate."""
     here = Path.cwd()
@@ -295,7 +398,8 @@ def verify_stack(number, target, remote, folder=None):
     require(live == expected, "The base or a PR head changed. Refresh the stack")
     require(not git(here, "status", "--porcelain") and ref(here, "merge-base", base, "HEAD") == base,
             "Commit the shared candidate and keep its worktree clean")
-    if any("stack_after" in item["task"] for item in members):
+    prs = [pr for pr in stack["pull_requests"] if pr["state"] == "open"]
+    if declared_stack(members, base, prs):
         # The group was taken directly from published cumulative commits. Each
         # exact commit already names its tree. Do not replay all earlier patches.
         require(heads == [item["head"] for item in members], "Published heads changed")
@@ -305,8 +409,7 @@ def verify_stack(number, target, remote, folder=None):
         trees = ref(here, "rev-parse", *[h + "^{tree}" for h in revisions]).splitlines()
         require(trees[1:] == [item["tree"] for item in members], "Published trees changed")
         for i, item in enumerate(members):
-            prior = members[i-1]["task"]["id"] if i else None
-            require(item["task"].get("stack_after") == prior and trees[i] != trees[i+1],
+            require(trees[i] != trees[i+1],
                     "Empty or reordered PR")
             require(ref(here, "merge-base", revisions[i], heads[i]) == revisions[i],
                     "PR heads do not form a stack")
@@ -339,7 +442,6 @@ def verify_stack(number, target, remote, folder=None):
     folder = Path(folder).resolve()
     require(repository(folder) == repository(here) and not git(folder, "status", "--porcelain"),
             "Use a clean member of this repository")
-    prs = [pr for pr in stack["pull_requests"] if pr["state"] == "open"]
     branch = ref(folder, "branch", "--show-current")
     numbers = [pr["number"] for pr in prs]
     require(len(set(numbers)) == len(prs) and all(type(n) is int and n > 0 for n in numbers),
@@ -374,6 +476,8 @@ if __name__ == "__main__":
     try:
         if sys.argv[1] == "combine":
             combine(sys.argv[2:])
+        elif sys.argv[1] == "local-member" and len(sys.argv) == 3:
+            local_member(sys.argv[2])
         elif sys.argv[1] == "verify-stack":
             verify_stack(*sys.argv[2:])
         elif sys.argv[1] == "without":

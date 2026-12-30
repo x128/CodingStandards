@@ -48,6 +48,13 @@ for LANDING in pr merge; do
   )
 done
 
+# An independent member can take its target from a verified group.
+# A pinned member cannot substitute the same proof for its different parent.
+DEPENDENT=yes PR_TARGET=task/C
+if member_target B main group 1; then exit 1; fi
+PR_TARGET=task/A
+test "$(member_target B main group 1)" = task/A
+
 # Missing "since" must not shift the recorded head into the comparison base.
 qa_records_of() {
   printf '[{"run":"incomplete","head":"%s"},{"run":"with-base","since":"%s"}]' "$first" "$first"

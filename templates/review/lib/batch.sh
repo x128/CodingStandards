@@ -7,6 +7,25 @@ LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 . "$LIB_DIR/common.sh"
 names_next_step
 
+# Earlier reviews can change while later members are checked. Refresh only
+# live GitHub decisions here, never the build or the local review.
+refresh_member() {
+  local repo=$1 pr=$2 sha=$3 wanted=$4 checks
+  gh pr view "$pr" --repo "$repo" --json headRefOid,reviewDecision,isDraft,state |
+    jq -e --arg sha "$sha" '.headRefOid == $sha and .state == "OPEN"
+      and .isDraft == false and .reviewDecision != "CHANGES_REQUESTED"' >/dev/null || return 1
+  gh_repo_api_list "$repo" "pulls/$pr/reviews" |
+    jq -e '[.[] | select(.state=="APPROVED" or .state=="CHANGES_REQUESTED" or .state=="DISMISSED")]
+      | group_by(.user.login // "") | all(last.state != "CHANGES_REQUESTED")' >/dev/null || return 1
+  checks=$(gh pr checks "$pr" --repo "$repo" --json name,bucket) || return 1
+  jq -e --argjson wanted "$wanted" '
+    . as $seen | ($wanted | type=="array" and length>0)
+    and all($wanted[]; . as $name | [$seen[] | select(.name==$name)] | last.bucket=="pass")
+    and all(.[]; (.name | startswith("loop/")) or .bucket=="pass" or .bucket=="skipping")
+    and (($wanted | index("loop/repair")) == null or all(.[]; .bucket!="fail" and .bucket!="cancel"))
+  ' <<<"$checks" >/dev/null
+}
+
 case "${1:-}" in
   merge-stack)
     # The asynchronous endpoint merges the open stack through its requested head.
@@ -99,8 +118,19 @@ case "${1:-}" in
     if [ "$through" != null ]; then
       head=$(jq -er --argjson n "$#" '.heads[$n-1]' <<<"$complete")
       tree=$(git rev-parse --verify "$head^{tree}")
-      "$LIB_DIR/batch.sh" check-prefix "$prefix" "$group" "$#" "$tree" >&2
+      tested=$(jq -er '.run' <<<"$complete")
+      "$LIB_DIR/batch.sh" check-prefix "$prefix" "$group" "$#" "$tree" "$tested" >&2
     fi
+    repo=$(jq -er .repository <<<"$complete")
+    for ((i=0; i<$#; i++)); do
+      pr=$(jq -er --argjson i "$i" '.numbers[$i]' <<<"$complete")
+      sha=$(jq -er --argjson i "$i" '.heads[$i]' <<<"$complete")
+      wanted=$(jq -ce --argjson i "$i" '.[$i].wanted' <<<"$delivery")
+      refresh_member "$repo" "$pr" "$sha" "$wanted" || {
+        echo "Refresh reviews and checks for PR #$pr before merging the stack." >&2
+        exit 75
+      }
+    done
     # Re-read the complete stack after the last PR check. A stale local receipt is insufficient.
     live=$("$LIB_DIR/batch.sh" verify-stack "$number" --member "$1")
     jq -ce --argjson delivery "$delivery" --argjson expected "$complete" --argjson count "$#" '
@@ -121,7 +151,12 @@ case "${1:-}" in
       { echo "Check the selected tasks together from the same base." >&2; exit 1; }
     id=$(jq -er .id "$task")
     run=$(autotests_run_of "$id") || run=""
-    if [ -z "$run" ] || ! jq -e '.status != "shared" and .shared_build == null' \
+    if [ -z "$run" ] || ! jq -e --slurpfile full "$6" '
+        .status == "pass" and .shared_build == null and ($full|length) == 1
+        and ($full[0].status == "pass") and (.harness | type == "string" and length > 0)
+        and .harness == $full[0].harness and (.platforms|type == "array")
+        and ($full[0].platforms | type == "array" and length > 0)
+        and (($full[0].platforms - .platforms) | length == 0)' \
         "$(run_e2e_record "$run")" >/dev/null; then
       echo "Run autotests.sh on the selected tasks in $PWD before merging." >&2; exit 1
     fi
@@ -133,14 +168,20 @@ case "${1:-}" in
       { echo "The tested copy must match the selected PRs exactly." >&2; exit 1; }
     exit 0 ;;
   verify-stack)
-    [[ ( $# == 2 || ( $# == 4 && $3 == --member && -d $4 ) ) && ${2:-} =~ ^[1-9][0-9]*$ ]] || {
-      echo "Use batch.sh verify-stack <stack-number> [--member <worktree>]" >&2; exit 1
-    }
-    remote=$(resolve_remote .review/land.conf)
-    base=$(resolve_base_branch .review/land.conf "$remote")
-    repository=$(remote_repository "$remote")
-    identity=$(gh_repo_api "$repository" "stacks/$2" |
-      python3 -B "$LIB_DIR/shared_build.py" verify-stack "$2" "$base" "$remote" "${@:4}")
+    if [[ $# == 4 && $2 == local && $3 == --member && -d $4 ]]; then
+      [ "$(landing_level .review/land.conf)" = push ] || exit 1
+      repository=$(git rev-parse --path-format=absolute --git-common-dir)
+      identity=$(python3 -B "$LIB_DIR/shared_build.py" local-member "$4")
+    else
+      [[ ( $# == 2 || ( $# == 4 && $3 == --member && -d $4 ) ) && ${2:-} =~ ^[1-9][0-9]*$ ]] || {
+        echo "Use batch.sh verify-stack <stack-number> [--member <worktree>]" >&2; exit 1
+      }
+      remote=$(resolve_remote .review/land.conf)
+      base=$(resolve_base_branch .review/land.conf "$remote")
+      repository=$(remote_repository "$remote")
+      identity=$(gh_repo_api "$repository" "stacks/$2" |
+        python3 -B "$LIB_DIR/shared_build.py" verify-stack "$2" "$base" "$remote" "${@:4}")
+    fi
     task=$(abspath .review/current-task.json)
     group=$(jq -er '.id' "$task")
     from=$(jq -er '.base' "$task")
@@ -152,6 +193,19 @@ case "${1:-}" in
     fi
     if [ "$#" = 4 ]; then
       record=$(run_e2e_record "$run")
+      # A sibling can make a previously unmatched E2E_PATHS pattern valid.
+      # Decide coverage again in the requesting worktree, before sharing.
+      start=$(jq -er .start <<<"$identity")
+      if (cd "$4" || exit 2
+          change_reaches_app .review/land.conf "$start"); then
+        jq -e --argjson member "$identity" \
+          'any(.extent.required[]; .id == $member.task)' "$record" >/dev/null || {
+            echo "Missing device coverage for this task in the shared run." >&2
+            exit 1
+          }
+      elif [ "$?" != 1 ]; then
+        exit 1
+      fi
       jq -ce --argjson member "$identity" --arg repository "$repository" \
         --arg run "$record" --arg proof "$(git hash-object "$record")" '
         select(.status=="pass" and .shared_build==null and (.extent.required | type=="array"))
