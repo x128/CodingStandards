@@ -1,6 +1,7 @@
 """Coordinate the comparison from the base checkout. Scenario workers never load this module."""
 from pathlib import Path
 from types import SimpleNamespace
+import ast
 import hashlib
 import json
 import os
@@ -493,6 +494,31 @@ def has_link(root):
     return False
 
 
+def isolated_runner(root):
+    """A local import can change a scenario without changing its source."""
+    # The worker is loaded explicitly and compared separately. For any
+    # additional local import we cannot certify its transitive inputs.
+    folders = (Path(root), Path(root, "tools"))
+    local = {item.name if item.is_dir() else item.name.split(".")[0]
+             for folder in folders for item in folder.iterdir()}
+    for name in ("whole-way.py", "check_workers.py"):
+        script = folders[1] / name
+        if not script.exists():
+            continue
+        for node in ast.walk(ast.parse(script.read_bytes())):
+            if isinstance(node, ast.ImportFrom):
+                if node.level or node.module.split(".")[0] in local:
+                    return False
+            if isinstance(node, ast.Import) and any(
+                    alias.name.split(".")[0] in local for alias in node.names):
+                return False
+            if isinstance(node, ast.Name) and node.id == "__import__":
+                return False
+            if isinstance(node, ast.Attribute) and node.attr == "import_module":
+                return False
+    return True
+
+
 def run_gate(change, result, progress, fault_cache, full, diagnostics, against, errors, *,
         HERE, USER_ASKS, ACTS, NAMES, WAYS, SHELL_PROBES, SOURCE_PROBES, TEXT_PROBES, announce,
         asks_of_user, cases_of, changed_ways, check_workers, failed_controls, fault_key, load,
@@ -571,7 +597,8 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
     try:
         helper = "tools/check_workers.py"
         absent = all(not os.path.exists(os.path.join(root, helper)) for root in (here, change))
-        runner_same = unchanged("tools/stand-ins/gh") and (absent or unchanged(helper))
+        runner_same = (unchanged("tools/stand-ins/gh") and (absent or unchanged(helper))
+                       and isolated_runner(here) and isolated_runner(change))
         checker_changed = (inventory_unknown or not runner_same
                            or original.stat().st_mode != Path(its_check).stat().st_mode)
         different_source = not checker_changed and original.read_bytes() != Path(its_check).read_bytes()
