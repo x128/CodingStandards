@@ -114,15 +114,16 @@ manual_trial "simultaneous manual evidence" 7 2 2
     if [ "$rc" != "$3" ]; then cat result; echo "FAIL $4 got $rc"; exit 1; fi
     echo "ok    $4"
   }
-  marked_trial '[{"case":"TC-002","test":"Suite.open"}]' '["Suite.open"]' 7 "foreign failure"
-  marked_trial '[]' '["Suite.open"]' 7 "no recorded match"
+  marked_trial '[{"case":"TC-002","test":"Suite.open"}]' '["Suite.open"]' 0 "ordinary proof uses current test"
+  marked_trial '[]' '["Suite.open"]' 0 "empty historical map uses current annotation"
   marked_trial '[{"case":"TC-001","test":"Suite.open"}]' '["Suite.open"]' 0 "same case"
+  marked_trial '[{"case":"TC-002","test":"Suite.other"}]' '["Suite.open"]' 0 "unrelated annotation"
   marked_trial 'null' '["Suite.open"]' 0 "legacy run"
-  # The current case now lists both tests, but only one failure belonged to it.
+  # Ordinary proof must still cover every failing test on the current case.
   echo '- **TC-001 Open.** Open a page. — e2e: `Suite.open`, `Suite.close`' >qa/test-cases.md
   test "$(case_tests TC-001 | wc -l)" -eq 2
   marked_trial '[{"case":"TC-001","test":"Suite.open"},{"case":"TC-002","test":"Suite.close"}]' \
-    '["Suite.open","Suite.close"]' 0 "separate failures"
+    '["Suite.open","Suite.close"]' 7 "ordinary proof still requires both tests"
   case_digests >.review/runs/failed/cases.json
   sed 's/TC-001/TC-003/' qa/test-cases.md >updated
   mv updated qa/test-cases.md
