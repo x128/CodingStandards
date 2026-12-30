@@ -2734,6 +2734,57 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
             self.assertEqual(self.plan(SOURCE, SOURCE.replace(
                 header, header + "\n    " + expression)), expected)
 
+    def test_revised_group_must_exercise_both_versions(self):
+        import integration_gate as gate
+        old = 'answer=before\nholds "value read" test "$answer" = before\n'
+        new = old.replace("before", "after")
+        def plan(source):
+            return gate.revised_groups({"review": old}, {"review": source})
+        self.assertEqual(plan(new), {"review": ["value read"]})
+        for invalid in ("", "exit 0\n" + new, new.replace("test", "echo"),
+                        new.replace("holds", "# holds"), new.replace("after", "$(true)"),
+                        new.replace("after", "after; exit 0")):
+            with self.subTest(source=invalid):
+                self.assertFalse(plan(invalid))
+        self.assertTrue(gate.completed_assertions(["value read"], "ok    value read\n"))
+        for output in ("", "ok    value read later\n", "ok    value read\nok    value read\n"):
+            self.assertFalse(gate.completed_assertions(["value read"], output))
+
+    def test_revised_group_uses_fresh_workers_and_requires_both_passes(self):
+        import integration_gate as gate
+        from shutil import copytree, ignore_patterns
+        script = Path("templates/review/lib/selftest.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            base, tip = Path(tmp, "base"), Path(tmp, "tip")
+            copytree(CHECK.parents[1], base, symlinks=True, ignore=ignore_patterns(".git", "__pycache__"))
+            copytree(base, tip, symlinks=True)
+            prefix = (base / script).read_text().split("# suite: tools\n")[0]
+            finish = (base / script).read_text().split("# suite: finish\n")[1]
+            def sample(root, value, expected, enabled=True, extra=""):
+                check = f'holds "value read" test "$answer" = {expected}\n'
+                if not enabled:
+                    check = "if false; then\n" + check + "fi\n"
+                (root / script).write_text(prefix + "# suite: tools\nanswer=" + value
+                                           + "\n" + extra + check + "# suite: finish\n" + finish)
+            def passed():
+                return gate.verified_revision(base, tip, ways["load"], ways["check_workers"])
+            sample(base, "before", "before")
+            sample(tip, "after", "after")
+            self.assertTrue(passed())
+            sample(tip, "after", "wrong")
+            self.assertFalse(passed())
+            sample(base, "before", "wrong")
+            sample(tip, "after", "after")
+            self.assertFalse(passed())
+            sample(base, "before", "before", False)
+            sample(tip, "after", "after", False)
+            self.assertFalse(passed())
+
+            guard = 'if [ "$answer" = before ]; then holds "other" true; fi\n'
+            sample(base, "before", "before", extra=guard)
+            sample(tip, "after", "after", extra=guard)
+            self.assertFalse(passed())
+
     def test_selftest_inventory_tracks_operations_multiplicity_and_control(self):
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp, "templates/review/lib/selftest.sh")
