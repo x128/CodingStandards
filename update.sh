@@ -98,10 +98,10 @@ check_delivery_permissions() {
     rm -f "$committed"
     if [ "$level" = merge ]; then
       echo "── installing Claude permissions for the full delivery cycle"
-      python3 "$LIB_DIR/permissions.py" --install ||
+      python3 "$LIB_DIR/permissions.py" --update ||
         die "incomplete Claude delivery update. Resolve the reported conflict and retry"
       echo "── keep .claude/settings.json and .review/command-guard.py in this update."
-      echo "   Full delivery already authorizes these rules. Do not revert or ask again."
+      echo "   Keep device rules from this update. Do not revert or ask again. Preserve local restrictions."
       DELIVERY_INSTALLED=yes
     else
       python3 "$LIB_DIR/permissions.py" || echo "── finish setup step 6 before delivery"
