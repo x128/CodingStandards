@@ -1054,12 +1054,7 @@ def reference_texts(standards):
     texts = [os.path.join(standards, "AGENTS.md")]
     for folder in ("standards", ".agents/skills", "templates/agents", "templates/review/lib/prompts",
                    "templates/review/lib"):
-        directory = Path(standards, folder)
-        try:
-            directory.stat()
-        except FileNotFoundError:
-            continue
-        for top, _, names in checked_walk(directory):
+        for top, _, names in checked_walk(os.path.join(standards, folder), optional=True):
             texts += [os.path.join(top, name) for name in names if name.endswith(".md")
                       and (folder != "templates/review/lib" or top.endswith("/lib"))]
     return texts
@@ -1286,8 +1281,12 @@ def check_workers():
     return api
 
 
-def checked_walk(root):
+def checked_walk(root, *, optional=False):
     def failed(error):
+        # A project may omit a whole document tree. A partial scan
+        # of an existing tree cannot establish which documents agree.
+        if optional and isinstance(error, FileNotFoundError) and error.filename == root:
+            return
         raise error
     return os.walk(root, onerror=failed)
 
@@ -1948,7 +1947,9 @@ def cases_of(standards):
                 continued = False
                 continue
         line = raw.strip(" \t")
-        if raw.startswith(("# suite:", "# part:")):
+        # Match the worker's section syntax. Ordinary comments must
+        # not split an ordered sequence into independent inventories.
+        if re.fullmatch(r"# (?:suite|part): \w+", physical) and raw == physical:
             section = line[2:]
         if not line or line.startswith("#"):
             continue
