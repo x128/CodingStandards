@@ -1,0 +1,594 @@
+"""Protocol tests with local substitutes for GitHub and the expensive verification."""
+from contextlib import contextmanager, ExitStack
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import stack
+
+
+class Launcher(unittest.TestCase):
+    def test_only_inert_changes(self):
+        self.assertTrue(stack.same_runner(b"pass", b"pass # note"))
+        self.assertFalse(stack.same_runner(b"pass", b"raise SystemExit"))
+        self.assertFalse(stack.same_runner(b"pass", b"return"))
+        base = b"run\nexit 0\n"
+        self.assertEqual(stack.launcher_program(base + b"# note"), base)
+        for addition in (b"run", b"# suite: review", b"run\nexit 0\n"):
+            self.assertNotEqual(stack.launcher_program(base + addition), base)
+
+
+    def test_inherited_launchers_keep_their_own_boundaries_and_retry(self):
+        roots = ["a", "a", "b", "b", "b", None, None, "a", "a"]
+        spans = [range(i, i + 1) for i in range(7)] + [range(7, 9)]
+        with patch.object(stack, "launch_identity", side_effect=lambda root: root):
+            order = stack.execution_order(roots, spans, -1)
+            self.assertEqual([span.start for span in order], [1, 0, 4, 2, 3, 5, 6, 7])
+            self.assertEqual(order[-1], range(7, 9))
+            retry = stack.execution_order(roots, spans, 3)
+            self.assertEqual([span.start for span in retry], [3, 1, 0, 4, 2, 5, 6, 7])
+
+
+class Resume(unittest.TestCase):
+    def test_retry_after_group_directory_was_cleaned(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            marker = root / "failed"
+            marker.write_text("test")
+            groups = Mock()
+            groups.pieces.return_value = (None, {})
+            groups.sections.return_value = {"test": "test"}
+            groups.schedule.return_value = ["test"]
+            groups.selftest_context = None
+            def run(order, count, folder, cache, env):
+                (cache / "test.lock").touch()
+                return True
+            groups.run_groups.side_effect = run
+            stack.retry_interrupted(groups, root, root, marker, self.fail, 0)
+            self.assertTrue((root / "selftest/groups/test.lock").exists())
+            self.assertFalse(marker.exists())
+
+    def test_sibling_cannot_consume_or_clear_another_tips_failure(self):
+        from contextlib import nullcontext
+        from subprocess import CalledProcessError
+        with tempfile.TemporaryDirectory() as work:
+            common = Path(work)
+            first = ["a"*40, "b"*40]
+            other = ["c"*40, "d"*40]
+            calls = []
+
+            def output(cmd, *args):
+                if "--git-common-dir" in args:
+                    return work
+                return Path(args[1]).name if "write-tree" in args else ""
+
+            def run(command, cwd, **kwargs):
+                if Path(command[0]).name == "selftest.sh":
+                    calls.append(cwd.name)
+                    if len(calls) == 1:
+                        raise CalledProcessError(1, command)
+
+            with patch.multiple(stack, output=output, tree=str, rev=str,
+                                checkout=lambda folder, name, head: nullcontext(common / head),
+                                early=lambda *_: True, check_successors=lambda *_: None,
+                                source_checks=lambda *_: None, check_revised_rules=lambda *_: None,
+                                check_ranges=lambda roots: [range(len(roots))],
+                                has_full_pass=lambda *_: bool(calls),
+                                stack_groups=lambda *a, **kw: True), patch.object(stack.subprocess, "run", run):
+                with self.assertRaises(CalledProcessError):
+                    stack.verify("0"*40, first, False)
+                stack.verify("0"*40, other, False)
+                self.assertEqual(calls, [first[-1]])
+                stack.verify("0"*40, first, False)
+                self.assertEqual(calls, [first[-1], first[-1]])
+
+
+class Inventory(unittest.TestCase):
+    def test_inventory_matches_private_worker_copies(self):
+        groups = stack.group_runner([stack.ROOT])
+        with patch.object(groups, "prepare", wraps=groups.prepare) as prepare:
+            keys = stack.inventory(groups, stack.ROOT, "fixture")
+            self.assertEqual(prepare.call_count, len(groups.GROUPS))
+        expected = {}
+        with tempfile.TemporaryDirectory() as work:
+            for name in groups.sections(groups.pieces()[1]):
+                worker = Path(work) / name
+                launcher = groups.prepare(name, worker)
+                expected[name] = groups.fingerprint(worker, launcher, "fixture")
+        self.assertEqual(keys, expected)
+
+
+    def test_warm_launcher_dispatches_only_missing_or_uncertain_groups(self):
+        import fcntl
+        groups = stack.group_runner([stack.ROOT])
+        with tempfile.TemporaryDirectory() as work:
+            cache = Path(work)
+            keys = {"one": "a", "two": "b", "three": "c"}
+            order = ["three", "two", "one"]
+            with patch.object(groups, "inventory", return_value=keys) as read:
+                def remaining():
+                    return groups.outstanding(order, cache, "env")
+                self.assertEqual(remaining(), order)
+                (cache / "one.seconds").write_text("1")
+                (cache / "one-a.lock").touch()
+                self.assertEqual(remaining(), order)
+                read.assert_not_called()
+                for name, key in keys.items():
+                    (cache / (name + "-" + key)).write_text(key)
+                self.assertEqual(remaining(), [])
+                (cache / "one-a").write_text("wrong")
+                (cache / "three-c").unlink()
+                self.assertEqual(remaining(), ["three", "one"])
+                (cache / "three-c").symlink_to(cache / "one-a")
+                (cache / "one-a").write_text("c")
+                self.assertEqual(remaining(), ["three", "one"])
+                with (cache / "two-b.lock").open("a") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    self.assertEqual(remaining(), order)
+                for error in (ValueError("unreadable group"), TypeError("null input")):
+                    read.side_effect = error
+                    self.assertEqual(remaining(), order)
+
+    def test_no_inventory_on_an_ordinary_run(self):
+        import os
+        import sys
+        groups = stack.group_runner([stack.ROOT])
+        with tempfile.TemporaryDirectory() as work, ExitStack() as context:
+            context.enter_context(patch.dict(os.environ, SELFTEST_COPY=str(groups.ROOT),
+                                             SELFTEST_PASS="", SELFTEST_STACK=""))
+            workers = Path(work, "tools/check_workers.py")
+            workers.parent.mkdir()
+            workers.write_bytes((groups.ROOT / "tools/check_workers.py").read_bytes())
+            context.enter_context(patch.object(groups, "ROOT", Path(work)))
+            os.environ["SELFTEST_COPY"] = work
+            context.enter_context(patch.object(sys, "argv", ["test", work]))
+            context.enter_context(patch.object(groups.signal, "signal"))
+            context.enter_context(patch.object(groups, "pieces", return_value=("", {"fixtures": ""})))
+            context.enter_context(patch.object(groups, "sections", return_value={"a": "", "b": ""}))
+            context.enter_context(patch.object(groups, "schedule", return_value=["a", "b"]))
+            preview = context.enter_context(patch.object(groups, "outstanding", return_value=[]))
+            pool = context.enter_context(patch.object(groups, "run_groups", return_value=True))
+            self.assertEqual(groups.main(), 0)
+            preview.assert_not_called()
+            self.assertEqual(list(pool.call_args.args[0]), ["a", "b"])
+            os.environ["SELFTEST_STACK"] = "1"
+            self.assertEqual(groups.main(), 0)
+            preview.assert_called_once()
+            pool.assert_called_once()
+
+    def test_inventory_stops_before_another_copy(self):
+        groups = stack.group_runner([stack.ROOT])
+        with patch.object(groups, "STOP") as stop, patch.object(groups, "prepare") as prepare:
+            stop.is_set.return_value = True
+            with self.assertRaises(InterruptedError):
+                groups.inventory("test")
+            prepare.assert_not_called()
+
+
+class SourceEvidence(unittest.TestCase):
+    def test_changed_checker_rechecks_sources_after_partial_merge(self):
+        with tempfile.TemporaryDirectory() as work:
+            common = Path(work)
+            roots = [common / name for name in ("lower", "middle", "tip")]
+            with patch.multiple(stack, changed_source_check=lambda root: True,
+                                output=lambda *args: "tools/stack.py"), \
+                    patch.object(stack, "check_revised_rules") as check:
+                def admit():
+                    stack.source_checks(roots, common, False, ["a", "b", "c"],
+                                        origin="old", base="new")
+                admit()
+                self.assertEqual([item.args[0] for item in check.call_args_list], roots[:-1])
+                check.side_effect = SystemExit("invalid document")
+                with self.assertRaisesRegex(SystemExit, "invalid document"):
+                    admit()
+                self.assertFalse(list(common.iterdir()))
+
+
+    def test_same_scripts_cannot_authorize_changed_documentation(self):
+        with tempfile.TemporaryDirectory() as work:
+            common = Path(work)
+            roots = [common / "lower", common / "tip"]
+            with patch.multiple(stack, changed_source_check=lambda root: True,
+                                check_revised_rules=lambda root: None, tree=lambda rev: rev,
+                                output=lambda *args: "context-" + str(args[-1]),
+                                has_full_pass=lambda *_: True):
+                stack.source_checks(roots, common, True, ["first", "tip"])
+                stack.source_checks(roots, common, False, ["first", "tip"])
+                with self.assertRaisesRegex(SystemExit, "Missing stack source check"):
+                    stack.source_checks(roots, common, False, ["edited", "tip"])
+
+
+class Chain(unittest.TestCase):
+    def setUp(self):
+        scope = ExitStack()
+        self.addCleanup(scope.close)
+        self.root = Path(scope.enter_context(tempfile.TemporaryDirectory()))
+        self.base = "initial"
+        self.interrupt_at = "2"
+        self.calls = []
+        self.ready = True
+        self.args = []
+        for n in "123":
+            path = self.root / (n+".md")
+            path.write_text("result " + n)
+            self.args.extend([n, "head" + n, "1" + n, str(path)])
+        scope.enter_context(patch.object(stack, "ROOT", self.root))
+        for name, value in dict(output=self.output, rev=lambda _: "initial", tip=lambda *_: self.base,
+                                native_stack=lambda *_: 44, native_members=self.members,
+                                verify=self.verify, gate=lambda *_: None, checkout=self.checkout,
+                                land=self.land, close_late=self.close, confirmed_squash=self.confirm,
+                                tree=lambda h: h[-1], retargeted=lambda *a: "updated" + a[1],
+                                chain_receipts=lambda *_: None).items():
+            scope.enter_context(patch.object(stack, name, value))
+        scope.enter_context(patch.object(stack.subprocess, "run"))
+
+    def output(self, *args):
+        return {"rev-parse": ".", "symbolic-ref": "main", "status": "",
+                "config": "tracker", "repo": "repo"}[args[1]]
+
+    @contextmanager
+    def checkout(self, *args):
+        yield self.root
+
+    def members(self, repo, url, stack_id, branch, base, steps, previous):
+        if not self.ready and base == "merged1":
+            raise SystemExit("middle changed")
+        return [["name"+p, True, h if base == "initial" else "updated"+p]
+                for p, h, _, _ in steps]
+
+    def verify(self, base, heads, land):
+        self.assertEqual(heads, ["head1", "head2", "head3"])
+        self.calls.append("verify")
+
+    def confirm(self, url, branch, n, parent, head, current):
+        self.assertEqual(current, "merged"+n)
+        self.assertEqual(head, ("head" if n == "1" else "updated")+n)
+        self.assertEqual(parent, "initial" if n == "1" else "merged"+str(int(n)-1))
+        return current
+
+    def land(self, root, parent, head, branch, name, step, upper, chain):
+        n, issue, report = step
+        self.assertEqual(parent, self.base)
+        self.assertEqual(report.read_text(), "result " + n)
+        self.assertEqual(upper, {"1":"head2,head3", "2":"updated3", "3":""}[n])
+        self.base = "merged"+n
+        self.calls.append("land"+n)
+        if self.interrupt_at == n:
+            raise SystemExit("interrupted")
+
+    def close(self, merged, tracker, issue, report):
+        self.assertEqual(issue, "1"+merged[-1])
+        self.assertEqual(report.read_text(), "result "+merged[-1])
+        self.calls.append("close"+merged[-1])
+
+    def test_link_plain_chain_only_after_checks_and_recover_missing_reply(self):
+        self.interrupt_at = None
+        created = []
+        def link(numbers, **kwargs):
+            self.assertEqual(self.calls, ["verify"])
+            self.assertEqual(numbers, ["1", "2", "3"])
+            created.append(44)
+            raise OSError("lost response")
+        with patch.object(stack, "native_stack", lambda *_: created[0] if created else None), \
+                patch.object(stack, "link", link):
+            with self.assertRaisesRegex(OSError, "lost response"):
+                stack.main("--stack", *self.args)
+            Path(self.args[3]).unlink()
+            stack.main("--stack", *self.args)
+        self.assertEqual(created, [44])
+        self.assertEqual(self.calls, ["verify", "verify", "land1", "close1",
+                                      "land2", "close2", "land3", "close3"])
+
+    def test_plain_chain_failed_check_creates_no_stack(self):
+        with patch.object(stack, "native_stack", return_value=None), \
+                patch.object(stack, "gate", side_effect=SystemExit("failed gate")), \
+                patch.object(stack, "link") as link:
+            with self.assertRaisesRegex(SystemExit, "failed gate"):
+                stack.main("--stack", *self.args)
+            link.assert_not_called()
+        self.assertEqual(self.calls, ["verify"])
+
+    def test_resume_after_each_merge(self):
+        for n in "123":
+            self.interrupt_at = n
+            with self.assertRaisesRegex(SystemExit, "interrupted"):
+                stack.main("--stack", *self.args)
+        stack.main("--stack", *self.args)
+        stack.main("--stack", *self.args)
+        self.assertEqual(self.calls, ["verify", "land1", "close1", "land2", "close2", "land3", "close3"])
+
+    def test_interruption_copying_reports_and_cleanup_after_completion(self):
+        write = Path.write_bytes
+        def interrupted(path, data):
+            if path.name == "1.part":
+                raise KeyboardInterrupt
+            return write(path, data)
+        self.interrupt_at = None
+        with patch.object(Path, "write_bytes", interrupted), self.assertRaises(KeyboardInterrupt):
+            stack.main("--stack", *self.args)
+        for name in self.args[3::4]:
+            Path(name).unlink()
+        stack.main("--stack", *self.args)
+        stack.main("--stack", *self.args)
+        self.assertEqual(self.calls, ["verify", "land1", "close1", "land2", "close2", "land3", "close3"])
+        for pattern in ("*.md", "preparing.json"):
+            self.assertFalse(list(self.root.glob("stack-continuations/*/" + pattern)))
+
+    def test_expired_reports_during_verification_do_not_skip_verification(self):
+        self.interrupt_at = None
+        with patch.object(stack, "verify", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                stack.main("--stack", *self.args)
+        self.assertEqual(self.calls, [])
+        for name in self.args[3::4]:
+            Path(name).unlink()
+        stack.main("--stack", *self.args)
+        self.assertEqual(self.calls, ["verify", "land1", "close1", "land2", "close2", "land3", "close3"])
+
+    def test_recovery_before_verification_refuses_changed_inputs(self):
+        with patch.object(stack, "verify", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                stack.main("--stack", *self.args)
+        Path(self.args[3]).unlink()
+        with patch.object(stack, "native_stack", return_value=45):
+            with self.assertRaisesRegex(SystemExit, "Stack changed"):
+                stack.main("--stack", *self.args)
+        saved, = self.root.glob("stack-continuations/*/0.md")
+        saved.write_text("changed")
+        with self.assertRaisesRegex(SystemExit, "Reports changed"):
+            stack.main("--stack", *self.args)
+        self.assertEqual(self.calls, [])
+
+    def test_recover_after_temporary_reports_expire(self):
+        with self.assertRaisesRegex(SystemExit, "interrupted"):
+            stack.main("--stack", *self.args)
+        for name in self.args[3::4]:
+            Path(name).unlink()
+        stack.main("--stack", *self.args)
+        self.assertEqual(self.calls, ["verify", "land1", "close1", "land2", "close2", "land3", "close3"])
+
+    def test_expired_input_cannot_hide_a_changed_snapshot(self):
+        with self.assertRaisesRegex(SystemExit, "interrupted"):
+            stack.main("--stack", *self.args)
+        Path(self.args[7]).unlink()
+        saved, = self.root.glob("stack-continuations/*/1.md")
+        saved.write_text("changed")
+        with self.assertRaisesRegex(SystemExit, "Reports changed"):
+            stack.main("--stack", *self.args)
+        self.assertNotIn("close2", self.calls)
+
+    def test_changed_middle_blocks_the_tail(self):
+        self.ready = False
+        with self.assertRaisesRegex(SystemExit, "middle changed"):
+            stack.main("--stack", *self.args)
+        self.assertEqual(self.calls, ["verify", "land1", "close1"])
+
+    def test_changed_report_stops_retry(self):
+        with self.assertRaisesRegex(SystemExit, "interrupted"):
+            stack.main("--stack", *self.args)
+        Path(self.args[7]).write_text("replacement")
+        with self.assertRaisesRegex(SystemExit, "Reports changed"):
+            stack.main("--stack", *self.args)
+        self.assertEqual(self.calls, ["verify", "land1", "close1", "land2"])
+
+    def test_recover_after_local_fast_forward(self):
+        with self.assertRaisesRegex(SystemExit, "interrupted"):
+            stack.main("--stack", *self.args)
+        with patch.object(stack, "rev", return_value="merged2"):
+            stack.main("--stack", *self.args)
+        self.assertEqual(self.calls, ["verify", "land1", "close1", "land2", "close2", "land3", "close3"])
+
+    def test_report_changed_during_first_merge(self):
+        def changed(*args):
+            self.land(*args)
+            Path(self.args[7]).write_text("replacement")
+        with patch.object(stack, "land", changed), self.assertRaisesRegex(SystemExit, "Reports changed"):
+            stack.main("--stack", *self.args)
+        self.assertNotIn("land2", self.calls)
+
+    def test_cannot_rewrite_before_first_merge(self):
+        def moved(*args):
+            rows = self.members(*args)
+            if args[-1][0]:
+                rows[1][2] = "amended2"
+            return rows
+        with patch.object(stack, "native_members", moved), self.assertRaisesRegex(SystemExit, "Original revision"):
+            stack.main("--stack", *self.args)
+        self.assertEqual(self.calls, ["verify"])
+
+
+class Link(unittest.TestCase):
+    def test_changed_heads_parents_and_partial_membership_never_post(self):
+        import json
+        members = [[f"b{i}", True, f"head{i}"] for i in range(1, 4)]
+        checked = ("fixture/repo", "b0", "head0", members)
+        for change in ("head", "parent", "partial", "draft", "fork"):
+            with self.subTest(change=change):
+                def pr(i):
+                    return dict(number=i, state="open", draft=change == "draft" and i == 2,
+                                head=dict(ref=f"b{i}", sha="new" if change=="head" and i==2 else f"head{i}",
+                                          repo=dict(full_name="other/repo" if change=="fork" else "fixture/repo")),
+                                base=dict(ref=f"b{i-1}", sha="new" if change=="parent" and i==2 else f"head{i-1}"))
+                def output(*args):
+                    self.assertNotIn("POST", args)
+                    if args[1]=="repo":
+                        return "fixture/repo"
+                    path = args[2]
+                    if "pulls/" in path:
+                        return json.dumps(pr(int(path.split("/")[-1])))
+                    if "stacks?" in path:
+                        return '[{"number":7,"open":true}]' if change=="partial" else "[]"
+                    return json.dumps(dict(open=True, pull_requests=[pr(1),pr(2)]))
+                with patch.object(stack, "output", output), self.assertRaises(SystemExit):
+                    stack.link(["1","2","3"], checked=checked)
+
+
+class Admission(unittest.TestCase):
+    def test_each_segment_tip_and_isolated_step_need_their_own_pass(self):
+        import os
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            proofs = root / "selftest"
+            proofs.mkdir()
+            names = ["intermediate-0", "intermediate-1", "upper"]
+            for name in names:
+                (proofs / name).write_text("passed " + name + "\n")
+            def output(cmd, *args):
+                if cmd == "git":
+                    return "." if args[0] == "rev-parse" else args[1]
+                if isinstance(args[-1], Path):
+                    return args[-1].name
+                return "passed " + args[-1]
+            def runner(roots):
+                return None if any(r.name == "intermediate-1" for r in roots) else True
+            with patch.dict(os.environ, STACK_BASE="base", STACK_HEAD="lower"), \
+                    patch.multiple(stack, ROOT=root, output=output, chain_receipts=lambda *_: None,
+                                   rev=lambda x: "base" if x == "HEAD" else x.split("^")[0],
+                                   unpack=lambda *_: None, group_runner=runner,
+                                   changed_source_check=lambda root: False,
+                                   stack_groups=lambda *a, **k: True), \
+                    patch.object(stack.subprocess, "run"):
+                for i, name in enumerate(names):
+                    with self.subTest(name=name):
+                        (proofs / name).write_text("wrong")
+                        trial = root / str(i)
+                        trial.mkdir()
+                        with self.assertRaisesRegex(SystemExit, "Missing individual"):
+                            stack.check_lower("base", "lower", "b,c,d,e", trial)
+                        (proofs / name).write_text("passed " + name + "\n")
+                stack.check_lower("base", "lower", "b,c,d,e", root)
+
+    def test_incompatible_chain_can_repair_a_broken_base_only_with_its_own_pass(self):
+        import subprocess
+        import os
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / "selftest").mkdir()
+            (root / "selftest" / "top").write_text("passed top\n")
+            def output(cmd, *args):
+                if cmd == "git":
+                    return "." if args[0] == "rev-parse" else "lower"
+                if args[-1] == root / "base":
+                    raise subprocess.CalledProcessError(1, ["scripts-key.sh"])
+                if args[-1] == root / "change":
+                    return "fixed"
+                if args[-1] == root / "upper":
+                    return "top"
+                return "passed " + args[-1]
+            with patch.dict(os.environ, STACK_BASE="base", STACK_HEAD="lower"), \
+                    patch.multiple(stack, ROOT=root, output=output, chain_receipts=lambda *_: None,
+                                   rev=lambda x: "base" if x == "HEAD" else "top",
+                                   unpack=lambda *_: None, changed_source_check=lambda root: False,
+                                   stack_groups=lambda *a, **k: False), \
+                    patch.object(stack.subprocess, "run"):
+                proof = root / "selftest" / "fixed"
+                proof.write_text("stale")
+                with self.assertRaisesRegex(SystemExit, "Missing individual"):
+                    stack.check_lower("base", "lower", "top", root)
+                (root / "upper").rmdir()
+                proof.write_text("passed fixed")
+                with self.assertRaisesRegex(SystemExit, "Missing individual"):
+                    stack.check_lower("base", "lower", "top", root)
+                (root / "upper").rmdir()
+                proof.write_text("passed fixed\n")
+                stack.check_lower("base", "lower", "top", root)
+
+
+class Submission(unittest.TestCase):
+    def test_refuse_lost_stack_changed_successor_or_changed_tracker(self):
+        import json
+        import os
+        first = dict(number=1, head=dict(sha="a", ref="one", repo=dict(full_name="r")),
+                     base=dict(ref="main", sha="base"), state="open", merged=False, draft=False)
+        second = dict(number=2, head=dict(sha="different", ref="two"),
+                      base=dict(ref="one", sha="a"), state="open")
+        expected = dict(tracker="tracker", id=7, steps=[["1", "a"], ["2", "b"]])
+        def output(command, *args):
+            if command == "git":
+                return tracker
+            if args[1].endswith("stacks/7"):
+                return json.dumps(dict(open=True, base=dict(ref="main"), pull_requests=[first, second]))
+            return json.dumps(first)
+        for actual, tracker, why in ((None, "tracker", "stack changed"), (9, "tracker", "stack changed"),
+                                     (7, "other", "tracker changed"), (7, "tracker", "chain changed")):
+            with self.subTest(why=why), tempfile.TemporaryDirectory() as work, \
+                    patch.dict(os.environ, STACK_CHAIN=json.dumps(expected)), \
+                    patch.object(stack, "native_stack", return_value=actual), \
+                    patch.object(stack, "output", output), patch.object(stack.subprocess, "run") as send:
+                with self.assertRaisesRegex(SystemExit, why):
+                    stack.submit("1", "a", "base", "r", "main", Path(work)/"record")
+                send.assert_not_called()
+
+    def test_interruption_before_request_id_rechecks_the_exact_native_stack(self):
+        import json
+        import os
+        import subprocess
+        expected = dict(tracker="tracker", id=7, steps=[["1", "a"]])
+        for mode in ("unsent", "pending", "moved", "gone", "merged"):
+            row = dict(number=1, head=dict(sha="a", ref="one", repo=dict(full_name="r")),
+                       base=dict(ref="main", sha="base"), state="open", merged=mode=="merged", draft=False)
+            def output(command, *args):
+                if command == "git":
+                    return "tracker"
+                if args[1].endswith("stacks/7"):
+                    return json.dumps(dict(open=True, base=dict(ref="main"), pull_requests=[row]))
+                if args[1].endswith("merge-async/abc"):
+                    row["merged"] = True
+                    return '{"status":"merged"}'
+                return json.dumps(row)
+            def send(args, **kw):
+                self.assertEqual(args[1:3], ["api", "repos/r/pulls/1/merge-async"])
+                self.assertIn("sha=a", args)
+                if mode == "pending":
+                    details = dict(uuid="abc", expected_head_sha="a", merge_method="squash",
+                                   merge_action="default", bypass_rules=False)
+                    return subprocess.CompletedProcess(args, 1, json.dumps(dict(status="pending", details=details)),
+                                                       "gh: error (HTTP 409)")
+                row["merged"] = True
+                return subprocess.CompletedProcess(args, 0, '{"status":"merged"}')
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as work, \
+                    patch.dict(os.environ, STACK_CHAIN=json.dumps(expected)), \
+                    patch.object(stack, "native_stack", return_value=None if mode=="gone" else 7), \
+                    patch.object(stack, "output", output), patch.object(stack.time, "sleep"), \
+                    patch.object(stack.subprocess, "run", side_effect=send) as submit:
+                marker = Path(work)/"record"
+                if mode == "unsent":
+                    with patch.object(stack.subprocess, "run", side_effect=KeyboardInterrupt), \
+                            self.assertRaises(KeyboardInterrupt):
+                        stack.submit("1", "a", "base", "r", "main", marker)
+                    self.assertEqual(marker.read_text(), "a\nbase\nmain\n")
+                else:
+                    marker.write_text("a\nbase\nmain\n" if mode!="moved" else "a\nother\nmain\n")
+                if mode in ("moved", "gone"):
+                    with self.assertRaises(SystemExit):
+                        stack.submit("1", "a", "base", "r", "main", marker)
+                else:
+                    stack.submit("1", "a", "base", "r", "main", marker)
+                    stack.submit("1", "a", "base", "r", "main", marker)
+                    self.assertTrue(row["merged"])
+                self.assertEqual(submit.call_count, int(mode in ("unsent", "pending")))
+
+    def test_concurrent_marker_is_never_replaced_by_a_new_submission(self):
+        import json
+        import os
+        row = dict(number=1, head=dict(sha="a", ref="one", repo=dict(full_name="r")),
+                   base=dict(ref="main", sha="base"), state="open", merged=False, draft=False)
+        def output(command, *args):
+            if command == "git":
+                return "tracker"
+            if args[1].endswith("stacks/7"):
+                record.write_text("a\nbase\nmain\nother-ticket\n")
+                return json.dumps(dict(open=True, base=dict(ref="main"), pull_requests=[row]))
+            return json.dumps(row)
+        for expected in (None, dict(id=7, tracker="tracker", steps=[["1", "a"]])):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as work, \
+                    patch.dict(os.environ, STACK_CHAIN=json.dumps(expected)), \
+                    patch.object(stack, "native_stack", return_value=7), \
+                    patch.object(stack, "output", output), patch.object(stack.subprocess, "run") as send:
+                record = Path(work)/"record"
+                with self.assertRaises(FileExistsError):
+                    stack.submit("1", "a", "base", "r", "main", record)
+                self.assertEqual(record.read_text(), "a\nbase\nmain\nother-ticket\n")
+                send.assert_not_called()

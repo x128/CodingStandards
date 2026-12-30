@@ -115,16 +115,78 @@ def prepare(group, root):
             shutil.copytree(ROOT / name, target, symlinks=True)
         else:
             shutil.copy2(ROOT / name, target)
+    write_program(root, parts, sections(parts)[group])
+    return launcher
+
+
+def write_program(root, parts, body):
     program = ('set -uo pipefail\nLIB_DIR="$(cd "$(dirname "$0")/templates/review/lib" && pwd -P)" || exit 1\n'
-               'WORK="$1"; shift\n' + parts["fixtures"] + sections(parts)[group] + parts["finish"] +
+               'WORK="$1"; shift\n' + parts["fixtures"] + body + parts["finish"] +
                'echo passed >"$WORK/finished"\n')
     (root / "run-group").write_bytes(program.encode("utf-8"))
-    return launcher
 
 
 def fingerprint(root, launcher, environment):
     shared = Path(selftest_context.__file__).read_text()
     return tree_key(root, sorted(root.iterdir()), shared, launcher, environment, worker_copy=True)
+
+
+def inventory(environment):
+    """Fingerprint private worker inputs without executing any group."""
+    keys = {}
+    with tempfile.TemporaryDirectory() as folder:
+        # Only the inventory shares copies. Test execution still gets a fresh
+        # directory per group. Within a suite only the generated program differs.
+        launcher, parts = pieces()
+        for name, body in sections(parts).items():
+            if STOP.is_set():
+                raise InterruptedError("inventory interrupted")
+            worker = Path(folder) / name.split("-")[0]
+            if worker.exists():
+                write_program(worker, parts, body)
+            else:
+                prepare(name, worker)
+            keys[name] = fingerprint(worker, launcher, environment)
+    return keys
+
+
+def passed(record, key):
+    return not record.is_symlink() and record.is_file() and record.read_bytes() == key.encode()
+
+
+def outstanding(order, cache, environment):
+    """The launcher still runs even when all of its groups already passed."""
+    # Do not pay for a dry run on a cold cache or a single job.
+    try:
+        # Timing samples, interrupted jobs and locks are not cached results.
+        if len(order) < 2 or not any(
+                path.name.rpartition("-")[0] in order and not path.suffix
+                for path in cache.iterdir()):
+            return order
+        keys = inventory(environment)
+        if set(keys) != set(order):
+            return order
+        pending = []
+        for name in order:
+            if STOP.is_set():
+                return order
+            key = keys[name]
+            record = cache / f"{name}-{key}"
+            if not record.is_file() or (cache / (name + ".unprepared")).exists():
+                pending.append(name)
+                continue
+            with record.with_suffix(".lock").open("a") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    pending.append(name)
+                    continue
+                if not passed(record, key):
+                    pending.append(name)
+        return pending
+    except Exception:
+        # The normal path records individual preparation errors and runs siblings.
+        return order
 
 
 def schedule(jobs, cache, fixtures=""):
@@ -247,7 +309,7 @@ def attempt(group, parent, cache, environment, key, acquire):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return key
-        if record.is_file() and record.read_bytes() == key.encode():
+        if passed(record, key):
             print(f"── {group}: identical inputs passed earlier", flush=True)
             return True
         # Only the process doing new work needs a shared slot.
@@ -310,15 +372,28 @@ def main():
         print("FAIL  schedule must include each declared group exactly once", file=sys.stderr)
         return 1
     workers = runpy.run_path(str(ROOT / "tools/check_workers.py"))
-    if not run_groups(order, workers["capacity"](), parent, cache, group_environment, workers["worker"]):
+    pending = (outstanding(order, cache, group_environment)
+               if os.getenv("SELFTEST_STACK") == "1" else order)
+    if STOP.is_set():
+        return 1
+    if pending and not run_groups(pending, workers["capacity"](), parent, cache, group_environment, workers["worker"]):
+        return 1
+    if STOP.is_set():
         return 1
     if target:
         path = Path(target)
         line = receipt(path.name, environment).encode("ascii") + b"\n"
         with path.open("a+b") as output:
             fcntl.flock(output, fcntl.LOCK_EX)
+            if STOP.is_set():
+                return 1
             output.seek(0)
-            if line not in output:
+            records = output.readlines()
+            if line not in records:
+                # A torn final record must neither absorb the new pass nor
+                # become a valid pass for an earlier environment.
+                if records and not records[-1].endswith(b"\n"):
+                    output.write(b"!\n")
                 output.write(line)
     return 0
 
