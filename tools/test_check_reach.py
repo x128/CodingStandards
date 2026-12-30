@@ -924,6 +924,7 @@ ACTIVE = True
 ENABLED = True
 class Policy:
     enabled = True
+    other = True
 class Settings(Policy):
     @staticmethod
     def required(): return True
@@ -934,6 +935,7 @@ def scenario(world, *, active=ACTIVE):
     done = subprocess.run([{str(step)!r}])
     goes("the step", (done.returncode, ""))
     if (Settings.required.enabled and POLICY["enabled"] is True and next(iter(POLICY)) == "enabled"
+            and list(vars(Policy)).index("enabled") < list(vars(Policy)).index("other")
             and active and Settings.enabled and Settings.required() and ENABLED and needed() and any([True])):
         goes("the second check", (done.returncode, ""))
 WAYS = {{"sample": scenario}}
@@ -944,6 +946,7 @@ if __name__ == "__main__": main()
             Path(tmp, "whole-way.py").write_text(source)
             for version, expected in (
                 (source, 0),
+                (source.replace("enabled = True\n    other = True", "other = True\n    enabled = True"), 1),
                 (source.replace("required.enabled = True", "required.enabled = False"), 1),
                 (source.replace('"enabled": True', '"enabled": 1'), 1),
                 (source.replace('"enabled": True, "other": 1', '"other": 1, "enabled": True'), 1),

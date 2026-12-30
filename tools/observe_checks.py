@@ -231,8 +231,8 @@ def same_policy(name, before, after, monitored, seen):
                    for left, right in zip(before.__bases__, after.__bases__)):
             return False
         metadata = {"__module__", "__doc__", "__dict__", "__weakref__", "__firstlineno__"}
-        fields = vars(before).keys() - metadata
-        return fields == vars(after).keys() - metadata and all(
+        fields = [key for key in vars(before) if key not in metadata]
+        return fields == [key for key in vars(after) if key not in metadata] and all(
             same_policy(name, vars(before)[key], vars(after)[key], monitored, seen)
             for key in fields)
     if type(before) in (staticmethod, classmethod):
