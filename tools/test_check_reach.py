@@ -2760,6 +2760,20 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
                 return {"tools": "\n".join([setup, check, guard] if reverse else [setup, guard, check])}
             self.assertFalse(gate.revised_groups(group("before"), group("after")))
 
+    def test_addition_cannot_bypass_an_existing_check(self):
+        import integration_gate as gate
+        added = 'mkdir -p tmp\nholds "added" test -d tmp\n'
+        for original in ('[[ -d tmp || -f required ]]', 'verify_all',
+                         'if [ ! -d tmp ]; then test -f required; fi',
+                         'holds "existing" test -d tmp'):
+            with self.subTest(original=original):
+                self.assertFalse(gate.revised_groups({"tools": original},
+                                                     {"tools": added + original}))
+        original = 'answer=before\nholds "answer" test "$answer" = before'
+        changed = original.replace("holds", added + "holds")
+        self.assertEqual(gate.revised_groups({"tools": original}, {"tools": changed}),
+                         {"tools": ["added"]})
+
     def test_changed_file_cannot_hide_a_later_check(self):
         import integration_gate as gate
 
