@@ -251,22 +251,35 @@ check_delivery_permissions
 
     def test_ios_example_uses_only_assigned_id(self):
         template = (SCRIPT.parent.parent / 'project/e2e.sh').read_text()
-        body = template.split('#     ios)\n', 1)[1].split('#       status=$?', 1)[0]
-        harness = '\n'.join(line[2:] for line in body.splitlines())
-        devices = [{'name': '{App} Tests', 'udid': key} for key in ('one', 'two')]
-        stubs = """xcrun() { echo "$DEVICES"; }
-xcodebuild() { while [ "$1" != -destination ]; do shift || exit 1; done; echo "$2"; }
+        harness = template.replace("ios_app=''", "ios_app=Demo", 1)
+        devices = [{"name": "Demo Tests", "udid": key} for key in ("one", "two")]
+        stubs = """
+python3() { shift 2; "$@"; }
+xcrun() {
+  case "$1" in
+    simctl) echo "$DEVICES" ;;
+    xcresulttool) echo '{"testNodes":[]}' ;;
+    *) exit 1 ;;
+  esac
+}
+xcodebuild() {
+  while [ "$1" != -destination ]; do shift || exit 1; done
+  echo "$2"
+}
 """
-        tools = tempfile.TemporaryDirectory()
-        self.addCleanup(tools.cleanup)
-        Path(tools.name, 'jq').symlink_to(shutil.which('jq'))
-        for key in ('one', 'two', 'missing', ''):
-            with self.subTest(key=key):
-                env = dict(PATH=tools.name, REPORTS='reports',
-                           DEVICES=json.dumps({'devices': {'runtime': devices}}), E2E_IOS_UDID=key)
-                run = sp.run(['/bin/bash', '-uc', stubs + harness], env=env, text=True, capture_output=True)
-                self.assertEqual(run.returncode, 75 if key in ('missing', '') else 0, run.stderr)
-                self.assertEqual(run.stdout.strip(), '' if key in ('missing', '') else f'id={key}')
+        with tempfile.TemporaryDirectory() as tmp:
+            for tool in ("jq", "mkdir", "grep"):
+                Path(tmp, tool).symlink_to(shutil.which(tool))
+            for key in ("one", "two", "missing", ""):
+                with self.subTest(key=key):
+                    env = dict(PATH=tmp, DEVICES=json.dumps({"devices": {"runtime": devices}}),
+                               E2E_IOS_UDID=key)
+                    run = sp.run(["/bin/bash", "-uc", stubs + harness, "e2e.sh", "ios", "reports"],
+                                 cwd=tmp, env=env, text=True, capture_output=True, timeout=10)
+                    assigned = key in ("one", "two")
+                    self.assertEqual(run.returncode, 0 if assigned else 75, run.stderr)
+                    # Both build and test use the same assigned destination.
+                    self.assertEqual(run.stdout.splitlines(), [f"id={key}"] * 2 if assigned else [])
 
     def test_only_unconfigured_ios_project_gets_upgrade_steps(self):
         with tempfile.TemporaryDirectory() as tmp:
