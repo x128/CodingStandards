@@ -285,7 +285,7 @@ done
 """)
             harness = root / 'e2e.sh'
             harness.write_text(template.replace("ios_app=''", "ios_app='Lab'", 1))
-            for key, available in [('one', devices), ('two', devices), ('missing', devices),
+            for key, available in [('one', devices), ('two', devices), ('missing', devices), ('', devices),
                                    ('one', devices * 2)]:
                 with self.subTest(key=key, count=len(available)):
                     for name in ('timers', 'destinations'):
@@ -293,14 +293,14 @@ done
                     env = dict(PATH=tmp, E2E_IOS_UDID=key,
                                DEVICES=json.dumps({'devices': {'runtime': available}}))
                     run = sp.run(['/bin/bash', harness, 'ios', 'reports'], cwd=root, env=env,
-                                 text=True, capture_output=True)
+                                 text=True, capture_output=True, timeout=10)
                     found = sum(d['udid'] == key for d in available) == 1
                     self.assertEqual(run.returncode, 0 if found else 75, run.stderr)
                     wanted = ['build-for-testing', f'id={key}', 'test-without-building', f'id={key}']
                     self.assertEqual((root / 'destinations').read_text().splitlines(),
                                      wanted if found else [])
                     self.assertEqual((root / 'timers').read_text().splitlines(),
-                                     [key] * (3 if found else 1))
+                                     [key or 'Lab Tests'] * (3 if found else 1))
 
     def test_only_unconfigured_ios_project_gets_upgrade_steps(self):
         with tempfile.TemporaryDirectory() as tmp:
