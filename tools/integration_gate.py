@@ -100,6 +100,10 @@ def revised_groups(old, new):
         changed = set()
         outputs = {}
         for one, two in zip(left, right):
+            # A change in setup can justify only the immediate observations
+            # of its output. Any other operation may replace the file.
+            if one == two and re.fullmatch(r' *grep -q [a-zA-Z0-9._-]+ "\$WORK/[a-zA-Z0-9._-]+"', one):
+                continue
             if one != two:
                 before = expectation(one)
                 after = expectation(two)
@@ -115,8 +119,9 @@ def revised_groups(old, new):
                 write = r' *echo "([^"$`\\]+)" >("\$WORK/[a-zA-Z0-9._-]+")'
                 fixture, replacement = re.fullmatch(write, one), re.fullmatch(write, two)
                 if fixture and replacement and fixture[2] == replacement[2]:
-                    outputs[fixture[2]] = (fixture[1], replacement[1])
+                    outputs = {fixture[2]: (fixture[1], replacement[1])}
                     continue
+            outputs.clear()
             first, last = assignment.fullmatch(one.strip()), assignment.fullmatch(two.strip())
             if first and last and first[1] == last[1]:
                 if one != two:
