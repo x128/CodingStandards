@@ -46,6 +46,52 @@ class Release(unittest.TestCase):
         child.terminate.assert_called_once()
         self.assertEqual(len(s.sp.run.call_args_list), 1)
 
+    def test_expiry_during_final_record_does_not_report_success(self):
+        s = self.s
+        record = s.home / "android.booted.test"
+        key = "emulator-5554"
+        child = s.sp.Popen.return_value
+        child.poll.return_value = None
+        s.android_launch = lambda _: {"tag": s.sp.Popen.call_args.args[0][-1].split("=")[1]}
+        original = s.save
+        def delayed(path, data):
+            original(path, data)
+            if "pending" not in data["proof"][key]:
+                s.time.time.return_value = 21
+        s.save = delayed
+        with self.assertRaises(s.LeaseEnded):
+            s.manual_boot("android", key, "Test", 20, None, record, dict(devices=[], proof={}),
+                          s.os.getppid(), lambda: s.require_current(20, None))
+        child.terminate.assert_called_once()
+        self.assertNotIn("emu", s.sp.run.call_args.args[0])
+
+    def test_holder_changes_during_last_android_identity_read(self):
+        s = self.s
+        record = s.home / "android.booted.test"
+        child = s.sp.Popen.return_value
+        child.poll.return_value = None
+        current = True
+        def identify(key):
+            nonlocal current
+            current = not record.exists() or "pending" in record.read_text()
+            return {"tag": s.sp.Popen.call_args.args[0][-1].split("=")[1]}
+        s.android_launch = identify
+        def verify():
+            if not current:
+                raise s.LeaseEnded("holder replaced")
+        with self.assertRaisesRegex(s.LeaseEnded, "holder replaced"):
+            s.manual_boot("android", "emulator-5554", "Test", 20, None, record,
+                          dict(devices=[], proof={}), s.os.getppid(), verify)
+        child.terminate.assert_called_once()
+        self.assertNotIn("emu", s.sp.run.call_args.args[0])
+
+    def test_foreign_only_reservation_is_not_a_successful_shutdown(self):
+        s = self.s
+        s.save(s.registry, {"other": dict(owner="/other", boot="identity", session="other")})
+        with self.assertRaises(ValueError):
+            s.manual("off", "ios", str(s.home / "ios.booted.test"), "", "", "off")
+        s.sp.run.assert_not_called()
+
     def mixed(self, mode):
         s = self.s
         a, b = "emulator-5554", "emulator-5556"
@@ -71,6 +117,15 @@ class Release(unittest.TestCase):
         self.assertEqual(s.sp.run.call_args.args[0], ["adb","-s",a,"emu","kill"])
 
     def test_targeted_and_manual(self):
+        self.check_both_launches(False)
+
+    def test_replaced_target_does_not_strand_a_verified_manual_launch(self):
+        self.check_both_launches(True)
+
+    def test_release_does_not_repeat_a_failed_targeted_shutdown(self):
+        self.check_both_launches(True, releasing=True)
+
+    def check_both_launches(self, restarted, releasing=False):
         s = self.s
         a, b = (f"00000000-0000-0000-0000-{x:012d}" for x in (1, 2))
         manual = s.home / "ios.booted.test"
@@ -85,11 +140,61 @@ class Release(unittest.TestCase):
         s.matches = Mock(return_value=True)
         s.ios_identity = lambda item: item[1]["lastBootedAt"]
         s.sim = Mock()
+        if releasing:
+            work = Path.cwd().stat()
+            s.os.environ["REVIEW_RELEASING_COPY"] = json.dumps(
+                s.checkout_identity() + [work.st_dev, work.st_ino])
+            s.targeted_command = Mock(side_effect=AssertionError("duplicate attempt"))
+            s.manual("off", "ios", str(manual), "", "", "off")
+            s.targeted_command.assert_not_called()
+            self.assertEqual(json.loads(s.registry.read_text())[b]["boot"], "second")
+            self.assertFalse(manual.exists())
+            self.assertEqual(s.sp.run.call_args.args[0], ["xcrun", "simctl", "shutdown", a])
+            return
+        if restarted:
+            s.inventory.return_value[b][1]["lastBootedAt"] = "new"
+            with self.assertRaisesRegex(ValueError, "not verified"):
+                s.manual("off", "ios", str(manual), "", "", "off")
+            s.sim.assert_not_called()
+            self.assertEqual(json.loads(s.registry.read_text())[b]["boot"], "second")
+            self.assertFalse(manual.exists())
+            self.assertEqual(s.sp.run.call_args.args[0], ["xcrun", "simctl", "shutdown", a])
+            return
         s.manual("off", "ios", str(manual), "", "", "off")
         self.assertEqual(s.sim.call_args.args, ("shutdown", b))
         self.assertEqual(s.sp.run.call_args.args[0], ["xcrun", "simctl", "shutdown", a])
         self.assertFalse(manual.exists())
         self.assertNotIn("boot", json.loads(s.registry.read_text())[b])
+
+    def test_old_manual_record_cannot_stop_a_separately_reserved_device(self):
+        s = self.s
+        record = s.home / "ios.booted.test"
+        data = dict(devices=["reserved", "verified"], proof={"reserved":1, "verified":2})
+        s.save(record, data)
+        s.shutdown = Mock()
+        with self.assertRaisesRegex(ValueError, "retry cleanup for reserved"):
+            s.stop_recorded("ios", record, data, None, None, reserved={"reserved"})
+        s.shutdown.assert_called_once_with("ios", "verified", 2, None, None, None)
+        self.assertEqual(json.loads(record.read_text())["devices"], ["reserved"])
+
+    def test_unreachable_reservation_reports_device_and_retry(self):
+        import io
+        from contextlib import redirect_stderr
+        s = self.s
+        key = "00000000-0000-0000-0000-000000000001"
+        entry = dict(owner=s.root, checkout=s.checkout_identity(), gate_token="same",
+                     session="mine", since=1, until=20, boot="first")
+        s.save(s.registry, {key: entry})
+        s.gate.mkdir()
+        s.save(s.gate / "holder", dict(token="same", kind="simulators", until=900))
+        s.inventory = Mock(side_effect=OSError("service unavailable"))
+        output = io.StringIO()
+        with redirect_stderr(output):
+            self.assertEqual(s.step("release", []), 1)
+        self.assertIn(key, output.getvalue())
+        self.assertIn("service unavailable", output.getvalue())
+        self.assertIn("retry", output.getvalue())
+        self.assertIn("retry", json.loads(s.registry.read_text())[key])
 
     def test_verified_restart_frees_slot_immediately(self):
         self.check_unverified_lease(True)
@@ -122,8 +227,13 @@ class Release(unittest.TestCase):
             item[1]["lastBootedAt"] = "new"
             self.assertEqual(s.step("release", []), 1)
         else:
+            marker = s.home / "ios.run.old"
+            marker.touch()
+            saved["run"] = marker.name
+            s.save(s.registry, {key:saved})
             s.time.time.return_value = 21
             self.assertEqual(s.step("watch", []), 3)
+            self.assertFalse(marker.exists())
         saved = json.loads(s.registry.read_text())[key]
         self.assertNotIn("owner", saved)
         self.assertEqual(saved["unresolved"]["boot"], entry["boot"])

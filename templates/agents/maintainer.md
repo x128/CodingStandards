@@ -79,9 +79,10 @@ the files and the commit message, and the commands only when asked.
   updates the pull request, and a review run on it. At `merge` a conflict with the base branch is
   the loop's: the `/next` session merges the base into the branch, never a rebase, then come
   `publish.sh`, a review run and `/qa` again; at `pr` the conflict goes to the user. A pull request
-  closed without a merge, which is a person's no, and a task that would stack on another's unmerged
-  commits go to the user: whether that work goes on is theirs. The same exit for the same reason
-  twice in a row is found out, as above.
+  closed without a merge, or work carrying undeclared task commits, goes to the user to decide
+  whether to continue. For declared dependencies follow `/next`. Merge into the project base only
+  after the predecessor lands. The same exit for the same reason twice in a row is found out, as
+  above.
 - At `pr` and `merge`, read what people write on the pull request with `pr-post.sh comments`, which
   shows comments on lines too, weigh each like a finding, and answer it with
   `pr-post.sh reply <id> <answer> <text-file>`. A person outranks the loop: what you answered

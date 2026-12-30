@@ -392,28 +392,32 @@ esac
 
 # Revoke a waiting take before synchronizing with any acquisition already in flight.
 if [ "$COMMAND" = release ]; then export REVIEW_RELEASING_COPY="$request_checkout"; fi
+refused=""
 returned_ios=no
 if [ "$COMMAND" = release ] && [[ " $PLATFORMS " = *" ios "* ]]; then
   if end_waiting_takes ios; then returned_ios=yes; fi
   if [ "$returned_ios" = yes ] || [ -f "$HOLD_PLACE/simulators.json" ]; then
     simulators release
-    case $? in 0) returned_ios=yes ;; 3) ;; *) exit 1 ;; esac
+    case $? in 0) returned_ios=yes ;; 3) ;; *) refused=yes ;; esac
   fi
 fi
 if [ "$E2E_LOCK" = off ]; then
   if [ "$COMMAND" = release ]; then
     for platform in $PLATFORMS; do
       if [ -n "$(booted_here "$platform")" ]; then
-        simulators manual off "$platform" "$(record_of "$platform" booted)" "" "" off || exit 1
+        simulators manual off "$platform" "$(record_of "$platform" booted)" "" "" off || refused=yes
       fi
     done
   fi
+  [ -z "$refused" ] || {
+    turn loop "release incomplete: check status and retry the affected devices"
+    exit 1
+  }
   echo "── E2E_LOCK=off in $CONF: each copy has devices of its own, and nothing is held"
   exit 0
 fi
 
 if [ "$COMMAND" = release ]; then
-  refused=""
   for platform in $PLATFORMS; do
     if [ "$platform" = ios ] && [ "$returned_ios" = yes ] &&
        ! hold_is_this_copys_check "$(hold_holder "$(lock_of ios)")"; then continue; fi

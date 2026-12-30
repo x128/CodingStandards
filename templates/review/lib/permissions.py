@@ -210,6 +210,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--install", action="store_true")
+    mode.add_argument("--update", action="store_true",
+                      help="update the profile without requiring revoked delivery grants")
     mode.add_argument("--refresh", nargs="?", const="HEAD", metavar="MERGED_COMMIT")
     args = parser.parse_args()
     levels = re.findall(r"^[ \t]*LANDING=([^#\n]*)", Path(".review/land.conf").read_text(), re.M)
@@ -217,8 +219,8 @@ def main():
         raise ValueError("only for LANDING=merge")
     hook = Path(subprocess.check_output(["git", "rev-parse", "--git-path", "hooks/pre-push"],
                                         text=True).strip())
-    data = load(SETTINGS, restore=args.install)
-    if args.install:
+    data = load(SETTINGS, restore=args.install or args.update)
+    if args.install or args.update:
         profiles = []
         for revision in ("HEAD", ""):
             saved = subprocess.run(["git", "show", f"{revision}:{SETTINGS}"], capture_output=True)
@@ -269,10 +271,16 @@ def main():
         write(backup, (PROJECT/GUARD.name).read_bytes(), 0o600)
         write(GUARD, (PROJECT/GUARD.name).read_bytes(), 0o644)
         write(SETTINGS, (json.dumps(data, ensure_ascii=False, indent=2)+"\n").encode(), 0o600)
-    issues = refresh(data, hook, args.refresh) if args.refresh else list(problems(data, hook))
+    if args.update and revoked:
+        # Only the standards update may finish with deliberate omissions.
+        # Ordinary setup and delivery continue to require the complete profile.
+        print("Delivery remains restricted. Kept revoked grants out of the profile: "
+              + ", ".join(sorted(revoked)))
+    issues = (refresh(data, hook, args.refresh) if args.refresh
+              else list(problems(data, hook, revoked if args.update else ())))
     if issues:
         print("\n".join(issues))
-        if args.install or args.refresh:
+        if args.install or args.update or args.refresh:
             print("Delivery incomplete. Preserve local restrictions. Repeating installation "
                   "will not restore a locally revoked grant.")
         else:

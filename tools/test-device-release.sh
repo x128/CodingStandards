@@ -55,3 +55,40 @@ test "$(cat stopped)" = emulator-5558
 rm offline-emulator-5556
 "$device" release android
 test "$(cat stopped)" = "$(printf 'emulator-5558\nemulator-5556')"
+# Simulate a failed release in one registry and verify the other calls still run.
+mkdir stub
+cp "$(dirname "$device")"/{device.sh,common.sh} stub/
+cat >stub/simulators.py <<'PY'
+import os, sys
+action = sys.argv[2]
+if action == "manual-owner":
+    print('{"session":"test-owner"}')
+    sys.exit(0)
+if action == "manual" and sys.argv[3] == "off":
+    action = sys.argv[4]
+with open("attempts", "a") as out:
+    print(action, file=out)
+sys.exit(int(os.environ.get("FAIL_AT") == action))
+PY
+printf 'E2E_LOCK=off\n' >.review/land.conf
+key="$(printf '%s' "$(git rev-parse --show-toplevel)" | cksum | cut -d ' ' -f 1)"
+for platform in android ios; do
+  jq -n --arg root "$(git rev-parse --show-toplevel)" \
+    '{root:$root,devices:["mine"],proof:{}}' >"holds/$platform.booted.$key"
+done
+echo '{}' >holds/simulators.json
+for failed in release android ios none; do
+  : >attempts
+  rc=0
+  FAIL_AT="$failed" stub/device.sh release ios android >result 2>&1 || rc=$?
+  test "$(cat attempts)" = "$(printf 'release\nandroid\nios')" || {
+    cat attempts result
+    exit 1
+  }
+  if [ "$failed" = none ]; then
+    test "$rc" = 0
+  else
+    test "$rc" = 1
+    grep -F 'release incomplete' result
+  fi
+done
