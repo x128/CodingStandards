@@ -447,13 +447,13 @@ def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
             else:
                 shared.append(part)
                 order.append(("shared", ast.dump(part)))
-        return functions, imports, shared, order
+        return functions, imports, shared, order, module
 
     old, new = split(previous), split(candidate)
     if not old or not new:
         return None
-    left, before, common, original = old
-    right, after, updated, current = new
+    left, before, common, original, prior_module = old
+    right, after, updated, current, new_module = new
     additions = {}
     if len(common) != len(updated):
         return None
@@ -487,10 +487,16 @@ def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
         if ast.dump(clean) != ast.dump(old_part):
             return None
         current[current.index(("shared", ast.dump(new_part)))] = ("shared", ast.dump(old_part))
-    if additions:
-        # A scenario count, alias or callback captured at import can affect
-        # unchanged tests too. Only the original dispatchers may read WAYS.
-        for node in [*updated, *right.values()]:
+    if not before <= after:
+        return None
+    existing = set(original)
+    if original != [entry for entry in current if entry[0] == "shared" or entry in existing]:
+        return None
+    changed = {k for k in right if k not in left or ast.dump(left[k]) != ast.dump(right[k])}
+    if additions or changed:
+        # Even an existing scenario may be called through a second name.
+        # Only the original dispatchers may read the callback dictionary.
+        for node in [*updated, *right.values(), *left.values()]:
             if not any(isinstance(n, ast.Name) and n.id == "WAYS" and isinstance(n.ctx, ast.Load)
                        for n in ast.walk(node)):
                 continue
@@ -498,12 +504,6 @@ def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
                     or node.name not in {"try_way", "try_all", "run_gate", "main"}
                     or node.name not in base or ast.dump(node) != ast.dump(base[node.name])):
                 return None
-    if not before <= after:
-        return None
-    existing = set(original)
-    if original != [entry for entry in current if entry[0] == "shared" or entry in existing]:
-        return None
-    changed = {k for k in right if k not in left or ast.dump(left[k]) != ast.dump(right[k])}
     added = after - before
     if added & (left.keys() | right.keys()) or (not changed and original != current):
         return None
@@ -681,13 +681,42 @@ def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
             (isinstance(n, ast.Name) and n.id in inputs) or
             (isinstance(n, ast.Attribute) and n.attr in methods) for n in ast.walk(stmt))]
 
+    def fixture_shape(module):
+        # Compare the entire module, including bindings and dispatch. Only
+        # literal bytes written to existing application paths may differ.
+        module = copy.deepcopy(module)
+        direct = {fn.__name__ for fn in ways.values()}
+        for definition in module.body:
+            if not isinstance(definition, ast.FunctionDef) or definition.name not in direct:
+                continue
+            for statement in definition.body:
+                if not isinstance(statement, ast.Expr):
+                    continue
+                call = statement.value
+                if (isinstance(call, ast.Call) and ast.unparse(call.func) == "world.put"
+                        and not call.keywords and len(call.args) == 2
+                        and all(isinstance(a, ast.Constant) and type(a.value) is str for a in call.args)
+                        and Path(call.args[0].value).parent == Path("src")
+                        and call.args[1].value.strip()):
+                    call.args[1].value = "private fixture data"
+        return ast.dump(module)
+
+    private_edits = None
+    def only_private_edits():
+        nonlocal private_edits
+        if private_edits is None:
+            trusted = fixture_shape(ast.parse(source))
+            private_edits = all(fixture_shape(module) == trusted for module in (prior_module, new_module))
+        return private_edits
+
     known = {stmt for name in scenarios if name in left and name in base
              and ast.dump(left[name]) == ast.dump(base[name]) for stmt in interactions(left[name])}
     for key in effects:
         if key in additions.values():
             if set(interactions(right[key])) - known:
                 return None
-        elif interactions(left.get(key)) != interactions(right.get(key)):
+        elif (interactions(left.get(key)) != interactions(right.get(key))
+              and not only_private_edits()):
             return None
         if any(isinstance(n, ast.Attribute) and n.attr in {"shell", "git", "step"}
                for fn in (left.get(key), right.get(key)) if fn for n in ast.walk(fn)):

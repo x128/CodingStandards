@@ -46,6 +46,72 @@ world.check_work = verify_work
 """
 
 
+class FixtureSelection(unittest.TestCase):
+    def plan(self, before, after):
+        with tempfile.TemporaryDirectory() as tmp:
+            old, new = Path(tmp, "old"), Path(tmp, "new")
+            old.write_text(before)
+            new.write_text(after)
+            return ways["changed_ways"](old, new, ways["WAYS"], sharing=True)
+
+    def revise(self, source, name, value='"revised\\n"'):
+        i = source.index("def " + name + "(world):")
+        j = source.index("\n\n", i)
+        old = source[i:j]
+        new = old.replace('"two\\n"', value, 1)
+        self.assertNotEqual(old, new)
+        return source[:i] + new + source[j:]
+
+    def test_only_affected_callbacks_repeat_for_private_data(self):
+        changed = self.revise(SOURCE, "red_gate")
+        self.assertEqual(self.plan(SOURCE, changed), ["stops: a red check"])
+        both = self.revise(changed, "failed_qa")
+        self.assertEqual(self.plan(SOURCE, both), ["stops: a red check", "stops: failed /qa"])
+        self.assertEqual(self.plan(both, SOURCE), ["stops: a red check", "stops: failed /qa"])
+
+    def test_alias_can_make_an_unedited_scenario_depend_on_a_changed_one(self):
+        old = SOURCE.replace("WITH_EVERY_FILE =", "registered = WAYS\nWITH_EVERY_FILE =").replace(
+            "def failed_qa(world):",
+            'def failed_qa(world):\n    registered["stops: a red check"](world)')
+        self.assertIsNone(self.plan(old, self.revise(old, "red_gate")))
+
+    def test_edit_must_keep_a_text_value(self):
+        self.assertIsNone(self.plan(SOURCE, self.revise(SOURCE, "red_gate", "None")))
+
+    def test_indirect_dispatch_and_rebound_writer_are_shared(self):
+        for old in (
+            SOURCE.replace("def check_workers()", "replay = try_way\n\ndef check_workers()").replace(
+                "def failed_qa(world):",
+                'def failed_qa(world):\n    replay(world.lib, world.root, "stops: a red check")'),
+            SOURCE.replace("def line_with(", """history = []
+original_write = write
+def traced(path, text):
+    history.append(text)
+    original_write(path, text)
+write = traced
+
+def line_with(""").replace("def failed_qa(world):",
+                           'def failed_qa(world):\n    assert "revised\\n" not in history')):
+            with self.subTest(alias="replay" in old):
+                self.assertIsNone(self.plan(old, self.revise(old, "red_gate")))
+
+    def test_edit_cannot_reclassify_another_operation(self):
+        edited = self.revise(SOURCE, "no_review")
+        for change in (edited.replace('"src/app.txt", "revised', '"../shared", "revised'),
+                       edited.replace('"revised\\n"', 'world.origin'),
+                       edited.replace('"revised\\n"', '""'),
+                       edited.replace('"revised\\n"', '"revised\\n", executable=True'),
+                       edited.replace('"revised\\n"', '"revised\\n"); world.shell("true"')):
+            self.assertIsNone(self.plan(SOURCE, change))
+
+    def test_a_shared_world_or_writer_cannot_borrow_the_fixture_rule(self):
+        for old in (SOURCE.replace("def no_review(world):", "def no_review(world):\n    world = other"),
+                    SOURCE.replace("def put(self, path, text, executable=False):",
+                                   "def put(self, path, text, executable=False):\n        print(text)"),
+                    SOURCE.replace("def write(path, text):", "def write(path, text):\n    print(text)")):
+            self.assertIsNone(self.plan(old, self.revise(old, "no_review")))
+
+
 class SiblingResults(unittest.TestCase):
     def test_only_standalone_unit_edits_can_share_project_probes(self):
         check = ways["only_unit_tests_changed"]
