@@ -673,6 +673,15 @@ WAYS = {"first": no_review, "second": failed_qa}
                 self.assertEqual(ways["run_candidate"](command, [name]), 1)
                 child.assert_called_once()
 
+    def test_optimized_baseline_cannot_report_success(self):
+        import subprocess
+        command = [sys.executable, "-B", "-O", "-c",
+                   "import runpy, sys; runpy.run_path(sys.argv[1])['try_way']('.', '.', 'invalid')",
+                   str(CHECK)]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=15)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requires Python assertions", result.stderr)
+
     def test_partial_command_enumeration_is_not_a_complete_check(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -2413,7 +2422,11 @@ if __name__ == "__main__": main()
                         '    goes("the landing", world.land())\n\nWAYS = {\n    "separate": extra,')
             checker.write_text(SOURCE.replace("def failed_qa(world):", "def failed_qa(world):\n    print(1)"))
             compare(set())
+            unit = candidate / "tools/test_check_reach.py"
+            unit.write_text(unit.read_text() + "\n# independent test edit\n")
+            compare(set())
             (candidate / "README.md").write_text("different notes")
+            compare(set())
             checker.write_text(SOURCE.replace("WAYS = {", addition))
             compare(set())
             for path in ("tools/test_check_reach.py", "standards/testing.md"):
@@ -2428,7 +2441,8 @@ if __name__ == "__main__": main()
                        "stops: not what was asked"}
             affected = {k for k in projects if faults[k][0] in changed}
             self.assertTrue(affected and affected < projects)
-            compare(affected)
+            compare(set())
+            self.assertTrue(affected <= batches[candidate])
             def disappeared(*args, **kwargs):
                 if kwargs.get("ignore_content"):
                     raise FileNotFoundError("project changed during the scan")

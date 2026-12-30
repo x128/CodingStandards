@@ -1249,6 +1249,8 @@ WITH_EVERY_FILE = ("an update after a task", "a second landing", "two tasks", "t
 
 
 def try_way(standards, folder, name):
+    if sys.flags.optimize:
+        raise RuntimeError("whole-way requires Python assertions. Remove -O and PYTHONOPTIMIZE.")
     if name in SHELL_PROBES or name in TEXT_PROBES:
         # The same source assertions run against clean and deliberately broken inputs.
         try:
@@ -2181,6 +2183,8 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
 
 
 def main():
+    if sys.flags.optimize:
+        raise RuntimeError("whole-way requires Python assertions. Remove -O and PYTHONOPTIMIZE.")
     parser = argparse.ArgumentParser(usage=__doc__.split("Usage: ")[1].split("Exit:")[0])
     parser.add_argument("--standards", default=os.path.dirname(HERE))
     parser.add_argument("--only", action="append")
