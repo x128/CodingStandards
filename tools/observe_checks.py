@@ -231,21 +231,17 @@ def same_policy(name, before, after, monitored, seen):
     """Inspect class state without invoking descriptors or user-defined equality."""
     if type(before) is not type(after):
         return False
-    if type(before) in (tuple, list, dict, type) or inspect.isfunction(before):
-        if not seen.matches(before, after):
-            return False
-        pair = (id(before), id(after))
-        if pair in seen:
-            return True
-        seen.add(pair)
-    if before is after:
+    # Any value can participate in an identity guard, even an immutable
+    # scalar. Record both directions before the object-identity fast path.
+    if not seen.matches(before, after):
+        return False
+    pair = (id(before), id(after))
+    if before is after or pair in seen:
         return True
+    seen.add(pair)
     if type(before) is type:
         if before.__qualname__ != after.__qualname__ or len(before.__bases__) != len(after.__bases__):
             return False
-        if (before, after) in seen:
-            return True
-        seen.add((before, after))
         if not all(same_policy(name, left, right, monitored, seen)
                    for left, right in zip(before.__bases__, after.__bases__)):
             return False
@@ -265,7 +261,9 @@ def same_policy(name, before, after, monitored, seen):
             return False
         check_scenario_inputs(name, before, after, monitored, seen)
         return True
-    if type(before) in (str, bytes, int, float, bool):
+    if type(before) is float:
+        return before.hex() == after.hex()
+    if type(before) in (str, bytes, int, bool):
         return before == after
     if type(before) in (tuple, list):
         return len(before) == len(after) and all(same_policy(name, a, b, monitored, seen)
@@ -299,8 +297,6 @@ def check_scenario_inputs(name, original, candidate, monitored=(), seen=None):
     for previous, current in ((old.globals, candidate.__globals__), (old.nonlocals, new.nonlocals)):
         for key, value in previous.items():
             other = current.get(key)
-            if key in current and other is value and type(value) not in (dict, list, tuple):
-                continue
             if inspect.isfunction(value):
                 if key not in current:
                     continue  # Missing calls are diagnosed by the required-step check.
