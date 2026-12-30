@@ -209,6 +209,49 @@ def verified_edits(reference, expanded, observed):
     return True
 
 
+def relocated_code(code):
+    """Compare nested helper bodies independently of earlier lines in the module."""
+    constants = tuple(relocated_code(item) if inspect.iscode(item) else item for item in code.co_consts)
+    return code.replace(co_firstlineno=1, co_consts=constants)
+
+
+def check_scenario_inputs(name, original, candidate, monitored=(), seen=None):
+    """Check data read at invocation, including module flags that guard assertions."""
+    if not inspect.isfunction(original) or not inspect.isfunction(candidate):
+        sys.exit(f"{name}: scenario is not a function")
+    if seen is None:
+        seen = set()
+    if (original, candidate) in seen:
+        return
+    seen.add((original, candidate))
+    old = inspect.getclosurevars(original)
+    new = inspect.getclosurevars(candidate)
+    for key, value in old.builtins.items():
+        if candidate.__globals__.get(key, candidate.__builtins__.get(key)) is not value:
+            sys.exit(f"{name}: builtin {key} replaced")
+    for previous, current in ((old.globals, candidate.__globals__), (old.nonlocals, new.nonlocals)):
+        for key, value in previous.items():
+            other = current.get(key)
+            if key in current and other is value:
+                continue
+            if inspect.isfunction(value):
+                if key not in current:
+                    continue  # Missing calls are diagnosed by the required-step check.
+                # Instrumented helpers are checked when invoked. Other functions
+                # can silently disable a conditional assertion by changing a guard.
+                if key in monitored and other is monitored[key]:
+                    continue
+                if (inspect.isfunction(other) and relocated_code(value.__code__) == relocated_code(other.__code__)
+                        and value.__defaults__ == other.__defaults__
+                        and value.__kwdefaults__ == other.__kwdefaults__):
+                    check_scenario_inputs(name, value, other, monitored, seen)
+                    continue
+            if inspect.isclass(value) and inspect.isclass(other) and value.__qualname__ == other.__qualname__:
+                continue
+            if key not in current or type(other) is not type(value) or other != value:
+                sys.exit(f"{name}: scenario input {key} changed")
+
+
 def scenario_arguments(callback, *args, **kwargs):
     """The runner supplies the fixture. All other arguments must match the base call."""
     bound = inspect.signature(callback, follow_wrapped=False).bind(*args, **kwargs)
@@ -736,6 +779,8 @@ def observe(script, arguments, receipt):
                 return expanded
         sys.exit(f"{name}: required setup or checks missing or skipped")
 
+    monitored = {}
+
     def checked_helper(key, check):
         line = base[key].__code__.co_firstlineno
         steps = required[line]
@@ -743,6 +788,7 @@ def observe(script, arguments, receipt):
         def verify(*args, **kwargs):
             if not getattr(expected, "active", False):
                 return check(*args, **kwargs)
+            check_scenario_inputs(key, base[key], check, monitored)
             prior = expected.asserted.copy()
             result = synchronous_result(key, check(*args, **kwargs))
             if steps - (expected.asserted - prior):
@@ -866,6 +912,10 @@ def observe(script, arguments, receipt):
         reference = retained.get(name, name)
         def run(*args, **kwargs):
             original = None if name in revised else base["WAYS"].get(reference)
+            if reference in base["WITH_EVERY_FILE"]:
+                world = args[0] if args else None
+                if world is None or getattr(expected, "world", None) is not world:
+                    sys.exit(f"{name}: file preparation missing")
             if original:
                 # The same code can read a changed global default or be called
                 # with an explicit override. Check both source and project ways.
@@ -889,13 +939,12 @@ def observe(script, arguments, receipt):
                 if bindings(original) != bindings(fn):
                     sys.exit(f"{name}: scenario parameters changed")
             if reference in base["WITH_EVERY_FILE"]:
-                world = args[0]
-                if world is None or getattr(expected, "world", None) is not world:
-                    sys.exit(f"{name}: file preparation missing")
                 required_files = base["every_file"](world)
                 if Counter(required_files) - Counter(expected.files):
                     raise RuntimeError(f"{name}: missing file cases")
                 verify_file_changes(base, world, required_files, world.tree())
+            if original:
+                check_scenario_inputs(name, original, fn, monitored)
             if name == "files":
                 # Once the full list has failed, let the runner isolate the failing paths.
                 if getattr(expected, "bisecting", False):
@@ -1035,15 +1084,15 @@ def observe(script, arguments, receipt):
                             for item in definition.body)):
                 module[key] = record_setup(fn, definition)
         for key in calls.intersection(module):
-            module[key] = checked_helper(key, module[key])
+            monitored[key] = module[key] = checked_helper(key, module[key])
         for key in ("goes", "stopped"):
             if key in module:
-                module[key] = assertion(key, module[key])
+                monitored[key] = module[key] = assertion(key, module[key])
         if selected:
             original = module["try_all"]
             def subset(standards, only, quick):
                 return original(standards, selected, quick)
-            module["try_all"] = subset
+            monitored["try_all"] = module["try_all"] = subset
         registry = dict(module["WAYS"])
         for name, previous in module.get("REVISED_WAYS", {}).items():
             if previous in base["WAYS"]:
@@ -1072,14 +1121,14 @@ def observe(script, arguments, receipt):
         module["WAYS"] = registry
         module["WAYS"] = {name: observed(name, fn) for name, fn in module["WAYS"].items()}
         if "accepts_option" in module:
-            module["accepts_option"] = verify_options(module["accepts_option"])
+            monitored["accepts_option"] = module["accepts_option"] = verify_options(module["accepts_option"])
         if "command_spans" in module:
-            module["command_spans"] = track_commands(module["command_spans"])
+            monitored["command_spans"] = module["command_spans"] = track_commands(module["command_spans"])
         if "every_file" in module:
-            module["every_file"] = track(module["every_file"])
+            monitored["every_file"] = module["every_file"] = track(module["every_file"])
         if "files_way" in module:
-            module["files_way"] = track_execution(module["files_way"])
-        module["halved"] = observed("files", module["halved"])
+            monitored["files_way"] = module["files_way"] = track_execution(module["files_way"])
+        monitored["halved"] = module["halved"] = observed("files", module["halved"])
 
     # Observe startup only. The candidate runs its normal CLI, including its entry point.
     code = 0
