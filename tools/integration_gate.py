@@ -739,7 +739,10 @@ def run_gate(change, result, progress, fault_cache, full, history, failures, dia
                                  (all(path.is_dir() for path in skills) and
                                   snapshot_key(skills[:1]) == snapshot_key(skills[1:])))
                             and snapshot_key(libraries[:1]) == snapshot_key(libraries[1:]))
-        local_edit = (repeat and share_probes and not failed and not absent_ways
+        # A failed local callback still needs separate controls below.
+        # It does not change inputs for callbacks outside the repeat set.
+        local_edit = (repeat and share_probes and failed.issubset(repeat) and not absent_ways
+                      and not diagnostics and not inventory_unknown
                       and only_unit_tests_changed(here, change, scenario_file=original.relative_to(here)))
         # Equal installed files permit a shared clean control. Only a
         # proven local checker edit can also share the injected faults.
