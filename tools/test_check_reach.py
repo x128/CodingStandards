@@ -2078,6 +2078,15 @@ if __name__ == "__main__": main()
             faults = runpy.run_path(str(CHECK.with_name("faults.py")))["FAULTS"]
             projects = {k for k, f in faults.items() if f[0] not in ways["SOURCE_PROBES"]}
             self.assertTrue(projects)
+            hook = candidate / ".githooks/post-checkout"
+            original = hook.read_bytes()
+            hook.write_bytes(original + b"exit 1\n")
+            self.assertEqual(compare(), projects)
+            hook.write_bytes(original)
+            attributes = candidate / ".gitattributes"
+            attributes.write_text("update.sh text eol=crlf\n")
+            self.assertEqual(compare(), projects)
+            attributes.unlink()
             skill = candidate / ".agents/skills/temporary/SKILL.md"
             skill.parent.mkdir()
             skill.write_text("New installed skill")
@@ -2760,7 +2769,11 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
             self.assertFalse(lost(check, check + 'says "new" yes\n'))
             self.assertFalse(lost(check, '# comment\n' + check.rstrip() + ' # note\n'))
             other = 'says "new" yes\n'
-            self.assertFalse(lost(check, 'mkdir -p tmp\n' + check + other))
+            quoted = 'holds "condition" test "$value" "=" "yes"\n'
+            self.assertTrue(lost(quoted, quoted.replace('" "', '""')))
+            guarded = 'if [ ! -d tmp ]; then\n' + check + 'fi\n'
+            self.assertTrue(lost(guarded, 'mkdir -p tmp\n' + guarded + other))
+            self.assertTrue(lost(check, 'mkdir -p tmp\n' + check + other))
             self.assertTrue(lost(check + other, other + check))
             self.assertIn("same name", lost(check, check.replace('"$file"', "'$file'")))
             wrapper = 'ship() {\n check "$1" 0 "ok" $? "$log"\n}\n'
@@ -3586,6 +3599,20 @@ class Resume(unittest.TestCase):
                 self.assertEqual(calls[-1], (args + ["--only", "bad"], ["bad"]))
                 self.assertFalse(controls(*request, set()))
             self.assertEqual(len(calls), 4)
+
+    def test_unknown_coverage_retries_the_original_command(self):
+        controls = ways["failed_controls"]
+        calls = []
+        def run(command, names, passed_controls, **options):
+            calls.append((command, list(names)))
+            passed_controls.add("a")
+            return int(len(calls) == 1)
+        with tempfile.TemporaryDirectory() as work, patch.dict(controls.__globals__, run_candidate=run):
+            cmd = ["python", "checker", "--standards", "."]
+            args = work, "candidate checker", cmd, ["a", "b"]
+            self.assertTrue(controls(*args, allow_subset=False))
+            self.assertFalse(controls(*args, allow_subset=False))
+            self.assertEqual(calls, [(cmd, ["a", "b"])] * 2)
 
     def test_interrupted_child_retains_finished_controls_but_never_a_full_verdict(self):
         import json
