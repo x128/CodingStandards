@@ -219,6 +219,10 @@ def preserves_steps(before, after):
     if not isinstance(after, ast.FunctionDef) or any(map(suspends, after.body)):
         return False
 
+    # Identical statements may execute different branches when a parameter
+    # changes its default, position or binding.
+    if ast.dump(before.args) != ast.dump(after.args):
+        return False
 
     # A fixture already present can make a check pass without its setup.
     # Match each original statement once, in order, allowing extra checks.
