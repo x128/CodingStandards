@@ -1867,21 +1867,81 @@ def same(one, other, name):
                 and first.read() == two.read())
 
 
+def literal_lines(source):
+    """Preserve physical input where a blank or comment can be shell data.
+
+    Never use a document delimiter to skip the ordinary inventory. For a
+    multiline token, shlex consumes as many lines as needed in one pass.
+    """
+    lines = iter(source.split("\n"))
+    for line in lines:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if "<<" in line and "<<<" not in line:
+            match = re.search(r"<<(-?) *([\x22\x27]?)([A-Za-z_0-9]+)\2(?:\s|$)", line)
+            yield line
+            for body in lines:
+                yield body
+                if match and (body.lstrip("\t") if match[1] else body) == match[3]:
+                    break
+            continue
+        try:
+            shlex.split(line)
+        except ValueError:
+            if line.endswith(chr(92)) and "#" not in line and line[:-1].endswith((" ", "\t")):
+                try:
+                    shlex.split(line[:-1])
+                    continue
+                except ValueError:
+                    pass
+            yield line
+            # Keep quote state without reparsing the accumulated body.
+            lexer = shlex.shlex(line, posix=True)
+            lexer.commenters = ""
+            try:
+                list(lexer)
+            except ValueError:
+                pass
+            for body in lines:
+                yield body
+                if lexer.state not in ("'", '"'):
+                    break
+                lexer = shlex.shlex(lexer.state + body, posix=True)
+                lexer.commenters = ""
+                try:
+                    list(lexer)
+                    break
+                except ValueError:
+                    continue
+
+
 def cases_of(standards):
     """Report changed checks for review. Only the worker can certify execution."""
     source = Path(standards, "templates/review/lib/selftest.sh").read_bytes().decode("utf-8")
     helpers = {"check", "holds", "says", "never_says", "land", "review"}
     helpers.update(re.findall(r"^ *([\w-]+)\s*\(\)\s*\{", source, re.M))
-    cases = {}
+    cases = {("multiline shell source",): [(None, ("<literal>", line))
+                                             for line in literal_lines(source)]}
     section = "selftest"
-    # In Bash a backslash in a comment cannot consume the next command.
-    # Join only unambiguous continuations. Preserve other physical lines.
+    # A continuation inside a string or a here-document can change
+    # execution. Only fold a complete shell prefix at a word boundary,
+    # outside documents. Keep even a blank next line when uncertain.
     pending = ""
+    continued = False
     for physical in source.split("\n"):
         raw, pending = pending + physical, ""
-        if raw.endswith(chr(92)) and "#" not in raw and not raw.endswith(chr(92) * 2):
-            pending = raw[:-1]
-            continue
+        if continued:
+            cases.setdefault((section,), []).append((None, ("<continued>", physical)))
+        continued = raw.endswith(chr(92))
+        if continued and raw[:-1].endswith((" ", "\t")) and "#" not in raw and "<<" not in source:
+            try:
+                shlex.split(raw[:-1])
+            except ValueError:
+                pass
+            else:
+                pending = raw[:-1]
+                continued = False
+                continue
         line = raw.strip(" \t")
         if raw.startswith(("# suite:", "# part:")):
             section = line[2:]
