@@ -117,6 +117,48 @@ else:
 """
 
 
+class AndroidTransfer(unittest.TestCase):
+    def test_release_during_extension(self):
+        script = r"""
+source "$1/common.sh"
+HOLD_PLACE=$PWD
+HOLD_PROCESS_START=test
+manual_owner() { echo '{"checkout":"a","session":"b"}'; }
+mv() {
+  if [[ "$race" == late && "$2" == */holder ]]; then
+    rm -rf android.lock
+    return 1
+  fi
+  command mv "$@"
+}
+sleep() { :; }
+hold_take android first agent 60 0 || exit 9
+mkdir() {
+  if [[ "$1" == *.taking ]]; then
+    case "$race" in
+      released) rm android.lock/holder && rmdir android.lock ;;
+      replaced) jq '.session="other" | .who="third"' android.lock/holder >new && mv new android.lock/holder ;;
+      busy) command mkdir "$1" ;;
+      denied) return 1 ;;
+    esac
+  fi
+  command mkdir "$@"
+}
+race=$2
+code=0
+hold_take android second agent 60 1 || code=$?
+echo "$code $HOLD_WAITED $(jq -r .who android.lock/holder)"
+"""
+        for race, expected in (("released", "0 1 second"), ("busy", "75 1 first"),
+                               ("late", "0 1 second"), ("replaced", "75 1 third"),
+                               ("denied", "1 0 first"), ("none", "0 0 first")):
+            with self.subTest(race=race), tempfile.TemporaryDirectory() as tmp:
+                result = sp.run(["bash", "-c", script, "transfer", str(SCRIPT.parent), race],
+                                cwd=tmp, text=True, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), expected, result.stderr)
+
+
 class SlotSetup(unittest.TestCase):
     def test_update_after_delivery_hook_removal_preserves_revocations(self):
         import runpy
