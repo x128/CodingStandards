@@ -116,8 +116,11 @@ def revised_groups(old, new):
                     # Only a matching change to the fixture can justify
                     # a new expected output. Absence has no such witness.
                     source = (before[2] or "").split()
-                    if (before[0] == "never_says" or not source or
-                            outputs.get(source[-1]) != (before[3], after[3])):
+                    if before[0] == "check":
+                        if not source or source.pop(0) not in ("$?", '"$?"'):
+                            return {}
+                    if (before[0] == "never_says" or len(source) != 1 or
+                            outputs.get(source[0]) != (before[3], after[3])):
                         return {}
                     names.append(before[1])
                     continue
@@ -126,7 +129,11 @@ def revised_groups(old, new):
                 if fixture and replacement and fixture[2] == replacement[2]:
                     outputs = {fixture[2]: (fixture[1], replacement[1])}
                     continue
-            outputs.clear()
+            # Once the log changes, a later command may skip a check
+            # without changing its trace. Only the literal reads above
+            # are known to exercise the same operations on both files.
+            if outputs and (one.strip() or two.strip()):
+                return {}
             first, last = assignment.fullmatch(one.strip()), assignment.fullmatch(two.strip())
             if first and last and first[1] == last[1]:
                 if one != two:
