@@ -519,6 +519,13 @@ def isolated_runner(root):
     return True
 
 
+def control_diagnostics(rejected, confirmed, description):
+    if rejected & confirmed:
+        yield description + " (confirmed failures): " + ", ".join(sorted(rejected & confirmed))
+    if rejected - confirmed:
+        yield description + " (unfinished checks): " + ", ".join(sorted(rejected - confirmed))
+
+
 def run_gate(change, result, progress, fault_cache, full, history, failures, diagnostics, against, errors, *,
         HERE, USER_ASKS, ACTS, NAMES, WAYS, SHELL_PROBES, SOURCE_PROBES, TEXT_PROBES, announce,
         asks_of_user, cases_of, changed_ways, check_workers, failed_controls, fault_key, load,
@@ -574,12 +581,15 @@ def run_gate(change, result, progress, fault_cache, full, history, failures, dia
             progress.mkdir(parents=True, exist_ok=True)
         else:
             progress = progress_for(progress, (here, change), result)
-        if history is None and fault_cache:
-            history = Path(fault_cache) / "retries" / (inputs or snapshot_key([here, change]))
     except Exception as error:
         diagnostics.append(f"fixture snapshot unavailable: {type(error).__name__}: {error}")
         inventory_unknown = True
         progress = fault_cache = None
+    if history is None and fault_cache:
+        try:
+            history = Path(fault_cache) / "retries" / (inputs or snapshot_key([here, change]))
+        except Exception as error:
+            announce(f"Retry order unavailable: {type(error).__name__}: {error}", diagnostic=True)
     its_check = os.path.join(change, "tools/whole-way.py")
     announce("── the ways, by the check as it was", flush=True)
     mode = SimpleNamespace(quick=False, full=full, errors=errors)
@@ -646,8 +656,7 @@ def run_gate(change, result, progress, fault_cache, full, history, failures, dia
         confirmed.update(inherited)
         failed = failed_controls(progress, "candidate checker", command, expected, confirmed, history,
                                  bool(repeat))
-        if failed:
-            against.append("the changed check does not pass its own standards: " + ", ".join(sorted(failed)))
+        against.extend(control_diagnostics(failed, confirmed, "candidate project checks"))
         failed |= inherited
     def inventory(directory, label, phase):
         try:
@@ -812,12 +821,11 @@ def run_gate(change, result, progress, fault_cache, full, history, failures, dia
             command = [sys.executable, its_check, "--standards", here]
             for name in controls:
                 command.extend(["--only", name])
+            base_confirmed = set()
             blocked = failed_controls(progress, "base faults clean", command, controls,
-                                      set(), history)
+                                      base_confirmed, history)
             base_controls.update(set(controls) - set(blocked))
-            if blocked:
-                against.append("the changed check rejects the original project: "
-                               + ", ".join(sorted(blocked)))
+            against.extend(control_diagnostics(blocked, base_confirmed, "original project checks"))
         # The original failure is already reported. A mutation cannot
         # establish a verdict when that scenario fails without it.
         reusable = common if share_probes and repeat is not None else set()

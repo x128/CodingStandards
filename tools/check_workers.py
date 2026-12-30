@@ -5,6 +5,7 @@ import os
 import re
 from pathlib import Path
 import time
+import tempfile
 
 
 def capacity():
@@ -28,32 +29,32 @@ def acquire(handle):
 
 @contextmanager
 def waiting(queue, stop):
-    """Register in order. Release the registration lock before waiting for a slot."""
+    """Publish only locked tickets. Registration never holds up a different caller."""
     queue.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if stop is not None and stop.is_set():
+        yield None
+        return
+    # Keep the old registration lock only for optional cleanup. An older
+    # caller may still be between creating its ticket and locking it.
     with (queue / "register").open("a") as register:
-        while not acquire(register):
-            if stop is not None and stop.is_set():
-                yield None
-                return
-            pause(stop, 0.01)
-        # Reap abandoned requests even across a reboot, when the monotonic
-        # clock starts over. No new request is visible without this lock.
-        for ticket in queue.glob("*.wait"):
-            try:
-                with ticket.open() as handle:
-                    if acquire(handle):
-                        ticket.unlink(missing_ok=True)
-            except FileNotFoundError:
-                continue
-        name = f"{time.monotonic_ns():020d}-{os.getpid()}.wait"
-        path = queue / name
-        with path.open("x") as request:
-            try:
-                fcntl.flock(request, fcntl.LOCK_EX)
-                fcntl.flock(register, fcntl.LOCK_UN)
-                yield path
-            finally:
-                path.unlink(missing_ok=True)
+        if acquire(register):
+            for ticket in queue.glob("*.wait"):
+                try:
+                    with ticket.open() as handle:
+                        if acquire(handle):
+                            ticket.unlink(missing_ok=True)
+                except FileNotFoundError:
+                    continue
+    with tempfile.NamedTemporaryFile(dir=queue, prefix=".joining-", delete=False) as request:
+        staging = Path(request.name)
+        path = None
+        try:
+            fcntl.flock(request, fcntl.LOCK_EX)
+            name = f"{time.monotonic_ns():020d}-{os.getpid()}-{staging.name}.wait"
+            path = staging.rename(queue / name)
+            yield path
+        finally:
+            (path or staging).unlink(missing_ok=True)
 
 
 # A waiter may be stopped while it still holds its ticket lock. Reserve
