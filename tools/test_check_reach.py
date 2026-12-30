@@ -922,6 +922,7 @@ SHELL_PROBES = TEXT_PROBES = WITH_EVERY_FILE = set()
 def goes(step, result): assert result[0] == 0
 ACTIVE = True
 ENABLED = True
+INNER = True
 FIRST = []
 SECOND = FIRST
 NUMBER = 1000
@@ -941,7 +942,9 @@ def needed(): return True
 def scenario(world, *, active=ACTIVE):
     done = subprocess.run([{str(step)!r}])
     goes("the step", (done.returncode, ""))
-    if (Settings.required.enabled and POLICY["enabled"] is True and next(iter(POLICY)) == "enabled"
+    local_number = 1000
+    if (any(INNER for _ in (1,)) and NUMBER is local_number
+            and Settings.required.enabled and POLICY["enabled"] is True and next(iter(POLICY)) == "enabled"
             and Policy.__doc__ == "enabled" and FIRST is SECOND
             and NUMBER is SAME_NUMBER and BLOB is SAME_BLOB
             and list(vars(Policy)).index("enabled") < list(vars(Policy)).index("other")
@@ -958,6 +961,8 @@ if __name__ == "__main__": main()
                 (source.replace("enabled = True\n    other = True", "other = True\n    enabled = True"), 1),
                 (source.replace("SAME_NUMBER = NUMBER", "SAME_NUMBER = int(str(NUMBER))"), 1),
                 (source.replace("SAME_BLOB = BLOB", "SAME_BLOB = bytes(bytearray(BLOB))"), 1),
+                (source.replace("INNER = True", "INNER = False"), 1),
+                (source.replace("NUMBER = 1000", "NUMBER = int('1000')"), 1),
                 (source.replace("SECOND = FIRST", "SECOND = []"), 1),
                 (source.replace('    "enabled"', '    "disabled"'), 1),
                 (source.replace("required.enabled = True", "required.enabled = False"), 1),
