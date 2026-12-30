@@ -86,6 +86,13 @@ def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
             if isinstance(part, ast.FunctionDef) and part.name == "run_gate":
                 continue
             exempt = set()
+            # The installed fixture excludes the external driver. A candidate
+            # must retain this exact function to claim the same project.
+            if isinstance(part, ast.FunctionDef) and part.name == "project_ignores":
+                if part.name not in base or ast.dump(part) != ast.dump(base[part.name]):
+                    return None
+                exempt.update(node for node in ast.walk(part)
+                              if isinstance(node, ast.Constant) and node.value == "whole-way.py")
             if isinstance(part, ast.FunctionDef) and part.name == "prove":
                 for arg, value in zip(reversed(part.args.args), reversed(part.args.defaults)):
                     if arg.arg == "check" and ast.dump(value) == ast.dump(
@@ -364,7 +371,9 @@ def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
         # A diagnostic can name the exception class without passing the
         # class object to another function or inspecting the checker.
         labels = {node for fn in module.body if isinstance(fn, ast.FunctionDef)
-                  and fn.name == "report_exception" for node in ast.walk(fn)
+                  and fn.name in {"report_exception", "prove", "gate"}
+                  for field in ast.walk(fn) if isinstance(field, ast.FormattedValue)
+                  for node in (field.value,)
                   if isinstance(node, ast.Attribute) and node.attr == "__name__"
                   and isinstance(node.value, ast.Call) and len(node.value.args) == 1
                   and getattr(node.value.args[0], "id", None) == "error"
@@ -567,8 +576,16 @@ def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
         return [label for label, name in callbacks.items() if name in readers] or None
 
     def fixture_shape(module):
-        # Compare the entire module, including bindings and dispatch. Only
-        # literal bytes written to existing application paths may differ.
+        # Keep the installed call graph, destinations, operations and assertions
+        # exact. Only private data inside existing fixture calls may differ.
+        def data_literal(node):
+            return isinstance(node, ast.Constant) and type(node.value) is str and node.value.strip()
+
+        def document(name):
+            path = Path(name)
+            return (not path.is_absolute() and (path.parent == Path("src") or path.suffix in {".txt", ".md"})
+                    and all(not part.startswith(".") for part in path.parts))
+
         module = copy.deepcopy(module)
         direct = {fn.__name__ for fn in ways.values()}
         for definition in module.body:
@@ -578,12 +595,25 @@ def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
                 if not isinstance(statement, ast.Expr):
                     continue
                 call = statement.value
-                if (isinstance(call, ast.Call) and ast.unparse(call.func) == "world.put"
-                        and not call.keywords and len(call.args) == 2
-                        and all(isinstance(a, ast.Constant) and type(a.value) is str for a in call.args)
-                        and Path(call.args[0].value).parent == Path("src")
-                        and call.args[1].value.strip()):
+                if not isinstance(call, ast.Call):
+                    continue
+                method = ast.unparse(call.func)
+                if method == "world.settings" and not call.args:
+                    for setting in call.keywords:
+                        if (setting.arg and data_literal(setting.value)
+                                and re.fullmatch("[0-9]+", setting.value.value)):
+                            setting.value.value = "0"
+                if call.keywords:
+                    continue
+                if (method == "world.put" and len(call.args) == 2
+                        and all(map(data_literal, call.args)) and document(call.args[0].value)):
                     call.args[1].value = "private fixture data"
+                if method == "world.qa" and len(call.args) == 1 and isinstance(call.args[0], ast.List):
+                    for case in call.args[0].elts:
+                        if isinstance(case, ast.Dict):
+                            for key, value in zip(case.keys, case.values):
+                                if data_literal(key) and key.value == "what" and data_literal(value):
+                                    value.value = "private failure description"
         return ast.dump(module)
 
     if additions or changed:

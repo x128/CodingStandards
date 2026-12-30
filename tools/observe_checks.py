@@ -142,6 +142,19 @@ def settings_effect(before, data, edit):
                for key, value in zip(keys, values))
 
 
+def data_file(name):
+    path = Path(name)
+    return (not path.is_absolute() and (path.parent == Path("src") or path.suffix in {".txt", ".md"})
+            and all(not part.startswith(".") for part in path.parts))
+
+
+def qa_edit(items):
+    if (type(items) is list and items and all(type(item) is dict
+            and set(item) == {"case", "what"}
+            and all(type(value) is str and value.strip() for value in item.values()) for item in items)):
+        return ("qa", tuple(item["case"] for item in items)), tuple(item["what"] for item in items)
+
+
 def application_edits(definition):
     # Only direct literal edits to application files can vary. Match the
     # writes in order, even when several operations edit the same file.
@@ -158,8 +171,16 @@ def application_edits(definition):
                 and len(call.args) == 2 and all(isinstance(arg, ast.Constant)
                 and type(arg.value) is str for arg in call.args)):
             path, text = (arg.value for arg in call.args)
-            if Path(path).parent == Path("src") and text.strip():
+            if data_file(path) and text.strip():
                 yield index, path, text.encode()
+        if ast.unparse(call.func) == "world.qa" and not call.keywords and len(call.args) == 1:
+            raw = call.args[0]
+            if (isinstance(raw, ast.List) and all(isinstance(item, ast.Dict)
+                    and len(item.keys) == 2 and all(isinstance(n, ast.Constant)
+                    for n in item.keys + item.values) for item in raw.elts)):
+                edit = qa_edit(ast.literal_eval(raw))
+                if edit:
+                    yield index, *edit
 
 
 def verified_edits(reference, expanded, observed):
@@ -625,7 +646,7 @@ def observe(script, arguments, receipt):
 
         def write(*args, **kwargs):
             if (len(args) != 2 or kwargs or not all(type(a) is str for a in args)
-                    or Path(args[0]).parent != Path("src")):
+                    or not data_file(args[0])):
                 return put(*args, **kwargs)
             path = Path(world.project).resolve() / args[0]
             before = path.read_bytes() if path.resolve() == path and path.is_file() else None
@@ -637,6 +658,30 @@ def observe(script, arguments, receipt):
                 expected.pending[path] = data, (args[0], data, sys._getframe(1).f_lineno, before != data)
             return result
         checks.enter_context(patch.object(world, "put", write))
+
+        qa = getattr(world, "qa", None)
+        if callable(qa):
+            def report(*args, **kwargs):
+                edit = qa_edit(args[0]) if len(args) == 1 and not kwargs else None
+                if not edit:
+                    return qa(*args, **kwargs)
+                folder = Path(world.project).resolve() / ".review/runs"
+                old = {path: path.read_bytes() for path in folder.glob("qa-*/qa.json")
+                       if path.resolve() == path and path.is_file()}
+                result = qa(*args)
+                created = {path for path in folder.glob("qa-*/qa.json")
+                           if path.resolve() == path and path.is_file()
+                           and old.get(path) != path.read_bytes()}
+                if len(created) == 1:
+                    path = created.pop()
+                    if path.is_file() and path.resolve() == path:
+                        data = path.read_bytes()
+                        record = json.loads(data)
+                        if (qa_edit(record.get("failures")) == edit
+                                and record.get("counts", {}).get("fail") == len(edit[1])):
+                            expected.pending[path] = data, (*edit, sys._getframe(1).f_lineno, True)
+                return result
+            checks.enter_context(patch.object(world, "qa", report))
 
         settings = getattr(world, "settings", None)
         if not callable(settings):

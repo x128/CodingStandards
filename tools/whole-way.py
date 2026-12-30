@@ -71,6 +71,18 @@ class Broken(Exception):
     """A way that did not go as it must."""
 
 
+def project_ignores(source):
+    """The executable is supplied separately. Keep every installed file,
+    including names and modes of other tools, in the project history."""
+    tools = Path(source) / "tools"
+    def ignore(folder, names):
+        removed = {".git", "__pycache__"}
+        if Path(folder) == tools:
+            removed.add("whole-way.py")
+        return removed
+    return ignore
+
+
 class Snapshot:
     """One immutable input per try_all. Only the completed bare history is copied to workers."""
 
@@ -166,7 +178,7 @@ class World:
         """Two revisions: each template has one line less in the first, so an update carries all."""
         author, origin = os.path.join(root, "author"), os.path.join(root, "s.git")
         shutil.copytree(standards, author, symlinks=True,
-                        ignore=shutil.ignore_patterns(".git", "__pycache__"))
+                        ignore=project_ignores(standards))
         self.git("init", "-q", cwd=author)
         self.git("add", "-Af", cwd=author)
         self.git("commit", "-qm", "now", cwd=author)
@@ -1293,7 +1305,7 @@ def announce(message, *, diagnostic=False, flush=True):
 
 
 def report_exception(name, error):
-    detail = " ".join(str(error).splitlines())[:300]
+    detail = str(error)
     announce(f"FAIL  check raised {type(error).__name__}: {name} — {detail}")
 
 
@@ -1549,8 +1561,9 @@ def broken(standards, folder, fault):
     """A copy of the standards with one fault put back."""
     _, script, right, wrong = fault
     copy = tempfile.mkdtemp(dir=folder)
-    shutil.copytree(standards, copy, symlinks=True, dirs_exist_ok=True,
-                    ignore=shutil.ignore_patterns(".git", "__pycache__"))
+    ignore = (shutil.ignore_patterns(".git", "__pycache__") if fault[0] in SOURCE_PROBES
+              else project_ignores(standards))
+    shutil.copytree(standards, copy, symlinks=True, dirs_exist_ok=True, ignore=ignore)
     path = Path(copy, "templates/review/lib", script)
     if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(Path(copy).resolve()):
         return None
@@ -1655,12 +1668,30 @@ def failed_controls(progress, phase, command, names, confirmed=None, history=Non
     """Reuse a full pass. On failure retain only individually confirmed controls."""
     passed = set()
     def execute():
-        priority = [name for name in names if retry_hint(history, phase, name)]
-        status = run_candidate(command, names, passed_controls=passed, confirmed=confirmed,
+        # Keep the original batch as part of each receipt. A failure on
+        # another checkout or in another phase cannot authorize an omission.
+        def individual(name, job):
+            return checked(progress, phase + " completed", [names, name], job, True)
+        if progress is not None:
+            passed.update(name for name in names if individual(name, lambda: False))
+        pending = [name for name in names if name not in passed]
+        if not pending:
+            return 0
+        request = command
+        if passed:
+            request = command[:command.index("--only")] if "--only" in command else list(command)
+            for name in pending:
+                request.extend(["--only", name])
+        priority = [name for name in pending if retry_hint(history, phase, name)]
+        completed = set()
+        status = run_candidate(request, pending, passed_controls=completed, confirmed=confirmed,
                                priority=priority)
-        for name in names:
-            if not status or name in passed:
+        for name in pending:
+            if not status or name in completed:
                 retry_hint(history, phase, name, False)
+                if status:
+                    individual(name, lambda: True)
+                    passed.add(name)
             elif confirmed and name in confirmed:
                 retry_hint(history, phase, name, True)
         return status
@@ -1844,7 +1875,7 @@ def cases_of(standards):
             words = shlex.split(line, comments=True)
             signature = tuple(shlex.split(line, comments=True, posix=False))
         except ValueError:
-            words, signature = [], (line,)
+            words, signature = [], ("<unparsed>", line)
         i = 0
         while i < len(words) and re.match(r"^\w+=", words[i]):
             i += 1
@@ -1874,9 +1905,9 @@ def lost_cases(before, after):
         for row in after.get(key, []):
             if row == wanted:
                 wanted = next(previous, None)
-            elif not row[0] and re.search(
-                    r"(?:^|[;&| ])(?:if|for|while|until|case|exit|return|function|eval|exec)\b"
-                    r"|\(\)\s*\{|<<|^(?:else|elif|fi|done|esac|\})\b", " ".join(row[1])):
+            elif re.search(
+                    r"(?:^|[;&| ])(?:if|for|while|until|case|exit|return|break|continue|function|eval|exec)\b"
+                    r"|<unparsed>|\(\)\s*\{|<<|&&|\|\||^(?:else|elif|fi|done|esac|\})\b", " ".join(row[1])):
                 break
         else:
             if wanted is None:
@@ -1984,7 +2015,7 @@ def main():
     parser.add_argument("--quick", action="store_true")
     parser.add_argument("--prove", action="store_true")
     parser.add_argument("--gate")
-    parser.add_argument("--result")
+    parser.add_argument("--result", "--r", "--re")
     parser.add_argument("--progress")
     parser.add_argument("--fault-cache")
     parser.add_argument("--retry-history")
