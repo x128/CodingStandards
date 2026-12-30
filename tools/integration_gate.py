@@ -42,6 +42,10 @@ def label_change(before, after, name):
 
 def added_assertions(left, right):
     """Only insert straight-line checks. Keep every original line in order."""
+    # Inserting any command can overwrite a later status observation,
+    # even across blank lines, comments and compound shell statements.
+    if any(re.search(r"\$(?:\{)?(?:[?!]|PIPESTATUS|_\b)", line) for line in left):
+        return []
     pending = iter(left)
     expected = next(pending, None)
     names = []
@@ -167,7 +171,11 @@ def operations(trace, program, target, added, names):
             # Only the verified literal and its matching expectation may change.
             args[2] = args[4] = b"<fixture>"
             line = line.rsplit(" = ", 1)[0]
-        calls.append((helper, line, args))
+        # A revised expectation is interchangeable only at the same
+        # invocation site. Insertions shift line numbers but may never
+        # revise an existing expectation.
+        site = None if added else number
+        calls.append((helper, site, line, args))
     if sorted(exercised) != sorted(names):
         raise ValueError("missing or duplicate assertion")
     return calls
