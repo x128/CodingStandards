@@ -685,16 +685,28 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
     absent_ways = set(WAYS) - set(new.WAYS) if checker_changed else set()
     # Even a fault-only edit must still catch the old mutation. An unchanged checker
     # already tries identical mutations on the candidate below.
-    # Comparisons of probe inputs only justify omissions. Losing one
-    # requires both complete batches, without shared or cached verdicts.
+    # A missing inventory affects every probe. An unreadable input of
+    # one source check invalidates only that comparison. Report the error
+    # and keep both executions for that check without publishing receipts.
     full_batches = checker_changed or incomplete
     same_project = False
+    unreadable = set()
+
+    def equal_inputs(way, read, argument):
+        try:
+            old = read(here, argument)
+            return old is not None and old == read(change, argument)
+        except Exception as error:
+            unreadable.add(way)
+            diagnostics.append(f"{way}: probe inventory unverified: {error}")
+            return False
+
     try:
         if not full_batches:
-            same_shell = {way for way in SHELL_PROBES if (old := shell_inputs(here, way)) is not None
-                          and old == shell_inputs(change, way)}
-            old_text = reference_inputs(here, faults)
-            same_text = old_text is not None and old_text == reference_inputs(change, faults)
+            same_shell = {way for way in SHELL_PROBES if equal_inputs(way, shell_inputs, way)}
+            same_text = all(equal_inputs(way, reference_inputs, faults) for way in TEXT_PROBES)
+            if unreadable:
+                progress = fault_cache = None
         same_fixture = not linked and snapshot_key([here]) == snapshot_key([change])
         same_tools = trusted_probe_tools(HERE, change)
         # A proven non-executable edit counts as the same checker only for
@@ -842,7 +854,7 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
     if published():
         print("Previous fixture passed these fault probes with this checker", flush=True)
         prior = {}
-    if not full_batches or (repeat and share_probes
+    if (not full_batches and not unreadable) or (repeat and share_probes
                                and getattr(new, "SHELL_PROBES", None) == SHELL_PROBES
                                and new.TEXT_PROBES == TEXT_PROBES):
         shared = set()
