@@ -2744,6 +2744,22 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
             self.assertEqual(self.plan(SOURCE, SOURCE.replace(
                 header, header + "\n    " + expression)), expected)
 
+    def test_shell_inventory_refuses_partial_listing(self):
+        with patch("os.listdir", side_effect=PermissionError("unreadable")):
+            with self.assertRaises(PermissionError):
+                ways["shell_inputs"](CHECK.parents[1], ways["STOP_WAY"])
+
+    def test_revised_fixture_cannot_bypass_another_condition(self):
+        import integration_gate as gate
+        def body(val):
+            return (f'answer={val}\n[[ "$answer" = after || -d "$WORK" ]] || exit 1\n'
+                    f'holds "answer" test "$answer" = {val}')
+        for reverse in (False, True):
+            def group(val):
+                setup, guard, check = body(val).splitlines()
+                return {"tools": "\n".join([setup, check, guard] if reverse else [setup, guard, check])}
+            self.assertFalse(gate.revised_groups(group("before"), group("after")))
+
     def test_intervening_writer_invalidates_a_revised_expectation(self):
         import integration_gate as gate
         for writer in ('printf "full output" >"$WORK/log"', 'echo "full output" >"$WORK/log"', 'reset_log'):
@@ -2903,6 +2919,12 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
             for prefix in ("\r", "\v", "# comment " + chr(92) + "\nreturn 0\n"):
                 with self.subTest(prefix=prefix):
                     self.assertTrue(lost(check, prefix + check))
+            first = "# part: first\nvalue=one\n"
+            second = "# part: second\nvalue=two\n"
+            self.assertTrue(lost("# suite: fixtures\n" + first + second + check,
+                                 "# suite: fixtures\n" + second + first + check))
+            numbered = 'if (( LINENO == 1 )); then\n' + check + 'fi\n'
+            self.assertTrue(lost(numbered, "# shifted\n" + numbered))
             for expression in ("${x// /}", "${x# }", "${x% }"):
                 before = 'x="a b"\nif [ ' + expression + ' = ab ]; then\n' + check + 'fi\n'
                 with self.subTest(expression=expression):
