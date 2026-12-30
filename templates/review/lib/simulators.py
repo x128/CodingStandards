@@ -1366,8 +1366,9 @@ def watch_private_launch(platform, filename, key):
                 continue
 
             def verify():
-                if (disputed_launch(platform, record, key) or current() != data or active(data)
-                        or not original_checkout(root, data["checkout"])):
+                # The private pipe binds this watcher to the launch even if
+                # its checkout has gone. Recheck the token, lease and nonce.
+                if disputed_launch(platform, record, key) or current() != data or active(data):
                     raise LeaseEnded("private device ownership changed")
 
             if disputed_launch(platform, record, key):
@@ -2082,6 +2083,11 @@ def release_record(platform, record, mode, expected, lock, path):
         if owner_id != watch_id(initial, lease, {}):
             return 3
 
+    # Only the authenticated watcher or its saved expiry receipt may
+    # outlive the checkout. All live requests still require that copy.
+    def owns_checkout(held):
+        return mode == "watch" or deferred or original_checkout(owner, held.get("checkout"))
+
     completed = {}
     original_launches = None
     runner = initial if inherited else None
@@ -2174,7 +2180,7 @@ def release_record(platform, record, mode, expected, lock, path):
             data = json.loads(record.read_text())
         except FileNotFoundError:
             if pending:
-                return finish(held) if original_checkout(owner, held["checkout"]) else 3
+                return finish(held) if owns_checkout(held) else 3
             if mode == "watch" and held.get("inherited") and held.get("launches"):
                 # The inventory vanished between observation and acquisition.
                 # Drop the slot before considering another attempt.
@@ -2193,7 +2199,7 @@ def release_record(platform, record, mode, expected, lock, path):
         if pending and data.get("devices") != []:
             return defer(held)
         if (data.get("checkout") != initial.get("checkout")
-                or not data.get("checkout") or checkout_identity(owner) != data["checkout"]):
+                or not data.get("checkout") or not owns_checkout(held)):
             if mode == "watch":
                 return defer(held)
             raise ValueError("this launch belongs to another checkout")
@@ -2246,7 +2252,7 @@ def release_record(platform, record, mode, expected, lock, path):
         def verify():
             refresh()
             # Inventory may outlive the checkout, the launch record or the hold.
-            if (checkout_identity(owner) != data["checkout"] or current() != held
+            if (not owns_checkout(held) or current() != held
                     or json.loads(record.read_text()) != data):
                 raise LeaseEnded("ownership changed during device verification")
 
@@ -2352,7 +2358,7 @@ def release_record(platform, record, mode, expected, lock, path):
         missing = (watching and held.get("inherited") and held.get("shutdowns") != {}
                    and held.get("launches") and not record.exists())
         if missing:
-            if not original_checkout(owner, held.get("checkout")):
+            if not owns_checkout(held):
                 return 3
             # Allow one maximum retry interval after expiry for a late file.
             # No manual extension. Leave the receipt intact on permanent loss.
