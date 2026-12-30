@@ -273,6 +273,8 @@ if [ "$COMMAND" != after-merge ]; then
       refuse "$TASK_FILE is not the task HEAD was committed for, $TASK_ID"
   fi
 
+  dependency_target "$BASE" "$BRANCH" "$COMMAND" || refuse "verify the predecessor PR"
+  BASE="$PR_TARGET"
   if [ -z "$TO" ] && [ "$COMMAND" != work ] && [ -z "$OFFLINE" ]; then
     if OPEN="$(pull_request_of "$REPOSITORY" "$BRANCH" "$BASE")"; then
       PR_URL="$(printf '%s' "$OPEN" | jq -r '.url // ""')"
@@ -414,17 +416,27 @@ post_status() {
 # checked the work as it is now, so a commit of the loop's files alone keeps them, and
 # new work shows pending. A run of --dry-run, or of another level, is no review here. The checks
 # and the end-to-end tests are those of the newest run on this work, of the autotests or a review.
+post_review_result() {
+  local state="$2" text="$3"
+  if [ "$state" = success ] && [ "${DEPENDENT:-no}" = yes ] && [ "$PARENT_REVIEW" != success ]; then
+    text="Child passed. Parent review $PARENT_REVIEW. Rechecked before merge."
+  fi
+  post_status "$HEAD_COMMIT" "$1" "$state" "$text"
+}
+
 post_statuses() {
   local fingerprint merge_base run checked reason state text platform result later waiting
   local base_ref="refs/remotes/$REMOTE/$BASE"
   git fetch -q "$REMOTE" "+refs/heads/$BASE:$base_ref" || \
     fail "could not read $BASE from $REMOTE; git says why above"
+  [ -z "${TARGET_TIP:-}" ] || [ "$TARGET_TIP" = "$(git rev-parse "$base_ref")" ] ||
+    fail "PR target changed during fetch. Recheck the dependency."
   merge_base="$(git merge-base "$base_ref" HEAD)" || \
     fail "HEAD has no commit in common with $BASE of $REMOTE"
   fingerprint="$(tree_fingerprint)"
   run="$(review_runs_on "$TASK_ID" "$PR_URL" | tail -1)"
   if [ -n "$run" ] && batch_repair "$run" "$TASK_FILE" "$fingerprint" "$merge_base"; then
-    post_status "$HEAD_COMMIT" loop/repair success "Focused tests failed before and passed after the repair" || return 1
+    post_review_result loop/repair success "Focused tests failed before and passed after the repair" || return 1
     post_qa_status
     return $?
   fi
@@ -533,7 +545,7 @@ post_statuses() {
       fi
     fi
   fi
-  post_status "$HEAD_COMMIT" loop/review "$state" "$text" || return 1
+  post_review_result loop/review "$state" "$text" || return 1
 
   post_qa_status
 }
@@ -1234,8 +1246,10 @@ case "$COMMAND" in
               }
               echo "── $OFFLINE gives no answer: the merge base is of $BASE as last fetched" >&2
             fi
+            [ -z "$TARGET_TIP" ] || [ "$TARGET_TIP" = "$(git rev-parse "refs/remotes/$REMOTE/$BASE")" ] ||
+              refuse "PR target changed during fetch. Recheck the dependency."
             jq -n --arg work "$(tree_fingerprint)" --arg head "$HEAD_COMMIT" \
-              --arg merge_base "$(git merge-base "refs/remotes/$REMOTE/$BASE" HEAD)" \
+              --arg merge_base "$(git merge-base "${TARGET_TIP:-refs/remotes/$REMOTE/$BASE}" HEAD)" \
               '{work: $work, head: $head, merge_base: $merge_base}' ;;
   answers)  post_answers "$ARGUMENT"
             post_statuses || fail "the statuses could not be posted on $PR_URL"

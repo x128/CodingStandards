@@ -57,9 +57,10 @@ the plan and the tracker, and writes only to them, after the user has answered.
 6. **Write**, once the user has answered, or at once where the report asked nothing, only what the
    report showed and the answers settled: the tasks and their criteria in the tracker, the plan's
    index of epics and tasks where tasks changed, a decision in the requirement it is about or, on
-   how the code is made, in `AGENTS.md`. A new task takes the ID that
-   `CodingStandards/templates/review/lib/number.sh task` prints, and none is renumbered. Every task
-   is then in both files, under the same epic, and no epic needs a task of a later one.
+   how the code is made, in `AGENTS.md`. For new tasks run
+   `CodingStandards/templates/review/lib/number.sh task` once, appending their count for several.
+   Assign one printed ID per new task and keep existing IDs. Every task is then in both files, under
+   the same epic, and no epic needs a task of a later one.
 
 ### Rules
 

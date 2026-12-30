@@ -100,8 +100,8 @@ write the tasks: the list is theirs to check, the tasks are yours.
 
 ## Rules
 
-- An ID is permanent. The next one is printed by
-  `CodingStandards/templates/review/lib/number.sh task`.
+- Keep existing IDs. For new tasks run `CodingStandards/templates/review/lib/number.sh task`
+  once, appending their count for several. Assign one printed ID per new task.
 - Status: 💡 to-do · ⏳ in progress · ✅ done · ❌ cancelled, with the reason.
 - An exit criterion is what the user sees or what the product must match, and only where the user
   said it or there is nothing to choose. None is invented: a task may have none yet.
