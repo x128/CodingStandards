@@ -441,16 +441,12 @@ FREE_GB=$(( $(df -Pk . | awk 'NR == 2 { print $4 }') / 1048576 ))
 if [ "$FREE_GB" -lt "$MIN_FREE_GB" ]; then
   echo "DISK LOW — $FREE_GB GB free, $MIN_FREE_GB needed (MIN_FREE_GB); nothing ran." >&2
   MISSING_GB=$((MIN_FREE_GB - FREE_GB))
-  LEFT_KB="$(du -sk "$REVIEW_DIR/runs" 2>/dev/null)" || LEFT_KB=
-  LEFT_KB="${LEFT_KB%%[[:space:]]*}"
-  case "$LEFT_KB" in
-    ''|*[!0-9]*) echo "$REVIEW_DIR/runs size is unknown." >&2 ;;
-    *) echo "$REVIEW_DIR/runs occupies $((10#$LEFT_KB / 1024)) MB across all tasks, including active work." >&2 ;;
-  esac
-  python3 -I -B "$LIB_DIR/session_outputs.py" >&2 || echo "Session inventory incomplete." >&2
+  python3 -I -B "$LIB_DIR/session_outputs.py" "$REVIEW_DIR/runs" >&2 || echo "Session inventory incomplete." >&2
   turn loop "review space used by completed tasks under $REVIEW_DIR/runs. "\
 "Check recordings, frames, copies and builds of landed tasks before cleanup. "\
 "Identify large session outputs by task ID, never by newest log. "\
+"Never read a running command’s own output to diagnose its growth. "\
+"Compare allocated sizes from metadata and confirm which command owns it before acting. "\
 "Preserve active work and evidence. If safe cleanup cannot free $MISSING_GB GB, continue "\
 "independent work and report what remains."
   exit 1

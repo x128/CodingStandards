@@ -47,6 +47,16 @@ class Outputs(unittest.TestCase):
         self.assertNotIn("private-data", out)
         return out
 
+    def test_growing_output(self):
+        before = self.large.stat()
+        out = self.review()
+        self.assertIn("Never read a running command’s own output to diagnose its growth", out)
+        self.assertIn("Compare allocated sizes from metadata", out)
+        self.assertIn("confirm which command owns it", out)
+        after = self.large.stat()
+        self.assertEqual((before.st_ino, before.st_size, before.st_mtime_ns),
+                         (after.st_ino, after.st_size, after.st_mtime_ns))
+
     def test_only_own_output(self):
         foreign = self.logs.parents[1] / str(uuid.uuid4()) / "tasks"
         foreign.mkdir(parents=True)
@@ -57,8 +67,11 @@ class Outputs(unittest.TestCase):
         out = self.review()
         self.assertIn(str(self.large), out)
         self.assertNotIn("only they can", out)
-        for name in ("foreign.output", "link.output", "pipe.output"):
-            self.assertNotIn(name, out)
+        self.assertNotIn("foreign.output", out)
+        self.assertEqual(out.count("Session output:"), 1)
+        for name in ("link.output", "pipe.output"):
+            self.assertIn(f'Unknown ownership: "{name}"', out)
+            self.assertNotIn(str(self.logs / name), out)
         self.assertEqual(self.large.stat().st_size, 1200000)
 
     def test_session_launched_from_another_directory(self):
@@ -89,6 +102,20 @@ class Outputs(unittest.TestCase):
         self.assertNotIn("mine.output", out)
         self.assertIn("No session output could be attributed", out)
 
+    def test_two_sessions_without_identity(self):
+        other = self.logs.parent.parent / str(uuid.uuid4()) / "tasks"
+        other.mkdir(parents=True)
+        second = other / "newer.output"
+        second.write_bytes(b"private-data" * 200000)
+        del self.env["CLAUDE_CODE_SESSION_ID"]
+        out = self.review()
+        self.assertIn("No session output could be attributed", out)
+        self.assertNotIn("No allocated output files", out)
+        for log in (self.large, second):
+            self.assertNotIn(log.name, out)
+            self.assertTrue(log.exists())
+        self.assertIn("The loop goes on", out)
+
     def test_unknown_session(self):
         for value in ("", "..", str(uuid.uuid4())):
             self.env["CLAUDE_CODE_SESSION_ID"] = value
@@ -107,6 +134,66 @@ class Outputs(unittest.TestCase):
         self.assertIn("size is unknown", out)
         self.assertNotIn("occupies 0 MB", out)
         self.assertIn("mine.output", out)
+
+    def test_fast_measurement_reports_allocated_size(self):
+        tool = self.repo / "du"
+        tool.write_text("#!/bin/sh\necho '524288 runs'\n")
+        tool.chmod(0o700)
+        self.env["PATH"] = str(self.repo) + os.pathsep + self.env["PATH"]
+        self.assertIn(".review/runs occupies 512 MB across all tasks", self.review())
+
+    def test_slow_measurement_does_not_delay_refusal(self):
+        tool = self.repo / "du"
+        tool.write_text("#!/bin/sh\nexec python3 -c 'import time; time.sleep(3); print(1024)'\n")
+        tool.chmod(0o700)
+        self.env["PATH"] = str(self.repo) + os.pathsep + self.env["PATH"]
+        out = self.review()
+        self.assertIn("size is unknown", out)
+        self.assertIn("mine.output", out)
+        self.assertIn("The loop goes on", out)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read through directory permissions")
+    def test_unreadable_directory_during_real_refusal(self):
+        mode = self.logs.stat().st_mode
+        self.logs.chmod(0)
+        try:
+            out = self.review()
+        finally:
+            self.logs.chmod(mode)
+        self.assertIn("Partial session inventory", out)
+        self.assertIn("Session inventory incomplete", out)
+        self.assertNotIn("No allocated output files", out)
+        self.assertIn("The loop goes on", out)
+        self.assertTrue(self.large.exists())
+
+    def test_only_shared_files_are_not_an_empty_inventory(self):
+        os.link(self.large, self.repo / "shared")
+        out = self.review()
+        self.assertIn("Partial session inventory", out)
+        self.assertNotIn("No allocated output files", out)
+        self.assertIn('Unknown ownership: "mine.output"', out)
+        self.assertNotIn("Session output:", out)
+        self.assertEqual(self.large.stat().st_nlink, 2)
+
+    def test_mixed_outputs_keep_known_sizes_without_following_links(self):
+        (self.logs / "unknown.output").symlink_to(self.repo / "absent")
+        out = self.review()
+        self.assertIn("Partial session inventory", out)
+        self.assertIn("mine.output", out)
+        self.assertIn(f"{self.large.stat().st_blocks * 512} bytes allocated", out)
+        self.assertIn('Unknown ownership: "unknown.output"', out)
+        self.assertEqual(out.count("Session output:"), 1)
+        self.assertNotIn("absent", out)
+        self.assertIn("completed tasks", out)
+
+    def test_unknown_names_are_escaped_and_bounded(self):
+        for i in range(7):
+            (self.logs / f"unsafe\n{i}.output").symlink_to(self.large)
+        out = self.review()
+        self.assertEqual(out.count('Unknown ownership: "unsafe\\n'), 5)
+        self.assertIn("Other outputs with unknown ownership: 2", out)
+        self.assertEqual(out.count("Session output:"), 1)
+        self.assertNotIn("private-data", out)
 
     def test_empty_is_complete(self):
         self.large.unlink()
