@@ -1105,7 +1105,7 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
     def test_transfer_before_cleanup(self):
         self.check_transfer('off', before=True)
 
-    def check_transfer(self, action, before=False):
+    def manual_iphone(self, action):
         lock = self.home / 'ios.lock'
         lock.mkdir()
         git = self.root / '.git'
@@ -1124,6 +1124,28 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
         record = self.home / 'ios.booted.test'
         proof = [RUNTIME, 'QA', MODEL, 'original', 'ours']
         record.write_text(json.dumps(dict(**owner, lease=lease, devices=[DEVICE], proof={DEVICE: proof})))
+        return lock, path, record, session, holder
+
+    def test_exclusive_unavailable_iphone_can_be_retried(self):
+        _, path, record, _, _ = self.manual_iphone("off")
+        state = json.loads(path.read_text())
+        path.write_text(json.dumps(dict(state, isAvailable=False)))
+        def release():
+            proc = self.invoke("exclusive", "ios", str(record), "now")
+            _, err = proc.communicate(timeout=10)
+            return proc.returncode, err
+        code, error = release()
+        self.assertNotEqual(code, 0, error)
+        self.assertTrue(record.exists(), error)
+        self.assertFalse((self.root / "stopped").exists())
+        path.write_text(json.dumps(state))
+        code, error = release()
+        self.assertEqual(code, 0, error)
+        self.assertFalse(record.exists())
+        self.assertEqual((self.root / "stopped").read_text(), "ours")
+
+    def check_transfer(self, action, before=False):
+        lock, path, record, session, holder = self.manual_iphone(action)
         if before:
             self.env['CODEX_THREAD_ID'] = 'replacement'
             replacement = json.loads(sp.check_output([sys.executable, SCRIPT, self.home, 'manual-owner'],
@@ -1142,6 +1164,84 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
         self.assertNotEqual(proc.returncode, 0)
         self.assertFalse((self.root / 'stopped').exists())
         self.assertTrue(record.exists())
+
+    def test_manual_bulk_off_preserves_disputed_launch_and_reaches_ours(self):
+        import runpy
+        from unittest.mock import patch, Mock
+        with patch.object(sys, "argv", [str(SCRIPT), str(self.home)]):
+            api = runpy.run_path(str(SCRIPT))
+        mine = self.home.resolve() / "android.booted.mine"
+        other = self.home.resolve() / "android.booted.other"
+        disputed, ours = "emulator-5554", "emulator-5556"
+        lease = dict(checkout=["mine"], run=None, session="mine")
+        data = dict(root=str(self.root.resolve()), checkout=["mine"], lease=lease,
+                    devices=[disputed, ours], proof={disputed:"a", ours:"b"})
+        api["save"](mine, data)
+        api["save"](other, dict(devices=[disputed]))
+        before = other.read_bytes()
+        stop = Mock()
+        manual = api["manual"]
+        with patch.dict(os.environ, {}, clear=True), patch.dict(
+                manual.__globals__, root=data["root"], checkout_identity=lambda: ["mine"],
+                check_releasing_copy=Mock(), manual_session=lambda: "mine", shutdown=stop):
+            with self.assertRaisesRegex(ValueError, disputed):
+                manual("off", "android", str(mine), "", "", "off")
+        self.assertEqual([call.args[1] for call in stop.call_args_list], [ours])
+        self.assertEqual(json.loads(mine.read_text())["devices"], [disputed])
+        self.assertEqual(other.read_bytes(), before)
+
+    def test_manual_cleanup_keeps_failed_devices_and_visits_others(self):
+        import runpy
+        from unittest.mock import patch, Mock
+        with patch.object(sys, "argv", [str(SCRIPT), str(self.home)]):
+            api = runpy.run_path(str(SCRIPT))
+        record = self.home / "ios.booted.test"
+        data = dict(devices=["offline", "busy", "ours"], proof={"offline":"a", "busy":"b", "ours":"c"})
+        api["save"](record, data)
+        stop = Mock(side_effect=[OSError("offline"), None])
+        with patch.dict(api["manual"].__globals__, shutdown=stop):
+            with self.assertRaisesRegex(ValueError, "offline.*busy"):
+                api["stop_recorded"]("ios", record, data, None, None, verify=Mock(), reserved={"busy"})
+        self.assertEqual([call.args[1] for call in stop.call_args_list], ["offline", "ours"])
+        self.assertEqual(json.loads(record.read_text()), dict(devices=["offline", "busy"],
+                                                            proof={"offline":"a","busy":"b"}))
+
+    def test_disputed_launch_survives_private_and_platform_cleanup(self):
+        import hashlib, io, runpy
+        from unittest.mock import patch, Mock
+        with patch.object(sys, "argv", [str(SCRIPT), str(self.home)]):
+            api = runpy.run_path(str(SCRIPT))
+        mine = self.home.resolve() / "android.booted.mine"
+        other = self.home.resolve() / "android.booted.other"
+        disputed, ours = "emulator-5554", "emulator-5556"
+        api["save"](other, dict(devices=[disputed]))
+        before = other.read_bytes()
+        lock = self.home / "android.lock"
+        lock.mkdir()
+        for private in (True, False):
+            with self.subTest(private=private):
+                lease = dict(pid=123, pid_started="original", since=1, session="original")
+                if private:
+                    lease = dict(checkout="mine", run=None, session="mine")
+                else:
+                    api["save"](lock / "holder", dict(**lease, root=str(self.root), checkout="mine",
+                                                     kind="agent", until=1))
+                token = "private-token"
+                proof = {disputed:dict(tag="nonce"), ours:dict(tag="ours")}
+                data = dict(root=str(self.root), checkout="mine", lease=lease, devices=[disputed, ours],
+                            proof=proof, watch={disputed:hashlib.sha256(token.encode()).hexdigest()})
+                api["save"](mine, data)
+                stop = Mock()
+                command = api["watch_private_launch" if private else "exclusive"]
+                payload = json.dumps([token, lease, "nonce", [123, "original"]])
+                with patch.dict(command.__globals__, root=str(self.root), original_checkout=lambda *_: True,
+                                runner_gone=lambda *_: True, shutdown=stop), patch.object(
+                                sys, "stdin", io.StringIO(payload)), patch.object(
+                                time, "sleep", side_effect=AssertionError("must not retry a conflict")):
+                    self.assertNotEqual(command("android", str(mine), disputed if private else "watch"), 0)
+                self.assertEqual([call.args[1] for call in stop.call_args_list], [] if private else [ours])
+                self.assertIn(disputed, json.loads(mine.read_text())["devices"])
+                self.assertEqual(other.read_bytes(), before)
 
     def test_android_cleanup_reaches_second_device_after_first_disappears(self):
         import runpy
@@ -1179,6 +1279,37 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
                         self.assertFalse(record.exists())
                     self.assertEqual([call.args[0] for call in run.call_args_list],
                                      [["adb", "-s", second, "emu", "kill"]])
+
+    def test_watch_releases_takeover_lock_during_long_driver_outage(self):
+        import runpy
+        from unittest.mock import patch, Mock
+        with patch.object(sys, "argv", [str(SCRIPT), str(self.home)]):
+            api = runpy.run_path(str(SCRIPT))
+        lock = self.home / "ios.lock"
+        lock.mkdir()
+        record = self.home / "ios.booted.test"
+        lease = dict(pid=123, pid_started="original", since=1, session="original")
+        holder = dict(**lease, root=str(self.root), checkout="copy", kind="agent", until=1)
+        for replaced in (False, True):
+            with self.subTest(replaced=replaced):
+                api["save"](lock / "holder", holder)
+                api["save"](record, dict(root=str(self.root), checkout="copy", lease=lease,
+                                        devices=[DEVICE], proof={DEVICE: "ours"}))
+                stop = Mock(side_effect=[sp.CalledProcessError(1, ["driver"]), None])
+                def backoff(delay):
+                    self.assertFalse((self.home / "ios.lock.taking").exists())
+                    self.assertTrue(record.is_file())
+                    self.assertLessEqual(delay, 60)
+                    if replaced:
+                        api["save"](lock / "holder", dict(holder, session="new"))
+                watch = api["watch_exclusive"]
+                with patch.dict(watch.__globals__, root=str(self.root), original_checkout=lambda *_: True,
+                                shutdown=stop), patch.object(time, "sleep", side_effect=backoff), patch.object(
+                                time, "monotonic", side_effect=[0, 15, 20]):
+                    result = watch("ios", str(record), "watch", json.dumps(lease))
+                self.assertEqual(result, 3 if replaced else 0)
+                self.assertEqual(stop.call_count, 1 if replaced else 2)
+                self.assertEqual(record.exists(), replaced)
 
     def test_watch_rechecks_after_driver_failure(self):
         import runpy
@@ -1274,6 +1405,40 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
 
     def test_manual_confirmation_cannot_follow_session_transfer(self):
         self.check_transfer('booted')
+
+    def test_targeted_release_retains_unavailable_device_until_recovery(self):
+        self.take(None)
+        path = self.root / "state"
+        before = json.loads(path.read_text())
+        path.write_text(json.dumps(dict(before, isAvailable=False)))
+        first = self.invoke("release")
+        _, err = first.communicate(timeout=10)
+        self.assertNotEqual(first.returncode, 0, err)
+        self.assertFalse((self.root / "stopped").exists())
+        self.assertIn("owner", json.loads(self.registry.read_text())[DEVICE])
+        path.write_text(json.dumps(before))
+        self.reclaim()
+        self.assertEqual((self.root / "stopped").read_text(), "ours")
+
+    def test_targeted_manual_off_refuses_competing_record(self):
+        self.env.pop("REVIEW_RUN_LEASE", None)
+        self.check_competing_record("manual", "off", "ios", str(self.home / "ios.booted.test"),
+                                    DEVICE, "", "platform")
+
+    def test_targeted_release_refuses_competing_record(self):
+        self.check_competing_record("release")
+
+    def check_competing_record(self, *args):
+        self.take(None)
+        other = self.home / "ios.booted.peer"
+        record = json.dumps(dict(devices=[DEVICE], root="other"))
+        other.write_text(record)
+        proc = self.invoke(*args)
+        _, err = proc.communicate(timeout=10)
+        self.assertNotEqual(proc.returncode, 0, err)
+        self.assertFalse((self.root / "stopped").exists())
+        self.assertEqual(other.read_text(), record)
+        self.assertIn("owner", json.loads(self.registry.read_text())[DEVICE])
 
     def test_targeted_release_rechecks_owner_after_discovery(self):
         self.take(None)
