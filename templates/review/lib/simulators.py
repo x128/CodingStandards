@@ -840,6 +840,13 @@ def shutdown(platform, key, proof, until=None, run=None, verify=None):
             raise ValueError("unverified simulator")
         if item[1]["state"] == "Shutdown":
             return
+        # A later boot can lack our tag. A comparable timestamp can
+        # disprove ownership on its own, but cannot authorize shutdown.
+        if not isinstance(proof, list) or len(proof) != 5 or not proof[3] or not proof[4]:
+            raise OSError("incomplete saved simulator identity")
+        observed = ios_identity(item, tag=proof[3])
+        if observed and not same_ios_launch(proof, observed):
+            raise LaunchReplaced("simulator boot changed")
         if not same_ios_launch(proof, cleanup_identity(item)):
             raise ReplacedLaunch("simulator boot changed")
         if verify:
