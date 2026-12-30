@@ -79,6 +79,7 @@ class Release(unittest.TestCase):
             s.manual("boot", "android", str(record), key, "Test", "platform")
         s.start_watch.assert_called_once()
         s.sp.Popen.return_value.terminate.assert_not_called()
+        self.assertIn("emulator-5554", json.loads(record.read_text())["proof"])
         self.assertNotIn("emu", s.sp.run.call_args.args[0])
 
     def test_holder_changes_during_last_android_identity_read(self):
@@ -94,6 +95,7 @@ class Release(unittest.TestCase):
             s.manual("boot", "android", str(record), "emulator-5554", "Test", "platform")
         s.sp.Popen.return_value.terminate.assert_not_called()
         s.start_watch.assert_not_called()
+        self.assertIn("emulator-5554", json.loads(record.read_text())["proof"])
         self.assertNotIn("emu", s.sp.run.call_args.args[0])
 
     def test_foreign_only_reservation_is_not_a_successful_shutdown(self):
@@ -113,6 +115,7 @@ class Release(unittest.TestCase):
         owner = dict(root=s.root, checkout=s.checkout_identity())
         s.save(gate / "holder", dict(**owner, **lease, kind="agent", until=20))
         s.save(record, dict(**owner, lease=lease, devices=[a,b], proof={a:"a",b:"b"}))
+        s.sp.check_output.return_value = f"List of devices attached\n{a} offline\n{b} device\n"
         s.android_launch = Mock(side_effect=[subprocess.CalledProcessError(1, "adb"), "b"])
         def release():
             if mode == "manual":
