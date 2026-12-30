@@ -475,7 +475,7 @@ new_task() {
   printf '{"id": "%s", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
 '"exit_criteria": []}' "$1" >".review/$1.json"
   mkdir -p ".review/runs/0-qa-$1"
-  printf '{"task": "%s", "failures": %s}' "$1" "${2:-[]}" >".review/runs/0-qa-$1/qa.json"
+  printf '{"task": "%s", "time": 1, "failures": %s}' "$1" "${2:-[]}" >".review/runs/0-qa-$1/qa.json"
 }
 qa_record() {
   mkdir -p ".review/runs/0-qa-$1-$2"
@@ -1317,7 +1317,7 @@ for task_id in T-103 T-104 T-105 T-106 T-107 T-119; do
   printf '{"id": "%s", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
 '"exit_criteria": []}' "$task_id" >".review/$task_id.json"
   mkdir -p ".review/runs/0-qa-$task_id"
-  printf '{"task": "%s", "failures": [{"case": "TC-001"}]}' "$task_id" \
+  printf '{"time": 1, "task": "%s", "failures": [{"case": "TC-001"}]}' "$task_id" \
     >".review/runs/0-qa-$task_id/qa.json"
 done
 cp src/answer.kt "$WORK/answer.kt"
@@ -1523,11 +1523,11 @@ for task_id in T-108 T-109 T-110 T-111 T-112; do
   printf '{"id": "%s", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
 '"exit_criteria": []}' "$task_id" >".review/$task_id.json"
   mkdir -p ".review/runs/0-qa-$task_id"
-  printf '{"task": "%s", "head": "%s", "work": "%s", "failures": [{"case": "TC-001"}]}' \
+  printf '{"time": 1, "task": "%s", "head": "%s", "work": "%s", "failures": [{"case": "TC-001"}]}' \
     "$task_id" "$(git rev-parse HEAD)" "$head_work" >".review/runs/0-qa-$task_id/qa.json"
 done
-printf '{"task": "T-110", "failures": [{"case": "TC-001"}]}' >.review/runs/0-qa-T-110/qa.json
-printf '{"task": "T-111", "head": "%s", "work": "other", "failures": [{"case": "TC-001"}]}' \
+printf '{"time": 1, "task": "T-110", "failures": [{"case": "TC-001"}]}' >.review/runs/0-qa-T-110/qa.json
+printf '{"time": 1, "task": "T-111", "head": "%s", "work": "other", "failures": [{"case": "TC-001"}]}' \
   "$(git rev-parse HEAD)" >.review/runs/0-qa-T-111/qa.json
 cp src/answer.kt "$WORK/answer.kt"
 printf '// the fix\n' >>src/answer.kt
@@ -1718,7 +1718,7 @@ for task_id in T-112 T-113 T-114; do
   printf '{"id": "%s", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
 '"exit_criteria": []}' "$task_id" >".review/$task_id.json"
   mkdir -p ".review/runs/0-qa-$task_id"
-  printf '{"task": "%s", "failures": [{"case": "TC-001"}]}' "$task_id" \
+  printf '{"time": 1, "task": "%s", "failures": [{"case": "TC-001"}]}' "$task_id" \
     >".review/runs/0-qa-$task_id/qa.json"
 done
 printf '# Task tracker\n\n### T-090: Tabs\n\n### T-113: Answer 42\n' >TASK_TRACKER.md
@@ -2809,7 +2809,7 @@ printf '{"task": "T-007", "failures": [{"case": "the answer is 41"}]}' \
   >.review/runs/0-qa-T-007/qa.json
 e2e_land "a /qa failure with no case refuses" 3 "not {task, failures: [{case: TC-id}]}" \
   .review/T-007.json "$run_of_t007"
-printf '{"task": "T-007", "failures": [{"case": "TC-001"}]}' >.review/runs/0-qa-T-007/qa.json
+printf '{"task": "T-007", "time": 1, "failures": [{"case": "TC-001"}]}' >.review/runs/0-qa-T-007/qa.json
 e2e_land "a /qa failure whose test never failed refuses" 3 "seen red, then green: TC-001" \
   .review/T-007.json "$run_of_t007"
 # The case says what is to be seen, so the refusal is the loop's: its last line says
@@ -2827,7 +2827,7 @@ fi
 check "a kind that is not the user's is refused" 1 "is neither loop nor user:" $? "$WORK/turn.log"
 printf '[{"finding_id": "TC-001", "resolution": "accepted-as-is", "by": "human"}]' \
   >"$run_of_t007/escalations-answered.json"
-e2e_land "a /qa failure the user answered lands" 0 "For the user to commit" \
+e2e_land "an answer alone never proves a /qa fix" 3 "seen red, then green: TC-001" \
   .review/T-007.json "$run_of_t007"
 rm "$run_of_t007/escalations-answered.json"
 sed 's/`AnswerE2E.shows42`/`AnswerE2E.shows42`, `AnswerE2E.shows43`/' "$WORK/test-cases.md" \
@@ -2849,7 +2849,7 @@ E2E_XML="$(xml shows42=skipped starts)" \
   "CLEAN — autotests green" .review/T-007.json
 e2e_land "a test still skipped for the task refuses its landing" 3 \
   "the end-to-end test of TC-001 is still skipped for T-007" .review/T-007.json "$last_run"
-printf '{"task": "T-004", "failures": [{"case": "TC-001"}]}' >.review/runs/0-qa-T-004/qa.json
+printf '{"time": 1, "task": "T-004", "failures": [{"case": "TC-001"}]}' >.review/runs/0-qa-T-004/qa.json
 E2E_XML="$(xml shows42=skipped starts)" \
   e2e_review "a deferred test lets the review of another task go on" 0 "CLEAN — autotests green" \
   .review/T-004.json
@@ -2861,8 +2861,8 @@ E2E_XML="$(xml shows42=failed starts)" \
 E2E_XML="$(xml shows42=skipped starts)" \
   e2e_review "the test of a deferred /qa failure is skipped" 0 "CLEAN — autotests green" \
   .review/T-004.json
-e2e_land "a /qa failure seen red and skipped for its own task lands" 0 \
-  "For the user to commit" .review/T-004.json "$last_run"
+e2e_land "a skipped test never proves a /qa fix" 3 \
+  "seen red, then green: TC-001" .review/T-004.json "$last_run"
 rm src/AnswerE2E.kt
 printf '{"task": "T-004", "failures": []}' >.review/runs/0-qa-T-004/qa.json
 
@@ -2917,7 +2917,7 @@ E2E_XML="$(xml shows42=failed starts)" \
   e2e_review "a test of a case fails before /qa has checked the task" 7 \
   "app: failed: AnswerE2E.shows42" .review/T-010.json
 e2e_review "and passes after its fix" 0 "CLEAN — autotests green" .review/T-010.json
-printf '{"task": "T-010", "failures": [{"case": "TC-001"}]}' >.review/runs/0-qa-T-010/qa.json
+jq -n '{task: "T-010", time: now, failures: [{case: "TC-001"}]}' >.review/runs/0-qa-T-010/qa.json
 e2e_land "a test seen red only before /qa recorded the failure proves nothing" 3 \
   "seen red, then green: TC-001" .review/T-010.json "$last_run"
 
