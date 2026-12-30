@@ -234,6 +234,28 @@ def same_ios_launch(current, saved):
     return boot_instant(current[4]) == boot_instant(saved[4])
 
 
+
+def same_cleanup_launch(expected, current):
+    if not current:
+        return False
+    if not isinstance(expected, list) or len(expected) != 5:
+        raise OSError("incomplete saved simulator identity")
+    if expected[:4] == current[:4] and type(expected[4]) is not type(current[4]):
+        # A boot date and the process start fields are different clocks.
+        # Neither confirms nor disproves the launch recorded by the other.
+        raise OSError("waiting for comparable simulator boot evidence")
+    return same_ios_launch(current, expected)
+
+
+def cleanup_identity(device):
+    # Missing boot metadata is not evidence that the simulator restarted.
+    # Preserve the claim until the driver can identify the live process.
+    identity = ios_identity(device)
+    if not identity and device[1]["state"] != "Shutdown":
+        raise OSError("waiting for a verifiable simulator identity")
+    return identity
+
+
 def relinquish(key, entry, devices, until=None, run=None, *, watcher=False):
     if not matches(key, entry, devices):
         raise ValueError(f"{key}: cannot verify simulator identity")
@@ -259,7 +281,7 @@ def relinquish(key, entry, devices, until=None, run=None, *, watcher=False):
         current = None
         if expected:
             try:
-                current = ios_identity(devices[key], require_tag=True)
+                current = cleanup_identity(devices[key])
             except sp.CalledProcessError:
                 # A missing tag and a transient driver error share an exit
                 # code. Keep the reservation on uncertainty for a later retry.
@@ -270,20 +292,15 @@ def relinquish(key, entry, devices, until=None, run=None, *, watcher=False):
                 observed = ios_identity(latest, tag=expected[3])
                 if observed is None and latest[1]["state"] != "Shutdown":
                     raise
-                if same_ios_launch(observed, expected):
+                if same_cleanup_launch(expected, observed):
                     if until is None:
                         # A watcher retries outside the scheduler. A manual
                         # release can confirm a transient failure immediately.
                         raise
-                    current = ios_identity(latest, require_tag=True)
+                    current = cleanup_identity(latest)
         if not current:
             raise ValueError(f"{key}: cannot verify simulator launch")
-        # A timestamp and a process start describe the same launch in
-        # incomparable ways. A different tag still proves replacement.
-        if (isinstance(expected, list) and len(expected) == 5 and current[:4] == expected[:4]
-                and (not current[-1] or type(current[-1]) is not type(expected[-1]))):
-            raise OSError(f"{key}: cannot compare simulator launch records")
-        if not same_ios_launch(current, expected):
+        if not same_cleanup_launch(expected, current):
             raise ReplacedLaunch(f"{key}: simulator was restarted outside this lease")
         verify_launch_owner(key, entry, watcher=watcher)
         sim("shutdown", key, until=until, run=run)
@@ -862,6 +879,12 @@ def android_id(key):
     return str(uuid.UUID(value))
 
 
+class UntaggedBoot(OSError):
+    def __init__(self, boot):
+        super().__init__("emulator identity unavailable")
+        self.boot = boot
+
+
 def android_launch(key):
     # Both pending and confirmed launches need a complete, stable identity.
     # An inconclusive read must keep the original receipt for a later retry.
@@ -875,8 +898,10 @@ def read_android_launch(key):
     boot = android_id(key)
     tag = sp.check_output(["adb", "-s", key, "shell", "getprop", "qemu.review"],
                           text=True, timeout=10).strip()
-    if not re.fullmatch(r"[a-f0-9]{32}", tag) or android_id(key) != boot:
-        raise ValueError("cannot verify emulator launch")
+    if android_id(key) != boot:
+        raise ValueError("unstable emulator identity")
+    if not re.fullmatch(r"[a-f0-9]{32}", tag):
+        raise UntaggedBoot(boot)
     return dict(boot=boot, tag=tag)
 
 
@@ -935,7 +960,12 @@ def launch(platform, key, avd, until, run, prepare, started=None):
 def android_matches(key, proof):
     if isinstance(proof, dict):
         proof = {k: v for k, v in proof.items() if k != "pgid"}
-    return android_launch(key) == proof
+    try:
+        return android_launch(key) == proof
+    except UntaggedBoot as error:
+        if isinstance(proof, dict) and proof.get("boot") and proof["boot"] != error.boot:
+            return False
+        raise
 
 
 def android_stopped(key, proof):
@@ -976,14 +1006,14 @@ def shutdown(platform, key, proof, until=None, run=None, verify=None):
             raise ValueError("unverified simulator")
         if item[1]["state"] == "Shutdown":
             return False
-        current = ios_identity(item)
-        if not current:
-            raise ValueError("simulator launch cannot be verified")
-        if not same_ios_launch(current, proof):
-            # Missing or incompatible identity fields do not prove a restart.
-            if (not isinstance(proof, list) or len(proof) != 5 or not all(proof)
-                    or current[:3] != proof[:3]):
-                raise ValueError("simulator identity cannot be verified")
+        # A later boot can lack our tag. A comparable timestamp can
+        # disprove ownership on its own, but cannot authorize shutdown.
+        if not isinstance(proof, list) or len(proof) != 5 or not proof[3] or not proof[4]:
+            raise OSError("incomplete saved simulator identity")
+        observed = ios_identity(item, tag=proof[3])
+        if observed and not same_cleanup_launch(proof, observed):
+            raise ReplacedLaunch("simulator boot changed")
+        if not same_cleanup_launch(proof, cleanup_identity(item)):
             raise ReplacedLaunch("simulator boot changed")
         if verify:
             verify()
@@ -1239,7 +1269,8 @@ def stop_recorded(platform, record, data, until, run, key=None, *, reserved=(), 
                 if completed[device] != proof:
                     raise LeaseEnded("launch changed after shutdown")
             else:
-                stopped = shutdown(platform, device, proof, until, run, verify)
+                guard = cleanup_guard(platform, record, device, verify)
+                stopped = shutdown(platform, device, proof, until, run, guard)
                 completed[device] = proof
                 action = "switched off" if stopped else "already stopped"
                 print(f"── {platform}: {action} {device}")
@@ -1252,8 +1283,7 @@ def stop_recorded(platform, record, data, until, run, key=None, *, reserved=(), 
             print(f"{device}: {error}, left untouched", file=sys.stderr)
             pending.append(device)
             continue
-        if verify:
-            verify()
+        cleanup_guard(platform, record, device, verify)()
         if confirm:
             confirm()
         if manual_receipts:
@@ -1266,7 +1296,10 @@ def stop_recorded(platform, record, data, until, run, key=None, *, reserved=(), 
         data.get("watch", {}).pop(device, None)
         save(record, data)
     if pending:
-        raise ValueError("retry cleanup for " + ", ".join(pending))
+        reason = "retry cleanup for " + ", ".join(pending)
+        if disputed:
+            reason += ". Conflicting reservation: " + ", ".join(disputed)
+        raise ValueError(reason)
     if disputed:
         # A competing claim needs a new ownership check, not a driver retry.
         raise LeaseEnded("conflicting reservation: " + ", ".join(disputed))
@@ -1338,6 +1371,16 @@ def disputed_launch(platform, record, key):
     return False
 
 
+def cleanup_guard(platform, record, key, verify):
+    """Refresh competing claims after discovery, before acting on the proof."""
+    def current():
+        if verify:
+            verify()
+        if disputed_launch(platform, record, key):
+            raise LeaseEnded("device has a separate reservation")
+    return current
+
+
 def watch_private_launch(platform, filename, key):
     """The launching worker sends a one-use capability over its private pipe."""
     token, lease, nonce, owner = json.load(sys.stdin)
@@ -1398,6 +1441,10 @@ def watch_private_launch(platform, filename, key):
             verify()
             try:
                 shutdown(platform, key, data["proof"][key], verify=verify)
+            except ReplacedLaunch:
+                verify()
+                forget_launch(record, data, key)
+                return 0
             except (OSError, sp.SubprocessError):
                 failures += 1
                 # Keep the proof while ownership is unchanged. Back off
@@ -1427,7 +1474,7 @@ def pending_identity(platform, key, nonce):
     if stopped_launches(platform, [key]):
         return None
     if platform == "ios":
-        current = ios_identity(available_launch(key))
+        current = cleanup_identity(available_launch(key))
         if not current:
             raise ValueError("unverified simulator launch")
         tag = current[3]
@@ -1692,6 +1739,8 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
                         return verify_boot
 
                     def verify_boot(*, registering=False):
+                        if disputed_launch(platform, record, key):
+                            raise LeaseEnded("device has a separate reservation")
                         check_releasing_copy()
                         verify_holder(data["checkout"], registering=registering)
                         if snapshot() != expected:
