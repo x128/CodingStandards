@@ -308,7 +308,39 @@ def read_inputs(fn):
     return globals_read, builtins_read, literals
 
 
-def check_scenario_inputs(name, original, candidate, monitored=(), seen=None):
+def documentation_only(before, after, key):
+    """Require the same driver, allowing only added, independently checked reads."""
+    def normalize(tree):
+        result = copy.copy(tree)
+        result.body = list(tree.body)
+        matches = [i for i, fn in enumerate(tree.body)
+                   if isinstance(fn, ast.FunctionDef) and fn.name == key and not fn.decorator_list]
+        if len(matches) != 1:
+            return None
+        index, = matches
+        fn = result.body[index] = copy.copy(tree.body[index])
+        if ast.get_docstring(fn, clean=False) is not None:
+            fn.body = fn.body[1:]
+        return result, index
+
+    if any((isinstance(node, ast.Attribute) and node.attr in {"__doc__", "getdoc"})
+           or (isinstance(node, ast.Constant) and node.value == "__doc__") for node in ast.walk(before)):
+        return False
+    old, new = normalize(before), normalize(after)
+    if not old or not new or old[1] != new[1]:
+        return False
+    source, i = old
+    revised, _ = new
+    if ast.dump(source) == ast.dump(revised):
+        return True
+    planner = runpy.run_path(str(Path(__file__).with_name("check_reach.py")))
+    if not planner["inspections_added"](source.body[i], revised.body[i]):
+        return False
+    revised.body[i] = source.body[i]
+    return ast.dump(source) == ast.dump(revised)
+
+
+def check_scenario_inputs(name, original, candidate, monitored=(), seen=None, *, description=False):
     """Check data read at invocation, including module flags that guard assertions."""
     if not inspect.isfunction(original) or not inspect.isfunction(candidate):
         sys.exit(f"{name}: scenario is not a function")
@@ -320,6 +352,8 @@ def check_scenario_inputs(name, original, candidate, monitored=(), seen=None):
         return
     seen.add((original, candidate))
     for field in ("__doc__", "__dict__", "__defaults__", "__kwdefaults__", "__annotations__"):
+        if field == "__doc__" and description:
+            continue
         if not same_policy(name, getattr(original, field), getattr(candidate, field), monitored, seen):
             sys.exit(f"{name}: scenario {field} changed")
     old = inspect.getclosurevars(original)
@@ -864,6 +898,15 @@ def observe(script, arguments, receipt):
         if definition and preserves_steps(base_sources[line], definition):
             return definition
         if definition and code.co_filename == script:
+            # Only trust the base planner for the actual candidate, including
+            # its World implementation. The operation receipts still apply.
+            if name in base["WAYS"] and name not in source_checks:
+                planner = runpy.run_path(str(Path(__file__).with_name("check_reach.py")))
+                if planner["inspections_added"](base_sources[line], definition):
+                    selected = base["changed_ways"](Path(__file__).with_name("whole-way.py"),
+                                                    Path(script), base["WAYS"], sharing=True)
+                    if selected and name in selected:
+                        return definition
             expanded = copy.copy(definition)
             expanded.body = []
             for statement in definition.body:
@@ -1046,7 +1089,11 @@ def observe(script, arguments, receipt):
                     raise RuntimeError(f"{name}: missing file cases")
                 verify_file_changes(base, world, required_files, world.tree())
             if original:
-                check_scenario_inputs(name, original, fn, monitored, inputs)
+                description = (original.__doc__ != fn.__doc__ and name in base["WAYS"]
+                               and fn.__code__.co_filename == script
+                               and documentation_only(ast.parse(Path(__file__).with_name("whole-way.py").read_bytes()),
+                                                      ast.parse(Path(script).read_bytes()), original.__name__))
+                check_scenario_inputs(name, original, fn, monitored, inputs, description=description)
             if name == "files":
                 # Once the full list has failed, let the runner isolate the failing paths.
                 if getattr(expected, "bisecting", False):
@@ -1279,4 +1326,6 @@ def observe(script, arguments, receipt):
 
 
 if __name__ == "__main__":
+    if sys.flags.optimize:
+        sys.exit("Cannot verify assertions with Python optimization enabled")
     observe(sys.argv[2], sys.argv[3:], sys.argv[1])

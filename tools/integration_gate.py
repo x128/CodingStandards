@@ -874,6 +874,18 @@ def run_gate(change, result, progress, fault_cache, full, history, failures, dia
                     and (same_fixture or script not in identical)}
         separate.update(way for way, *_ in (*prior.values(), *its_faults.values())
                         if way not in SHELL_PROBES | TEXT_PROBES and way not in reusable)
+    elif (repeat and not share_probes and not incomplete and not linked and not diagnostics
+          and not failed and not absent_ways and not revised
+          and getattr(new, "SHELL_PROBES", None) == SHELL_PROBES and new.TEXT_PROBES == TEXT_PROBES):
+        # The ordinary planner proved that the omitted readers are unchanged.
+        # Only those readers may compare exact source bytes across executions.
+        # A changed parser and every project mutation still run independently.
+        unaffected = SOURCE_PROBES - set(repeat)
+        if unaffected:
+            shared = set()
+            separate.update(way for way, *_ in (*prior.values(), *its_faults.values())
+                            if way not in unaffected)
+
     def probes(root, batch, phase, controls, reason):
         errors = {}
         try:
