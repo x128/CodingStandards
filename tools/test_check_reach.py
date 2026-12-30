@@ -2903,6 +2903,10 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
             for prefix in ("\r", "\v", "# comment " + chr(92) + "\nreturn 0\n"):
                 with self.subTest(prefix=prefix):
                     self.assertTrue(lost(check, prefix + check))
+            for expression in ("${x// /}", "${x# }", "${x% }"):
+                before = 'x="a b"\nif [ ' + expression + ' = ab ]; then\n' + check + 'fi\n'
+                with self.subTest(expression=expression):
+                    self.assertTrue(lost(before, before.replace(expression, expression.replace(" ", "  "))))
             for marker in ("# part: first step", "# suite: first step", "# part: name "):
                 one = marker + "\nenabled=0\n"
                 two = marker.replace("first", "second").replace("name", "other") + "\nenabled=1\n"

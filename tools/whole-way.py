@@ -1964,6 +1964,10 @@ def cases_of(standards):
             # Quoted shell words can touch. Keep their true argument boundaries
             # as well as quoting, which distinguishes expansion from literals.
             signature = tuple(tokens) + ("argv:", *words)
+            # Shell expansions and compound expressions can use whitespace
+            # as data. A word splitter alone cannot certify these edits.
+            if re.search(r"[$][{(]|`|\[\[|\(\(", line):
+                signature += ("<shell expression>", line)
         except ValueError:
             words, signature = [], ("<unparsed>", line)
         # Here documents can contain indentation-sensitive programs.
