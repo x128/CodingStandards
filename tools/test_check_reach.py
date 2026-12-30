@@ -924,6 +924,10 @@ ACTIVE = True
 ENABLED = True
 FIRST = []
 SECOND = FIRST
+NUMBER = 1000
+SAME_NUMBER = NUMBER
+BLOB = b"shared value"
+SAME_BLOB = BLOB
 class Policy:
     "enabled"
     enabled = True
@@ -939,6 +943,7 @@ def scenario(world, *, active=ACTIVE):
     goes("the step", (done.returncode, ""))
     if (Settings.required.enabled and POLICY["enabled"] is True and next(iter(POLICY)) == "enabled"
             and Policy.__doc__ == "enabled" and FIRST is SECOND
+            and NUMBER is SAME_NUMBER and BLOB is SAME_BLOB
             and list(vars(Policy)).index("enabled") < list(vars(Policy)).index("other")
             and active and Settings.enabled and Settings.required() and ENABLED and needed() and any([True])):
         goes("the second check", (done.returncode, ""))
@@ -951,6 +956,8 @@ if __name__ == "__main__": main()
             for version, expected in (
                 (source, 0),
                 (source.replace("enabled = True\n    other = True", "other = True\n    enabled = True"), 1),
+                (source.replace("SAME_NUMBER = NUMBER", "SAME_NUMBER = int(str(NUMBER))"), 1),
+                (source.replace("SAME_BLOB = BLOB", "SAME_BLOB = bytes(bytearray(BLOB))"), 1),
                 (source.replace("SECOND = FIRST", "SECOND = []"), 1),
                 (source.replace('    "enabled"', '    "disabled"'), 1),
                 (source.replace("required.enabled = True", "required.enabled = False"), 1),
