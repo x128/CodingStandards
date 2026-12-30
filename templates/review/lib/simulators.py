@@ -174,11 +174,13 @@ def verify_reservation(key, entry):
         raise LeaseEnded(f"{key}: reservation changed during device discovery")
 
 
-def verify_launch_owner(key, entry):
+def verify_launch_owner(key, entry, *, watcher=False):
     # A targeted reservation must not overrule another session's launch.
     if disputed_launch("ios", None, key):
         raise OSError(f"{key}: competing launch record, left untouched")
-    if not original_checkout(entry["owner"], entry.get("checkout")):
+    # Explicit commands still need the checkout. The authenticated watcher
+    # verifies an expired lease against the registry and the exact boot instead.
+    if not watcher and not original_checkout(entry["owner"], entry.get("checkout")):
         raise LeaseEnded(f"{key}: cannot verify original checkout")
     verify_reservation(key, entry)
 
@@ -232,7 +234,7 @@ def same_ios_launch(current, saved):
     return boot_instant(current[4]) == boot_instant(saved[4])
 
 
-def relinquish(key, entry, devices, until=None, run=None):
+def relinquish(key, entry, devices, until=None, run=None, *, watcher=False):
     if not matches(key, entry, devices):
         raise ValueError(f"{key}: cannot verify simulator identity")
     if devices[key][1]["state"] != "Shutdown":
@@ -283,7 +285,7 @@ def relinquish(key, entry, devices, until=None, run=None):
             raise OSError(f"{key}: cannot compare simulator launch records")
         if not same_ios_launch(current, expected):
             raise ReplacedLaunch(f"{key}: simulator was restarted outside this lease")
-        verify_launch_owner(key, entry)
+        verify_launch_owner(key, entry, watcher=watcher)
         sim("shutdown", key, until=until, run=run)
     if entry.get("closing") and entry.get("run"):
         # The watcher can win the race after the gate closes its descriptor.
@@ -551,7 +553,7 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
             if mine or max(expiry, e.get("retry", 0)) <= time.time():
                 try:
                     devices = inventory()
-                    verify_launch_owner(key, e)
+                    verify_launch_owner(key, e, watcher=action == "watch")
                     marker = e.get("run")
                     if marker and (targeted_busy(marker) or harness_alive(e)):
                         if mine:
@@ -564,7 +566,7 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
                         # alone is not proof that the launch has stopped.
                         raise OSError(f"{key}: waiting for simulator inventory")
                     until = e["until"] if mine and not run and not e.get("starting") else None
-                    relinquish(key, e, devices, until)
+                    relinquish(key, e, devices, until, watcher=action == "watch")
                 except ValueError as error:
                     verify_reservation(key, e)
                     # Missing evidence must never authorize shutdown. The holder can
