@@ -264,7 +264,6 @@ if not jobs:
 import os, tempfile
 from unittest.mock import patch
 programs = {}
-dispatched = []
 scope = runner["main"].__globals__
 with tempfile.TemporaryDirectory() as folder:
     root = Path(folder)
@@ -273,20 +272,40 @@ with tempfile.TemporaryDirectory() as folder:
         program.unlink(missing_ok=True)
         runner["write_program"](root, parts, body)
         programs[name] = hashlib.sha256(program.read_bytes()).hexdigest()
-    def capture(order, *args, **kwargs):
-        dispatched.extend(order)
-        return True
-    scope.update(ROOT=root, run_groups=capture, pieces=lambda: (prefix, parts))
+    from contextlib import nullcontext, redirect_stdout
+    import io
+    # Exercise the actual preparation, receipts and dispatch with tiny
+    # shell bodies in a disposable library. No real project is loaded.
+    (root / scope["LIB"]).mkdir(parents=True)
+    scope.update(ROOT=root, inputs=lambda suite: ([], []))
+    wait = scope["STOP"].wait
+    scope["STOP"].wait = lambda seconds: wait(min(seconds, 0.005))
     scope["selftest_context"].contexts = lambda: ("", "")
-    sys.argv = ["probe", folder]
     os.environ.pop("SELFTEST_PASS", None)
-    os.environ.update(SELFTEST_COPY=folder, SELFTEST_STACK="0")
-    workers = dict(capacity=lambda: 1, worker=None)
-    with patch.object(runpy, "run_path", return_value=workers):
-        result = runner["main"]()
-    if result or sorted(dispatched) != sorted(jobs):
-        print("incomplete dispatch")
-        sys.exit(0)
+    workers = dict(capacity=lambda: 4, worker=lambda stop: nullcontext(True))
+    with patch.object(runpy, "run_path", return_value=workers), redirect_stdout(io.StringIO()):
+        for mode, failing in (("0", None), ("1", None), ("1", next(iter(jobs)))):
+            parent = Path(tempfile.mkdtemp(dir=folder))
+            sys.argv = ["probe", str(parent)]
+            os.environ.update(SELFTEST_COPY=folder, SELFTEST_STACK=mode)
+            lines = ["# suite: fixtures", ":"]
+            for suite in scope["GROUPS"]:
+                lines.append("# suite: " + suite)
+                for name in jobs:
+                    if name.split("-")[0] != suite:
+                        continue
+                    if "-" in name:
+                        lines.append("# part: " + name.split("-", 1)[1])
+                    lines.append('echo ran > "$WORK/ran"')
+                    if name == failing:
+                        lines.append('echo passed > "$WORK/finished"; exit 7')
+            lines.extend(["# suite: finish", ":", ""])
+            (root / scope["SCRIPT"]).write_text(chr(10).join(lines))
+            result = runner["main"]()
+            ran = {name for name in jobs if (parent / (name+"-work") / "ran").is_file()}
+            if (not failing and (result or ran != set(jobs))
+                    or failing and (not result or failing not in ran)):
+                sys.exit(0)
 print(hashlib.sha256(json.dumps([prefix, parts, jobs, programs], sort_keys=True).encode()).hexdigest())
 """
     def inventory(runner):
@@ -390,6 +409,24 @@ def verified_revision(here, change, load, workers):
     return not failures
 
 
+def has_link(root):
+    """External targets can change while the Git tree remains identical."""
+    def failed(error):
+        raise error
+    root = Path(root)
+    for folder, dirs, names in os.walk(root, onerror=failed):
+        dirs[:] = [name for name in dirs if name not in {".git", "__pycache__"}]
+        for name in dirs + names:
+            path = Path(folder, name)
+            if path.is_symlink():
+                # Standard Claude skill links point at the same tracked skill.
+                if (path.parent == root / ".claude/skills" and
+                        os.readlink(path) == "../../.agents/skills/" + name):
+                    continue
+                return True
+    return False
+
+
 def run_gate(change, result, progress, fault_cache, full, history, failures, diagnostics, against, errors, *,
         HERE, USER_ASKS, ACTS, NAMES, WAYS, SHELL_PROBES, SOURCE_PROBES, TEXT_PROBES, announce,
         asks_of_user, cases_of, changed_ways, check_workers, failed_controls, fault_key, load,
@@ -425,7 +462,12 @@ def run_gate(change, result, progress, fault_cache, full, history, failures, dia
     # still binds its exact bytes. Share work only for identical input trees
     # under the runtime-specific cache owned by the base.
     inputs = None
+    linked = True
     try:
+        linked = has_link(here) or has_link(change)
+        if linked:
+            progress = fault_cache = None
+            inventory_unknown = True
         if progress and fault_cache:
             inputs = snapshot_key([here, change])
             record = Path(fault_cache) / ("inputs-" + inputs)
@@ -534,17 +576,6 @@ def run_gate(change, result, progress, fault_cache, full, history, failures, dia
                           and old == shell_inputs(change, way)}
             old_text = reference_inputs(here, faults)
             same_text = old_text is not None and old_text == reference_inputs(change, faults)
-        # A link can retain its spelling while its target changes outside
-        # the installed directories. Never follow it to authorize reuse.
-        def has_link(root):
-            if Path(root, ".agents").is_symlink():
-                return True
-            for name in ("templates", ".agents/skills", ".githooks", "update.sh", "VERSION", ".gitattributes"):
-                path = Path(root, name)
-                if path.is_symlink() or (path.is_dir() and any(p.is_symlink() for p in path.rglob("*"))):
-                    return True
-            return False
-        linked = has_link(here) or has_link(change)
         same_fixture = not linked and snapshot_key([here]) == snapshot_key([change])
         same_tools = trusted_probe_tools(HERE, change)
         # A proven non-executable edit counts as the same checker only for
