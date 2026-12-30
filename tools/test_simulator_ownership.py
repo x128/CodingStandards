@@ -135,12 +135,14 @@ class ReservationRollback(unittest.TestCase):
                 shutil.copytree(SCRIPT.parent, lib)
                 with (lib / 'common.sh').open('a') as source:
                     source.write("""
-eval "$(declare -f hold_extend | sed '1s/hold_extend/real_extend/')"
-hold_extend() {
-    if [ "$RELEASE_FIRST" = yes ]; then
-        mv "$1" "$HOLD_PLACE/released" || exit 5
+# The first renewal is now deferred. Race the initial reservation check
+# instead, so both a fresh acquisition and an existing lease are exercised.
+eval "$(declare -f hold_take | sed '1s/hold_take/real_take/')"
+hold_take() {
+    if [ "$RELEASE_FIRST" = yes ] && [ "$1" = android ] && [ "${7:-}" = defer ]; then
+        mv "$HOLD_PLACE/android.lock" "$HOLD_PLACE/released" || exit 5
     fi
-    real_extend "$@"
+    real_take "$@"
 }
 """)
                 def take(*platforms):
@@ -154,13 +156,16 @@ hold_extend() {
                 android = locks / 'android.lock'
                 ios = locks / 'ios.lock'
                 ios.mkdir()
-                peer = json.loads((android / 'holder').read_text())
+                prior = (android / 'holder').read_bytes()
+                peer = json.loads(prior)
                 peer.update(root='/other', pid=1, pid_started='', session='peer',
                             checkout=['/other/.git', 1, 2])
                 (ios / 'holder').write_text(json.dumps(peer))
                 both = take('android', 'ios')
                 self.assertEqual(both.returncode, 75, both.stderr)
-                self.assertIn('android: held', both.stdout + both.stderr)
+                self.assertIn('ios: busy', both.stderr)
+                if not release:
+                    self.assertEqual((android / 'holder').read_bytes(), prior)
                 self.assertEqual((locks / 'released').exists(), release)
                 self.assertEqual(android.exists(), not release)
                 self.assertEqual(json.loads((ios / 'holder').read_text()), peer)
@@ -365,6 +370,108 @@ class SimulatorOwnership(unittest.TestCase):
         self.assertFalse(enabled("E2E_IOS_TARGETED=yes"))
         self.assertFalse(enabled("E2E_IOS_MODEL=partial"))
 
+    def test_auto_prefers_idle_project_phone_over_new_model(self):
+        import runpy
+        from unittest.mock import patch
+        with patch.object(sys, "argv", [str(SCRIPT), str(self.home)]):
+            select = runpy.run_path(str(SCRIPT))["iphone_target"]
+        newer = MODEL.replace("15", "16")
+        idle = json.loads((self.root / "state").read_text())
+        devices = {DEVICE: (RUNTIME, idle), "other": (RUNTIME, dict(idle, deviceTypeIdentifier=newer))}
+        with patch.dict(select.__globals__, inventory=lambda **kw: devices), patch.object(
+                sp, "check_output", return_value=str(self.root / ".git")), patch("builtins.print") as show:
+            select()
+            show.assert_called_with(MODEL, RUNTIME)
+            idle["state"] = "Booted"
+            select()
+            show.assert_called_with(newer, RUNTIME)
+
+    def test_same_checkout_can_release_after_takeover(self):
+        env = dict(self.env, DEVICE_LOCK_DIR=str(self.home))
+        device = SCRIPT.with_name("device.sh")
+        lock = self.home / "android.lock"
+        suffix = sp.check_output(["cksum"], input=str(self.root), text=True).split()[0]
+        record = self.home / ("android.booted." + suffix)
+        pending = self.home / ("android.pending." + suffix)
+        def run(action):
+            proc = sp.run([device, action, "android"], cwd=self.root, env=env,
+                          text=True, capture_output=True, timeout=15)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+        run("take")
+        holder = json.loads((lock / "holder").read_text())
+        previous = dict(holder, session="original", until=1)
+        pending.write_text(json.dumps(previous))
+        lease = {k: previous[k] for k in ("pid", "pid_started", "since", "session")}
+        data = dict(root=str(self.root), checkout=holder["checkout"], lease=lease,
+                    devices=["emulator-5554"], proof={})
+        record.write_text(json.dumps(data))
+        run("release")
+        self.assertFalse(lock.exists())
+        self.assertEqual(json.loads(record.read_text()), data)
+        self.assertTrue(pending.exists())
+
+    def test_pair_rolls_back_reacquisition_but_keeps_existing_hold(self):
+        env = dict(self.env, DEVICE_LOCK_DIR=str(self.home))
+        other = dict(env, CODEX_THREAD_ID="other")
+        device = SCRIPT.with_name("device.sh")
+        (self.root / ".review").mkdir()
+        (self.root / ".review/land.conf").write_text("E2E_WAIT=0\n")
+        def command(owner, *args, expected=0):
+            proc = sp.run([device, *args], cwd=self.root, env=owner,
+                          capture_output=True, timeout=15, text=True)
+            self.assertEqual(proc.returncode, expected, proc.stderr)
+        command(other, "take", "ios")
+        command(env, "take", "android")
+        holder = self.home / "android.lock/holder"
+        initial = json.loads(holder.read_text())
+        command(env, "take", "--minutes", "60", "android", "ios", expected=75)
+        self.assertEqual(json.loads(holder.read_text()), initial)
+        holder.write_text(json.dumps(dict(initial, until=1)))
+        command(env, "take", "android", "ios", expected=75)
+        self.assertFalse(holder.exists())
+        self.assertTrue((self.home / "ios.lock/holder").exists())
+        command(other, "release", "ios")
+        command(env, "take", "--minutes", "1", "android")
+        original = json.loads(holder.read_text())
+        command(env, "take", "--minutes", "60", "android", "ios")
+        renewed = json.loads(holder.read_text())
+        self.assertEqual(renewed["pid"], original["pid"])
+        self.assertGreater(renewed["until"], original["until"])
+        self.assertTrue((self.home / "ios.lock/holder").exists())
+        command(env, "release", "android", "ios")
+
+    def test_pair_waits_without_holding_the_free_platform(self):
+        env = dict(self.env, DEVICE_LOCK_DIR=str(self.home))
+        other = dict(env, CODEX_THREAD_ID="other")
+        device = SCRIPT.with_name("device.sh")
+        def command(owner, *args):
+            result = sp.run([device, *args], cwd=self.root, env=owner,
+                            capture_output=True, timeout=15, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        command(other, "take", "ios")
+        waiter = sp.Popen([device, "take", "android", "ios"], cwd=self.root, env=env,
+                          stdout=sp.DEVNULL, stderr=sp.PIPE, text=True)
+        try:
+            end = time.monotonic() + 10
+            while time.monotonic() < end:
+                if (any(self.home.glob(f"ios.waiting.*.{waiter.pid}")) and
+                        not (self.home / "android.lock").exists()):
+                    break
+                time.sleep(.05)
+            self.assertIsNone(waiter.poll())
+            self.assertFalse((self.home / "android.lock").exists())
+            command(other, "take", "android")
+            command(other, "release", "android", "ios")
+            _, error = waiter.communicate(timeout=20)
+            self.assertEqual(waiter.returncode, 0, error)
+            for platform in ("android", "ios"):
+                self.assertTrue((self.home / (platform + ".lock") / "holder").is_file())
+            command(env, "release", "android", "ios")
+        finally:
+            if waiter.poll() is None:
+                waiter.terminate()
+            waiter.communicate(timeout=10)
+
     def test_auto_never_selects_an_unavailable_or_non_phone_device(self):
         for changed in (dict(isAvailable=False), dict(deviceTypeIdentifier=MODEL.replace("iPhone", "iPad"))):
             data = json.loads((self.root / "state").read_text())
@@ -524,6 +631,32 @@ exit 1
         _, err = proc.communicate(timeout=10)
         self.assertEqual(proc.returncode, 3, err)
         self.assertNotIn('owner', json.loads(self.registry.read_text())[DEVICE])
+
+    def test_registered_run_stopped_during_launch_is_reclaimed(self):
+        # The real watcher works from the lock directory after its checkout exits.
+        driver = self.root / "xcrun"
+        driver.write_text(DRIVER.replace("p = Path('state')", "os.chdir(Path(__file__).parent)\np = Path('state')"))
+        self.watcher.close()
+        launch = """
+        "$1" -B "$2" "$3" take "$4" "$5" 1 &
+        child=$!
+        "$6" --started "$child" || exit 4
+        for ((i=0;i<200;i++)); do
+          if [ -f started ]; then "$6"; exit $?; fi
+          sleep .05
+        done
+        exit 5
+        """
+        result = sp.run(["bash", "-c", launch, "_", sys.executable, SCRIPT, self.home, MODEL,
+                         RUNTIME, SCRIPT.with_name("stop.sh")], env=self.env, cwd=self.root,
+                        capture_output=True, timeout=30, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("stopped", result.stdout + result.stderr)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and "owner" in json.loads(self.registry.read_text())[DEVICE]:
+            time.sleep(.05)
+        self.assertNotIn("owner", json.loads(self.registry.read_text())[DEVICE])
+        self.assertEqual((self.root / "stopped").read_text(), "ours")
 
     def test_shell_interruption(self):
         entry = self.take(signal.SIGKILL, wrapper=True)
@@ -1370,6 +1503,43 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
                 self.assertIn(disputed, json.loads(mine.read_text())["devices"])
                 self.assertEqual(other.read_bytes(), before)
 
+    def test_transient_android_identity_retains_cleanup_proof(self):
+        import runpy
+        from unittest.mock import patch, Mock
+        with patch.object(sys, "argv", [str(SCRIPT), str(self.home)]):
+            watch = runpy.run_path(str(SCRIPT))["exclusive"]
+        lock = self.home / "android.lock"
+        lock.mkdir()
+        record = self.home / "android.booted.test"
+        lease = dict(pid=123, pid_started="original", since=1, session="original")
+        holder = dict(**lease, root=str(self.root), checkout="copy", kind="agent", until=1)
+        (lock / "holder").write_text(json.dumps(holder))
+        key = "emulator-5554"
+        boot = "12345678-1234-1234-1234-123456789abc"
+        tag = "a"*32
+        for proof in (dict(pending=tag), dict(boot=boot, tag=tag)):
+            with self.subTest(proof=proof):
+                data = dict(root=str(self.root), checkout="copy", lease=lease, devices=[key],
+                            proof={key: proof})
+                record.write_text(json.dumps(data))
+                auth = self.authorize_watch(watch, lock, holder, lease, data["proof"])
+                def output(command, **kwargs):
+                    if "devices" in command:
+                        return key + " device\n"
+                    return current if "getprop" in command else boot
+                with patch.dict(watch.__globals__, root=str(self.root), original_checkout=lambda *_: True), \
+                        patch.object(time, "sleep", side_effect=[None]*5), patch.object(sp, "check_output", side_effect=output), \
+                        patch.object(sp, "run") as run:
+                    current = ""
+                    with patch.object(time, "sleep", side_effect=RuntimeError("retry")), self.assertRaisesRegex(RuntimeError, "retry"):
+                        watch("android", str(record), "watch", auth)
+                    run.assert_not_called()
+                    self.assertEqual(json.loads(record.read_text()), data)
+                    current = tag
+                    self.assertEqual(watch("android", str(record), "watch", auth), 0)
+                    self.assertFalse(record.exists())
+                    self.assertEqual(run.call_args.args[0], ["adb", "-s", key, "emu", "kill"])
+
     def test_android_cleanup_reaches_second_device_after_first_disappears(self):
         import runpy
         from unittest.mock import patch, Mock
@@ -1430,6 +1600,59 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
             self.assertEqual(watch("ios", str(record), "watch", expected), 0)
             shutdown.assert_called_once()
 
+    def test_original_watch_finishes_after_real_takeover(self):
+        for tracked in (False, True):
+            with self.subTest(tracked=tracked):
+                self.check_takeover(tracked)
+
+    def check_takeover(self, tracked):
+        import runpy
+        from unittest.mock import patch, Mock
+        with patch.object(sys, "argv", [str(SCRIPT), str(self.home)]):
+            api = runpy.run_path(str(SCRIPT))
+        lock = self.home / "ios.lock"
+        lock.mkdir()
+        suffix = sp.check_output(["cksum"], input=str(self.root), text=True).split()[0]
+        record = self.home / ("ios.booted." + suffix)
+        lease = dict(pid=123, pid_started="original", since=1, session="original")
+        holder = dict(**lease, root=str(self.root), checkout="copy", kind="agent", until=1)
+        if tracked:
+            holder["watched"] = {DEVICE: "ours"}
+        api["save"](lock / "holder", holder)
+        api["save"](record, dict(root=str(self.root), checkout="copy", lease=lease,
+                                 devices=[DEVICE], proof={DEVICE: "ours"}))
+        stop = Mock(side_effect=[sp.CalledProcessError(1, ["driver"])] * 4 + [None])
+        sleep, clock = time.sleep, time.monotonic
+        def backoff(delay):
+            if (self.home / "ios.lock.taking").exists():
+                self.assertLess(stop.call_count, 4)
+                return
+            self.assertTrue(record.is_file())
+            self.assertEqual(stop.call_count, 4)
+            if not (self.home / ("ios.pending." + suffix)).exists():
+                command = ('source "$1" && HOLD_PLACE="$2" && '
+                           'hold_take_over ios "$3" "$(hold_holder "$3")"')
+                with patch.object(time, "sleep", sleep), patch.object(time, "monotonic", clock):
+                    sp.run(["bash", "-c", command, "_", SCRIPT.with_name("common.sh"), self.home, lock],
+                       check=True, timeout=10)
+                lock.mkdir()
+                api["save"](lock / "holder", dict(holder, session="other"))
+            else:
+                self.assertLessEqual(delay, 5)
+                self.assertEqual(json.loads((lock / "holder").read_text())["session"], "other")
+                (lock / "holder").unlink()
+                lock.rmdir()
+        watch = api["exclusive"]
+        auth = self.authorize_watch(watch, lock, holder, lease, {DEVICE: "ours"})
+        with patch.dict(watch.__globals__, root=str(self.root), shutdown=stop), patch.object(
+                time, "sleep", side_effect=backoff):
+            result = watch("ios", str(record), "watch", auth)
+        self.assertEqual(result, 0)
+        self.assertEqual(stop.call_count, 5)
+        self.assertFalse(record.exists())
+        self.assertFalse(lock.exists())
+        self.assertFalse((self.home / ("ios.pending." + suffix)).exists())
+
     def test_watch_releases_takeover_lock_during_long_driver_outage(self):
         import runpy
         from unittest.mock import patch, Mock
@@ -1445,20 +1668,23 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
                 api["save"](lock / "holder", holder)
                 api["save"](record, dict(root=str(self.root), checkout="copy", lease=lease,
                                         devices=[DEVICE], proof={DEVICE: "ours"}))
-                stop = Mock(side_effect=[sp.CalledProcessError(1, ["driver"]), None])
+                stop = Mock(side_effect=[sp.CalledProcessError(1, ["driver"])] * 4 + [None])
                 def backoff(delay):
-                    self.assertFalse((self.home / "ios.lock.taking").exists())
+                    if (self.home / "ios.lock.taking").exists():
+                        self.assertLess(stop.call_count, 4)
+                        return
                     self.assertTrue(record.is_file())
                     self.assertLessEqual(delay, 60)
                     if replaced:
                         api["save"](lock / "holder", dict(holder, session="new"))
-                watch = api["watch_exclusive"]
+                watch = api["exclusive"]
+                auth = self.authorize_watch(watch, lock, holder, lease, {DEVICE: "ours"})
                 with patch.dict(watch.__globals__, root=str(self.root), original_checkout=lambda *_: True,
                                 shutdown=stop), patch.object(time, "sleep", side_effect=backoff), patch.object(
                                 time, "monotonic", side_effect=[0, 15, 20]):
-                    result = watch("ios", str(record), "watch", json.dumps(lease))
+                    result = watch("ios", str(record), "watch", auth)
                 self.assertEqual(result, 3 if replaced else 0)
-                self.assertEqual(stop.call_count, 1 if replaced else 2)
+                self.assertEqual(stop.call_count, 4 if replaced else 5)
                 self.assertEqual(record.exists(), replaced)
 
     def test_watch_rechecks_after_driver_failure(self):

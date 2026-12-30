@@ -4567,11 +4567,11 @@ stop_held_group() {
 # unless a cleanup process still holds its lock. 1, no takeover; 2, broken guard storage.
 hold_take_over() {
   local platform="$1" lock="$2" holder="$3" why="${4:-ran out}" aside="$2.taken.$$"
-  local stopped="" whose late=""
+  local stopped="" whose late="" record="" pending=""
   # A waiting taker may reach an expired agent before its watchdog wakes.
   if [ "$why" = "ran out" ] && [ -n "$holder" ] &&
      jq -e '(.kind=="agent" or .inherited) and (.root | type=="string")' <<<"$holder" >/dev/null; then
-    local copy record
+    local copy
     copy="$(jq -r '.root' <<<"$holder")"
     record="$HOLD_PLACE/$platform.booted.$(printf '%s' "$copy" | cksum | cut -d ' ' -f 1)"
     # The inherited holder records what the runner owes. Its device file
@@ -4617,14 +4617,23 @@ hold_take_over() {
     fi
     # Free the slot without discarding the launch proofs. Only the original
     # checkout can retry, and only while its manual authority is still valid.
-    local pending="$HOLD_PLACE/$platform.pending.${record##*.}"
-    if ! cp "$lock/holder" "$aside.pending" || ! mv -f "$aside.pending" "$pending"; then
+  fi
+  # Only publish a new receipt. A prior pending launch still needs its watcher.
+  if [ "$late" = yes ] || {
+     [ -n "$record" ] && [ -f "$record" ] && [ ! -L "$record" ] &&
+     jq -e --argjson h "$holder" '.root == $h.root and .checkout == $h.checkout and
+       .lease.pid and .lease == ($h.inherited // ($h | {pid,pid_started,since,session}))' \
+       "$record" >/dev/null; }; then
+    pending="$HOLD_PLACE/$platform.pending.${record##*.}"
+    if [ ! -f "$lock/holder" ] || [ -L "$lock/holder" ] ||
+       [ -e "$pending" ] || [ -L "$pending" ] || ! ln "$lock/holder" "$pending"; then
       rmdir "$lock.taking"
       return 1
     fi
   fi
   if [ "$(hold_holder "$lock")" != "$holder" ]
   then
+    if [ -n "$pending" ] && [ "$lock/holder" -ef "$pending" ]; then rm -f "$pending"; fi
     rmdir "$lock.taking"
     return 1
   fi
@@ -4803,6 +4812,7 @@ hold_take() {
   HOLD_SAID=""
   HOLD_WAITED=0
   HOLD_ACQUIRED=no
+  HOLD_DEFERRED=no
   mkdir -p "$HOLD_PLACE" 2>/dev/null ||
     { HOLD_SAID="$platform: the hold cannot be made at $lock"; return 1; }
   local queued transfer="" owner=null
@@ -4876,6 +4886,9 @@ hold_take() {
           return 143
         fi
         if [ "$kind" = agent ]; then
+          # A combined request must not renew this reservation while
+          # the other platform is unavailable. Recheck it on the last leg.
+          if [ "${7:-}" = defer ]; then HOLD_DEFERRED=yes; return 0; fi
           local renewal
           hold_extend "$lock" "$lease" "$holder" && return 0
           renewal=$?

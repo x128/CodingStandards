@@ -431,8 +431,21 @@ def ensure_watcher():
             fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
-    sp.Popen([sys.executable, __file__, str(home), "watch"], cwd=home, start_new_session=True,
-             close_fds=True, stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+        fcntl.flock(probe, fcntl.LOCK_UN)
+        # A session leader is still a descendant. Finish the short-lived
+        # parent before reserving anything so stop.sh cannot also stop the
+        # shared watcher when it stops this run and its launch worker.
+        sp.run([sys.executable, __file__, str(home), "start-watcher"], cwd=home,
+               stdin=sp.DEVNULL, check=True, timeout=10)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return
+            fcntl.flock(probe, fcntl.LOCK_UN)
+            time.sleep(.05)
+        raise CapacityBusy("cleanup watcher did not start")
 
 
 def step(action, args, cutoff=0, mutex=None, requester=None):
@@ -848,6 +861,15 @@ def android_id(key):
 
 
 def android_launch(key):
+    # Both pending and confirmed launches need a complete, stable identity.
+    # An inconclusive read must keep the original receipt for a later retry.
+    try:
+        return read_android_launch(key)
+    except ValueError as error:
+        raise OSError("emulator identity unavailable") from error
+
+
+def read_android_launch(key):
     boot = android_id(key)
     tag = sp.check_output(["adb", "-s", key, "shell", "getprop", "qemu.review"],
                           text=True, timeout=10).strip()
@@ -2038,7 +2060,7 @@ def release_record(platform, record, mode, expected, lock, path):
         return 3
     owner = initial["root"]
     inherited = initial.get("inherited") if initial.get("kind") == "run" else None
-    if displaced and not inherited:
+    if displaced and not inherited and mode != "watch":
         return 3
     if mode in ("now", "finish", "recover") and initial.get("session") != manual_session():
         return 3
@@ -2286,6 +2308,13 @@ def release_record(platform, record, mode, expected, lock, path):
                 return 3
             record.unlink(missing_ok=True)
             return finish(held)
+        if displaced and not record.exists():
+            # stop_recorded removed the inventory while we held the slot.
+            # Only retire this exact receipt. A successor owns its own holder.
+            receipt = dict(held, watched={}) if tracked else held
+            if path.is_symlink() or json.loads(path.read_text()) != receipt:
+                return 3
+            path.unlink()
         return 0
 
     def under_lock(missing):
@@ -2399,14 +2428,25 @@ def validate_target(model, runtime, minutes):
 def iphone_target():
     """Choose a supported device type, never adopt the example device."""
     options = []
-    for runtime, device in inventory(timeout=10).values():
+    devices = inventory(timeout=10)
+    project = Path(sp.check_output(["git", "rev-parse", "--git-common-dir"],
+                                   text=True, timeout=10).strip()).resolve()
+    catalog = project / "review-simulators.json"
+    known = json.loads(catalog.read_text()) if catalog.is_file() else {}
+    if registry.is_file():
+        known.update(json.loads(registry.read_text()))
+    for key, (runtime, device) in devices.items():
         model = device.get("deviceTypeIdentifier", "")
         version = re.fullmatch(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-(\d+(?:-\d+)*)", runtime)
         if version and re.fullmatch(r"com\.apple\.CoreSimulator\.SimDeviceType\.iPhone-[\w.-]+", model):
-            options.append((tuple(map(int, version[1].split("-"))), model, runtime))
+            entry = known.get(key, {})
+            reusable = (entry.get("project") == str(project) and "owner" not in entry
+                        and not entry.get("error") and device.get("state") == "Shutdown"
+                        and matches(key, entry, devices))
+            options.append((reusable, tuple(map(int, version[1].split("-"))), model, runtime))
     if not options:
         raise CapacityBusy("No available iPhone type and iOS runtime")
-    _, model, runtime = max(options)
+    _, _, model, runtime = max(options)
     print(model, runtime)
 
 
@@ -2429,6 +2469,10 @@ def main(action, *args):
         raise ValueError("device lock directory must be private")
     if action == "group-done":
         return 0 if group_done(Path(args[0])) else 75
+    if action == "start-watcher":
+        sp.Popen([sys.executable, __file__, str(home), "watch"], cwd=home, start_new_session=True,
+                 close_fds=True, stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+        return 0
     if action == "watch-private":
         return watch_private_launch(*args)
     if action == "verify-run":
