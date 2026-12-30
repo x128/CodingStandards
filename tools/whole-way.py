@@ -20,7 +20,7 @@ every fault of tools/faults.py on the standards as they were, and sees its own o
 change cannot so weaken what judges it, nor drop a case of the self-test in silence, nor may its
 scripts ask the user in more places.
 
-Usage: tools/whole-way.py [--only <way>] [--full] [--quick] [--standards <folder>]
+Usage: tools/whole-way.py [--only <way>]... [--full] [--quick] [--standards <folder>]
        tools/whole-way.py --prove [--standards <folder>]
        tools/whole-way.py --gate <folder of the changed standards> [--result <result.md>]
 Exit: 0 all hold; 1 one does not
@@ -30,16 +30,20 @@ import ast
 import shlex
 import concurrent.futures
 import fnmatch
+import hashlib
 import importlib.util
+from pathlib import Path
+from types import SimpleNamespace
 import json
 import os
 import re
 import shutil
+import runpy
 import subprocess
 import sys
 import tempfile
-import threading
-import traceback
+from threading import Lock
+from traceback import format_exception
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # The places where the scripts may turn to the user. More of them is the owner's decision, and goes
@@ -72,7 +76,7 @@ class Snapshot:
 
     def __init__(self, source, folder):
         self.source, self.folder = source, folder
-        self.lock = threading.Lock()
+        self.lock = Lock()
         self.history = None
 
     def copy_to(self, world):
@@ -80,9 +84,10 @@ class Snapshot:
             if self.history is None:
                 root = tempfile.mkdtemp(dir=self.folder)
                 self.history = world.build_history(self.source, root)
-            origin, world.old, world.new = self.history
-        world.origin = os.path.join(world.root, "s.git")
-        shutil.copytree(origin, world.origin, symlinks=True)
+            origin, old, new = self.history
+        destination = os.path.join(world.root, "s.git")
+        shutil.copytree(origin, destination, symlinks=True)
+        return destination, old, new
 
 
 class World:
@@ -153,7 +158,7 @@ class World:
 
     def make_standards(self, standards):
         if isinstance(standards, Snapshot):
-            standards.copy_to(self)
+            self.origin, self.old, self.new = standards.copy_to(self)
         else:
             self.origin, self.old, self.new = self.build_history(standards, self.root)
 
@@ -171,7 +176,7 @@ class World:
             for top, _, names in os.walk(os.path.join(author, folder)):
                 templates += [os.path.join(top, name) for name in names]
         for path in templates:
-            with open(path, encoding="utf-8") as file:
+            with Path(path).open(encoding="utf-8") as file:
                 lines = file.read().split("\n")
             places = [at for at, line in enumerate(lines)
                       if at and line.startswith("# ") and not path.endswith((".json", ".jsonl"))]
@@ -228,12 +233,20 @@ class World:
     def settings(self, **values):
         self.level = values.get("LANDING", self.level)
         path = os.path.join(self.project, ".review/land.conf")
-        with open(path, encoding="utf-8") as file:
+        with Path(path).open(encoding="utf-8") as file:
             text = file.read()
         for key, value in values.items():
             text, found = re.subn(rf"(?m)^{key}=.*$", f"{key}={value}", text)
             text += "" if found else f"{key}={value}\n"
         write(path, text)
+
+    def write_work(self, text):
+        self.text = text
+        self.put("src/app.txt", text + "\n")
+
+    def push_upstream(self, remote, branch):
+        self.git("push", "-q", "-u", remote, branch)
+        self.remote_branch = f"{remote}/{branch}"
 
     def put(self, path, text, executable=False):
         full = os.path.join(self.project, path)
@@ -286,7 +299,7 @@ class World:
         for name in os.listdir(runs):
             meta = os.path.join(runs, name, "meta.json")
             if os.path.isfile(meta):
-                with open(meta, encoding="utf-8") as file:
+                with Path(meta).open(encoding="utf-8") as file:
                     record = json.load(file)
                 if record.get("merge_base"):
                     made.append((record.get("time", 0), record["merge_base"]))
@@ -327,7 +340,7 @@ class World:
 
 
 def write(path, text):
-    with open(path, "w", encoding="utf-8") as file:
+    with Path(path).open("w", encoding="utf-8") as file:
         file.write(text)
 
 
@@ -365,7 +378,7 @@ def whole(world, beside=()):
     start, work = world.merged_files(), world.tree()
     goes("the landing", world.land())
     goes("the check of the work", world.check_work())
-    with open(world.shown, encoding="utf-8", errors="replace") as file:
+    with Path(world.shown).open(encoding="utf-8", errors="replace") as file:
         shown = file.read()
     # The loop's own files and settings are no work of the task, and git escapes a quotation mark.
     apart = {path for path, named in kinds(world) if not named and "e2e" not in path}
@@ -398,12 +411,12 @@ def kinds(world):
 
 
 def binary(world, path):
-    with open(os.path.join(world.project, path), "wb") as file:
+    with Path(world.project, path).open("wb") as file:
         file.write(bytes(range(256)) * 4)
 
 
 def edit(world, path):
-    with open(os.path.join(world.project, path), "a", encoding="utf-8") as file:
+    with Path(world.project, path).open("a", encoding="utf-8") as file:
         file.write("\nmore\n")
 
 
@@ -444,10 +457,12 @@ def empty(world, path):
     world.put(path, "")
 
 
-def staged(world, path):
-    edit(world, path)
-    world.git("add", "--", path)
-    edit(world, path)
+def staged(world, *paths):
+    for path in paths:
+        edit(world, path)
+    world.git("--literal-pathspecs", "add", "--", *paths)
+    for path in paths:
+        edit(world, path)
 
 
 ACTS = {"edit": edit, "delete": delete, "rename": rename, "staged rename": staged_rename,
@@ -470,8 +485,23 @@ def every_file(world):
     return work
 
 
-def files_way(standards, root, work):
-    world = World(standards, root)
+def apply_actions(world, work):
+    # Generated cases each own a path. Keep sequential semantics for repeated paths.
+    work = list(work)
+    independent = len({path for _, path in work}) == len(work)
+    batch = []
+    for act, path in work:
+        if independent and act == "staged":
+            batch.append(path)
+        elif act == "add":
+            world.put(path, "new\n")
+        else:
+            ACTS[act](world, path)
+    if batch:
+        ACTS["staged"](world, *batch)
+
+
+def prepare_files(world, work):
     for act, path in work:
         if act != "add" and not os.path.exists(os.path.join(world.project, path)):
             world.put(path + ("/in.txt" if act == "file again" else ""), f"{path}\n")
@@ -480,28 +510,13 @@ def files_way(standards, root, work):
         world.git("commit", "-qm", "the files")
         world.git("push", "-q", "origin", "main")
     world.put("src/app.txt", "two\n")
-    for act, path in work:
-        world.put(path, "new\n") if act == "add" else ACTS[act](world, path)
+    apply_actions(world, work)
+
+
+def files_way(standards, root, work):
+    world = World(standards, root)
+    prepare_files(world, work)
     return world, lambda: whole(world)
-
-
-def collect(tries, report=False):
-    """Keep every result, even if a sibling crashed during setup."""
-    found, errors = [], []
-    for done in concurrent.futures.as_completed(tries) if report else tries:
-        try:
-            result = done.result()
-        except Exception as error:
-            # An incomplete run cannot count as detecting a seeded fault.
-            errors.append(f"{tries[done]}: {type(error).__name__}: {error}\n{traceback.format_exc()}")
-            continue
-        if report:
-            print(f"{'ok  ' if not result else 'FAIL'}  {tries[done]}", flush=True)
-        found.extend(result)
-    if errors:
-        errors.extend(f"{name}: {reason}\n{log}" for name, reason, log in found)
-        raise RuntimeError("\n".join(errors))
-    return found
 
 
 def halved(standards, folder, work, quick=False):
@@ -512,16 +527,37 @@ def halved(standards, folder, work, quick=False):
         way()
         return []
     except Broken as broken:
-        if quick:
+        # A failed mutation is already identified. Only real failures need
+        # bisection. Run the initial check in the same mode as its control.
+        if quick or check_workers()["inherited"]():
             return [("files", str(broken), world.log)]
         if len(work) == 1:
-            return [(f"{work[0][0]}: {work[0][1]}", str(broken), world.log)]
+            return [("files", f"{work[0][0]}: {work[0][1]}: {broken}", world.log)]
         middle = len(work) // 2
-        with concurrent.futures.ThreadPoolExecutor(2) as pool:
-            halves = [pool.submit(halved, standards, folder, half)
-                      for half in (work[:middle], work[middle:])]
-        found = collect(dict(zip(halves, ("left", "right"))))
-        return found or [(f"{len(work)} files together", str(broken), world.log)]
+        # Both halves already run inside the files scenario's one worker.
+        found, errors = [], []
+        combined = ("files", f"{len(work)} files together: {broken}", world.log)
+        for half in (work[:middle], work[middle:]):
+            try:
+                found.extend(halved(standards, folder, half))
+            except (Exception, SystemExit) as error:
+                errors.append(error)
+            except BaseException as interrupt:
+                report_during_failure(interrupt, report_failures, found + [combined], True)
+                for earlier in errors:
+                    report_during_failure(interrupt, announce, f"files: {earlier}")
+                raise
+        found.append(combined)
+        if errors:
+            report_failures(found, True)
+            for other in errors[1:]:
+                announce(f"files: {other}", flush=True)
+            if isinstance(errors[0], OSError):
+                details = ["".join(format_exception(error)) for error in errors]
+                details.extend(f"{name}: {reason}\n{log}" for name, reason, log in found)
+                raise RuntimeError("\n".join(details)) from errors[0]
+            raise errors[0]
+        return found
 
 
 def update(world):
@@ -564,6 +600,10 @@ def next_task(world):
     whole(world)
 
 
+def take_in_base(world):
+    base_moves(world, taken_in=True)
+
+
 def base_moves(world, taken_in=False):
     """Somebody else's work is merged while this one is checked."""
     world.put("src/app.txt", "two\n")
@@ -603,11 +643,6 @@ def review_says(world, verdict="", severity="major"):
           json.dumps({"verdicts": judged if verdict else []}))
 
 
-def write_work(world, text):
-    world.text = text
-    world.put("src/app.txt", text + "\n")
-
-
 def to_the_end(world):
     """The steps from work that stands here to its end at this level, the review among them."""
     steps = [world.land, world.check_work, world.merge] if world.level == "merge" else [
@@ -643,7 +678,7 @@ def finding(threshold, level):
                 SEVERITIES.index(severity) >= SEVERITIES.index(threshold))
             world.task("src/*", name=f"T-{number:03}")
             before = world.git("ls-remote", "origin", "refs/heads/main"), world.files("HEAD")
-            write_work(world, f"{verdict} {severity}")
+            world.write_work(f"{verdict} {severity}")
             review_says(world, verdict, severity)
             result = to_the_end(world)
             if not holds:
@@ -676,7 +711,7 @@ def finding(threshold, level):
             world.put(run + "/answers.json", json.dumps([
                 {"finding_id": "F-001", "answer": "fixed", "text": "The text is another now.",
                  "commit": ""}]))
-            write_work(world, f"{verdict} {severity}, mended")
+            world.write_work(f"{verdict} {severity}, mended")
             review_says(world)
             if level == "merge":
                 goes(name + ", mended: the landing", world.land())
@@ -728,7 +763,7 @@ SETTINGS = {
 
 def set_otherwise(world, landing):
     """Every setting of the project is another, the names of its remote and its base among them."""
-    with open(os.path.join(world.project, ".review/land.conf"), encoding="utf-8") as file:
+    with Path(world.project, ".review/land.conf").open(encoding="utf-8") as file:
         known = re.findall(r"(?m)^([A-Z][A-Z0-9_]*)=", file.read())
     if untried := sorted(set(known) - set(SETTINGS)):
         raise Broken("settings no way tries: " + ", ".join(untried))
@@ -736,7 +771,7 @@ def set_otherwise(world, landing):
     world.git("remote", "rename", "origin", "upstream")
     expected = {**SETTINGS, "LANDING": landing, "DEVICE_LOCK_DIR": os.path.join(world.root, "devices")}
     world.settings(**expected)
-    with open(os.path.join(world.project, ".review/land.conf"), encoding="utf-8") as file:
+    with Path(world.project, ".review/land.conf").open(encoding="utf-8") as file:
         written = dict(re.findall(r"(?m)^([A-Z][A-Z0-9_]*)=(.*)$", file.read()))
     if missing := sorted(key for key, value in expected.items() if written.get(key) != value):
         raise Broken("alternate settings were not written: " + ", ".join(missing))
@@ -744,8 +779,7 @@ def set_otherwise(world, landing):
     world.put(".review/review-policy.md", "# Policy\n")
     world.git("add", "-A")
     world.git("commit", "-qm", "settings")
-    world.git("push", "-q", "-u", "upstream", "trunk")
-    world.remote_branch = "upstream/trunk"
+    world.push_upstream("upstream", "trunk")
 
 
 def other_settings(world):
@@ -804,16 +838,19 @@ def level(name, otherwise=False):
     return way
 
 
+STOP_EXCLUDED = ("common.sh", "task-run.sh", "selftest.sh", "standstill.sh", "update.sh")
+NAMES_EXCLUDED = ("common.sh", "selftest.sh")
+
+
 def every_stop(world):
     """No script may end with an error and no next step: read in the scripts, for the ends no way
     comes to. Each that the loop runs calls names_next_step, and a trap of its own keeps it."""
     for name in [*sorted(os.listdir(world.lib)), "../../../update.sh"]:
         # Read by others, called by none: common.sh and task-run.sh. Not of the loop: its own test,
         # a hook that always ends with 0, and the hand-over to update.sh.
-        if not name.endswith(".sh") or name in ("common.sh", "task-run.sh", "selftest.sh",
-                                                "standstill.sh", "update.sh"):
+        if not name.endswith(".sh") or name in STOP_EXCLUDED:
             continue
-        with open(os.path.join(world.lib, name), encoding="utf-8") as file:
+        with Path(world.lib, name).open(encoding="utf-8") as file:
             text = file.read()
         if '\n. "$LIB_DIR/common.sh"\nnames_next_step\n' not in text:
             raise Broken(f"{name} does not call names_next_step once it has read common.sh")
@@ -827,9 +864,9 @@ def one_source_of_names(world):
     """The names of changed files come from common.sh: a script that asks git itself gets a quoted
     name, or half of a renamed file, where the others do not."""
     for name in [*sorted(os.listdir(world.lib)), "../../../update.sh"]:
-        if not name.endswith(".sh") or name in ("common.sh", "selftest.sh"):
+        if not name.endswith(".sh") or name in NAMES_EXCLUDED:
             continue
-        with open(os.path.join(world.lib, name), encoding="utf-8") as file:
+        with Path(world.lib, name).open(encoding="utf-8") as file:
             found = re.search(r"\bgit\b[^\n|]*\b(diff(-tree)?\b[^\n|]*--(name-only|name-status|"
                               r"numstat)|ls-files [^\n|]*(--others|-o\b)(?![^\n|]*-z))",
                               file.read())
@@ -870,7 +907,7 @@ def python_options(tree):
                     yield node.left.value
 
 
-def shell_options(text, caller, commands=None):
+def shell_options(text, caller, commands):
     """Read argument case labels and comparisons, never mentions in calls or messages."""
     selectors = []
     position = r"\$(?:[1-9]|\{[1-9][0-9]*(?::-)?\})"
@@ -924,20 +961,22 @@ def shell_options(text, caller, commands=None):
                     yield left
 
 
+def option_sources(source):
+    return re.findall(r'(?m)^\s*(?:source|\.) +"\$LIB_DIR/([\w-]+\.sh)"', source)
+
+
 def accepts_option(script, option):
-    with open(script, encoding="utf-8") as file:
-        source = file.read()
+    source = Path(script).read_text(encoding="utf-8")
     if script.endswith(".py"):
         return option in python_options(ast.parse(source, filename=script))
     caller = os.path.basename(script)
-    if option in shell_options(source, caller):
+    if option in shell_options(source, caller, None):
         return True
-    for name in re.findall(r'(?m)^\s*(?:source|\.) +"\$LIB_DIR/([\w-]+\.sh)"', source):
+    for name in option_sources(source):
         shared = os.path.join(os.path.dirname(script), name)
         if os.path.isfile(shared):
-            with open(shared, encoding="utf-8") as file:
-                if option in shell_options(file.read(), caller):
-                    return True
+            if option in shell_options(Path(shared).read_text(encoding="utf-8"), caller, None):
+                return True
     return False
 
 
@@ -948,7 +987,7 @@ SHARED_ARGUMENTS = {
 }
 
 
-def command_spans(text):
+def document_commands(text):
     """Keep wrapped inline commands and explicit links from a switch to its script."""
     fences = re.split(r"(?m)^[ \t]*```[^\n]*$", text)
     for block in fences[1::2]:
@@ -964,14 +1003,14 @@ def command_spans(text):
             if words and words[0] in ("bash", "python3"):
                 words = words[1:]
             if words and re.fullmatch(r"[\w./-]+\.(?:sh|py)", words[0]):
-                yield shlex.join(words)
+                yield shlex.join(words), None
     text = "\n\n".join(fences[::2])
     for paragraph in re.split(r"\n\s*\n|\n(?= *(?:[-*]|\d+\.) )", text):
         owner = None
         line = re.sub(r"\n[ \t]*", " ", paragraph)
         for span in re.findall(r"`([^`]+)`", line):
             if re.search(r"\b[\w-]+\.(?:sh|py)\b", span):
-                yield span
+                yield span, None
                 match = re.match(r"(?:python3 |bash )?([\w./-]+\.(?:sh|py))\b", span)
                 owner = match[1] if match else None
             elif span.startswith(("/", "git ")):
@@ -979,31 +1018,43 @@ def command_spans(text):
             elif span.startswith("--"):
                 flag = span.split()[0].partition("=")[0]
                 if owner:
-                    yield f"{owner} {flag}"
+                    yield f"{owner} {flag}", None
                 else:
-                    for arguments, callers in SHARED_ARGUMENTS.items():
-                        if flag in arguments:
-                            for caller in callers:
-                                yield f"{caller} {flag}"
+                    yield None, flag
         for switch, script in re.findall(
                 r"`(--[^`]+)` +(?:to|for|with) +`([^` ]+\.(?:py|sh))`", line):
-            yield f"{script} {switch}"
+            yield f"{script} {switch}", None
 
 
-def texts_name_what_is_there(world):
-    """A command that a text for agents names is there, with the word after it and its options: a
-    text that orders what the script refuses stops the work as a script does."""
-    standards = os.path.join(world.project, "CodingStandards")
+def command_spans(text):
+    for span, flag in document_commands(text):
+        if span is not None:
+            yield span
+        else:
+            for arguments, callers in SHARED_ARGUMENTS.items():
+                if flag in arguments:
+                    for caller in callers:
+                        yield f"{caller} {flag}"
+
+
+def reference_texts(standards):
     texts = [os.path.join(standards, "AGENTS.md")]
     for folder in ("standards", ".agents/skills", "templates/agents", "templates/review/lib/prompts",
                    "templates/review/lib"):
         for top, _, names in os.walk(os.path.join(standards, folder)):
             texts += [os.path.join(top, name) for name in names if name.endswith(".md")
                       and (folder != "templates/review/lib" or top.endswith("/lib"))]
+    return texts
+
+
+def texts_name_what_is_there(world):
+    """A command that a text for agents names is there, with the word after it and its options: a
+    text that orders what the script refuses stops the work as a script does."""
+    standards = str(Path(world.lib).parents[2])
+    texts = reference_texts(standards)
     wrong = []
     for text in sorted(texts):
-        with open(text, encoding="utf-8") as file:
-            spans = command_spans(file.read())
+        spans = command_spans(Path(text).read_text(encoding="utf-8"))
         for span in spans:
             try:
                 words = shlex.split(span)
@@ -1031,9 +1082,8 @@ def texts_name_what_is_there(world):
                 wrong.append(f"{where}, and there is no such script")
                 continue
             # What a comment or a message says of an option is not the script taking it.
-            with open(script, encoding="utf-8") as file:
-                code = re.sub(r"(?m)^\s*#.*$|^.*\b(echo|printf|refuse|halt|turn|loop|stop)\b.*$",
-                              "", file.read())
+            code = re.sub(r"(?m)^\s*#.*$|^.*\b(echo|printf|refuse|halt|turn|loop|stop)\b.*$",
+                          "", Path(script).read_text(encoding="utf-8"))
             for word in said:
                 word = word.lstrip("[").removesuffix("]...").removesuffix("]")
                 option = word.partition("=")[0]
@@ -1156,9 +1206,12 @@ def other_work(world):
     stopped(to_merge(world), "work that is not what was asked:")
 
 
+STOP_WAY = "every stop names a next step"
+NAMES_WAY = "one source of names"
+TEXT_WAY = "the texts name what is there"
 WAYS = {
-    "every stop names a next step": every_stop, "one source of names": one_source_of_names,
-    "the texts name what is there": texts_name_what_is_there,
+    STOP_WAY: every_stop, NAMES_WAY: one_source_of_names,
+    TEXT_WAY: texts_name_what_is_there,
     **{f"the level {name}": level(name) for name in ("off", "on", "push", "pr")},
     **{f"the level {name}, other settings": level(name, True)
        for name in ("off", "on", "push", "pr")},
@@ -1167,7 +1220,7 @@ WAYS = {
     **{f"findings, {threshold}, {name}": finding(threshold, name)
        for threshold in SEVERITIES for name in ("merge", "push")},
     "the base moves": base_moves,
-    "the base is taken in": lambda world: base_moves(world, taken_in=True),
+    "the base is taken in": take_in_base,
     "no network at the landing": no_network("landing"),
     "no network at the check": no_network("check"), "no network at the merge": no_network("merge"),
     "stops: another task's file": outside_scope, "stops: a setting by hand": setting_by_hand,
@@ -1184,12 +1237,17 @@ WITH_EVERY_FILE = ("an update after a task", "a second landing", "two tasks", "t
 
 
 def try_way(standards, folder, name):
-    root = tempfile.mkdtemp(dir=folder)
+    if name in SHELL_PROBES or name in TEXT_PROBES:
+        # The same source assertions run against clean and deliberately broken inputs.
+        try:
+            WAYS[name](SimpleNamespace(lib=os.path.join(standards, "templates/review/lib"),
+                                       project=os.path.dirname(standards)))
+            return []
+        except Broken as broken:
+            return [(name, str(broken), [])]
+    world = World(standards, tempfile.mkdtemp(dir=folder))
     if name in WITH_EVERY_FILE:
-        world = files_way(standards, root, every_file(World(
-            standards, tempfile.mkdtemp(dir=folder))))[0]
-    else:
-        world = World(standards, root)
+        prepare_files(world, every_file(world))
     before = world.merged_files()
     try:
         WAYS[name](world)
@@ -1200,25 +1258,285 @@ def try_way(standards, folder, name):
         return [(name, str(broken), world.log)]
 
 
-def try_all(standards, only=None, quick=False):
-    """Every way, side by side; what does not hold, as (what, why, the output of its steps)."""
-    folder = os.path.realpath(tempfile.mkdtemp(prefix="whole-way-"))
-    try:
-        # Single-project runs have no second consumer of the prepared history.
-        if only in (None, "files") or only in WITH_EVERY_FILE:
-            standards = Snapshot(standards, folder)
-        with concurrent.futures.ThreadPoolExecutor(max(2, (os.cpu_count() or 4) - 2)) as pool:
-            tries = {}
-            if only in (None, "files"):
-                def files():
-                    sample = World(standards, tempfile.mkdtemp(dir=folder))
-                    return halved(standards, folder, every_file(sample), quick)
+def check_workers():
+    return runpy.run_path(os.path.join(HERE, "check_workers.py"))
 
-                tries[pool.submit(files)] = "files"
-            for name in WAYS:
-                if only in (None, name):
-                    tries[pool.submit(try_way, standards, folder, name)] = name
-            return collect(tries, report=True)
+
+def checked_walk(root):
+    def failed(error):
+        raise error
+    return os.walk(root, onerror=failed)
+
+
+def snapshot_key(roots, report="", *, equivalent=None, ignore_content=()):
+    """Identify the files copied to the fixture, including modes and symlink targets."""
+    digest = hashlib.sha256()
+    def add(data):
+        digest.update(len(data).to_bytes(8, "big"))
+        digest.update(data)
+    add(report.encode())
+    add(sys.version.encode())
+    for root in roots:
+        add(b"root")
+        for parent, directories, files in checked_walk(root):
+            directories[:] = sorted(set(directories) - {".git", "__pycache__"})
+            for name in sorted(directories + files):
+                if name in {".git", "__pycache__"}:
+                    continue
+                path = Path(parent, name)
+                relative = path.relative_to(root)
+                add(os.fsencode(relative))
+                add(str(path.lstat().st_mode).encode())
+                if path.is_symlink():
+                    add(os.fsencode(os.readlink(path)))
+                elif path.is_file() and relative != equivalent and relative not in ignore_content:
+                    add(path.read_bytes())
+    return digest.hexdigest()
+
+
+def progress_for(directory, roots, report):
+    if directory is None:
+        return None
+    Path(directory).mkdir(exist_ok=True)
+    return Path(directory) / snapshot_key(roots, report)
+
+
+def fault_key(root, checker, faults):
+    # The fixture is a complete copy. The candidate runs the probes and the
+    # trusted base observes them. A report affects the gate, not these probes.
+    return snapshot_key([root, HERE, Path(checker).parent], json.dumps(faults, sort_keys=True))
+
+
+def trusted_probe_tools(base_tools, candidate, *, equivalent=None, ignore_units=False):
+    """A different reader could consult files outside its own tools directory."""
+    tools = Path(candidate) / "tools"
+    omitted = set()
+    for root in (Path(base_tools), tools):
+        if not root.is_dir() or root.is_symlink():
+            return False
+        for parent, directories, files in checked_walk(root):
+            if any((Path(parent) / name).is_symlink() for name in directories + files):
+                return False
+            if ignore_units and Path(parent) == root:
+                omitted.update(Path(name) for name in files
+                               if re.fullmatch(r"test_[a-zA-Z0-9_]+[.]py", name)
+                               and (root / name).is_file())
+    return snapshot_key([tools], equivalent=equivalent, ignore_content=omitted) == snapshot_key(
+        [base_tools], equivalent=equivalent, ignore_content=omitted)
+
+
+def only_unit_tests_changed(base, candidate, *, scenario_file=None):
+    """Project probes never load the comparison driver or discover Python unit tests.
+
+    Only the content of existing standalone modules may differ. The complete
+    inventory still checks names, modes, helpers, fixtures and the checker.
+    No saved result uses this comparison.
+    """
+    base = Path(base)
+    candidate = Path(candidate)
+    omitted = set()
+    if scenario_file is not None:
+        # The planner already identified which scenarios changed. Text
+        # probes retain both versions even when project probes can share.
+        omitted.update((scenario_file, Path("README.md")))
+    for root in (base, candidate):
+        for parent, directories, files in checked_walk(root):
+            directories[:] = sorted(set(directories) - {".git", "__pycache__"})
+            for name in directories + files:
+                path = Path(parent, name)
+                if (parent == str(root / "tools") and name in files
+                        and (name == "integration_gate.py"
+                             or re.fullmatch(r"test_[a-zA-Z0-9_]+[.]py", name))):
+                    if not path.is_file():
+                        return False
+                    omitted.add(path.relative_to(root))
+                if (scenario_file is not None and path.parent == root / "standards"
+                        and path.suffix == ".md" and name in files and path.is_file()):
+                    omitted.add(path.relative_to(root))
+                if not path.is_symlink():
+                    continue
+                if (path.parent != root / ".claude/skills"
+                        or os.readlink(path) != f"../../.agents/skills/{name}"
+                        or not path.is_dir()):
+                    return False
+    return (snapshot_key([base], ignore_content=omitted)
+            == snapshot_key([candidate], ignore_content=omitted))
+
+
+def verified_faults(cache, key):
+    if not cache:
+        return False
+    record = Path(cache) / key
+    return record.is_file() and not record.is_symlink() and record.read_bytes() == key.encode()
+
+
+def checked(progress, phase, name, job, passed):
+    """Store completed steps separately from the whole gate verdict."""
+    if progress is None:
+        return job()
+    root = Path(progress)
+    root.mkdir(exist_ok=True)
+    identity = json.dumps([root.name, phase, name]).encode()
+    record = root / hashlib.sha256(identity).hexdigest()
+    if record.is_file() and record.read_bytes() == identity:
+        announce(f"Resuming: {phase} already passed: {name}", flush=True)
+        return passed
+    result = job()
+    if result == passed:
+        with tempfile.NamedTemporaryFile(dir=root, delete=False) as out:
+            out.write(identity)
+        os.replace(out.name, record)
+    return result
+
+
+def retry_hint(history, phase, name, failed=None):
+    """Hints can only change order, never membership or proof of a pass."""
+    if not history:
+        return False
+    key = hashlib.sha256(json.dumps([phase, name]).encode()).hexdigest()
+    marker = Path(history) / ("retry-" + key)
+    try:
+        if failed is None:
+            return marker.is_file()
+        if failed:
+            marker.parent.mkdir(exist_ok=True, parents=True)
+            marker.touch(exist_ok=False)
+        else:
+            marker.unlink(missing_ok=True)
+    except OSError:
+        return False
+
+
+def announce(message, *, diagnostic=False, flush=True):
+    """Losing a progress stream must not interrupt the underlying checks."""
+    try:
+        if diagnostic or sys.stdout is None:
+            print(message, file=sys.stderr, flush=flush)
+        else:
+            print(message, flush=flush)
+    except (OSError, ValueError):
+        try:
+            if diagnostic:
+                print(message, flush=True)
+            else:
+                print(message, file=sys.stderr, flush=True)
+        except (OSError, ValueError):
+            pass
+
+
+def report_exception(name, error):
+    detail = " ".join(str(error).splitlines())[:300]
+    announce(f"FAIL  check raised: {name} — {detail}", flush=True)
+
+
+def report_during_failure(error, report, *args):
+    """Keep collecting siblings and preserve the original exception if diagnostics fail."""
+    try:
+        report(*args)
+    except Exception:
+        if hasattr(BaseException, "add_note"):
+            BaseException.add_note(error, "Failure diagnostics unavailable")
+
+
+def worker_result(name, future):
+    try:
+        return future.result()
+    except SystemExit as error:
+        # Even a zero exit from a worker produces no check result.
+        raise RuntimeError(f"{name} exited without a result: {error}") from error
+
+
+def completed(pool, names, run, history, phase, priority=(), deferred=None):
+    """Submit prior failures first and report each result when ready."""
+    ordered = sorted(names, key=lambda name: (not retry_hint(history, phase, name), name not in priority))
+    pending = {pool.submit(run, name): name for name in ordered}
+    errors = {}
+    for future in concurrent.futures.as_completed(pending):
+        name = pending[future]
+        try:
+            result = worker_result(name, future)
+        except BaseException as error:
+            # Only defer signals stored by the worker. A signal in the
+            # collecting thread must still reach its caller immediately.
+            if not isinstance(error, Exception) and future.exception() is not error:
+                raise
+            errors[name] = error
+            retry_hint(history, phase, name, True)
+            report_during_failure(error, report_exception, name, error)
+        else:
+            retry_hint(history, phase, name, bool(result))
+            yield name, result
+    for name in names:
+        if name in errors and not isinstance(errors[name], Exception):
+            raise errors[name]
+    if errors and deferred is not None:
+        deferred.update((name, errors[name]) for name in names if name in errors)
+    elif errors:
+        # Retry priority changes the schedule, never the first error reported to the caller.
+        raise next(errors[name] for name in names if name in errors)
+
+
+def report_failures(found, full):
+    for what, why, log in found:
+        announce(f"\n{what}\n  {why}", flush=True)
+        if full:
+            announce("\n".join("    " + line for line in "\n".join(log).splitlines()), flush=True)
+
+
+def try_all(standards, only=None, quick=False, progress=None, history=None):
+    """Every way, side by side; what does not hold, as (what, why, the output of its steps)."""
+    # Observers forward exactly three arguments. Keep accepting a bare quick flag.
+    deferred = quick.errors if isinstance(quick, SimpleNamespace) and hasattr(quick, "errors") else None
+    full = isinstance(quick, SimpleNamespace) and quick.full
+    if isinstance(quick, SimpleNamespace):
+        quick = quick.quick
+    folder = os.path.realpath(tempfile.mkdtemp(prefix="whole-way-"))
+    workers = check_workers()
+    if isinstance(only, str):
+        only = [only]
+
+    def run(name, job, *args):
+        # A fault probe's single-scenario child runs inside its parent's slot.
+        if only and len(only) == 1 and workers["inherited"]():
+            return job(*args)
+        def execute():
+            with workers["worker"]():
+                return job(*args)
+        return checked(progress, "base checker", name, execute, [])
+
+    def files():
+        try:
+            sample = World(shared, tempfile.mkdtemp(dir=folder))
+            return halved(shared, folder, every_file(sample), quick)
+        except OSError as error:
+            raise RuntimeError(f"files: {error}") from error
+
+    try:
+        with concurrent.futures.ThreadPoolExecutor(workers["capacity"]()) as pool:
+            names = [name for name in ("files", *WAYS) if only is None or name in only]
+            projects = set(names) - SHELL_PROBES - TEXT_PROBES
+            multiple = len(projects) > 1 or projects.intersection(("files", *WITH_EVERY_FILE))
+            shared = Snapshot(standards, folder) if multiple else standards
+
+            def scenario(name):
+                if name == "files":
+                    return run(name, files)
+                source = shared if name in projects else standards
+                return run(name, try_way, source, folder, name)
+
+            priority = set(os.environ.get("STANDARDS_RETRY_FIRST", "").splitlines())
+            results = {}
+            def ordered_failures():
+                return [item for name in names for item in results.get(name, ())]
+
+            try:
+                for name, result in completed(pool, names, scenario, history, "base checker", priority, deferred):
+                    announce(f"{'ok  ' if not result else 'FAIL'}  {name}", flush=True)
+                    results[name] = result
+            except BaseException as error:
+                report_during_failure(error, report_failures, ordered_failures(), full)
+                raise
+            return ordered_failures()
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
@@ -1229,36 +1547,249 @@ def broken(standards, folder, fault):
     copy = tempfile.mkdtemp(dir=folder)
     shutil.copytree(standards, copy, symlinks=True, dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns(".git", "__pycache__"))
-    path = os.path.join(copy, "templates/review/lib", script)
-    with open(path, encoding="utf-8") as file:
-        text = file.read()
+    path = Path(copy, "templates/review/lib", script)
+    if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(Path(copy).resolve()):
+        return None
+    text = path.read_text(encoding="utf-8")
     if text.count(right) != 1:
         return None
     write(path, text.replace(right, wrong))
     return copy
 
 
-def prove(standards, faults, check=os.path.abspath(__file__)):
+# These two preflight checks read only the top-level shell scripts and update.sh.
+# Run their injected faults on those exact inputs, with no synthetic project or git history.
+SHELL_PROBES = {STOP_WAY, NAMES_WAY}
+
+
+TEXT_PROBES = {TEXT_WAY}
+SOURCE_PROBES = TEXT_PROBES | SHELL_PROBES
+
+
+def reference_inputs(standards, faults, presence=None):
+    """Snapshot agent texts, candidate paths for the commands they name and option sources."""
+    root = Path(standards)
+    paths = {Path(path) for path in reference_texts(standards)}
+    folders = {root / place for place in ("templates/review/lib", "templates/review/project",
+               "tools", "tools/evals", "", ".claude/hooks", "templates/self-improve",
+               "templates/self-improve/tools")}
+    names, inspected = set(), set()
+    for path in paths:
+        if path.is_symlink() or not path.is_file():
+            return None
+        folders.update((path.parent, path.parent / "scripts"))
+        for span, flag in document_commands(path.read_text(encoding="utf-8")):
+            if flag is not None:
+                for callers in SHARED_ARGUMENTS.values():
+                    names.update(callers)
+                    inspected.update(callers)
+                continue
+            try:
+                words = shlex.split(span)
+            except ValueError:
+                words = span.split()
+            for index, word in enumerate(words):
+                if called := re.search(r"([\w-]+\.(?:sh|py))\b", word):
+                    names.add(called[1])
+                    if words[index+1:]:
+                        inspected.add(called[1])
+                    break
+    if any(folder.is_symlink() for folder in folders):
+        return None
+    # Keep shadowing candidates too. A new file earlier in the search changes resolution.
+    scripts = {folder / name for folder in folders for name in names}
+    contents = set(paths)
+    mutations = {}
+    for way, script, right, wrong in faults.values():
+        if way in TEXT_PROBES:
+            if Path(script).name != script:
+                return None
+            target = root / "templates/review/lib" / script
+            scripts.add(target)
+            mutations.setdefault(target, []).append((right, wrong))
+    for script in scripts:
+        if script.is_symlink():
+            return None
+        if not script.is_file():
+            continue
+        paths.add(script)
+        if script.name not in inspected and script not in mutations:
+            continue
+        contents.add(script)
+        if script.suffix == ".sh":
+            source = script.read_text(encoding="utf-8")
+            versions = [source, *(source.replace(a, b) for a, b in mutations.get(script, []))]
+            for version in versions:
+                for name in option_sources(version):
+                    shared = script.parent / name
+                    if shared.is_symlink():
+                        return None
+                    if shared.is_file():
+                        paths.add(shared)
+                        contents.add(shared)
+    snapshot = tuple((str(path.relative_to(root)), path.read_bytes()) for path in sorted(paths))
+    if presence is not None:
+        # Even bare commands must be readable as UTF-8 before sharing a result.
+        bare = {str(path.relative_to(root)) for path in paths - contents}
+        for name, data in snapshot:
+            if name in bare:
+                data.decode("utf-8")
+        presence.update(bare)
+    return snapshot
+
+
+def shell_inputs(standards, way):
+    lib = Path(standards, "templates/review/lib")
+    excluded = STOP_EXCLUDED if way == STOP_WAY else NAMES_EXCLUDED
+    paths = [Path(standards, "update.sh"), *(p for p in sorted(lib.glob("*.sh")) if p.name not in excluded)]
+    if any(path.is_symlink() or not path.is_file() for path in paths):
+        return None
+    return tuple((str(path.relative_to(standards)), path.read_bytes()) for path in paths)
+
+
+def failed_controls(progress, phase, command, names, confirmed=None, history=None):
+    """Reuse a full pass. On failure retain only individually confirmed controls."""
+    passed = set()
+    def execute():
+        priority = [name for name in names if retry_hint(history, phase, name)]
+        status = run_candidate(command, names, passed_controls=passed, confirmed=confirmed,
+                               priority=priority)
+        for name in names:
+            if not status or name in passed:
+                retry_hint(history, phase, name, False)
+            elif confirmed and name in confirmed:
+                retry_hint(history, phase, name, True)
+        return status
+    if checked(progress, phase, names, execute, 0):
+        return set(names) - passed
+    return set()
+
+
+def prove(standards, faults, check=os.path.abspath(__file__), progress=None, phase="faults",
+          shared=None, changed_probes=(), clean_ways=(), history=None, deferred=None,
+          original_faults=None):
     """The faults that this copy of the check does not see when they are put back."""
+    # A Broken on an already broken fixture proves nothing. Reuse scenarios
+    # already green with this checker on this tree. Group missing controls
+    # by scenario, even when several mutations exercise the same one.
+    needed = sorted({fault[0] for fault in faults.values()} - SHELL_PROBES - TEXT_PROBES
+                    - set(clean_ways))
+    blocked = set()
+    if needed:
+        command = [sys.executable, check, "--standards", standards]
+        for way in needed:
+            command.extend(["--only", way])
+        blocked = failed_controls(progress, phase + " clean", command, needed, set(), history)
+        if blocked:
+            print("No passing control for: " + ", ".join(sorted(blocked)), flush=True)
     folder = os.path.realpath(tempfile.mkdtemp(prefix="whole-way-faults-"))
 
+    workers = check_workers()
+
+    sources = {}
+    presence = {}
+    if shared is not None:
+        for way in {fault[0] for fault in faults.values()}:
+            if way in changed_probes:
+                continue
+            try:
+                if way in SHELL_PROBES:
+                    sources[way] = shell_inputs(standards, way)
+                elif way in TEXT_PROBES:
+                    presence[way] = set()
+                    sources[way] = reference_inputs(standards, faults, presence[way])
+            except Exception as error:
+                # The small copy is optional. Fall through to the complete
+                # fixture for this probe and preserve the other diagnostics.
+                print(f"{way}: using complete fixture: {error}", flush=True)
+                progress = None
+
     def unseen(name):
-        copy = broken(standards, folder, faults[name])
-        if copy is None:
-            return "its text is not in the scripts any more: renew it in tools/faults.py"
-        done = subprocess.run([sys.executable, check, "--standards", copy, "--only",
-                               faults[name][0], "--quick"], capture_output=True, text=True)
-        seen = done.returncode == 1 and f"FAIL  {faults[name][0]}\n" in done.stdout
-        return None if seen else f"not seen on: {faults[name][0]} {done.stderr[-300:]}"
+        if faults[name][0] in blocked:
+            return "no passing control for this probe"
+        def execute():
+            with workers["worker"]() as slot:
+                return probe(name, slot.fileno())
+        return checked(progress, phase, name, execute, None)
+
+    # The first call can fail independently of the mutation. Check a pristine
+    # first call in its own process, once per identical source fixture.
+    locks = {way: Lock() for way in SOURCE_PROBES}
+    controls = {}
+
+    def probe(name, fd):
+        way, script, right, wrong = faults[name]
+        inputs = sources.get(way)
+        if inputs and Path(script).name == script and (
+                script.endswith(".sh") or way in TEXT_PROBES and script.endswith(".py")):
+            copy = Path(tempfile.mkdtemp(dir=folder)) / "CodingStandards"
+            for path, data in inputs:
+                (copy / path).parent.mkdir(parents=True, exist_ok=True)
+                (copy / path).write_bytes(data)
+            target = copy / "templates/review/lib" / script
+            if not target.is_file() or not right or target.read_text().count(right) != 1:
+                return "fault target is missing or ambiguous"
+            target.write_text(target.read_text().replace(right, wrong))
+            # Source probes certify the clean control and the mutation together.
+            # The same broken text can come from different pristine scripts.
+            names_only = presence.get(way, ())
+            identity = tuple((path, None if path in names_only else data) for path, data in inputs)
+            key = (way, script, identity, target.read_bytes())
+            if key in shared:
+                return None
+            options = ["--shell-probe" if way in SHELL_PROBES else "--text-probe", way]
+        else:
+            key = None
+            copy = broken(standards, folder, faults[name])
+            if copy is None:
+                return "its text is not in the scripts any more: renew it in tools/faults.py"
+            # Project probes already passed their separate pristine controls.
+            # World commits the entire copy to git, so compare the actual
+            # mutated trees, including modes and links, not just the script.
+            if (shared is not None and way not in changed_probes
+                    and way not in SHELL_PROBES | TEXT_PROBES):
+                key = (way, script, snapshot_key([copy]))
+                if key in shared:
+                    return None
+            options = ["--only", way]
+        command = [sys.executable, check, "--standards", copy, *options]
+        control = ""
+        if way in SHELL_PROBES | TEXT_PROBES:
+            # Give the same callback a pristine control in the same disposable run.
+            clean = Path(tempfile.mkdtemp(dir=folder)) / "CodingStandards"
+            shutil.copytree(copy, clean, symlinks=True)
+            relative = Path("templates/review/lib") / script
+            shutil.copyfile(Path(standards) / relative, clean / relative)
+            control = str(clean)
+            baseline = [sys.executable, check, "--standards", clean, *options]
+            with locks[way]:
+                if not inputs or way not in controls:
+                    # The complete-fixture fallback uses --only, which acquires
+                    # a worker unless it inherits the slot we already hold.
+                    slot = {} if inputs else {"control_fd": fd}
+                    failed = run_candidate(baseline, [way], **slot)
+                    if inputs:
+                        controls[way] = failed
+                else:
+                    failed = controls[way]
+                if failed:
+                    return "failure on the pristine first call"
+        if run_candidate(command, [way], fd, script, control,
+                         (original_faults or {}).get(name) == faults[name]):
+            return f"not seen on: {way}"
+        if key is not None:
+            shared.add(key)
+        return None
 
     try:
-        with concurrent.futures.ThreadPoolExecutor(max(2, (os.cpu_count() or 4) - 2)) as pool:
-            missed = []
-            for name, why in zip(faults, pool.map(unseen, faults)):
-                print(f"{'FAIL' if why else 'ok  '}  seen when put back: {name}"
+        with concurrent.futures.ThreadPoolExecutor(workers["capacity"]()) as pool:
+            missed = set()
+            for name, why in completed(pool, faults, unseen, history, phase, deferred=deferred):
+                announce(f"{'FAIL' if why else 'ok  '}  seen when put back: {name}"
                       + (f" — {why}" if why else ""), flush=True)
-                missed += [name] if why else []
-            return missed
+                if why:
+                    missed.add(name)
+            return [name for name in faults if name in missed]
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
@@ -1268,7 +1799,7 @@ def asks_of_user(standards):
     lib, found = os.path.join(standards, "templates/review/lib"), 0
     for name in os.listdir(lib):
         if name.endswith((".sh", ".py")) and name != "selftest.sh":
-            with open(os.path.join(lib, name), encoding="utf-8") as file:
+            with Path(lib, name).open(encoding="utf-8") as file:
                 found += len(re.findall(r"(?:turn |^\s*|\" )user:[a-z-]+ \"", file.read(), re.M))
     return found
 
@@ -1277,19 +1808,78 @@ def load(path, name):
     sys.dont_write_bytecode = True
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    try:
+        spec.loader.exec_module(module)
+    except SystemExit as error:
+        raise RuntimeError(f"{name} exited during import: {error}") from error
     return module
 
 
 def same(one, other, name):
-    with open(os.path.join(one, name), "rb") as first, open(os.path.join(other, name), "rb") as two:
-        return first.read() == two.read()
+    with Path(one, name).open("rb") as first, Path(other, name).open("rb") as two:
+        return (os.fstat(first.fileno()).st_mode == os.fstat(two.fileno()).st_mode
+                and first.read() == two.read())
 
 
 def cases_of(standards):
-    """The cases of the scripts' own test, by what each says."""
-    with open(os.path.join(standards, "templates/review/lib/selftest.sh"), encoding="utf-8") as file:
-        return set(re.findall(r'^ *(?:check|holds|says|never_says) "([^"]+)"', file.read(), re.M))
+    """Report changed checks for review. Only the worker can certify execution."""
+    source = Path(standards, "templates/review/lib/selftest.sh").read_text(encoding="utf-8")
+    helpers = {"check", "holds", "says", "never_says", "land", "review"}
+    helpers.update(re.findall(r"^ *([\w-]+)\s*\(\)\s*\{", source, re.M))
+    cases = {}
+    section = "selftest"
+    if "# suite: fixtures\n" in source:
+        source = source[source.index("# suite: fixtures\n"):]
+    for raw in source.replace("\\\n", "").splitlines():
+        line = raw.strip()
+        if line.startswith(("# suite:", "# part:")):
+            section = line[2:]
+        if not line or line.startswith("#"):
+            continue
+        try:
+            words = shlex.split(line, comments=True)
+            signature = tuple(shlex.split(line, comments=True, posix=False))
+        except ValueError:
+            words, signature = [], (line,)
+        i = 0
+        while i < len(words) and re.match(r"^\w+=", words[i]):
+            i += 1
+        name = None
+        if i + 1 < len(words) and words[i] in helpers and words[i+1] != "=":
+            name = words[i+1]
+        elif words[:1] == ["echo"] and len(words) > 1 and words[1].startswith("ok "):
+            name = words[1][3:].strip()
+        if name:
+            counts = cases.setdefault(name, {})
+            key = section, signature
+            counts[key] = counts.get(key, 0) + 1
+        cases.setdefault((section,), []).append((name, signature))
+    return cases
+
+
+def lost_cases(before, after):
+    """Allow added checks. Report missing calls by name and a changed flow once."""
+    lost = {name for name, calls in before.items() if isinstance(name, str)
+            and any(after.get(name, {}).get(call, 0) < n for call, n in calls.items())}
+    yield from lost
+    for key, rows in before.items():
+        if isinstance(key, str):
+            continue
+        previous = iter(row for row in rows if row[0] not in lost)
+        wanted = next(previous, None)
+        for row in after.get(key, []):
+            if row == wanted:
+                wanted = next(previous, None)
+            elif not row[0] and re.search(
+                    r"(?:^|[;&| ])(?:if|for|while|until|case|exit|return|function|eval|exec)\b"
+                    r"|\(\)\s*\{|<<|^(?:else|elif|fi|done|esac|\})\b", " ".join(row[1])):
+                break
+        else:
+            if wanted is None:
+                continue
+        names = {name for name, _ in rows if name}
+        yield next(iter(names)) if len(names) == 1 else key[0]
+
 
 
 def says_why(result, case):
@@ -1297,73 +1887,127 @@ def says_why(result, case):
     return re.search(re.escape(case) + r"\W*[—:-]\s*\w+(\W+\w+){2,}", result) is not None
 
 
-def gate(change, result=""):
+def changed_ways(previous, candidate, ways, *, sharing=False):
+    planner = runpy.run_path(str(Path(__file__).with_name("check_reach.py")))
+    return planner["changed_ways"](previous, candidate, ways, SOURCE_PROBES, sharing=sharing)
+
+
+def run_candidate(command, expected, probe_fd=None, target="", control="", original_fault=False, *,
+                  control_fd=None,
+                  passed_controls=None, confirmed=None, priority=()):
+    """The base counts actual completed callbacks, independently of printed lines."""
+    with tempfile.TemporaryDirectory() as tmp:
+        receipt = Path(tmp, "completed.json")
+        observer = Path(__file__).with_name("observe_checks.py").resolve()
+        probe = probe_fd is not None
+        options = dict(capture_output=True, text=True, pass_fds=(probe_fd,),
+                       env=dict(os.environ, STANDARDS_PROBE_FD=str(probe_fd),
+                                STANDARDS_PROBE_TARGET=target, STANDARDS_PROBE_CONTROL=control,
+                                STANDARDS_PROBE_ORIGINAL=str(int(original_fault)))) if probe else {}
+        if control_fd is not None:
+            options.update(pass_fds=(control_fd,),
+                           env=dict(os.environ, STANDARDS_PROBE_FD=str(control_fd)))
+        if priority:
+            options["env"] = dict(os.environ, STANDARDS_RETRY_FIRST="\n".join(priority))
+        result = subprocess.run([command[0], "-B", observer, receipt, *command[1:]], **options)
+        if probe and result.stderr:
+            print(result.stderr[-300:], file=sys.stderr, flush=True)
+        if not receipt.is_file():
+            return 1
+        completed, failures = json.loads(receipt.read_text())
+        if probe:
+            # A stop can be detected inside the callback or by the runner's postcondition.
+            return int(result.returncode != 1 or bool(completed) or failures != expected
+                       or f"FAIL  {expected[0]}\n" not in result.stdout)
+        # A reported scenario failure is different from a broken observer.
+        # Only a complete partition of this batch identifies usable controls.
+        if (passed_controls is not None and result.returncode == 1 and failures
+                and sorted(completed + failures) == sorted(expected)):
+            passed_controls.update(completed)
+            if confirmed is not None:
+                confirmed.update(failures)
+            return 1
+        if result.returncode or failures or completed != sorted(expected):
+            print("Incomplete, failed or duplicate scenario results", flush=True)
+            return 1
+    return 0
+
+
+def gate(change, result="", progress=None, fault_cache=None, full=False):
     """What speaks against the changed standards, for the check that was there before them."""
-    here, against = os.path.dirname(HERE), []
-    faults = load(os.path.join(HERE, "faults.py"), "mine").FAULTS
-    its_faults = load(os.path.join(change, "tools/faults.py"), "its").FAULTS
-    its_check = os.path.join(change, "tools/whole-way.py")
-    print("── the ways, by the check as it was", flush=True)
-    against += [f"{what}: {why}" for what, why, _ in try_all(change)]
-    if not all(os.path.exists(os.path.join(change, name)) and same(here, change, name)
-               for name in ("tools/whole-way.py", "tools/stand-ins/gh")):
-        new = load(its_check, "new")
-        gone = [name for mine, its in ((WAYS, new.WAYS), (ACTS, new.ACTS), (NAMES, new.NAMES))
-                for name in mine if name not in its]
-        if gone:
-            against.append("the check tries less than before: " + ", ".join(gone))
-        print("── the ways, by the changed check", flush=True)
-        if subprocess.run([sys.executable, its_check, "--standards", change]).returncode:
-            against.append("the changed check does not pass its own standards")
-        print("── the faults of before, by the changed check", flush=True)
-        against += [f"the changed check does not see: {name}"
-                    for name in prove(here, faults, its_check)]
-    # A fault goes only with its script.
-    if gone := sorted(name for name in set(faults) - set(its_faults) if os.path.exists(
-            os.path.join(change, "templates/review/lib", faults[name][1]))):
-        against.append("faults are no longer looked for: " + ", ".join(gone))
-    silent = sorted(case for case in cases_of(here) - cases_of(change) if not says_why(result, case))
-    if silent:
-        against.append("the self-test has lost cases; the result of the change names each with its "
-                       "reason, <case> — <why>: " + "; ".join(silent))
-    print("── the faults put back into the changed standards", flush=True)
-    against += [f"a fault is not seen: {name}" for name in prove(change, its_faults, its_check)]
-    asks = asks_of_user(change)
-    if asks > USER_ASKS:
-        against.append(f"the scripts turn to the user in {asks} places, and may in {USER_ASKS}: a "
-                       "new stop is the loop's own, and says what the loop does next")
-    return against
+    diagnostics, against, errors = [], [], {}
+    try:
+        reasons = run_gate(change, result, progress, fault_cache, full, diagnostics, against, errors)
+    except Exception as error:
+        errors.setdefault("gate", error)
+        reasons = diagnostics + against + [str(error)]
+    except BaseException as interrupt:
+        for reason in diagnostics + against:
+            report_during_failure(interrupt, announce, f"AGAINST  {reason}")
+        raise
+    if errors:
+        first = next(iter(errors.values()))
+        for reason in reasons:
+            report_during_failure(first, announce, f"AGAINST  {reason}")
+        raise first
+    return reasons
+
+
+def run_gate(change, result, progress, fault_cache, full, diagnostics, against, errors):
+    # Resolve only the controller of this checkout. Never import it during
+    # a scenario launch or from a candidate supplied to the comparison.
+    driver = runpy.run_path(str(Path(__file__).with_name("integration_gate.py")))
+    return driver["run_gate"](
+        change, result, progress, fault_cache, full, diagnostics, against, errors,
+        HERE=HERE, USER_ASKS=USER_ASKS, ACTS=ACTS, NAMES=NAMES, WAYS=WAYS,
+        SHELL_PROBES=SHELL_PROBES, SOURCE_PROBES=SOURCE_PROBES, TEXT_PROBES=TEXT_PROBES,
+        announce=announce, asks_of_user=asks_of_user, cases_of=cases_of, changed_ways=changed_ways,
+        check_workers=check_workers, failed_controls=failed_controls, fault_key=fault_key,
+        load=load, lost_cases=lost_cases, only_unit_tests_changed=only_unit_tests_changed,
+        progress_for=progress_for, prove=prove, reference_inputs=reference_inputs, same=same,
+        says_why=says_why, shell_inputs=shell_inputs, snapshot_key=snapshot_key,
+        trusted_probe_tools=trusted_probe_tools, try_all=try_all, verified_faults=verified_faults,
+    )
 
 
 def main():
     parser = argparse.ArgumentParser(usage=__doc__.split("Usage: ")[1].split("Exit:")[0])
     parser.add_argument("--standards", default=os.path.dirname(HERE))
-    parser.add_argument("--only")
+    parser.add_argument("--only", action="append")
     parser.add_argument("--full", action="store_true")
     parser.add_argument("--quick", action="store_true")
     parser.add_argument("--prove", action="store_true")
     parser.add_argument("--gate")
     parser.add_argument("--result")
+    parser.add_argument("--progress")
+    parser.add_argument("--fault-cache")
+    parser.add_argument("--shell-probe", choices=sorted(SHELL_PROBES))
+    parser.add_argument("--text-probe", choices=sorted(TEXT_PROBES))
     options = parser.parse_args()
     standards = os.path.abspath(options.standards)
+    source_probe = options.shell_probe or options.text_probe
+    if source_probe:
+        if try_way(standards, None, source_probe):
+            print(f"FAIL  {source_probe}")
+            sys.exit(1)
+        sys.exit(0)
     if options.prove:
         faults = load(os.path.join(standards, "tools/faults.py"), "faults").FAULTS
         sys.exit(1 if prove(standards, faults) else 0)
     if options.gate:
         result = ""
         if options.result:
-            with open(options.result, encoding="utf-8") as file:
+            with Path(options.result).open(encoding="utf-8") as file:
                 result = file.read()
-        against = gate(os.path.abspath(options.gate), result)
+        against = gate(os.path.abspath(options.gate), result, options.progress, options.fault_cache, options.full)
         print("\n".join(f"AGAINST  {line}" for line in against) or "THE WHOLE WAY HOLDS")
         sys.exit(1 if against else 0)
-    if options.only and options.only != "files" and options.only not in WAYS:
-        sys.exit(f"no such way: {options.only}; there are: files, {', '.join(WAYS)}")
-    found = try_all(standards, options.only, options.quick)
-    for what, why, log in found:
-        print(f"\n{what}\n  {why}")
-        if options.full:
-            print("\n".join("    " + line for line in "\n".join(log).splitlines()))
+    for name in options.only or ():
+        if name != "files" and name not in WAYS:
+            sys.exit(f"no such way: {name}; there are: files, {', '.join(WAYS)}")
+    mode = SimpleNamespace(quick=options.quick, full=options.full)
+    found = try_all(standards, options.only, mode)
+    report_failures(found, options.full)
     sys.exit(1 if found else 0)
 
 

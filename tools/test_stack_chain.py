@@ -138,6 +138,9 @@ class Inventory(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work, ExitStack() as context:
             context.enter_context(patch.dict(os.environ, SELFTEST_COPY=str(groups.ROOT),
                                              SELFTEST_PASS="", SELFTEST_STACK=""))
+            workers = Path(work, "tools/check_workers.py")
+            workers.parent.mkdir()
+            workers.write_bytes((groups.ROOT / "tools/check_workers.py").read_bytes())
             context.enter_context(patch.object(groups, "ROOT", Path(work)))
             os.environ["SELFTEST_COPY"] = work
             context.enter_context(patch.object(sys, "argv", ["test", work]))
@@ -149,7 +152,7 @@ class Inventory(unittest.TestCase):
             pool = context.enter_context(patch.object(groups, "run_groups", return_value=True))
             self.assertEqual(groups.main(), 0)
             preview.assert_not_called()
-            self.assertEqual(pool.call_args.args[0], ["a", "b"])
+            self.assertEqual(list(pool.call_args.args[0]), ["a", "b"])
             os.environ["SELFTEST_STACK"] = "1"
             self.assertEqual(groups.main(), 0)
             preview.assert_called_once()

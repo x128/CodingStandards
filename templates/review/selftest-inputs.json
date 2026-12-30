@@ -6,7 +6,9 @@
       "setup-check.sh",
       "setup.md",
       "pre-push",
-      "permissions.py"
+      "permissions.py",
+      "standards-issue.sh",
+      "standstill.sh"
     ]
   },
   "publish": {
@@ -18,7 +20,9 @@
       "setup-check.sh",
       "setup.md",
       "pre-push",
-      "permissions.py"
+      "permissions.py",
+      "standards-issue.sh",
+      "standstill.sh"
     ]
   },
   "setup": {

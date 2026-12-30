@@ -1,9 +1,12 @@
 """Exercise selection and real group processes in a disposable self-test cache."""
+from contextlib import nullcontext
 from pathlib import Path
+from itertools import product
 import heapq
 import random
 import runpy
 import statistics
+import subprocess
 import fcntl
 import tempfile
 import threading
@@ -19,6 +22,36 @@ class Schedule(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.cache = Path(tmp.name)
+        self.acquire = lambda _: nullcontext(True)
+
+    def test_only_a_complete_schedule_can_publish_a_pass(self):
+        def exercise(order, success=True):
+            target = self.cache / "receipt"
+            target.unlink(missing_ok=True)
+            jobs = {"one": "a", "two": "b"}
+            def plan(items, *_):
+                items.pop("two")  # The scheduler must not redefine the expected set.
+                return order
+
+            with patch.dict(runner["main"].__globals__, ROOT=self.cache, schedule=plan,
+                            pieces=lambda: ("", {"fixtures": ""}), sections=lambda _: jobs), \
+                    patch.dict("os.environ", SELFTEST_COPY=str(self.cache),
+                               SELFTEST_PASS=str(target)), patch("sys.argv", ["test", str(self.cache)]), \
+                    patch("signal.signal"), patch.object(runner["selftest_context"], "contexts",
+                                                         return_value=("receipt-env", "worker-env")), \
+                    patch.object(runpy, "run_path", return_value={"capacity": lambda: 1,
+                                                                  "worker": self.acquire}), \
+                    patch.dict(runner["main"].__globals__, attempt=lambda *args: success):
+                result = runner["main"]()
+            self.assertEqual(target.exists(), result == 0)
+            return result
+
+        for order in ([], ["one"], ["one", "one"], ["one", "two", "one"], ["one", "other"]):
+            with self.subTest(order=order):
+                self.assertNotEqual(exercise(order), 0)
+        for order in (["one", "two"], ["two", "one"]):
+            self.assertEqual(exercise(order), 0)
+            self.assertNotEqual(exercise(order, False), 0)
 
     def test_schedule(self):
         jobs = {"short": "a", "new": "bb", "long": "ccc", "retry": "d"}
@@ -94,7 +127,7 @@ class Schedule(unittest.TestCase):
                 return original(group, *args)
 
             with patch.dict(runner["run_groups"].__globals__, {"attempt": execute}):
-                self.assertTrue(runner["run_groups"](["busy", "free", "later"], 1, Path(work), self.cache, ""))
+                self.assertTrue(runner["run_groups"](["busy", "free", "later"], 1, Path(work), self.cache, "", self.acquire))
             self.assertEqual(attempts, ["busy", "free", "busy", "later"])
             self.assertFalse((Path(work) / "busy-work").exists())
 
@@ -104,7 +137,7 @@ class Schedule(unittest.TestCase):
         retried = threading.Event()
         attempts = []
 
-        def execute(group, parent, cache, environment, key):
+        def execute(group, parent, cache, environment, key, acquire):
             attempts.append(group)
             if group == "retry":
                 if key is None:
@@ -121,7 +154,7 @@ class Schedule(unittest.TestCase):
 
         with patch.dict(runner["run_groups"].__globals__, {"attempt": execute}):
             self.assertTrue(runner["run_groups"](
-                ["retry", "short", "slow", "last"], 2, self.cache, self.cache, ""))
+                ["retry", "short", "slow", "last"], 2, self.cache, self.cache, "", self.acquire))
         self.assertEqual(attempts.count("retry"), 2)
 
     def test_prepare_failure_leaves_other_work_runnable(self):
@@ -138,10 +171,10 @@ class Schedule(unittest.TestCase):
         with patch.dict(runner["run_groups"].__globals__, {
                 "prepare": prepare, "fingerprint": lambda *_: "key"}):
             self.assertFalse(runner["run_groups"](
-                ["broken", "ready"], 1, self.cache, self.cache, ""))
+                ["broken", "ready"], 1, self.cache, self.cache, "", self.fail))
             self.assertEqual(attempted, ["broken", "ready"])
             self.assertEqual(runner["schedule"](jobs, self.cache), ["broken", "ready"])
-            self.assertTrue(runner["run"]("broken", self.cache, self.cache, ""))
+            self.assertTrue(runner["run"]("broken", self.cache, self.cache, "", self.fail))
             self.assertEqual(runner["schedule"](jobs, self.cache), ["ready", "broken"])
 
     def test_direct_call_never_returns_a_busy_key_as_success(self):
@@ -160,7 +193,7 @@ class Schedule(unittest.TestCase):
                     with patch.dict(runner["run"].__globals__, {
                             "prepare": lambda *_: "launcher", "fingerprint": lambda *_: "key"}), \
                             patch.object(runner["STOP"], "wait", side_effect=waiting) as wait:
-                        result = runner["run"](name, Path(work), self.cache, "env")
+                        result = runner["run"](name, Path(work), self.cache, "env", self.acquire)
                     self.assertIs(result, not interrupt)
                     wait.assert_called_once()
                     self.assertEqual(record.exists(), not interrupt)
@@ -176,7 +209,7 @@ class Schedule(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work, patch.dict(
                 runner["run"].__globals__, {"prepare": prepare}), patch.object(
                     stop, "wait", return_value=True):
-            self.assertFalse(runner["run"]("task", Path(work), self.cache, "env"))
+            self.assertFalse(runner["run"]("task", Path(work), self.cache, "env", self.acquire))
         self.assertTrue((self.cache / "task.pending").exists())
         self.assertFalse((self.cache / "task.seconds").exists())
 
@@ -189,7 +222,7 @@ class Schedule(unittest.TestCase):
 
             with tempfile.TemporaryDirectory() as work, patch.dict(
                     runner["run"].__globals__, {"prepare": prepare}):
-                return runner["run"]("task", Path(work), self.cache, "env")
+                return runner["run"]("task", Path(work), self.cache, "env", self.acquire)
 
         timing = self.cache / "task.seconds"
         pending = self.cache / "task.pending"
