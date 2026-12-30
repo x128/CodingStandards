@@ -1900,6 +1900,11 @@ def cases_of(standards):
         indent = raw[:len(raw) - len(raw.lstrip(" \t"))]
         if any(ord(c) < 32 and c != "\t" for c in raw):
             signature = ("<control characters>", raw)
+        # Bash requires a here-document terminator to occupy the line
+        # exactly. Ignoring trailing whitespace can swallow later checks.
+        trailing = raw[len(raw.rstrip(" \t")):]
+        if trailing:
+            signature += ("<trailing>" + trailing,)
         if indent:
             signature += ("<indent>" + indent,)
         i = 0
@@ -1941,19 +1946,13 @@ def lost_cases(before, after):
     for key, rows in before.items():
         if isinstance(key, str):
             continue
-        previous = iter(row for row in rows if row[0] not in lost)
-        wanted = next(previous, None)
-        for row in after.get(key, []):
-            if row == wanted:
-                wanted = next(previous, None)
-            # Treat added shell statements as control-flow changes unless
-            # they are simple new assertions. Even mkdir can disable a guard.
-            elif (wanted and any("$?" in word or "${?}" in word or "PIPESTATUS" in word
-                                 for word in wanted[1])) or not safe_addition(*row):
-                break
-        else:
-            if wanted is None:
-                continue
+        # An inserted assertion may be the operand of an earlier shell
+        # operator, even if the following statement never reads $?. Only
+        # appended assertions leave the existing command sequence intact.
+        revised = after.get(key, [])
+        if revised[:len(rows)] == rows and all(
+                safe_addition(*row) for row in revised[len(rows):]):
+            continue
         names = {name for name, _ in rows if name}
         yield next(iter(names)) if len(names) == 1 else key[0]
 

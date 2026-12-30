@@ -2076,6 +2076,13 @@ if __name__ == "__main__": main()
             attributes.write_text("update.sh text eol=crlf\n")
             self.assertEqual(compare(), projects)
             attributes.unlink()
+            for root in (base, candidate):
+                (root / "helper").write_text(root.name)
+                (root / "templates/helper").symlink_to("../helper")
+            self.assertEqual(compare(), projects)
+            for root in (base, candidate):
+                (root / "templates/helper").unlink()
+                (root / "helper").unlink()
             skill = candidate / ".agents/skills/temporary/SKILL.md"
             skill.parent.mkdir()
             skill.write_text("New installed skill")
@@ -2758,6 +2765,18 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
             self.assertFalse(lost(check, check + 'says "new" yes\n'))
             self.assertFalse(lost(check, '# comment\n' + check.rstrip() + ' # note\n'))
             other = 'says "new" yes\n'
+            conditional = "if false\nthen\n" + check + "fi\n"
+            injected = "never_says extra unexpected /dev/null\n"
+            heredoc = "cat <<EOF\ndata\nEOF\n" + check
+            continued = "if true ||\nfalse; then\n" + check + "fi\n"
+            for before, after in (
+                (heredoc, heredoc.replace("\nEOF\n", "\nEOF \n")),
+                (continued, continued.replace("false;", injected + "false;")),
+                (continued, continued.replace("false;", "# part: inserted\n" + injected + "false;")),
+            ):
+                with self.subTest(after=after):
+                    self.assertTrue(lost(before, after))
+            self.assertTrue(lost(conditional, conditional.replace("then", injected + "then")))
             quoted = 'holds "condition" test "$value" "=" "yes"\n'
             self.assertTrue(lost(quoted, quoted.replace('" "', '""')))
             guarded = 'if [ ! -d tmp ]; then\n' + check + 'fi\n'
