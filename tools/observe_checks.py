@@ -209,6 +209,13 @@ def verified_edits(reference, expanded, observed):
     return True
 
 
+def scenario_arguments(callback, *args, **kwargs):
+    """The runner supplies the fixture. All other arguments must match the base call."""
+    bound = inspect.signature(callback, follow_wrapped=False).bind(*args, **kwargs)
+    bound.apply_defaults()
+    return [(name, type(value), value) for name, value in list(bound.arguments.items())[1:]]
+
+
 def preserves_steps(before, after):
     def suspends(node):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
@@ -859,6 +866,16 @@ def observe(script, arguments, receipt):
         reference = retained.get(name, name)
         def run(*args, **kwargs):
             original = None if name in revised else base["WAYS"].get(reference)
+            if original:
+                # The same code can read a changed global default or be called
+                # with an explicit override. Check both source and project ways.
+                try:
+                    actual = scenario_arguments(fn, *args, **kwargs)
+                    required_args = scenario_arguments(original, None)
+                except (TypeError, ValueError):
+                    sys.exit(f"{name}: incompatible scenario arguments")
+                if actual != required_args:
+                    sys.exit(f"{name}: scenario arguments changed")
             if original and name in source_checks:
                 before = base_sources[original.__code__.co_firstlineno]
                 after = candidate.get(fn.__code__.co_firstlineno)

@@ -630,6 +630,16 @@ WAYS = {"first": no_review, "second": failed_qa}
             command = [sys.executable, str(CHECK), "--standards", str(CHECK.parents[1]), option, name]
             self.assertEqual(ways["run_candidate"](command, [name]), 0, name)
 
+    def test_source_callback_cannot_add_an_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, CHECK.name)
+            name = ways["STOP_WAY"]
+            command = [sys.executable, str(script), "--standards", str(CHECK.parents[1]),
+                       "--shell-probe", name]
+            script.write_text(SOURCE.replace("def every_stop(world):",
+                                             "def every_stop(world, *, active=False):"))
+            self.assertEqual(ways["run_candidate"](command, [name]), 1)
+
     def test_source_reads_do_not_replace_a_nested_check(self):
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp, CHECK.name)
@@ -900,7 +910,8 @@ def failed_qa(world):
             source = f"""import subprocess
 SHELL_PROBES = TEXT_PROBES = WITH_EVERY_FILE = set()
 def goes(step, result): assert result[0] == 0
-def scenario(world, *, active=True):
+ACTIVE = True
+def scenario(world, *, active=ACTIVE):
     done = subprocess.run([{str(step)!r}])
     goes("the step", (done.returncode, ""))
     if active:
@@ -911,8 +922,14 @@ def main(): WAYS["sample"](None)
 if __name__ == "__main__": main()
 """
             Path(tmp, "whole-way.py").write_text(source)
-            for value, expected in (("True", 0), ("False", 1)):
-                candidate.write_text(source.replace("active=True", "active=" + value))
+            for version, expected in (
+                (source, 0),
+                (source.replace("(None)", "(None, active=True)"), 0),
+                (source.replace("active=ACTIVE", "active=False"), 1),
+                (source.replace("ACTIVE = True", "ACTIVE = False"), 1),
+                (source.replace("(None)", "(None, active=False)"), 1),
+            ):
+                candidate.write_text(version)
                 result = subprocess.run([sys.executable, "-B", str(observer), str(Path(tmp, "receipt")),
                                          str(candidate)], timeout=15, capture_output=True, text=True)
                 self.assertEqual(result.returncode, expected, result.stderr)
