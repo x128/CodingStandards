@@ -9,6 +9,56 @@ import tokenize
 from pathlib import Path
 
 
+def local_inspection(stmt):
+    if isinstance(stmt, ast.Assert):
+        if stmt.msg is not None and not isinstance(stmt.msg, ast.Constant):
+            return False
+        call = stmt.test
+        if isinstance(call, ast.Compare) and len(call.ops) == 1:
+            left, right = call.left, call.comparators[0]
+            if isinstance(left, ast.Constant):
+                call = right
+            elif isinstance(right, ast.Constant):
+                call = left
+    elif isinstance(stmt, ast.Expr):
+        call = stmt.value
+    else:
+        return False
+    if not isinstance(call, ast.Call):
+        return False
+    if (call.keywords or not isinstance(call.func, ast.Attribute)
+            or getattr(call.func.value, "id", None) != "world"
+            or not all(isinstance(a, ast.Constant) and isinstance(a.value, str) for a in call.args)):
+        return False
+    words = tuple(a.value for a in call.args)
+    if call.func.attr == "shell" and len(words) == 1 and words[0].startswith("git "):
+        words = tuple(words[0].split(" "))
+    elif call.func.attr == "git":
+        words = ("git", *words)
+    else:
+        return False
+    return words in {("git", "ls-files"), ("git", "rev-parse", "HEAD"),
+                     ("git", "status", "--porcelain")}
+
+def inspections_added(before, after):
+    """Allow only extra literal reads. Every existing statement must stay in order."""
+    before, after = copy.copy(before), copy.copy(after)
+    for fn in (before, after):
+        if ast.get_docstring(fn, clean=False) is not None:
+            fn.body = fn.body[1:]
+    if len(before.body) >= len(after.body):
+        return False
+    kept = copy.copy(after)
+    kept.body = []
+    for statement in after.body:
+        index = len(kept.body)
+        if index < len(before.body) and ast.dump(statement) == ast.dump(before.body[index]):
+            kept.body.append(statement)
+        elif not local_inspection(statement):
+            return False
+    return ast.dump(before) == ast.dump(kept)
+
+
 def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
     """Repeat only isolated scenario bodies and their callers. None means the full second pass."""
     def names(node):
@@ -686,8 +736,21 @@ def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
     # command. Include its effects before deciding which scenarios are isolated.
     edited = changed.copy()
     changed.update(added)
+    def caller_inputs(fn):
+        refs = names(fn)
+        if not isinstance(fn, ast.FunctionDef) or not refs.intersection(right):
+            return refs
+        try:
+            scope = symtable.symtable(ast.unparse(fn), "<caller>", "exec")
+        except (ValueError, SyntaxError, RecursionError):
+            return refs
+        # A local variable does not read a same-named helper. Attribute
+        # dispatch can still reach it, even through another object.
+        return referenced(scope) | {n.attr for n in ast.walk(fn) if isinstance(n, ast.Attribute)}
+
+    dependencies = {key: caller_inputs(fn) for key, fn in right.items()}
     while True:
-        callers = {k for k, fn in right.items() if names(fn) & changed}
+        callers = {k for k, refs in dependencies.items() if refs & changed}
         if callers <= changed:
             break
         changed.update(callers)
@@ -803,34 +866,10 @@ def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
 
     known = {stmt for name in scenarios if name in left and name in base
              and ast.dump(left[name]) == ast.dump(base[name]) for stmt in interactions(left[name])}
-    def local_inspection(stmt):
-        if not isinstance(stmt, ast.Expr) or not isinstance(stmt.value, ast.Call):
-            return False
-        call = stmt.value
-        if (call.keywords or not isinstance(call.func, ast.Attribute)
-                or getattr(call.func.value, "id", None) != "world"
-                or not all(isinstance(a, ast.Constant) and isinstance(a.value, str) for a in call.args)):
-            return False
-        words = tuple(a.value for a in call.args)
-        if call.func.attr == "shell" and len(words) == 1 and words[0].startswith("git "):
-            words = tuple(words[0].split(" "))
-        elif call.func.attr == "git":
-            words = ("git", *words)
-        else:
-            return False
-        return words in {("git", "ls-files"), ("git", "rev-parse", "HEAD"),
-                         ("git", "status", "--porcelain")}
-
-    def without_inspections(fn):
-        stripped = copy.copy(fn)
-        stripped.body = [line for line in fn.body if not local_inspection(line)]
-        return ast.dump(stripped)
-
     for key in effects:
         if (key in scenarios and key in left and key in right and key in base
                 and ast.dump(left[key]) == ast.dump(base[key])
-                and without_inspections(left[key]) == without_inspections(right[key])
-                and len(left[key].body) < len(right[key].body)
+                and inspections_added(left[key], right[key])
                 and any(isinstance(c, ast.ClassDef) and c.name == "World"
                         and ast.dump(c) == ast.dump(base["World"]) for c in common)):
             continue
