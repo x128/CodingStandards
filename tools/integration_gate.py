@@ -58,6 +58,21 @@ def added_assertions(left, right):
     return names if expected is None else []
 
 
+def expectation(line):
+    """Only literal expectations may vary. Preserve the observed exit code and log."""
+    quoted = r'"([^"$`\\]+)"'
+    match = re.fullmatch(r' *(check|says|never_says) +' + quoted +
+                         r' +(?:(\d+) +)?' + quoted + r'( +.*)?', line)
+    if not match:
+        return None
+    helper, name, status, message, source = match.groups()
+    if (helper == "check") != bool(status) or not message.strip():
+        return None
+    if status and (int(status) > 255 or not source or not source.strip().startswith(("$? ", '"$?" '))):
+        return None
+    return helper, name, source
+
+
 def revised_groups(old, new):
     """Recognize literal fixture changes without permitting a different command."""
     if old.keys() != new.keys():
@@ -80,12 +95,21 @@ def revised_groups(old, new):
         names = []
         changed = set()
         for one, two in zip(left, right):
-            first, last = assignment.fullmatch(one), assignment.fullmatch(two)
+            if one != two:
+                before = expectation(one)
+                if before and before == expectation(two):
+                    names.append(before[1])
+                    continue
+                write = r' *echo "[^"$`\\]+" >(("\$WORK/)[a-zA-Z0-9._-]+")'
+                fixture, replacement = re.fullmatch(write, one), re.fullmatch(write, two)
+                if fixture and replacement and fixture[1] == replacement[1]:
+                    continue
+            first, last = assignment.fullmatch(one.strip()), assignment.fullmatch(two.strip())
             if first and last and first[1] == last[1]:
                 if one != two:
                     changed.add(first[1])
                 continue
-            first, last = assertion.fullmatch(one), assertion.fullmatch(two)
+            first, last = assertion.fullmatch(one.strip()), assertion.fullmatch(two.strip())
             if first and last and first.groups()[:2] == last.groups()[:2]:
                 if one != two or first[2] in changed:
                     names.append(first[1])
@@ -99,8 +123,54 @@ def revised_groups(old, new):
 
 
 def completed_assertions(names, output):
-    rows = output.splitlines()
+    rows = [re.sub(r" \(exit [0-9]+\)$", "", row) for row in output.splitlines()]
     return all(rows.count("ok    " + name) == names.count(name) for name in set(names))
+
+
+def record_assertions(program):
+    """Observe the original helper arguments, including duplicate labels on different paths."""
+    source = program.read_text()
+    helper = r'^(holds|check|says|never_says|record_holds|run_records)\(\) \{$'
+    def record(match):
+        return match[0] + r""" builtin printf '%s\0' "${FUNCNAME[0]}" "${BASH_LINENO[0]}" "$#" "$@" >>"$ASSERTION_LOG" || exit 1"""
+    program.write_text(re.sub(helper, record, source, flags=re.M))
+    return source.split("\n")
+
+
+def operations(trace, program, target, added, names):
+    # Compare only within this ephemeral pair. Never store arguments in a receipt.
+    fields = iter(trace.read_bytes().replace(os.fsencode(target), b"<worker>").split(b"\0"))
+    calls, exercised = [], []
+    while helper := next(fields):
+        number, count = int(next(fields)), int(next(fields))
+        args = [next(fields) for _ in range(count)]
+        line = program[number - 1].strip()
+        if helper in {b"check", b"says", b"never_says"} and args and args[0].decode() in names:
+            spec = expectation(line)
+            if not spec or spec[:2] != (helper.decode(), args[0].decode()):
+                raise ValueError("unverified assertion source")
+            exercised.append(spec[1])
+            if helper == b"check":
+                if len(args) != 5 or args[1] != args[3]:
+                    raise ValueError("exit status not observed")
+                args = [args[0], args[-1]]
+            else:
+                args = args[:1] + args[2:]
+            line = spec
+        elif helper == b"holds" and args and args[0].decode() in names:
+            exercised.append(args[0].decode())
+            if added:
+                continue
+            if (len(args) != 5 or args[1] != b"test" or args[3] != b"=" or args[2] != args[4]
+                    or not line.startswith('holds "' + args[0].decode() + '" test "$')):
+                raise ValueError("unverified fixture revision")
+            # Only the verified literal and its matching expectation may change.
+            args[2] = args[4] = b"<fixture>"
+            line = line.rsplit(" = ", 1)[0]
+        calls.append((helper, line, args))
+    if sorted(exercised) != sorted(names):
+        raise ValueError("missing or duplicate assertion")
+    return calls
 
 
 def verified_revision(here, change, load, workers):
@@ -125,36 +195,53 @@ def verified_revision(here, change, load, workers):
     if not revised:
         return False
     observed = {}
+    failures = []
     for root in (here, change):
         groups.ROOT = Path(root).resolve()
         for group, names in revised.items():
-            with tempfile.TemporaryDirectory() as folder, workers()["worker"]() as acquired:
-                if not acquired:
-                    return False
-                target = Path(folder).resolve()
-                worker, work = target / "copy", target / "work"
-                groups.prepare(group, worker)
-                work.mkdir()
-                home = target / "home"
-                (home / ".claude").mkdir(parents=True)
-                env = dict(groups.selftest_context.worker_environment(), TMPDIR=str(target),
-                           HOME=str(home), CLAUDE_CONFIG_DIR=str(home / ".claude"), GIT_CONFIG_NOSYSTEM="1")
-                run = subprocess.run(["bash", worker / "run-group", work], cwd=work, env=env,
-                                     stdout=subprocess.PIPE, text=True, timeout=600, umask=0o022)
-                # Changing one fixture can disable other checks behind a
-                # conditional. Preserve their order and multiplicity as well.
-                rows = [row for row in run.stdout.splitlines() if row.startswith("ok    ")]
-                if run.returncode or (work / "finished").read_bytes() != b"passed\n":
-                    return False
-                added = len(previous[group].split("\n")) < len(current[group].split("\n"))
-                if not added or root == change:
-                    if not completed_assertions(names, run.stdout):
+            version = "original" if root == here else "candidate"
+            try:
+                with tempfile.TemporaryDirectory() as folder, workers()["worker"]() as acquired:
+                    if not acquired:
                         return False
-                    if added:
-                        rows = [row for row in rows if row not in {"ok    " + name for name in names}]
-                if rows != observed.setdefault(group, rows):
-                    return False
-    return True
+                    target = Path(folder).resolve()
+                    worker, work = target / "copy", target / "work"
+                    groups.prepare(group, worker)
+                    work.mkdir()
+                    home = target / "home"
+                    (home / ".claude").mkdir(parents=True)
+                    env = dict(groups.selftest_context.worker_environment(), TMPDIR=str(target),
+                               HOME=str(home), CLAUDE_CONFIG_DIR=str(home / ".claude"), GIT_CONFIG_NOSYSTEM="1")
+                    program = record_assertions(worker / "run-group")
+                    trace = target / "assertions"
+                    trace.touch(mode=0o600)
+                    env["ASSERTION_LOG"] = str(trace)
+                    run = subprocess.run(["bash", worker / "run-group", work], cwd=work, env=env,
+                                         stdout=subprocess.PIPE, text=True, timeout=600, umask=0o022)
+                    # Changing one fixture can disable other checks behind a
+                    # conditional. Preserve their order and multiplicity as well.
+                    rows = [row for row in run.stdout.splitlines() if row.startswith("ok    ")]
+                    added = len(previous[group].split("\n")) < len(current[group].split("\n"))
+                    expected = [] if added and root == here else names
+                    if (run.returncode or not (work / "finished").is_file()
+                            or (work / "finished").read_bytes() != b"passed\n"
+                            or not completed_assertions(expected, run.stdout)):
+                        failures.append(f"{version} {group}: group failed or assertions missing")
+                        continue
+                    try:
+                        calls = operations(trace, program, target, added, expected)
+                    except (ValueError, StopIteration, IndexError):
+                        failures.append(f"{version} {group}: cannot verify assertion arguments")
+                        continue
+                    rows = [row for row in rows if row not in {"ok    " + name for name in expected}
+                            and not any(row.startswith("ok    " + name + " (exit ") for name in expected)]
+                    if (rows, calls) != observed.setdefault(group, (rows, calls)):
+                        failures.append(f"{version} {group}: executed checks differ")
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                failures.append(f"{version} {group}: {type(error).__name__}")
+    for failure in failures:
+        print(failure, file=sys.stderr)
+    return not failures
 
 
 def run_gate(change, result, progress, fault_cache, full, diagnostics, against, errors, *,
