@@ -576,6 +576,11 @@ while :; do
       # Wait only for the first platform. Never queue while holding another
       # newly acquired slot. Existing reservations belong to their caller.
       if [ -n "$taken" ] || [ "$remaining" -lt 0 ]; then remaining=0; fi
+      if [ "$remaining" -gt 0 ]; then
+        resume_expiry "$platform" "$remaining"
+        remaining=$((deadline - SECONDS))
+        [ "$remaining" -ge 0 ] || remaining=0
+      fi
       hold_take "$platform" "$WHO" agent $((MINUTES * 60)) "$remaining" "$WAITING" "$renew"
       code=$?
       renew=now
