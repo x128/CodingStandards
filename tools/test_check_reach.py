@@ -14,6 +14,16 @@ ways = runpy.run_path(str(CHECK))
 SOURCE = CHECK.read_text()
 
 
+def copy_gate_inputs(root):
+    # A symlink deliberately invalidates sharing. Use a real checkout
+    # so the spelling change is the only difference being measured.
+    import shutil
+    shutil.copytree(CHECK.parents[1] / "templates", root / "templates")
+    shutil.copytree(CHECK.parent / "stand-ins", root / "tools/stand-ins")
+    for name in ("check_workers.py", "faults.py"):
+        shutil.copy2(CHECK.parent / name, root / "tools" / name)
+
+
 def fixture_command(script):
     # A test supplies a separate baseline just as the real parent supplies --standards.
     folder = script.parent
@@ -911,10 +921,12 @@ def failed_qa(world):
 SHELL_PROBES = TEXT_PROBES = WITH_EVERY_FILE = set()
 def goes(step, result): assert result[0] == 0
 ACTIVE = True
+ENABLED = True
+def needed(): return True
 def scenario(world, *, active=ACTIVE):
     done = subprocess.run([{str(step)!r}])
     goes("the step", (done.returncode, ""))
-    if active:
+    if active and ENABLED and needed() and any([True]):
         goes("the second check", (done.returncode, ""))
 WAYS = {{"sample": scenario}}
 def halved(): return []
@@ -924,9 +936,12 @@ if __name__ == "__main__": main()
             Path(tmp, "whole-way.py").write_text(source)
             for version, expected in (
                 (source, 0),
+                (source.replace("return True", "return False"), 1),
+                (source.replace("ACTIVE = True", "ACTIVE = True\nany = lambda items: False"), 1),
                 (source.replace("(None)", "(None, active=True)"), 0),
                 (source.replace("active=ACTIVE", "active=False"), 1),
                 (source.replace("ACTIVE = True", "ACTIVE = False"), 1),
+                (source.replace("ENABLED = True", "ENABLED = False"), 1),
                 (source.replace("(None)", "(None, active=False)"), 1),
             ):
                 candidate.write_text(version)
@@ -1012,7 +1027,8 @@ if __name__ == "__main__": main()
             script.write_text(f"""import subprocess
 from unittest.mock import Mock
 def goes(step, result): assert result[0] == 0
-NAMES = ("a", "b", "c")
+class Broken(Exception): pass
+NAMES = {ways["NAMES"]!r}
 {factory}
 world = Mock(remote_branch="origin/main")
 world.git.return_value = "same"
@@ -1298,6 +1314,7 @@ if __name__ == "__main__": main()
             original = SOURCE[SOURCE.index("def records_stay("):SOURCE.index("# The ways that must end")]
             script.write_text(f"""import os, subprocess
 from unittest.mock import Mock
+class Broken(Exception): pass
 def goes(step, result): assert result[0] == 0
 {original}
 world = Mock(project={tmp!r})
@@ -1845,6 +1862,7 @@ if __name__ == "__main__": main()
             script.write_text(f"""import subprocess
 from pathlib import Path
 from types import SimpleNamespace
+class Broken(Exception): pass
 GATES = {ways['GATES']!r}
 def put(name, text, executable=False):
     path = Path(__file__).parent / name
@@ -2311,9 +2329,7 @@ if __name__ == "__main__": main()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "tools").mkdir()
-            (root / "templates").symlink_to(CHECK.parents[1] / "templates")
-            for name in ("stand-ins", "check_workers.py", "faults.py"):
-                (root / "tools" / name).symlink_to(CHECK.parent / name)
+            copy_gate_inputs(root)
             checker = root / "tools/whole-way.py"
             updated = SOURCE + "\n# A spelling correction.\n"
             self.assertEqual(self.plan(SOURCE, updated), [])
@@ -2387,6 +2403,7 @@ if __name__ == "__main__": main()
             helper = SOURCE[SOURCE.index("def is_at_the_end("):SOURCE.index("def finding(")]
             source = f"""import subprocess
 from types import SimpleNamespace
+class Broken(Exception): pass
 def goes(step, result): assert result[0] == 0
 {helper}
 def scenario(world):
@@ -3471,10 +3488,7 @@ WAYS = {'a':build(1),'b':build(2),'c':other}
             (root/'tools').mkdir()
             (root/'tools/whole-way.py').write_text(SOURCE.replace(
                 'def failed_qa(world):', 'def failed_qa(world):\n    raise Broken("new")'))
-            (root/'tools/stand-ins').symlink_to(CHECK.parent/'stand-ins')
-            (root/'tools/check_workers.py').symlink_to(CHECK.with_name('check_workers.py'))
-            (root/'tools/faults.py').symlink_to(CHECK.with_name('faults.py'))
-            (root/'templates').symlink_to(CHECK.parents[1]/'templates')
+            copy_gate_inputs(root)
             gate = ways['gate']
             from unittest.mock import Mock
             cmd = Mock()
@@ -3562,9 +3576,7 @@ WAYS = {'a':build(1),'b':build(2),'c':other}
                 header = f'def {fn}(world):'
                 source = source.replace(header, header + '\n    print(1)')
             (root / 'tools/whole-way.py').write_text(source)
-            for name in ('stand-ins', 'check_workers.py', 'faults.py'):
-                (root / 'tools' / name).symlink_to(CHECK.parent / name)
-            (root / 'templates').symlink_to(CHECK.parents[1] / 'templates')
+            copy_gate_inputs(root)
             gate = ways['gate']
             from unittest.mock import Mock
             cmd = Mock()
