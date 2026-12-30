@@ -4630,6 +4630,8 @@ hold_take() {
   local lock="$HOLD_PLACE/$1.lock" waited=0 holder held_by now announced=""
   HOLD_SAID=""
   HOLD_WAITED=0
+  HOLD_ACQUIRED=no
+  HOLD_DEFERRED=no
   mkdir -p "$HOLD_PLACE" 2>/dev/null ||
     { HOLD_SAID="$platform: the hold cannot be made at $lock"; return 1; }
   local queued transfer="" owner=null
@@ -4671,7 +4673,7 @@ hold_take() {
         --argjson until "$((now + lease))" \
         '{pid: $pid, pid_started: $started, root: $root, checkout: $owner.checkout, session: $owner.session, who: $who, kind: $kind,
           since: $since, until: $until}' \
-        >"$lock/holder" 2>/dev/null && return 0
+        >"$lock/holder" 2>/dev/null && { HOLD_ACQUIRED=yes; return 0; }
       rm -rf "$lock"
     fi
     if [ ! -d "$lock" ] && { [ ! -d "$HOLD_PLACE" ] || [ ! -w "$HOLD_PLACE" ]; }; then
@@ -4688,6 +4690,9 @@ hold_take() {
           return 143
         fi
         if [ "$kind" = agent ]; then
+          # A combined request must not renew this reservation while
+          # the other platform is unavailable. Recheck it on the last leg.
+          if [ "${7:-}" = defer ]; then HOLD_DEFERRED=yes; return 0; fi
           local extension
           hold_extend "$lock" "$lease" "$holder" && return 0 || extension=$?
           if [ "$extension" != 75 ]; then
