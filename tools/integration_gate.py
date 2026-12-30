@@ -277,15 +277,48 @@ with tempfile.TemporaryDirectory() as folder:
     # Exercise the actual preparation, receipts and dispatch with tiny
     # shell bodies in a disposable library. No real project is loaded.
     (root / scope["LIB"]).mkdir(parents=True)
-    scope.update(ROOT=root, inputs=lambda suite: ([], []))
+    scope.update(ROOT=root, inputs=lambda suite: ([], ["selftest.sh"]))
     wait = scope["STOP"].wait
     scope["STOP"].wait = lambda seconds: wait(min(seconds, 0.005))
     scope["selftest_context"].contexts = lambda: ("", "")
-    os.environ.pop("SELFTEST_PASS", None)
+    scope["context"] = lambda: ""
+    def exercise(folder, publish, failure):
+        target = folder / ("a" * 64)
+        target.unlink(missing_ok=True)
+        os.environ["SELFTEST_PASS"] = str(target) if publish else ""
+        result = runner["main"]()
+        if bool(result) != bool(failure):
+            sys.exit(0)
+        if publish and not failure:
+            expected = hashlib.sha256((target.name + ":").encode()).hexdigest().encode()
+            if not target.is_file() or target.is_symlink() or target.read_bytes() != expected + bytes([10]):
+                sys.exit(0)
+        elif os.path.lexists(target):
+            sys.exit(0)
     workers = dict(capacity=lambda: 4, worker=lambda stop: nullcontext(True))
     with patch.object(runpy, "run_path", return_value=workers), redirect_stdout(io.StringIO()):
-        for mode, failing in (("0", None), ("1", None), ("1", next(iter(jobs)))):
+        import shutil
+        names = tuple(jobs)
+        # Complementary partial runs must cover every job, regardless of scheduling order.
+        # Also invalidate a previously passing command alongside other missing results.
+        even, odd = set(names[::2]), set(names[1::2])
+        trials = [("0", None, None), ("1", None, None), ("1", None, {names[0]}),
+                  ("1", None, even), ("1", None, odd),
+                  ("1", names[-1], even - {names[-1]}),
+                  ("1", names[0], odd), ("1", names[0], None)]
+        # Every command must also propagate its own failure through the
+        # actual worker and publication path when all siblings have passed.
+        trials.extend(("1", name, set()) for name in names)
+        for mode, failing, missing in trials:
             parent = Path(tempfile.mkdtemp(dir=folder))
+            required = set(names) if missing is None else set(missing)
+            if missing is not None:
+                shutil.copytree(success, parent / "groups")
+                for record in (parent / "groups").iterdir():
+                    if record.name.rpartition("-")[0] in missing and not record.suffix:
+                        record.unlink()
+            if failing:
+                required.add(failing)
             sys.argv = ["probe", str(parent)]
             os.environ.update(SELFTEST_COPY=folder, SELFTEST_STACK=mode)
             lines = ["# suite: fixtures", ":"]
@@ -301,11 +334,44 @@ with tempfile.TemporaryDirectory() as folder:
                         lines.append('echo passed > "$WORK/finished"; exit 7')
             lines.extend(["# suite: finish", ":", ""])
             (root / scope["SCRIPT"]).write_text(chr(10).join(lines))
-            result = runner["main"]()
+            exercise(parent, missing is not None, failing)
             ran = {name for name in jobs if (parent / (name+"-work") / "ran").is_file()}
-            if (not failing and (result or ran != set(jobs))
-                    or failing and (not result or failing not in ran)):
+            if missing is None and not failing:
+                success = parent / "groups"
+            if ran != required:
                 sys.exit(0)
+        # Cover every remaining count independently of shell execution.
+        # Keep the actual scheduler and worker queue; only replace the body
+        # and the expensive input scan. Every missing command must run once.
+        os.environ["SELFTEST_STACK"] = "1"
+        parent = Path(tempfile.mkdtemp(dir=folder))
+        sys.argv = ["probe", str(parent)]
+        cache = parent / "groups"
+        cache.mkdir()
+        keys = {name: hashlib.sha256(name.encode()).hexdigest() for name in names}
+        def attempt(name, *args):
+            calls.append(name)
+            return name != failure
+        scope.update(inventory=lambda env: keys, attempt=attempt)
+        # Check the pool verdict separately. The final coverage check
+        # can mask a worker reporting success after a failed attempt.
+        import inspect
+        pool = runner["run_groups"]
+        extra = {"acquire": workers["worker"]} if "acquire" in inspect.signature(pool).parameters else {}
+        calls, failure = [], names[0]
+        if pool(names[:1], 1, parent, cache, "", **extra) or calls != [failure]:
+            sys.exit(0)
+        for count in range(len(names), -1, -1):
+            required = names[:count]
+            for failure in ([None, required[-1]] if count else [None]):
+                for publish in (False, True):
+                    calls = []
+                    exercise(parent, publish, failure)
+                    if sorted(calls) != sorted(required):
+                        sys.exit(0)
+            if count:
+                name = required[-1]
+                (cache / (name + "-" + keys[name])).write_text(keys[name])
 print(hashlib.sha256(json.dumps([prefix, parts, jobs, programs], sort_keys=True).encode()).hexdigest())
 """
     def inventory(runner):
@@ -488,8 +554,6 @@ def run_gate(change, result, progress, fault_cache, full, history, failures, dia
         diagnostics.append(f"fixture snapshot unavailable: {type(error).__name__}: {error}")
         inventory_unknown = True
         progress = fault_cache = None
-    faults = load(os.path.join(HERE, "faults.py"), "mine").FAULTS
-    its_faults = load(os.path.join(change, "tools/faults.py"), "its").FAULTS
     its_check = os.path.join(change, "tools/whole-way.py")
     announce("── the ways, by the check as it was", flush=True)
     mode = SimpleNamespace(quick=False, full=full, errors=errors)
@@ -502,16 +566,23 @@ def run_gate(change, result, progress, fault_cache, full, history, failures, dia
         return (os.path.isfile(os.path.join(here, name))
                 and os.path.isfile(os.path.join(change, name)) and same(here, change, name))
 
-    helper = "tools/check_workers.py"
-    absent = all(not os.path.exists(os.path.join(root, helper)) for root in (here, change))
-    runner_same = unchanged("tools/stand-ins/gh") and (absent or unchanged(helper))
     shared = None
     original = Path(HERE, "whole-way.py")
     repeat = None
     share_probes = False
-    checker_changed = (inventory_unknown or not runner_same
-                       or original.stat().st_mode != Path(its_check).stat().st_mode)
-    if not checker_changed and original.read_bytes() != Path(its_check).read_bytes():
+    try:
+        helper = "tools/check_workers.py"
+        absent = all(not os.path.exists(os.path.join(root, helper)) for root in (here, change))
+        runner_same = unchanged("tools/stand-ins/gh") and (absent or unchanged(helper))
+        checker_changed = (inventory_unknown or not runner_same
+                           or original.stat().st_mode != Path(its_check).stat().st_mode)
+        different_source = not checker_changed and original.read_bytes() != Path(its_check).read_bytes()
+    except Exception as error:
+        diagnostics.append(f"runner comparison unavailable: {error}")
+        runner_same = different_source = False
+        checker_changed = True
+        progress = fault_cache = None
+    if different_source:
         try:
             repeat = changed_ways(original, its_check, WAYS, sharing=True)
             share_probes = repeat is not None
@@ -551,9 +622,32 @@ def run_gate(change, result, progress, fault_cache, full, history, failures, dia
         if failed:
             against.append("the changed check does not pass its own standards: " + ", ".join(sorted(failed)))
         failed |= inherited
+    def inventory(directory, label, phase):
+        try:
+            entries = load(os.path.join(directory, "faults.py"), label).FAULTS
+            if not isinstance(entries, dict):
+                raise ValueError("expected named fault probes")
+            for name, spec in entries.items():
+                if not (isinstance(name, str) and name and isinstance(spec, (list, tuple))
+                        and len(spec) == 4 and all(isinstance(field, str) for field in spec)
+                        and spec[0] and spec[1]):
+                    raise ValueError(f"invalid fault probe {name!r}")
+            return entries
+        except Exception as error:
+            diagnostics.append(f"{phase} inventory unavailable: {error}")
+            return None
+
+    faults = inventory(HERE, "mine", "base")
+    its_faults = inventory(os.path.join(change, "tools"), "its", "candidate")
+    incomplete = faults is None or its_faults is None
+    if incomplete:
+        progress = fault_cache = None
+        repeat = None
+        faults = faults or {}
+        its_faults = its_faults or {}
     # A fault goes only with its script.
-    if gone := sorted(name for name in set(faults) - set(its_faults) if os.path.exists(
-            os.path.join(change, "templates/review/lib", faults[name][1]))):
+    if not incomplete and (gone := sorted(name for name in set(faults) - set(its_faults) if os.path.exists(
+            os.path.join(change, "templates/review/lib", faults[name][1])))):
         diagnostics.append("faults are no longer looked for: " + ", ".join(gone))
     # An unattributed failure leaves the entire batch unverified.
     clean = {"files", *(new.WAYS if checker_changed else WAYS)}
@@ -568,7 +662,7 @@ def run_gate(change, result, progress, fault_cache, full, history, failures, dia
     # already tries identical mutations on the candidate below.
     # Comparisons of probe inputs only justify omissions. Losing one
     # requires both complete batches, without shared or cached verdicts.
-    full_batches = checker_changed
+    full_batches = checker_changed or incomplete
     same_project = False
     try:
         if not full_batches:
@@ -585,7 +679,8 @@ def run_gate(change, result, progress, fault_cache, full, history, failures, dia
         same_readers = (same_tools or only_unit_tests_changed(here, change)
                         or trusted_probe_tools(HERE, change, ignore_units=True)
                         or (share_probes and repeat == [] and
-                            trusted_probe_tools(HERE, change, equivalent=Path(original.name))))
+                            trusted_probe_tools(HERE, change, equivalent=Path(original.name),
+                                                ignore_units=True)))
         # Installed scripts source each other. An identical mutation target
         # does not prove that the rest of the library behaved identically.
         if same_readers and not same_fixture:
@@ -622,6 +717,23 @@ def run_gate(change, result, progress, fault_cache, full, history, failures, dia
             progress = fault_cache = None
         old_key = fault_key(here, its_check, faults) if fault_cache and same_tools else None
         new_key = fault_key(change, its_check, its_faults)
+        # Classify each target once, before filtering either batch.
+        # Changed fault definitions also participate in the pairing below.
+        identical = set()
+        if not full_batches or (repeat and share_probes):
+            identical = {name for name in {fault[1] for fault in faults.values()}
+                         if unchanged("templates/review/lib/" + name)}
+        # A previous successful candidate often becomes the next base. Retain the
+        # earlier result only for that same fixture and pair of checker versions.
+        prior = faults if full_batches else {
+            key: fault for key, fault in faults.items()
+            if its_faults.get(key) != fault or fault[1] not in identical
+            or (fault[0] in SHELL_PROBES and fault[0] not in same_shell)
+            or (fault[0] in TEXT_PROBES and not same_text)
+            # Test the candidate project in full. An unchanged checker does not
+            # also owe a baseline project run solely because the project changed.
+            # Changed fault definitions and targets are handled above.
+            or (fault[0] not in SOURCE_PROBES and not same_readers and not same_fixture)}
     except Exception as error:
         diagnostics.append(f"probe inventory unverified: {type(error).__name__}: {error}")
         full_batches = True
@@ -631,17 +743,7 @@ def run_gate(change, result, progress, fault_cache, full, history, failures, dia
         old_key = new_key = None
         progress = fault_cache = None
         repeat = None
-    # A previous successful candidate often becomes the next base. Retain the
-    # earlier result only for that same fixture and pair of checker versions.
-    prior = faults if full_batches else {
-        key: fault for key, fault in faults.items()
-        if its_faults.get(key) != fault or not unchanged("templates/review/lib/" + fault[1])
-        or (fault[0] in SHELL_PROBES and fault[0] not in same_shell)
-        or (fault[0] in TEXT_PROBES and not same_text)
-        # Test the candidate project in full. An unchanged checker does not
-        # also owe a baseline project run solely because the project changed.
-        # Changed fault definitions and targets are handled above.
-        or (fault[0] not in SOURCE_PROBES and not same_readers and not same_fixture)}
+        prior = faults
     # Both mutation batches use the candidate executable. For a proven
     # local scenario edit, unchanged project scenarios still run on the
     # candidate. Only drop their duplicate baseline when the project inputs
@@ -730,7 +832,7 @@ def run_gate(change, result, progress, fault_cache, full, history, failures, dia
         paired = {(way, script) for way, script, *_ in prior.values()} & {
             (way, script) for way, script, *_ in its_faults.values()}
         reusable = {way for way, script in paired if way not in SHELL_PROBES | TEXT_PROBES
-                    and (same_fixture or not unchanged("templates/review/lib/" + script))}
+                    and (same_fixture or script not in identical)}
         separate.update(way for way, *_ in (*prior.values(), *its_faults.values())
                         if way not in SHELL_PROBES | TEXT_PROBES and way not in reusable)
     def probes(root, batch, phase, controls, reason):
@@ -760,7 +862,7 @@ def run_gate(change, result, progress, fault_cache, full, history, failures, dia
     if prior:
         announce("── the faults of before, by the changed check")
         probes(here, prior, "base faults", base_controls, "the changed check does not see")
-    if not deferred:
+    if not deferred and its_faults:
         candidate()
     if not diagnostics and not against and fault_cache and progress:
         # Only stack.py publishes this staged receipt after the clean-tree check.

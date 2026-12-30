@@ -1352,6 +1352,11 @@ def fault_key(root, checker, faults):
     return snapshot_key([root, HERE, Path(checker).parent], json.dumps(faults, sort_keys=True))
 
 
+def outside_project_probes(name):
+    """The driver and standalone unit tests are not loaded by project probes."""
+    return name == "integration_gate.py" or bool(re.fullmatch(r"test_[a-zA-Z0-9_]+[.]py", name))
+
+
 def trusted_probe_tools(base_tools, candidate, *, equivalent=None, ignore_units=False):
     """A different reader could consult files outside its own tools directory."""
     tools = Path(candidate) / "tools"
@@ -1364,8 +1369,7 @@ def trusted_probe_tools(base_tools, candidate, *, equivalent=None, ignore_units=
                 return False
             if ignore_units and Path(parent) == root:
                 omitted.update(Path(name) for name in files
-                               if re.fullmatch(r"test_[a-zA-Z0-9_]+[.]py", name)
-                               and (root / name).is_file())
+                               if outside_project_probes(name) and (root / name).is_file())
     return snapshot_key([tools], equivalent=equivalent, ignore_content=omitted) == snapshot_key(
         [base_tools], equivalent=equivalent, ignore_content=omitted)
 
@@ -1390,8 +1394,7 @@ def only_unit_tests_changed(base, candidate, *, scenario_file=None):
             for name in directories + files:
                 path = Path(parent, name)
                 if (parent == str(root / "tools") and name in files
-                        and (name == "integration_gate.py"
-                             or re.fullmatch(r"test_[a-zA-Z0-9_]+[.]py", name))):
+                        and outside_project_probes(name)):
                     if not path.is_file():
                         return False
                     omitted.add(path.relative_to(root))

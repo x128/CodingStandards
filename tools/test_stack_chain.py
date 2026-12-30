@@ -150,13 +150,27 @@ class Inventory(unittest.TestCase):
             context.enter_context(patch.object(groups, "schedule", return_value=["a", "b"]))
             preview = context.enter_context(patch.object(groups, "outstanding", return_value=[]))
             pool = context.enter_context(patch.object(groups, "run_groups", return_value=True))
+            def finish(order, *args, **kwargs):
+                kwargs.get("completed", set()).update(order)
+                return True
+            pool.side_effect = finish
             self.assertEqual(groups.main(), 0)
             preview.assert_not_called()
             self.assertEqual(list(pool.call_args.args[0]), ["a", "b"])
             os.environ["SELFTEST_STACK"] = "1"
+            target = Path(work, "evidence")
+            os.environ["SELFTEST_PASS"] = str(target)
+            # A planner losing an arbitrary subset cannot publish a pass.
+            preview.return_value = ["b"]
+            self.assertNotEqual(groups.main(), 0)
+            self.assertFalse(target.exists())
+            preview.return_value = []
+            self.assertNotEqual(groups.main(), 0)
+            self.assertFalse(target.exists())
+            preview.side_effect = lambda order, *a, **k: k["completed"].update(order) or []
             self.assertEqual(groups.main(), 0)
-            preview.assert_called_once()
-            pool.assert_called_once()
+            self.assertTrue(target.exists())
+            self.assertEqual(pool.call_count, 2)
 
     def test_inventory_stops_before_another_copy(self):
         groups = stack.group_runner([stack.ROOT])
