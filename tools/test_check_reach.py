@@ -259,6 +259,50 @@ def line_with(""").replace("def failed_qa(world):",
             self.assertIsNone(self.plan(old, self.revise(old, "no_review")))
 
 
+class StackIntegration(unittest.TestCase):
+    def setUp(self):
+        self.driver = runpy.run_path(str(CHECK.with_name("integration_gate.py")))
+        self.edits = [({f"file{i}"}, {f"effect{i}"}) for i in range(9)]
+
+    def tips(self):
+        return [r.stop for r in self.driver["integration_batches"](self.edits)]
+
+    def test_one_run_for_nine_independent_edits(self):
+        self.assertEqual(self.tips(), [9])
+
+    def test_keep_both_sides_of_a_collision(self):
+        for files, effects in [({"file2"}, {"other"}), ({"other"}, {"effect2"})]:
+            self.edits[5] = (files, effects)
+            self.assertEqual(self.tips(), [5, 9])
+
+    def test_unknowns_and_changed_checkers_preserve_neighbouring_batches(self):
+        for files, effects in [({"tools/faults.py"}, {"fresh"}), ({"other"}, None), (set(), set())]:
+            self.edits[4] = (files, effects)
+            self.assertEqual(self.tips(), [4, 5, 9])
+
+    def test_later_report_cannot_explain_earlier_loss(self):
+        with tempfile.TemporaryDirectory() as folder:
+            def fixture(name, text):
+                root = Path(folder, name)
+                lib = root / "templates/review/lib"
+                lib.mkdir(parents=True)
+                (lib / "selftest.sh").write_text(text)
+                return root
+            text = 'check "original" true\n'
+            before, middle, tip = fixture("before", text), fixture("middle", ""), fixture("tip", text)
+            def problems(base, target, report):
+                messages = []
+                unknown = self.driver["check_transition"](
+                    base, target, report, messages, ways["USER_ASKS"], ways["asks_of_user"],
+                    ways["cases_of"], ways["lost_cases"], ways["says_why"])
+                self.assertFalse(unknown)
+                return messages
+            self.assertFalse(problems(before, tip, ""))
+            self.assertTrue(problems(before, middle, ""))
+            self.assertFalse(problems(middle, tip, "original — superseded by another case"))
+            self.assertFalse(problems(before, middle, "original — superseded by another case"))
+
+
 class SiblingResults(unittest.TestCase):
     def test_only_standalone_unit_edits_can_share_project_probes(self):
         check = ways["only_unit_tests_changed"]
@@ -2536,6 +2580,36 @@ if __name__ == "__main__": main()
                     batches[Path(root)] = dict(batch)
                     return []
                 helper.write_text(original + "\n" + edit + "\n")
+                with self.subTest(edit=edit), patch.dict(gate.__globals__, HERE=str(base / "tools"),
+                        try_all=lambda *_: [], prove=collect):
+                    self.assertFalse(gate(str(candidate)))
+                    self.assertEqual(batches[candidate], runpy.run_path(str(helper))["FAULTS"])
+                    self.assertEqual(set(batches.get(base, {})) & projects, expected)
+
+    def test_new_commands_keep_one_project_fault_run_only_when_independent(self):
+        from shutil import copytree, ignore_patterns
+        gate = ways["gate"]
+        with tempfile.TemporaryDirectory() as tmp:
+            base, candidate = Path(tmp, "base"), Path(tmp, "candidate")
+            copytree(CHECK.parents[1], base, symlinks=True, ignore=ignore_patterns(".git", "__pycache__"))
+            copytree(base, candidate, symlinks=True)
+            helper = candidate / "tools/faults.py"
+            faults = runpy.run_path(str(helper))["FAULTS"]
+            projects = {k for k, f in faults.items() if f[0] not in ways["SOURCE_PROBES"]}
+            # The base includes this test. Use fresh module names so its
+            # source does not already reference the candidate commands.
+            left, right = ("export_" + side for side in ("first", "second"))
+            for name in (left, right):
+                (candidate / "tools" / (name + ".py")).write_text("value = 1\n")
+                (candidate / "tools" / ("test_" + name + ".py")).write_text(
+                    f"import unittest, {name}\nclass Check(unittest.TestCase):\n"
+                    f"    def test_value(self): self.assertEqual({name}.value, 1)\n")
+            for edit, expected in (("value = 1", set()), (f"import {right}", projects)):
+                batches = {}
+                def collect(root, batch, *_):
+                    batches[Path(root)] = dict(batch)
+                    return []
+                (candidate / "tools" / (left + ".py")).write_text(edit)
                 with self.subTest(edit=edit), patch.dict(gate.__globals__, HERE=str(base / "tools"),
                         try_all=lambda *_: [], prove=collect):
                     self.assertFalse(gate(str(candidate)))

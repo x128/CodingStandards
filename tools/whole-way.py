@@ -1315,7 +1315,7 @@ def report_exception(name, error):
     announce(f"FAIL  check raised {type(error).__name__}: {name} — {detail}")
 
 
-def snapshot_key(roots, report="", *, equivalent=None, ignore_content=()):
+def snapshot_key(roots, report="", *, equivalent=None, ignore_content=(), added=()):
     """Identify the files copied to the fixture, including modes and symlink targets."""
     digest = hashlib.sha256()
     def add(data):
@@ -1332,6 +1332,8 @@ def snapshot_key(roots, report="", *, equivalent=None, ignore_content=()):
                     continue
                 path = Path(parent, name)
                 relative = path.relative_to(root)
+                if relative in added and not path.is_symlink() and (path.is_file() or path.is_dir()):
+                    continue
                 add(os.fsencode(relative))
                 add(str(path.lstat().st_mode).encode())
                 if path.is_symlink():

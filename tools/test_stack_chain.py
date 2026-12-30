@@ -8,6 +8,165 @@ from unittest.mock import patch
 import stack
 
 
+class ModuleCheck(unittest.TestCase):
+    def test_test_module_follows_a_library_change_to_the_tip(self):
+        import runpy
+        root = stack.ROOT
+        load = runpy.run_path
+        def scripts(file):
+            data = load(file)
+            if "check_transition" in data:
+                data["check_transition"] = lambda *a: None
+            return data
+
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            (folder / "tools").mkdir()
+            (folder / "tools/integration_gate.py").touch()
+            module = "tools/test_example.py"
+            (folder / module).write_text("original")
+            report = folder / "result.md"
+            report.write_text("pass")
+            def unpack(head, dest):
+                stack.shutil.copytree(folder, dest, dirs_exist_ok=True)
+                (dest / module).write_text("updated")
+            def paths(*args):
+                return module if args[-1] == "first" else "templates/review/lib/worker.sh"
+            def driver(path):
+                return scripts(str(root / "tools" / Path(path).name))
+            with patch.multiple(stack, ROOT=folder, unpack=unpack, output=paths), \
+                    patch.object(runpy, "run_path", driver), patch.object(stack, "check_modules") as run:
+                # Separate integration runs still carry the module forward.
+                self.assertEqual([range(1), range(1, 2)],
+                                 stack.integration_ranges("base", ["first", "tip"], [report, report]))
+                self.assertEqual([(c.args[0].name, c.args[1]) for c in run.call_args_list],
+                                 [("0", {module}), ("1", {module})])
+
+    def test_reports_and_sibling_modules(self):
+        import runpy
+        root = stack.ROOT
+        load = runpy.run_path
+        def driver(path):
+            checks = load(str(root / "tools" / Path(path).name))
+            if "asks_of_user" in checks:
+                checks["asks_of_user"] = lambda path: 0
+            return checks
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            (folder / "tools").mkdir()
+            (folder / "tools/integration_gate.py").touch()
+            script = "templates/review/lib/selftest.sh"
+            (folder / script).parent.mkdir(parents=True)
+            (folder / script).write_text('holds "old" test -s file\n')
+            paths = [script, "tools/test_first.py", "tools/test_second.py"]
+            for name in paths[1:]:
+                (folder / name).write_text("import unittest\nclass Original(unittest.TestCase):\n"
+                                           "    def test_base(self): self.assertNotIn('bad', globals())\n")
+            reports = [folder / str(i) for i in range(3)]
+            for report in reports:
+                report.write_text("pass")
+            reports[0].write_text("old — renamed to describe the operation")
+            replacement = ""
+            def unpack(head, dest):
+                stack.shutil.copytree(folder, dest, dirs_exist_ok=True)
+                (dest / script).write_text(replacement)
+                if head >= 1:
+                    (dest / paths[1]).write_text("import unittest\nimport test_second\n"
+                        "class Check(unittest.TestCase):\n"
+                        "    def test_other(self): self.assertFalse(hasattr(test_second, 'bad'))\n")
+                if head == 2:
+                    (dest / paths[2]).write_text("import unittest\nbad = True\nclass Extra(unittest.TestCase):\n    def test_self(self): pass\n")
+            with patch.multiple(stack, ROOT=folder, unpack=unpack, output=lambda *a: paths[a[-1]]), \
+                    patch.object(runpy, "run_path", driver):
+                with self.assertRaisesRegex(SystemExit, "restore missing self-test checks"):
+                    stack.integration_ranges("base", [0, 1], reports[:2])
+                replacement = 'holds "renamed" test -s file\n'
+                self.assertEqual(stack.integration_ranges("base", [0, 1], reports[:2]),
+                                 [range(1), range(1, 2)])
+                with self.assertRaises(stack.subprocess.CalledProcessError):
+                    stack.integration_ranges("base", [0, 1, 2], reports)
+
+    def test_a_failing_middle_module_stops_the_stack(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tools").mkdir()
+            path = root / "tools/test_example.py"
+            test = "import unittest\nclass A(unittest.TestCase):\n    def test_example(self): self."
+            path.write_text(test + "fail()")
+            with self.assertRaises(stack.subprocess.CalledProcessError):
+                stack.check_modules(root, {"tools/test_example.py"})
+            path.write_text(test + "assertTrue(True)")
+            stack.check_modules(root, {"tools/test_example.py"})
+
+
+class IntegrationScope(unittest.TestCase):
+    def test_each_member_requires_its_own_report(self):
+        for reports in ([], [b"a", b"b"]):
+            with self.assertRaises(ValueError):
+                stack.batch_identity([(1, "head")], reports)
+
+    def test_batch_does_not_authorize_its_tip_as_a_standalone_change(self):
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as context:
+            root = Path(tmp)
+            report = root / "report"
+            report.write_bytes(b"checked")
+            def output(*args):
+                return str(root) if "--git-common-dir" in args else ""
+            for name, value in dict(ROOT=root, output=output, rev=lambda x: x, tree=lambda x: x,
+                                    integration_runtime=lambda: [True, "test"],
+                                    checkout_stamp=lambda path: (), unpack=lambda *_: None).items():
+                context.enter_context(patch.object(stack, name, value))
+            run = context.enter_context(patch.object(stack.subprocess, "run"))
+            steps = [("1", "first"), ("2", "tip")]
+            def batch(first):
+                return stack.batch_identity(steps, [first, report.read_bytes()])
+            stack.gate("tip", report, batch=batch(b"original"))
+            stack.gate("tip", report, batch=batch(b"original"))
+            self.assertEqual(run.call_count, 1)
+            stack.gate("tip", report, batch=batch(b"changed"))
+            self.assertEqual(run.call_count, 2)
+            stack.gate("tip", report)
+            self.assertEqual(run.call_count, 3)
+            self.assertEqual(len({str(c.args[0][c.args[0].index("--fault-cache")+1])
+                                  for c in run.call_args_list}), 3)
+
+
+    def test_only_the_original_ordered_suffix_can_use_a_tip_result(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            origin = ["base", "root-tree", "repo", "tracker", "branch", "stack"]
+            members = [[str(i), str(i+10), f"tree{i}"] for i in range(9)]
+            reports = [f"checked {i}".encode() for i in range(9)]
+            scope = stack.integration_scope(origin, members, reports, "environment", [range(len(members))])
+            key = stack.scope_key(scope)
+            def covered(i, *, rows=None, parent=None, base=None, report=None, runtime="environment"):
+                expected = "root-tree" if not i else members[i-1][2]
+                return stack.covered_step(folder, key, base or origin, parent or expected,
+                                          members[i:] if rows is None else rows,
+                                          reports[i] if report is None else report, runtime)
+            self.assertFalse(covered(0))
+            stack.publish_scope(folder, scope)
+            self.assertEqual(list(folder.iterdir()), [folder / "chains"])
+            for i in range(9):
+                self.assertTrue(covered(i))
+                self.assertFalse(covered(i, parent="moved"))
+                self.assertFalse(covered(i, report=reports[(i+1) % 9]))
+                self.assertFalse(covered(i, runtime="different"))
+                self.assertFalse(covered(i, base=[*origin[:-1], "other"]))
+                for column in range(3):
+                    changed = [row.copy() for row in members[i:]]
+                    changed[-1][column] = "changed"
+                    self.assertFalse(covered(i, rows=changed))
+            self.assertFalse(covered(0, rows=members[::-1]))
+            self.assertFalse(covered(0, rows=members[:1]))
+            self.assertFalse(covered(4, rows=members[4:6] + members[7:]))
+            path = folder / "chains" / key
+            path.write_text("{}")
+            self.assertFalse(covered(0))
+            path.write_text("{")
+            self.assertFalse(covered(0))
+
+
 class Launcher(unittest.TestCase):
     def test_only_inert_changes(self):
         self.assertTrue(stack.same_runner(b"pass", b"pass # note"))
@@ -231,16 +390,21 @@ class Chain(unittest.TestCase):
         scope.enter_context(patch.object(stack, "ROOT", self.root))
         for name, value in dict(output=self.output, rev=lambda _: "initial", tip=lambda *_: self.base,
                                 native_stack=lambda *_: 44, native_members=self.members,
-                                verify=self.verify, gate=lambda *_: None, checkout=self.checkout,
+                                verify=self.verify, gate=self.check_gate, checkout=self.checkout,
                                 land=self.land, close_late=self.close, confirmed_squash=self.confirm,
                                 tree=lambda h: h[-1], retargeted=lambda *a: "updated" + a[1],
                                 chain_receipts=lambda *_: None).items():
             scope.enter_context(patch.object(stack, name, value))
         scope.enter_context(patch.object(stack.subprocess, "run"))
 
+    def check_gate(self, head, result, base, *, pull_number, batch=None):
+        if batch is not None:
+            self.assertRegex(batch, r"^[0-9a-f]{64}$")
+        self.assertEqual(head, "head" + pull_number)
+
     def output(self, *args):
         return {"rev-parse": ".", "symbolic-ref": "main", "status": "",
-                "config": "tracker", "repo": "repo"}[args[1]]
+                "config": "tracker", "repo": "repo", "pr": "main"}[args[1]]
 
     @contextmanager
     def checkout(self, *args):
@@ -276,6 +440,36 @@ class Chain(unittest.TestCase):
         self.assertEqual(issue, "1"+merged[-1])
         self.assertEqual(report.read_text(), "result "+merged[-1])
         self.calls.append("close"+merged[-1])
+
+    def test_pair_resumes_after_first_squash_without_a_second_gate(self):
+        def merge(root, parent, head, branch, name, step, upper, chain):
+            self.base = "merged" + step[0]
+            self.calls.append(step[0])
+            if step[0] == "1":
+                raise KeyboardInterrupt
+
+        with patch.object(stack, "land", merge), patch.object(stack, "verify") as verify, \
+                patch.object(stack, "integration_ranges", return_value=[range(2)]), \
+                patch.object(stack, "integration_runtime", return_value=[]), \
+                patch.object(stack, "gate") as gate:
+            with self.assertRaises(KeyboardInterrupt):
+                stack.main("--stack", *self.args[:8])
+            with patch.object(stack, "native_stack", return_value=None):
+                stack.main("--stack", *self.args[:8])
+            verify.assert_called_once()
+            gate.assert_called_once()
+            self.assertEqual(gate.call_args.args[0], "head2")
+            self.assertEqual(gate.call_args.kwargs["pull_number"], "2")
+            self.assertEqual(self.calls, ["1", "close1", "2", "close2"])
+
+    def test_plain_pair_and_prior_submissions_keep_their_own_protocol(self):
+        args = self.args[:8]
+        with patch.object(stack, "ordinary_pair") as pair:
+            with patch.object(stack, "native_stack", return_value=None):
+                stack.main("--stack", *args)
+            stack.pair_record(self.root / "stack-continuations", "repo", "main", *args).touch()
+            stack.main("--stack", *args)
+            self.assertEqual(pair.call_count, 2)
 
     def test_link_plain_chain_only_after_checks_and_recover_missing_reply(self):
         self.interrupt_at = None
@@ -329,6 +523,19 @@ class Chain(unittest.TestCase):
         self.assertEqual(self.calls, ["verify", "land1", "close1", "land2", "close2", "land3", "close3"])
         for pattern in ("*.md", "preparing.json"):
             self.assertFalse(list(self.root.glob("stack-continuations/*/" + pattern)))
+
+    def test_corrected_report_survives_interrupted_replacement(self):
+        first = Path(self.args[3])
+        first.write_text("obsolete")
+        with patch.object(stack, "verify", side_effect=SystemExit("reject")), self.assertRaises(SystemExit):
+            stack.main("--stack", *self.args)
+        first.write_text("result 1")
+        with patch.object(Path, "write_bytes", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            stack.main("--stack", *self.args)
+        first.unlink()
+        self.interrupt_at = None
+        stack.main("--stack", *self.args)
+        self.assertIn("close3", self.calls)
 
     def test_expired_reports_during_verification_do_not_skip_verification(self):
         self.interrupt_at = None

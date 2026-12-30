@@ -5,8 +5,8 @@ import ast
 import hashlib
 import json
 import os
-import sys
 import re
+import sys
 import subprocess
 import tempfile
 
@@ -388,6 +388,8 @@ print(hashlib.sha256(json.dumps([prefix, parts, jobs, programs], sort_keys=True)
 def verified_revision(here, change, load, workers):
     """Use the original group launcher on both checkouts. Never publish a suite pass."""
     runner = Path(here, "templates/review/lib/selftest_groups.py")
+    if runner.is_symlink() or not runner.is_file():
+        return False
     path = sys.path[:]
     try:
         groups = load(runner, "original_groups")
@@ -494,6 +496,286 @@ def has_link(root):
     return False
 
 
+def imported_names(source, *, audited=False):
+    """Include aliases, relative imports and literal dynamic imports."""
+    names = set()
+    # A loader may be aliased, passed to a callback or given a name
+    # computed at run time. A literal inventory cannot bound its reads.
+    loaders = {"import_module", "__import__", "run_module"}
+    tree = ast.parse(source)
+    if not audited:
+        # A script can read test modules as files instead of importing
+        # them. Only a literal filename bounds an unaudited loader.
+        fixed = {call.func for call in ast.walk(tree) if isinstance(call, ast.Call)
+                 and call.args and isinstance(call.args[0], ast.Constant)
+                 and isinstance(call.args[0].value, str)}
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.alias) and node.name == "run_path" or
+                    node not in fixed and (isinstance(node, ast.Name) and node.id == "run_path" or
+                                           isinstance(node, ast.Attribute) and node.attr == "run_path")):
+                return None
+    for node in ast.walk(tree):
+        if ((isinstance(node, ast.Name) and node.id in loaders)
+                or (isinstance(node, ast.Attribute) and node.attr in loaders)
+                or (isinstance(node, ast.alias) and node.name in loaders)):
+            return None
+        if isinstance(node, ast.ImportFrom) and node.module:
+            names.update(node.module.split("."))
+        if isinstance(node, (ast.ImportFrom, ast.Import)):
+            for alias in node.names:
+                names.update(alias.name.split("."))
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            names.update(Path(node.value).name.split("."))
+    return names
+
+
+def command_inputs(root, *, dependencies=None):
+    """Trace commands from the integration driver and the installed project.
+
+    This is a conservative inventory for the reader audit, not permission to
+    skip a test. Indirect reads are guarded by the audited driver fingerprint.
+    """
+    import re
+    sources = {}
+    for folder in ("tools", "templates/review/lib"):
+        for path in (root / folder).iterdir():
+            if path.suffix in (".py", ".sh"):
+                sources[path.relative_to(root).as_posix()] = path
+    tests = {key for key, path in sources.items() if path.name.startswith(("test_", "test-"))}
+    names = {path.name: key for key, path in sources.items()}
+    if len(names) != len(sources) or any(p.is_symlink() for p in sources.values()):
+        return set()
+    active = {key for key, path in sources.items() if path.name in {
+        "whole-way.py", "integration_gate.py", "faults.py", "check_workers.py",
+        "observe_checks.py", "check_reach.py", "stack.py", "selftest_context.py",
+        "selftest_groups.py", "preflight.py", "merge.sh", "scripts-key.sh"}}
+    # Publication helpers are checked independently by merge.sh at each
+    # step. They are not dependencies of the common project scenarios.
+    # The driver parses the self-test inventory. Only the separate
+    # self-test runner executes the commands appearing inside its cases.
+    active.add("templates/review/lib/selftest.sh")
+    todo = [key for key in active if key not in {"templates/review/lib/selftest.sh", "tools/merge.sh"}]
+    for folder in ("templates/review/project", "templates/agents", ".githooks"):
+        todo.extend(p.relative_to(root).as_posix() for p in (root / folder).rglob("*")
+                    if p.is_file() and p.suffix != ".md")
+    todo.append("update.sh")
+    try:
+        # The executing checker owns this audit. An incoming PR cannot
+        # approve its own new file reads.
+        audit = json.loads(Path(__file__).with_name("project-inputs.json").read_text())
+        reviewed = audit.get("fixed_paths", {})
+    except (OSError, ValueError):
+        reviewed = {}
+    while todo:
+        key = todo.pop()
+        data = (root / key).read_bytes()
+        source = data.decode()
+        audited = reviewed.get(key) == hashlib.sha256(data).hexdigest()
+        imports = imported_names(source, audited=audited) if key.endswith(".py") else set()
+        for name, child in names.items():
+            if child in active:
+                continue
+            if imports is None or name in source or Path(name).stem in imports or (name.endswith(".py") and
+                                  re.search(r"\b(?:from|import)\s+" + re.escape(name[:-3]) + r"\b", source)):
+                active.add(child)
+                todo.append(child)
+    if dependencies is not None:
+        dependencies.update(active & tests)
+    return set(sources) - active - tests
+
+
+def project_test_inputs(root):
+    root = Path(root)
+    if not (root / "update.sh").is_file() or not (root / "templates/review/lib").is_dir():
+        return set()
+    linked = set()
+    command_inputs(root, dependencies=linked)
+    return linked
+
+
+def local_test(path):
+    if path.is_symlink() or not path.is_file():
+        return False
+    if re.fullmatch(r"test-[a-zA-Z0-9_-]+[.]sh", path.name):
+        return True
+    return (re.fullmatch(r"test_[a-zA-Z0-9_]+[.]py", path.name)
+            and not path.stat().st_mode & 0o111)
+
+
+def scenario_signature(root, commands):
+    """Fingerprint the audited readers, including dynamic loaders and the project scripts."""
+    digest = hashlib.sha256()
+    linked = project_test_inputs(root)
+    for folder in ("tools", "templates", ".githooks", "update.sh"):
+        top = root / folder
+        for path in sorted(top.rglob("*") if top.is_dir() else [top]):
+            key = path.relative_to(root)
+            if "__pycache__" in key.parts or key.as_posix() in commands:
+                continue
+            if key.as_posix() == "tools/project-inputs.json":
+                continue
+            if path.is_symlink():
+                return None
+            if not path.is_file() or path.suffix == ".md":
+                continue
+            # Only unreferenced test modules are local. Each
+            # revision is scanned for consumers and executed separately.
+            # A change in the driver that discovers them still invalidates
+            # the audit, as does a symlink or an executable replacement.
+            if path.parent == root / "tools" and local_test(path) and key.as_posix() not in linked:
+                continue
+            digest.update(os.fsencode(key) + b"\0")
+            data = path.read_bytes()
+            # Match same_checker for subsequent steps. The edited checker
+            # itself still runs in isolation with both raw versions.
+            if key.as_posix() == "tools/whole-way.py":
+                try:
+                    data = ast.dump(ast.parse(data)).encode()
+                except SyntaxError:
+                    return None
+            digest.update(hashlib.sha256(data).digest())
+    return digest.hexdigest()
+
+
+def audited_commands(root):
+    """An old audit cannot authorize a different workflow, even for an indirect read."""
+    try:
+        manifest = root / "tools/project-inputs.json"
+        if not manifest.is_file() or manifest.is_symlink():
+            return None
+        spec = json.loads(manifest.read_text())
+        commands = (set(spec["standalone"]) if "standalone" in spec else command_inputs(root))
+        signature = scenario_signature(root, commands)
+        if signature and signature == spec["readers"]:
+            return commands
+        print("Integration readers changed. Recheck command dependencies before sharing.", file=sys.stderr)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def standalone_commands(root):
+    return audited_commands(root) or set()
+
+
+def same_project_readers(base, candidate, snapshot_key):
+    """Share only audited commands and independent additions. Shell and text probes
+    compare their own inputs independently of this decision."""
+    base, candidate = Path(base), Path(candidate)
+    commands = standalone_commands(base)
+    if not commands:
+        return False
+    # The audited project runner never discovers unit modules. A newly
+    # added test still runs locally. Require every other file (including
+    # the checker, scripts and audit itself) to match the base exactly.
+    added, existing = set(), set()
+    for path in (candidate / "tools").iterdir():
+        if not local_test(path):
+            continue
+        key = path.relative_to(candidate)
+        if os.path.lexists(base / key):
+            if local_test(base / key):
+                existing.add(key)
+        else:
+            added.add(key)
+    inventory = standalone_commands(candidate)
+    if inventory != commands:
+        from stack import standalone_addition
+        additions = inventory - commands
+        if not standalone_addition(additions, base, candidate, standalone_commands):
+            return False
+        added.update(map(Path, additions))
+    if added or existing:
+        # Top-level README is not installed. Keep its file type, mode,
+        # presence and all other data in the comparison.
+        notes = {Path("README.md")} if all((r / "README.md").is_file() and
+                not (r / "README.md").is_symlink() for r in (base, candidate)) else set()
+        notes.update(existing | {Path(name) for name in commands})
+        return snapshot_key([base], ignore_content=notes) == snapshot_key(
+            [candidate], added=added, ignore_content=notes)
+    ignored = {Path(key) for key in commands}
+    return snapshot_key([base], ignore_content=ignored) == snapshot_key(
+        [candidate], ignore_content=ignored)
+
+
+def integration_batches(changes, checked_locally=()):
+    """Use a shared tip only within a contiguous run of independent changes.
+
+    Each entry holds touched paths and affected behaviours determined by the
+    base. Unknown effects and checker changes must stand alone. Keep both
+    sides of a collision observable even when a later change restores a file.
+    """
+    paths, effects = set(), set()
+    has_workflow = has_document = has_module = False
+    start = 0
+    for index, (files, behaviours) in enumerate(changes):
+        local = checked_locally[index] if checked_locally else ()
+        uncertain = {"unaudited reader", "integration data"}.intersection(behaviours)
+        alone = (not files or not behaviours or uncertain or any(p.startswith("tools/") and p not in local
+                 and not Path(p).name.startswith(("test_", "test-")) for p in files))
+        # Repeated document edits get individual reference probes. Compiling a
+        # helper alone cannot rule out a behaviour change hidden by a later edit.
+        # A later edit to an installed prompt can hide broken behaviour
+        # even if both versions contain valid command references.
+        documents = {path for path in local if path.endswith(".md")
+                     and not path.startswith(("templates/", ".agents/skills/", ".claude/skills/"))}
+        # A workflow can read an ordinary document at runtime. Reference
+        # checks alone cannot prove that the earlier checkout worked.
+        workflow = any(p not in local and p.startswith("templates/review/lib/") and not p.endswith(".md")
+                       for p in files)
+        document = any(p.endswith(".md") for p in files)
+        module = any(p.startswith(("tools/test_", "tools/test-")) for p in files)
+        if (alone or (workflow and has_workflow) or paths.intersection(files) or effects.intersection(behaviours)
+                or (workflow and (has_document or has_module))
+                or ((document or module) and has_workflow)):
+            if start < index:
+                yield range(start, index)
+            paths.clear()
+            effects.clear()
+            has_workflow = has_document = has_module = False
+            start = index
+        if alone:
+            yield range(index, index + 1)
+            start += 1
+        else:
+            has_workflow |= workflow
+            has_document |= document
+            has_module |= module
+            paths.update(files.difference(documents))
+            effects.update(behaviours.difference(documents))
+    if start < len(changes):
+        yield range(start, len(changes))
+
+
+def check_transition(here, change, result, diagnostics, USER_ASKS, asks_of_user, cases_of,
+                     lost_cases, says_why, load=None, check_workers=None):
+    """Check one member against its immediate parent and its own report."""
+    inventory_unknown = False
+    try:
+        verify_runner(here, change)
+        before, after = cases_of(here), cases_of(change)
+        silent = sorted({case for case in lost_cases(before, after)
+                         if not (says_why(result, case) and label_change(before, after, case))})
+        if (silent and load and check_workers and "multiline shell source" not in silent
+                and verified_revision(here, change, load, check_workers)):
+            silent = []
+        if "multiline shell source" in silent:
+            inventory_unknown = True
+        if silent:
+            diagnostics.append("restore missing self-test checks or explain a verified revision "
+                               "(<case> — <why>): " + "; ".join(silent))
+    except Exception as error:
+        # Comparison only authorizes reuse. Its failure must not stop
+        # independent checks. Interrupts still propagate to the caller.
+        diagnostics.append(f"self-test coverage unverified: {type(error).__name__}: {error}")
+        inventory_unknown = True
+    asks = asks_of_user(change)
+    if asks > USER_ASKS:
+        diagnostics.append(f"the scripts turn to the user in {asks} places, and may in {USER_ASKS}: a "
+                       "new stop is the loop's own, and says what the loop does next")
+    return inventory_unknown
+
+
 def isolated_runner(root):
     """A local import can change a scenario without changing its source."""
     # The worker is loaded explicitly and compared separately. For any
@@ -526,30 +808,10 @@ def run_gate(change, result, progress, fault_cache, full, history, failures, dia
         shell_inputs, snapshot_key, trusted_probe_tools, try_all, verified_faults,
 ):
     here = os.path.dirname(HERE)
-    inventory_unknown = False
-    try:
-        verify_runner(here, change)
-        before, after = cases_of(here), cases_of(change)
-        silent = sorted({case for case in lost_cases(before, after)
-                         if not (says_why(result, case) and label_change(before, after, case))})
-        if (silent and "multiline shell source" not in silent
-                and verified_revision(here, change, load, check_workers)):
-            silent = []
-        if "multiline shell source" in silent:
-            inventory_unknown = True
-        if silent:
-            diagnostics.append("restore missing self-test checks or explain a verified revision "
-                               "(<case> — <why>): " + "; ".join(silent))
-    except Exception as error:
-        # Comparison only authorizes reuse. Its failure must not stop
-        # independent checks. Interrupts still propagate to the caller.
-        diagnostics.append(f"self-test coverage unverified: {type(error).__name__}: {error}")
+    inventory_unknown = check_transition(here, change, result, diagnostics, USER_ASKS,
+                                          asks_of_user, cases_of, lost_cases, says_why, load, check_workers)
+    if inventory_unknown:
         progress = fault_cache = None
-        inventory_unknown = True
-    asks = asks_of_user(change)
-    if asks > USER_ASKS:
-        diagnostics.append(f"the scripts turn to the user in {asks} places, and may in {USER_ASKS}: a "
-                       "new stop is the loop's own, and says what the loop does next")
     # Only the explanation above depends on the report. The outer decision
     # still binds its exact bytes. Share work only for identical input trees
     # under the runtime-specific cache owned by the base.
@@ -739,6 +1001,8 @@ def run_gate(change, result, progress, fault_cache, full, history, failures, dia
                                  (all(path.is_dir() for path in skills) and
                                   snapshot_key(skills[:1]) == snapshot_key(skills[1:])))
                             and snapshot_key(libraries[:1]) == snapshot_key(libraries[1:]))
+        if not same_readers and not full_batches:
+            same_readers = same_project_readers(here, change, snapshot_key)
         # A failed local callback still needs separate controls below.
         # It does not change inputs for callbacks outside the repeat set.
         local_edit = (repeat and share_probes and failed.issubset(repeat) and not absent_ways
@@ -758,7 +1022,8 @@ def run_gate(change, result, progress, fault_cache, full, history, failures, dia
             same_project = local_edit or (
                 snapshot_key([here], ignore_content=omitted)
                 == snapshot_key([change], ignore_content=omitted))
-        if linked:
+        helpers = project_test_inputs(here) | project_test_inputs(change)
+        if linked or any(not unchanged(name) for name in helpers):
             same_readers = same_project = local_edit = False
             progress = fault_cache = None
         old_key = fault_key(here, its_check, faults) if fault_cache and same_tools else None

@@ -113,8 +113,11 @@ def checkout(parent, name, commit):
 def receipt(common, previous, head):
     folder = common / "unseen"
     name = tree(head)
+    require((folder / name).is_file() and (folder / "steps" / name).is_file(),
+            f"{head}: missing or incomplete independent comparison")
     lines = (folder / name).read_text().splitlines()
     require(len(lines) == 2 and lines[0].strip() and lines[1] in ("provider=claude", "provider=codex")
+            and (folder / lines[1].split("=")[1] / name).is_file()
             and (folder / lines[1].split("=")[1] / name).read_text().splitlines() == lines,
             f"{head}: missing or incomplete independent comparison")
     task = hashlib.sha256(Path(lines[0]).read_text().encode()).hexdigest()
@@ -507,6 +510,834 @@ def checkout_stamp(root):
     return files
 
 
+def batch_identity(steps, reports):
+    if len(steps) != len(reports):
+        raise ValueError("one report is required for each stack member")
+    return scope_key([[number, head, hashlib.sha256(report).hexdigest()]
+                      for (number, head), report in zip(steps, reports)])
+
+
+def integration_scope(origin, members, reports, runtime, batches):
+    """Describe the exact tested chain. Each member is (PR, issue, tree)."""
+    require(len(members) > 1 and len(members) == len(reports), "Incomplete stack integration")
+    require(all(report.strip() for report in reports), "Empty integration report")
+    shared = [i for batch in batches if len(batch) > 1 for i in batch]
+    return dict(origin=origin, runtime=runtime, shared=shared, steps=[
+        [number, issue, revision, hashlib.sha256(report).hexdigest()]
+        for (number, issue, revision), report in zip(members, reports)])
+
+
+def scope_key(scope):
+    return hashlib.sha256(json.dumps(scope, sort_keys=True).encode()).hexdigest()
+
+
+def publish_scope(folder, scope):
+    """Only after a successful combined check. Never create an individual gate pass."""
+    folder = folder / "chains"
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=folder, delete=False) as out:
+        json.dump(scope, out)
+    os.replace(out.name, folder / scope_key(scope))
+
+
+def covered_step(folder, key, origin, parent_tree, remaining, report, runtime):
+    """After a squash the commits can change but the checked trees must match."""
+    if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{64}", key) or not remaining:
+        return False
+    path = folder / "chains" / key
+    try:
+        if path.is_symlink() or not path.is_file():
+            return False
+        scope = json.loads(path.read_bytes())
+        if key != scope_key(scope) or scope["runtime"] != runtime or scope["origin"] != origin:
+            return False
+        steps = scope["steps"]
+        index = len(steps) - len(remaining)
+        if index < 0 or len(steps) < 2 or index not in scope['shared']:
+            return False
+        parent = steps[index - 1][2] if index else origin[1]
+        return (parent_tree == parent and [step[:3] for step in steps[index:]] == remaining
+                and hashlib.sha256(report).hexdigest() == steps[index][3])
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return False
+
+
+def integration_runtime():
+    return [bool(not os.getenv("EVAL_PROVIDER") and os.getenv("CODEX_THREAD_ID")),
+            platform.platform(), sys.version,
+            [output(tool, "--version").splitlines()[0] for tool in ("git", "bash", "jq")],
+            [os.getenv(key) for key in ("PATH", "HOME", "LANG", "LC_ALL", "EVAL_PROVIDER",
+                                        "EVAL_FALLBACK", "CLAUDE_CONFIG_DIR")]]
+
+
+def variable_shell_target(data):
+    """Treat a computed shell invocation as an unknown reader in either direction."""
+    # Recognize simple literal lines. Everything else may construct a
+    # path through a shell expansion, quoting or an arbitrary interpreter.
+    for raw in data.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(b"#"):
+            continue
+        if re.fullmatch(rb'(?:source|[.]) +"\$LIB_DIR/[a-zA-Z0-9_-]+[.]sh"', line):
+            continue
+        if re.fullmatch(rb'echo +"\$[0-9]"', line):
+            continue
+        if not re.fullmatch(rb"[a-zA-Z0-9_./:=,+@% -]+", line):
+            return True
+    return False
+
+
+def shell_imports(data, source):
+    """Match Python module launches with either a qualified or a local name."""
+    if source.suffix != ".py":
+        return False
+    for module in re.findall(rb"(?:^|\s)-[a-zA-Z]*m[ \t]*([\w.]+)", data):
+        if source.stem.encode() in module.split(b"."):
+            return True
+    return False
+
+
+def prior_inputs(root, changed, commands, prior):
+    """Trace dependencies introduced after a provider was checked."""
+    local = {Path(key).stem for key in commands if key.endswith(".py")}
+    pending, seen = set(changed), set()
+    while pending:
+        key = pending.pop()
+        seen.add(key)
+        file = root / key
+        if not file.is_file() or file.is_symlink():
+            continue
+        data = file.read_bytes()
+        if file.suffix == ".py":
+            imports = imported_modules(data)
+            if imports is None or computed_import(data, local, root):
+                return prior
+            literals = literal_filenames(data)
+            pending.update(name for name in commands - seen if Path(name).stem in imports
+                           or any(Path(name).name in text or Path(name).stem == text for text in literals))
+        else:
+            if variable_shell_target(data):
+                return prior
+            pending.update(name for name in commands - seen
+                           if Path(name).name.encode() in data or shell_imports(data, Path(name)))
+    return prior & seen
+
+
+def standalone_addition(paths, parent, child, readers):
+    """Audit the complete set of new commands against both trees and each other."""
+    if not paths or not readers:
+        return False
+    targets = {child / name for name in paths}
+    try:
+        for name in paths:
+            target = child / name
+            if (not re.fullmatch(r"tools/[a-zA-Z][a-zA-Z0-9_-]*[.]py", name)
+                    or target.stem in getattr(sys, "stdlib_module_names", ())
+                    or target.stem in {"sitecustomize", "usercustomize"}
+                    or target.is_symlink() or not target.is_file() or os.path.lexists(parent / name)
+                    or importlib.util.find_spec(target.stem) is not None):
+                return False
+            compile(target.read_bytes(), name, "exec")
+        before = readers(parent)
+        if not before or readers(child) != before | paths:
+            return False
+        for path in [*(parent / "tools").glob("*.py"), *targets]:
+            if path.is_symlink():
+                return False
+            data = path.read_bytes()
+            imports = imported_modules(data)
+            peers = targets - {path}
+            if imports is None or any(target.stem in imports or any(
+                    target.name in literal or target.stem == literal for literal in literal_filenames(data))
+                    for target in peers):
+                return False
+            if path in targets and peers and computed_import(data):
+                return False
+    except (ImportError, OSError, SyntaxError, ValueError):
+        return False
+    return True
+
+
+def changes_gate(name, parent, child):
+    # Shell utilities run as separate commands. Only the merge launcher
+    # controls admission; an isolated utility change still gets its own gate.
+    if name.endswith(".sh"):
+        return name == "tools/merge.sh"
+    return not name.endswith(".py") or not same_checker(parent / name, child / name)
+
+
+def same_checker(before, after):
+    """Comments alone do not introduce new rules for later steps."""
+    import ast
+    if before.is_symlink() or after.is_symlink():
+        return False
+    if not before.exists() and not after.exists():
+        return True
+    try:
+        return ast.dump(ast.parse(before.read_bytes())) == ast.dump(ast.parse(after.read_bytes()))
+    except (OSError, SyntaxError, ValueError):
+        return False
+
+
+def sample_data(root, name):
+    """Only passive samples may proceed to the reader and transition checks."""
+    path = root / name
+    if (path.suffix != ".json" or Path(name).parts[0] not in {"examples", "samples", "cases", "fixtures"}
+            or any(part.startswith(".") for part in Path(name).parts)
+            or path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o111):
+        return False
+    try:
+        return isinstance(json.loads(path.read_text(encoding="utf-8")), (dict, list))
+    except (OSError, ValueError, RecursionError):
+        return False
+
+
+def shared_data_reader(root, inputs):
+    """Only an independently reviewed reader inventory can exempt data edits.
+
+    The command inventory alone says nothing about document comparisons.
+    Pin that separate conclusion to the same executable snapshot. Changing
+    any reader invalidates it even if the command inventory is refreshed.
+    """
+    try:
+        manifest = ROOT / "tools/project-inputs.json"
+        if manifest.is_symlink():
+            return True
+        review = json.loads(manifest.read_text())
+        if not review.get("readers") or review.get("independent_data") != review["readers"]:
+            return True
+        # The base signature has already been checked by audited_commands.
+        # Check the active drivers too after an isolated change in this stack.
+        for name in ("whole-way.py", "integration_gate.py", "faults.py"):
+            reader = root / "tools" / name
+            if reader.is_symlink():
+                return True
+            data = reader.read_bytes()
+            if hashlib.sha256(data).hexdigest() != review["fixed_paths"]["tools/" + name]:
+                return True
+            # Both audited drivers check the root README inventory
+            # while excluding its contents from the project comparison.
+            # A different driver or a nested README has no such proof.
+            local = Path(__file__).with_name(name)
+            shape_only = name in {"integration_gate.py", "whole-way.py"} and data == local.read_bytes()
+            if any(Path(item).name.encode() in data for item in inputs
+                   if not (shape_only and item == "README.md")):
+                return True
+        return False
+    except (OSError, KeyError, TypeError, ValueError):
+        return True
+
+
+def integration_ranges(base, heads, snapshots, start=None, inherited=()):
+    """Use the base's own fixture reader. A shared file or unknown input stays separate."""
+    separate = [range(i, i+1) for i in range(len(heads))]
+    start = start or ROOT
+    driver = start / "tools/integration_gate.py"
+    if not driver.is_file():
+        return separate
+    import runpy
+    checks = runpy.run_path(str(start / "tools/whole-way.py"))
+    compare = runpy.run_path(str(driver))
+    if "integration_batches" not in compare or "check_transition" not in compare:
+        return separate
+    suffix = []
+    changes = []
+    commands = compare.get("standalone_commands")
+    audit = compare.get("audited_commands", commands)
+    inventory = audit(start) if audit else None
+    audited = inventory or set()
+    eligible = audited
+    independent_modules = bool(audited) or ("audited_commands" in compare and inventory is not None)
+    independent_docs = independent_modules
+    command_tests = {}
+    separate_remaining = False
+    # Remember the last trusted parent. An isolated transition need not
+    # disable batching forever when its changes have been fully undone.
+    trusted = base
+    suspended = False
+    with tempfile.TemporaryDirectory() as tmp:
+        parent = start
+        for index, (head, report) in enumerate(zip(heads, snapshots)):
+            child = Path(tmp, str(index))
+            child.mkdir()
+            unpack(head, child)
+            if suspended and not separate_remaining and tree(base) == tree(trusted):
+                eligible, independent_modules, independent_docs = prior_permissions
+                suspended = False
+            paths = set(output("git", "diff", "--no-renames", "--name-only", base, head).splitlines())
+            modules = {p for p in paths if re.fullmatch(r"tools/test_[a-zA-Z0-9_]+[.]py", p)}
+            shell_tests = {p for p in paths if re.fullmatch(r"tools/test-[a-zA-Z0-9_-]+[.]sh", p)}
+            modules.update(shell_tests)
+            # Every document still goes through reference and local reader
+            # checks. Installed templates can additionally change project behaviour.
+            docs = {p for p in paths if p.endswith(".md")}
+            # Only ordinary data files outside installed or executable paths
+            # can use the same local-reader checks. Keep configuration separate.
+            docs.update(p for p in paths if p.endswith((".txt", ".csv"))
+                        and not p.startswith(("templates/", "tools/", ".", "requirements"))
+                        and not Path(p).name.startswith(("requirements", "CMakeLists"))
+                        and (child / p).is_file() and not (child / p).is_symlink()
+                        and not (child / p).stat().st_mode & 0o111)
+            docs.update(p for p in paths if sample_data(child, p))
+            # Separate command entry points are checked locally like documentation.
+            # Both readers must still match the same base audit. A new path, changed
+            # loader or mode, or a new file in the project invalidates this shortcut.
+            # Start from the audited base. New and changed test modules run on
+            # their own step and each subsequent checkout. They cannot silently
+            # alter a reader. A change outside these checked inputs ends sharing.
+            # Recompute the audited command set before classifying a new
+            # tool as a workflow change. Keep the transition and all local
+            # readers on its own checkout, and share only the heavy work.
+            addition = set()
+            # New unit tests travel with the command they exercise. The
+            # original driver still checks the entire child inventory, and
+            # every changed test runs locally on this and later checkouts.
+            proposed = paths - modules
+            if (eligible and proposed and proposed.isdisjoint(eligible)
+                    and standalone_addition(proposed, parent, child, commands)):
+                addition = proposed
+                eligible = eligible | addition
+            # Losing an audited command is itself an input change. Keep
+            # its readers on this transition even when it cannot be compiled.
+            unavailable = {name for name in paths & eligible
+                           if (child / name).is_symlink() or not (child / name).is_file()
+                           or (parent / name).is_symlink()
+                           or (name not in addition and not (parent / name).is_file())}
+            unknown = (paths - modules - docs - eligible) | unavailable
+            if unknown:
+                if not suspended:
+                    trusted = base
+                    prior_permissions = eligible, independent_modules, independent_docs
+                    suspended = True
+                independent_modules = False
+                eligible = set()
+                # A standalone library command still has its own gate. If
+                # it cannot read files, it adds no reader of later guides.
+                independent_docs = independent_docs and all(
+                    re.fullmatch(r"templates/review/lib/[a-zA-Z0-9_-]+[.]sh", name)
+                    and (child / name).is_file() and not (child / name).is_symlink()
+                    and not shell_reads_inputs((child / name).read_bytes())
+                    for name in unknown)
+            # Losing permission to share does not remove a command's
+            # local checks. The next edit could hide a failure here.
+            # A local test can read any changed input, including a
+            # settings file with no command of its own. An isolated
+            # integration pass alone does not run that local test.
+            for name in (paths - modules - docs - eligible):
+                for root in (parent, child):
+                    command_tests.setdefault(index, set()).update(
+                        command_checks(root, root / name))
+            consumers = set()
+            if eligible:
+                for name in paths & eligible:
+                    old, new = parent / name, child / name
+                    if ((name in addition or old.is_file()) and new.is_file()
+                            and not old.is_symlink() and not new.is_symlink()):
+                        if name.endswith(".sh"):
+                            subprocess.run(["bash", "-n", str(new)], check=True)
+                        else:
+                            compile(new.read_bytes(), name, "exec")
+                        docs.add(name)
+                        # A preceding edit may have introduced or removed an
+                        # import. Walk the two actual graphs at this transition.
+                        for root in (parent, child):
+                            command_tests.setdefault(index, set()).update(
+                                command_checks(root, root / name, consumers))
+            scripts = paths - modules - docs
+            # The self-test body is checked by verify and transition checks.
+            # It is not executed by the project scenarios. Any number of
+            # other library edits can share only if no scenario reads both.
+            # Keep the transition itself separate. The following batch
+            # runs from this step's checkout, with its own checker.
+            isolate = not paths or any(not p.startswith("templates/review/lib/") for p in scripts)
+            # A changed test is executed on every following checkout. Its
+            # presence alone cannot hide an intervening command failure.
+            # Unchanged readers shared by two commands still split the run.
+            carried = set(inherited).union(*(row[1] for row in changes))
+            readers = command_tests.get(index, set()) - carried
+            effects = modules | docs | readers | (consumers & eligible)
+            # A newly introduced reader did not exist when the provider
+            # was checked. Follow its imports back to earlier steps too.
+            prior = eligible & set().union(*(row[0] for row in changes))
+            if prior:
+                for root in (parent, child):
+                    effects.update(prior_inputs(root, paths & eligible, eligible, prior))
+            # A test may compare two documents even when their commands
+            # never change. Select its existing version before a later edit
+            # can repair the first one and conceal the disagreement.
+            data_paths = docs - eligible
+            if data_paths and shared_data_reader(parent, data_paths):
+                effects.add("integration data")
+            for name in data_paths:
+                for root in (parent, child):
+                    affected = set(command_checks(root, root / name))
+                    effects.update(affected)
+                    command_tests.setdefault(index, set()).update(affected)
+            for name in modules:
+                # A changed helper can affect another test before its own PR.
+                for root in (parent, child):
+                    affected = set(command_checks(root, root / name))
+                    effects.update(affected)
+                    command_tests.setdefault(index, set()).update(affected)
+                for earlier_name in set().union(*(row[1] for row in changes)):
+                    if name in command_checks(child, child / earlier_name):
+                        effects.add(earlier_name)
+            # Locally executed readers cannot hide failures on the
+            # intermediate checkout. Keep dependencies between changed
+            # modules and shared readers of executable commands.
+            if paths and paths <= modules | docs:
+                effects.difference_update(
+                    name for name in command_tests.get(index, ())
+                    if (name.endswith(".sh") or paths <= modules or
+                        all(path.endswith(".md") for path in paths))
+                    and name not in modules and name not in carried and
+                    (parent / name).is_file() and (child / name).is_file() and
+                    (parent / name).read_bytes() == (child / name).read_bytes())
+            # An unknown checker can compare modules as well as documents.
+            # A workflow edit invalidates the original audit for the suffix.
+            if (modules and not independent_modules) or (docs and not independent_docs):
+                effects.add("unaudited reader")
+            # Only audited standalone commands can enter docs from templates/.
+            # Their actual consumers above determine overlap. All remaining
+            # library scripts still share the installed project below.
+            for path in scripts:
+                if path == "templates/review/lib/selftest.sh":
+                    effects.add("self-test")
+                else:
+                    effects.add("project")
+            if modules and "project_test_inputs" in compare:
+                helpers = compare["project_test_inputs"]
+                if modules & (helpers(parent) | helpers(child)):
+                    isolate = True
+                    effects.add("unaudited reader")
+            ignored = {Path(path) for path in modules | docs}
+            # A new regular test or document has no previous contents.
+            # Only omit the new name from the shape comparison; the file
+            # itself still passes transition, module and reference checks.
+            added = {p for p in ignored if not (parent / p).exists()}
+            if any((parent / p).is_symlink() or (child / p).is_symlink()
+                   or not (child / p).is_file() for p in ignored):
+                isolate = True
+            elif any(not (parent / p).is_file() or
+                     (parent / p).stat().st_mode != (child / p).stat().st_mode
+                     for p in ignored - added):
+                isolate = True
+            elif any((child / p).stat().st_mode & 0o111 for p in added if str(p) not in shell_tests):
+                isolate = True
+            if not scripts and not isolate:
+                snapshot = checks["snapshot_key"]
+                # Git creates missing parent directories for a new file.
+                # Still visit their contents and compare every unrelated entry.
+                added |= {folder for path in added for folder in path.parents
+                          if not (parent / folder).exists() and not (parent / folder).is_symlink()}
+                isolate = snapshot([parent], ignore_content=ignored) != snapshot(
+                    [child], ignore_content=ignored, **({"added": added} if added else {}))
+            if isolate or separate_remaining:
+                # The changed checker owns each subsequent report. Continue
+                # collecting modules here so the local checks below still run
+                # on each checkout, before any later repair can hide a failure.
+                changes.append((paths, modules, set(), set()))
+                if separate_remaining:
+                    base, parent = head, child
+                    continue
+                if any(name.startswith("tools/") for name in scripts):
+                    # The next batch is judged by the checker that will
+                    # actually run its gate, including its report rules.
+                    offset = index + 1
+                    if offset < len(heads):
+                        # A new gate can enforce a cross-file invariant that
+                        # the current transition checks do not know about.
+                        # Never let a later edit hide its first failure.
+                        if any(changes_gate(name, parent, child)
+                               for name in scripts if name.startswith("tools/")):
+                            separate_remaining = True
+                            base, parent = head, child
+                            continue
+                        else:
+                            active = set(inherited).union(*(row[1] for row in changes))
+                            rest = integration_ranges(head, heads[offset:], snapshots[offset:], child, active)
+                        suffix = [range(offset + batch.start, offset + batch.stop) for batch in rest]
+                    break
+                base, parent = head, child
+                continue
+            problems = []
+            workers = (checks["load"], checks["check_workers"]) if "verified_revision" in compare else ()
+            compare["check_transition"](parent, child, report.read_text(), problems,
+                checks["USER_ASKS"], checks["asks_of_user"], checks["cases_of"],
+                checks["lost_cases"], checks["says_why"], *workers)
+            require(not problems, f"Step {index+1}: " + "\n".join(problems))
+            # A combined gate reads the last report. A removal must keep
+            # its own explanation even when later reports say nothing.
+            if "self-test" in effects:
+                cases = checks["cases_of"]
+                if any(checks["lost_cases"](cases(parent), cases(child))):
+                    effects.clear()
+            changes.append((paths, modules, docs, effects))
+            base, parent = head, child
+        # Documents outside the installed project have their own transition
+        # and reference checks below. Project inputs remain shared hazards.
+        local = [docs if "project" not in effects else set() for _, _, docs, effects in changes]
+        batches = compare["integration_batches"](
+            [(paths, effects) for paths, _, _, effects in changes], checked_locally=local)
+        batches = list(batches)
+        earlier = set(inherited)
+        for index, (files, modules, docs, effects) in enumerate(changes):
+            root = Path(tmp, str(index))
+            earlier = {p for p in earlier if (root / p).is_file() and not (root / p).is_symlink()}
+            # Tests share the checkout. Even adding a file can break an
+            # earlier test, and a later step can hide that failure again.
+            # A later test edit can mask a failure even if its call target
+            # is computed dynamically. Exercise the version still in force.
+            future = set().union(*(row[1] for row in changes[index + 1:]))
+            existing = {p for p in future if (root / p).is_file() and not (root / p).is_symlink()}
+            # Carry changed tests forward. A pre-existing reader selected
+            # for one command is selected again by command_checks whenever
+            # another command affects it. Do not promote it to a changed test.
+            # A removal gets its own integration decision. Execute the
+            # retiring test up to its last checkout, never after deletion.
+            earlier.update(p for p in modules if (root / p).is_file() and not (root / p).is_symlink())
+            # The parent can select a retiring test. It ran above as
+            # a future edit on earlier steps and cannot run after removal.
+            retired = {name for name in modules if not (root / name).exists()
+                       and not (root / name).is_symlink()}
+            needed = earlier | (command_tests.get(index, set()) - retired) | existing
+            needed.update(linked_tests(root))
+            if needed:
+                check_modules(root, needed)
+            tip = next((batch[-1] for batch in batches if index in batch[:-1]), None)
+            if (docs or "project" in effects) and tip is not None:
+                previous = Path(tmp, str(index-1)) if index else start
+                check_references(previous, root, checks, start, audited, Path(tmp, str(tip)))
+    return batches + suffix
+
+
+def check_references(previous, root, checks, start, audited, tip):
+    """Check references here. Share mutations whose inputs survive to the tip."""
+    faults = checks["load"](str(start / "tools/faults.py"), "local_faults").FAULTS
+    # The shell source checks read the library even when no project
+    # launches the changed command. Preserve those intermediate failures.
+    for probe in checks.get("SHELL_PROBES", ()):
+        inputs = checks["shell_inputs"]
+        first = inputs(previous, probe)
+        if first is not None and first == inputs(root, probe):
+            continue
+        failures = checks["try_way"](str(root), None, probe)
+        require(not failures, f"Broken shell contract: {probe}: {failures}")
+        affected = {k: v for k, v in faults.items() if v[0] == probe}
+        # Each audited shell rule scans individual files. A clean local
+        # scan excludes a masked violation. Unchanged mutation targets are
+        # exercised at the tip, even when another shell file changed.
+        if audited and first is not None:
+            lib = Path("templates/review/lib")
+            affected = {k: v for k, v in affected.items()
+                        if not (previous / lib / v[1]).is_file()
+                        or not (root / lib / v[1]).is_file()
+                        or (previous / lib / v[1]).read_bytes() != (root / lib / v[1]).read_bytes()}
+        if affected:
+            require(not checks["prove"](str(root), affected), "Missed a broken shell contract")
+    inputs = checks["reference_inputs"]
+    before = inputs(previous, faults)
+    after = inputs(root, faults)
+    if before is not None and before == after:
+        return
+    if audited and before is not None and after is not None:
+        def commands(rows):
+            return [(name, tuple(checks["command_spans"](data.decode("utf-8")))
+                     if name.endswith(".md") else data) for name, data in rows]
+        if commands(before) == commands(after):
+            return
+    for name in checks["TEXT_PROBES"]:
+        require(not checks["try_way"](str(root), None, name), "Broken command reference")
+    affected = {k: v for k, v in faults.items() if v[0] in checks["TEXT_PROBES"]}
+    final = inputs(tip, faults) if audited else None
+    if after is not None and final is not None:
+        def relevant(rows, script):
+            for name, data in rows:
+                if not name.endswith(".md"):
+                    yield name, data
+                    continue
+                for span, flag in checks["document_commands"](data.decode("utf-8")):
+                    if flag is not None or script in span:
+                        yield name, span, flag
+        affected = {key: fault for key, fault in affected.items()
+                    if list(relevant(after, fault[1])) != list(relevant(final, fault[1]))
+                    and (before is None or list(relevant(before, fault[1])) != list(relevant(after, fault[1])))}
+    if affected:
+        require(not checks["prove"](str(root), affected), "Missed a broken command reference")
+
+
+DATA_MODULES = {"unittest", "math", "re", "json", "typing", "collections", "dataclasses",
+                "functools", "itertools", "operator", "enum", "__future__", "decimal",
+                "fractions", "numbers", "statistics", "cmath", "bisect", "heapq", "array",
+                "string", "textwrap", "difflib", "struct", "binascii", "base64"}
+DYNAMIC_READERS = {"__loader__", "get_data", "patch", "patch_object", "find_spec", "resolveName","__builtins__", "__dict__", "globals", "locals", "vars", "getattr",
+                   "loadTestsFromName", "loadTestsFromNames", "discover", "resolve_name",
+                   "__import__", "import_module", "run_path", "run_module",
+                   "spec_from_file_location", "SourceFileLoader", "glob", "rglob", "iterdir",
+                   "filecmp", "cmpfiles", "stat", "lstat", "listdir", "scandir", "walk",
+                   "read_text", "read_bytes", "open", "subprocess", "Popen",
+                   "check_output", "check_call", "system", "popen", "exec", "eval"}
+
+
+def computed_import(source, local=(), root=None):
+    """Treat runtime module and path selection as shared inputs."""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return True
+    # Unknown libraries may load files indirectly. Exempt only imports
+    # tracked in this checkout, pure computations and lexical operations.
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    def spelling(node):
+        while isinstance(parents.get(node), ast.Attribute) and parents[node].attr == "parent":
+            node = parents[node]
+        outer = parents.get(node)
+        return isinstance(outer, ast.Attribute) and outer.attr in {"name", "stem", "suffix", "parts"}
+
+    def own_metadata(call, usage):
+        # A test checking its own existence cannot observe another PR's
+        # files. Reject path construction, indirect calls and shadowing.
+        if not (len(call.args) == 1 and not call.keywords and
+                isinstance(call.args[0], ast.Name) and call.args[0].id == "__file__" and
+                isinstance(usage, ast.Attribute) and usage.attr in {"is_file", "exists"}):
+            return False
+        probe = parents.get(usage)
+        if not (isinstance(probe, ast.Call) and probe.func is usage and
+                not probe.args and not probe.keywords):
+            return False
+        return all(not (isinstance(item, ast.Name) and item.id == "__file__" and
+                        not isinstance(item.ctx, ast.Load)) and
+                   not (isinstance(item, ast.arg) and item.arg == "__file__") and
+                   not (isinstance(item, ast.alias) and (item.asname or item.name) == "__file__") and
+                   getattr(item, "name", None) != "__file__" for item in parents)
+
+    def local_file(call):
+        return (call.args and isinstance(call.args[0], ast.Constant)
+                and isinstance(call.args[0].value, str)
+                and re.fullmatch(r"[a-zA-Z0-9_-]+[.](?:txt|json|csv|ya?ml|toml|xml|ini)", call.args[0].value)
+                # A symlink can hide another name, even when dangling.
+                and (root is None or not any((folder / call.args[0].value).is_symlink()
+                                              for folder in (root / "tools", root))))
+
+    for node in parents:
+        if isinstance(node, ast.Name) and node.id in {"os", "sys"}:
+            access = parents[node]
+            if not (isinstance(access, ast.Attribute) and (node.id, access.attr) in {
+                    ("os", "name"), ("sys", "version"), ("sys", "version_info"), ("sys", "platform")}):
+                return True
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in DATA_MODULES or alias.name in local:
+                    continue
+                if alias.asname or alias.name not in {"os", "sys"}:
+                    return True
+        if isinstance(node, ast.ImportFrom):
+            if node.module in DATA_MODULES or node.module in local:
+                continue
+            if node.module != "pathlib" or any(a.name != "Path" or a.asname for a in node.names):
+                return True
+        if not isinstance(node, ast.Name) or node.id not in {"Path", "open"}:
+            continue
+        call = parents[node]
+        if not isinstance(call, ast.Call) or call.func is not node:
+            return True
+        if node.id == "open":
+            if not local_file(call):
+                return True
+            node.id = "literal_data_open"
+            continue
+        usage = parents[call]
+        if spelling(call) or own_metadata(call, usage):
+            continue
+        if (isinstance(usage, ast.Assign) and len(usage.targets) == 1
+                and isinstance(usage.targets[0], ast.Name)
+                and all(spelling(ref) for ref in parents if isinstance(ref, ast.Name)
+                        and ref.id == usage.targets[0].id and isinstance(ref.ctx, ast.Load))):
+            continue
+        if not (isinstance(usage, ast.Attribute) and usage.attr in {"read_text", "read_bytes"}
+                and len(call.args) == 1 and not call.keywords and local_file(call)):
+            return True
+        usage.attr = "literal_data_read"
+    # A loader may be assigned to an alias or passed as an argument.
+    return any(isinstance(node, ast.Name) and node.id in DYNAMIC_READERS
+               or isinstance(node, ast.Attribute) and node.attr in DYNAMIC_READERS
+               or isinstance(node, (ast.alias, ast.ImportFrom)) and getattr(node, "module", getattr(node, "name", None)) in DYNAMIC_READERS
+               for node in ast.walk(tree))
+
+
+def shell_reads_inputs(data, changed=None, root=None):
+    """Literal file tests read one named path. Unknown shell commands may read any."""
+    for line in data.split(b"\n"):
+        line = line.strip(b" \t")
+        if not line or line.startswith(b"#"):
+            continue
+        probe = re.fullmatch(rb"test -[defsr] ([a-zA-Z0-9_./-]+)", line)
+        if probe and changed is not None and root is not None and b"/" not in probe[1]:
+            target = root / os.fsdecode(probe[1])
+            if target.name != changed.name and not target.is_symlink() and target.is_file():
+                continue
+        if not re.fullmatch(rb"(?:true|false|:|exit [0-9]+|set -[eux]+|set -[eux]*o pipefail|echo [a-zA-Z0-9_. -]+)", line):
+            return True
+    return False
+
+
+@functools.lru_cache(maxsize=256)
+def imported_modules(data):
+    """Use Python's grammar for aliases, relative imports and continued statements."""
+    try:
+        tree = ast.parse(data)
+    except (SyntaxError, ValueError):
+        return None
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            names.update(node.module.split("."))
+        if isinstance(node, (ast.ImportFrom, ast.Import)):
+            for alias in node.names:
+                names.update(alias.name.split("."))
+        if isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant):
+            loader = getattr(node.func, "id", getattr(node.func, "attr", None))
+            if loader in {"__import__", "import_module"} and isinstance(node.args[0].value, str):
+                names.update(node.args[0].value.split("."))
+    return names
+
+
+@functools.lru_cache(maxsize=256)
+def literal_filenames(data):
+    """The parser decodes escapes and joins adjacent string literals."""
+    try:
+        tree = ast.parse(data)
+    except (SyntaxError, ValueError):
+        return frozenset()
+    return frozenset(node.value for node in ast.walk(tree)
+                     if isinstance(node, ast.Constant) and isinstance(node.value, str))
+
+
+LIBRARY_READS = {
+    "common.sh": {"predecessor.py"},
+    "standstill.sh": set(),
+    "predecessor.py": set(),
+}
+
+
+def command_checks(root, command, consumers=None):
+    """Run existing tests before a later PR can weaken their assertions."""
+    tools = root / "tools"
+    helpers = {path: path.read_bytes() for folder in (tools, root / "templates/review/lib")
+               for path in folder.glob("*") if path.suffix in {".py", ".sh"}
+               and path.is_file() and not path.is_symlink()}
+    # The base audit covers existing loaders of fixed scripts and fixture
+    # directories. Never trust a candidate declaration. A new or edited
+    # loader is a potential reader of every command until reviewed.
+    try:
+        audit = json.loads(Path(__file__).with_name("project-inputs.json").read_text())
+        reviewed = audit.get("fixed_paths", {}) if isinstance(audit, dict) else {}
+        if not isinstance(reviewed, dict):
+            reviewed = {}
+    except (OSError, ValueError):
+        reviewed = {}
+    # A shell loop can generate both filenames without naming either.
+    # Run shell tests on each transition and treat them as shared readers.
+    for path, data in helpers.items():
+        if (path.parent == tools and path.match("test-*.sh") and
+                shell_reads_inputs(data, command, root)):
+            yield "tools/" + path.name
+    local = {path.stem for path in helpers if path.suffix == ".py"}
+    pending = [command]
+    pending.extend(path for path, data in helpers.items() if path.suffix == ".py"
+                   and reviewed.get(path.relative_to(root).as_posix()) != hashlib.sha256(data).hexdigest()
+                   and computed_import(data, local, root))
+    for path in pending[1:]:
+        if path.parent == tools and path.match("test_*.py"):
+            yield "tools/" + path.name
+    while pending:
+        source = pending.pop()
+        for path, data in list(helpers.items()):
+            # A bare filename inside a Python example cannot load a module.
+            # Static imports are parsed below. Real dynamic reads (including
+            # patched module dictionaries) participate even without a literal.
+            # These audited files name callers in help text. Their actual
+            # library reads are fixed. Any changed reader loses this shortcut.
+            relative = path.relative_to(root).as_posix()
+            if (source.suffix in {".sh", ".py"} and path.parent != tools
+                    and path.name in LIBRARY_READS
+                    and reviewed.get(relative) == hashlib.sha256(data).hexdigest()
+                    and source.name not in LIBRARY_READS[path.name]):
+                continue
+            literal = source.name.encode() in data
+            if not literal and path.suffix == ".py":
+                literal = source.name in literal_filenames(data)
+            if (not literal and path.suffix == ".sh" and source.suffix in {".sh", ".py"}
+                    and path != source and not path.match("test-*.sh")
+                    and reviewed.get(relative) != hashlib.sha256(data).hexdigest()):
+                literal = variable_shell_target(data) or shell_imports(data, source)
+            if (literal and source.match("test_*.py") and path.suffix == ".py"
+                    and (not computed_import(data, local, root)
+                         or (path.parent == tools and path.match("test_*.py")
+                             and reviewed.get(path.relative_to(root).as_posix())
+                             == hashlib.sha256(data).hexdigest()))):
+                literal = False
+            if not literal:
+                if source.suffix != ".py":
+                    continue
+                if path.suffix == ".py":
+                    modules = imported_modules(data)
+                    if modules is not None and source.stem not in modules:
+                        continue
+                elif source.stem.encode() not in data:
+                    continue
+            del helpers[path]
+            if consumers is not None:
+                consumers.add(path.relative_to(root).as_posix())
+            if path.parent == tools and (path.match("test_*.py") or path.match("test-*.sh")):
+                yield "tools/" + path.name
+            if path not in (root / "templates/review/lib/selftest.sh", tools / "merge.sh"):
+                # Merge and self-test drivers run separately at their own steps.
+                pending.append(path)
+
+
+def linked_tests(root):
+    """Linked tests can read arbitrary checkout inputs through their targets."""
+    tools = root / "tools"
+    require(not tools.is_symlink(), "Cannot check a linked tools directory")
+    for pattern in ("test_*.py", "test-*.sh"):
+        for path in tools.glob(pattern):
+            if not path.is_symlink():
+                continue
+            name = path.relative_to(root).as_posix()
+            require(re.fullmatch(r"tools/(test_[a-zA-Z0-9_]+[.]py|test-[a-zA-Z0-9_-]+[.]sh)", name)
+                    and path.resolve().is_relative_to(root.resolve()) and path.is_file(),
+                    f"Cannot verify linked test in this checkout: {name}")
+            yield name
+
+
+def check_modules(root, paths):
+    before = checkout_stamp(root)
+    modules = sorted(Path(p).stem for p in paths if p.endswith(".py"))
+    if modules:
+        subprocess.run([sys.executable, "-B", "-m", "unittest", *modules],
+                       cwd=root / "tools", check=True)
+    for path in sorted(p for p in paths if p.endswith(".sh")):
+        subprocess.run(["bash", path], cwd=root, check=True, timeout=180)
+    require(before == checkout_stamp(root), "Unit tests changed their checkout")
+
+
+def chain_pass(folder, base, head, report, member, runtime):
+    chain = json.loads(os.environ.get("STACK_CHAIN") or "null")
+    if not chain or not chain.get("integration"):
+        return False
+    number, issue, target, repo = member
+    steps = chain["steps"]
+    require(steps[0] == [number, head] and chain["issues"][0] == issue
+            and len(steps) == len(chain["issues"]) and os.getenv("STACK_BASE") == base
+            and os.getenv("STACK_HEAD") == head and os.getenv("STACK_BRANCH") == target
+            and os.getenv("STACK_UPPER") == ",".join(h for _, h in steps[1:]),
+            "Unexpected stack member")
+    origin = [chain["origin"], tree(chain["origin"]), repo, chain["tracker"], target, chain["id"]]
+    remaining = [[n, task, tree(h)] for (n, h), task in zip(steps, chain["issues"])]
+    return covered_step(folder, chain["integration"], origin, tree(base), remaining, report, runtime)
+
+
 def retry_history(folder, execution, inputs, pull_number):
     """Order failing checks first across fixes. Never share completion records."""
     if pull_number:
@@ -545,21 +1376,23 @@ def retry_history(folder, execution, inputs, pull_number):
     return history
 
 
-def gate(head, result, expected=None, pull_number=None):
+def gate(head, result, expected=None, *member, pull_number=None, batch=None):
     """Reuse only a complete base-owned full gate for these two trees and this result."""
     base, head = rev("HEAD"), rev(head + "^{commit}")
     require(expected is None or base == expected, "The checked base changed")
     result = Path(result).absolute()
     report = result.read_bytes()
     require(report.strip(), "Expected a nonempty result")
-    implicit_codex = not os.getenv("EVAL_PROVIDER") and bool(os.getenv("CODEX_THREAD_ID"))
-    inputs = [implicit_codex, tree(base), tree(head), hashlib.sha256(report).hexdigest(), platform.platform(), sys.version,
-              [output(tool, "--version").splitlines()[0] for tool in ("git", "bash", "jq")],
-              [os.getenv(key) for key in ("PATH", "HOME", "LANG", "LC_ALL", "EVAL_PROVIDER",
-                                           "EVAL_FALLBACK", "CLAUDE_CONFIG_DIR")]]
+    environment = integration_runtime()
+    inputs = [environment[0], tree(base), tree(head), hashlib.sha256(report).hexdigest(), *environment[1:]]
     digest = hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
     folder = ROOT / output("git", "rev-parse", "--git-common-dir") / "stack-gates"
-    folder.mkdir(exist_ok=True)
+    if batch is not None:
+        require(re.fullmatch(r"[a-f0-9]{64}", batch), "Invalid integration batch")
+        # No standalone verdict, partial run or input receipt can come
+        # from a combined comparison, even for the final member itself.
+        folder = folder / "batches" / batch
+    folder.mkdir(parents=True, exist_ok=True)
     record = folder / digest
     def clean_base():
         require(rev("HEAD") == base and not output("git", "status", "--porcelain"),
@@ -582,6 +1415,9 @@ def gate(head, result, expected=None, pull_number=None):
             import runpy
             has_link = runpy.run_path(str(Path(__file__).with_name("integration_gate.py")))["has_link"]
             linked = has_link(ROOT) or has_link(change)
+            if not linked and member and chain_pass(folder, base, head, report, member, environment):
+                print(f"{head}: covered by the checked stack")
+                return
             if not linked and record.is_file() and record.read_bytes() == digest.encode():
                 print(f"{head}: identical integration passed earlier")
                 return
@@ -931,24 +1767,49 @@ def close_late(merged, tracker, issue, result):
                         Path(result).resolve()], cwd=root, check=True, env=dict(os.environ, STACK_ISSUES=tracker))
 
 
-def next_native(url, branch, q, b, j, g, second, merged, checks, saved):
-    joined = retargeted(url, q, branch, second, b, merged, checks)
-    require(joined, "Wait for GitHub to finish updating the remaining stack")
-    saved.with_suffix(".joined").write_text(json.dumps([merged, joined]))
+def next_pair(url, branch, q, b, j, g, second, merged, checks, saved, chain):
+    # Even on recovery the second member needs its own independent proof.
+    # A squash preserves the original parent tree used by the comparison.
+    receipt(saved.parent.parent, merged, b)
+    path = saved.with_suffix(".joined")
+    if chain:
+        require(tip(url, branch) == merged, "Base changed after the first squash")
+        if path.is_file():
+            parent, joined = json.loads(path.read_text())
+            require(parent == merged and tree(joined) == tree(b)
+                    and output("git", "show", "-s", "--format=%P", joined) == b + " " + merged,
+                    "Unexpected prepared join")
+        else:
+            joined = output("git", "commit-tree", tree(b), "-p", b, "-p", merged, "-m", "Integrate " + branch)
+        remote = tip(url, second)
+        require(remote in (b, joined), "Second branch moved")
+    else:
+        joined = retargeted(url, q, branch, second, b, merged, checks)
+        require(joined, "Wait for GitHub to finish updating the remaining stack")
+    with tempfile.NamedTemporaryFile("w", dir=saved.parent, delete=False) as tmp:
+        json.dump([merged, joined], tmp)
+    os.replace(tmp.name, path)
+    if chain:
+        if remote == b:
+            require(pull(q, b, branch, expected_checks=checks)[0] == second, "Second branch changed")
+            subprocess.run(["git", "push", url, joined + ":refs/heads/" + second], cwd=ROOT, check=True)
+        require(pull(q, joined, branch, b, checks)[0] == second, "Second branch changed")
+        chain = dict(chain, steps=[[q, joined]], issues=[j])
     with tempfile.TemporaryDirectory() as tmp, checkout(Path(tmp), "base", merged) as root:
-        land(root, merged, joined, branch, second, (q, j, Path(g).resolve()))
+        land(root, merged, joined, branch, second, (q, j, Path(g).resolve()), chain=chain)
 
 
-def remember_checks(saved, base, second, checks, tracker):
+def remember_checks(saved, base, second, checks, tracker, chain=None):
     """Preserve the strongest check requirement seen for these immutable inputs."""
     if saved.is_file():
-        parent, name, previous, issues = json.loads(saved.read_text())
+        parent, name, previous, issues, *proof = json.loads(saved.read_text())
+        require(bool(proof) == bool(chain), "Pair membership changed")
         require((parent, name, issues) == (base, second, tracker), "Stack inputs changed")
         require(not previous or checks, "Previously observed checks are missing")
-        if previous == checks:
+        if previous == checks and not chain:
             return
     with tempfile.NamedTemporaryFile("w", dir=saved.parent, delete=False) as tmp:
-        json.dump([base, second, checks, tracker], tmp)
+        json.dump([base, second, checks, tracker] + ([chain] if chain else []), tmp)
     os.replace(tmp.name, saved)
 
 
@@ -1061,7 +1922,6 @@ def long_stack(base, args):
     branch = output("git", "symbolic-ref", "--short", "HEAD")
     repo = output("gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner")
     url = output("gh", "repo", "view", "--json", "url", "-q", ".url")
-    tracker = output("git", "config", "--get", "standards.issues")
     require(not output("git", "status", "--porcelain"), "Update the base")
     common = ROOT / output("git", "rev-parse", "--git-common-dir")
     identity = [repo, url, branch, [row[:3] for row in steps]]
@@ -1079,6 +1939,19 @@ def long_stack(base, args):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         snapshots = [folder / f"{n}.md" for n in range(len(steps))]
         pending = folder / "preparing.json"
+        if len(steps) == 2 and not state.exists() and not pending.exists():
+            # Keep outstanding submissions and two PRs targeting the same
+            # base on their original path. Link predecessor branches only
+            # after both members and the complete ordered chain pass.
+            p, a, i, f, q, b, j, g = args
+            legacy = pair_record(folder.parent, url, branch, p, a, i, f, q, b, j, g)
+            if legacy.exists():
+                return ordinary_pair(base, args)
+            if native_stack(repo, p) is None:
+                target = output("gh", "pr", "view", q, "--json", "baseRefName", "-q", ".baseRefName")
+                if target == branch:
+                    return ordinary_pair(base, args)
+        tracker = output("git", "config", "--get", "standards.issues")
         fresh = not state.exists() and (not pending.exists() or all(p.exists() for p in reports))
         if fresh:
             require(len({(p.stat().st_dev, p.stat().st_ino) for p in reports}) == len(steps)
@@ -1091,6 +1964,11 @@ def long_stack(base, args):
             record = dict(base=base, tracker=tracker, stack=stack, members=members, done=[],
                           sources=list(map(str, reports)), payload=[data.hex() for data in payload],
                           reports=[hashlib.sha256(data).hexdigest() for data in payload])
+            # A rejected attempt may have left materialized reports. Retire
+            # those copies while the previous complete payload is recoverable.
+            if pending.exists():
+                for path in snapshots:
+                    path.unlink(missing_ok=True)
             save(pending)
         else:
             record = json.loads((state if state.exists() else pending).read_text())
@@ -1134,11 +2012,22 @@ def long_stack(base, args):
         if not state.exists():
             heads = [row[1] for row in steps]
             verify(base, heads, True)
-            gate(heads[0], snapshots[0], base)
-            for index in range(1, len(steps)):
-                with tempfile.TemporaryDirectory() as tmp, checkout(Path(tmp), "parent", heads[index-1]) as root:
-                    subprocess.run([sys.executable, "-B", root / "tools/stack.py", "--gate",
-                                    heads[index], snapshots[index]], cwd=root, check=True)
+            batches = integration_ranges(base, heads, snapshots)
+            shared = any(len(batch) > 1 for batch in batches)
+            environment = integration_runtime() if shared else None
+            for batch in batches:
+                index = batch[-1]
+                identity = batch_identity([(steps[i][0], heads[i]) for i in batch],
+                                          [snapshots[i].read_bytes() for i in batch]) if len(batch) > 1 else None
+                if not batch.start:
+                    gate(heads[index], snapshots[index], base, pull_number=steps[index][0], batch=identity)
+                else:
+                    with tempfile.TemporaryDirectory() as tmp, checkout(Path(tmp), "parent", heads[batch.start-1]) as root:
+                        subprocess.run([sys.executable, "-B", root / "tools/stack.py", "--gate",
+                                        heads[index], snapshots[index]], cwd=root, check=True,
+                                        env=dict(os.environ, STACK_RETRY_PR=steps[index][0], STACK_GATE_BATCH=identity or ""))
+                if shared:
+                    require(environment == integration_runtime(), "Integration environment changed")
             check_reports()
             if record["stack"] is None:
                 require(tip(url, branch) == base, "Update the base")
@@ -1148,6 +2037,13 @@ def long_stack(base, args):
                         record["members"] == native_members(repo, url, record["stack"], branch,
                                                             base, steps, record["members"]),
                         "Cannot confirm the checked chain after linking")
+            if shared:
+                check_reports()
+                origin = [base, tree(base), repo, tracker, branch, record["stack"]]
+                members = [[n, task, tree(h)] for n, h, task, _ in steps]
+                scope = integration_scope(origin, members, [p.read_bytes() for p in snapshots], environment, batches)
+                publish_scope(common / "stack-gates", scope)
+                record["integration"] = scope_key(scope)
             save()
             pending.unlink(missing_ok=True)
         while len(record["done"]) < len(steps):
@@ -1178,6 +2074,7 @@ def long_stack(base, args):
                     land(root, parent, head, branch, name, (number, issue, snapshots[i]),
                          ",".join(remaining[1:]),
                          dict(id=record["stack"], tracker=tracker, origin=record["base"],
+                              integration=record.get("integration"), issues=[s[2] for s in steps[i:]],
                               steps=[[s[0], h] for s, h in zip(steps[i:], remaining)]))
                 current = tip(url, branch)
             merged = confirmed_squash(url, branch, number, parent, head, current)
@@ -1195,17 +2092,20 @@ def main(mode, *args):
     if mode == "--link-stack":
         return link(args)
     base = rev("HEAD")
-    if mode == "--gate" and len(args) in (2, 3):
-        return gate(*args, pull_number=os.getenv("STACK_RETRY_PR"))
+    if mode == "--gate" and len(args) in (2, 3, 7):
+        return gate(*args, pull_number=os.getenv("STACK_RETRY_PR"), batch=os.getenv("STACK_GATE_BATCH") or None)
     if mode == "--check-merge" and len(args) == 2:
         return gate(*args, pull_number=os.getenv("STACK_RETRY_PR"))
     if mode == "--check-stack" and args:
         verify(base, [rev(arg + "^{commit}") for arg in args], False)
         return
-    if mode == "--stack" and len(args) > 8 and len(args) % 4 == 0:
+    if mode == "--stack" and len(args) >= 8 and len(args) % 4 == 0:
         return long_stack(base, args)
-    require(mode == "--stack" and len(args) == 8,
+    raise SystemExit(
             "usage: merge.sh --check-stack rev [rev ...] | --stack PR SHA ISSUE RESULT PR SHA ISSUE RESULT [...] (longer chains link checked predecessor branches into a GitHub Stack)")
+
+
+def ordinary_pair(base, args):
     p, a, i, f, q, b, j, g = args
     require(all(x.isdecimal() and x == str(int(x)) for x in (p, q, i, j))
             and p != q and i != j and not Path(f).samefile(g)
@@ -1234,6 +2134,11 @@ def main(mode, *args):
             shutil.rmtree(folder)
 
 
+def pair_record(folder, url, branch, p, a, i, f, q, b, j, g):
+    inputs = [url, branch, p, a, i, Path(f).read_text(), q, b, j, Path(g).read_text()]
+    return folder / hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
+
+
 def ordered(base, p, a, i, f, q, b, j, g):
     branch = output("git", "symbolic-ref", "--short", "HEAD")
     url = output("gh", "repo", "view", "--json", "url", "-q", ".url")
@@ -1241,14 +2146,14 @@ def ordered(base, p, a, i, f, q, b, j, g):
     current = tip(url, branch)
     folder = ROOT / output("git", "rev-parse", "--git-common-dir") / "stack-continuations"
     folder.mkdir(exist_ok=True)
-    inputs = [url, branch, p, a, i, Path(f).read_text(), q, b, j, Path(g).read_text()]
-    saved = folder / hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
+    saved = pair_record(folder, url, branch, p, a, i, f, q, b, j, g)
     # The caller may have fast-forwarded HEAD while the remote job completed.
     checks = False
     if saved.is_file():
         with saved.with_suffix(".lock").open("a") as record:
             fcntl.flock(record, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            original, second, checks, tracker = json.loads(saved.read_text())
+            original, second, checks, tracker, *proof = json.loads(saved.read_text())
+            chain = proof[0] if proof else None
             if current != original:
                 base = recovery_parent(base, current, original, saved)
                 require(tip(url, branch) == current, "Base changed again")
@@ -1262,8 +2167,9 @@ def ordered(base, p, a, i, f, q, b, j, g):
                         close_late(current, tracker, j, g)
                         return
                 merged = confirmed_squash(url, branch, p, base, a, current)
+                receipt(folder.parent, merged, b)
                 close_late(merged, tracker, i, f)
-                next_native(url, branch, q, b, j, g, second, merged, checks, saved)
+                next_pair(url, branch, q, b, j, g, second, merged, checks, saved, chain)
                 return
     require(current == base, "Update the base")
     first, _ = pull(p, a, branch)
@@ -1272,25 +2178,49 @@ def ordered(base, p, a, i, f, q, b, j, g):
     second, checks = pull(q, b, target, expected_checks=checks)
     require(first != second, "Expected distinct branches")
     verify(base, [a, b], True)
-    gate(a, f, base, p)
-    with tempfile.TemporaryDirectory() as tmp, checkout(Path(tmp), "first", a) as root:
-        subprocess.run([sys.executable, "-B", root / "tools/stack.py", "--gate", b, Path(g).resolve()],
-                       cwd=root, check=True, env=dict(os.environ, STACK_RETRY_PR=q))
+    # A cumulative pair can target the same branch without belonging to
+    # a GitHub stack. Share only its check, keeping the publication path.
+    shared = target == branch and integration_ranges(base, [a, b], [Path(f), Path(g)]) == [range(2)]
+    if shared:
+        environment = integration_runtime()
+        reports = [Path(f).read_bytes(), Path(g).read_bytes()]
+        gate(b, g, base, pull_number=q, batch=batch_identity([(p, a), (q, b)], reports))
+        require(environment == integration_runtime() and
+                reports == [Path(f).read_bytes(), Path(g).read_bytes()], "Pair inputs changed")
+    else:
+        gate(a, f, base, pull_number=p)
+        with tempfile.TemporaryDirectory() as tmp, checkout(Path(tmp), "first", a) as root:
+            subprocess.run([sys.executable, "-B", root / "tools/stack.py", "--gate", b, Path(g).resolve()],
+                           cwd=root, check=True, env=dict(os.environ, STACK_RETRY_PR=q))
     name, seen = pull(q, b, target, expected_checks=checks)
     require(pull(p, a, branch)[0] == first and name == second, "Branches changed")
     checks = checks or seen
     repo = output("gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner")
     native = native_pair(repo, branch, base, (p, first, a), (q, second, b))
-    if native is not None:
+    chain = None
+    if shared:
+        require(native is None, "A shared pair acquired a different stack")
+        tracker = output("git", "config", "--get", "standards.issues")
+        scope = integration_scope([base, tree(base), repo, tracker, branch, None],
+                                  [[p, i, tree(a)], [q, j, tree(b)]], reports, environment, [range(2)])
+        publish_scope(folder.parent / "stack-gates", scope)
+        chain = dict(id=None, tracker=tracker, origin=base, integration=scope_key(scope),
+                     steps=[[p, a], [q, b]], issues=[i, j])
+    elif native is None and target == branch:
+        # Keep recovery independent of whether the two gates could be combined.
+        tracker = output("git", "config", "--get", "standards.issues")
+        chain = dict(id=None, tracker=tracker, origin=base,
+                     steps=[[p, a], [q, b]], issues=[i, j])
+    if native is not None or chain:
         tracker = output("git", "config", "--get", "standards.issues")
         with saved.with_suffix(".lock").open("a") as record:
             fcntl.flock(record, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            remember_checks(saved, base, second, checks, tracker)
-            land(ROOT, base, a, branch, first, (p, i, Path(f).resolve()), b)
+            remember_checks(saved, base, second, checks, tracker, chain)
+            land(ROOT, base, a, branch, first, (p, i, Path(f).resolve()), b, chain)
             merged = confirmed_squash(url, branch, p, base, a, tip(url, branch))
-            next_native(url, branch, q, b, j, g, second, merged, checks, saved)
+            next_pair(url, branch, q, b, j, g, second, merged, checks, saved, chain)
         return
-    land(ROOT, base, a, branch, first, (p, i, Path(f).resolve()), b)
+    land(ROOT, base, a, branch, first, (p, i, Path(f).resolve()), b, chain)
     merged = confirmed_squash(url, branch, p, base, a, tip(url, branch))
     if target == first and output("gh", "pr", "view", q, "--json", "baseRefName",
                                   "-q", ".baseRefName") == first:
