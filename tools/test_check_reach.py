@@ -54,6 +54,16 @@ class FixtureSelection(unittest.TestCase):
             new.write_text(after)
             return ways["changed_ways"](old, new, ways["WAYS"], sharing=True)
 
+    def test_read_only_project_commands_repeat_only_their_own_scenario(self):
+        intro = "def failed_qa(world):"
+        for command in ('world.git("rev-parse", "HEAD")', 'world.shell("git ls-files")'):
+            revised = SOURCE.replace(intro, intro + "\n    " + command)
+            with self.subTest(command=command):
+                self.assertEqual(self.plan(SOURCE, revised), ["stops: failed /qa"])
+        for command in ('world.git("config", "--global", "x.y", "true")',
+                        'world.shell("git ls-files > /tmp/other")'):
+            self.assertIsNone(self.plan(SOURCE, SOURCE.replace(intro, intro + "\n    " + command)))
+
     def test_project_fixture_changes_follow_direct_and_generated_scenarios(self):
         changed = SOURCE.replace('"FULL_REVIEW_AFTER": "1"', '"FULL_REVIEW_AFTER": "2"')
         expected = [name for name in ways["WAYS"] if name.startswith("the level ")
@@ -2768,6 +2778,9 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
             sample(tip, "after", "after", False)
             self.assertFalse(passed())
 
+            sample(base, "before", "before")
+            sample(tip, "before", "before", extra='mkdir -p tmp\nholds "added" test -d "$repository/tmp"\n')
+            self.assertTrue(passed())
             guard = 'if [ "$answer" = before ]; then holds "other" true; fi\n'
             sample(base, "before", "before", extra=guard)
             sample(tip, "after", "after", extra=guard)
