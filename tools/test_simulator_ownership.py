@@ -511,7 +511,7 @@ exit 1
         proc = self.invoke("release")
         _, err = proc.communicate(timeout=10)
         self.assertEqual(proc.returncode, 0, err)
-        self.assertEqual((self.root / "stopped").read_text(), "ours")
+        self.assertEqual((self.root / "stopped").read_text(), "2025-03-01T10:00:00Z")
 
     def test_replaced_reservation_during_renewal(self):
         self.take(None)
@@ -550,7 +550,7 @@ exit 1
         _, err = proc.communicate(timeout=10)
         self.assertEqual(proc.returncode, 0, err)
         self.assertNotIn("owner", json.loads(self.registry.read_text())[DEVICE])
-        self.assertEqual((self.root / "stopped").read_text(), "ours")
+        self.assertEqual((self.root / "stopped").read_text(), "2025-03-01T10:00:00Z")
 
     def test_unmarked_restart(self):
         self.take(None)
@@ -683,7 +683,7 @@ exit 1
                 worker.wait(timeout=4)
                 _, err = watcher.communicate(timeout=10)
             self.assertEqual(watcher.returncode, 3, err)
-            self.assertEqual((self.root / 'stopped').read_text(), 'ours')
+            self.assertEqual((self.root / 'stopped').read_text(), '2025-03-01T10:00:00Z')
         finally:
             (self.root / 'finish').touch()
             worker.wait(timeout=4)
