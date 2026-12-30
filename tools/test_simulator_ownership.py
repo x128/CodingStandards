@@ -504,6 +504,26 @@ exit 1
         self.assertFalse((root / 'started').exists())
         self.assertNotIn('owner', json.loads(self.registry.read_text())[DEVICE])
 
+    def test_retired_checkout_preserves_verified_cleanup(self):
+        self.expire_after_retirement(False)
+        self.assertEqual((self.root / "stopped").read_text(), "ours")
+
+    def test_retired_checkout_cannot_stop_a_different_launch(self):
+        self.expire_after_retirement(True)
+        self.assertFalse((self.root / "stopped").exists())
+
+    def expire_after_retirement(self, replaced):
+        entry = self.take(None)
+        self.assertTrue(entry["boot"])
+        entry["until"] = 0
+        self.registry.write_text(json.dumps({DEVICE: entry}))
+        (self.root / ".git").rename(self.root / "removed-checkout")
+        sp.run(["git", "init", "-q"], cwd=self.root, env=self.env, check=True, timeout=10)
+        if replaced:
+            state = self.root / "state"
+            state.write_text(json.dumps(dict(json.loads(state.read_text()), tag="peer")))
+        self.reclaim()
+
     def test_release_before_watcher(self):
         self.take(signal.SIGKILL)
         proc = self.invoke('release')
