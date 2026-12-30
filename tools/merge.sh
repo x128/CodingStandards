@@ -9,6 +9,14 @@
 # by-self-improve.sh lets no other copy of this file merge.
 #
 # Usage: <checkout of the base branch>/tools/merge.sh <pull request> <issue> <result.md>
+# tools/merge.sh --check-stack SHA [SHA ...] checks an ordered chain, oldest first.
+# Compatible steps share one self-test at the tip. Earlier inputs hidden by later edits
+# get targeted checks. Changes to executing launcher commands or runner code can reject
+# a middle step even when its successor passes. When several steps inherit that
+# launcher, its tip runs first unless a retry is due. Earlier launchers still run
+# their guards and reuse only matching group results. Merges stay oldest first.
+# tools/merge.sh --stack PR SHA ISSUE RESULT PR SHA ISSUE RESULT [...] also checks each
+# report and integration independently before merging the reviewed steps in order.
 # Optional early integration only: tools/merge.sh --check-merge <commit> <result.md>
 # Exit: 0 — merged and closed; 1 — not merged, or merged and the issue still open, and why
 
@@ -79,7 +87,10 @@ fi
 key="$(tools/scripts-key.sh "$work/change")" && [ -n "$key" ] \
   || stop "NOT MERGED — cannot identify change"
 # A repair can remove a broken input. Require its own pass if the base cannot be compared.
-if ! original="$(tools/scripts-key.sh "$work/base")" || [ "$key" != "$original" ]; then
+if [ -n "${STACK_UPPER:-}" ]; then
+  python3 -B tools/stack.py --check-lower "$base" "$head" "$STACK_UPPER" "$work" \
+    || stop "NOT MERGED — restore the missing stack checks"
+elif ! original="$(tools/scripts-key.sh "$work/base")" || [ "$key" != "$original" ]; then
   pass="$(cd "$(git rev-parse --git-common-dir)" && pwd)/selftest/$key" || exit 1
   expected="$(python3 -B tools/selftest_context.py "$key")" && [ -n "$expected" ] \
     && grep -Fqx "$expected" "$pass" 2>/dev/null \
