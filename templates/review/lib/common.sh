@@ -4646,7 +4646,16 @@ hold_take_over() {
 
 # Publish complete tickets only. A gate uses a separate name so release cannot cancel it.
 ios_ticket() {
-  local started tmp="$HOLD_PLACE/.ticket.$$"
+  local started tmp="$HOLD_PLACE/.ticket.$$" caller=null
+  if [ "${4:-null}" != null ]; then
+    local stamp
+    stamp="$(process_started "$REVIEW_DEVICE_CALLER")"
+    if [ -z "$stamp" ] || [ "$REVIEW_DEVICE_CALLER" -le 1 ]; then
+      HOLD_SAID="cannot verify the caller of the waiting request"
+      return 75
+    fi
+    caller="$(jq -cn --argjson pid "$REVIEW_DEVICE_CALLER" --arg stamp "$stamp" '[$pid,$stamp]')" || return 75
+  fi
   started="${HOLD_PROCESS_START:-$(process_started "$$")}"
   if [ -z "$started" ]; then
     HOLD_SAID="cannot verify the requesting process start time with ps"
@@ -4654,8 +4663,8 @@ ios_ticket() {
   fi
   mkdir -p "$HOLD_PLACE" &&
     jq -n --argjson pid "$$" --arg started "$started" --arg root "$PWD" --argjson sim "$2" --argjson checkout "${3:-null}" \
-      --argjson session "${4:-null}" \
-      '{pid:$pid,pid_started:$started,root:$root,simulator:$sim,checkout:$checkout,session:$session}' >"$tmp" &&
+      --argjson caller "$caller" --argjson session "${4:-null}" \
+      '{caller:$caller,pid:$pid,pid_started:$started,root:$root,simulator:$sim,checkout:$checkout,session:$session}' >"$tmp" &&
     mv "$tmp" "$1" && { HOLD_PROCESS_START="$started"; return 0; }
   rm -f "$tmp" 2>/dev/null
   return 1
@@ -4814,6 +4823,10 @@ hold_take() {
           *) HOLD_SAID="ios: cannot read the queue"; return 1 ;;
         esac
       fi
+    fi
+    if [ -n "${6:-}" ] && ! python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" current-request "$6"; then
+      HOLD_SAID="$platform: the waiting request ended"
+      return 143
     fi
     if [ "$queued" = yes ]; then
       HOLD_SAID="ios: waiting for an earlier request"
