@@ -70,7 +70,7 @@ def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
                 ' and first.read() == two.read())',
                 'HERE = os.path.dirname(os.path.abspath(__file__))',
                 'shutil.copy(os.path.join(HERE, "stand-ins/gh"), bin_folder)',
-                'return runpy.run_path(os.path.join(HERE, "check_workers.py"))',
+                'workers = load(os.path.join(HERE, "check_workers.py"), "workers")',
                 'parser.add_argument("--standards", default=os.path.dirname(HERE))',
                 'context = runpy.run_path(str(Path(__file__).with_name("selftest_context.py")))',
                 'planner = runpy.run_path(str(Path(__file__).with_name("check_reach.py")))',
@@ -359,7 +359,19 @@ def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
             return None
         # Indirect lookup can hide a second caller of a changed helper.
         if names(module) & {"globals", "locals", "vars", "eval", "exec", "__import__",
-                            "setattr", "delattr", "type", "__class__"}:
+                            "setattr", "delattr", "__class__"}:
+            return None
+        # A diagnostic can name the exception class without passing the
+        # class object to another function or inspecting the checker.
+        labels = {node for fn in module.body if isinstance(fn, ast.FunctionDef)
+                  and fn.name == "report_exception" for node in ast.walk(fn)
+                  if isinstance(node, ast.Attribute) and node.attr == "__name__"
+                  and isinstance(node.value, ast.Call) and len(node.value.args) == 1
+                  and getattr(node.value.args[0], "id", None) == "error"
+                  and not node.value.keywords and getattr(node.value.func, "id", None) == "type"}
+        label_types = {node.value.func for node in labels}
+        if any((isinstance(node, ast.Name) and node.id == "type" and node not in label_types)
+               or (isinstance(node, ast.Attribute) and node.attr == "type") for node in ast.walk(module)):
             return None
         # A computed attribute can resolve a scenario or helper by name. Allow only
         # static metadata reads used by the parser and the checker itself.
@@ -402,6 +414,8 @@ def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
                                          for alias in node.names):
                         return None
             if isinstance(node, ast.Attribute):
+                if node in labels:
+                    continue
                 # Frame, traceback and code-object metadata expose line
                 # positions even when compilation gives identical syntax.
                 if node.attr.startswith(("_", "tb_", "co_", "f_")) or node.attr in {

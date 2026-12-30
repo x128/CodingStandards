@@ -172,7 +172,7 @@ def outstanding(order, cache, environment):
                 return order
             key = keys[name]
             record = cache / f"{name}-{key}"
-            if not record.is_file() or (cache / (name + ".unprepared")).exists():
+            if not record.is_file() or (cache / (retry_prefix(environment) + name + ".unprepared")).exists():
                 pending.append(name)
                 continue
             with record.with_suffix(".lock").open("a") as lock:
@@ -189,7 +189,39 @@ def outstanding(order, cache, environment):
         return order
 
 
-def schedule(jobs, cache, fixtures=""):
+def retry_prefix(environment):
+    # The launcher names the suite by its input digest or, for a temporary
+    # cache, by the private copy. Direct callers may share a cache without either.
+    identity = os.environ.get("SELFTEST_PASS") or os.environ.get("SELFTEST_COPY")
+    if not identity:
+        identity = tree_key(ROOT, sorted(p for p in ROOT.iterdir() if p.name in INPUT_ROOTS))
+    return receipt(identity, environment) + "."
+
+
+def retry_hint(path, pending):
+    """Missing scheduling history cannot invalidate an independently verified result."""
+    try:
+        if pending:
+            path.touch()
+        else:
+            path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def prepare_key(group, root, cache, environment):
+    incomplete = cache / (retry_prefix(environment) + group + ".unprepared")
+    try:
+        launcher = prepare(group, root)
+        key = fingerprint(root, launcher, environment)
+    except Exception:
+        retry_hint(incomplete, True)
+        raise
+    retry_hint(incomplete, False)
+    return key
+
+
+def schedule(jobs, cache, fixtures="", environment="", parent=None, prepared=None):
     """Prioritize unfinished groups, then long runs. Estimate new groups at the median."""
     known = {}
     for group in jobs:
@@ -199,8 +231,26 @@ def schedule(jobs, cache, fixtures=""):
             continue
         if math.isfinite(duration) and duration > 0:
             known[group] = duration
-    pending = {group for group in jobs if any(
-        (cache / (group + suffix)).exists() for suffix in (".pending", ".unprepared"))}
+    prefix = retry_prefix(environment)
+    pending = {g for g in jobs if (cache / (prefix + g + ".unprepared")).exists()}
+    # A previous failure only promotes the same prepared inputs. Keep each
+    # snapshot for execution, including when a peer still owns the lock.
+    candidates = {p.stem.rsplit(".", 1)[0] for p in cache.glob("*.pending")}
+    for group in candidates.intersection(jobs) - pending:
+        try:
+            if parent is None or prepared is None:
+                with tempfile.TemporaryDirectory() as tmp:
+                    key = prepare_key(group, Path(tmp) / group, cache, environment)
+            else:
+                key = prepare_key(group, parent / group, cache, environment)
+                prepared[group] = key
+        except Exception as error:
+            if prepared is not None:
+                prepared[group] = error
+            pending.add(group)
+            continue
+        if (cache / f"{group}.{key}.pending").exists():
+            pending.add(group)
     typical = {}
     for retry in (True, False):
         times = [value for group, value in known.items() if (group in pending) == retry]
@@ -223,6 +273,23 @@ def schedule(jobs, cache, fixtures=""):
     return sorted(jobs, key=priority)
 
 
+def announce(message, *, diagnostic=False, flush=True):
+    """Losing a progress stream must not interrupt the underlying checks."""
+    try:
+        if diagnostic or sys.stdout is None:
+            print(message, file=sys.stderr, flush=flush)
+        else:
+            print(message, flush=flush)
+    except (OSError, ValueError):
+        try:
+            if diagnostic:
+                print(message, flush=True)
+            else:
+                print(message, file=sys.stderr, flush=True)
+        except (OSError, ValueError):
+            pass
+
+
 def remember_time(cache, group, seconds):
     """Timing is a scheduling hint only. Never change a verdict if it cannot be saved."""
     try:
@@ -231,12 +298,12 @@ def remember_time(cache, group, seconds):
             sample.write_text(str(seconds))
             os.replace(sample, cache / (group + ".seconds"))
     except OSError as error:
-        print(f"Timing unavailable for {group}: {error}", file=sys.stderr)
+        announce(f"Timing unavailable for {group}: {error}", diagnostic=True)
 
 
-def run_groups(order, workers, parent, cache, environment, acquire):
+def run_groups(order, workers, parent, cache, environment, acquire, prepared=None):
     """Return busy jobs to the queue without occupying a worker or copying inputs again."""
-    ready = dict.fromkeys(order)
+    ready = {g: (prepared or {}).get(g) for g in order}
     guard = threading.Lock()
 
     def worker():
@@ -254,9 +321,11 @@ def run_groups(order, workers, parent, cache, environment, acquire):
                 STOP.wait(0.2)
                 continue
             try:
+                if isinstance(key, Exception):
+                    raise key
                 result = attempt(group, parent, cache, environment, key, acquire)
             except Exception as error:
-                print(f"FAIL  {group}: {error}", file=sys.stderr, flush=True)
+                announce(f"FAIL  {group}: {type(error).__name__}: {error}", diagnostic=True, flush=True)
                 result = False
             if isinstance(result, str):
                 # Skip this lock only for this worker's current scan. Other
@@ -291,16 +360,7 @@ def attempt(group, parent, cache, environment, key, acquire):
     """Return the input key on contention, otherwise the completed verdict."""
     root, work = parent / group, parent / (group + "-work")
     if key is None:
-        # A preparation failure precedes any input key. Keep it separate from
-        # incomplete executions, even when the next attempt finds a cached pass.
-        unprepared = cache / (group + ".unprepared")
-        try:
-            launcher = prepare(group, root)
-            key = fingerprint(root, launcher, environment)
-        except Exception:
-            unprepared.touch()
-            raise
-        unprepared.unlink(missing_ok=True)
+        key = prepare_key(group, root, cache, environment)
     record = cache / f"{group}-{key}"
     with record.with_suffix(".lock").open("a") as lock, ExitStack() as slots:
         if STOP.is_set():
@@ -309,16 +369,17 @@ def attempt(group, parent, cache, environment, key, acquire):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return key
+        interrupted = cache / f"{group}.{key}.pending"
         if passed(record, key):
-            print(f"── {group}: identical inputs passed earlier", flush=True)
+            retry_hint(interrupted, False)
+            announce(f"── {group}: identical inputs passed earlier", flush=True)
             return True
         # Only the process doing new work needs a shared slot.
         if not slots.enter_context(acquire(STOP)):
             return False
-        print(f"── {group}: running", flush=True)
+        announce(f"── {group}: running", flush=True)
         started = time.monotonic()
-        interrupted = cache / (group + ".pending")
-        interrupted.touch()
+        retry_hint(interrupted, True)
         work.mkdir()
         scratch = parent / (group + "-tmp")
         scratch.mkdir(mode=0o700)
@@ -342,15 +403,15 @@ def attempt(group, parent, cache, environment, key, acquire):
                     return False
         end = work / "finished"
         if STOP.is_set() or result.returncode or not end.is_file() or end.read_bytes() != b"passed\n":
-            print(f"FAIL  {group}: no complete pass", flush=True)
+            announce(f"FAIL  {group}: no complete pass", flush=True)
             return False
         with tempfile.NamedTemporaryFile(dir=cache, delete=False) as out:
             out.write(key.encode())
         os.replace(out.name, record)
-        interrupted.unlink(missing_ok=True)
+        retry_hint(interrupted, False)
         seconds = time.monotonic() - started
         remember_time(cache, group, seconds)
-        print(f"── {group}: passed in {seconds:.1f}s", flush=True)
+        announce(f"── {group}: passed in {seconds:.1f}s", flush=True)
         return True
 
 
@@ -367,16 +428,17 @@ def main():
     parts = pieces()[1]
     jobs = sections(parts)
     expected = set(jobs)
-    order = tuple(schedule(jobs, cache, parts["fixtures"]))
+    prepared = {}
+    order = tuple(schedule(jobs, cache, parts["fixtures"], group_environment, parent, prepared))
     if not expected or len(order) != len(expected) or set(order) != expected:
-        print("FAIL  schedule must include each declared group exactly once", file=sys.stderr)
+        announce("FAIL  schedule must include each declared group exactly once", diagnostic=True)
         return 1
     workers = runpy.run_path(str(ROOT / "tools/check_workers.py"))
     pending = (outstanding(order, cache, group_environment)
                if os.getenv("SELFTEST_STACK") == "1" else order)
     if STOP.is_set():
         return 1
-    if pending and not run_groups(pending, workers["capacity"](), parent, cache, group_environment, workers["worker"]):
+    if pending and not run_groups(pending, workers["capacity"](), parent, cache, group_environment, workers["worker"], prepared):
         return 1
     if STOP.is_set():
         return 1

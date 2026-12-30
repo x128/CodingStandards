@@ -7,7 +7,7 @@ import os
 import sys
 
 
-def run_gate(change, result, progress, fault_cache, full, diagnostics, against, errors, *,
+def run_gate(change, result, progress, fault_cache, full, history, failures, diagnostics, against, errors, *,
         HERE, USER_ASKS, ACTS, NAMES, WAYS, SHELL_PROBES, SOURCE_PROBES, TEXT_PROBES, announce,
         asks_of_user, cases_of, changed_ways, check_workers, failed_controls, fault_key, load,
         lost_cases, only_unit_tests_changed, progress_for, prove, reference_inputs, same, says_why,
@@ -24,7 +24,7 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
     except Exception as error:
         # Comparison only authorizes reuse. Its failure must not stop
         # independent checks. Interrupts still propagate to the caller.
-        diagnostics.append(f"self-test coverage unverified: {error}")
+        diagnostics.append(f"self-test coverage unverified: {type(error).__name__}: {error}")
         progress = fault_cache = None
         inventory_unknown = True
     asks = asks_of_user(change)
@@ -40,7 +40,7 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
             inputs = snapshot_key([here, change])
             record = Path(fault_cache) / ("inputs-" + inputs)
             if record.is_file() and record.read_bytes() == inputs.encode():
-                print("These trees passed earlier. Rechecked the report.", flush=True)
+                announce("These trees passed earlier. Rechecked the report.", flush=True)
                 return diagnostics
         # stack.py scopes its scratch folder to the runtime and both Git trees.
         # Reuse the snapshot already computed above. Standalone callers retain
@@ -50,17 +50,19 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
             progress.mkdir(parents=True, exist_ok=True)
         else:
             progress = progress_for(progress, (here, change), result)
+        if history is None and fault_cache:
+            history = Path(fault_cache) / "retries" / (inputs or snapshot_key([here, change]))
     except Exception as error:
-        diagnostics.append(f"fixture snapshot unavailable: {error}")
+        diagnostics.append(f"fixture snapshot unavailable: {type(error).__name__}: {error}")
         inventory_unknown = True
         progress = fault_cache = None
     faults = load(os.path.join(HERE, "faults.py"), "mine").FAULTS
     its_faults = load(os.path.join(change, "tools/faults.py"), "its").FAULTS
     its_check = os.path.join(change, "tools/whole-way.py")
-    print("── the ways, by the check as it was", flush=True)
+    announce("── the ways, by the check as it was", flush=True)
     mode = SimpleNamespace(quick=False, full=full, errors=errors)
-    failures = list(try_all(change, None, mode, progress, fault_cache))
-    failures.extend((name, str(error), []) for name, error in errors.items())
+    failures.extend(try_all(change, None, mode, progress, history))
+    failures.extend((name, f"{type(error).__name__}: {error}", []) for name, error in errors.items())
     failed = {name for name, _, _ in failures}
     confirmed = set()
     against += [f"{what}: {why}" for what, why, _ in failures]
@@ -88,7 +90,7 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
         except Exception as error:
             # Planning is optional. Do not lose independent failure reports
             # or grant any cached credit when the planner itself failed.
-            diagnostics.append(f"repeat analysis failed: {error}")
+            diagnostics.append(f"repeat analysis failed: {type(error).__name__}: {error}")
             progress = fault_cache = None
         checker_changed = repeat != []
     if checker_changed:
@@ -97,11 +99,11 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
                 for name in mine if name not in its]
         if gone_callbacks:
             against.append("the check tries less than before: " + ", ".join(gone_callbacks))
-        print("── the ways, by the changed check", flush=True)
+        announce("── the ways, by the changed check", flush=True)
         if gone_callbacks or failed - {"files", *WAYS}:
             repeat = None
         if repeat:
-            print(f"Repeat {len(repeat)} of {len(WAYS)+1} ways: {', '.join(repeat)}", flush=True)
+            announce(f"Repeat {len(repeat)} of {len(WAYS)+1} ways: {', '.join(repeat)}", flush=True)
         command = [sys.executable, its_check, "--standards", change]
         for name in repeat or ():
             command.extend(["--only", name])
@@ -109,7 +111,7 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
         # A selective pass supplies no new verdict on the omitted controls.
         inherited = failed - set(expected)
         confirmed.update(inherited)
-        failed = failed_controls(progress, "candidate checker", command, expected, confirmed, fault_cache)
+        failed = failed_controls(progress, "candidate checker", command, expected, confirmed, history)
         if failed:
             against.append("the changed check does not pass its own standards: " + ", ".join(sorted(failed)))
         failed |= inherited
@@ -152,7 +154,7 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
         old_key = fault_key(here, its_check, faults) if fault_cache and same_tools else None
         new_key = fault_key(change, its_check, its_faults)
     except Exception as error:
-        diagnostics.append(f"probe inventory unverified: {error}")
+        diagnostics.append(f"probe inventory unverified: {type(error).__name__}: {error}")
         full_batches = True
         local_edit = False
         same_fixture = False
@@ -194,7 +196,7 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
             unavailable = set(confirmed)
             for name in sorted(needed):
                 isolated = [sys.executable, its_check, "--standards", change, "--only", name]
-                if failed_controls(progress, "isolated control", isolated, [name], set(), fault_cache):
+                if failed_controls(progress, "isolated control", isolated, [name], set(), history):
                     unavailable.add(name)
                 else:
                     clean.add(name)
@@ -212,7 +214,7 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
                               or verified_faults(fault_cache, batch_key))
 
     if published():
-        print("Previous fixture passed these fault probes with this checker", flush=True)
+        announce("Previous fixture passed these fault probes with this checker", flush=True)
         prior = {}
     if not full_batches or (repeat and share_probes
                                and getattr(new, "SHELL_PROBES", None) == SHELL_PROBES
@@ -236,14 +238,14 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
         errors = {}
         try:
             missed = prove(root, batch, its_check, progress, phase, shared, separate, controls,
-                           fault_cache, errors, faults)
+                           history, errors, faults)
         except Exception as error:
             errors.setdefault("batch", error)
         else:
             against.extend(f"{reason}: {name}" for name in missed)
         for name, error in errors.items():
             mode.errors.setdefault(phase, error)
-            against.append(f"{phase}: {name}: {error}")
+            against.append(f"{phase}: {name}: {type(error).__name__}: {error}")
 
     # Different candidates can share exactly the same base probes. Keep all
     # candidate work independent. A lock alone never supplies a passing result.

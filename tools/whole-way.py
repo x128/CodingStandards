@@ -545,18 +545,19 @@ def halved(standards, folder, work, quick=False):
             except BaseException as interrupt:
                 report_during_failure(interrupt, report_failures, found + [combined], True)
                 for earlier in errors:
-                    report_during_failure(interrupt, announce, f"files: {earlier}")
+                    report_during_failure(interrupt, report_exception, "files", earlier)
                 raise
         found.append(combined)
         if errors:
-            report_failures(found, True)
+            first = errors[0]
+            report_during_failure(first, report_failures, found, True)
             for other in errors[1:]:
-                announce(f"files: {other}", flush=True)
-            if isinstance(errors[0], OSError):
-                details = ["".join(format_exception(error)) for error in errors]
+                report_during_failure(first, report_exception, "files", other)
+            if isinstance(first, OSError) and hasattr(BaseException, "add_note"):
+                details = ["".join(format_exception(error)) for error in errors[1:]]
                 details.extend(f"{name}: {reason}\n{log}" for name, reason, log in found)
-                raise RuntimeError("\n".join(details)) from errors[0]
-            raise errors[0]
+                report_during_failure(first, BaseException.add_note, first, "\n".join(details))
+            raise first
         return found
 
 
@@ -1259,13 +1260,41 @@ def try_way(standards, folder, name):
 
 
 def check_workers():
-    return runpy.run_path(os.path.join(HERE, "check_workers.py"))
+    workers = load(os.path.join(HERE, "check_workers.py"), "workers")
+    api = {"capacity": workers.capacity, "worker": workers.worker, "inherited": workers.inherited}
+    if hasattr(workers, "sibling_busy"):
+        api["sibling_busy"] = workers.sibling_busy
+    if hasattr(workers, "run_during_base_check"):
+        api["run_during_base_check"] = workers.run_during_base_check
+    return api
 
 
 def checked_walk(root):
     def failed(error):
         raise error
     return os.walk(root, onerror=failed)
+
+
+def announce(message, *, diagnostic=False, flush=True):
+    """Losing a progress stream must not interrupt the underlying checks."""
+    try:
+        if diagnostic or sys.stdout is None:
+            print(message, file=sys.stderr, flush=flush)
+        else:
+            print(message, flush=flush)
+    except (OSError, ValueError):
+        try:
+            if diagnostic:
+                print(message, flush=True)
+            else:
+                print(message, file=sys.stderr, flush=True)
+        except (OSError, ValueError):
+            pass
+
+
+def report_exception(name, error):
+    detail = " ".join(str(error).splitlines())[:300]
+    announce(f"FAIL  check raised {type(error).__name__}: {name} — {detail}")
 
 
 def snapshot_key(roots, report="", *, equivalent=None, ignore_content=()):
@@ -1407,28 +1436,6 @@ def retry_hint(history, phase, name, failed=None):
         return False
 
 
-def announce(message, *, diagnostic=False, flush=True):
-    """Losing a progress stream must not interrupt the underlying checks."""
-    try:
-        if diagnostic or sys.stdout is None:
-            print(message, file=sys.stderr, flush=flush)
-        else:
-            print(message, flush=flush)
-    except (OSError, ValueError):
-        try:
-            if diagnostic:
-                print(message, flush=True)
-            else:
-                print(message, file=sys.stderr, flush=True)
-        except (OSError, ValueError):
-            pass
-
-
-def report_exception(name, error):
-    detail = " ".join(str(error).splitlines())[:300]
-    announce(f"FAIL  check raised: {name} — {detail}", flush=True)
-
-
 def report_during_failure(error, report, *args):
     """Keep collecting siblings and preserve the original exception if diagnostics fail."""
     try:
@@ -1505,11 +1512,8 @@ def try_all(standards, only=None, quick=False, progress=None, history=None):
         return checked(progress, "base checker", name, execute, [])
 
     def files():
-        try:
-            sample = World(shared, tempfile.mkdtemp(dir=folder))
-            return halved(shared, folder, every_file(sample), quick)
-        except OSError as error:
-            raise RuntimeError(f"files: {error}") from error
+        sample = World(shared, tempfile.mkdtemp(dir=folder))
+        return halved(shared, folder, every_file(sample), quick)
 
     try:
         with concurrent.futures.ThreadPoolExecutor(workers["capacity"]()) as pool:
@@ -1681,7 +1685,7 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
             command.extend(["--only", way])
         blocked = failed_controls(progress, phase + " clean", command, needed, set(), history)
         if blocked:
-            print("No passing control for: " + ", ".join(sorted(blocked)), flush=True)
+            announce("No passing control for: " + ", ".join(sorted(blocked)), flush=True)
     folder = os.path.realpath(tempfile.mkdtemp(prefix="whole-way-faults-"))
 
     workers = check_workers()
@@ -1701,7 +1705,7 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
             except Exception as error:
                 # The small copy is optional. Fall through to the complete
                 # fixture for this probe and preserve the other diagnostics.
-                print(f"{way}: using complete fixture: {error}", flush=True)
+                announce(f"{way}: using complete fixture: {type(error).__name__}: {error}", flush=True)
                 progress = None
 
     def unseen(name):
@@ -1911,7 +1915,7 @@ def run_candidate(command, expected, probe_fd=None, target="", control="", origi
             options["env"] = dict(os.environ, STANDARDS_RETRY_FIRST="\n".join(priority))
         result = subprocess.run([command[0], "-B", observer, receipt, *command[1:]], **options)
         if probe and result.stderr:
-            print(result.stderr[-300:], file=sys.stderr, flush=True)
+            announce(result.stderr[-300:], diagnostic=True, flush=True)
         if not receipt.is_file():
             return 1
         completed, failures = json.loads(receipt.read_text())
@@ -1928,37 +1932,39 @@ def run_candidate(command, expected, probe_fd=None, target="", control="", origi
                 confirmed.update(failures)
             return 1
         if result.returncode or failures or completed != sorted(expected):
-            print("Incomplete, failed or duplicate scenario results", flush=True)
+            announce("Incomplete, failed or duplicate scenario results", flush=True)
             return 1
     return 0
 
 
-def gate(change, result="", progress=None, fault_cache=None, full=False):
+def gate(change, result="", progress=None, fault_cache=None, full=False, history=None):
     """What speaks against the changed standards, for the check that was there before them."""
-    diagnostics, against, errors = [], [], {}
+    diagnostics, against, errors, failures = [], [], {}, []
     try:
-        reasons = run_gate(change, result, progress, fault_cache, full, diagnostics, against, errors)
+        reasons = run_gate(change, result, progress, fault_cache, full, history, failures, diagnostics, against, errors)
     except Exception as error:
         errors.setdefault("gate", error)
-        reasons = diagnostics + against + [str(error)]
+        reasons = diagnostics + against + [f"{type(error).__name__}: {error}"]
     except BaseException as interrupt:
+        report_during_failure(interrupt, report_failures, failures, full)
         for reason in diagnostics + against:
             report_during_failure(interrupt, announce, f"AGAINST  {reason}")
         raise
     if errors:
         first = next(iter(errors.values()))
+        report_during_failure(first, report_failures, failures, full)
         for reason in reasons:
             report_during_failure(first, announce, f"AGAINST  {reason}")
         raise first
     return reasons
 
 
-def run_gate(change, result, progress, fault_cache, full, diagnostics, against, errors):
+def run_gate(change, result, progress, fault_cache, full, history, failures, diagnostics, against, errors):
     # Resolve only the controller of this checkout. Never import it during
     # a scenario launch or from a candidate supplied to the comparison.
     driver = runpy.run_path(str(Path(__file__).with_name("integration_gate.py")))
     return driver["run_gate"](
-        change, result, progress, fault_cache, full, diagnostics, against, errors,
+        change, result, progress, fault_cache, full, history, failures, diagnostics, against, errors,
         HERE=HERE, USER_ASKS=USER_ASKS, ACTS=ACTS, NAMES=NAMES, WAYS=WAYS,
         SHELL_PROBES=SHELL_PROBES, SOURCE_PROBES=SOURCE_PROBES, TEXT_PROBES=TEXT_PROBES,
         announce=announce, asks_of_user=asks_of_user, cases_of=cases_of, changed_ways=changed_ways,
@@ -1981,6 +1987,7 @@ def main():
     parser.add_argument("--result")
     parser.add_argument("--progress")
     parser.add_argument("--fault-cache")
+    parser.add_argument("--retry-history")
     parser.add_argument("--shell-probe", choices=sorted(SHELL_PROBES))
     parser.add_argument("--text-probe", choices=sorted(TEXT_PROBES))
     options = parser.parse_args()
@@ -1988,7 +1995,7 @@ def main():
     source_probe = options.shell_probe or options.text_probe
     if source_probe:
         if try_way(standards, None, source_probe):
-            print(f"FAIL  {source_probe}")
+            announce(f"FAIL  {source_probe}")
             sys.exit(1)
         sys.exit(0)
     if options.prove:
@@ -1999,8 +2006,9 @@ def main():
         if options.result:
             with Path(options.result).open(encoding="utf-8") as file:
                 result = file.read()
-        against = gate(os.path.abspath(options.gate), result, options.progress, options.fault_cache, options.full)
-        print("\n".join(f"AGAINST  {line}" for line in against) or "THE WHOLE WAY HOLDS")
+        against = gate(os.path.abspath(options.gate), result, options.progress, options.fault_cache,
+                       options.full, options.retry_history)
+        announce("\n".join(f"AGAINST  {line}" for line in against) or "THE WHOLE WAY HOLDS")
         sys.exit(1 if against else 0)
     for name in options.only or ():
         if name != "files" and name not in WAYS:
