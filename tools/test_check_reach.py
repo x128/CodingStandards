@@ -2798,6 +2798,44 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
             sample(tip, "after", "after", extra=guard)
             self.assertFalse(passed())
 
+            switch = ('if [ "$answer" = before ]; then holds "other" test -d "$WORK"; '
+                      'else holds "other" true; fi\n')
+            sample(base, "before", "before", extra=switch)
+            sample(tip, "after", "after", extra=switch)
+            with self.subTest(case="same label on different operations"):
+                self.assertFalse(passed())
+            sample(base, "before", "wrong")
+            sample(tip, "after", "incorrect")
+            with patch.object(gate.subprocess, "run", wraps=gate.subprocess.run) as called:
+                self.assertFalse(passed())
+                workers = [c for c in called.call_args_list if c.args[0][0] == "bash"]
+                self.assertEqual(len(workers), 2)
+
+            def example(root, value, code):
+                body = (f'echo "{value}" >"$WORK/log"\n'
+                        'grep -q old "$WORK/log"\n'
+                        f'check "status" {code} "{value}" $? "$WORK/log"\n'
+                        f'says "text" "{value}" "$WORK/log"\n')
+                (root / script).write_text(prefix + "# suite: tools\n" + body + "# suite: finish\n" + finish)
+            example(base, "old output", 0)
+            example(tip, "new output", 1)
+            with self.subTest(case="updated setup and expected message"):
+                self.assertTrue(passed())
+            import subprocess
+            from contextlib import redirect_stderr
+            import io
+            sample(base, "before", "wrong")
+            sample(tip, "after", "after")
+            execute = subprocess.run
+            def unavailable(*args, **kwargs):
+                if args[0][0] == "bash" and "after" in Path(args[0][1]).read_text().split("answer=")[-1][:6]:
+                    raise subprocess.TimeoutExpired("candidate", 2)
+                return execute(*args, **kwargs)
+            with patch.object(gate.subprocess, "run", side_effect=unavailable), redirect_stderr(io.StringIO()) as out:
+                self.assertFalse(passed())
+                self.assertIn("original tools", out.getvalue())
+                self.assertIn("candidate tools", out.getvalue())
+
     def test_selftest_inventory_tracks_operations_multiplicity_and_control(self):
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp, "templates/review/lib/selftest.sh")
