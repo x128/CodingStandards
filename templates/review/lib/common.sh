@@ -4551,11 +4551,11 @@ stop_held_group() {
 # unless a cleanup process still holds its lock. 1, it did not take the hold over.
 hold_take_over() {
   local platform="$1" lock="$2" holder="$3" why="${4:-ran out}" aside="$2.taken.$$"
-  local stopped="" whose late=""
+  local stopped="" whose late="" record="" pending=""
   # A waiting taker may reach an expired agent before its watchdog wakes.
   if [ "$why" = "ran out" ] && [ -n "$holder" ] &&
      jq -e '(.kind=="agent" or .inherited) and (.root | type=="string")' <<<"$holder" >/dev/null; then
-    local copy record
+    local copy
     copy="$(jq -r '.root' <<<"$holder")"
     record="$HOLD_PLACE/$platform.booted.$(printf '%s' "$copy" | cksum | cut -d ' ' -f 1)"
     # The inherited holder records what the runner owes. Its device file
@@ -4602,8 +4602,16 @@ hold_take_over() {
     fi
     # Free the slot without discarding the launch proofs. Only the original
     # checkout can retry, and only while its manual authority is still valid.
-    local pending="$HOLD_PLACE/$platform.pending.${record##*.}"
-    if ! cp "$lock/holder" "$aside.pending" || ! mv -f "$aside.pending" "$pending"; then
+  fi
+  # Only publish a new receipt. A prior pending launch still needs its watcher.
+  if [ "$late" = yes ] || {
+     [ -n "$record" ] && [ -f "$record" ] && [ ! -L "$record" ] &&
+     jq -e --argjson h "$holder" '.root == $h.root and .checkout == $h.checkout and
+       .lease.pid and .lease == ($h.inherited // ($h | {pid,pid_started,since,session}))' \
+       "$record" >/dev/null; }; then
+    pending="$HOLD_PLACE/$platform.pending.${record##*.}"
+    if [ ! -f "$lock/holder" ] || [ -L "$lock/holder" ] ||
+       [ -e "$pending" ] || [ -L "$pending" ] || ! ln "$lock/holder" "$pending"; then
       rmdir "$lock.taking"
       return 1
     fi
@@ -4611,6 +4619,7 @@ hold_take_over() {
   if [ "$(hold_holder "$lock")" != "$holder" ] ||
      ! mv "$lock" "$aside" 2>/dev/null
   then
+    if [ -n "$pending" ] && [ "$lock/holder" -ef "$pending" ]; then rm -f "$pending"; fi
     rmdir "$lock.taking"
     return 1
   fi

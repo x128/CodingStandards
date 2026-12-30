@@ -1987,7 +1987,7 @@ def release_record(platform, record, mode, expected, lock, path):
         return 3
     owner = initial["root"]
     inherited = initial.get("inherited") if initial.get("kind") == "run" else None
-    if displaced and not inherited:
+    if displaced and not inherited and mode != "watch":
         return 3
     if mode in ("now", "finish", "recover") and initial.get("session") != manual_session():
         return 3
@@ -2235,6 +2235,13 @@ def release_record(platform, record, mode, expected, lock, path):
                 return 3
             record.unlink(missing_ok=True)
             return finish(held)
+        if displaced and not record.exists():
+            # stop_recorded removed the inventory while we held the slot.
+            # Only retire this exact receipt. A successor owns its own holder.
+            receipt = dict(held, watched={}) if tracked else held
+            if path.is_symlink() or json.loads(path.read_text()) != receipt:
+                return 3
+            path.unlink()
         return 0
 
     def under_lock(missing):
@@ -2348,14 +2355,25 @@ def validate_target(model, runtime, minutes):
 def iphone_target():
     """Choose a supported device type, never adopt the example device."""
     options = []
-    for runtime, device in inventory(timeout=10).values():
+    devices = inventory(timeout=10)
+    project = Path(sp.check_output(["git", "rev-parse", "--git-common-dir"],
+                                   text=True, timeout=10).strip()).resolve()
+    catalog = project / "review-simulators.json"
+    known = json.loads(catalog.read_text()) if catalog.is_file() else {}
+    if registry.is_file():
+        known.update(json.loads(registry.read_text()))
+    for key, (runtime, device) in devices.items():
         model = device.get("deviceTypeIdentifier", "")
         version = re.fullmatch(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-(\d+(?:-\d+)*)", runtime)
         if version and re.fullmatch(r"com\.apple\.CoreSimulator\.SimDeviceType\.iPhone-[\w.-]+", model):
-            options.append((tuple(map(int, version[1].split("-"))), model, runtime))
+            entry = known.get(key, {})
+            reusable = (entry.get("project") == str(project) and "owner" not in entry
+                        and not entry.get("error") and device.get("state") == "Shutdown"
+                        and matches(key, entry, devices))
+            options.append((reusable, tuple(map(int, version[1].split("-"))), model, runtime))
     if not options:
         raise CapacityBusy("No available iPhone type and iOS runtime")
-    _, model, runtime = max(options)
+    _, _, model, runtime = max(options)
     print(model, runtime)
 
 
