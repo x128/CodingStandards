@@ -1662,7 +1662,11 @@ def reference_inputs(standards, faults, presence=None):
 def shell_inputs(standards, way):
     lib = Path(standards, "templates/review/lib")
     excluded = STOP_EXCLUDED if way == STOP_WAY else NAMES_EXCLUDED
-    paths = [Path(standards, "update.sh"), *(p for p in sorted(lib.glob("*.sh")) if p.name not in excluded)]
+    if lib.is_symlink():
+        return None
+    scripts = sorted(lib / name for name in os.listdir(lib)
+                     if name.endswith(".sh") and name not in excluded)
+    paths = [Path(standards, "update.sh"), *scripts]
     if any(path.is_symlink() or not path.is_file() for path in paths):
         return None
     return tuple((str(path.relative_to(standards)), path.read_bytes()) for path in paths)
@@ -1926,7 +1930,9 @@ def cases_of(standards):
     helpers.update(re.findall(r"^ *([\w-]+)\s*\(\)\s*\{", source, re.M))
     cases = {("multiline shell source",): [(None, ("<literal>", line))
                                              for line in literal_lines(source)]}
-    section = "selftest"
+    if "LINENO" in source:
+        cases[("line-sensitive program",)] = [(None, ("<physical>", source))]
+    section = suite = "selftest"
     # A continuation inside a string or a here-document can change
     # execution. Only fold a complete shell prefix at a word boundary,
     # outside documents. Keep even a blank next line when uncertain.
@@ -1950,7 +1956,13 @@ def cases_of(standards):
         # Match the worker's section syntax. Ordinary comments must
         # not split an ordered sequence into independent inventories.
         if re.fullmatch(r"# (?:suite|part): \w+", physical) and raw == physical:
-            section = line[2:]
+            if line.startswith("# suite: "):
+                section = suite = line[2:]
+            elif section == "selftest" and (section,) not in cases:
+                # A standalone fragment keeps its first label for diagnostics.
+                section = line[2:]
+            elif suite not in {"selftest", "suite: fixtures", "suite: finish"}:
+                section = suite + "/" + line[2:]
         if not line or line.startswith("#"):
             continue
         try:
