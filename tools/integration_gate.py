@@ -98,8 +98,13 @@ def revised_groups(old, new):
             return {}
         names = []
         changed = set()
+        revised_setup = False
         outputs = {}
         for one, two in zip(left, right):
+            # A later compound test can take a different short-circuit
+            # path even if the command and its exit status are identical.
+            if revised_setup and one.strip() and not assertion.fullmatch(one.strip()):
+                return {}
             # A change in setup can justify only the immediate observations
             # of its output. Any other operation may replace the file.
             if one == two and re.fullmatch(r' *grep -q [a-zA-Z0-9._-]+ "\$WORK/[a-zA-Z0-9._-]+"', one):
@@ -125,6 +130,7 @@ def revised_groups(old, new):
             first, last = assignment.fullmatch(one.strip()), assignment.fullmatch(two.strip())
             if first and last and first[1] == last[1]:
                 if one != two:
+                    revised_setup = True
                     changed.add(first[1])
                 continue
             first, last = assertion.fullmatch(one.strip()), assertion.fullmatch(two.strip())
