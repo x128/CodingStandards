@@ -1863,14 +1863,14 @@ def same(one, other, name):
 
 def cases_of(standards):
     """Report changed checks for review. Only the worker can certify execution."""
-    source = Path(standards, "templates/review/lib/selftest.sh").read_text(encoding="utf-8")
+    source = Path(standards, "templates/review/lib/selftest.sh").read_bytes().decode("utf-8")
     helpers = {"check", "holds", "says", "never_says", "land", "review"}
     helpers.update(re.findall(r"^ *([\w-]+)\s*\(\)\s*\{", source, re.M))
     cases = {}
     section = "selftest"
     if "# suite: fixtures\n" in source:
         source = source[source.index("# suite: fixtures\n"):]
-    for raw in source.replace("\\\n", "").splitlines():
+    for raw in source.replace("\\\n", "").split("\n"):
         line = raw.strip()
         if line.startswith(("# suite:", "# part:")):
             section = line[2:]
@@ -1922,7 +1922,8 @@ def lost_cases(before, after):
                 wanted = next(previous, None)
             # Treat added shell statements as control-flow changes unless
             # they are simple new assertions or literal directory setup.
-            elif not safe_addition(*row):
+            elif (wanted and any("$?" in word or "${?}" in word or "PIPESTATUS" in word
+                                 for word in wanted[1])) or not safe_addition(*row):
                 break
         else:
             if wanted is None:
@@ -1980,6 +1981,8 @@ def run_candidate(command, expected, probe_fd=None, target="", control="", origi
         if probe and result.stderr:
             announce(result.stderr[-300:], diagnostic=True, flush=True)
         if not receipt.is_file():
+            if result.returncode:
+                interrupted()
             return 1
         completed, failures = json.loads(receipt.read_text())
         if probe:

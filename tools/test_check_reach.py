@@ -2074,6 +2074,12 @@ if __name__ == "__main__": main()
             faults = runpy.run_path(str(CHECK.with_name("faults.py")))["FAULTS"]
             projects = {k for k, f in faults.items() if f[0] not in ways["SOURCE_PROBES"]}
             self.assertTrue(projects)
+            skill = candidate / ".agents/skills/temporary/SKILL.md"
+            skill.parent.mkdir()
+            skill.write_text("New installed skill")
+            self.assertEqual(compare(), projects)
+            skill.unlink()
+            skill.parent.rmdir()
             template = next((candidate / "templates/agents").glob("*.md"))
             module = candidate / "tools/test_stack_chain.py"
             original = template.read_bytes(), module.read_bytes()
@@ -2718,6 +2724,9 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
                 return set(ways["lost_cases"](inventory(before), inventory(after)))
 
             check = 'holds "same name" test -s "$file"\n'
+            status = 'holds "result" test "$?" -eq 0\n'
+            self.assertTrue(lost(status, 'holds "new" true\n' + status))
+            self.assertTrue(lost(check, '# hidden\r' + check))
             for altered in ('"exit" 0\n' + check, 'builtin "return" 0\n' + check,
                             'set -- true\n' + check, 'holds "new" true && exit 0\n' + check, "continue\n" + check, "break\n" + check, ": '\n" + check + "'\n", "false &&\n" + check, "true ||\n" + check, 'holds "same name" true\n', 'if false; then\n' + check + 'fi\n',
                             'cat <<EOF\n' + check + 'EOF\n', 'exit 0\n' + check,
@@ -3549,11 +3558,13 @@ class Resume(unittest.TestCase):
         import json
         from types import SimpleNamespace
         controls = ways["failed_controls"]
-        for completed, expected in ((["a"], ["b"]), (["a", "a"], ["a", "b"]),
+        for completed, expected in ((["a"], ["b"]), (("a",), ["b"]), (["a", "a"], ["a", "b"]),
                                     (["outside"], ["a", "b"]), (["a", "b"], ["a", "b"])):
             with self.subTest(completed=completed), tempfile.TemporaryDirectory() as work:
                 def interrupted(command, **options):
                     Path(command[3]).with_suffix(".partial").write_text(json.dumps(completed))
+                    if isinstance(completed, tuple):
+                        return SimpleNamespace(returncode=1)
                     raise KeyboardInterrupt
                 def resume(command, **options):
                     self.assertEqual(command[5:], ["--only", "b"] if expected == ["b"] else [])
@@ -3561,8 +3572,11 @@ class Resume(unittest.TestCase):
                     return SimpleNamespace(returncode=0)
                 args = work, "candidate checker", [sys.executable, "checker"], ["a", "b"]
                 with patch("subprocess.run", side_effect=interrupted):
-                    with self.assertRaises(KeyboardInterrupt):
-                        controls(*args)
+                    if isinstance(completed, tuple):
+                        self.assertTrue(controls(*args))
+                    else:
+                        with self.assertRaises(KeyboardInterrupt):
+                            controls(*args)
                 with patch("subprocess.run", side_effect=resume) as child:
                     self.assertFalse(controls(*args))
                     child.assert_called_once()
