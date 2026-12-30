@@ -1,0 +1,269 @@
+"""Coordinate the comparison from the base checkout. Scenario workers never load this module."""
+from pathlib import Path
+from types import SimpleNamespace
+import hashlib
+import json
+import os
+import sys
+
+
+def run_gate(change, result, progress, fault_cache, full, diagnostics, against, errors, *,
+        HERE, USER_ASKS, ACTS, NAMES, WAYS, SHELL_PROBES, SOURCE_PROBES, TEXT_PROBES, announce,
+        asks_of_user, cases_of, changed_ways, check_workers, failed_controls, fault_key, load,
+        lost_cases, only_unit_tests_changed, progress_for, prove, reference_inputs, same, says_why,
+        shell_inputs, snapshot_key, trusted_probe_tools, try_all, verified_faults,
+):
+    here = os.path.dirname(HERE)
+    inventory_unknown = False
+    try:
+        before, after = cases_of(here), cases_of(change)
+        silent = sorted(case for case in lost_cases(before, after) if not says_why(result, case))
+        if silent:
+            diagnostics.append("the self-test has lost cases; the result of the change names each with its "
+                           "reason, <case> — <why>: " + "; ".join(silent))
+    except Exception as error:
+        # Comparison only authorizes reuse. Its failure must not stop
+        # independent checks. Interrupts still propagate to the caller.
+        diagnostics.append(f"self-test coverage unverified: {error}")
+        progress = fault_cache = None
+        inventory_unknown = True
+    asks = asks_of_user(change)
+    if asks > USER_ASKS:
+        diagnostics.append(f"the scripts turn to the user in {asks} places, and may in {USER_ASKS}: a "
+                       "new stop is the loop's own, and says what the loop does next")
+    # Only the explanation above depends on the report. The outer decision
+    # still binds its exact bytes. Share work only for identical input trees
+    # under the runtime-specific cache owned by the base.
+    inputs = None
+    try:
+        if progress and fault_cache:
+            inputs = snapshot_key([here, change])
+            record = Path(fault_cache) / ("inputs-" + inputs)
+            if record.is_file() and record.read_bytes() == inputs.encode():
+                print("These trees passed earlier. Rechecked the report.", flush=True)
+                return diagnostics
+        # stack.py scopes its scratch folder to the runtime and both Git trees.
+        # Reuse the snapshot already computed above. Standalone callers retain
+        # their own report-specific namespace.
+        if inputs:
+            progress = Path(progress) / inputs
+            progress.mkdir(parents=True, exist_ok=True)
+        else:
+            progress = progress_for(progress, (here, change), result)
+    except Exception as error:
+        diagnostics.append(f"fixture snapshot unavailable: {error}")
+        inventory_unknown = True
+        progress = fault_cache = None
+    faults = load(os.path.join(HERE, "faults.py"), "mine").FAULTS
+    its_faults = load(os.path.join(change, "tools/faults.py"), "its").FAULTS
+    its_check = os.path.join(change, "tools/whole-way.py")
+    print("── the ways, by the check as it was", flush=True)
+    mode = SimpleNamespace(quick=False, full=full, errors=errors)
+    failures = list(try_all(change, None, mode, progress, fault_cache))
+    failures.extend((name, str(error), []) for name, error in errors.items())
+    failed = {name for name, _, _ in failures}
+    confirmed = set()
+    against += [f"{what}: {why}" for what, why, _ in failures]
+    def unchanged(name):
+        return (os.path.isfile(os.path.join(here, name))
+                and os.path.isfile(os.path.join(change, name)) and same(here, change, name))
+
+    helper = "tools/check_workers.py"
+    absent = all(not os.path.exists(os.path.join(root, helper)) for root in (here, change))
+    runner_same = unchanged("tools/stand-ins/gh") and (absent or unchanged(helper))
+    shared = None
+    original = Path(HERE, "whole-way.py")
+    repeat = None
+    share_probes = False
+    checker_changed = (inventory_unknown or not runner_same
+                       or original.stat().st_mode != Path(its_check).stat().st_mode)
+    if not checker_changed and original.read_bytes() != Path(its_check).read_bytes():
+        try:
+            repeat = changed_ways(original, its_check, WAYS, sharing=True)
+            share_probes = repeat is not None
+            if not share_probes:
+                # A changed input reader can invalidate mutation sharing without
+                # affecting which ordinary scenarios need another execution.
+                repeat = changed_ways(original, its_check, WAYS) or None
+        except Exception as error:
+            # Planning is optional. Do not lose independent failure reports
+            # or grant any cached credit when the planner itself failed.
+            diagnostics.append(f"repeat analysis failed: {error}")
+            progress = fault_cache = None
+        checker_changed = repeat != []
+    if checker_changed:
+        new = load(its_check, "new")
+        gone_callbacks = [name for mine, its in ((WAYS, new.WAYS), (ACTS, new.ACTS), (NAMES, new.NAMES))
+                for name in mine if name not in its]
+        if gone_callbacks:
+            against.append("the check tries less than before: " + ", ".join(gone_callbacks))
+        print("── the ways, by the changed check", flush=True)
+        if gone_callbacks or failed - {"files", *WAYS}:
+            repeat = None
+        if repeat:
+            print(f"Repeat {len(repeat)} of {len(WAYS)+1} ways: {', '.join(repeat)}", flush=True)
+        command = [sys.executable, its_check, "--standards", change]
+        for name in repeat or ():
+            command.extend(["--only", name])
+        expected = repeat or ["files", *new.WAYS]
+        # A selective pass supplies no new verdict on the omitted controls.
+        inherited = failed - set(expected)
+        confirmed.update(inherited)
+        failed = failed_controls(progress, "candidate checker", command, expected, confirmed, fault_cache)
+        if failed:
+            against.append("the changed check does not pass its own standards: " + ", ".join(sorted(failed)))
+        failed |= inherited
+    # A fault goes only with its script.
+    if gone := sorted(name for name in set(faults) - set(its_faults) if os.path.exists(
+            os.path.join(change, "templates/review/lib", faults[name][1]))):
+        diagnostics.append("faults are no longer looked for: " + ", ".join(gone))
+    # An unattributed failure leaves the entire batch unverified.
+    clean = {"files", *(new.WAYS if checker_changed else WAYS)}
+    # A removed original scenario is still a known failure. Report it
+    # without treating unrelated, retained controls as unverified.
+    if failed - clean - set(WAYS):
+        return diagnostics + against
+    clean -= failed
+    # Missing callbacks are already reported. Independent controls still count.
+    absent_ways = set(WAYS) - set(new.WAYS) if checker_changed else set()
+    # Even a fault-only edit must still catch the old mutation. An unchanged checker
+    # already tries identical mutations on the candidate below.
+    # Comparisons of probe inputs only justify omissions. Losing one
+    # requires both complete batches, without shared or cached verdicts.
+    full_batches = checker_changed
+    try:
+        if not full_batches:
+            same_shell = {way for way in SHELL_PROBES if (old := shell_inputs(here, way)) is not None
+                          and old == shell_inputs(change, way)}
+            old_text = reference_inputs(here, faults)
+            same_text = old_text is not None and old_text == reference_inputs(change, faults)
+        same_fixture = snapshot_key([here]) == snapshot_key([change])
+        same_tools = trusted_probe_tools(HERE, change)
+        # A proven non-executable edit counts as the same checker only for
+        # selecting jobs. Stored evidence still requires the exact source.
+        same_readers = same_tools or only_unit_tests_changed(here, change) or (share_probes and repeat == [] and
+                                      trusted_probe_tools(HERE, change, equivalent=Path(original.name)))
+        local_edit = (repeat and share_probes and not failed and not absent_ways
+                      and only_unit_tests_changed(here, change, scenario_file=original.relative_to(here)))
+        old_key = fault_key(here, its_check, faults) if fault_cache and same_tools else None
+        new_key = fault_key(change, its_check, its_faults)
+    except Exception as error:
+        diagnostics.append(f"probe inventory unverified: {error}")
+        full_batches = True
+        local_edit = False
+        same_fixture = False
+        old_key = new_key = None
+        progress = fault_cache = None
+        repeat = None
+    # A previous successful candidate often becomes the next base. Retain the
+    # earlier result only for that same fixture and pair of checker versions.
+    prior = faults if full_batches else {
+        key: fault for key, fault in faults.items()
+        if its_faults.get(key) != fault or not unchanged("templates/review/lib/" + fault[1])
+        or (fault[0] in SHELL_PROBES and fault[0] not in same_shell)
+        or (fault[0] in TEXT_PROBES and not same_text)
+        # Test the candidate project in full. An unchanged checker does not
+        # also owe a baseline project run solely because the project changed.
+        # Changed fault definitions and targets are handled above.
+        or (fault[0] not in SOURCE_PROBES and not same_readers and not same_fixture)}
+    # Both mutation batches use the candidate executable. For a proven
+    # local scenario edit, unchanged project scenarios still run on the
+    # candidate. Only drop their duplicate baseline when the project inputs
+    # agree. Full receipts above always include the original source bytes.
+    if local_edit:
+        prior = {key: fault for key, fault in prior.items()
+                 if fault[0] in SOURCE_PROBES or fault[0] in repeat
+                 or its_faults.get(key) != fault}
+    if absent_ways:
+        prior = {key: fault for key, fault in prior.items() if fault[0] not in absent_ways}
+        its_faults = {key: fault for key, fault in its_faults.items() if fault[0] not in absent_ways}
+    if failed:
+        # Source probes carry their own controls. An interrupted batch
+        # supplies none for projects. Recover only the controls needed to
+        # diagnose mutations, never the overall verdict or a known failure.
+        unavailable = failed
+        if checker_changed:
+            targets = {fault[0] for fault in its_faults.values()}
+            if same_fixture:
+                targets.update(fault[0] for fault in prior.values())
+            needed = (failed & targets) - confirmed - SHELL_PROBES - TEXT_PROBES
+            unavailable = set(confirmed)
+            for name in sorted(needed):
+                isolated = [sys.executable, its_check, "--standards", change, "--only", name]
+                if failed_controls(progress, "isolated control", isolated, [name], set(), fault_cache):
+                    unavailable.add(name)
+                else:
+                    clean.add(name)
+        if same_fixture:
+            prior = {key: fault for key, fault in prior.items() if fault[0] not in unavailable}
+        its_faults = {key: fault for key, fault in its_faults.items() if fault[0] not in unavailable}
+    # The same base can serve many independent PRs. Bind its exact subset
+    # to the entire fixture, fault definitions and both checker versions.
+    # A subset must never become evidence for the full set.
+    batch_key = None
+    if prior and old_key and fault_cache:
+        batch_key = hashlib.sha256(json.dumps(["base-faults", old_key, sorted(prior)]).encode()).hexdigest()
+    def published():
+        return batch_key and (verified_faults(fault_cache, old_key)
+                              or verified_faults(fault_cache, batch_key))
+
+    if published():
+        print("Previous fixture passed these fault probes with this checker", flush=True)
+        prior = {}
+    if not full_batches or (repeat and share_probes
+                               and getattr(new, "SHELL_PROBES", None) == SHELL_PROBES
+                               and new.TEXT_PROBES == TEXT_PROBES):
+        shared = set()
+    separate = set(repeat or ())
+    # A partial plan touching source readers already verifies their
+    # input contract. Both batches use the candidate reader. prove compares
+    # pristine inputs and the mutated target before sharing a result.
+    if shared is not None:
+        separate.difference_update(SOURCE_PROBES)
+        # Only paired probes can share a result. When the target is identical
+        # but the trees differ, the mutation cannot remove that difference.
+        paired = {(way, script) for way, script, *_ in prior.values()} & {
+            (way, script) for way, script, *_ in its_faults.values()}
+        reusable = {way for way, script in paired if way not in SHELL_PROBES | TEXT_PROBES
+                    and (same_fixture or not unchanged("templates/review/lib/" + script))}
+        separate.update(way for way, *_ in (*prior.values(), *its_faults.values())
+                        if way not in SHELL_PROBES | TEXT_PROBES and way not in reusable)
+    def probes(root, batch, phase, controls, reason):
+        errors = {}
+        try:
+            missed = prove(root, batch, its_check, progress, phase, shared, separate, controls,
+                           fault_cache, errors, faults)
+        except Exception as error:
+            errors.setdefault("batch", error)
+        else:
+            against.extend(f"{reason}: {name}" for name in missed)
+        for name, error in errors.items():
+            mode.errors.setdefault(phase, error)
+            against.append(f"{phase}: {name}: {error}")
+
+    # Different candidates can share exactly the same base probes. Keep all
+    # candidate work independent. A lock alone never supplies a passing result.
+    def candidate():
+        announce("── the faults put back into the changed standards")
+        probes(change, its_faults, "candidate faults", clean, "a fault is not seen")
+    deferred = (prior and batch_key and progress
+                and check_workers()["run_during_base_check"](fault_cache, batch_key, progress,
+                                                              candidate, published))
+    # Publication may have raced acquisition of the base claim.
+    if prior and published():
+        prior = {}
+    if prior:
+        announce("── the faults of before, by the changed check")
+        probes(here, prior, "base faults", clean if same_fixture else (), "the changed check does not see")
+    if not deferred:
+        candidate()
+    if not diagnostics and not against and fault_cache and progress:
+        # Only stack.py publishes this staged receipt after the clean-tree check.
+        if inputs != snapshot_key([here, change]) or new_key != fault_key(change, its_check, its_faults):
+            against.append("candidate changed during fault checks")
+        else:
+            if prior and batch_key:
+                (progress.parent / "base-faults").write_text(batch_key)
+            (progress.parent / "candidate-faults").write_text(new_key)
+            (progress.parent / "verified-inputs").write_text(inputs)
+    return diagnostics + against

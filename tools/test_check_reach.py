@@ -70,6 +70,21 @@ class SiblingResults(unittest.TestCase):
             (b / "tools/worker.py").write_text("changed")
             self.assertFalse(check(a, b))
 
+    def test_controller_content_only_affects_the_comparison_not_worker_inputs(self):
+        check = ways["only_unit_tests_changed"]
+        with tempfile.TemporaryDirectory() as work:
+            a, b = Path(work) / "old", Path(work) / "new"
+            for root in (a, b):
+                (root / "tools").mkdir(parents=True)
+                (root / "tools/integration_gate.py").write_text(root.name)
+            self.assertTrue(check(a, b))
+            self.assertNotEqual(ways["snapshot_key"]([a]), ways["snapshot_key"]([b]))
+            controller = b / "tools/integration_gate.py"
+            controller.unlink()
+            self.assertFalse(check(a, b))
+            controller.symlink_to(a / "tools/integration_gate.py")
+            self.assertFalse(check(a, b))
+
     def test_ignored_subdirectory_cannot_hide_a_link_in_probe_tools(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
@@ -3456,6 +3471,28 @@ class ProofInputs(unittest.TestCase):
         self.assertIsNone(Repeat().plan(altered, altered + '\n# changed\n'))
 
 class MixedReaderPlan(unittest.TestCase):
+    def test_next_comparison_uses_the_installed_driver_and_reports_worker_failures(self):
+        from shutil import copytree, ignore_patterns
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp, "installed")
+            copytree(CHECK.parents[1], root, symlinks=True, ignore=ignore_patterns(".git", "__pycache__"))
+            installed = runpy.run_path(str(root / "tools/whole-way.py"))
+            gate = installed["gate"]
+            batches = []
+            def record(tree, faults, *args):
+                batches.append((Path(tree), set(faults)))
+                return []
+            with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=record):
+                self.assertEqual(gate(str(root)), [])
+                expected = runpy.run_path(str(root / "tools/faults.py"))["FAULTS"]
+                self.assertTrue(expected)
+                self.assertEqual(batches, [(root, set(expected))])
+                with patch.dict(gate.__globals__, try_all=lambda *_: [("sample", "red", [])]):
+                    self.assertIn("sample: red", gate(str(root)))
+                (root / "tools/integration_gate.py").write_text("raise RuntimeError('broken driver')")
+                with self.assertRaisesRegex(RuntimeError, "broken driver"):
+                    gate(str(root))
+
     def test_test_only_edit_preserves_candidate_and_skips_duplicate_project_batch(self):
         from shutil import copytree, ignore_patterns
         gate = ways["gate"]
@@ -3468,15 +3505,16 @@ class MixedReaderPlan(unittest.TestCase):
                 return []
             with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=record,
                             run_candidate=lambda *a, **k: 0):
-                for name in ("test_check_reach.py", "check_workers.py"):
+                for name in ("integration_gate.py", "test_check_reach.py", "check_workers.py"):
                     with (root / "tools" / name).open("a") as out:
-                        out.write("\n# another test or helper edit\n")
+                        out.write("\nraise RuntimeError('candidate controlled the gate')\n" if name == "integration_gate.py"
+                                  else "\n# another test or helper edit\n")
                     calls.clear()
                     self.assertFalse(gate(str(root)))
                     faults = runpy.run_path(str(root / "tools/faults.py"))["FAULTS"]
                     self.assertTrue(faults)
                     self.assertEqual(calls[-1], (root, set(faults)))
-                    self.assertEqual(len(calls), 1 if name == "test_check_reach.py" else 2)
+                    self.assertEqual(len(calls), 2 if name == "check_workers.py" else 1)
 
 
     def test_text_presence_does_not_hide_shell_content(self):
