@@ -1974,9 +1974,10 @@ if __name__ == "__main__": main()
                     controls.append(command)
                     return int(reject and str(base) in command)
                 history = Path(work, "this-comparison")
-                def scoped(progress, phase, command, names, confirmed, directory):
+                def scoped(progress, phase, command, names, confirmed, directory, allow_subset=True):
                     self.assertEqual(directory, history)
-                    return ways["failed_controls"](progress, phase, command, names, confirmed, directory)
+                    return ways["failed_controls"](progress, phase, command, names, confirmed, directory,
+                                                   allow_subset)
                 with patch.dict(gate.__globals__, failed_controls=scoped, HERE=str(base / "tools"), try_all=lambda *_: [],
                                 prove=count, run_candidate=candidate_control):
                     self.assertEqual(bool(gate(str(candidate), history=history)), reject)
