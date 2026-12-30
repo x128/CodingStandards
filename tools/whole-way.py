@@ -1307,16 +1307,22 @@ def fault_key(root, checker, faults):
     return snapshot_key([root, HERE, Path(checker).parent], json.dumps(faults, sort_keys=True))
 
 
-def trusted_probe_tools(base_tools, candidate, *, equivalent=None):
+def trusted_probe_tools(base_tools, candidate, *, equivalent=None, ignore_units=False):
     """A different reader could consult files outside its own tools directory."""
     tools = Path(candidate) / "tools"
+    omitted = set()
     for root in (Path(base_tools), tools):
         if not root.is_dir() or root.is_symlink():
             return False
         for parent, directories, files in checked_walk(root):
             if any((Path(parent) / name).is_symlink() for name in directories + files):
                 return False
-    return snapshot_key([tools], equivalent=equivalent) == snapshot_key([base_tools], equivalent=equivalent)
+            if ignore_units and Path(parent) == root:
+                omitted.update(Path(name) for name in files
+                               if re.fullmatch(r"test_[a-zA-Z0-9_]+[.]py", name)
+                               and (root / name).is_file())
+    return snapshot_key([tools], equivalent=equivalent, ignore_content=omitted) == snapshot_key(
+        [base_tools], equivalent=equivalent, ignore_content=omitted)
 
 
 def only_unit_tests_changed(base, candidate, *, scenario_file=None):

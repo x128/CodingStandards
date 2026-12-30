@@ -203,6 +203,29 @@ class SiblingResults(unittest.TestCase):
             controller.symlink_to(a / "tools/integration_gate.py")
             self.assertFalse(check(a, b))
 
+    def test_project_and_existing_unit_edits_keep_only_reader_identity(self):
+        same = ways["trusted_probe_tools"]
+        with tempfile.TemporaryDirectory() as work:
+            a, b = Path(work, "base"), Path(work, "candidate")
+            for root in (a, b):
+                (root / "tools").mkdir(parents=True)
+                (root / "project").write_text(root.name)
+                (root / "tools/test_widget.py").write_text(root.name)
+            self.assertFalse(same(a / "tools", b))
+            self.assertFalse(ways["only_unit_tests_changed"](a, b))
+            self.assertTrue(same(a / "tools", b, ignore_units=True))
+            for name in ("test_new.py", "runner.py", "test_widget.py.bak"):
+                extra = b / "tools" / name
+                extra.write_text("new")
+                self.assertFalse(same(a / "tools", b, ignore_units=True))
+                extra.unlink()
+            path = b / "tools/test_widget.py"
+            path.chmod(path.stat().st_mode ^ 0o100)
+            self.assertFalse(same(a / "tools", b, ignore_units=True))
+            path.unlink()
+            path.symlink_to(a / "tools/test_widget.py")
+            self.assertFalse(same(a / "tools", b, ignore_units=True))
+
     def test_ignored_subdirectory_cannot_hide_a_link_in_probe_tools(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
@@ -1973,6 +1996,14 @@ if __name__ == "__main__": main()
             faults = runpy.run_path(str(CHECK.with_name("faults.py")))["FAULTS"]
             projects = {k for k, f in faults.items() if f[0] not in ways["SOURCE_PROBES"]}
             self.assertTrue(projects)
+            template = next((candidate / "templates/agents").glob("*.md"))
+            module = candidate / "tools/test_stack_chain.py"
+            original = template.read_bytes(), module.read_bytes()
+            template.write_bytes(original[0] + b"\nChanged template.\n")
+            module.write_bytes(original[1] + b"\n# New assertion\n")
+            self.assertFalse(compare())
+            template.write_bytes(original[0])
+            module.write_bytes(original[1])
             checker = candidate / "tools/whole-way.py"
             checker.write_text(SOURCE + "\n# wording only\n")
             (candidate / "README.md").write_text("new documentation")

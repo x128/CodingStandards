@@ -141,8 +141,12 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
         same_tools = trusted_probe_tools(HERE, change)
         # A proven non-executable edit counts as the same checker only for
         # selecting jobs. Stored evidence still requires the exact source.
-        same_readers = same_tools or only_unit_tests_changed(here, change) or (share_probes and repeat == [] and
-                                      trusted_probe_tools(HERE, change, equivalent=Path(original.name)))
+        # A project edit can accompany an unrelated unit test. Compare
+        # only the actual readers here. Never use this for saved evidence.
+        same_readers = (same_tools or only_unit_tests_changed(here, change)
+                        or trusted_probe_tools(HERE, change, ignore_units=True)
+                        or (share_probes and repeat == [] and
+                            trusted_probe_tools(HERE, change, equivalent=Path(original.name))))
         local_edit = (repeat and share_probes and not failed and not absent_ways
                       and only_unit_tests_changed(here, change, scenario_file=original.relative_to(here)))
         old_key = fault_key(here, its_check, faults) if fault_cache and same_tools else None
