@@ -922,11 +922,19 @@ SHELL_PROBES = TEXT_PROBES = WITH_EVERY_FILE = set()
 def goes(step, result): assert result[0] == 0
 ACTIVE = True
 ENABLED = True
+class Policy:
+    enabled = True
+class Settings(Policy):
+    @staticmethod
+    def required(): return True
+Settings.required.enabled = True
+POLICY = {{"enabled": True, "other": 1}}
 def needed(): return True
 def scenario(world, *, active=ACTIVE):
     done = subprocess.run([{str(step)!r}])
     goes("the step", (done.returncode, ""))
-    if active and ENABLED and needed() and any([True]):
+    if (Settings.required.enabled and POLICY["enabled"] is True and next(iter(POLICY)) == "enabled"
+            and active and Settings.enabled and Settings.required() and ENABLED and needed() and any([True])):
         goes("the second check", (done.returncode, ""))
 WAYS = {{"sample": scenario}}
 def halved(): return []
@@ -936,6 +944,12 @@ if __name__ == "__main__": main()
             Path(tmp, "whole-way.py").write_text(source)
             for version, expected in (
                 (source, 0),
+                (source.replace("required.enabled = True", "required.enabled = False"), 1),
+                (source.replace('"enabled": True', '"enabled": 1'), 1),
+                (source.replace('"enabled": True, "other": 1', '"other": 1, "enabled": True'), 1),
+                (source.replace("enabled = True", "enabled = False"), 1),
+                (source.replace("def required(): return True", "def required(): return False"), 1),
+                (source.replace("def scenario", "Settings.enabled = False\ndef scenario"), 1),
                 (source.replace("return True", "return False"), 1),
                 (source.replace("ACTIVE = True", "ACTIVE = True\nany = lambda items: False"), 1),
                 (source.replace("(None)", "(None, active=True)"), 0),
