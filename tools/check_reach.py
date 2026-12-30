@@ -819,7 +819,37 @@ def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
 
     known = {stmt for name in scenarios if name in left and name in base
              and ast.dump(left[name]) == ast.dump(base[name]) for stmt in interactions(left[name])}
+    def local_inspection(stmt):
+        if not isinstance(stmt, ast.Expr) or not isinstance(stmt.value, ast.Call):
+            return False
+        call = stmt.value
+        if (call.keywords or not isinstance(call.func, ast.Attribute)
+                or getattr(call.func.value, "id", None) != "world"
+                or not all(isinstance(a, ast.Constant) and isinstance(a.value, str) for a in call.args)):
+            return False
+        words = tuple(a.value for a in call.args)
+        if call.func.attr == "shell" and len(words) == 1 and words[0].startswith("git "):
+            words = tuple(words[0].split(" "))
+        elif call.func.attr == "git":
+            words = ("git", *words)
+        else:
+            return False
+        return words in {("git", "ls-files"), ("git", "rev-parse", "HEAD"),
+                         ("git", "status", "--porcelain")}
+
+    def without_inspections(fn):
+        stripped = copy.copy(fn)
+        stripped.body = [line for line in fn.body if not local_inspection(line)]
+        return ast.dump(stripped)
+
     for key in effects:
+        if (key in scenarios and key in left and key in right and key in base
+                and ast.dump(left[key]) == ast.dump(base[key])
+                and without_inspections(left[key]) == without_inspections(right[key])
+                and len(left[key].body) < len(right[key].body)
+                and any(isinstance(c, ast.ClassDef) and c.name == "World"
+                        and ast.dump(c) == ast.dump(base["World"]) for c in common)):
+            continue
         if key in additions.values():
             if set(interactions(right[key])) - known:
                 return None

@@ -40,6 +40,24 @@ def label_change(before, after, name):
     return found
 
 
+def added_assertions(left, right):
+    """Only insert straight-line checks. Keep every original line in order."""
+    pending = iter(left)
+    expected = next(pending, None)
+    names = []
+    for line in right:
+        if line == expected:
+            expected = next(pending, None)
+            continue
+        if re.fullmatch(r' *mkdir -p [a-zA-Z0-9_-]+', line):
+            continue
+        match = re.fullmatch(r' *holds "([^"$`\\]+)" test (-[defsr] )?"?([a-zA-Z0-9_./$-]+)"?( = [a-zA-Z0-9_.-]+)?', line)
+        if not match or line.count('"') not in (2, 4):
+            return []
+        names.append(match[1])
+    return names if expected is None else []
+
+
 def revised_groups(old, new):
     """Recognize literal fixture changes without permitting a different command."""
     if old.keys() != new.keys():
@@ -51,6 +69,12 @@ def revised_groups(old, new):
         if body == new[group]:
             continue
         left, right = body.split("\n"), new[group].split("\n")
+        if len(left) < len(right):
+            names = added_assertions(left, right)
+            if not names:
+                return {}
+            result[group] = names
+            continue
         if len(left) != len(right):
             return {}
         names = []
@@ -87,12 +111,17 @@ def verified_revision(here, change, load, workers):
         groups = load(runner, "original_groups")
     finally:
         sys.path[:] = path
-    prefix, old = groups.pieces()
-    groups.ROOT = Path(change).resolve()
-    launcher, new = groups.pieces()
+    try:
+        prefix, old = groups.pieces()
+        groups.ROOT = Path(change).resolve()
+        launcher, new = groups.pieces()
+    except ValueError:
+        # A partial or malformed suite cannot prove a revision.
+        return False
     if prefix != launcher or any(old[key] != new[key] for key in ("fixtures", "finish")):
         return False
-    revised = revised_groups(groups.sections(old), groups.sections(new))
+    previous, current = groups.sections(old), groups.sections(new)
+    revised = revised_groups(previous, current)
     if not revised:
         return False
     observed = {}
@@ -115,10 +144,15 @@ def verified_revision(here, change, load, workers):
                 # Changing one fixture can disable other checks behind a
                 # conditional. Preserve their order and multiplicity as well.
                 rows = [row for row in run.stdout.splitlines() if row.startswith("ok    ")]
-                if rows != observed.setdefault(group, rows):
+                if run.returncode or (work / "finished").read_bytes() != b"passed\n":
                     return False
-                if (run.returncode or not completed_assertions(names, run.stdout)
-                        or (work / "finished").read_bytes() != b"passed\n"):
+                added = len(previous[group].split("\n")) < len(current[group].split("\n"))
+                if not added or root == change:
+                    if not completed_assertions(names, run.stdout):
+                        return False
+                    if added:
+                        rows = [row for row in rows if row not in {"ok    " + name for name in names}]
+                if rows != observed.setdefault(group, rows):
                     return False
     return True
 
@@ -135,7 +169,7 @@ def run_gate(change, result, progress, fault_cache, full, history, failures, dia
         before, after = cases_of(here), cases_of(change)
         silent = sorted({case for case in lost_cases(before, after)
                          if not (says_why(result, case) and label_change(before, after, case))})
-        if (silent and all(says_why(result, case) for case in silent)
+        if (silent and "multiline shell source" not in silent
                 and verified_revision(here, change, load, check_workers)):
             silent = []
         if "multiline shell source" in silent:
