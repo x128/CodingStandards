@@ -154,7 +154,7 @@ def passed(record, key):
     return not record.is_symlink() and record.is_file() and record.read_bytes() == key.encode()
 
 
-def outstanding(order, cache, environment):
+def outstanding(order, cache, environment, *, completed=None):
     """The launcher still runs even when all of its groups already passed."""
     # Do not pay for a dry run on a cold cache or a single job.
     try:
@@ -167,6 +167,7 @@ def outstanding(order, cache, environment):
         if set(keys) != set(order):
             return order
         pending = []
+        verified = set()
         for name in order:
             if STOP.is_set():
                 return order
@@ -183,6 +184,10 @@ def outstanding(order, cache, environment):
                     continue
                 if not passed(record, key):
                     pending.append(name)
+                else:
+                    verified.add(name)
+        if completed is not None:
+            completed.update(verified)
         return pending
     except Exception:
         # The normal path records individual preparation errors and runs siblings.
@@ -234,7 +239,7 @@ def remember_time(cache, group, seconds):
         print(f"Timing unavailable for {group}: {error}", file=sys.stderr)
 
 
-def run_groups(order, workers, parent, cache, environment, acquire):
+def run_groups(order, workers, parent, cache, environment, acquire, *, completed=None):
     """Return busy jobs to the queue without occupying a worker or copying inputs again."""
     ready = dict.fromkeys(order)
     guard = threading.Lock()
@@ -265,6 +270,9 @@ def run_groups(order, workers, parent, cache, environment, acquire):
                 with guard:
                     ready[group] = result
             else:
+                if result and completed is not None:
+                    with guard:
+                        completed.add(group)
                 passed = passed and result
                 tried.clear()
         return False
@@ -372,13 +380,20 @@ def main():
         print("FAIL  schedule must include each declared group exactly once", file=sys.stderr)
         return 1
     workers = runpy.run_path(str(ROOT / "tools/check_workers.py"))
-    pending = (outstanding(order, cache, group_environment)
+    # Account for every declared group independently of which subset
+    # the planner sends to the pool. Only verified hits or successes count.
+    completed = set()
+    pending = (outstanding(order, cache, group_environment, completed=completed)
                if os.getenv("SELFTEST_STACK") == "1" else order)
     if STOP.is_set():
         return 1
-    if pending and not run_groups(pending, workers["capacity"](), parent, cache, group_environment, workers["worker"]):
+    if pending and not run_groups(pending, workers["capacity"](), parent, cache, group_environment,
+                                  workers["worker"], completed=completed):
         return 1
     if STOP.is_set():
+        return 1
+    if completed != expected:
+        print("FAIL  incomplete group results:", sorted(expected ^ completed), file=sys.stderr)
         return 1
     if target:
         path = Path(target)

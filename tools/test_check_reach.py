@@ -1397,16 +1397,98 @@ if __name__ == "__main__": main()
             self.assertIsNone(progress)
             calls.append(phase)
             return [phase + " failure"]
-        for reader in ("shell_inputs", "reference_inputs", "snapshot_key", "fault_key"):
+        def unreadable_target(base, candidate, name):
+            if name.startswith("templates/review/lib/"):
+                return unavailable()
+            return True
+
+        for reader in ("same", "target", "shell_inputs", "reference_inputs", "snapshot_key", "fault_key"):
+            replacement = {"same": unreadable_target} if reader == "target" else {reader: unavailable}
             calls = []
             with self.subTest(reader=reader), patch.dict(
-                    gate.__globals__, **{reader: unavailable}, cases_of=lambda *_: {},
+                    gate.__globals__, **replacement, cases_of=lambda *_: {},
                     try_all=lambda *args: [], failed_controls=lambda *args: set(),
                     prove=probes, asks_of_user=lambda _: 0):
                 failures = gate(root)
                 self.assertEqual(calls, ["base faults", "candidate faults"])
                 self.assertIn("inventory unavailable", failures[0])
                 self.assertEqual(sum("faults failure" in reason for reason in failures), 2)
+
+    def test_changed_fault_cannot_skip_both_batches_on_read_error(self):
+        import shutil
+        from types import SimpleNamespace
+        gate = ways["gate"]
+        with tempfile.TemporaryDirectory() as tmp:
+            candidate = Path(tmp, "candidate")
+            shutil.copytree(CHECK.parents[1], candidate, symlinks=True,
+                            ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            (candidate / "README.md").write_text("new documentation")
+            original = ways["load"]
+            seen = []
+            def load(path, label):
+                module = original(path, label)
+                if label in ("mine", "its"):
+                    key, fault = next((k, f) for k, f in module.FAULTS.items()
+                                      if f[0] not in ways["SOURCE_PROBES"])
+                    return SimpleNamespace(FAULTS={key + label: fault})
+                return module
+            def same(base, change, name):
+                if name.startswith("templates/review/lib/"):
+                    raise OSError("target unreadable")
+                return True
+            def probes(root, batch, checker, progress, phase, shared, *args):
+                self.assertIsNone(shared)
+                self.assertTrue(batch)
+                seen.append(phase)
+                return [phase + " failure"]
+            with patch.dict(gate.__globals__, load=load, same=same, try_all=lambda *_: [],
+                            failed_controls=lambda *args: set(), prove=probes):
+                failures = gate(str(candidate))
+            self.assertEqual(seen, ["base faults", "candidate faults"])
+            self.assertTrue(any("target unreadable" in message for message in failures))
+            self.assertEqual(sum("faults failure" in message for message in failures), 2)
+
+    def test_invalid_fault_inventory_cannot_approve_a_change(self):
+        from types import SimpleNamespace
+        gate = ways["gate"]
+        original = ways["load"]
+        seen = []
+        def load(path, label):
+            return SimpleNamespace(FAULTS=None) if label == "its" else original(path, label)
+        def probes(root, batch, checker, progress, phase, shared, *args):
+            seen.append(phase)
+            return []
+        with patch.dict(gate.__globals__, load=load, try_all=lambda *_: [], prove=probes):
+            failures = gate(str(CHECK.parents[1]))
+        self.assertEqual(seen, ["base faults"])
+        self.assertTrue(any("candidate inventory unavailable" in msg for msg in failures), failures)
+
+    def test_inventory_load_failures_keep_independent_results(self):
+        gate = ways["gate"]
+        original = ways["load"]
+        for missing in ({"mine"}, {"its"}, {"mine", "its"}):
+            with self.subTest(missing=missing):
+                seen = []
+                def load(path, label):
+                    if label in missing:
+                        raise OSError("unreadable " + label)
+                    return original(path, label)
+                def scenarios(*args):
+                    seen.append("scenarios")
+                    return []
+                def probes(root, batch, checker, progress, phase, shared, *args):
+                    seen.append(phase if batch else "empty")
+                    return [phase + " failure"]
+                with patch.dict(gate.__globals__, load=load, try_all=scenarios,
+                                failed_controls=lambda *args: set(), prove=probes):
+                    failures = gate(str(CHECK.parents[1]))
+                expected = ["scenarios"]
+                for label, phase in (("mine", "base faults"), ("its", "candidate faults")):
+                    evidence = "unreadable " + label if label in missing else phase + " failure"
+                    self.assertTrue(any(evidence in msg for msg in failures), failures)
+                    if label not in missing:
+                        expected.append(phase)
+                self.assertEqual(seen, expected)
 
     def test_link_change_cannot_claim_cached_pass(self):
         import shutil
@@ -2096,7 +2178,8 @@ if __name__ == "__main__": main()
                 calls.clear()
                 with patch.dict(gate.__globals__, HERE=str(base / "tools"),
                                 try_all=lambda *_: [], prove=count,
-                                run_candidate=lambda *a, **k: self.fail("unexpected new scenario")):
+                                run_candidate=lambda *a, **k: (0 if (candidate / "templates/helper").is_symlink()
+                                                             else self.fail("unexpected new scenario"))):
                     self.assertFalse(gate(str(candidate)))
                 self.assertEqual(calls[candidate], set(faults))
                 return calls.get(base, set()) & projects
@@ -2135,11 +2218,18 @@ if __name__ == "__main__": main()
             template.write_bytes(original[0])
             module.write_bytes(original[1])
             checker = candidate / "tools/whole-way.py"
-            checker.write_text(SOURCE + "\n# wording only\n")
+            driver = candidate / "tools/integration_gate.py"
+            driver.write_bytes(driver.read_bytes() + b"\n# driver documentation\n")
+            self.assertFalse(compare())
             (candidate / "README.md").write_text("new documentation")
+            self.assertFalse(compare())
+            checker.write_text(SOURCE + "\n# wording only\n")
             self.assertFalse(compare())
             self.assertNotEqual(ways["snapshot_key"]([base / "tools"]),
                                 ways["snapshot_key"]([candidate / "tools"]))
+            unit = candidate / "tools/test_stack_chain.py"
+            unit.write_bytes(unit.read_bytes() + b"\n# unit wording only\n")
+            self.assertFalse(compare())
             updater = candidate / "update.sh"
             updater.write_bytes(updater.read_bytes() + b"\nexit 1\n")
             self.assertEqual(compare(), projects)
@@ -2977,8 +3067,13 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
                                   ('result = attempt(group,', 'result = True if group == order[0] else attempt(group,'),
                                   ('passed = passed and result', 'passed = True'),
                                   ('if STOP.is_set() or result.returncode or', 'if False and result.returncode or'),
-                                  ('def outstanding(order, cache, environment):',
-                                   'def outstanding(order, cache, environment):\n    return order[1:]'),
+                                  ('        return pending', '        return []'),
+                                  ('        return pending', '        return pending[:1] if len(pending) < len(order) else pending'),
+                                  ('        return pending', '        return [] if len(pending) == 1 else pending'),
+                                  ('        return pending', '        return [] if os.getenv("SELFTEST_PASS") and len(pending) == 1 else pending'),
+                                  ('        return pending', '        return [] if pending == ["review-harness"] else pending'),
+                                  ('def outstanding(order, cache, environment, *, completed=None):',
+                                   'def outstanding(order, cache, environment, *, completed=None):\n    return order[1:]'),
                                   ('def attempt(group, parent, cache, environment, key, acquire):',
                                    'def attempt(group, parent, cache, environment, key, acquire):\n    return True')):
                 with self.subTest(edit=after):
