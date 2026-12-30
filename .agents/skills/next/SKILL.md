@@ -18,40 +18,39 @@ hooks:
 
 # Next Skill
 
-Deliver one task per agent. Build, run fast tests, test new behaviour end to end and review once.
-Check a review fix with its own test only. Merge ready tasks separately. Run full regression and
-`/qa` together once after the last merge, even for one task. File defects as new work. A fault in
-the standards goes to `/reflect` while product work continues. Change shared standards or delegate
-that work only when asked.
+One task per agent. Build, run fast tests, exercise new behaviour end to end and review once. Test
+each review fix alone. Merge ready tasks separately. After the last merge, even for one task, run
+full regression and `/qa` together once. File defects separately. Send standards faults to
+`/reflect` while product work continues. Edit standards or delegate that work only on request.
 
 ## Instructions
 
 ### Setup: `--init`
 
-In Codex, unless a client was chosen, export `EVAL_PROVIDER=codex` for setup and the loop. Run
-`CodingStandards/templates/review/lib/setup-check.sh` before work. Complete printed steps, including
-any required GitHub repository, then run the task. Reuse project answers including Git permissions.
-Consumer setup grants no CodingStandards rights.
+In Codex default to `export EVAL_PROVIDER=codex` for setup and work unless a client was chosen. Run
+`CodingStandards/templates/review/lib/setup-check.sh`. Follow its steps including required GitHub
+setup, then run the task. Reuse project answers and Git permissions. Consumer setup grants no
+CodingStandards rights.
 
 ### The loop
 
-Answer questions and do typo fixes, renames and explicit "skip the review" requests directly without
-offering the loop again. Commit work already done at the user's request under "Who writes to git"
-without creating a task. Run every other task, tracked or stated, through the loop. Run independent
-tasks concurrently in separate working copies. Share builds only for identical build inputs. A
-common build never makes one task depend on another. Keep each task's checks and review.
+Handle questions, typos, renames and explicit review skips directly. Commit finished work on request
+under "Who writes to git" without a new task. Run all other tasks through the loop. Run independent
+tasks concurrently in separate copies. With branch rights run `batch.sh copy <new-branch>` from
+base. Integrate a published dependency there before work. Put builds, caches and temporary
+recordings in `REVIEW_OUTPUTS` per `gates.sh`, evidence elsewhere. Only identical inputs may share a
+build. Keep checks and review per task, without adding dependencies.
 
 #### Who does what
 
-Give each role the full requirements chain (requirements.md). For `EVAL_PROVIDER` use the role in
-`.claude/agents.conf` (Claude by default) or `CODEX_<role>` (Codex, CLI default if absent). Only on
-confirmed quota exhaustion, retry the unfinished step in a fresh authorized `EVAL_FALLBACK` session.
-Without a reserve save progress and name an authorized client for `EVAL_PROVIDER`. Record each
-step's client. Orchestrate agents and scripts, decide the rest. Develop or delegate to `EXECUTOR`.
-The developer reads the stack checklists and changes requirements, code and tests in scope. Use
-separate sessions for review and `/qa`. The reviewer reads the stack standards and code for defects,
-changes and runs nothing. `review.sh` starts review and triage. Only accepted findings reach the
-developer. QA reads the cases and checks the built product as a user.
+Give each role the requirements chain (requirements.md). Use its `.claude/agents.conf` entry for
+Claude (default), `CODEX_<role>` for Codex (CLI default). Log each step's client. Only on confirmed
+quota exhaustion retry unfinished work in a fresh authorized `EVAL_FALLBACK` session. Without one
+save progress and name an authorized `EVAL_PROVIDER`. Orchestrate scripts and agents, decide the
+rest. Develop or delegate to `EXECUTOR`. Read stack checklists before changing requirements, code
+and tests. Use fresh sessions for review and `/qa`. `review.sh` starts review and triage. Reviewers
+read stack standards and code for defects, edit and run nothing. Send only accepted findings to the
+developer. QA reads cases and exercises the build as a user.
 
 #### The steps
 
@@ -118,11 +117,12 @@ Use scripts in `CodingStandards/templates/review/lib/`.
    and results. File each defect with evidence as a new task for the next batch. Keep merged work
    closed. Resume interrupted checks from the recorded results.
 10. **Report** work, autotests, review, QA («автотесты», «ревью», «проверка»), checks pending and
-    what needs them, and the version from `review.sh`. Write one line into
-    `.review/decisions/tasks.jsonl` (its example is in `templates/review/project/decisions/`) and
-    after batch QA delete recordings, copies and builds under `.review/runs`. At `ADVANCE=ask` wait
-    for their acceptance; at `auto` go on, unless the task touched `RISK_PATHS`, its category is not
-    in `ADVANCE_CATEGORIES`, or a question waits on it.
+    why they remain and what needs them, and the version from `review.sh`. Write one line into
+    `.review/decisions/tasks.jsonl` (example in `templates/review/project/decisions/`). After
+    recording batch QA run `batch.sh tidy <finished-branch>...` on the merged base only for idle
+    copies with evidence saved. Report sizes. Clear spent builds and recordings in `.review/runs`.
+    At `ADVANCE=ask` wait for acceptance. At `auto` go on unless the task touched `RISK_PATHS`, a
+    question waits on it or its category is not in `ADVANCE_CATEGORIES`.
 
 `LANDING` in `.review/land.conf` cannot exceed “Who writes to git” in `AGENTS.md`. Below `pr`, skip
 PR steps, run steps 4 and 5 before commit, pass `--run <run>` to `land.sh` and check the batch after
@@ -183,80 +183,80 @@ each answer in `<run>/escalations-answered.json` and a line in
 
 ### What goes to the user
 
-Report only at completion. Handle every stop yourself (`The loop goes on: …`) except
-`For the user, <why>: <action>`. With or without a script, involve the user only for:
+Report at completion. Handle `The loop goes on: …` yourself. Escalate only
+`For the user, <why>: <action>` or these cases, even without scripts:
 
-- **Product decisions** with visibly different reasonable outcomes when requirements, exit criteria
-  and `qa/test-cases.md` are silent or conflict. If only one answer makes sense, use it, document it
-  where it belongs and report it. Elements required by a licence or store always admit multiple
-  choices of appearance and placement. Fix deviations from written behaviour or file a task (step
-  7).
-- **Wider scope or irreversible actions**, including files extending scope, unplanned libraries or
-  merging without an owed legacy check (step 7). Recommend checks for the main goal. If a test can
-  catch the defect, write it. Never ask to merge without proof of repair.
-- **Actions only the user can or may take**. State the required action once, without asking. These
-  include merging at `pr`, moving the checkout below full cycle, reopening a human-closed PR, access
-  to their machine or accounts and post-setup `land.conf` edits. Below full cycle they resolve base
-  conflicts. At full cycle merge the base in yourself.
-- **Human PR feedback** answered `not-a-problem` or `other-task`, and human requests for changes.
+- **Product decisions** only if reasonable visible outcomes differ and requirements, exit criteria
+  and `qa/test-cases.md` conflict or are silent. Apply, document and report the sole sensible
+  choice. Licence and store mandates leave appearance and placement open. Fix deviations or file
+  them (7).
+- **Wider scope or irreversible actions**, including extra files, unplanned libraries and merging
+  without an owed legacy check (7). Recommend checks for the goal. Automate detectable defects.
+  Never ask to merge an unproven repair.
+- **Owner-only actions**. State once, without asking. Examples include merging at `pr`, moving the
+  checkout or resolving base conflicts below full cycle, reopening a human-closed PR, private access
+  and post-setup `land.conf` edits. At full cycle merge base yourself.
+- **Human PR feedback** answered `not-a-problem` or `other-task`, and human change requests.
 - **Finished tasks** at `ADVANCE=ask`.
 
-If the first line of `autotests.sh` says standards lag origin, continue. Mention it once in the task
-report. Only on user request run `CodingStandards/update.sh` and report follow-ups. Describe
-settings by effect alone, e.g. “the agent merges a finished task once its checks pass”.
+If `autotests.sh` first reports outdated standards, continue and mention once at completion. Only on
+user request run `CodingStandards/update.sh` and report follow-ups. Describe settings by effect
+alone, e.g. “the agent merges a finished task once its checks pass”.
 
-Ask once. Give two or more concrete actions, then why the user decides (what is unspecified, where
-you looked, cost, repetition), what you did, what waits and what continues. Continue all independent
-steps and tasks. Later mention the pending question in one line. Counts, repeat failures and red
-checks alone never justify asking.
+Ask once with concrete options, why the user decides (gap, sources, cost, repetitions), work done,
+pending and continuing. Continue independent work. Later give one-line reminders. Counts, retries
+and red checks alone never justify asking.
 
-Never ask about implementation, post-merge cleanup, tool prompts or an agent's miss, even if a
-script names the user. For a miss, another agent must independently confirm that this task's own
-work contradicts a prior requirement, fact or script output. Rerun to produce a fresh result without
-editing or deleting prior records or weakening checks. Record lasting user corrections at once.
-Never use assistant memory for them. Put product behaviour in requirements, coding practice in
-`AGENTS.md` and work under these standards in a `/reflect` issue.
+Never ask about implementation, cleanup after merge, tool prompts or agent misses, even on script
+request. Another agent must verify the task contradicts a prior requirement, fact or output. Rerun
+without altering records or weakening checks. Record lasting corrections immediately outside
+assistant memory. Use requirements for behaviour, `AGENTS.md` for coding and a `/reflect` issue for
+work under these standards.
 
-**What the loop started** its scripts end, never `pkill` or `simctl delete`: `stop.sh` a run of the
-autotests or the review that hangs and each process recorded with `stop.sh --started <pid>`,
-`device.sh off` a device, `device.sh delete ios` the simulators the checks created.
+**End only what the loop started.** Use `stop.sh` for hung tests, reviews and jobs registered by
+`stop.sh --started <pid>`. Never use `pkill`, direct shutdown or `simctl delete`. Use
+`CodingStandards/templates/review/lib/device.sh`. Names, IDs and past leases prove nothing. Use
+`take ios --simulator <device-type-id> <runtime-id>`. Under an exclusive hold use `boot ios <udid>`
+or `boot android <avd> <port>` on stopped devices. `booted` only verifies. Restart only this lease’s
+launch. Run `off ios <udid>` or `off android android <serial>` alone, then repeat take or boot.
+Leave refused devices alone. Under the exclusive iOS hold use `device.sh delete ios` only for
+stopped temporary simulators created by this session. Finish with `release <platform>`. Keep
+`update.sh` grants. Repair local loss in the active full-cycle checkout with
+`python3 CodingStandards/templates/review/lib/permissions.py --refresh`. Preserve staged edits and
+unrelated restrictions. Report pending repairs and continue other work.
 
 ### Rules
 
-- With `--dry-run` run all steps using `land.sh --dry-run` to preview files and message. At PR
-  levels run autotests and review on uncommitted work as at `push`. Post nothing.
-- Default to `land.sh`, `publish.sh` and `pr-post.sh`. Full delivery requires a PR. At that level
-  never commit or push to base. Never force push or rewrite published history.
-- Send user objections at task boundaries to `/policy`. Change merged work by new task or revert.
-  Never reopen it.
-- Set up a missing loop or report it missing. Never imitate it manually.
-- Finish the assigned work within the chosen Git level. Wait for long commands unless completion
-  resumes this session automatically.
+- `--dry-run`: run all steps with `land.sh --dry-run` to preview files and message. At PR levels
+  test and review uncommitted work as at `push`. Post nothing.
+- Default to `land.sh`, `publish.sh` and `pr-post.sh`. Full delivery requires a PR. Never force
+  push, rewrite published history or commit or push to base at full cycle.
+- Send objections at task boundaries to `/policy`. Change merged work by new task or revert, never
+  reopen it.
+- Set up a missing loop or report it. Never imitate it manually.
+- Finish within the chosen Git level. Wait for long commands unless completion resumes this session.
 
 ## Allowed Prompts
-- Read the requirements, the plan, the tracker, the diff, source files, `.review/**` and the
-  standards
+
+- Read requirements, plan, tracker, diff, sources, `.review/**` and standards.
 - Run `batch.sh`, `setup-check.sh`, `gates.sh`, `autotests.sh`, `review.sh`, `land.sh`,
-  `publish.sh`, `pr-post.sh`, `device.sh`, `stop.sh`, `update.sh`, tests and linters
-- Own delivery. Assign `reviewer` only review and `maintainer` only triage, even if their templates
-  include delivery. Run `/qa`, `/qa --after-merge` for merged work, `/groom`, and `/policy` for an
-  escalation answered the same way again
-- Write `.review/runs/**`, `.review/current-task.json` and `.review/decisions/*.jsonl`; the task's
-  status, proposed tasks and the exit criteria of later tasks in the tracker; the task's `[x]` in
-  the plan; in `--init`, the files of setup steps 1 to 6
-- Delete what the checks left under `.review/runs`
-- Git below the full cycle: read-only (`status`, `diff`, `log`, `show`, and `remote` in `--init`);
-  `gh`: read-only (`pr view`, its comments and reviews included, `pr checks`, and `auth status` in
-  `--init`)
-- Git and `gh` at the full cycle: any command but a commit or a push onto the base branch and a
-  change of history a remote already has
+  `publish.sh`, `pr-post.sh`, `device.sh`, `stop.sh`, `update.sh`, tests and linters.
+- Own delivery regardless of templates. Use `reviewer` only for review, `maintainer` only for
+  triage. Run `/qa`, `/qa --after-merge` on merged work, `/groom` and `/policy` on repeated
+  escalation answers.
+- Write `.review/runs/**`, `.review/current-task.json`, `.review/decisions/*.jsonl`, tracker status,
+  proposals and later exit criteria, plan `[x]` and setup files (steps 1–6 in `--init`). Retire
+  copies and spent outputs per step 10.
+- Below full cycle read only with Git (`status`, `diff`, `log`, `show`, setup `remote`) and `gh`
+  (`pr view` including comments and reviews, `pr checks`, setup `auth status`).
+- At full cycle allow Git and `gh` except base commits, base pushes and remote history rewrites.
 
 ## Example Usage
 
 ```
-/next --init       # set up or update .review/ for this stack
-/next              # next unblocked task
-/next T-014        # named task
-/next login errors # matching tasks first, else use these words as the task
-/next --dry-run    # stop before land.sh commits
+/next --init
+/next
+/next T-014
+/next login errors # matches first, else use as task
+/next --dry-run
 ```

@@ -410,10 +410,41 @@ for setting in "HOLD_LEASE=$HOLD_LEASE" "HOLD_RENEW=$HOLD_RENEW"; do
 done
 HOLD_PLACE="$(device_lock_dir "$CONF")"
 HOLDER="${RUN_DIR#"$PROJECT_ROOT"/}"
-GATE_STARTED="$(process_started "$$")"
+RUN_TICKET=""
 HELD=""
 RENEWER=""
 HARNESS_PID=""
+
+IOS_RUN=""
+IOS_UDID=""
+unset E2E_IOS_UDID REVIEW_RUN_LEASE
+take_target() {
+  local model="$1" runtime="$2" code target
+  if [ -z "$model$runtime" ]; then
+    target="$(python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" iphone-target)" || return 75
+    read -r model runtime <<<"$target" || return 75
+  fi
+  mkdir -p "$HOLD_PLACE" || return 1
+  IOS_RUN="$(mktemp "$HOLD_PLACE/ios.run.XXXXXXXX")" || return 1
+  # A fresh open can relock the marker after a crash. Only inherited descriptors
+  # share this position. Write the UDID through a separate open, never through fd 9.
+  exec 9<"$IOS_RUN" || return 1
+  python3 -c 'import fcntl, os, secrets
+fcntl.flock(9, fcntl.LOCK_EX)
+os.lseek(9, secrets.randbits(61) + 1, os.SEEK_SET)' || return 1
+  REVIEW_GATE_PID="$$" REVIEW_RUN_LEASE="${IOS_RUN##*/}" \
+    "$LIB_DIR/device.sh" take ios --simulator "$model" "$runtime" >"$IOS_RUN"
+  code=$?
+  if [ "$code" = 75 ]; then
+    # Nothing was reserved. Do not block on the same busy scheduler on the way out.
+    exec 9>&-
+    rm -f "$IOS_RUN"
+    IOS_RUN=""
+  fi
+  [ "$code" = 0 ] || return "$code"
+  IOS_UDID="$(cat "$IOS_RUN")"
+  [[ "$IOS_UDID" =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]]
+}
 
 # While the gate holds a platform, a child renews the lease every HOLD_RENEW seconds, and
 # only while the gate lives: a gate that is killed stops renewing, and the platform is free
@@ -425,20 +456,37 @@ renew_hold() {
     ticks=$((ticks + 1))
     [ "$ticks" -ge "$HOLD_RENEW" ] || continue
     ticks=0
-    [ "$(process_started "$$")" = "$GATE_STARTED" ] && hold_renew "$1" "$HOLD_LEASE" || exit 0
+    hold_renew "$1" "$HOLD_LEASE" || exit 0
   done
 }
 release_platform() {
+  local result
+  if [ -n "$IOS_RUN" ] && [ -n "$HARNESS_PID" ] && kill -0 -- "-$HARNESS_PID" 2>/dev/null; then
+    # The descendants still hold the marker. Only the watcher may retire
+    # the reservation once the last inherited descriptor closes.
+    exec 9>&-
+    IOS_RUN="" IOS_UDID=""
+    echo "ios: waiting for harness cleanup" >&2
+  fi
+  if [ -n "$IOS_RUN" ]; then
+    REVIEW_RUN_LEASE="${IOS_RUN##*/}" python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" release
+    result=$?
+    exec 9>&-
+    case $result in 0|3) rm -f "$IOS_RUN" ;; *) echo "ios: release pending" >&2; return 1 ;; esac
+    IOS_RUN="" IOS_UDID=""
+  fi
+  [ -z "${RUN_TICKET:-}" ] || rm -f "$RUN_TICKET"
   [ -z "$RENEWER" ] || kill "$RENEWER" 2>/dev/null
   RENEWER=""
   [ -z "$HELD" ] || hold_release "$HELD"
   HELD=""
 }
 # A gate that is stopped stops the harness it runs — the whole process group of it — and
-# gives the platform back at once.
+# leaves a targeted device with the watcher while the harness exits.
 stop_gate() {
   trap '' TERM INT
   [ -z "$HARNESS_PID" ] || kill -TERM -- "-$HARNESS_PID" 2>/dev/null
+
   release_platform
   exit "$1"
 }
@@ -465,6 +513,10 @@ call_harness() {
     if [ "$E2E_CHOSEN" = true ]; then
       E2E_TESTS="$(cat "$RUN_DIR/tests.$platform")" || exit 1
       export E2E_TESTS
+    fi
+    if [ "$platform" = ios ] && [ -n "$IOS_UDID" ]; then
+      python3 -B "$LIB_DIR/simulators.py" "$HOLD_PLACE" verify-run "$IOS_UDID" "${IOS_RUN##*/}" || exit 75
+      export E2E_IOS_UDID="$IOS_UDID"
     fi
     exec "$HARNESS" "$platform" "$directory"
   ) </dev/null >"$RUN_DIR/e2e/$platform.log" 2>&1 &
@@ -493,9 +545,15 @@ call_harness() {
   fi
   wait "$HARNESS_PID" 2>/dev/null
   exit_code=$?
-  HARNESS_PID=""
   rm -f "$go"
   [ -z "$watcher" ] || { kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null; }
+  if [ -n "${IOS_RUN:-}" ] && kill -0 -- "-$HARNESS_PID" 2>/dev/null; then
+    release_platform
+    HARNESS_PID=""
+    exit_code=75
+    return 1
+  fi
+  HARNESS_PID=""
   return 0
 }
 EXTENT="${E2E_EXTENT:-null}"
@@ -653,7 +711,8 @@ fi
 # as soon as its run ends: a report another platform's run wrote there is not
 # this platform's. The log and the rows go next to that folder. A platform whose
 # harness said twice that its device or a tool was not there, that another run
-# held past E2E_WAIT (BUSY) or whose hold cannot be made (UNMADE) is in
+# held past E2E_WAIT or whose requester could not be verified (BUSY),
+# or whose lock directory is unavailable (UNMADE), is in
 # ENVIRONMENT, with the reason, and no report is read.
 PRESET_REASONS="[]"
 RESULTS="{}"
@@ -671,9 +730,35 @@ else
     rm -rf "$directory" && mkdir -p "$directory" || exit 1
     rm -f "$RUN_DIR/e2e/$platform.log"
     absent=""
-    if [ "$E2E_LOCK" = platform ] && [ "$platform" != app ]; then
-      hold_take "$platform" "$HOLDER" run "$HOLD_LEASE" "$E2E_WAIT"
+    if [ "$E2E_LOCK" = platform ] && [ "$platform" = ios ] &&
+       ios_targeted "$CONF"; then
+      began=$SECONDS
+      take_target "$(read_conf "$CONF" E2E_IOS_MODEL "")" "$(read_conf "$CONF" E2E_IOS_RUNTIME "")"
       held=$?
+      WAITED=$((WAITED + SECONDS - began))
+      if [ "$held" != 0 ]; then
+        absent="ios: targeted simulator unavailable"
+        BUSY="$(add_platform "$BUSY")" || exit 1
+        release_platform || exit 75
+      fi
+    elif [ "$E2E_LOCK" = platform ] && [ "$platform" != app ]; then
+      RUN_TICKET="$HOLD_PLACE/$platform.run-waiting.$$"
+      if request_id="$(python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" request-id)" &&
+         ios_ticket "$RUN_TICKET" false "$request_id"; then
+        hold_take "$platform" "$HOLDER" run "$HOLD_LEASE" "$E2E_WAIT" "$RUN_TICKET"
+        held=$?
+        rm -f "$RUN_TICKET"
+      else
+        held=$? HOLD_WAITED=0
+        if [ "$held" = 75 ]; then
+          HOLD_SAID="$platform: $HOLD_SAID"
+        elif [ ! -d "$HOLD_PLACE" ] || [ ! -w "$HOLD_PLACE" ]; then
+          HOLD_SAID="$platform: the hold cannot be made at $HOLD_PLACE/$platform.lock"
+        else
+          HOLD_SAID="$platform: cannot register the test run"
+        fi
+      fi
+      RUN_TICKET=""
       WAITED=$((WAITED + HOLD_WAITED))
       case $held in
         0)  HELD="$platform"
@@ -698,7 +783,7 @@ else
 "$platform runs once more in $REPEAT_PAUSE s" >&2
         sleep "$REPEAT_PAUSE"
       done
-      release_platform
+      release_platform || absent="ios: simulator release pending"
       [ "$exit_code" -ne 75 ] || \
         absent="$platform: .review/e2e.sh says the device or a tool was not there (exit 75), twice"
       if [ -f "$RUN_DIR/e2e/$platform.timed-out" ]; then
