@@ -2760,6 +2760,22 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
                 return {"tools": "\n".join([setup, check, guard] if reverse else [setup, guard, check])}
             self.assertFalse(gate.revised_groups(group("before"), group("after")))
 
+    def test_changed_file_cannot_hide_a_later_check(self):
+        import integration_gate as gate
+
+        def group(value, extra="", tail=""):
+            return {"tools": (f'echo "{value}" >"$WORK/log"\n'
+                              f'says "text" "{value}" {extra}"$WORK/log"\n' + tail)}
+
+        for tail in ('[[ $(<"$WORK/log") = after || -f "$WORK/required" ]]',
+                     'if grep -q before "$WORK/log"; then test -f required; fi',
+                     'verify_remaining'):
+            with self.subTest(tail=tail):
+                self.assertFalse(gate.revised_groups(group("before", tail=tail),
+                                                     group("after", tail=tail)))
+        self.assertFalse(gate.revised_groups(group("before", "$(probe) "), group("after", "$(probe) ")))
+        self.assertEqual(gate.revised_groups(group("before"), group("after")), {"tools": ["text"]})
+
     def test_intervening_writer_invalidates_a_revised_expectation(self):
         import integration_gate as gate
         for writer in ('printf "full output" >"$WORK/log"', 'echo "full output" >"$WORK/log"', 'reset_log'):
