@@ -363,8 +363,21 @@ def ensure_watcher():
             fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
-    sp.Popen([sys.executable, __file__, str(home), "watch"], cwd=home, start_new_session=True,
-             close_fds=True, stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+        fcntl.flock(probe, fcntl.LOCK_UN)
+        # A session leader is still a descendant. Finish the short-lived
+        # parent before reserving anything so stop.sh cannot also stop the
+        # shared watcher when it stops this run and its launch worker.
+        sp.run([sys.executable, __file__, str(home), "start-watcher"], cwd=home,
+               stdin=sp.DEVNULL, check=True, timeout=10)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return
+            fcntl.flock(probe, fcntl.LOCK_UN)
+            time.sleep(.05)
+        raise CapacityBusy("cleanup watcher did not start")
 
 
 def report_timeout(device, error):
@@ -871,6 +884,15 @@ def android_id(key):
 
 
 def android_launch(key):
+    # Both pending and confirmed launches need a complete, stable identity.
+    # An inconclusive read must keep the original receipt for a later retry.
+    try:
+        return read_android_launch(key)
+    except ValueError as error:
+        raise OSError("emulator identity unavailable") from error
+
+
+def read_android_launch(key):
     boot = android_id(key)
     tag = sp.check_output(["adb", "-s", key, "shell", "getprop", "qemu.review"],
                           text=True, timeout=command_limit(10)).strip()
@@ -1722,6 +1744,10 @@ def main(action, *args):
         raise ValueError("device lock directory must be private")
     if action == "status":
         status(time.monotonic_ns() + 2_000_000_000)
+        return 0
+    if action == "start-watcher":
+        sp.Popen([sys.executable, __file__, str(home), "watch"], cwd=home, start_new_session=True,
+                 close_fds=True, stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
         return 0
     if action == "watch-private":
         return watch_private_launch(*args)

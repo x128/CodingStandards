@@ -114,6 +114,14 @@ held_here() {
     json_holds --argjson now "$(date +%s)" '(.until // 0) >= $now' <<<"$holder"
 }
 
+# Renewals preserve the original holder. Only a fresh acquisition records
+# this request's process and start time, including after a lost renewal race.
+taken_by_request() {
+  [ -n "$HOLD_PROCESS_START" ] &&
+    json_holds --argjson pid "$$" --arg began "$HOLD_PROCESS_START" \
+      '.pid == $pid and .pid_started == $began' <<<"$1"
+}
+
 # Gives <platform> back when a check of this copy holds it; 1 when another holds it.
 give_back() {
   local lock holder result=1
@@ -122,7 +130,9 @@ give_back() {
   # A launch holds this same lock until its record is visible.
   mkdir "$lock.taking" 2>/dev/null || { echo "$1 is busy, retry release" >&2; return 1; }
   holder="$(hold_holder "$lock")"
-  if ! hold_is_this_copys_check "$holder" ||
+  if [ "${2:-}" = request ] && ! taken_by_request "$holder"; then
+    result=0
+  elif ! hold_is_this_copys_check "$holder" ||
      ! json_holds --argjson original "$request_checkout" '.checkout == $original[:3]' <<<"$holder" ||
      [ "$(ticket_identity)" != "$request_checkout" ]; then
     echo "$1 is held by $(hold_named "$holder"), not by a check of this copy: nothing is given back" >&2
@@ -462,44 +472,71 @@ WAITING=""
 end_take() {
   local given
   [ -z "$WAITING" ] || rm -f "$WAITING"
-  for given in $taken; do give_back "$given" >/dev/null; done
+  for given in $PLATFORMS; do give_back "$given" request >/dev/null; done
   echo "── a release of this copy ended this take: nothing is held by it" >&2
   turn loop "go on: take the platform again when a check needs it"
   exit 143
 }
 trap end_take TERM
+deadline=$((SECONDS + E2E_WAIT))
+order="$PLATFORMS"
+renew=now
+case "$order" in *" "*) renew=defer ;; esac
+while :; do
+  for platform in $order; do
+    WAITING="$(record_of "$platform" waiting "$$")"
+    retry="take it again later: device.sh status says who holds it"
+    if manual_ticket "$WAITING" false; then
+      remaining=$((deadline - SECONDS))
+      # Wait only for the first platform. Never queue while holding another
+      # newly acquired slot. Existing reservations belong to their caller.
+      if [ -n "$taken" ] || [ "$remaining" -lt 0 ]; then remaining=0; fi
+      hold_take "$platform" "$WHO" agent $((MINUTES * 60)) "$remaining" "$WAITING" "$renew"
+      code=$?
+      renew=now
+      if [ "$HOLD_DEFERRED" = yes ]; then
+        rm -f "$WAITING"
+        order="${order#* } $platform"
+        continue 2
+      fi
+    else
+      code=$?
+      if [ "$code" = 75 ]; then
+        retry="continue other work and retry when ps is available"
+      else
+        HOLD_SAID="$platform: the hold cannot be made at $(lock_of "$platform")"
+      fi
+    fi
+    rm -f "$WAITING" 2>/dev/null
+    if [ "$code" -ne 0 ]; then
+      if [ "$code" = 75 ] && [ -n "$taken" ] && [ "$SECONDS" -lt "$deadline" ]; then
+        # There are only two platforms. Wait on the busy one first next time.
+        give_back "$taken" request >/dev/null || {
+          turn loop "cannot return $taken while waiting for $platform, check device.sh status"
+          exit 1
+        }
+        order="$platform $taken"
+        taken=""
+        continue 2
+      fi
+      echo "$HOLD_SAID" >&2
+      for given in $taken; do
+        give_back "$given" request >/dev/null && echo "── $given: given back again, since $platform is not held" >&2
+      done
+      if [ "$code" -eq 75 ]; then
+        turn loop "$retry"
+      else
+        turn user:only-theirs "let the runs meet somewhere they can write: DEVICE_LOCK_DIR in "\
+  "$CONF, the same folder in every copy of the project, or E2E_LOCK=off where each copy has "\
+  "devices of its own — an edit of that file is theirs"
+      fi
+      exit "$code"
+    fi
+    [ "$HOLD_ACQUIRED" = yes ] && taken="${taken:+$taken }$platform"
+  done
+  break
+done
 for platform in $PLATFORMS; do
-  held_before=no
-  hold_is_this_copys_check "$(hold_holder "$(lock_of "$platform")")" && held_before=yes
-  WAITING="$(record_of "$platform" waiting "$$")"
-  retry="take it again later: device.sh status says who holds it"
-  if manual_ticket "$WAITING" false; then
-    hold_take "$platform" "$WHO" agent $((MINUTES * 60)) "$E2E_WAIT" "$WAITING"
-    code=$?
-  else
-    code=$?
-    if [ "$code" = 75 ]; then
-      retry="continue other work and retry when ps is available"
-    else
-      HOLD_SAID="$platform: the hold cannot be made at $(lock_of "$platform")"
-    fi
-  fi
-  rm -f "$WAITING" 2>/dev/null
-  if [ "$code" -ne 0 ]; then
-    echo "$HOLD_SAID" >&2
-    for given in $taken; do
-      give_back "$given" >/dev/null && echo "── $given: given back again, since $platform is not held" >&2
-    done
-    if [ "$code" -eq 75 ]; then
-      turn loop "$retry"
-    else
-      turn user:only-theirs "let the runs meet somewhere they can write: DEVICE_LOCK_DIR in "\
-"$CONF, the same folder in every copy of the project, or E2E_LOCK=off where each copy has "\
-"devices of its own — an edit of that file is theirs"
-    fi
-    exit "$code"
-  fi
-  [ "$held_before" = yes ] || taken="$taken $platform"
   echo "── $platform: held for this copy of the project until $(held_until "$platform")"\
 " (device.sh release $platform gives it back)"
 done
