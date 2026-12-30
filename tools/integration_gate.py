@@ -240,8 +240,10 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
             if blocked:
                 against.append("the changed check rejects the original project: "
                                + ", ".join(sorted(blocked)))
-            else:
-                prior = {key: fault for key, fault in prior.items() if key not in common}
+            # The original failure is already reported. A mutation cannot
+            # establish a verdict when that scenario fails without it.
+            prior = {key: fault for key, fault in prior.items()
+                     if key not in common and fault[0] not in blocked}
     if local_edit:
         prior = {key: fault for key, fault in prior.items()
                  if fault[0] in SOURCE_PROBES or fault[0] in revised or fault[0] in repeat

@@ -1725,6 +1725,9 @@ if __name__ == "__main__": main()
                 Path(tmp, "templates/review/lib/land.sh").write_bytes(step.read_bytes())
                 return ways["run_candidate"](fixture_command(script), [label, old])
             self.assertEqual(paired(revised), 0)
+            fabricated = revised.replace('goes("the revised landing", world.land())',
+                                         'world.land(); goes("the revised landing", (0, ""))')
+            self.assertNotEqual(paired(fabricated), 0)
             # A request for just the revised control exercises the retained case too.
             isolated = revised.replace("def main():\n    for name in WAYS:",
                                        "def main(): try_all(None, None, False)\n"
@@ -1975,7 +1978,8 @@ if __name__ == "__main__": main()
                 self.assertEqual(batches[candidate], set(faults))
                 return batches.get(base, set()) & projects
             self.assertFalse(compare())
-            self.assertEqual(compare(reject=True), projects)
+            # A failing pristine baseline rejects the change before injection.
+            self.assertFalse(compare(reject=True))
             with (candidate / "templates/review/lib/common.sh").open("a") as out:
                 out.write("\n# project helper changed\n")
             self.assertEqual(compare(), projects)
@@ -2714,6 +2718,9 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
 
             check = 'holds "same name" test -s "$file"\n'
             code = "python3 - <<'PYTHON'\ndef f():\n    return True\nassert f()\nPYTHON\n"
+            for prefix in ("\r", "\v", "# comment " + chr(92) + "\nreturn 0\n"):
+                with self.subTest(prefix=prefix):
+                    self.assertTrue(lost(check, prefix + check))
             section = "# suite: fixtures\n" + check
             for indent in ("", "  "):
                 hidden = (indent + "# part: inserted\nreturn 0\n" +
