@@ -4776,9 +4776,21 @@ hold_take() {
           return 143
         fi
         if [ "$kind" = agent ]; then
-          hold_extend "$lock" "$lease" "$holder" && return 0
-          HOLD_SAID="$platform: the hold cannot be made at $lock"
-          return 1
+          local extension
+          hold_extend "$lock" "$lease" "$holder" && return 0 || extension=$?
+          if [ "$extension" != 75 ]; then
+            HOLD_SAID="$platform: the hold cannot be made at $lock"
+            return 1
+          fi
+          # A release or takeover raced renewal. Re-read ownership on the next bounded turn.
+          if [ "$waited" -ge "$wait" ]; then
+            HOLD_SAID="$platform: busy — hold changing; waited $waited s (E2E_WAIT)"
+            return 75
+          fi
+          sleep 1
+          waited=$((waited + 1))
+          HOLD_WAITED="$waited"
+          continue
         fi
         # Keep a recorded boot under continuous ownership when tests take over.
         local record="$HOLD_PLACE/$platform.booted.$(printf '%s' "$(pwd)" | cksum | cut -d ' ' -f 1)"
@@ -4847,11 +4859,17 @@ hold_renew() {
 # or as long as it held already when that is longer.
 hold_extend() {
   local result=1
-  mkdir "$1.taking" 2>/dev/null || return 1
-  if [ "$(hold_holder "$1")" = "$3" ] &&
-     jq -e --argjson lease "$2" 'now as $at | select(.until > $at) | .until = ([.until, (($at | floor) + $lease)] | max)' \
+  mkdir "$1.taking" 2>/dev/null || {
+    [ -d "$1.taking" ] || [ ! -d "$1" ] || return 1
+    return 75
+  }
+  if [ "$(hold_holder "$1")" != "$3" ]; then
+    result=75
+  elif jq -e --argjson lease "$2" 'now as $at | select(.until > $at) | .until = ([.until, (($at | floor) + $lease)] | max)' \
        "$1/holder" >"$1/holder.$$" && mv "$1/holder.$$" "$1/holder"; then
     result=0
+  elif [ "$(hold_holder "$1")" != "$3" ]; then
+    result=75
   fi
   rm -f "$1/holder.$$"
   rmdir "$1.taking"
