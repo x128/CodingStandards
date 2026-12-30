@@ -354,6 +354,12 @@ def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
         safe = {node.value for node in ast.walk(module) if isinstance(node, ast.Attribute)
                 and isinstance(node.ctx, ast.Load)
                 and node.attr in {"version", "executable", "exit"}}
+        # Reading the optimization level exposes neither sys nor its flags.
+        safe.update(node.value.value for node in ast.walk(module)
+                    if isinstance(node, ast.Attribute) and node.attr == "optimize"
+                    and isinstance(node.ctx, ast.Load)
+                    and isinstance(node.value, ast.Attribute) and node.value.attr == "flags"
+                    and isinstance(node.value.value, ast.Name) and node.value.value.id in runtime)
         # An identity check neither invokes nor exposes the output stream.
         safe.update(test.left.value for test in ast.walk(module)
                     if isinstance(test, ast.Compare) and len(test.ops) == 1

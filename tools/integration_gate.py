@@ -748,9 +748,13 @@ def run_gate(change, result, progress, fault_cache, full, history, failures, dia
                 and not absent_ways and original.is_file() and not original.is_symlink()
                 and not Path(its_check).is_symlink() and original.read_bytes() != Path(its_check).read_bytes()
                 and original.stat().st_mode == Path(its_check).stat().st_mode):
+            # local_edit already compared the complete project inventory,
+            # modes and executable inputs. Documentation and unit bodies are
+            # read separately. Never use this equivalence for a saved result.
             omitted = {original.relative_to(here)}
-            same_project = snapshot_key([here], ignore_content=omitted) == snapshot_key(
-                [change], ignore_content=omitted)
+            same_project = local_edit or (
+                snapshot_key([here], ignore_content=omitted)
+                == snapshot_key([change], ignore_content=omitted))
         if linked:
             same_readers = same_project = local_edit = False
             progress = fault_cache = None
