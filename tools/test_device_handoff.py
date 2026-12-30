@@ -465,9 +465,9 @@ stop_held_group group
 
     def test_checkout_unreadable_then_verified(self):
         self.s.checkout_identity.side_effect = [
-            subprocess.CalledProcessError(1, "git"), OSError("busy"), ["same"], ["same"]]
+            subprocess.CalledProcessError(1, "git"), OSError("busy"), ["same"], ["same"], ["same"]]
         self.assertEqual(self.watch(), 0)
-        self.assertEqual(self.s.checkout_identity.call_count, 4)
+        self.assertEqual(self.s.checkout_identity.call_count, 5)
         self.s.shutdown.assert_called_once()
 
     def test_checkout_changed_while_unreadable(self):
@@ -1483,6 +1483,7 @@ test -f android.lock/holder && test ! -d android.lock.taking
         self.assertTrue(receipt.exists())
 
     def test_absent_emulator_preserves_pending_launch_and_other_ports(self):
+        self.s.android_launch = Mock(return_value="new")
         receipt = self.displaced()
         successor = dict(self.initial, kind="agent", pid=456, until=80, since=29)
         self.holder.parent.mkdir()
@@ -1592,7 +1593,8 @@ test -f android.lock/holder && test ! -d android.lock.taking
         s.sp = fake_driver()
         def boot():
             s.manual("boot", "android", self.record, key, "Test", "platform")
-        with patch.object(s, "launch", side_effect=[ValueError("port busy"), new]) as start:
+        with patch.object(s, "launch", side_effect=[ValueError("port busy"), new]) as start, \
+                patch.object(s, "android_launch", return_value=dict(boot=new["boot"], tag=new["tag"])):
             for changed in (dict(prior, session="other"), dict(prior, checkout=["other"]),
                             dict(prior, inherited=self.lease), dict(prior, launches={key: new})):
                 s.save(receipt, changed)
@@ -1826,6 +1828,7 @@ test -f android.lock/holder && test ! -d android.lock.taking
         self.assertFalse(self.record.exists())
 
     def test_watch_registration_failure_restores_previous_launch_and_watcher(self):
+        self.s.android_launch = Mock(return_value="new")
         s = self.s
         before = self.record.read_bytes()
         holder = self.holder.read_bytes()
@@ -2284,6 +2287,7 @@ test -f android.lock/holder && test ! -d android.lock.taking
         s.launch.assert_called_once()
 
     def test_missing_file_keeps_only_outstanding_ports_reserved(self):
+        self.s.android_launch = Mock(return_value="new")
         s = self.s
         receipt = self.displaced()
         self.record.unlink()
@@ -2302,6 +2306,7 @@ test -f android.lock/holder && test ! -d android.lock.taking
             s.manual("boot", "android", other, "emulator-5554", "Test", "platform")
 
     def test_missing_port_stays_reserved_until_final_holder_receipt(self):
+        self.s.android_launch = Mock(return_value="new")
         s = self.s
         key = "emulator-5554"
         receipt = self.displaced()
@@ -2321,6 +2326,7 @@ test -f android.lock/holder && test ! -d android.lock.taking
         self.assertEqual(s.json.loads(self.record.read_text())["proof"][key], "new")
 
     def test_wrong_group_cannot_discard_pending_launch(self):
+        self.s.android_launch = Mock(return_value="new")
         s = self.s
         key = "emulator-5554"
         data = s.json.loads(self.record.read_text())
@@ -2436,7 +2442,11 @@ test "$(cat ios.pending.*)" = "$holder"
         self.tick(1)
         self.initial["pid"] = self.s.os.getppid()
         self.s.save(self.holder, self.initial)
-        self.s.checkout_identity.side_effect = [["same"], subprocess.CalledProcessError(1, "git")]
+        def checkout_after_shutdown(*args):
+            if self.s.shutdown.called:
+                raise subprocess.CalledProcessError(1, "git")
+            return ["same"]
+        self.s.checkout_identity.side_effect = checkout_after_shutdown
         with self.assertRaises(subprocess.CalledProcessError):
             self.s.exclusive("android", self.record, "finish")
         self.s.checkout_identity.side_effect = None
