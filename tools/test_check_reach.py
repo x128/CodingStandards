@@ -93,6 +93,24 @@ class FixtureSelection(unittest.TestCase):
         self.assertEqual(self.plan(SOURCE, both), ["stops: a red check", "stops: failed /qa"])
         self.assertEqual(self.plan(both, SOURCE), ["stops: a red check", "stops: failed /qa"])
 
+    def test_existing_scenarios_with_new_local_inputs(self):
+        for old, new, label in (
+                ('ASK_AFTER_RUNS="99"', 'ASK_AFTER_RUNS="42"', "stops: a setting by hand"),
+                ('"what": "it does not open"', '"what": "the player hangs"', "stops: failed /qa"),
+                ('"other/x.txt", "x\\n"', '"other/x.txt", "changed\\n"', "stops: another task's file")):
+            with self.subTest(label=label):
+                self.assertEqual(SOURCE.count(old), 1)
+                revised = SOURCE.replace(old, new)
+                self.assertEqual(self.plan(SOURCE, revised), [label])
+                self.assertEqual(self.plan(revised, SOURCE), [label])
+
+    def test_changed_command_or_destination_keeps_the_complete_comparison(self):
+        for revised in (SOURCE.replace('ASK_AFTER_RUNS="99"', 'ASK_AFTER_RUNS="$(echo 2)"'),
+                        SOURCE.replace('"other/x.txt"', '"../other/x.txt"'),
+                        SOURCE.replace('"what": "it does not open"', '"what": world.shell("ls")')):
+            self.assertNotEqual(SOURCE, revised)
+            self.assertIsNone(self.plan(SOURCE, revised))
+
     def test_private_data_with_unchanged_local_commands(self):
         both = self.revise(self.revise(SOURCE, "past_the_loop"), "other_work")
         self.assertEqual(self.plan(SOURCE, both), ["stops: past the loop", "stops: not what was asked"])
@@ -1915,6 +1933,44 @@ if __name__ == "__main__": main()
         self.assertIsNone(self.plan(SOURCE, changed))
         self.assertIsNone(self.plan(changed, SOURCE))
 
+    def test_runner_and_installed_project_are_separate_fault_inputs(self):
+        from shutil import copytree, ignore_patterns
+        gate = ways["gate"]
+        with tempfile.TemporaryDirectory() as work:
+            base, candidate = Path(work, "base"), Path(work, "candidate")
+            copytree(CHECK.parents[1], base, symlinks=True, ignore=ignore_patterns(".git", "__pycache__"))
+            copytree(base, candidate, symlinks=True)
+            checker = candidate / "tools/whole-way.py"
+            checker.write_text(SOURCE.replace("def try_way(standards, folder, name):",
+                "def try_way(standards, folder, name):\n    print(name)"))
+            faults = runpy.run_path(str(CHECK.with_name("faults.py")))["FAULTS"]
+            projects = {k for k, f in faults.items() if f[0] not in ways["SOURCE_PROBES"]}
+            self.assertTrue(projects)
+            def compare(reject=False):
+                batches, controls = {}, []
+                def count(root, batch, *_):
+                    batches[Path(root)] = set(batch)
+                    return []
+                def candidate_control(command, *args, **kwargs):
+                    controls.append(command)
+                    return int(reject and str(base) in command)
+                with patch.dict(gate.__globals__, HERE=str(base / "tools"), try_all=lambda *_: [],
+                                prove=count, run_candidate=candidate_control):
+                    self.assertEqual(bool(gate(str(candidate))), reject)
+                if len(controls) == 2:
+                    self.assertIn(str(base), controls[1])
+                    self.assertIn("--only", controls[1])
+                elif reject:
+                    self.fail("the old checkout was not checked")
+                self.assertNotIn("--only", controls[0])
+                self.assertEqual(batches[candidate], set(faults))
+                return batches.get(base, set()) & projects
+            self.assertFalse(compare())
+            self.assertEqual(compare(reject=True), projects)
+            with (candidate / "templates/review/lib/common.sh").open("a") as out:
+                out.write("\n# project helper changed\n")
+            self.assertEqual(compare(), projects)
+
     def test_changed_scenario_keeps_the_affected_baseline_and_all_candidate_probes(self):
         from shutil import copytree, ignore_patterns
         gate = ways["gate"]
@@ -1925,7 +1981,6 @@ if __name__ == "__main__": main()
             copytree(CHECK.parents[1], base, symlinks=True, ignore=ignore_patterns(".git", "__pycache__"))
             copytree(base, candidate, symlinks=True)
             checker = candidate / "tools/whole-way.py"
-            (candidate / "README.md").write_text("different notes")
             batches = {}
 
             def record(root, batch, *_):
@@ -1942,6 +1997,9 @@ if __name__ == "__main__": main()
 
             addition = ('def extra(world):\n    world.put("src/app.txt", "two\\n")\n'
                         '    goes("the landing", world.land())\n\nWAYS = {\n    "separate": extra,')
+            checker.write_text(SOURCE.replace("def failed_qa(world):", "def failed_qa(world):\n    print(1)"))
+            compare(set())
+            (candidate / "README.md").write_text("different notes")
             checker.write_text(SOURCE.replace("WAYS = {", addition))
             compare(set())
             for path in ("tools/test_check_reach.py", "standards/testing.md"):
@@ -2010,9 +2068,17 @@ if __name__ == "__main__": main()
             self.assertFalse(compare())
             self.assertNotEqual(ways["snapshot_key"]([base / "tools"]),
                                 ways["snapshot_key"]([candidate / "tools"]))
+            updater = candidate / "update.sh"
+            updater.write_bytes(updater.read_bytes() + b"\nexit 1\n")
+            self.assertEqual(compare(), projects)
+            updater.write_bytes((base / "update.sh").read_bytes())
+            common = candidate / "templates/review/lib/common.sh"
+            common.write_bytes(common.read_bytes() + b"\n# shared input changed\n")
+            self.assertEqual(compare(), projects)
+            common.write_bytes((base / "templates/review/lib/common.sh").read_bytes())
             target = candidate / "templates/review/lib/land.sh"
             target.write_bytes(target.read_bytes() + b"\n# target changed\n")
-            self.assertEqual(compare(), {k for k in projects if faults[k][1] == "land.sh"})
+            self.assertEqual(compare(), projects)
             helper = candidate / "tools/faults.py"
             helper.write_bytes(helper.read_bytes() + b"\n# changed helper\n")
             self.assertEqual(compare(), projects)
@@ -2047,7 +2113,9 @@ if __name__ == "__main__": main()
 
     def test_option_claim_requires_rejection_without_a_declaration(self):
         import subprocess
-        with tempfile.TemporaryDirectory() as tmp:
+        # Exercise the observer, including its real slot acquisition, in
+        # a disposable queue. Other suites must not consume this timeout.
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):
             root = Path(tmp)
             for name in ("check_workers.py", "faults.py", "stand-ins"):
                 (root / name).symlink_to(CHECK.parent / name)
@@ -2519,7 +2587,8 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
                 (root / "tools/whole-way.py").write_text(text)
             repeats = []
             def controls(progress, phase, command, names, *args):
-                repeats.extend(names)
+                if phase == "candidate checker":
+                    repeats.extend(names)
                 return set()
             with patch.dict(gate.__globals__, HERE=str(base / "tools"), try_all=lambda *_: [],
                             prove=lambda *_: [], failed_controls=controls):
@@ -2629,7 +2698,7 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
                 return set(ways["lost_cases"](inventory(before), inventory(after)))
 
             check = 'holds "same name" test -s "$file"\n'
-            for altered in ('holds "same name" true\n', 'if false; then\n' + check + 'fi\n',
+            for altered in ('holds "new" true && exit 0\n' + check, "continue\n" + check, "break\n" + check, ": '\n" + check + "'\n", "false &&\n" + check, "true ||\n" + check, 'holds "same name" true\n', 'if false; then\n' + check + 'fi\n',
                             'cat <<EOF\n' + check + 'EOF\n', 'exit 0\n' + check,
                             'unused() {\n' + check + '}\n'):
                 self.assertIn("same name", lost(check, altered))
@@ -2697,6 +2766,9 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
                 test.write_text(test.read_text() + "\n# another revision\n")
                 self.assertFalse(gate(str(root), reason, progress, cache))
                 self.assertEqual(len(calls), 3)
+                for broken in ("", "false &&\n" + display, display.replace("ready", "wrong")):
+                    test.write_text(broken)
+                    self.assertIn(case, gate(str(root), reason, progress, cache)[0])
 
     def test_reuse_only_the_verified_baseline_fault_batch(self):
         from shutil import copytree, ignore_patterns
@@ -2723,8 +2795,10 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
                 check("documentation only", [candidate])
                 self.assertEqual(len(calls[0][1]), len(runpy.run_path(str(CHECK.with_name("faults.py")))["FAULTS"]))
                 self.assertFalse((work / "base-faults").exists())
-                target = candidate / "templates/review/lib/land.sh"
-                target.write_bytes(target.read_bytes() + b"\n# revised target\n")
+                # Change text probes first. A library edit can already
+                # invalidate every project probe before common.sh changes.
+                target = candidate / "AGENTS.md"
+                target.write_bytes(target.read_bytes() + b"\nMore guidance.\n")
                 check("first", [base, candidate])
                 first_batch = calls[0][1]
                 staged = work / "base-faults"
@@ -3352,6 +3426,27 @@ class Resume(unittest.TestCase):
             for tree in ("old", "new", "next"):
                 run(tmp, list("abc"), progress=Path(tmp) / tree, history=Path(tmp) / "history")
             self.assertEqual(calls, list("abccababc"))
+
+    def test_retry_uses_only_completed_controls_from_the_same_run(self):
+        controls = ways["failed_controls"]
+        calls = []
+        def child(command, selected, **options):
+            calls.append((list(command), list(selected)))
+            if len(calls) in (1, 3):
+                options["passed_controls"].add("ok")
+                options["confirmed"].add("bad")
+                return 1
+            return 0
+        with tempfile.TemporaryDirectory() as work, patch.dict(controls.__globals__, run_candidate=child):
+            args = ["python", "check", "--standards", "root"]
+            for original in (args, args + ["--only", "ok", "--only", "bad"]):
+                progress = Path(work, str(len(calls)))
+                request = progress, "candidate checker", original, ["ok", "bad"]
+                self.assertEqual(controls(*request, set()), {"bad"})
+                self.assertFalse(controls(*request, set()))
+                self.assertEqual(calls[-1], (args + ["--only", "bad"], ["bad"]))
+                self.assertFalse(controls(*request, set()))
+            self.assertEqual(len(calls), 4)
 
     def test_child_retries_confirmed_failure_without_selecting_a_subset(self):
         import json

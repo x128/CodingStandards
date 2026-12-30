@@ -7,6 +7,28 @@ import os
 import sys
 
 
+def label_change(before, after, name):
+    """Only the displayed label may differ. Never excuse changed control flow."""
+    found = False
+    for section, rows in before.items():
+        if isinstance(section, str) or not any(label == name for label, _ in rows):
+            continue
+        revised = after.get(section, [])
+        if len(revised) != len(rows):
+            return False
+        for (old, call), (new, replacement) in zip(rows, revised):
+            if (old, call) == (new, replacement):
+                continue
+            if old != name or not new or new in before or not new.replace(" ", "").isalnum():
+                return False
+            if len(call) < 2 or call[1] != f'"{old}"' or call[0] not in {"check", "holds", "says", "never_says"}:
+                return False
+            if replacement != (call[0], f'"{new}"', *call[2:]):
+                return False
+            found = True
+    return found
+
+
 def run_gate(change, result, progress, fault_cache, full, diagnostics, against, errors, *,
         HERE, USER_ASKS, ACTS, NAMES, WAYS, SHELL_PROBES, SOURCE_PROBES, TEXT_PROBES, announce,
         asks_of_user, cases_of, changed_ways, check_workers, failed_controls, fault_key, load,
@@ -17,10 +39,10 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
     inventory_unknown = False
     try:
         before, after = cases_of(here), cases_of(change)
-        silent = sorted(case for case in lost_cases(before, after) if not says_why(result, case))
+        silent = sorted(case for case in lost_cases(before, after) if not (says_why(result, case) and label_change(before, after, case)))
         if silent:
-            diagnostics.append("the self-test has lost cases; the result of the change names each with its "
-                           "reason, <case> — <why>: " + "; ".join(silent))
+            diagnostics.append("restore missing self-test checks or explain a verified label change "
+                               "(<case> — <why>): " + "; ".join(silent))
     except Exception as error:
         # Comparison only authorizes reuse. Its failure must not stop
         # independent checks. Interrupts still propagate to the caller.
@@ -131,6 +153,7 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
     # Comparisons of probe inputs only justify omissions. Losing one
     # requires both complete batches, without shared or cached verdicts.
     full_batches = checker_changed
+    same_project = False
     try:
         if not full_batches:
             same_shell = {way for way in SHELL_PROBES if (old := shell_inputs(here, way)) is not None
@@ -147,13 +170,32 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
                         or trusted_probe_tools(HERE, change, ignore_units=True)
                         or (share_probes and repeat == [] and
                             trusted_probe_tools(HERE, change, equivalent=Path(original.name))))
+        # Installed scripts source each other. An identical mutation target
+        # does not prove that the rest of the library behaved identically.
+        if same_readers and not same_fixture:
+            libraries = [Path(root, "templates/review") for root in (here, change)]
+            same_readers = (all(path.is_dir() and not path.is_symlink() for path in libraries)
+                            and all(unchanged(name) for name in ("update.sh", "VERSION"))
+                            and snapshot_key(libraries[:1]) == snapshot_key(libraries[1:]))
         local_edit = (repeat and share_probes and not failed and not absent_ways
                       and only_unit_tests_changed(here, change, scenario_file=original.relative_to(here)))
+        # Both sets of faults run the candidate executable. Even when
+        # shared runner code changed, an identical installed history needs
+        # only one injection per unchanged fault. Keep BOTH normal passes.
+        if (checker_changed and not inventory_unknown
+                and runner_same and not failed and not diagnostics and not against
+                and not absent_ways and original.is_file() and not original.is_symlink()
+                and not Path(its_check).is_symlink() and original.read_bytes() != Path(its_check).read_bytes()
+                and original.stat().st_mode == Path(its_check).stat().st_mode):
+            omitted = {original.relative_to(here)}
+            same_project = snapshot_key([here], ignore_content=omitted) == snapshot_key(
+                [change], ignore_content=omitted)
         old_key = fault_key(here, its_check, faults) if fault_cache and same_tools else None
         new_key = fault_key(change, its_check, its_faults)
     except Exception as error:
         diagnostics.append(f"probe inventory unverified: {error}")
         full_batches = True
+        same_project = False
         local_edit = False
         same_fixture = False
         old_key = new_key = None
@@ -174,6 +216,24 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
     # local scenario edit, unchanged project scenarios still run on the
     # candidate. Only drop their duplicate baseline when the project inputs
     # agree. Full receipts above always include the original source bytes.
+    if same_project:
+        # The changed executable must also accept the pristine *old*
+        # checkout. Its runner file is still present before injection.
+        common = {key for key, fault in prior.items()
+                  if fault[0] not in SOURCE_PROBES and its_faults.get(key) == fault}
+        controls = sorted({prior[key][0] for key in common
+                           if not local_edit or prior[key][0] in repeat})
+        if controls:
+            command = [sys.executable, its_check, "--standards", here]
+            for name in controls:
+                command.extend(["--only", name])
+            blocked = failed_controls(progress, "base faults clean", command, controls,
+                                      set(), fault_cache)
+            if blocked:
+                against.append("the changed check rejects the original project: "
+                               + ", ".join(sorted(blocked)))
+            else:
+                prior = {key: fault for key, fault in prior.items() if key not in common}
     if local_edit:
         prior = {key: fault for key, fault in prior.items()
                  if fault[0] in SOURCE_PROBES or fault[0] in repeat
