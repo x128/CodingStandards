@@ -2821,6 +2821,19 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
             example(tip, "new output", 1)
             with self.subTest(case="updated setup and expected message"):
                 self.assertTrue(passed())
+            with self.subTest(case="inserted call replaces previous command status"):
+                source = (base / script).read_text()
+                (tip / script).write_text(source.replace('check "status"', 'holds "exists" test -f "$WORK/log"\ncheck "status"'))
+                self.assertFalse(passed())
+            with self.subTest(case="same label in two branches"):
+                for root, value in ((base, "first"), (tip, "second")):
+                    body = (f'echo "{value}" >"$WORK/log"\n'
+                            'if grep -q first "$WORK/log"; then\n'
+                            f'  says "match" "{value}" "$WORK/log"\n'
+                            'else\n'
+                            '  says "match" "second" "$WORK/log"\nfi\n')
+                    (root / script).write_text(prefix + "# suite: tools\n" + body + "# suite: finish\n" + finish)
+                self.assertFalse(passed())
             import subprocess
             from contextlib import redirect_stderr
             import io
