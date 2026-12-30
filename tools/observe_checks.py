@@ -362,6 +362,23 @@ def require_probe_execution(name, world, target, executed):
         sys.exit(f"{name}: failure before running the affected project step")
 
 
+def revised_failure(before, after, observed):
+    """Allow a renamed replacement with actual new application inputs only."""
+    if not isinstance(after, ast.FunctionDef):
+        return None
+    checked = copy.copy(after)
+    checked.name = before.name
+    checked.body = list(after.body)
+    previous = {index: path for index, path, _ in application_edits(before)}
+    for index, path, data in application_edits(after):
+        if (isinstance(previous.get(index), str) and isinstance(path, str)
+                and Path(previous[index]).parent == Path("src")
+                and Path(path).parent == Path("src") and Path(path).name != ".."
+                and (path, data, after.body[index].lineno, True) in observed):
+            checked.body[index] = before.body[index]
+    return checked if ast.dump(checked) == ast.dump(before) else None
+
+
 def same_failure_path(reference, current, line):
     """Do not credit a changed assertion for catching the injected fault."""
     if reference.name != current.name or len(reference.body) != len(current.body):
@@ -760,7 +777,13 @@ def observe(script, arguments, receipt):
         # chain against the independent reference instead.
         if original is None:
             sys.exit(f"{name}: no reference for project failure")
-        verified = postconditions(name, original.__code__.co_firstlineno, fn)
+        line = original.__code__.co_firstlineno
+        verified = None
+        if name in new_probes and fn.__code__.co_filename == script:
+            verified = revised_failure(base_sources[line], candidate.get(fn.__code__.co_firstlineno),
+                                       expected.changed)
+        if verified is None:
+            verified = postconditions(name, line, fn)
         frames = dict(candidate)
         frames[fn.__code__.co_firstlineno] = verified
         verify_failure_frames(name, error, script, frames, base_sources)
@@ -769,6 +792,7 @@ def observe(script, arguments, receipt):
     # still runs under a fresh name. The parent must receive both actual outcomes.
     retained = {}
     revised = set()
+    new_probes = set()
     extra = {}
 
     def observed(name, fn):
@@ -945,6 +969,8 @@ def observe(script, arguments, receipt):
                 # execution, failure frames and script are still checked below.
                 if os.environ.get("STANDARDS_PROBE_ORIGINAL") == "1":
                     registry[name] = registry[previous]
+                else:
+                    new_probes.add(name)
             elif selected is None or name in selected or previous in selected:
                 # A selective clean control still needs both versions. The
                 # inherited single-worker mutation path above must stay single.

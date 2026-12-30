@@ -1659,7 +1659,8 @@ def failed_controls(progress, phase, command, names, confirmed=None, history=Non
 
 
 def prove(standards, faults, check=os.path.abspath(__file__), progress=None, phase="faults",
-          shared=None, changed_probes=(), clean_ways=(), history=None, deferred=None):
+          shared=None, changed_probes=(), clean_ways=(), history=None, deferred=None,
+          original_faults=None):
     """The faults that this copy of the check does not see when they are put back."""
     # A Broken on an already broken fixture proves nothing. Reuse scenarios
     # already green with this checker on this tree. Group missing controls
@@ -1708,8 +1709,6 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
     # first call in its own process, once per identical source fixture.
     locks = {way: Lock() for way in SOURCE_PROBES}
     controls = {}
-
-    original_faults = runpy.run_path(os.path.join(HERE, "faults.py"))["FAULTS"]
 
     def probe(name, fd):
         way, script, right, wrong = faults[name]
@@ -1769,7 +1768,7 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
                 if failed:
                     return "failure on the pristine first call"
         if run_candidate(command, [way], fd, script, control,
-                         original_fault=original_faults.get(name) == faults[name]):
+                         (original_faults or {}).get(name) == faults[name]):
             return f"not seen on: {way}"
         if key is not None:
             shared.add(key)
@@ -1886,7 +1885,8 @@ def changed_ways(previous, candidate, ways, *, sharing=False):
     return planner["changed_ways"](previous, candidate, ways, SOURCE_PROBES, sharing=sharing)
 
 
-def run_candidate(command, expected, probe_fd=None, target="", control="", *, control_fd=None, original_fault=False,
+def run_candidate(command, expected, probe_fd=None, target="", control="", original_fault=False, *,
+                  control_fd=None,
                   passed_controls=None, confirmed=None, priority=()):
     """The base counts actual completed callbacks, independently of printed lines."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -2166,7 +2166,7 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
         errors = {}
         try:
             missed = prove(root, batch, its_check, progress, phase, shared, separate, controls,
-                           fault_cache, errors)
+                           fault_cache, errors, faults)
         except Exception as error:
             errors.setdefault("batch", error)
         else:

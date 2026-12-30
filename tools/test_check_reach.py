@@ -2244,6 +2244,17 @@ main()
             self.assertEqual(ways["run_candidate"](fixture_command(script), ["sample"],
                                                     slot.fileno(), "land.sh"), 1)
 
+    def test_revised_failure_distinguishes_settings_from_file_paths(self):
+        import ast
+        import inspect
+        from observe_checks import revised_failure
+        source = inspect.getsource(ways["setting_by_hand"])
+        original = ast.parse(source).body[0]
+        replacement = source.replace("def setting_by_hand(", "def replacement(")
+        self.assertIsNotNone(revised_failure(original, ast.parse(replacement).body[0], []))
+        changed = replacement.replace('ASK_AFTER_RUNS="99"', 'ASK_AFTER_RUNS="98"')
+        self.assertIsNone(revised_failure(original, ast.parse(changed).body[0], []))
+
     def test_project_probe_requires_the_reference_failure_after_launch(self):
         import inspect
         with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryFile() as slot:
@@ -2280,6 +2291,31 @@ main()
                     script.write_text(code)
                     self.assertEqual(ways["run_candidate"](fixture_command(script), ["stops: no review"],
                                                            slot.fileno(), "land.sh"), verdict)
+
+            # A new mutation goes to the replacement. The original mutation must
+            # still reach the preserved callback even if the replacement is broken.
+            alternate = inspect.getsource(ways["no_review"]).replace(
+                "def no_review(", "def replacement(").replace("src/app.txt", "src/other.txt")
+            Path(tmp, "src").mkdir()
+            fixture = source.replace("def put(self, *args): pass", """project = lib
+    def put(self, path, data): (self.project / path).write_text(data)""")
+            pair = fixture.replace('WAYS = {"stops: no review": no_review}', alternate + """
+REVISED_WAYS = {"stops: no review": "prior review"}
+WAYS = {"stops: no review": replacement, "prior review": no_review}
+""")
+            broken = pair.replace('goes("the landing", world.land())',
+                                  'world.land(); raise Broken("unrelated")', 1)
+            unrelated = alternate.replace('goes("the landing", world.land())',
+                                          'world.land(); raise Broken("other")')
+            for program, old, verdict in ((pair, False, 0), (broken, True, 1),
+                                          (broken, False, 0),
+                                          (pair.replace(alternate, unrelated), False, 1),
+                                          (pair.replace("(self.project / path).write_text(data)", "pass"), False, 1)):
+                Path(tmp, "src/other.txt").unlink(missing_ok=True)
+                with self.subTest(old=old, verdict=verdict):
+                    script.write_text(program)
+                    self.assertEqual(ways["run_candidate"](fixture_command(script), ["stops: no review"],
+                                                           slot.fileno(), "land.sh", original_fault=old), verdict)
 
     def test_entry_reading_source_via_module_directory_invalidates_reuse(self):
         source = SOURCE.replace('def main():', 'def main():\n    assert Path(HERE, "whole-way.py").read_text()')
@@ -2655,7 +2691,7 @@ WAYS = {'a':build(1),'b':build(2),'c':other}
             from unittest.mock import Mock
             cmd = Mock()
             controls = []
-            def probe(tree, faults, check, progress, phase, shared, changed, clean, history, deferred):
+            def probe(tree, faults, check, progress, phase, shared, changed, clean, history, deferred, original):
                 if str(tree) == str(root):
                     controls.extend(clean)
                     self.assertNotIn("stops: failed /qa", {item[0] for item in faults.values()})
@@ -2822,6 +2858,23 @@ class Mutation(unittest.TestCase):
             seen = []
             self.assertEqual(prove(".", faults), ["a", "b"])
             self.assertEqual(seen, [["a second landing"]])
+
+    def test_only_the_original_fault_uses_the_retained_scenario(self):
+        prove = ways["prove"]
+        old = {"same": ("login", "first.sh", "ok", "bad"),
+               "updated": ("login", "second.sh", "ok", "bad")}
+        current = dict(old, updated=("login", "second.sh", "ok", "different"),
+                       new=("login", "third.sh", "ok", "bad"))
+        calls = []
+
+        def observe(command, names, fd, target, control, original_fault):
+            calls.append((target, original_fault))
+            return 0
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp), \
+                patch.dict(prove.__globals__, run_candidate=observe, broken=lambda *_: tmp):
+            self.assertFalse(prove(tmp, current, clean_ways={"login"}, original_faults=old))
+        self.assertCountEqual(calls, [("first.sh", True), ("second.sh", False), ("third.sh", False)])
 
     def test_failed_control_does_not_hide_independent_probe(self):
         prove = ways["prove"]
