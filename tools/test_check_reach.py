@@ -1535,6 +1535,32 @@ if __name__ == "__main__": main()
         self.assertIn("analysis interrupted", failures[0])
         self.assertEqual(sum("independent fault" in reason for reason in failures), 2)
 
+    def test_failed_reader_repeats_only_its_own_faults(self):
+        gate = ways["gate"]
+        root = str(CHECK.parents[1])
+        faults = runpy.run_path(str(CHECK.with_name("faults.py")))["FAULTS"]
+        for unavailable in ways["SOURCE_PROBES"]:
+            batches = {}
+            def read(folder, way):
+                if way == unavailable:
+                    raise OSError("inventory unavailable")
+                return (way,)
+            def probes(root, batch, checker, progress, phase, shared, *args):
+                self.assertIsNone(shared)
+                self.assertIsNone(progress)
+                batches[phase] = set(batch)
+                return []
+            with self.subTest(unavailable=unavailable), patch.dict(
+                    gate.__globals__, cases_of=lambda *_: {}, try_all=lambda *_: [],
+                    failed_controls=lambda *args: set(), prove=probes, shell_inputs=read,
+                    reference_inputs=lambda folder, faults: read(folder, ways["TEXT_WAY"])):
+                failures = gate(root)
+                self.assertIn("inventory unavailable", failures[0])
+                affected = {key for key, fault in faults.items() if fault[0] == unavailable}
+                self.assertTrue(affected)
+                self.assertEqual(batches["base faults"], affected)
+                self.assertEqual(batches["candidate faults"], set(faults))
+
     def test_unreadable_probe_inventory_preserves_both_batches(self):
         for error in (OSError, RuntimeError):
             with self.subTest(error=error):
@@ -2348,6 +2374,31 @@ if __name__ == "__main__": main()
             library = candidate / "templates/review/lib/common.sh"
             library.write_bytes(library.read_bytes() + b"\n# dependency changed\n")
             compare(projects)
+
+    def test_project_faults_follow_definitions_instead_of_inventory_comments(self):
+        from shutil import copytree, ignore_patterns
+        gate = ways["gate"]
+        with tempfile.TemporaryDirectory() as tmp:
+            base, candidate = Path(tmp, "base"), Path(tmp, "candidate")
+            copytree(CHECK.parents[1], base, symlinks=True, ignore=ignore_patterns(".git", "__pycache__"))
+            copytree(base, candidate, symlinks=True)
+            helper = candidate / "tools/faults.py"
+            faults = runpy.run_path(str(helper))["FAULTS"]
+            projects = {k for k, f in faults.items() if f[0] not in ways["SOURCE_PROBES"]}
+            key = min(projects)
+            original = helper.read_text()
+            for edit, expected in (("# inventory comment", set()),
+                                   (f"FAULTS[{key!r}] = {(*faults[key][:3], faults[key][3]+' ')!r}", {key})):
+                batches = {}
+                def collect(root, batch, *_):
+                    batches[Path(root)] = dict(batch)
+                    return []
+                helper.write_text(original + "\n" + edit + "\n")
+                with self.subTest(edit=edit), patch.dict(gate.__globals__, HERE=str(base / "tools"),
+                        try_all=lambda *_: [], prove=collect):
+                    self.assertFalse(gate(str(candidate)))
+                    self.assertEqual(batches[candidate], runpy.run_path(str(helper))["FAULTS"])
+                    self.assertEqual(set(batches.get(base, {})) & projects, expected)
 
     def test_comment_and_readme_do_not_duplicate_project_probes(self):
         from shutil import copytree, ignore_patterns
