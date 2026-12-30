@@ -133,12 +133,36 @@ def completed_assertions(names, output):
 
 def record_assertions(program):
     """Observe the original helper arguments, including duplicate labels on different paths."""
-    source = program.read_text()
+    # Compare control flow as well as helper calls. This includes direct
+    # shell tests and short-circuit conditions that never print a label.
+    source = """trap 'builtin echo "$LINENO" >>"$SITE_LOG" || exit 1' DEBUG
+""" + program.read_text()
     helper = r'^(holds|check|says|never_says|record_holds|run_records)\(\) \{$'
     def record(match):
         return match[0] + r""" builtin printf '%s\0' "${FUNCNAME[0]}" "${BASH_LINENO[0]}" "$#" "$@" >>"$ASSERTION_LOG" || exit 1"""
     program.write_text(re.sub(helper, record, source, flags=re.M))
     return source.split("\n")
+
+
+def executed_sites(log, program, original, added):
+    executed = [int(value) for value in log.read_text().splitlines()]
+    if not executed:
+        raise ValueError("missing command trace")
+    if not added:
+        active = set(executed)
+        if len(program) != len(original) or any(
+                n not in active for n, (old, new) in enumerate(zip(original, program), 1)
+                if old != new):
+            raise ValueError("inactive revision")
+        return executed
+    # Align retained commands across insertions before comparing paths.
+    mapping = {}
+    for n, line in enumerate(program, 1):
+        if len(mapping) < len(original) and line == original[len(mapping)]:
+            mapping[n] = len(mapping) + 1
+    if len(mapping) != len(original):
+        raise ValueError("old command lost")
+    return [mapping[n] for n in executed if n in mapping]
 
 
 def operations(trace, program, target, added, names):
@@ -203,6 +227,7 @@ def verified_revision(here, change, load, workers):
     if not revised:
         return False
     observed = {}
+    originals = {}
     failures = []
     for root in (here, change):
         groups.ROOT = Path(root).resolve()
@@ -221,6 +246,10 @@ def verified_revision(here, change, load, workers):
                     env = dict(groups.selftest_context.worker_environment(), TMPDIR=str(target),
                                HOME=str(home), CLAUDE_CONFIG_DIR=str(home / ".claude"), GIT_CONFIG_NOSYSTEM="1")
                     program = record_assertions(worker / "run-group")
+                    sites = target / "sites"
+                    sites.touch(mode=0o600)
+                    env["SITE_LOG"] = str(sites)
+                    originals.setdefault(group, program)
                     trace = target / "assertions"
                     trace.touch(mode=0o600)
                     env["ASSERTION_LOG"] = str(trace)
@@ -237,13 +266,14 @@ def verified_revision(here, change, load, workers):
                         failures.append(f"{version} {group}: group failed or assertions missing")
                         continue
                     try:
+                        path = executed_sites(sites, program, originals[group], added)
                         calls = operations(trace, program, target, added, expected)
                     except (ValueError, StopIteration, IndexError):
                         failures.append(f"{version} {group}: cannot verify assertion arguments")
                         continue
                     rows = [row for row in rows if row not in {"ok    " + name for name in expected}
                             and not any(row.startswith("ok    " + name + " (exit ") for name in expected)]
-                    if (rows, calls) != observed.setdefault(group, (rows, calls)):
+                    if (rows, calls, path) != observed.setdefault(group, (rows, calls, path)):
                         failures.append(f"{version} {group}: executed checks differ")
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                 failures.append(f"{version} {group}: {type(error).__name__}")
@@ -474,6 +504,7 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
     # local scenario edit, unchanged project scenarios still run on the
     # candidate. Only drop their duplicate baseline when the project inputs
     # agree. Full receipts above always include the original source bytes.
+    base_controls = set(clean) if same_fixture else set()
     if same_project:
         # The changed executable must also accept the pristine *old*
         # checkout. Its runner file is still present before injection.
@@ -487,6 +518,7 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
                 command.extend(["--only", name])
             blocked = failed_controls(progress, "base faults clean", command, controls,
                                       set(), fault_cache)
+            base_controls.update(set(controls) - set(blocked))
             if blocked:
                 against.append("the changed check rejects the original project: "
                                + ", ".join(sorted(blocked)))
@@ -579,7 +611,7 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
         prior = {}
     if prior:
         announce("── the faults of before, by the changed check")
-        probes(here, prior, "base faults", clean if same_fixture else (), "the changed check does not see")
+        probes(here, prior, "base faults", base_controls, "the changed check does not see")
     if not deferred:
         candidate()
     if not diagnostics and not against and fault_cache and progress:

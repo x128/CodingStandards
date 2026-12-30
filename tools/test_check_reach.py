@@ -2822,6 +2822,18 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
                             '  says "match" "second" "$WORK/log"\nfi\n')
                     (root / script).write_text(prefix + "# suite: tools\n" + body + "# suite: finish\n" + finish)
                 self.assertFalse(passed())
+            with self.subTest(case="standalone shell assertion disabled by setup"):
+                branch = 'if [ "$answer" = before ]; then [ -d "$WORK" ] || exit 1; fi\n'
+                sample(base, "before", "before", extra=branch)
+                sample(tip, "after", "after", extra=branch)
+                self.assertFalse(passed())
+            with self.subTest(case="inactive revision beside unchanged assertion"):
+                for root, value in ((base, "first"), (tip, "second")):
+                    body = ('echo "text" >"$WORK/log"\nif false; then\n'
+                            f'  says "match" "{value}" "$WORK/log"\nfi\n'
+                            'says "match" "text" "$WORK/log"\n')
+                    (root / script).write_text(prefix + "# suite: tools\n" + body + "# suite: finish\n" + finish)
+                self.assertFalse(passed())
             import subprocess
             from contextlib import redirect_stderr
             import io
@@ -3996,6 +4008,30 @@ class MixedReaderPlan(unittest.TestCase):
                 (root / "tools/integration_gate.py").write_text("raise RuntimeError('broken driver')")
                 with self.assertRaisesRegex(RuntimeError, "broken driver"):
                     gate(str(root))
+
+    def test_completed_base_controls_reach_probes_without_progress_directory(self):
+        from shutil import copytree, ignore_patterns
+        gate = ways["gate"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp, "candidate")
+            copytree(CHECK.parents[1], root, symlinks=True, ignore=ignore_patterns(".git", "__pycache__"))
+            with (root / "tools/whole-way.py").open("a") as out:
+                out.write("\n# changed checker\n")
+            passed, credited = set(), set()
+            def controls(progress, phase, command, names, *args):
+                if phase == "base faults clean":
+                    passed.update(names)
+                return set()
+            def record(tree, faults, check, progress, phase, shared, separate, clean, *args):
+                if phase == "base faults":
+                    credited.update(clean)
+                return []
+            with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=record,
+                            changed_ways=lambda *a, **k: None, failed_controls=controls,
+                            run_candidate=lambda *a, **k: 0):
+                self.assertFalse(gate(str(root)))
+            self.assertTrue(passed)
+            self.assertTrue(passed <= credited, passed - credited)
 
     def test_test_only_edit_preserves_candidate_and_skips_duplicate_project_batch(self):
         from shutil import copytree, ignore_patterns
