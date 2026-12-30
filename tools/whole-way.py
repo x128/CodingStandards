@@ -1709,6 +1709,8 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
     locks = {way: Lock() for way in SOURCE_PROBES}
     controls = {}
 
+    original_faults = runpy.run_path(os.path.join(HERE, "faults.py"))["FAULTS"]
+
     def probe(name, fd):
         way, script, right, wrong = faults[name]
         inputs = sources.get(way)
@@ -1766,7 +1768,8 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
                     failed = controls[way]
                 if failed:
                     return "failure on the pristine first call"
-        if run_candidate(command, [way], fd, script, control):
+        if run_candidate(command, [way], fd, script, control,
+                         original_fault=original_faults.get(name) == faults[name]):
             return f"not seen on: {way}"
         if key is not None:
             shared.add(key)
@@ -1883,7 +1886,7 @@ def changed_ways(previous, candidate, ways, *, sharing=False):
     return planner["changed_ways"](previous, candidate, ways, SOURCE_PROBES, sharing=sharing)
 
 
-def run_candidate(command, expected, probe_fd=None, target="", control="", *, control_fd=None,
+def run_candidate(command, expected, probe_fd=None, target="", control="", *, control_fd=None, original_fault=False,
                   passed_controls=None, confirmed=None, priority=()):
     """The base counts actual completed callbacks, independently of printed lines."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -1892,7 +1895,8 @@ def run_candidate(command, expected, probe_fd=None, target="", control="", *, co
         probe = probe_fd is not None
         options = dict(capture_output=True, text=True, pass_fds=(probe_fd,),
                        env=dict(os.environ, STANDARDS_PROBE_FD=str(probe_fd),
-                                STANDARDS_PROBE_TARGET=target, STANDARDS_PROBE_CONTROL=control)) if probe else {}
+                                STANDARDS_PROBE_TARGET=target, STANDARDS_PROBE_CONTROL=control,
+                                STANDARDS_PROBE_ORIGINAL=str(int(original_fault)))) if probe else {}
         if control_fd is not None:
             options.update(pass_fds=(control_fd,),
                            env=dict(os.environ, STANDARDS_PROBE_FD=str(control_fd)))

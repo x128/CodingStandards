@@ -765,9 +765,16 @@ def observe(script, arguments, receipt):
         frames[fn.__code__.co_firstlineno] = verified
         verify_failure_frames(name, error, script, frames, base_sources)
 
+    # A rewritten scenario may keep the public name if its previous implementation
+    # still runs under a fresh name. The parent must receive both actual outcomes.
+    retained = {}
+    revised = set()
+    extra = {}
+
     def observed(name, fn):
+        reference = retained.get(name, name)
         def run(*args, **kwargs):
-            original = base["WAYS"].get(name)
+            original = None if name in revised else base["WAYS"].get(reference)
             if original and name in source_checks:
                 before = base_sources[original.__code__.co_firstlineno]
                 after = candidate.get(fn.__code__.co_firstlineno)
@@ -780,7 +787,7 @@ def observe(script, arguments, receipt):
                             for k, c in zip(callback.__code__.co_freevars, callback.__closure__ or ())}
                 if bindings(original) != bindings(fn):
                     sys.exit(f"{name}: scenario parameters changed")
-            if name in base["WITH_EVERY_FILE"]:
+            if reference in base["WITH_EVERY_FILE"]:
                 world = args[0]
                 if world is None or getattr(expected, "world", None) is not world:
                     sys.exit(f"{name}: file preparation missing")
@@ -800,7 +807,7 @@ def observe(script, arguments, receipt):
                     raise RuntimeError("candidate omitted required file cases")
                 expected.outcomes = []
                 expected.bisecting = True
-            check_merge = name.startswith("stops")
+            check_merge = reference.startswith("stops")
             if check_merge:
                 before = args[0].merged_files()
             expected.active = name != "files"
@@ -925,6 +932,30 @@ def observe(script, arguments, receipt):
             def subset(standards, only, quick):
                 return original(standards, selected, quick)
             module["try_all"] = subset
+        registry = dict(module["WAYS"])
+        for name, previous in module.get("REVISED_WAYS", {}).items():
+            if previous in base["WAYS"]:
+                continue  # Both are ordinary protected scenarios after adoption.
+            if (name not in base["WAYS"] or name in source_checks or name not in registry
+                    or previous not in registry or previous in retained or previous == "files"
+                    or registry[name] is registry[previous]):
+                sys.exit("invalid scenario revision")
+            if "STANDARDS_PROBE_FD" in os.environ:
+                # A base mutation belongs to the preserved callback. Its actual
+                # execution, failure frames and script are still checked below.
+                if os.environ.get("STANDARDS_PROBE_ORIGINAL") == "1":
+                    registry[name] = registry[previous]
+            elif selected is None or name in selected or previous in selected:
+                # A selective clean control still needs both versions. The
+                # inherited single-worker mutation path above must stay single.
+                if selected is not None:
+                    for member in (name, previous):
+                        if member not in selected:
+                            selected.append(member)
+                            extra[member] = previous if member == name else name
+                retained[previous] = name
+                revised.add(name)
+        module["WAYS"] = registry
         module["WAYS"] = {name: observed(name, fn) for name, fn in module["WAYS"].items()}
         if "accepts_option" in module:
             module["accepts_option"] = verify_options(module["accepts_option"])
@@ -945,6 +976,18 @@ def observe(script, arguments, receipt):
         code = error.code
     finally:
         sys.setprofile(None)
+    for member, requested in extra.items():
+        if completed.count(member) + failures.count(member) != 1:
+            sys.exit(code or "missing original or revised scenario")
+        if member in failures:
+            failures.remove(member)
+            if completed.count(requested) == 1:
+                completed.remove(requested)
+                failures.append(requested)
+        else:
+            completed.remove(member)
+    # The parent checks the exact partition of the requested names, retaining
+    # completed independent controls even when a member of the pair failed.
     Path(receipt).write_text(json.dumps([sorted(completed), sorted(failures)]))
     sys.exit(code)
 

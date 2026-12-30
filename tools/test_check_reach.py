@@ -1517,6 +1517,66 @@ if __name__ == "__main__": main()
                 return ways["run_candidate"](fixture_command(script), ["stops: a red check"])
             self.assertEqual(verify(), 0)
             valid = script.read_text()
+            # A replacement may change the fixture, path and expected outcome.
+            # Both callbacks execute. Only the original must retain all original steps.
+            label = "stops: a red check"
+            old = "previous red check"
+            revised = valid[:valid.index("WAYS = {")] + """
+def revised(world):
+    world.put("src/other.txt", "changed")
+    world.put(".review/gates.sh", GATES % "pass", executable=True)
+    goes("the revised landing", world.land())
+def goes(message, result): assert result[0] == 0
+REVISED_WAYS = {"stops: a red check": "previous red check"}
+WAYS = {"stops: a red check": revised, "previous red check": red_gate}
+def halved(): return []
+def main():
+    for name in WAYS:
+        WAYS[name](SimpleNamespace(log=[], put=put, merged_files=lambda: [], land=land,
+                                   check_work=None, merge=None))
+if __name__ == "__main__": main()
+"""
+            step.write_text("#!/bin/sh\ngrep -q pass " + str(Path(tmp, ".review/gates.sh")) + "\n")
+            def paired(program):
+                script.write_text(program)
+                Path(tmp, "templates/review/lib/land.sh").write_bytes(step.read_bytes())
+                return ways["run_candidate"](fixture_command(script), [label, old])
+            self.assertEqual(paired(revised), 0)
+            # A request for just the revised control exercises the retained case too.
+            isolated = revised.replace("def main():\n    for name in WAYS:",
+                                       "def main(): try_all(None, None, False)\n"
+                                       "def try_all(root, names, quick):\n    for name in names:")
+            script.write_text(isolated)
+            only = fixture_command(script) + ["--only", label]
+            self.assertEqual(ways["run_candidate"](only, [label]), 0)
+            script.write_text(isolated.replace('before_review(world, "a red check:")', 'pass'))
+            self.assertNotEqual(ways["run_candidate"](only, [label]), 0)
+            # One failing revision cannot erase a green control in the same batch.
+            partial = revised.replace("def goes(", "    return [1]\ndef goes(").replace(
+                'if __name__ == "__main__": main()', 'if __name__ == "__main__": main(); exit(1)')
+            script.write_text(partial)
+            passed, failed = set(), set()
+            self.assertNotEqual(ways["run_candidate"](fixture_command(script), [label, old],
+                                                      passed_controls=passed, confirmed=failed), 0)
+            self.assertEqual((passed, failed), ({old}, {label}))
+            # When the extra control fails, keep results for unrelated work.
+            partial = partial.replace('def main():\n    for name in WAYS:',
+                                      'def main(): try_all(None, None, False)\n'
+                                      'def try_all(root, names, quick):\n    for name in names:')
+            partial = partial.replace('WAYS = {"stops: a red check": revised,',
+                                      'WAYS = {"independent": red_gate, "stops: a red check": revised,')
+            script.write_text(partial)
+            passed, failed = set(), set()
+            command = fixture_command(script) + ["--only", old, "--only", "independent"]
+            self.assertNotEqual(ways["run_candidate"](command, [old, "independent"],
+                                                      passed_controls=passed, confirmed=failed), 0)
+            self.assertEqual((passed, failed), ({"independent"}, {old}))
+            for bad in (revised.replace("for name in WAYS:", "for name in [next(iter(WAYS))]:"),
+                        revised.replace("before_review(world, \"a red check:\")", "pass"),
+                        revised.replace('goes("the revised landing", world.land())', 'world.land()'),
+                        revised.replace('GATES % "pass"', 'GATES % "fail"')):
+                self.assertNotEqual(paired(bad), 0)
+            step.write_text("#!/bin/sh\nexit 1\n")
             # A different real application edit must reach the operation.
             current = valid.replace("SimpleNamespace(log=", "SimpleNamespace(project=str(Path(__file__).parent), log=")
             source = Path(tmp, "src/app.txt")
