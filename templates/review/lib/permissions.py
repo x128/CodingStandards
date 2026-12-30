@@ -163,13 +163,16 @@ def problems(data, hook, revoked=()):
         yield f"check Git protection at {hook}"
 
 
-def revoked_grants(data, *prior):
+def revoked_grants(data, *prior, updating=False):
     """The first installation sets up delivery. Later repairs restore only device grants."""
     allowed = data.get("permissions", {}).get("allow", [])
-    installed = any(rule in (HOOK, OLD_HOOK) for profile in (data, *prior)
+    installed = updating or any(rule in (HOOK, OLD_HOOK) for profile in (data, *prior)
                     for rule in profile.get("hooks", {}).get("PreToolUse", []))
     previous = {rule for profile in prior
                 for rule in profile.get("permissions", {}).get("allow", [])}
+    # A committed removal can leave both HEAD and the index without
+    # the delivery hook. Other delivery scripts still identify an upgrade.
+    installed |= any("CodingStandards/templates/review/lib/" in rule for rule in previous)
     return {r for r in GRANTS if (installed or r in previous) and r not in allowed
             and not r.endswith("/device.sh:*)")}
 
@@ -226,7 +229,7 @@ def main():
             saved = subprocess.run(["git", "show", f"{revision}:{SETTINGS}"], capture_output=True)
             if not saved.returncode:
                 profiles.append(json.loads(saved.stdout))
-        revoked = revoked_grants(data, *profiles)
+        revoked = revoked_grants(data, *profiles, updating=args.update)
         backup = hook.with_name("delivery-guard.py")
         if backup.exists() and not backup.read_bytes().startswith(b'"""Protect delivery settings,'):
             raise ValueError(f"preserve existing {backup} and review the difference")
