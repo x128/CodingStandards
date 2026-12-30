@@ -60,9 +60,10 @@ class Release(unittest.TestCase):
                 s.time.time.return_value = 21
         s.save = delayed
         with self.assertRaises(s.LeaseEnded):
-            s.manual_boot("android", key, "Test", 20, None, record, dict(devices=[], proof={}),
+            s.manual_boot("android", key, "Test", 20, None, record, dict(devices=[], proof={}, lease={"session": "mine"}),
                           s.os.getppid(), lambda: s.require_current(20, None))
-        child.terminate.assert_called_once()
+        child.terminate.assert_not_called()
+        self.assertIn("emulator-5554", json.loads(record.read_text())["proof"])
         self.assertNotIn("emu", s.sp.run.call_args.args[0])
 
     def test_holder_changes_during_last_android_identity_read(self):
@@ -81,8 +82,9 @@ class Release(unittest.TestCase):
                 raise s.LeaseEnded("holder replaced")
         with self.assertRaisesRegex(s.LeaseEnded, "holder replaced"):
             s.manual_boot("android", "emulator-5554", "Test", 20, None, record,
-                          dict(devices=[], proof={}), s.os.getppid(), verify)
-        child.terminate.assert_called_once()
+                          dict(devices=[], proof={}, lease={"session": "mine"}), s.os.getppid(), verify)
+        child.terminate.assert_not_called()
+        self.assertIn("emulator-5554", json.loads(record.read_text())["proof"])
         self.assertNotIn("emu", s.sp.run.call_args.args[0])
 
     def test_foreign_only_reservation_is_not_a_successful_shutdown(self):
@@ -102,6 +104,7 @@ class Release(unittest.TestCase):
         owner = dict(root=s.root, checkout=s.checkout_identity())
         s.save(gate / "holder", dict(**owner, **lease, kind="agent", until=20))
         s.save(record, dict(**owner, lease=lease, devices=[a,b], proof={a:"a",b:"b"}))
+        s.sp.check_output.return_value = f"List of devices attached\n{a} offline\n{b} device\n"
         s.android_launch = Mock(side_effect=[subprocess.CalledProcessError(1, "adb"), "b"])
         def release():
             if mode == "manual":
