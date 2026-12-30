@@ -1350,6 +1350,17 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
         record.write_text(json.dumps(dict(**owner, lease=lease, devices=[DEVICE], proof={DEVICE: proof})))
         return lock, path, record, session, holder
 
+    def test_exclusive_missing_tag_requires_proof_of_restart(self):
+        _, path, record, _, _ = self.manual_iphone("off")
+        state = dict(json.loads(path.read_text()), tag="")
+        for stamp in ("ours", "", "restarted"):
+            path.write_text(json.dumps(dict(state, lastBootedAt=stamp)))
+            proc = self.invoke("exclusive", "ios", str(record), "now")
+            _, err = proc.communicate(timeout=10)
+            self.assertFalse((self.root / "stopped").exists(), err)
+            self.assertEqual(proc.returncode == 0, stamp == "restarted", err)
+            self.assertEqual(record.exists(), stamp != "restarted", err)
+
     def test_exclusive_unavailable_iphone_can_be_retried(self):
         _, path, record, _, _ = self.manual_iphone("off")
         state = json.loads(path.read_text())
