@@ -40,12 +40,19 @@ def label_change(before, after, name):
     return found
 
 
+ASSIGNMENT = re.compile(r'([a-z][a-z0-9_]*)=([a-zA-Z0-9_.-]+)')
+VALUE_CHECK = re.compile(r'holds "([^"$`\\]+)" test "\$([a-z][a-z0-9_]*)" = ([a-zA-Z0-9_.-]+)')
+
+
 def added_assertions(left, right):
-    """Only insert straight-line checks. Keep every original line in order."""
-    # Inserting any command can overwrite a later status observation,
-    # even across blank lines, comments and compound shell statements.
-    if any(re.search(r"\$(?:\{)?(?:[?!]|PIPESTATUS|_\b)", line) for line in left):
-        return []
+    """Inserted setup must not be able to change any existing observation."""
+    # Matching traces cannot prove which operands ran inside a command.
+    # Only literal variable comparisons are independent of new directories,
+    # command status and line numbers. Unknown programs require review.
+    for raw in left:
+        line = raw.strip(" \t")
+        if line and not ASSIGNMENT.fullmatch(line) and not VALUE_CHECK.fullmatch(line):
+            return []
     pending = iter(left)
     expected = next(pending, None)
     names = []
@@ -82,8 +89,6 @@ def revised_groups(old, new):
     if old.keys() != new.keys():
         return {}
     result = {}
-    assignment = re.compile(r'([a-z][a-z0-9_]*)=([a-zA-Z0-9_.-]+)')
-    assertion = re.compile(r'holds "([^"$`\\]+)" test "\$([a-z][a-z0-9_]*)" = ([a-zA-Z0-9_.-]+)')
     for group, body in old.items():
         if body == new[group]:
             continue
@@ -103,7 +108,7 @@ def revised_groups(old, new):
         for one, two in zip(left, right):
             # A later compound test can take a different short-circuit
             # path even if the command and its exit status are identical.
-            if revised_setup and one.strip() and not assertion.fullmatch(one.strip()):
+            if revised_setup and one.strip() and not VALUE_CHECK.fullmatch(one.strip()):
                 return {}
             # A change in setup can justify only the immediate observations
             # of its output. Any other operation may replace the file.
@@ -134,13 +139,13 @@ def revised_groups(old, new):
             # are known to exercise the same operations on both files.
             if outputs and (one.strip() or two.strip()):
                 return {}
-            first, last = assignment.fullmatch(one.strip()), assignment.fullmatch(two.strip())
+            first, last = ASSIGNMENT.fullmatch(one.strip()), ASSIGNMENT.fullmatch(two.strip())
             if first and last and first[1] == last[1]:
                 if one != two:
                     revised_setup = True
                     changed.add(first[1])
                 continue
-            first, last = assertion.fullmatch(one.strip()), assertion.fullmatch(two.strip())
+            first, last = VALUE_CHECK.fullmatch(one.strip()), VALUE_CHECK.fullmatch(two.strip())
             if first and last and first.groups()[:2] == last.groups()[:2]:
                 if one != two or first[2] in changed:
                     names.append(first[1])
