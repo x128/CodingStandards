@@ -36,6 +36,19 @@ def in_use(name):
     return False
 
 
+def harness_alive(entry):
+    group = entry.get("harness_group")
+    if not isinstance(group, int) or group <= 1:
+        return False
+    try:
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def descriptor_identity():
     # The read-only marker is never read through fd 9. Its position belongs to the
     # open file description shared by the gate and its children. Reopening starts at zero.
@@ -194,6 +207,7 @@ def relinquish(key, entry, devices, until=None, run=None, cutoff=0):
     entry.pop("failures", None)
     entry.pop("error", None)
     entry.pop("run", None)
+    entry.pop("harness_group", None)
     entry.pop("descriptor", None)
     entry.pop("session", None)
     entry.pop("gate_token", None)
@@ -522,9 +536,10 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
             if mine and run:
                 if not owns_run(run):
                     raise LeaseEnded("only the gate holding the test marker may release it")
-            elif e.get("run") and not e.get("starting") and in_use(e["run"]):
+            elif e.get("run") and not e.get("starting") and (in_use(e["run"]) or harness_alive(e)):
                 continue
-            expiry = 0 if e.get("run") else e["until"]
+            marker = e.get("run")
+            expiry = 0 if marker else e["until"]
             if mine or max(expiry, e.get("retry", 0)) <= time.time():
                 try:
                     devices = inventory(timeout=admission_limit(cutoff))
@@ -533,7 +548,10 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
                         print(f"{key}: no longer matches, left untouched", file=sys.stderr)
                         del entries[key]
                     else:
-                        until = e["until"] if mine and not e.get("starting") else None
+                        # The automatic gate holds the live descriptor through
+                        # release. Its startup deadline must not discard a long
+                        # harness result. Manual leases still expire by time.
+                        until = e["until"] if mine and not run and not e.get("starting") else None
                         relinquish(key, e, devices, until, run if mine else None, cutoff)
                 except (OSError, sp.SubprocessError) as error:
                     verify_reservation(key, e)
@@ -552,6 +570,8 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
                     continue
                 released |= mine
                 save(registry, entries)
+                if action == "watch" and marker and re.fullmatch(r"ios\.run\.[A-Za-z0-9]+", marker):
+                    (home / marker).unlink(missing_ok=True)
         if action == "release":
             return 1 if failed else (0 if released else 3)
         if action == "watch":
@@ -698,7 +718,9 @@ def verify_run(key, run):
                 or entry.get("gate_token") != holder["token"] or entry.get("error")
                 or entry.get("descriptor") != descriptor_identity() or not entry.get("boot")):
             raise LeaseEnded(f"{key}: test reservation changed")
-        require_current(min(entry["until"], holder["until"]), run)
+        # owns_run and the descriptor prove the gate is still active.
+        # The shared platform lease must also remain valid.
+        require_current(holder["until"], run)
         return entry
 
     entry = current()
@@ -706,6 +728,24 @@ def verify_run(key, run):
     if (device[1]["state"] != "Booted" or ios_identity(device) != entry["boot"]
             or current() != entry):
         raise LeaseEnded(f"{key}: reserved launch changed, skipping test")
+
+    # A child can close all inherited files and still be cleaning up.
+    # Record the job-control group before handing the device to the test.
+    with (home / "scheduler").open("a") as mutex:
+        deadline = time.monotonic() + 3
+        while True:
+            try:
+                fcntl.flock(mutex, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise CapacityBusy("cannot record harness group in time")
+                time.sleep(.05)
+        if current() != entry:
+            raise LeaseEnded(f"{key}: reservation changed before dispatch")
+        entries = json.loads(registry.read_text())
+        entries[key]["harness_group"] = os.getpgrp()
+        save(registry, entries)
 
 
 def boot_ios(key, until, run, reservation=None, tag=None):
@@ -1297,7 +1337,24 @@ def exclusive(platform, record, mode):
             taking.rmdir()
 
 
+def iphone_target():
+    """Choose a supported device type, never adopt the example device."""
+    options = []
+    for runtime, device in inventory(timeout=10).values():
+        model = device.get("deviceTypeIdentifier", "")
+        version = re.fullmatch(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-(\d+(?:-\d+)*)", runtime)
+        if version and re.fullmatch(r"com\.apple\.CoreSimulator\.SimDeviceType\.iPhone-[\w.-]+", model):
+            options.append((tuple(map(int, version[1].split("-"))), model, runtime))
+    if not options:
+        raise CapacityBusy("No available iPhone type and iOS runtime")
+    _, model, runtime = max(options)
+    print(model, runtime)
+
+
 def main(action, *args):
+    if action == "iphone-target":
+        iphone_target()
+        return 0
     if action == "manual-owner":
         print(json.dumps(dict(checkout=checkout_identity(), session=manual_session())))
         return 0

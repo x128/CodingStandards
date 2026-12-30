@@ -13,7 +13,7 @@ import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'templates/review/lib/simulators.py'
 DEVICE = '01234567-aaaa-bbbb-cccc-abcdef012345'
-MODEL = 'com.apple.CoreSimulator.SimDeviceType.Phone'
+MODEL = 'com.apple.CoreSimulator.SimDeviceType.iPhone-15'
 RUNTIME = 'com.apple.CoreSimulator.SimRuntime.iOS-18-0'
 
 DRIVER = """#!/usr/bin/env python3
@@ -131,6 +131,37 @@ class SlotSetup(unittest.TestCase):
             self.assertNotIn(push, allowed)
             self.assertEqual(result.returncode, 3, result.stdout)
 
+            update = (SCRIPT.parents[3] / "update.sh").read_text()
+            start = update.index("check_delivery_permissions() {")
+            check = update[start:update.index("\n}", start)+2] + """
+uses_claude_delivery() { return 0; }
+landing_level() { echo merge; }
+die() { echo "$*" >&2; exit 1; }
+LIB_DIR=$1
+check_delivery_permissions
+"""
+            def apply_update():
+                return sp.run(["bash", "-c", check, "test", SCRIPT.parent], cwd=root,
+                              env=env, capture_output=True, text=True, timeout=15)
+
+            # Start the ordinary update from the original profile, without
+            # relying on any rule that --install just wrote into the copy.
+            sp.run(["git", "restore", "--worktree", ".claude/settings.json"],
+                   cwd=root, env=env, check=True)
+            for _ in range(2):
+                updated = apply_update()
+                self.assertEqual(updated.returncode, 0, updated.stderr)
+                self.assertIn("restricted", updated.stdout)
+                kept = json.loads(settings.read_text())["permissions"]["allow"]
+                self.assertNotIn(push, kept)
+                self.assertTrue(devices.issubset(kept))
+            self.assertEqual(sp.run([sys.executable, "-B", installer], cwd=root,
+                                    env=env, capture_output=True).returncode, 3)
+            # A missing grant and a disabled guard are different problems.
+            local = settings.with_name("settings.local.json")
+            local.write_text(json.dumps({"disableAllHooks": True}))
+            self.assertNotEqual(apply_update().returncode, 0)
+
     def test_ios_example_uses_only_assigned_id(self):
         template = (SCRIPT.parent.parent / 'project/e2e.sh').read_text()
         body = template.split('#     ios)\n', 1)[1].split('#       status=$?', 1)[0]
@@ -142,13 +173,13 @@ xcodebuild() { while [ "$1" != -destination ]; do shift || exit 1; done; echo "$
         tools = tempfile.TemporaryDirectory()
         self.addCleanup(tools.cleanup)
         Path(tools.name, 'jq').symlink_to(shutil.which('jq'))
-        for key in ('one', 'two', 'missing'):
+        for key in ('one', 'two', 'missing', ''):
             with self.subTest(key=key):
                 env = dict(PATH=tools.name, REPORTS='reports',
                            DEVICES=json.dumps({'devices': {'runtime': devices}}), E2E_IOS_UDID=key)
                 run = sp.run(['/bin/bash', '-uc', stubs + harness], env=env, text=True, capture_output=True)
-                self.assertEqual(run.returncode, 75 if key == 'missing' else 0, run.stderr)
-                self.assertEqual(run.stdout.strip(), '' if key == 'missing' else f'id={key}')
+                self.assertEqual(run.returncode, 75 if key in ('missing', '') else 0, run.stderr)
+                self.assertEqual(run.stdout.strip(), '' if key in ('missing', '') else f'id={key}')
 
     def test_only_unconfigured_ios_project_gets_upgrade_steps(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -226,7 +257,41 @@ class SimulatorOwnership(unittest.TestCase):
                 self.assertNotIn("occupied, limit", out)
                 self.assertEqual(self.registry.read_text(), source)
 
+    def test_auto_requires_a_verified_driver_and_honours_exclusive_mode(self):
+        conf = self.root / "land.conf"
+        driver = self.root / "e2e.sh"
+        def enabled(settings):
+            conf.write_text(settings)
+            result = sp.run(["bash", "-uc", '. "$1"; ios_targeted land.conf', "test",
+                             SCRIPT.parent / "common.sh"], cwd=self.root, env=self.env)
+            self.assertIn(result.returncode, (0, 1))
+            return result.returncode == 0
+        driver.write_text('# example E2E_IOS_UDID: any-iphone\necho "$E2E_IOS_UDID"\n')
+        self.assertFalse(enabled(""))
+        driver.write_text("# E2E_IOS_UDID: any-iphone\n")
+        self.assertTrue(enabled(""))
+        self.assertFalse(enabled("E2E_IOS_TARGETED=no"))
+        self.assertFalse(enabled("E2E_IOS_TARGETED=yes"))
+        self.assertFalse(enabled("E2E_IOS_MODEL=partial"))
+
+    def test_auto_never_selects_an_unavailable_or_non_phone_device(self):
+        for changed in (dict(isAvailable=False), dict(deviceTypeIdentifier=MODEL.replace("iPhone", "iPad"))):
+            data = json.loads((self.root / "state").read_text())
+            data.update(isAvailable=True, deviceTypeIdentifier=MODEL)
+            data.update(changed)
+            (self.root / "state").write_text(json.dumps(data))
+            result = sp.run([sys.executable, "-B", SCRIPT, self.home, "iphone-target"],
+                            cwd=self.root, env=self.env, capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 75, result.stderr)
+            self.assertFalse(result.stdout.strip())
+
+    def test_default_settings_with_two_compatible_harnesses(self):
+        self.run_pair(automatic=True)
+
     def test_two_worktrees_run_ios_gates_together(self):
+        self.run_pair(automatic=False)
+
+    def run_pair(self, automatic):
         env = dict(self.env, HOME=str(self.root), DEVICE_LOCK_DIR=str(self.home),
                    REVIEW_IOS_SLOTS='2', E2E_AGAIN='true', E2E_REPEAT_PAUSE='0', GIT_CONFIG_NOSYSTEM='1')
         review = self.root / '.review'
@@ -248,6 +313,10 @@ for i in $(seq 1 450); do
 done
 exit 1
 """)
+        if automatic:
+            (review / 'land.conf').write_text((SCRIPT.parent.parent / 'project/land.conf').read_text())
+            harness.write_text(harness.read_text().replace(
+                'set -eu', '# E2E_IOS_UDID: any-iphone\nset -eu'))
         harness.chmod(0o700)
 
         def git(*args):
@@ -283,6 +352,13 @@ exit 1
                 self.assertTrue((root / 'assigned').exists(), (root / 'gate.log').read_text()[-800:])
                 self.assertEqual((root / 'assigned').read_text().strip(), key)
             self.assertTrue(all(p.poll() is None for p in processes))
+            if automatic:
+                # The harness is still alive past its original launch window.
+                entries = json.loads(self.registry.read_text())
+                for entry in entries.values():
+                    if entry.get("run"):
+                        entry["until"] = 1
+                self.registry.write_text(json.dumps(entries))
             self.assertFalse((self.root / 'stopped').exists())
         finally:
             (self.root / 'done').touch()
@@ -440,6 +516,14 @@ if [ "$5" = expire ]; then
     python3 -c 'import json, pathlib
 p = pathlib.Path("registry/ios.lock/holder")
 p.write_text(json.dumps(dict(json.loads(p.read_text()), until=0)))'
+elif [ "$5" = long ]; then
+    python3 -c 'import json, pathlib
+p = pathlib.Path("registry/simulators.json")
+entries = json.loads(p.read_text())
+for entry in entries.values():
+    if entry.get("run"):
+        entry["until"] = 1
+p.write_text(json.dumps(entries))'
 elif [ "$5" = restart ]; then
     python3 -c 'import json, pathlib
 p = pathlib.Path("state")
@@ -454,8 +538,70 @@ test "$exit_code" = 75
         self.assertEqual((self.root / 'calls').read_text().splitlines(), [DEVICE] * expected)
         self.assertFalse((self.root / 'stopped').exists())
 
+    def test_watcher_waits_for_harness_group_without_descriptor(self):
+        (self.root / 'continue').touch()
+        script = """
+exec 9<>"$2/ios.run.group"
+python3 -c 'import fcntl, os; fcntl.flock(9, fcntl.LOCK_EX); os.lseek(9, 123, 0)' || exit 1
+REVIEW_RUN_LEASE=ios.run.group python3 -B "$1" "$2" take "$3" "$4" 1 || exit 1
+python3 -B "$1" "$2" verify-run "$5" ios.run.group || exit 1
+exec 9>&-
+touch cleaning
+for i in {1..250}; do test -e finish && exit 0; sleep 0.1; done
+exit 1
+"""
+        worker = sp.Popen(['bash', '-c', script, 'test', SCRIPT, self.home, MODEL, RUNTIME, DEVICE],
+                          cwd=self.root, env=self.env, start_new_session=True, stdout=sp.DEVNULL)
+        try:
+            for _ in range(150):
+                if (self.root / 'cleaning').exists() or worker.poll() is not None:
+                    break
+                time.sleep(.05)
+            self.assertTrue((self.root / 'cleaning').exists())
+            self.watcher.close()
+            watcher = self.invoke('watch')
+            try:
+                with self.assertRaises(sp.TimeoutExpired):
+                    watcher.wait(timeout=2)
+                self.assertFalse((self.root / 'stopped').exists())
+            finally:
+                (self.root / 'finish').touch()
+                worker.wait(timeout=4)
+                _, err = watcher.communicate(timeout=10)
+            self.assertEqual(watcher.returncode, 3, err)
+            self.assertEqual((self.root / 'stopped').read_text(), 'ours')
+        finally:
+            (self.root / 'finish').touch()
+            worker.wait(timeout=4)
+
+    def test_cancel_during_harness_cleanup_keeps_marker_for_watcher(self):
+        gate = (SCRIPT.parent / 'e2e-gate.sh').read_text()
+        body = gate[gate.index('release_platform() {'):gate.index("trap 'stop_gate 143'")]
+        script = body + r"""
+IOS_RUN=$PWD/marker IOS_UDID=test HELD="" RENEWER="" LIB_DIR=$PWD HOLD_PLACE=$PWD
+exec 9<> "$IOS_RUN"
+python3() { touch released; }
+set -m
+( trap 'sleep 0.4; exit' TERM; touch ready; sleep 2 ) &
+HARNESS_PID=$!
+set +m
+for i in {1..100}; do test -e ready && break; sleep 0.01; done
+test -e ready || exit 1
+trap 'release_platform' EXIT
+stop_gate 143
+"""
+        result = sp.run(['bash', '-c', script], cwd=self.root, timeout=6, capture_output=True)
+        self.assertEqual(result.returncode, 143, result.stderr)
+        self.assertFalse((self.root / 'released').exists())
+        self.assertTrue((self.root / 'marker').exists())
+
     def test_restart_between_attempts(self):
         self.dispatch_twice('restart', 1)
+
+    def test_live_harness_can_retry_past_the_launch_window(self):
+        self.dispatch_twice('long', 2)
+        self.reclaim()
+        self.assertFalse((self.home / 'ios.run.synthetic').exists())
 
     def test_expired_holder_cannot_retry(self):
         self.dispatch_twice('expire', 1)
