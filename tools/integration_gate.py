@@ -174,15 +174,20 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
         # does not prove that the rest of the library behaved identically.
         if same_readers and not same_fixture:
             libraries = [Path(root, "templates") for root in (here, change)]
+            skills = [Path(root, ".agents/skills") for root in (here, change)]
             same_readers = (all(path.is_dir() and not path.is_symlink() for path in libraries)
                             and all(unchanged(name) for name in ("update.sh", "VERSION"))
+                            and not any(path.is_symlink() or path.parent.is_symlink() for path in skills)
+                            and (not any(path.exists() for path in skills) or
+                                 (all(path.is_dir() for path in skills) and
+                                  snapshot_key(skills[:1]) == snapshot_key(skills[1:])))
                             and snapshot_key(libraries[:1]) == snapshot_key(libraries[1:]))
         local_edit = (repeat and share_probes and not failed and not absent_ways
                       and only_unit_tests_changed(here, change, scenario_file=original.relative_to(here)))
         # Both sets of faults run the candidate executable. Even when
         # shared runner code changed, an identical installed history needs
         # only one injection per unchanged fault. Keep BOTH normal passes.
-        if (checker_changed and not inventory_unknown
+        if (checker_changed and (repeat is None or share_probes) and not inventory_unknown
                 and runner_same and not failed and not diagnostics and not against
                 and not absent_ways and original.is_file() and not original.is_symlink()
                 and not Path(its_check).is_symlink() and original.read_bytes() != Path(its_check).read_bytes()
