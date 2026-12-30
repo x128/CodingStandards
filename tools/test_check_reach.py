@@ -54,6 +54,30 @@ class FixtureSelection(unittest.TestCase):
             new.write_text(after)
             return ways["changed_ways"](old, new, ways["WAYS"], sharing=True)
 
+    def test_project_fixture_changes_follow_direct_and_generated_scenarios(self):
+        changed = SOURCE.replace('"FULL_REVIEW_AFTER": "1"', '"FULL_REVIEW_AFTER": "2"')
+        expected = [name for name in ways["WAYS"] if name.startswith("the level ")
+                    or name == "other settings"]
+        self.assertEqual(len(expected), 9)
+        for before, after in ((SOURCE, changed), (changed, SOURCE)):
+            self.assertEqual(self.plan(before, after), expected)
+
+    def test_shared_runner_reads_the_same_fixture(self):
+        old = SOURCE.replace("def try_way(standards, folder, name):",
+                             "def try_way(standards, folder, name):\n    print(SETTINGS)")
+        new = old.replace('"FULL_REVIEW_AFTER": "1"', '"FULL_REVIEW_AFTER": "2"')
+        with patch.object(Path, "read_text", return_value=old):
+            self.assertIsNone(self.plan(old, new))
+
+    def test_fixture_table_cannot_authorize_another_reader_or_executable_value(self):
+        for extra in ("    print(SETTINGS)", "    alias = SETTINGS", "    SETTINGS.clear()"):
+            old = SOURCE.replace("def records_stay(world):", "def records_stay(world):\n" + extra)
+            new = old.replace('"FULL_REVIEW_AFTER": "1"', '"FULL_REVIEW_AFTER": "2"')
+            self.assertIsNone(self.plan(old, new))
+        for value in ('str(2)', '"$(cmd)"', '"1\\nSECOND=value"'):
+            changed = SOURCE.replace('"FULL_REVIEW_AFTER": "1"', '"FULL_REVIEW_AFTER": ' + value)
+            self.assertIsNone(self.plan(SOURCE, changed))
+
     def revise(self, source, name, value='"revised\\n"'):
         i = source.index("def " + name + "(world):")
         j = source.index("\n\n", i)

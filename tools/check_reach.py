@@ -2,6 +2,7 @@
 import ast
 import builtins
 import copy
+import re
 import sys
 import symtable
 import tokenize
@@ -494,6 +495,63 @@ def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
         return None
     changed = {k for k in right if k not in left or ast.dump(left[k]) != ast.dump(right[k])}
 
+    def referenced(scope):
+        # A class body can read a global before binding the same name locally.
+        class_body = scope.get_type() == "class"
+        refs = {item.get_name() for item in scope.get_symbols()
+                if item.is_referenced() and (item.is_global() or class_body)}
+        for child in scope.get_children():
+            refs.update(referenced(child))
+        return refs
+
+    # Project settings are data for the disposable project. A factory
+    # captures its arguments, so include every callback made by a reader,
+    # even when some invocations take another branch.
+    if changed == {"SETTINGS"} and not additions:
+        def project_shape(module):
+            clone = copy.deepcopy(module)
+            tables = [part for part in clone.body if isinstance(part, ast.Assign)
+                      and len(part.targets) == 1 and getattr(part.targets[0], "id", None) == "SETTINGS"]
+            if len(tables) != 1 or not isinstance(tables[0].value, ast.Dict):
+                return None
+            table = tables[0].value
+            for value in table.values:
+                if not isinstance(value, ast.Constant) or type(value.value) is not str:
+                    return None
+                if re.fullmatch(r"[a-zA-Z0-9_.-]+", value.value):
+                    value.value = "fixture"
+            return ast.dump(clone)
+
+        trusted = project_shape(ast.parse(source))
+        if not trusted or any(project_shape(m) != trusted for m in (prior_module, new_module)):
+            return None
+        references = {part: referenced(symtable.symtable(ast.unparse(part), "<fixture>", "exec"))
+                      for part in new_module.body}
+        affected = changed.copy()
+        while True:
+            readers = {fn.name for fn in new_module.body
+                       if isinstance(fn, ast.FunctionDef) and references[fn] & affected}
+            if readers <= affected:
+                break
+            affected.update(readers)
+        for part in new_module.body:
+            if isinstance(part, ast.FunctionDef) and part.name in readers:
+                continue
+            if isinstance(part, ast.Assign) and getattr(part.targets[0], "id", None) in {"WAYS", "SETTINGS"}:
+                continue
+            if references[part] & affected:
+                return None
+        # Every changed path must end in a registered callback. A reader
+        # shared with the runner (including the separate files check) is
+        # not covered by selecting the registered callbacks alone.
+        callbacks = {label: fn.__qualname__.split(".")[0] for label, fn in ways.items()}
+        called = {name for part, refs in references.items()
+                  if isinstance(part, ast.FunctionDef) and part.name in readers
+                  for name in refs if name != part.name}
+        if readers - called - set(callbacks.values()):
+            return None
+        return [label for label, name in callbacks.items() if name in readers] or None
+
     def fixture_shape(module):
         # Compare the entire module, including bindings and dispatch. Only
         # literal bytes written to existing application paths may differ.
@@ -585,17 +643,7 @@ def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
     flat = read_only(right) & (read_only(left) | (tables - left.keys()))
     # A process-wide change can affect later workers even without a call edge.
     # Inspect removed effects too. Path calculations do not alter process state.
-    # A new or removed call can activate a previously unused writer. Follow
-    # helpers in both revisions, without treating unchanged helpers as edits.
-    def referenced(scope):
-        # A class body can read a global before binding the same name locally.
-        class_body = scope.get_type() == "class"
-        refs = {item.get_name() for item in scope.get_symbols()
-                if item.is_referenced() and (item.is_global() or class_body)}
-        for child in scope.get_children():
-            refs.update(referenced(child))
-        return refs
-
+    # Follow newly activated helpers in both revisions.
     opaque = {part.name for part in common
               if isinstance(part, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
     # An empty Exception subclass is only a signal, with no user-defined effects.
