@@ -459,6 +459,69 @@ else:
         with tempfile.TemporaryDirectory() as work:
             admit(work, False)
 
+    def project_series(self):
+        """Count dispatches without performing the work inside each group."""
+        source = Path(__file__).resolve().parents[1]
+        for folder in ("templates", "tools", ".claude/hooks", ".githooks"):
+            shutil.copytree(source / folder, self.repo / folder, dirs_exist_ok=True,
+                            symlinks=True, ignore=shutil.ignore_patterns("__pycache__", "preflight.py"))
+        for file in ("update.sh", "VERSION"):
+            shutil.copy2(source / file, self.repo)
+        script = self.repo / "templates/review/lib/selftest.sh"
+        body = script.read_text()
+        # The real runner assembles and fingerprints every program. In this disposable
+        # repository replace execution with a count at the boundary of each worker.
+        body = body.replace("# suite: fixtures\n", "# suite: fixtures\nif false; then\n")
+        body += f'\nfi\necho "$(basename "$WORK")" >>"{self.log}"\n'
+        script.write_text(body)
+        self.commit("production group declarations")
+        return script, body
+
+    def test_nine_independent_changes_with_project_declarations(self):
+        script, _ = self.project_series()
+        self.invoke(str(script))
+        groups = self.log.read_text().splitlines()
+        self.assertEqual(len(set(groups)), 25)
+        self.log.unlink()
+        self.git("checkout", "-qb", "series")
+        heads = []
+        for path in ("templates/agents/example", ".githooks/example", "tools/evals/example",
+                     "tools/stand-ins/gh", "README.md", "examples/one", "notes/two",
+                     "standards/three.md", "requirements/four.md"):
+            target = self.repo / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("a") as out:
+                out.write("\n# independent change\n")
+            self.commit(path)
+            heads.append(self.git("rev-parse", "HEAD"))
+        self.git("checkout", "-q", "main")
+        self.invoke("bash", "tools/merge.sh", "--check-stack", *heads)
+        # The ten review parts retain their verified inputs from main.
+        changed = [name for name in groups if not name.startswith("review-")]
+        self.assertEqual(len(changed), 15)
+        self.assertCountEqual(self.log.read_text().splitlines(), changed)
+        records = self.repo / ".git/selftest"
+        self.assertEqual(sum(p.is_file() for p in records.iterdir()), 2)
+
+    def test_dispatch_with_project_declarations(self):
+        script, body = self.project_series()
+        self.git("checkout", "-qb", "series")
+        heads = []
+        for part in ("triage", "harness"):
+            marker = f"# part: {part}\n"
+            self.assertEqual(body.count(marker), 1)
+            body = body.replace(marker, marker + "true # independent change\n")
+            script.write_text(body)
+            self.commit(part)
+            heads.append(self.git("rev-parse", "HEAD"))
+        self.git("checkout", "-q", "main")
+        self.invoke("bash", "tools/merge.sh", "--check-stack", *heads)
+        workers = self.log.read_text().splitlines()
+        self.assertEqual(len(set(workers)), 25)
+        # setup receives all of selftest.sh, so both versions matter even though
+        # the two changed parts are independent. The cold harness also needs both.
+        self.assertCountEqual(workers, [*set(workers), "setup-work", "review-harness-work"])
+
     def test_tip_dispatch(self):
         heads = self.tip_fixture([(n, f"true # change {n}") for n in range(9)])
         self.invoke("bash", "tools/merge.sh", "--check-stack", *heads)
