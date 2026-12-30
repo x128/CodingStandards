@@ -185,6 +185,13 @@ def has_capacity(inventory, entries, slots, mine=None):
     return mine in running or len(running | (reserved - {mine})) < slots
 
 
+def verify_target(key, entry):
+    # A targeted reservation must not overrule another session's launch.
+    if disputed_launch("ios", None, key):
+        raise OSError(f"{key}: competing launch record, left untouched")
+    verify_reservation(key, entry)
+
+
 def relinquish(key, entry, devices, until=None, run=None, cutoff=0):
     if not matches(key, entry, devices):
         raise ValueError(f"{key}: identity changed, left untouched")
@@ -212,7 +219,7 @@ def relinquish(key, entry, devices, until=None, run=None, cutoff=0):
                     raise
                 if observed == expected:
                     current = ios_identity(latest, cutoff)
-        verify_reservation(key, entry)
+        verify_target(key, entry)
         if expected and expected == current:
             sim("shutdown", key, timeout=admission_limit(cutoff), until=until, run=run)
         else:
@@ -465,6 +472,10 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
                 try:
                     devices = inventory(timeout=admission_limit(cutoff))
                     verify_reservation(key, e)
+                    if key not in devices and any(e.get(k) for k in ("boot", "starting", "expected")):
+                        # The normal list omits unavailable devices. Absence
+                        # alone is not proof that the launch has stopped.
+                        raise OSError(f"{key}: waiting for simulator inventory")
                     if not original_checkout(e["owner"], e.get("checkout"), cutoff) or not matches(key, e, devices):
                         print(f"{key}: no longer matches, left untouched", file=sys.stderr)
                         del entries[key]
@@ -794,14 +805,23 @@ def launch(platform, key, avd, until, run, prepare, verify):
         raise
 
 
+def available_launch(key):
+    item = device_inventory(key).get(key)
+    if not item:
+        # Discovery can omit an unavailable simulator. Keep its ownership
+        # evidence until a later inventory confirms what happened.
+        raise OSError(f"{key}: simulator unavailable, retry cleanup")
+    return item
+
+
 def shutdown(platform, key, proof, until=None, run=None, verify=None):
     if isinstance(proof, dict) and "pending" in proof:
         proof = pending_identity(platform, key, proof["pending"])
         if not proof:
             return
     if platform == "ios":
-        item = device_inventory(key).get(key)
-        if not item or not proof:
+        item = available_launch(key)
+        if not proof:
             raise ValueError("unverified simulator")
         if item[1]["state"] == "Shutdown":
             return
@@ -1019,6 +1039,21 @@ def client_process(session):
     return None
 
 
+def disputed_launch(platform, record, key):
+    """Another launch record or reservation overrides our local proof."""
+    for other in home.glob(platform + ".booted.*"):
+        if other == record:
+            continue
+        if other.is_symlink():
+            return True
+        claims = json.loads(other.read_text()).get("devices")
+        if not isinstance(claims, list) or key in claims:
+            return True
+    if record is not None and platform == "ios" and registry.exists():
+        return bool(json.loads(registry.read_text()).get(key, {}).get("owner"))
+    return False
+
+
 def watch_private_launch(platform, filename, key):
     """The launching worker sends a one-use capability over its private pipe."""
     token, lease, nonce, owner = json.load(sys.stdin)
@@ -1069,10 +1104,12 @@ def watch_private_launch(platform, filename, key):
                 continue
 
             def verify():
-                if (current() != data or active(data)
+                if (disputed_launch(platform, record, key) or current() != data or active(data)
                         or not original_checkout(root, data["checkout"])):
                     raise LeaseEnded("private device ownership changed")
 
+            if disputed_launch(platform, record, key):
+                return 3
             verify()
             try:
                 shutdown(platform, key, data["proof"][key], verify=verify)
@@ -1096,6 +1133,34 @@ def forget_launch(record, data, key):
     if data["devices"]:
         save(record, data)
     else:
+        record.unlink(missing_ok=True)
+
+
+def stop_recorded(platform, record, data, until, run, key=None, verify=None, reserved=()):
+    """A failed driver must not strand unrelated launches. A changed owner stops all work."""
+    pending = []
+    for device in [key] if key else list(data["devices"]):
+        if verify:
+            verify()
+        try:
+            if device in reserved:
+                raise ValueError("device has a separate reservation")
+            shutdown(platform, device, data.get("proof", {}).get(device), until, run, verify)
+        except LeaseEnded:
+            raise
+        except (OSError, sp.SubprocessError, ValueError) as error:
+            print(f"{device}: {error}, left untouched", file=sys.stderr)
+            if key:
+                raise
+            pending.append(device)
+            continue
+        if verify:
+            verify()
+        forget_launch(record, data, device)
+        print(f"── {platform}: switched off {device}")
+    if pending:
+        raise ValueError("retry cleanup for " + ", ".join(pending))
+    if not data["devices"]:
         record.unlink(missing_ok=True)
 
 
@@ -1192,7 +1257,7 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
             if (guard().get("kind") != "simulators" or not matches(key, entry, {key: item} if item else {})
                     or not entry.get("boot") or entry["boot"] != ios_identity(item)):
                 raise ValueError("simulator launch not verified")
-            verify_reservation(key, entry)
+            verify_target(key, entry)
             require_current(entry["until"], run)
             if action == "off":
                 sim("shutdown", key, until=entry["until"], run=run)
@@ -1256,10 +1321,10 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
                         and "run" in old and old != lease and previous["root"] == root
                         and stopped_launches(platform, previous["devices"])):
                     continue
-                if (action == "boot" and locking == "platform" and isinstance(old, dict)
+                if (action == "boot" and path == record and previous.get("root") == root
+                        and locking == "platform" and isinstance(old, dict)
                         and set(old) - {"session"} == {"pid", "pid_started", "since"} and old != lease
                         and stopped_launches(platform, previous["devices"])):
-                    path.unlink()
                     continue
                 if path == record:
                     if (Path(previous["root"]).resolve() != Path(root) or previous.get("lease") != lease
@@ -1268,7 +1333,7 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
                     data = previous
                 else:
                     foreign.update(previous["devices"])
-            if foreign.intersection([key] if key else data["devices"]):
+            if (key or action != "off") and foreign.intersection([key] if key else data["devices"]):
                 raise ValueError(f"{platform}: {key} is not a device this copy recorded as booted (another checkout)")
 
             def verify():
@@ -1294,14 +1359,8 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
                     raise ValueError("device launch changed")
                 verify()
                 return
-            for device in [key] if key else list(data["devices"]):
-                shutdown(platform, device, data["proof"].get(device),
-                         until, run, verify)
-                verify()
-                forget_launch(record, data, device)
-                print(f"── {platform}: switched off {device}")
-            if not data["devices"]:
-                record.unlink(missing_ok=True)
+            stop_recorded(platform, record, data, until, run, key, verify,
+                          reserved=foreign | {k for k, item in entries.items() if item.get("owner")})
         finally:
             if taking.exists() and os.path.samestat(directory, taking.stat()):
                 taking.rmdir()
@@ -1330,7 +1389,19 @@ def runner_gone(held):
     return result.returncode == 0 and bool(actual) and actual != expected
 
 
-def exclusive(platform, record, mode, expected=None):
+def watch_exclusive(platform, filename, mode, expected):
+    """Retry only driver outages. Each new attempt must match the original lease."""
+    delay = 1
+    while True:
+        status = exclusive(platform, filename, mode, expected, retry_driver=True)
+        if status != 75:
+            return status
+        # The takeover lock has been released. A new owner wins the next check.
+        time.sleep(delay)
+        delay = min(60, delay * 2)
+
+
+def exclusive(platform, record, mode, expected=None, *, retry_driver=False):
     """Expire a legacy manual lease only while its original holder still owns the gate."""
     path = home / (platform + ".lock") / "holder"
     record = record_path(record)
@@ -1410,7 +1481,8 @@ def exclusive(platform, record, mode, expected=None):
         run = os.environ.get("REVIEW_RUN_LEASE") if explicit else None
         # Only the original watcher may clean up after expiry, under the takeover lock.
         def verify():
-            if (not current() or not os.path.samestat(directory, taking.stat())
+            if (disputed_launch(platform, record, key) or not current()
+                    or not os.path.samestat(directory, taking.stat())
                     or json.loads(record.read_text()) != data):
                 raise LeaseEnded("device cleanup ownership changed")
             deadline = json.loads(path.read_text())["until"]
@@ -1428,7 +1500,12 @@ def exclusive(platform, record, mode, expected=None):
             # Visit every launch before retrying unavailable drivers.
             # Only forget launches resolved under the same reservation.
             failure = None
+            disputed = False
             for key in list(data["devices"]):
+                if disputed_launch(platform, record, key):
+                    disputed = True
+                    print(f"{key}: conflicting reservation, left untouched", file=sys.stderr)
+                    continue
                 verify()
                 try:
                     shutdown(platform, key, data.get("proof", {}).get(key), until, run, verify)
@@ -1444,9 +1521,13 @@ def exclusive(platform, record, mode, expected=None):
                 save(record, data)
             if failure:
                 if mode != "watch" or time.monotonic() + delay >= retry_until:
+                    if retry_driver and mode == "watch" and expected is not None:
+                        return 75
                     raise failure
                 time.sleep(delay)
                 delay *= 2
+            elif disputed:
+                return 3
         record.unlink()
         return 0
     finally:
@@ -1510,6 +1591,8 @@ def main(action, *args):
         queue = waiting(include_exclusive=True)
         return 0 if queue and queue[0][1] == int(args[0]) else 75
     if action == "exclusive":
+        if len(args) == 4 and args[2] == "watch":
+            return watch_exclusive(*args)
         return exclusive(*args)
     if action == "take":
         requester = os.getppid()
