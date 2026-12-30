@@ -1054,7 +1054,12 @@ def reference_texts(standards):
     texts = [os.path.join(standards, "AGENTS.md")]
     for folder in ("standards", ".agents/skills", "templates/agents", "templates/review/lib/prompts",
                    "templates/review/lib"):
-        for top, _, names in os.walk(os.path.join(standards, folder)):
+        directory = Path(standards, folder)
+        try:
+            directory.stat()
+        except FileNotFoundError:
+            continue
+        for top, _, names in checked_walk(directory):
             texts += [os.path.join(top, name) for name in names if name.endswith(".md")
                       and (folder != "templates/review/lib" or top.endswith("/lib"))]
     return texts
