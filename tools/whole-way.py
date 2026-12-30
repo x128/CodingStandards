@@ -1354,7 +1354,10 @@ def fault_key(root, checker, faults):
 
 def outside_project_probes(name):
     """The driver and standalone unit tests are not loaded by project probes."""
-    return name == "integration_gate.py" or bool(re.fullmatch(r"test_[a-zA-Z0-9_]+[.]py", name))
+    # The gate compares the resolved definitions by key, including both
+    # targets and replacement text. The project subprocess does not load
+    # the inventory. Stored receipts still include the complete file.
+    return name in {"integration_gate.py", "faults.py"} or bool(re.fullmatch(r"test_[a-zA-Z0-9_]+[.]py", name))
 
 
 def trusted_probe_tools(base_tools, candidate, *, equivalent=None, ignore_units=False):
