@@ -994,7 +994,13 @@ stop_gate 143
     def test_unlocked_incomplete_launch_preserves_foreign_boot(self):
         self.unlocked_owner_exit(True, pending=True)
 
-    def unlocked_owner_exit(self, replaced, retry=False, pending=False):
+    def test_retired_private_boot(self):
+        self.unlocked_owner_exit(False, retired=True)
+
+    def test_retired_private_watcher_rejects_replacement(self):
+        self.unlocked_owner_exit(True, retired=True)
+
+    def unlocked_owner_exit(self, replaced, retry=False, pending=False, retired=False):
         record = self.home / "ios.booted.test"
         (self.root / "continue").touch()
         env = dict(self.env)
@@ -1011,6 +1017,8 @@ stop_gate 143
                 self.assertEqual(launch.returncode != 0, pending)
                 self.assertTrue(record.is_file())
                 self.assertFalse((self.root / "stopped").exists())
+                if retired:
+                    (self.root / ".git").rename(self.root / "retired")
                 if retry:
                     (self.root / "list-fault").touch()
                 if replaced:
@@ -1357,6 +1365,27 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
                         self.assertFalse(record.exists())
                     self.assertEqual([call.args[0] for call in run.call_args_list],
                                      [["adb", "-s", second, "emu", "kill"]])
+
+    def test_expired_exclusive_watcher_after_retirement(self):
+        import runpy
+        from unittest.mock import patch, Mock
+        with patch.object(sys, "argv", [str(SCRIPT), str(self.home)]):
+            watch = runpy.run_path(str(SCRIPT))["exclusive"]
+        lock = self.home / "ios.lock"
+        lock.mkdir()
+        record = self.home / "ios.booted.test"
+        lease = dict(pid=123, pid_started="original", since=1, session="original")
+        holder = dict(**lease, root=str(self.root), checkout="copy", kind="agent", until=1)
+        (lock / "holder").write_text(json.dumps(holder))
+        record.write_text(json.dumps(dict(root=str(self.root), checkout="copy", lease=lease,
+                                          devices=[DEVICE], proof={DEVICE: "ours"})))
+        shutdown = Mock()
+        with patch.dict(watch.__globals__, root=str(self.root), original_checkout=lambda *_: False,
+                        shutdown=shutdown):
+            self.assertEqual(watch("ios", str(record), "watch", json.dumps(dict(lease, pid=456))), 3)
+            shutdown.assert_not_called()
+            self.assertEqual(watch("ios", str(record), "watch", json.dumps(lease)), 0)
+            shutdown.assert_called_once()
 
     def test_watch_releases_takeover_lock_during_long_driver_outage(self):
         import runpy
