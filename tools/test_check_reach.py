@@ -1977,7 +1977,9 @@ if __name__ == "__main__": main()
                 self.assertNotIn("--only", controls[0])
                 self.assertEqual(batches[candidate], set(faults))
                 return batches.get(base, set()) & projects
-            self.assertFalse(compare())
+            # The runner can inspect which root it is probing. Without a
+            # proven local change the original mutations must still run.
+            self.assertEqual(compare(), projects)
             # A failing pristine baseline rejects the change before injection.
             self.assertFalse(compare(reject=True))
             with (candidate / "templates/review/lib/common.sh").open("a") as out:
@@ -2768,6 +2770,24 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
             conditional = "if false\nthen\n" + check + "fi\n"
             injected = "never_says extra unexpected /dev/null\n"
             heredoc = "cat <<EOF\ndata\nEOF\n" + check
+            for opening, closing in [("value='a", "b'"), ('value="a', 'b"'),
+                                     ("value=$(cat <<'END'", "END\n)")]:
+                before = opening + "\n" + closing + "\n" + check
+                for extra in ("# part: hidden", "# data", "", "    ", "says extra yes"):
+                    with self.subTest(opening=opening, extra=extra):
+                        after = opening + "\n" + extra + "\n" + closing + "\n" + check
+                        self.assertTrue(lost(before, after))
+            continuation = chr(92) + "\n"
+            quoted = "cat <<'EOF'\ndata\nEOF\n" + check
+            hash_word = 'true "#" ' + continuation + "\n" + check
+            condition = "if test 'abc' = abc; then\n" + check + "fi\n"
+            for before, after in (
+                (quoted, quoted.replace("\nEOF", "\nE" + continuation + "OF")),
+                (hash_word, hash_word.replace("\n\n", "\n")),
+                (condition, condition.replace("'abc'", "'ab" + continuation + "c'")),
+            ):
+                with self.subTest(after=after):
+                    self.assertTrue(lost(before, after))
             continued = "if true ||\nfalse; then\n" + check + "fi\n"
             for before, after in (
                 (heredoc, heredoc.replace("\nEOF\n", "\nEOF \n")),

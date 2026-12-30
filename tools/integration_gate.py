@@ -49,6 +49,8 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
         before, after = cases_of(here), cases_of(change)
         silent = sorted({case for case in lost_cases(before, after)
                          if not (says_why(result, case) and label_change(before, after, case))})
+        if "multiline shell source" in silent:
+            inventory_unknown = True
         if silent:
             diagnostics.append("restore missing self-test checks or explain a verified label change "
                                "(<case> — <why>): " + "; ".join(silent))
@@ -215,9 +217,8 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
                             and snapshot_key(libraries[:1]) == snapshot_key(libraries[1:]))
         local_edit = (repeat and share_probes and not failed and not absent_ways
                       and only_unit_tests_changed(here, change, scenario_file=original.relative_to(here)))
-        # Both sets of faults run the candidate executable. Even when
-        # shared runner code changed, an identical installed history needs
-        # only one injection per unchanged fault. Keep BOTH normal passes.
+        # Equal installed files permit a shared clean control. Only a
+        # proven local checker edit can also share the injected faults.
         if (checker_changed and (repeat is None or share_probes) and not inventory_unknown
                 and runner_same and not failed and not diagnostics and not against
                 and not absent_ways and original.is_file() and not original.is_symlink()
@@ -273,8 +274,9 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
                                + ", ".join(sorted(blocked)))
             # The original failure is already reported. A mutation cannot
             # establish a verdict when that scenario fails without it.
+            reusable = common if share_probes and repeat is not None else set()
             prior = {key: fault for key, fault in prior.items()
-                     if key not in common and fault[0] not in blocked}
+                     if key not in reusable and fault[0] not in blocked}
     if local_edit:
         prior = {key: fault for key, fault in prior.items()
                  if fault[0] in SOURCE_PROBES or fault[0] in revised or fault[0] in repeat
