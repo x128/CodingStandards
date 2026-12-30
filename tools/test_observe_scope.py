@@ -24,6 +24,29 @@ MATCH = '''        match name:
 
 
 class RevisedEdits(unittest.TestCase):
+    def test_revised_settings_require_effect_and_original_assertion(self):
+        def task(limit):
+            return ast.parse(f"""def check(world):
+    world.settings(LIMIT="{limit}")
+    goes("the landing", world.land())
+""").body[0]
+
+        edit = observer["setting_edit"]({"LIMIT": "98"})
+        effect = observer["settings_effect"]
+        before = b"LIMIT=99"
+        after = b"LIMIT=98"
+        self.assertTrue(effect(before, after, edit))
+        for text in (before, b"", b"OTHER=98", b"LIMIT=98\\n LIMIT=99"):
+            self.assertFalse(effect(before, text, edit))
+        self.assertFalse(effect(b'LIMIT="98" # old', after, edit))
+        self.assertIsNone(observer["setting_edit"]({"LIMIT": "98 # note"}))
+        verify = observer["verified_edits"]
+        self.assertFalse(verify(task(99), task(98), []))
+        changed = task(98)
+        changed.body.pop()
+        self.assertTrue(verify(task(99), changed, [(*edit, 2, True)]))
+        self.assertFalse(observer["preserves_steps"](task(99), changed))
+
     def test_same_line_cannot_reuse_an_earlier_effect(self):
         def task(last):
             return ast.parse(f'def run(world): world.put("src/app", "two"); world.land(); '

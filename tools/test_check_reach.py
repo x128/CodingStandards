@@ -1728,6 +1728,13 @@ if __name__ == "__main__": main()
                         '    goes("the landing", world.land())\n\nWAYS = {\n    "separate": extra,')
             checker.write_text(SOURCE.replace("WAYS = {", addition))
             compare(set())
+            for path in ("tools/test_check_reach.py", "standards/testing.md"):
+                with (candidate / path).open("a") as out:
+                    out.write("\n# Accompany the changed scenario.\n")
+                compare(set())
+                for key in faults:
+                    if faults[key][0] in ways["SOURCE_PROBES"]:
+                        self.assertIn(key, batches[base])
             checker.write_text(SOURCE.replace("def to_merge(world):", "def to_merge(world):\n    print(1)"))
             changed = {"stops: another task's file", "stops: a red check", "stops: a red test",
                        "stops: not what was asked"}

@@ -1319,7 +1319,7 @@ def trusted_probe_tools(base_tools, candidate, *, equivalent=None):
     return snapshot_key([tools], equivalent=equivalent) == snapshot_key([base_tools], equivalent=equivalent)
 
 
-def only_unit_tests_changed(base, candidate):
+def only_unit_tests_changed(base, candidate, *, scenario_file=None):
     """The project probes use the runtime tools, never discover Python unit tests.
 
     Restrict this exception to existing top-level test modules. The complete
@@ -1329,6 +1329,10 @@ def only_unit_tests_changed(base, candidate):
     base = Path(base)
     candidate = Path(candidate)
     omitted = set()
+    if scenario_file is not None:
+        # The planner already identified which scenarios changed. Text
+        # probes retain both versions even when project probes can share.
+        omitted.update((scenario_file, Path("README.md")))
     for root in (base, candidate):
         for parent, directories, files in checked_walk(root):
             directories[:] = sorted(set(directories) - {".git", "__pycache__"})
@@ -1338,6 +1342,9 @@ def only_unit_tests_changed(base, candidate):
                         and re.fullmatch(r"test_[a-zA-Z0-9_]+[.]py", name)):
                     if not path.is_file():
                         return False
+                    omitted.add(path.relative_to(root))
+                if (scenario_file is not None and path.parent == root / "standards"
+                        and path.suffix == ".md" and name in files and path.is_file()):
                     omitted.add(path.relative_to(root))
                 if not path.is_symlink():
                     continue
@@ -2066,11 +2073,8 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
         # selecting jobs. Stored evidence still requires the exact source.
         same_readers = same_tools or only_unit_tests_changed(here, change) or (share_probes and repeat == [] and
                                       trusted_probe_tools(HERE, change, equivalent=Path(original.name)))
-        excluded = (Path("tools/whole-way.py"), Path("README.md"))
         local_edit = (repeat and share_probes and not failed and not absent_ways
-                      and trusted_probe_tools(HERE, change, equivalent=Path(original.name))
-                      and snapshot_key([here], ignore_content=excluded)
-                      == snapshot_key([change], ignore_content=excluded))
+                      and only_unit_tests_changed(here, change, scenario_file=original.relative_to(here)))
         old_key = fault_key(here, its_check, faults) if fault_cache and same_tools else None
         new_key = fault_key(change, its_check, its_faults)
     except Exception as error:

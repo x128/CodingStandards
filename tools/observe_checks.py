@@ -117,6 +117,31 @@ def extended_test(old, new, scalar_names):
     return ast.dump(prefix) == ast.dump(old)
 
 
+def setting_edit(values):
+    if (not values or not all(type(k) is str and k.isidentifier()
+                              and type(v) is str and v.strip() and len(v.splitlines()) == 1
+                              and v == v.strip() and "#" not in v and not v.startswith(('"', "'"))
+                              and not v.endswith(('"', "'")) for k, v in values.items())):
+        return None
+    return tuple(values), tuple(values.values())
+
+
+def settings_effect(before, data, edit):
+    keys, values = edit
+
+    def entries(blob):
+        for line in blob.decode().splitlines():
+            key, _, value = line.lstrip().partition("=")
+            if key in keys:
+                yield key, value
+
+    if sorted(entries(data)) != sorted(zip(keys, values)):
+        return False
+    old = dict(entries(before))
+    return all(old.get(key, "").partition("#")[0].strip().strip("\"'") != value
+               for key, value in zip(keys, values))
+
+
 def application_edits(definition):
     # Only direct literal edits to application files can vary. Match the
     # writes in order, even when several operations edit the same file.
@@ -124,6 +149,11 @@ def application_edits(definition):
         if not isinstance(statement, ast.Expr) or not isinstance(statement.value, ast.Call):
             continue
         call = statement.value
+        if (ast.unparse(call.func) == "world.settings" and not call.args
+                and all(isinstance(k.value, ast.Constant) for k in call.keywords)):
+            edit = setting_edit({k.arg: k.value.value for k in call.keywords})
+            if edit:
+                yield index, *edit
         if (ast.unparse(call.func) == "world.put" and not call.keywords
                 and len(call.args) == 2 and all(isinstance(arg, ast.Constant)
                 and type(arg.value) is str for arg in call.args)):
@@ -586,9 +616,27 @@ def observe(script, arguments, receipt):
             expected.pending.pop(path, None)
             if (path.resolve() == path
                     and path.is_file() and path.read_bytes() == data):
-                expected.pending[path] = args[0], data, sys._getframe(1).f_lineno, before != data
+                expected.pending[path] = data, (args[0], data, sys._getframe(1).f_lineno, before != data)
             return result
         checks.enter_context(patch.object(world, "put", write))
+
+        settings = getattr(world, "settings", None)
+        if not callable(settings):
+            return
+
+        def configure(*args, **kwargs):
+            path = Path(world.project).resolve() / ".review/land.conf"
+            before = path.read_bytes() if path.resolve() == path and path.is_file() else None
+            result = settings(*args, **kwargs)
+            edit = setting_edit(kwargs)
+            expected.pending.pop(path, None)
+            if not args and edit and before is not None and path.resolve() == path and path.is_file():
+                data = path.read_bytes()
+                if settings_effect(before, data, edit):
+                    evidence = (*edit, sys._getframe(1).f_lineno, True)
+                    expected.pending[path] = (data, evidence)
+            return result
+        checks.enter_context(patch.object(world, "settings", configure))
 
     def postconditions(name, line, fn):
         code = getattr(fn, "__code__", None)
@@ -650,8 +698,8 @@ def observe(script, arguments, receipt):
 
     def operation(world, name, method):
         def run(*args, **kwargs):
-            for path, evidence in expected.pending.items():
-                if path.resolve() == path and path.is_file() and path.read_bytes() == evidence[1]:
+            for path, (data, evidence) in expected.pending.items():
+                if path.resolve() == path and path.is_file() and path.read_bytes() == data:
                     expected.changed.append(evidence)
             expected.pending.clear()
             start = len(expected.work)
