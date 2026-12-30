@@ -17,6 +17,13 @@ spec.loader.exec_module(ways)
 
 
 class FailureBoundaries(unittest.TestCase):
+    def test_old_result_abbreviations_remain_unambiguous(self):
+        for flag in ("--r", "--re", "--res", "--result"):
+            with self.subTest(flag=flag):
+                result = subprocess.run([sys.executable, "-B", ways.__file__, flag, "log", "--help"],
+                                        text=True, capture_output=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_file_worker_keeps_original_error(self):
         original = PermissionError("fixture cannot be read")
         with patch.object(ways, "World", side_effect=original), patch.object(ways, "check_workers",
@@ -269,7 +276,7 @@ class Progress(unittest.TestCase):
             if "slow" in args:
                 self.assertTrue(second.wait(3))
                 raise ValueError("first fault")
-            raise OSError("second fault")
+            raise OSError("context " * 60 + "\nsecond fault")
 
         def report(line, **kwargs):
             output.append(line)

@@ -47,6 +47,18 @@ class RevisedEdits(unittest.TestCase):
         self.assertTrue(verify(task(99), changed, [(*edit, 2, True)]))
         self.assertFalse(observer["preserves_steps"](task(99), changed))
 
+    def test_revised_qa_needs_the_new_report_and_the_same_case(self):
+        def task(note, case="TC-001"):
+            data = [dict(case=case, what=note)]
+            return ast.parse(f"def scenario(world): world.qa({data!r}); world.merge()").body[0]
+
+        edit = observer["qa_edit"]([dict(case="TC-001", what="new")])
+        verify = observer["verified_edits"]
+        for events in ([], [(*edit, 1, False)], [(*edit, 2, True)]):
+            self.assertFalse(verify(task("old"), task("new"), events))
+        self.assertFalse(verify(task("old"), task("new", "TC-002"), [(*edit, 1, True)]))
+        self.assertTrue(verify(task("old"), task("new"), [(*edit, 1, True)]))
+
     def test_same_line_cannot_reuse_an_earlier_effect(self):
         def task(last):
             return ast.parse(f'def run(world): world.put("src/app", "two"); world.land(); '
