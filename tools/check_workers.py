@@ -11,29 +11,120 @@ def capacity():
     return min(8, max(1, (os.cpu_count() or 2) - 2))
 
 
+def pause(stop, delay):
+    if stop is None:
+        time.sleep(delay)
+    else:
+        stop.wait(delay)
+
+
+def acquire(handle):
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+
+
+@contextmanager
+def waiting(queue, stop):
+    """Register in order. Release the registration lock before waiting for a slot."""
+    queue.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (queue / "register").open("a") as register:
+        while not acquire(register):
+            if stop is not None and stop.is_set():
+                yield None
+                return
+            pause(stop, 0.01)
+        # Reap abandoned requests even across a reboot, when the monotonic
+        # clock starts over. No new request is visible without this lock.
+        for ticket in queue.glob("*.wait"):
+            try:
+                with ticket.open() as handle:
+                    if acquire(handle):
+                        ticket.unlink(missing_ok=True)
+            except FileNotFoundError:
+                continue
+        name = f"{time.monotonic_ns():020d}-{os.getpid()}.wait"
+        path = queue / name
+        with path.open("x") as request:
+            try:
+                fcntl.flock(request, fcntl.LOCK_EX)
+                fcntl.flock(register, fcntl.LOCK_UN)
+                yield path
+            finally:
+                path.unlink(missing_ok=True)
+
+
+# A waiter may be stopped while it still holds its ticket lock. Reserve
+# capacity only while its polling loop advances. Never expire a held slot.
+PULSE = 0.1
+QUIET = 5 * PULSE
+
+
+def available_slot(request, slots, observed):
+    now = time.monotonic()
+    ahead = 0
+    for other in request.parent.glob("*.wait"):
+        if other.name >= request.name:
+            continue
+        try:
+            with other.open() as handle:
+                if not acquire(handle):
+                    stamp = os.fstat(handle.fileno()).st_mtime_ns
+                    previous, since = observed.get(other, (None, now))
+                    if previous != stamp:
+                        observed[other] = stamp, now
+                    elif now - since >= QUIET:
+                        continue
+                    ahead += 1
+                    if ahead >= len(slots):
+                        return None
+                    continue
+                other.unlink(missing_ok=True)
+        except FileNotFoundError:
+            continue
+    # Leave an available place for each earlier request. A suspended
+    # waiter must not prevent use of all other free places.
+    for slot in slots:
+        if acquire(slot):
+            if not ahead:
+                return slot
+            fcntl.flock(slot, fcntl.LOCK_UN)
+            ahead -= 1
+    return None
+
+
 @contextmanager
 def worker(stop=None):
-    """The kernel releases the lock on exit, including an interrupted test."""
+    """Give the oldest live request the next slot, not the next batch."""
     directory = Path.home() / ".cache" / "CodingStandards" / "checks"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with ExitStack() as stack:
         slots = [stack.enter_context((directory / str(i)).open("a")) for i in range(capacity())]
-        while stop is None or not stop.is_set():
-            for slot in slots:
-                try:
-                    fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    continue
-                try:
-                    yield slot
-                finally:
-                    fcntl.flock(slot, fcntl.LOCK_UN)
-                return
-            if stop is None:
-                time.sleep(0.25)
-            else:
-                stop.wait(0.25)
-        yield None
+        slot = None
+        observed = {}
+        next_pulse = time.monotonic() + PULSE
+        with waiting(directory.parent / "waiting", stop) as request:
+            while request is not None and (stop is None or not stop.is_set()):
+                if time.monotonic() >= next_pulse:
+                    os.utime(request)
+                    next_pulse = time.monotonic() + PULSE
+                slot = available_slot(request, slots, observed)
+                if slot is not None:
+                    break
+                before = time.monotonic()
+                pause(stop, 0.02)
+                # Our own suspension says nothing about another waiter.
+                # Observe its pulses again before borrowing its place.
+                if time.monotonic() - before >= PULSE:
+                    observed.clear()
+        try:
+            yield slot if stop is None or not stop.is_set() else None
+        finally:
+            if slot is not None:
+                fcntl.flock(slot, fcntl.LOCK_UN)
+
 
 def inherited():
     """Only share a slot passed by the parent fault probe."""
