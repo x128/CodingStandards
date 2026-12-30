@@ -148,6 +148,19 @@ booted_here() {
   local record
   record="$(record_of "$1" "${2:-booted}")"
   is_this_copys "$record" || return 0
+  # A displaced watcher's launch belongs to the expired lease, even if
+  # the next session uses this very checkout. Leave that proof untouched.
+  local pending holder
+  pending="$(record_of "$1" pending)"
+  if [ -f "$pending" ] && [ ! -L "$pending" ] && [ ! -L "$record" ] &&
+     holder="$(hold_holder "$(lock_of "$1")")" && [ -n "$holder" ] &&
+     jq -e --argjson active "$holder" --slurpfile displaced "$pending" '
+       def lease: .inherited // {pid,pid_started,since,session};
+       .lease.pid and .lease == ($displaced[0] | lease) and .lease != ($active | lease)
+       and .root == $displaced[0].root and .checkout == $displaced[0].checkout
+       and $displaced[0].until < now' "$record" >/dev/null; then
+    return 0
+  fi
   # A list from before launch proofs was never started under this hold.
   jq -r 'select(keys != ["devices","root"]) | .devices[]? | strings' "$record"
 }

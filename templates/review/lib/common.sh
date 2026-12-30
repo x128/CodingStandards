@@ -4543,11 +4543,11 @@ stop_held_group() {
 # taker that was killed, and is removed. 1, it did not take the hold over.
 hold_take_over() {
   local platform="$1" lock="$2" holder="$3" why="${4:-ran out}" aside="$2.taken.$$"
-  local stopped="" whose
+  local stopped="" whose record=""
   # A waiting taker may reach an expired agent before its watchdog wakes.
   if [ "$why" = "ran out" ] && [ -n "$holder" ] &&
      jq -e '(.kind=="agent" or .inherited) and (.root | type=="string")' <<<"$holder" >/dev/null; then
-    local copy record
+    local copy
     copy="$(jq -r '.root' <<<"$holder")"
     record="$HOLD_PLACE/$platform.booted.$(printf '%s' "$copy" | cksum | cut -d ' ' -f 1)"
     if [ -s "$record" ] && jq -e '.lease.pid' "$record" >/dev/null; then
@@ -4560,11 +4560,26 @@ hold_take_over() {
     [ -z "$(find "$lock.taking" -maxdepth 0 -mmin +1 2>/dev/null)" ] || rmdir "$lock.taking"
     return 1
   fi
+  # Preserve only the expired holder's proof. The waiting session never
+  # acts on it. Its original watcher can finish after this slot is free.
+  local pending=""
+  if [ -n "${record:-}" ] && [ -f "$record" ] && [ ! -L "$record" ] &&
+     [ -f "$lock/holder" ] && [ ! -L "$lock/holder" ] &&
+     jq -e --argjson h "$holder" '.root == $h.root and .checkout == $h.checkout and
+       .lease.pid and .lease == ($h.inherited // ($h | {pid,pid_started,since,session}))' \
+       "$record" >/dev/null; then
+    pending="$HOLD_PLACE/$platform.pending.${record##*.}"
+    if [ -e "$pending" ] || [ -L "$pending" ] || ! ln "$lock/holder" "$pending"; then
+      rmdir "$lock.taking"
+      return 1
+    fi
+  fi
   if [ "$(hold_holder "$lock")" != "$holder" ] ||
      { [ -z "$holder" ] && ! hold_ran_out "$lock" ""; } ||
      { [ -n "$holder" ] && ! stop_held_group "$lock/group"; } ||
      ! mv "$lock" "$aside" 2>/dev/null
   then
+    [ -z "$pending" ] || rm -f "$pending"
     rmdir "$lock.taking"
     return 1
   fi
