@@ -79,6 +79,8 @@ exit 1
 #         -exec cp {} "$REPORTS" \;
 #       exit "$status" ;;
 #     ios)
+#       # Enable this declaration after checking both IDs and a missing ID (setup.md).
+# # E2E_IOS_UDID: any-iphone
 #       # Pass the reserved ID. Under an exclusive platform hold, use this project's
 #       # dedicated simulator. Never fall back to another project's running device.
 #       # With E2E_IOS_UDID, wait for workers in this group. A worker leaving the group

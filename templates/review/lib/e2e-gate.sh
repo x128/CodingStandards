@@ -426,7 +426,11 @@ IOS_RUN=""
 IOS_UDID=""
 unset E2E_IOS_UDID REVIEW_RUN_LEASE E2E_REGISTER_WORKER E2E_ATTEMPT
 take_target() {
-  local model="$1" runtime="$2" code
+  local model="$1" runtime="$2" code target
+  if [ -z "$model$runtime" ]; then
+    target="$(python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" iphone-target)" || return 75
+    read -r model runtime <<<"$target" || return 75
+  fi
   mkdir -p "$HOLD_PLACE" || return 1
   IOS_RUN="$(mktemp "$HOLD_PLACE/ios.run.XXXXXXXX")" || return 1
   # A fresh open can relock the marker after a crash. Only inherited descriptors
@@ -464,6 +468,12 @@ renew_hold() {
 }
 release_platform() {
   local result attempt
+  if [ -n "$IOS_RUN" ] && [ -n "${HARNESS_PID:-}" ] && kill -0 -- "-$HARNESS_PID" 2>/dev/null; then
+    # The watcher must wait for the last worker after the gate exits.
+    exec 9>&-
+    IOS_RUN="" IOS_UDID=""
+    echo "ios: waiting for harness cleanup" >&2
+  fi
   if [ -n "$IOS_RUN" ]; then
     # First prove ownership. Close our copy before checking for surviving tests.
     local action=release
@@ -507,7 +517,7 @@ record_release() {
   fi
 }
 # A gate that is stopped stops the harness it runs — the whole process group of it — and
-# gives the platform back at once.
+# leaves a targeted device with the watcher while the harness exits.
 stop_gate() {
   trap '' TERM INT
   [ -z "$HARNESS_PID" ] || kill -TERM -- "-$HARNESS_PID" 2>/dev/null
@@ -602,9 +612,15 @@ os.lseek(8, os.lseek(9, 0, os.SEEK_CUR), os.SEEK_SET)' || exit 75
   fi
   wait "$HARNESS_PID" 2>/dev/null
   exit_code=$?
-  HARNESS_PID=""
   rm -f "$go"
   [ -z "$watcher" ] || { kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null; }
+  if [ -n "${IOS_RUN:-}" ] && kill -0 -- "-$HARNESS_PID" 2>/dev/null; then
+    release_platform
+    HARNESS_PID=""
+    exit_code=75
+    return 1
+  fi
+  HARNESS_PID=""
   return 0
 }
 EXTENT="${E2E_EXTENT:-null}"
