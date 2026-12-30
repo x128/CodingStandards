@@ -39,7 +39,9 @@ command runs from the project's root. Never copy `review/lib/`, and never write 
    implementing the iOS harness, test it with stub device and build tools in a disposable copy. Run
    it directly for `ios` with an empty report directory and each of two simulated IDs in
    `E2E_IOS_UDID`. Check the build targets only that ID and a missing ID exits 75 without selecting
-   the other. Then set `E2E_IOS_TARGETED=yes` in `.review/land.conf` with compatible `E2E_IOS_MODEL`
+   the other. If any installed iPhone is compatible, add a line `# E2E_IOS_UDID: any-iphone` to the
+   verified harness. The default `auto` reserves a separate simulator of an available type. For a
+   specific target set `E2E_IOS_TARGETED=yes` in `.review/land.conf` with compatible `E2E_IOS_MODEL`
    and `E2E_IOS_RUNTIME` identifiers from `xcrun simctl list -j`. Keep exclusive use until the
    harness passes both checks.
 5. **`.review/land.conf`**: `LANDING` from the answer — the user commits `off`, the agent commits

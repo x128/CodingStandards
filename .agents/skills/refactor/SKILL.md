@@ -7,12 +7,16 @@ description: >-
 
 # Refactor Skill
 
-Refactor code to the standards: a named file, function or smell, or the whole project in rounds.
+Refactor the named file, function or smell to the standards. With no target, refactor the whole
+project in rounds.
 
 ## Instructions
 
-When invoked with a target, refactor that code; with none, refactor the whole project in rounds
-(below).
+Respect project and user restrictions, including offline mode. Fetch declared build dependencies
+from official repositories without asking. For other downloads, say what you need and where it comes
+from, flag unverified sources and ask unless already authorized. Keep blocked downloads, dependent
+work and verification pending. Continue independent work. Silence grants no permission or scope
+change.
 
 1. **Identify scope**: Determine what code needs refactoring:
    - Specific file/function if provided
@@ -138,9 +142,9 @@ use `REVIEWER` for listing and checking and `EXECUTOR` for changes. For `EVAL_PR
 confirmed quota exhaustion retry unfinished work in a fresh authorized `EVAL_FALLBACK` session.
 Without one keep progress and name the client for `EVAL_PROVIDER`.
 
-1. **Before starting**, ask one question at a time and wait for each answer: what must not change
-   besides the behaviour ("only the behaviour", "the behaviour and the public types that the
-   platform code calls", "I will name it"), and whether the build may download, and what.
+1. **Before starting**, if not already specified, ask what must stay unchanged besides behaviour
+   ("only behaviour", "also the public types platform code calls", "I will name it"). Wait for that
+   answer.
 2. **Save the project as it is**, outside the repository, to compare against in step 5.
 3. **The list.** A fresh agent that will not do the work reads `AGENTS.md`, the standards, the
    requirements, the plan and the code, runs the build and the tests, and lists where the code
@@ -149,11 +153,11 @@ Without one keep progress and name the client for `EVAL_PROVIDER`.
    make that it has not made yet, or use case texts the requirements lack, are proposed to the
    human.
 4. **The work.** Fresh engineers do the items one at a time; the build and the tests pass after
-   each. Where an item's suggestion would break the rule it cites, the rule wins. An item that needs
-   a download not allowed, would change what must not change, or changes what the user sees, what
-   the refactoring covers, or a decision of the plan waits for the human. How the code is written —
-   copies, names, tests, where code lives, what a decision of the plan already settles, a stale name
-   or reason in the plan that leaves its choice as it is — never waits: find out, and decide.
+   each. Where an item's suggestion would break the rule it cites, the rule wins. An item that would
+   change anything the user asked to preserve, behaviour, visible results, scope or a decision of
+   the plan waits for the human. How the code is written — copies, names, tests, where code lives,
+   what a decision of the plan already settles, a stale name or reason in the plan that leaves its
+   choice as it is — never waits: find out, and decide.
 5. **Check.** The build and the tests pass. A fresh agent reads the diff for code made harder to
    read and for tests that check less; another runs `/loss-check` against the saved project.
    What they find is repaired.
@@ -192,6 +196,9 @@ skill become an issue, which [/reflect](../reflect/SKILL.md) files.
 
 ### Changes Made
 - [File]: [Description of change]
+
+### Downloads
+[List resolved packages with versions and sources, missing packages and what blocks them, or "none"]
 
 ### Verification
 - [ ] Tests pass
