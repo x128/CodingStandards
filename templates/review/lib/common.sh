@@ -1589,7 +1589,10 @@ qa_keeps_words() {
   kept="$(jq -c --argjson digests "$digests" \
     '[.failures[].case | select($digests[.] != null) | {(.): $digests[.]}] | add // {}' \
     "$qa_dir/qa.json")" || return 1
-  [ "$kept" = "{}" ] || printf '%s\n' "$kept" >"$qa_dir/cases.json"
+  [ "$kept" != "{}" ] || return 0
+  # The report can be withdrawn independently of the original case wording.
+  jq -ce '{task: (.task | strings)}' "$qa_dir/qa.json" >"$qa_dir/cases-task.json" || return 1
+  printf '%s\n' "$kept" >"$qa_dir/cases.json"
 }
 
 # The cases that say why no end-to-end test can see them, one `TC-id` TAB `<why>` per
@@ -3208,6 +3211,7 @@ qa_records_renumbered() {
             | {($was): .}] | add // {}) as $now
         | if $now == {} then . else
             .renumbered = $now
+            | .original_words = ($said | with_entries(select(.key as $id | $now | has($id))))
             | .failures |= (map(.case as $was
                 | if $now[$was] != null then .case = $now[$was] else . end) | unique_by(.case))
             | if has("items") then
@@ -3762,18 +3766,41 @@ qa_failures_proven() {
           "$record" || exit 1
       done || exit 1
     done | jq -sc --arg id "$task_id" '[.[] | select(.task == $id)
-      | {run, landed, time: .time, qa: (.qa_failures // []),
+      | {run, landed, time: .time, passed: (.status == "pass"), qa: (.qa_failures // []),
          failed: [(.results // {} | to_entries[]) as $p | $p.value.failed[]?
-                  | {platform: $p.key, test: .}], marks: (.marks // []), cases: (.cases // {})}]')" || \
+                  | {platform: $p.key, test: .}], marks, cases: (.cases // {})}]')" || \
     refuse 7 "an e2e.json is unreadable — refusing to read it as no failures"
-  # What a run recorded as failed by /qa under a number the case no longer has is that
-  # case's, unless a record fails the case that has the number now.
+  # Map each automated attempt by the wording it recorded. A later
+  # occupant of the same number has its own evidence, even without QA.
   runs="$(jq -nc --argjson records "$records" --argjson runs "$runs" \
-    '([$records[].renumbered // {}] | add // {}) as $now
+    --argjson current_marks "$(case_marks | marks_json)" "$JQ_HIT"'
+     def owners($marks; $test):
+       [$marks[]? | select(.test as $id | $test | hit($id)) | .case] | unique;
+     def assign:
+       .marks as $marks
+       | .failed |= map(.test as $test | .owners = owners($marks; $test)
+           | if .owners == [] then .owners = owners($current_marks; $test) else . end);
+     [$records[] as $r | ($r.renumbered // {}) | to_entries[]
+       | {old:.key, new:.value, words:$r.original_words[.key]}] as $moves
      | [$records[].failures[].case] as $failing
-     | [$runs[] | .qa |= (map(. as $was
-          | if $now[$was] != null and ($failing | index($was)) == null then $now[$was]
-            else . end) | unique)]')" || refuse 7 "could not gather the /qa failures of $task_id"
+     | def current($cases; $passed): . as $was
+       | [$moves[] | select(.old == $was)
+          | select(($cases[$was] != null and .words == $cases[$was]) or
+                   (($cases[$was] == null or $passed) and ($failing | index($was)) == null)) | .new] | unique
+       | if length == 1 then .[0] else $was end;
+     # A retry carries outstanding numbers. Only a failure of this
+     # scenario can make the new wording evidence against the old number.
+     [$runs[] | assign | .failed as $failed
+       | def remap($cases): . as $id
+         | current($cases; all($failed[]; .owners != [] and (.owners | index($id)) == null));
+       .cases as $cases | .qa as $original | .qa |= (map(remap($cases)) | unique)
+       | .failed |= map(.owners |= (map(remap($cases)) | unique))
+       # A renumbering already proved the old wording against the QA snapshot.
+       # A digest under the destination number belongs to its previous occupant.
+       | .qa as $mapped | .cases |= with_entries(select(.key as $id |
+           ($original | index($id)) != null or ($mapped | index($id)) == null))
+       | if .marks == null then . else .marks |= map(
+           if (.case as $id | $original | index($id)) != null then .case |= remap($cases) else . end) end]')" || refuse 7 "could not gather the /qa failures of $task_id"
   failures="$(jq -nc --argjson records "$records" --argjson runs "$runs" \
     '[$records[].failures[].case] + [$runs[].qa[]] | unique')" || \
     refuse 7 "could not gather the /qa failures of $task_id"
@@ -3796,16 +3823,47 @@ qa_failures_proven() {
   digests="$(case_digests)" || refuse 7 "could not read the cases of qa/test-cases.md"
   # The words each failing case had when /qa failed it, the newest such /qa last. Those of a
   # renumbered case are its words of now, but for the number: that is how it was found.
-  kept="$(printf '%s' "$records" | jq -c '.[]' | while IFS= read -r record; do
+  # A later run may be the only remaining record of the failure ID.
+  # Never attribute another task's snapshot by case number alone.
+  local recovered
+  recovered='[]'
+  if [ "$moved" != '[]' ]; then
+    recovered="$(for folder in .review/runs/*/cases.json; do
+        [ -f "$folder" ] || continue
+        folder="${folder%/cases.json}"
+        [ ! -f "$folder/qa.json" ] || continue
+        local owner="$folder/cases-task.json"
+        [ -f "$owner" ] || owner="$folder/meta.json"
+        [ -f "$owner" ] || continue
+        jq -c --arg task "$task_id" --arg run "$folder" \
+          'select(.task == $task) | $run' "$owner" || exit 1
+      done | jq -sc .)" || refuse 7 "cannot identify the task of a saved QA snapshot"
+  fi
+  # A repeat can still name a failed case after the QA report was amended
+  # or removed. Read its parent snapshot once, alongside surviving reports.
+  kept="$(jq -nc --argjson records "$records" --argjson runs "$runs" --argjson moved "$moved" \
+      --argjson recovered "$recovered" '
+      # A failure can survive in either source independently. Search only
+      # snapshots owned by this task, with the full set of transferred IDs.
+      (([$records[].failures[].case] + [$runs[].qa[]]) | unique
+        | map(select(. as $id | $moved | index($id)))) as $wanted
+      | ([$runs[] | select(any(.qa[]; . as $id | $wanted | index($id)))
+           | ".review/runs/" + (.run | split("/") | first)] + $recovered | unique) as $folders
+      | ($records + [($folders - [$records[].run])[] | {run:., failures:[]}])[]
+      # A renumbered snapshot belongs to its destination alone. The old
+      # number may now have a separate failure in a later report.
+      | .extra = ($wanted - ((.renumbered // {}) | keys))' |
+    while IFS= read -r record; do
       folder="$(printf '%s' "$record" | jq -r '.run')"
       [ -f "$folder/cases.json" ] || continue
       printf '%s' "$record" | jq -c --slurpfile kept "$folder/cases.json" \
         --argjson digests "$digests" '(.run | split("/") | last) as $run
          | ((.renumbered // {}) | to_entries | map({(.value): .key}) | add // {}) as $was
-         | [.failures[].case as $case | $kept[0][$was[$case] // $case] | strings
+         | ((.failures | map(.case)) + .extra)
+         | unique | [.[] as $case | $kept[0][$was[$case] // $case] | strings
             | {($case): {digest: (if $was[$case] then $digests[$case] else . end), run: $run}}]
          | add // {}' || exit 1
-    done | jq -sc 'add // {}')" || \
+    done | jq -sc '.')" || \
     refuse 7 "a cases.json beside a qa.json of $task_id is unreadable — pr-post.sh qa writes it"
 
   for case_id in $(printf '%s' "$failures" | jq -r '.[]'); do
@@ -3815,10 +3873,14 @@ qa_failures_proven() {
     # not proven. A query that dies proves nothing.
     verdict="$(jq -rn --argjson tests "$tests" --argjson runs "$runs" --argjson now "$now" \
           --argjson records "$records" \
-          --argjson manual "$manual" --argjson digests "$digests" --argjson kept "$kept" \
+          --argjson manual "$manual" --argjson digests "$digests" --argjson snapshots "$kept" \
           --argjson moved "$moved" --arg case "$case_id" \
           "$JQ_HIT$JQ_OF_CASE"'
-      def marked: .test as $test | any($tests[]; . as $id | $test | hit($id));
+      def matches($ids): .test as $test | any($ids[]; . as $id | $test | hit($id));
+      def marked: matches($tests);
+      # Unknown historical ownership cannot clear a conflicting snapshot.
+      def case_failures:
+        .failed |= map(select(.owners == [] or (.owners | index($case)) != null));
       def passed:
         .test as $test | $now.results[.platform]
         | any(.passed[]?; . == $test) and all(.skipped[]?, .failed[]?; . != $test);
@@ -3855,16 +3917,46 @@ qa_failures_proven() {
             | if $missing == [] then "proven" else "unpassed \($missing | join(", "))" end
           elif $plain != null then "proven"
           else "unpassed" end;
-      if ($tests | length) == 0 and any($runs[]; any(.marks[]; .case == $case)) then "lost"
-      elif ($moved | index($case)) != null then "proven"
+      def first_snapshot:
+        map(select(.cases[$case] != null)) | first
+        | if . != null then {digest: .cases[$case], run} else null end;
+      # Keep ordinary red-to-green proof on the current test list.
+      # Historical ownership applies only when moving a failure.
+      ([$runs[] | select((.qa | index($case)) != null)
+         | if ($moved | index($case)) != null then
+             # Keep the snapshot even if only another scenario failed.
+             case_failures
+           else . end]
+        | sort_by(.time)) as $history
+      | ($history | map(select((.landed | not) and any(.failed[]; marked)))) as $reds
+      | ($snapshots | add // {}) as $kept
+      | ($kept[$case] // ($reds | first_snapshot)) as $said
+      | if ($tests | length) == 0 and any($runs[]; any(.marks[]?; .case == $case)) then "lost"
+      elif ($moved | index($case)) != null then
+        # A passing run repeats outstanding IDs with the wording at run time.
+        # Use the first known wording and every direct failure, not later passes.
+        ([$snapshots[][$case] | objects]) as $direct
+        | ($records | map(select(any(.failures[]; .case == $case)))) as $reports
+        # A run with its own QA snapshot has a direct source for the words.
+        # When that pairing was lost, the earliest outstanding record can be
+        # the only evidence left before a later report reused the number.
+        | [($history | map(select(. as $attempt | any($direct[];
+               .run == ($attempt.run | split("/") | first)))) | length == 0) as $orphan
+           | (if $orphan then
+                $history | map(select($reports == [] or .time <= $reports[0].time)) | first_snapshot
+              else empty end),
+            ($reports | to_entries[] | .key as $i | .value as $report
+             | select(all($direct[]; .run != ($report.run | split("/") | last)))
+             | $history | map(select(.time >= ($report.time // 0)
+                 and ($reports[$i+1] == null or .time < $reports[$i+1].time)))
+             | first_snapshot
+           )] as $fallback
+        | ([($direct[], $fallback[],
+           ($history[] | select(.failed | length > 0) | {digest: .cases[$case], run}))
+          | select(.digest != null and .digest != $digests[$case])] | first) as $changed
+        | if $changed != null then "words \($changed.run)" else "proven" end
       elif ($tests | length) > 0 then
-        ([$runs[] | select((.landed | not) and (.qa | index($case)) != null)
-            | select(any(.failed[]; marked))]
-           | sort_by(.time)) as $reds
-        | ($kept[$case]
-           // ([$reds[] | select(.cases[$case] != null)] | first
-               | if . == null then null else {digest: .cases[$case], run} end)) as $said
-        | if ($reds | length) == 0 then
+        if ($reds | length) == 0 then
             if $kept[$case] != null and $digests[$case] != null
                and $kept[$case].digest != $digests[$case]
             then "words \($kept[$case].run)"

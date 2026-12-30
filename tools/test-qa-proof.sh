@@ -92,3 +92,40 @@ manual_trial "undated manual failure" 7 null 2
 manual_trial "undated manual check" 7 1 null
 manual_trial "manual check with text timestamp" 7 1 '"2"'
 manual_trial "simultaneous manual evidence" 7 2 2
+
+(
+  cd "$(mktemp -d "$project/case.XXXXXXXX")"
+  git init -q
+  . "$lib/common.sh"
+  refuse() { echo "$2"; exit "$1"; }
+  mkdir -p .review/runs/{failed,now} qa
+  printf '{"task":"T-001","time":%s,"failures":[{"case":"TC-001"}]}\n' 1 >.review/runs/failed/qa.json
+  echo '{}' >.review/runs/now/meta.json
+  printf '### T-001: Active\n### T-002: Other\n### T-003: Old\n**Status** Done\n' >TASK_TRACKER.md
+  # A test may have belonged to a different case at the time it failed.
+  echo '- **TC-001 Open.** Open a page. — e2e: `Suite.open`' >qa/test-cases.md
+  echo '{"task":"T-001","time":3,"results":{"ios":{"passed":["Suite.open"]}}}' >.review/runs/now/e2e.json
+  marked_trial() {
+    local rc=0
+    jq -n --argjson marks "$1" --argjson failed "$2" \
+      '{task:"T-001",time:2,qa_failures:["TC-001"],marks:$marks,results:{ios:{failed:$failed}}}' \
+      >.review/runs/failed/e2e.json
+    (qa_failures_proven .review/runs/now T-001) >result 2>&1 || rc=$?
+    if [ "$rc" != "$3" ]; then cat result; echo "FAIL $4 got $rc"; exit 1; fi
+    echo "ok    $4"
+  }
+  marked_trial '[{"case":"TC-002","test":"Suite.open"}]' '["Suite.open"]' 0 "ordinary proof uses current test"
+  marked_trial '[]' '["Suite.open"]' 0 "empty historical map uses current annotation"
+  marked_trial '[{"case":"TC-001","test":"Suite.open"}]' '["Suite.open"]' 0 "same case"
+  marked_trial '[{"case":"TC-002","test":"Suite.other"}]' '["Suite.open"]' 0 "unrelated annotation"
+  marked_trial 'null' '["Suite.open"]' 0 "legacy run"
+  # Ordinary proof must still cover every failing test on the current case.
+  echo '- **TC-001 Open.** Open a page. — e2e: `Suite.open`, `Suite.close`' >qa/test-cases.md
+  test "$(case_tests TC-001 | wc -l)" -eq 2
+  marked_trial '[{"case":"TC-001","test":"Suite.open"},{"case":"TC-002","test":"Suite.close"}]' \
+    '["Suite.open","Suite.close"]' 7 "ordinary proof still requires both tests"
+  case_digests >.review/runs/failed/cases.json
+  sed 's/TC-001/TC-003/' qa/test-cases.md >updated
+  mv updated qa/test-cases.md
+  marked_trial '[{"case":"TC-001","test":"Suite.open"}]' '["Suite.open"]' 0 "renumbered case"
+)
