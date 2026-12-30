@@ -5,6 +5,9 @@ import hashlib
 import json
 import os
 import sys
+import re
+import subprocess
+import tempfile
 
 
 def label_change(before, after, name):
@@ -37,6 +40,89 @@ def label_change(before, after, name):
     return found
 
 
+def revised_groups(old, new):
+    """Recognize literal fixture changes without permitting a different command."""
+    if old.keys() != new.keys():
+        return {}
+    result = {}
+    assignment = re.compile(r'([a-z][a-z0-9_]*)=([a-zA-Z0-9_.-]+)')
+    assertion = re.compile(r'holds "([^"$`\\]+)" test "\$([a-z][a-z0-9_]*)" = ([a-zA-Z0-9_.-]+)')
+    for group, body in old.items():
+        if body == new[group]:
+            continue
+        left, right = body.split("\n"), new[group].split("\n")
+        if len(left) != len(right):
+            return {}
+        names = []
+        changed = set()
+        for one, two in zip(left, right):
+            first, last = assignment.fullmatch(one), assignment.fullmatch(two)
+            if first and last and first[1] == last[1]:
+                if one != two:
+                    changed.add(first[1])
+                continue
+            first, last = assertion.fullmatch(one), assertion.fullmatch(two)
+            if first and last and first.groups()[:2] == last.groups()[:2]:
+                if one != two or first[2] in changed:
+                    names.append(first[1])
+                    changed.discard(first[2])
+            elif one != two:
+                return {}
+        if changed or not names:
+            return {}
+        result[group] = names
+    return result
+
+
+def completed_assertions(names, output):
+    rows = output.splitlines()
+    return all(rows.count("ok    " + name) == names.count(name) for name in set(names))
+
+
+def verified_revision(here, change, load, workers):
+    """Use the original group launcher on both checkouts. Never publish a suite pass."""
+    runner = Path(here, "templates/review/lib/selftest_groups.py")
+    path = sys.path[:]
+    try:
+        groups = load(runner, "original_groups")
+    finally:
+        sys.path[:] = path
+    prefix, old = groups.pieces()
+    groups.ROOT = Path(change).resolve()
+    launcher, new = groups.pieces()
+    if prefix != launcher or any(old[key] != new[key] for key in ("fixtures", "finish")):
+        return False
+    revised = revised_groups(groups.sections(old), groups.sections(new))
+    if not revised:
+        return False
+    observed = {}
+    for root in (here, change):
+        groups.ROOT = Path(root).resolve()
+        for group, names in revised.items():
+            with tempfile.TemporaryDirectory() as folder, workers()["worker"]() as acquired:
+                if not acquired:
+                    return False
+                target = Path(folder).resolve()
+                worker, work = target / "copy", target / "work"
+                groups.prepare(group, worker)
+                work.mkdir()
+                home = target / "home"
+                (home / ".claude").mkdir(parents=True)
+                env = dict(groups.selftest_context.worker_environment(), TMPDIR=str(target),
+                           HOME=str(home), CLAUDE_CONFIG_DIR=str(home / ".claude"), GIT_CONFIG_NOSYSTEM="1")
+                run = subprocess.run(["bash", worker / "run-group", work], cwd=work, env=env,
+                                     stdout=subprocess.PIPE, text=True, timeout=600, umask=0o022)
+                # Changing one fixture can disable other checks behind a
+                # conditional. Preserve their order and multiplicity as well.
+                rows = [row for row in run.stdout.splitlines() if row.startswith("ok    ")]
+                if rows != observed.setdefault(group, rows):
+                    return False
+                if (run.returncode or not completed_assertions(names, run.stdout)
+                        or (work / "finished").read_bytes() != b"passed\n"):
+                    return False
+    return True
+
+
 def run_gate(change, result, progress, fault_cache, full, history, failures, diagnostics, against, errors, *,
         HERE, USER_ASKS, ACTS, NAMES, WAYS, SHELL_PROBES, SOURCE_PROBES, TEXT_PROBES, announce,
         asks_of_user, cases_of, changed_ways, check_workers, failed_controls, fault_key, load,
@@ -49,10 +135,13 @@ def run_gate(change, result, progress, fault_cache, full, history, failures, dia
         before, after = cases_of(here), cases_of(change)
         silent = sorted({case for case in lost_cases(before, after)
                          if not (says_why(result, case) and label_change(before, after, case))})
+        if (silent and all(says_why(result, case) for case in silent)
+                and verified_revision(here, change, load, check_workers)):
+            silent = []
         if "multiline shell source" in silent:
             inventory_unknown = True
         if silent:
-            diagnostics.append("restore missing self-test checks or explain a verified label change "
+            diagnostics.append("restore missing self-test checks or explain a verified revision "
                                "(<case> — <why>): " + "; ".join(silent))
     except Exception as error:
         # Comparison only authorizes reuse. Its failure must not stop

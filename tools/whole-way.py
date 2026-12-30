@@ -1896,8 +1896,9 @@ def literal_lines(source):
                     pass
             yield line
             # Keep quote state without reparsing the accumulated body.
-            lexer = shlex.shlex(line, posix=True)
-            lexer.commenters = ""
+            # Only quote state matters. Treat hashes as ordinary characters
+            # without changing the lexer or the source stored in the inventory.
+            lexer = shlex.shlex(line.replace("#", "x"), posix=True)
             try:
                 list(lexer)
             except ValueError:
@@ -1906,8 +1907,7 @@ def literal_lines(source):
                 yield body
                 if lexer.state not in ("'", '"'):
                     break
-                lexer = shlex.shlex(lexer.state + body, posix=True)
-                lexer.commenters = ""
+                lexer = shlex.shlex(lexer.state + body.replace("#", "x"), posix=True)
                 try:
                     list(lexer)
                     break
