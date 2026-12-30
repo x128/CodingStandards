@@ -1874,8 +1874,15 @@ def cases_of(standards):
     helpers.update(re.findall(r"^ *([\w-]+)\s*\(\)\s*\{", source, re.M))
     cases = {}
     section = "selftest"
-    for raw in source.replace("\\\n", "").split("\n"):
-        line = raw.strip()
+    # In Bash a backslash in a comment cannot consume the next command.
+    # Join only unambiguous continuations. Preserve other physical lines.
+    pending = ""
+    for physical in source.split("\n"):
+        raw, pending = pending + physical, ""
+        if raw.endswith(chr(92)) and "#" not in raw and not raw.endswith(chr(92) * 2):
+            pending = raw[:-1]
+            continue
+        line = raw.strip(" \t")
         if raw.startswith(("# suite:", "# part:")):
             section = line[2:]
         if not line or line.startswith("#"):
@@ -1892,6 +1899,8 @@ def cases_of(standards):
             words, signature = [], ("<unparsed>", line)
         # Here documents can contain indentation-sensitive programs.
         indent = raw[:len(raw) - len(raw.lstrip(" \t"))]
+        if any(ord(c) < 32 and c != "\t" for c in raw):
+            signature = ("<control characters>", raw)
         if indent:
             signature += ("<indent>" + indent,)
         i = 0

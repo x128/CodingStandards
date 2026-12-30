@@ -742,6 +742,12 @@ def observe(script, arguments, receipt):
 
     def assertion(key, check):
         def verify(*args, **kwargs):
+            if getattr(expected, "verify_result", False) and expected.active:
+                index = int(key == "goes")
+                actual = args[index] if len(args) > index else kwargs.get("result")
+                if expected.operation_result is None or actual is not expected.operation_result:
+                    sys.exit(f"{key}: assertion did not use the observed operation result")
+                expected.operation_result = None
             result = synchronous_result(key, check(*args, **kwargs))
             # An exit code alone is not a verdict. Recheck the asserted outcome
             # with the base version before accepting a successful scenario.
@@ -800,6 +806,7 @@ def observe(script, arguments, receipt):
             if name == "merge" and not status and published_tree(remote, branch) == before:
                 sys.exit("merge: no change in the published tree")
             expected.operations.append(name)
+            expected.operation_result = result
             return result
         return run
 
@@ -811,6 +818,7 @@ def observe(script, arguments, receipt):
                 if (type(result) is not tuple or len(result) != 2 or type(result[0]) is not int
                         or type(result[1]) is not str):
                     sys.exit("expected the script exit code and its text output")
+                expected.operation_result = result
                 return result
             checks.enter_context(patch.object(world, "step", checked_step))
         for method in ("land", "check_work", "merge"):
@@ -888,6 +896,8 @@ def observe(script, arguments, receipt):
             expected.work = []
             expected.reports = {}
             expected.operations = []
+            expected.operation_result = None
+            expected.verify_result = name in revised or name in new_probes
             expected.exit_codes = {}
             expected.executed = set()
             expected.fixture = args[0] if args else None
