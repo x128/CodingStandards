@@ -907,6 +907,58 @@ def failed_qa(world):
         self.assertIsNone(self.plan(old, new))
         self.assertIsNone(self.plan(new, old))
 
+    def test_helper_observes_identity_of_caller_literals(self):
+        from observe_checks import check_scenario_inputs
+        program = """
+FLAG = 1000001
+def enabled(value): return value is FLAG
+def scenario(world):
+    if any(enabled(1000001) for _ in (1,)):
+        world.append("checked")
+"""
+        before, same, after = {}, {}, {}
+        exec(program, before)
+        exec(program, same)
+        exec(program.replace("FLAG = 1000001", "FLAG = int('1000001')"), after)
+        history = []
+        before["scenario"](history)
+        after["scenario"](history)
+        self.assertEqual(history, ["checked"])
+        check_scenario_inputs("sample", before["scenario"], same["scenario"])
+        with self.assertRaisesRegex(SystemExit, "sample:"):
+            check_scenario_inputs("sample", before["scenario"], after["scenario"])
+
+        # Monitoring replaces enabled with a wrapper. Check the original
+        # helper at invocation time, preserving the caller's object graph.
+        from observe_checks import InputPairs
+        for scope in (same, after):
+            helper = scope["enabled"]
+            scope["enabled"] = lambda value: helper(value)
+            monitored = {"enabled": scope["enabled"]}
+            pairs = InputPairs()
+            check_scenario_inputs("sample", before["scenario"], scope["scenario"], monitored, pairs)
+            def invoke():
+                check_scenario_inputs("enabled", before["enabled"], helper, monitored, pairs.invocation())
+            if scope is same:
+                invoke()
+                scope["FLAG"] = int("1000001")
+            with self.assertRaisesRegex(SystemExit, "enabled:"):
+                invoke()
+
+    def test_lambda_returning_a_constant_preserves_identity(self):
+        from observe_checks import check_scenario_inputs
+        program = """
+FLAG = 1000001
+def scenario(world):
+    if (lambda: 1000001)() is FLAG:
+        world.append("checked")
+"""
+        before, after = {}, {}
+        exec(program, before)
+        exec(program.replace("FLAG = 1000001", "FLAG = int('1000001')"), after)
+        with self.assertRaisesRegex(SystemExit, "sample:"):
+            check_scenario_inputs("sample", before["scenario"], after["scenario"])
+
     def test_callback_default_cannot_disable_an_assertion(self):
         import shutil
         import subprocess
@@ -2170,6 +2222,26 @@ if __name__ == "__main__": main()
         changed = SOURCE.replace("\n", "\n# coding: latin-1\n", 1)
         self.assertIsNone(self.plan(SOURCE, changed))
         self.assertIsNone(self.plan(changed, SOURCE))
+
+    def test_local_import_changes_an_unchanged_checker(self):
+        gate = ways["gate"]
+        with tempfile.TemporaryDirectory() as work:
+            base, candidate = Path(work, "base"), Path(work, "candidate")
+            source = SOURCE.replace("def no_review(world):",
+                "def no_review(world):\n    from policy_local import allowed\n    assert allowed")
+            for root in (base, candidate):
+                copy_gate_inputs(root)
+                (root / "tools/whole-way.py").write_text(source)
+                (root / "tools/policy_local.py").write_text(f"allowed = {root == base}\n")
+            repeats = []
+            def controls(progress, phase, command, names, *args):
+                if phase == "candidate checker":
+                    repeats.extend(names)
+                return set()
+            with patch.dict(gate.__globals__, HERE=str(base / "tools"), try_all=lambda *_: [],
+                            prove=lambda *_: [], failed_controls=controls):
+                gate(str(candidate))
+            self.assertCountEqual(repeats, ["files", *ways["WAYS"]])
 
     def test_runner_and_installed_project_are_separate_fault_inputs(self):
         from shutil import copytree, ignore_patterns

@@ -223,6 +223,14 @@ class InputPairs(set):
         self.forward = {}
         self.reverse = {}
 
+    def invocation(self):
+        # Re-read mutable inputs on every invocation, but keep aliases
+        # shared with the caller and all previous calls in this scenario.
+        current = InputPairs()
+        current.forward = self.forward
+        current.reverse = self.reverse
+        return current
+
     def matches(self, before, after):
         return (self.forward.setdefault(id(before), after) is after and
                 self.reverse.setdefault(id(after), before) is before)
@@ -279,7 +287,7 @@ def same_policy(name, before, after, monitored, seen):
 def executable_inputs(code):
     """Include comprehensions, lambdas and local functions in the same scope."""
     for instruction in dis.get_instructions(code):
-        if instruction.opname in ("LOAD_GLOBAL", "LOAD_NAME", "LOAD_CONST", "IS_OP"):
+        if instruction.opname in ("LOAD_GLOBAL", "LOAD_NAME", "LOAD_CONST", "RETURN_CONST"):
             yield instruction
     for inner in code.co_consts:
         if inspect.iscode(inner):
@@ -291,13 +299,12 @@ def read_inputs(fn):
     names = {op.argval for op in instructions if op.opname in ("LOAD_GLOBAL", "LOAD_NAME")}
     globals_read = {k: fn.__globals__[k] for k in names if k in fn.__globals__}
     builtins_read = {k: fn.__builtins__[k] for k in names - globals_read.keys() if k in fn.__builtins__}
-    # Identity comparisons can observe sharing between a global and a literal.
-    # None and booleans already have process-wide singleton identity.
-    literals = []
-    if any(op.opname == "IS_OP" for op in instructions):
-        literals = [op.argval for op in instructions if op.opname == "LOAD_CONST"
-                    and not inspect.iscode(op.argval) and op.argval is not None
-                    and type(op.argval) is not bool]
+    # A caller can pass a literal to a helper that compares identity.
+    # Record both sides in the same graph regardless of where the
+    # comparison executes. None and booleans are singletons.
+    literals = [op.argval for op in instructions if op.opname in ("LOAD_CONST", "RETURN_CONST")
+                and not inspect.iscode(op.argval) and op.argval is not None
+                and type(op.argval) is not bool]
     return globals_read, builtins_read, literals
 
 
@@ -318,8 +325,16 @@ def check_scenario_inputs(name, original, candidate, monitored=(), seen=None):
     old = inspect.getclosurevars(original)
     new = inspect.getclosurevars(candidate)
     globals_read, builtins_read, literals = read_inputs(original)
-    if literals and not same_policy(name, literals, read_inputs(candidate)[2], monitored, seen):
-        sys.exit(f"{name}: literal sharing changed")
+    # Setup can gain operations or move into its own helper. Match common
+    # constants by exact type and representation, never by instruction index.
+    # The operation observer separately enforces setup order and effects.
+    if literals:
+        current_literals = {(type(item), repr(item)): item for item in read_inputs(candidate)[2]}
+        for literal in literals:
+            key = type(literal), repr(literal)
+            if key in current_literals and not same_policy(
+                    name, literal, current_literals[key], monitored, seen):
+                sys.exit(f"{name}: literal sharing changed")
     for key, value in builtins_read.items():
         if candidate.__globals__.get(key, candidate.__builtins__.get(key)) is not value:
             sys.exit(f"{name}: builtin {key} replaced")
@@ -874,7 +889,7 @@ def observe(script, arguments, receipt):
         def verify(*args, **kwargs):
             if not getattr(expected, "active", False):
                 return check(*args, **kwargs)
-            check_scenario_inputs(key, base[key], check, monitored)
+            check_scenario_inputs(key, base[key], check, monitored, expected.inputs.invocation())
             prior = expected.asserted.copy()
             result = synchronous_result(key, check(*args, **kwargs))
             if steps - (expected.asserted - prior):
@@ -1047,6 +1062,7 @@ def observe(script, arguments, receipt):
             check_merge = reference.startswith("stops")
             if check_merge:
                 before = args[0].merged_files()
+            expected.inputs = inputs if original else InputPairs()
             expected.active = name != "files"
             expected.opened = set()
             expected.commands = Counter()
