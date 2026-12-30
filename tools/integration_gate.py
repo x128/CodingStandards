@@ -74,7 +74,7 @@ def expectation(line):
         return None
     if status and (int(status) > 255 or not source or not source.strip().startswith(("$? ", '"$?" '))):
         return None
-    return helper, name, source
+    return helper, name, source, message
 
 
 def revised_groups(old, new):
@@ -98,15 +98,24 @@ def revised_groups(old, new):
             return {}
         names = []
         changed = set()
+        outputs = {}
         for one, two in zip(left, right):
             if one != two:
                 before = expectation(one)
-                if before and before == expectation(two):
+                after = expectation(two)
+                if before and after and before[:3] == after[:3]:
+                    # Only a matching change to the fixture can justify
+                    # a new expected output. Absence has no such witness.
+                    source = (before[2] or "").split()
+                    if (before[0] == "never_says" or not source or
+                            outputs.get(source[-1]) != (before[3], after[3])):
+                        return {}
                     names.append(before[1])
                     continue
-                write = r' *echo "[^"$`\\]+" >(("\$WORK/)[a-zA-Z0-9._-]+")'
+                write = r' *echo "([^"$`\\]+)" >("\$WORK/[a-zA-Z0-9._-]+")'
                 fixture, replacement = re.fullmatch(write, one), re.fullmatch(write, two)
-                if fixture and replacement and fixture[1] == replacement[1]:
+                if fixture and replacement and fixture[2] == replacement[2]:
+                    outputs[fixture[2]] = (fixture[1], replacement[1])
                     continue
             first, last = assignment.fullmatch(one.strip()), assignment.fullmatch(two.strip())
             if first and last and first[1] == last[1]:
@@ -189,7 +198,7 @@ def operations(trace, program, target, added, names):
                 args = [args[0], args[-1]]
             else:
                 args = args[:1] + args[2:]
-            line = spec
+            line = spec[:3]
         elif helper == b"holds" and args and args[0].decode() in names:
             exercised.append(args[0].decode())
             if added:
