@@ -2101,6 +2101,9 @@ def run_candidate(command, expected, probe_fd=None, target="", control="", origi
                            env=dict(os.environ, STANDARDS_PROBE_FD=str(control_fd)))
         if priority:
             options["env"] = dict(os.environ, STANDARDS_RETRY_FIRST="\n".join(priority))
+        # Optimized Python drops assert statements before a callback runs.
+        options.setdefault("env", os.environ.copy()).pop("PYTHONOPTIMIZE", None)
+
         def interrupted():
             if probe or passed_controls is None:
                 return

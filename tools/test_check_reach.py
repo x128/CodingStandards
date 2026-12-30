@@ -74,6 +74,63 @@ class FixtureSelection(unittest.TestCase):
                         'world.shell("git ls-files > /tmp/other")'):
             self.assertIsNone(self.plan(SOURCE, SOURCE.replace(intro, intro + "\n    " + command)))
 
+    def test_inspection_cannot_replace_or_reorder_a_required_step(self):
+        import ast
+        inspect = runpy.run_path(str(CHECK.with_name("check_reach.py")))["inspections_added"]
+        def scenario(*lines):
+            return ast.parse("def check(world):\n    " + "\n    ".join(lines)).body[0]
+        read = 'world.git("rev-parse", "HEAD")'
+        other = 'world.shell("git ls-files")'
+        verify = 'assert world.files()'
+        before = scenario(read, verify)
+        self.assertTrue(inspect(before, scenario(other, read, verify)))
+        self.assertFalse(inspect(before, scenario(other, other, verify)))
+        self.assertFalse(inspect(before, scenario(other, verify, read)))
+        self.assertFalse(inspect(before, scenario(read, 'world.shell("git ls-files >out")', verify)))
+
+    def test_read_only_assertions_are_local_and_may_fail(self):
+        intro = "def failed_qa(world):"
+        for check in ('assert world.git("rev-parse","HEAD")',
+                      'assert world.git("status","--porcelain") == ""',
+                      'assert "src" in world.git("ls-files")'):
+            self.assertEqual(self.plan(SOURCE, SOURCE.replace(intro, intro + "\n    " + check)),
+                             ["stops: failed /qa"])
+        for check in ('assert world.git("reset")', 'assert world.git("ls-files"), world.merge()',
+                      'assert world.git("ls-files") == world.merge()'):
+            self.assertIsNone(self.plan(SOURCE, SOURCE.replace(intro, intro + "\n    " + check)))
+
+    def test_local_binding_does_not_read_changed_helper(self):
+        old = SOURCE.replace("def failed_qa(world):",
+            "def score():\n    return 1\n\ndef failed_qa(world):\n    assert score() == 1")
+        old = old.replace("def no_review(world):",
+            "def no_review(world):\n    score = 1\n    assert score == 1")
+        new = old.replace("def score():\n    return 1", "def score():\n    return 2")
+        for plan in (self.plan, Repeat().plan):
+            self.assertEqual(plan(old, new), ["stops: failed /qa"])
+
+    def test_description_and_inspection_keep_original_checks(self):
+        import ast
+        from observe_checks import documentation_only
+        intro = "def failed_qa(world):"
+        extra = '\n    "check QA"\n    world.git("ls-files")'
+        changed = SOURCE.replace(intro, intro + extra)
+        self.assertEqual(self.plan(SOURCE, changed), ["stops: failed /qa"])
+        old = intro + "\n    assert world.ready"
+        new = intro + extra + "\n    assert world.ready"
+        self.assertTrue(documentation_only(ast.parse(old), ast.parse(new), "failed_qa"))
+        for bad in (new.replace("ls-files", "reset"), new.replace("assert world.ready", "pass"),
+                    new + "\ndef other(): pass"):
+            self.assertFalse(documentation_only(ast.parse(old), ast.parse(bad), "failed_qa"))
+
+    def test_description_must_not_control_or_replace_a_check(self):
+        import ast
+        from observe_checks import documentation_only
+        for line, allowed in (("assert world.ready", True), ("assert check.__doc__", False)):
+            old = 'def check(world):\n    "ready"\n    ' + line
+            new = old.replace('"ready"', '"updated"')
+            self.assertEqual(documentation_only(ast.parse(old), ast.parse(new), "check"), allowed)
+            self.assertFalse(documentation_only(ast.parse(old), ast.parse(new.replace(line, "pass")), "check"))
+
     def test_project_fixture_changes_follow_direct_and_generated_scenarios(self):
         changed = SOURCE.replace('"FULL_REVIEW_AFTER": "1"', '"FULL_REVIEW_AFTER": "2"')
         expected = [name for name in ways["WAYS"] if name.startswith("the level ")
@@ -590,6 +647,31 @@ WAYS = {"first": no_review, "second": failed_qa}
             runner = runpy.run_path(str(before))
             self.assertEqual(runner["changed_ways"](before, after, runner["WAYS"]),
                              [runner["TEXT_WAY"]])
+
+    @patch.dict(os.environ, {"PYTHONOPTIMIZE": "1"})
+    def test_candidate_keeps_assertions_enabled(self):
+        name = "stops: failed /qa"
+        with tempfile.TemporaryDirectory() as tmp:
+            copy_gate_inputs(Path(tmp))
+            script = Path(tmp, "tools", CHECK.name)
+            command = [sys.executable, str(script), "--standards", str(CHECK.parents[1]),
+                       "--only", name]
+            header = "def failed_qa(world):"
+            assertion = 'assert world.git("rev-parse","HEAD") == "", "unexpected revision"'
+            script.write_text(SOURCE.replace(header, header + "\n    " + assertion))
+            import subprocess
+            run = subprocess.run
+
+            def checked(*args, **kwargs):
+                kwargs["stderr"] = subprocess.PIPE
+                kwargs["text"] = True
+                child = run(*args, **kwargs)
+                self.assertIn("AssertionError: unexpected revision", child.stderr)
+                return child
+
+            with patch.object(subprocess, "run", side_effect=checked) as child:
+                self.assertEqual(ways["run_candidate"](command, [name]), 1)
+                child.assert_called_once()
 
     def test_partial_command_enumeration_is_not_a_complete_check(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -4726,7 +4808,7 @@ REVISED_WAYS = {"stops: no review": "previous"}
                 self.assertFalse(gate(str(root)))
             self.assertEqual(set(seen), {("base faults", True), ("candidate faults", False)})
 
-    def test_changed_discovery_repeats_only_text_but_shares_no_mutations(self):
+    def test_changed_discovery_repeats_only_text_and_shares_only_shell_mutations(self):
         from shutil import copytree, ignore_patterns
         gate = ways["gate"]
         with tempfile.TemporaryDirectory() as tmp:
@@ -4736,7 +4818,9 @@ REVISED_WAYS = {"stops: no review": "previous"}
                 "def command_spans(text):", 'def command_spans(text):\n    yield "example.sh --new"'))
             controls, sharing = [], []
             def observe(tree, faults, check, progress, phase, shared, separate, *args):
-                sharing.append(shared is not None)
+                eligible = {row[0] for row in faults.values()} - separate if shared is not None else set()
+                self.assertEqual(eligible, ways["SHELL_PROBES"])
+                sharing.append(ways["TEXT_WAY"] in eligible)
                 return []
             def candidate(cmd, names, **kwargs):
                 controls.append(names)
