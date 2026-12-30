@@ -8,6 +8,16 @@ runner = runpy.run_path(str(Path(__file__).with_name("whole-way.py")))
 
 
 class ReferenceInputs(unittest.TestCase):
+    def test_incomplete_directory_scan_cannot_authorize_reuse(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / "standards").mkdir()
+            (root / "AGENTS.md").write_text("Instructions")
+            with patch("os.scandir", side_effect=PermissionError("unreadable")):
+                with self.assertRaises(PermissionError):
+                    runner["reference_inputs"](root, {})
+
     def test_unreadable_text_cannot_share_a_presence_only_result(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)

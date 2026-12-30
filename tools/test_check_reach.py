@@ -2732,6 +2732,14 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
             self.assertEqual(self.plan(SOURCE, SOURCE.replace(
                 header, header + "\n    " + expression)), expected)
 
+    def test_intervening_writer_invalidates_a_revised_expectation(self):
+        import integration_gate as gate
+        for writer in ('printf "full output" >"$WORK/log"', 'echo "full output" >"$WORK/log"', 'reset_log'):
+            def body(message):
+                return f'echo "{message}" >"$WORK/log"\n{writer}\nsays "text" "{message}" "$WORK/log"'
+            with self.subTest(writer=writer):
+                self.assertFalse(gate.revised_groups({"tools": body("full output")}, {"tools": body("output")}))
+
     def test_unchanged_fixture_cannot_excuse_weaker_checks(self):
         import integration_gate as gate
         for line in ('says "text" "full output" "$WORK/log"',
