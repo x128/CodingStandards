@@ -69,6 +69,34 @@ class FixtureSelection(unittest.TestCase):
         self.assertEqual(self.plan(SOURCE, both), ["stops: a red check", "stops: failed /qa"])
         self.assertEqual(self.plan(both, SOURCE), ["stops: a red check", "stops: failed /qa"])
 
+    def test_private_data_with_unchanged_local_commands(self):
+        both = self.revise(self.revise(SOURCE, "past_the_loop"), "other_work")
+        self.assertEqual(self.plan(SOURCE, both), ["stops: past the loop", "stops: not what was asked"])
+        for unsafe in (both.replace('"-qam", "past the loop"', '"-qam", "different"'),
+                       both.replace('world.root, "asked.json"', 'world.root, "../shared"')):
+            self.assertIsNone(self.plan(SOURCE, unsafe))
+
+    def test_installed_dispatch_is_not_an_independent_case(self):
+        for call in ('WAYS["stops: a red check"](world)', 'try_way(world.lib, world.root, "stops: a red check")'):
+            installed = SOURCE.replace("def failed_qa(world):", "def failed_qa(world):\n    " + call)
+            read = Path.read_text
+            with self.subTest(call=call), patch.object(Path, "read_text",
+                    lambda p, *a, **k: installed if p.resolve() == CHECK else read(p, *a, **k)):
+                self.assertIsNone(self.plan(installed, self.revise(installed, "red_gate")))
+
+    def test_installed_module_cannot_hide_dispatch_outside_functions(self):
+        for alias, call in (
+                ("replay = try_way", "replay"),
+                ("class Runner:\n    replay = staticmethod(try_way)", "Runner.replay")):
+            installed = SOURCE.replace("def check_workers()", alias + "\n\ndef check_workers()").replace(
+                "def failed_qa(world):",
+                'def failed_qa(world):\n    ' + call + '(world.lib, world.root, "stops: a red check")')
+            self.assertIn(alias, installed)
+            read = Path.read_text
+            with self.subTest(alias=alias), patch.object(Path, "read_text",
+                    lambda p, *a, **k: installed if p.resolve() == CHECK else read(p, *a, **k)):
+                self.assertIsNone(self.plan(installed, self.revise(installed, "red_gate")))
+
     def test_alias_can_make_an_unedited_scenario_depend_on_a_changed_one(self):
         old = SOURCE.replace("WITH_EVERY_FILE =", "registered = WAYS\nWITH_EVERY_FILE =").replace(
             "def failed_qa(world):",

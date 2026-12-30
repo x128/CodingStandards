@@ -493,6 +493,27 @@ def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
     if original != [entry for entry in current if entry[0] == "shared" or entry in existing]:
         return None
     changed = {k for k in right if k not in left or ast.dump(left[k]) != ast.dump(right[k])}
+
+    def fixture_shape(module):
+        # Compare the entire module, including bindings and dispatch. Only
+        # literal bytes written to existing application paths may differ.
+        module = copy.deepcopy(module)
+        direct = {fn.__name__ for fn in ways.values()}
+        for definition in module.body:
+            if not isinstance(definition, ast.FunctionDef) or definition.name not in direct:
+                continue
+            for statement in definition.body:
+                if not isinstance(statement, ast.Expr):
+                    continue
+                call = statement.value
+                if (isinstance(call, ast.Call) and ast.unparse(call.func) == "world.put"
+                        and not call.keywords and len(call.args) == 2
+                        and all(isinstance(a, ast.Constant) and type(a.value) is str for a in call.args)
+                        and Path(call.args[0].value).parent == Path("src")
+                        and call.args[1].value.strip()):
+                    call.args[1].value = "private fixture data"
+        return ast.dump(module)
+
     if additions or changed:
         # Even an existing scenario may be called through a second name.
         # Only the original dispatchers may read the callback dictionary.
@@ -504,6 +525,28 @@ def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
                     or node.name not in {"try_way", "try_all", "run_gate", "main"}
                     or node.name not in base or ast.dump(node) != ast.dump(base[node.name])):
                 return None
+    # When the entire runner matches the reviewed one apart from fixture
+    # bytes, a pre-existing command in that fixture is not a new effect.
+    # Require the registry to be the only reference to each edited function.
+    dispatchers = {"try_way", "try_all", "gate", "run_gate", "main", "prove"}
+    # Assignments, decorators and class bodies can capture a dispatcher
+    # without any reference to its original name in the calling function.
+    entry = ast.dump(ast.parse('if __name__ == "__main__": main()').body[0])
+    def external_dispatch(module):
+        return any(names(part) & dispatchers and ast.dump(part) != entry
+                   for part in module.body if not (isinstance(part, ast.FunctionDef)
+                                                   and part.name in dispatchers))
+
+    if changed and not additions and changed <= {fn.__name__ for fn in ways.values()}:
+        if external_dispatch(prior_module) or external_dispatch(new_module):
+            return None
+        trusted = fixture_shape(ast.parse(source))
+        if (all(fixture_shape(module) == trusted for module in (prior_module, new_module))
+                and not any(names(part) & changed for part in new_module.body
+                            if not (isinstance(part, ast.Assign) and len(part.targets) == 1
+                                    and getattr(part.targets[0], "id", None) == "WAYS"))):
+            return [name for name, fn in ways.items() if fn.__name__ in changed]
+
     added = after - before
     if added & (left.keys() | right.keys()) or (not changed and original != current):
         return None
@@ -681,42 +724,13 @@ def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
             (isinstance(n, ast.Name) and n.id in inputs) or
             (isinstance(n, ast.Attribute) and n.attr in methods) for n in ast.walk(stmt))]
 
-    def fixture_shape(module):
-        # Compare the entire module, including bindings and dispatch. Only
-        # literal bytes written to existing application paths may differ.
-        module = copy.deepcopy(module)
-        direct = {fn.__name__ for fn in ways.values()}
-        for definition in module.body:
-            if not isinstance(definition, ast.FunctionDef) or definition.name not in direct:
-                continue
-            for statement in definition.body:
-                if not isinstance(statement, ast.Expr):
-                    continue
-                call = statement.value
-                if (isinstance(call, ast.Call) and ast.unparse(call.func) == "world.put"
-                        and not call.keywords and len(call.args) == 2
-                        and all(isinstance(a, ast.Constant) and type(a.value) is str for a in call.args)
-                        and Path(call.args[0].value).parent == Path("src")
-                        and call.args[1].value.strip()):
-                    call.args[1].value = "private fixture data"
-        return ast.dump(module)
-
-    private_edits = None
-    def only_private_edits():
-        nonlocal private_edits
-        if private_edits is None:
-            trusted = fixture_shape(ast.parse(source))
-            private_edits = all(fixture_shape(module) == trusted for module in (prior_module, new_module))
-        return private_edits
-
     known = {stmt for name in scenarios if name in left and name in base
              and ast.dump(left[name]) == ast.dump(base[name]) for stmt in interactions(left[name])}
     for key in effects:
         if key in additions.values():
             if set(interactions(right[key])) - known:
                 return None
-        elif (interactions(left.get(key)) != interactions(right.get(key))
-              and not only_private_edits()):
+        elif interactions(left.get(key)) != interactions(right.get(key)):
             return None
         if any(isinstance(n, ast.Attribute) and n.attr in {"shell", "git", "step"}
                for fn in (left.get(key), right.get(key)) if fn for n in ast.walk(fn)):
