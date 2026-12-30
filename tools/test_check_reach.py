@@ -2834,6 +2834,12 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
                             '  says "match" "second" "$WORK/log"\nfi\n')
                     (root / script).write_text(prefix + "# suite: tools\n" + body + "# suite: finish\n" + finish)
                 self.assertFalse(passed())
+            for body in ('if [ "$answer" = before ]; then [ -d "$WORK" ] || exit 1; else true; fi',
+                         'probe() {\n if [ "$answer" = before ]; then\n  test -d "$WORK" || exit 1\n fi\n}\nprobe'):
+                with self.subTest(case=body):
+                    sample(base, "before", "before", extra=body+"\n")
+                    sample(tip, "after", "after", extra=body+"\n")
+                    self.assertFalse(passed())
             with self.subTest(case="standalone shell assertion disabled by setup"):
                 branch = 'if [ "$answer" = before ]; then [ -d "$WORK" ] || exit 1; fi\n'
                 sample(base, "before", "before", extra=branch)
