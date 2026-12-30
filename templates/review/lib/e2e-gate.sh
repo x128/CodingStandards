@@ -420,7 +420,11 @@ IOS_RUN=""
 IOS_UDID=""
 unset E2E_IOS_UDID REVIEW_RUN_LEASE E2E_REGISTER_WORKER E2E_ATTEMPT
 take_target() {
-  local model="$1" runtime="$2" code
+  local model="$1" runtime="$2" code target
+  if [ -z "$model$runtime" ]; then
+    target="$(python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" iphone-target)" || return 75
+    read -r model runtime <<<"$target" || return 75
+  fi
   mkdir -p "$HOLD_PLACE" || return 1
   IOS_RUN="$(mktemp "$HOLD_PLACE/ios.run.XXXXXXXX")" || return 1
   # A fresh open can relock the marker after a crash. Only inherited descriptors
@@ -458,6 +462,13 @@ renew_hold() {
 }
 release_platform() {
   local result
+  if [ -n "$IOS_RUN" ] && [ -n "$HARNESS_PID" ] && kill -0 -- "-$HARNESS_PID" 2>/dev/null; then
+    # The descendants still hold the marker. Only the watcher may retire
+    # the reservation once the last inherited descriptor closes.
+    exec 9>&-
+    IOS_RUN="" IOS_UDID=""
+    echo "ios: waiting for harness cleanup" >&2
+  fi
   if [ -n "$IOS_RUN" ]; then
     REVIEW_RUN_LEASE="${IOS_RUN##*/}" python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" release
     result=$?
@@ -472,7 +483,7 @@ release_platform() {
   HELD=""
 }
 # A gate that is stopped stops the harness it runs — the whole process group of it — and
-# gives the platform back at once.
+# leaves a targeted device with the watcher while the harness exits.
 stop_gate() {
   trap '' TERM INT
   [ -z "$HARNESS_PID" ] || kill -TERM -- "-$HARNESS_PID" 2>/dev/null
@@ -550,12 +561,18 @@ call_harness() {
   fi
   wait "$HARNESS_PID" 2>/dev/null
   exit_code=$?
-  HARNESS_PID=""
   rm -f "$go"
   if [ -n "$watcher" ]; then
     if [ "$platform" != ios ]; then kill "$watcher" 2>/dev/null; fi
     wait "$watcher" 2>/dev/null || :
   fi
+  if [ -n "${IOS_RUN:-}" ] && kill -0 -- "-$HARNESS_PID" 2>/dev/null; then
+    release_platform
+    HARNESS_PID=""
+    exit_code=75
+    return 75
+  fi
+  HARNESS_PID=""
   return 0
 }
 EXTENT="${E2E_EXTENT:-null}"
@@ -777,6 +794,14 @@ else
         rm -rf "$directory" && mkdir -p "$directory" || exit 1
         echo "── e2e $platform" >&2
         call_harness "$platform" "$directory" || {
+          if [ "$?" = 75 ]; then
+            absent="ios: waiting for harness cleanup"
+            if [ -s "$RUN_DIR/e2e/$platform.launch-failure" ]; then
+              interruption="$RUN_DIR/e2e/$platform.launch-failure"
+              absent="$(head -1 "$interruption"). $absent"
+            fi
+            break
+          fi
           absent="$platform: the hold cannot be made at $HOLD_PLACE/$platform.lock"
           UNMADE="$(add_platform "$UNMADE")" || exit 1
           break
