@@ -10399,12 +10399,16 @@ cache = parent / "records"
 cache.mkdir()
 def started():
     return sorted(p.parent.parent.name for p in parent.glob("*/review-work/started"))
+requests = []
+def fixture_slot(stop):
+    requests.append(stop)
+    return contextlib.nullcontext(True)
 def attempt(number, command):
     sections = "".join("# suite: " + name + "\ntrue\n" for name in groups.GROUPS)
     (groups.ROOT / groups.SCRIPT).write_text(
         f'# suite: fixtures\necho run >started\n{command}\n{sections}# suite: finish\ntrue\n')
     with contextlib.redirect_stdout(io.StringIO()):
-        return groups.run("review", parent / str(number), cache, "fixture")
+        return groups.run("review", parent / str(number), cache, "fixture", fixture_slot)
 
 assert attempt(1, "true") and attempt(2, "true")
 assert started() == ["1"]
@@ -10425,9 +10429,10 @@ def lock_once(file, flags):
     if len(seen) == 1:
         raise BlockingIOError
 with patch.object(groups, "prepare", fixture), patch.object(groups.fcntl, "flock", lock_once):
-    assert groups.run_groups(["busy", "ready"], 1, parent / "shared", cache, "fixture")
+    assert groups.run_groups(["busy", "ready"], 1, parent / "shared", cache, "fixture", fixture_slot)
 assert seen == ["busy", "ready", "busy"]
 assert (parent / "shared/order").read_text().splitlines() == ["ready", "busy"]
+assert requests == [groups.STOP] * 6
 CACHE
 # --- what notices that the work goes wrong, and where it is filed ---------------------------
 lib="$LIB_DIR"
