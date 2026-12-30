@@ -477,7 +477,10 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
                         # The normal list omits unavailable devices. Absence
                         # alone is not proof that the launch has stopped.
                         raise OSError(f"{key}: waiting for simulator inventory")
-                    if not original_checkout(e["owner"], e.get("checkout"), cutoff) or not matches(key, e, devices):
+                    # A retired checkout cannot explicitly release this lease.
+                    # Its watcher still has to verify the expired launch against
+                    # the gate token, registry, device identity and live boot.
+                    if not matches(key, e, devices):
                         print(f"{key}: no longer matches, left untouched", file=sys.stderr)
                         del entries[key]
                     else:
