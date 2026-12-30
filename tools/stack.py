@@ -575,13 +575,16 @@ def gate(head, result, expected=None, pull_number=None):
         fcntl.flock(guard, fcntl.LOCK_EX)
         clean_base()
         current_report()
-        if record.is_file() and record.read_bytes() == digest.encode():
-            print(f"{head}: identical integration passed earlier")
-            return
         with tempfile.TemporaryDirectory() as tmp:
             change = Path(tmp) / "change"
             change.mkdir()
             unpack(head, change)
+            import runpy
+            has_link = runpy.run_path(str(Path(__file__).with_name("integration_gate.py")))["has_link"]
+            linked = has_link(ROOT) or has_link(change)
+            if not linked and record.is_file() and record.read_bytes() == digest.encode():
+                print(f"{head}: identical integration passed earlier")
+                return
             original = checkout_stamp(change)
             snapshot = Path(tmp) / "result.md"
             snapshot.write_bytes(report)
@@ -609,6 +612,8 @@ def gate(head, result, expected=None, pull_number=None):
                 # A changed report invalidates publication only. The checker
                 # used its own snapshot and the same two clean trees.
                 current_report()
+            if linked:
+                return
             for staged, prefix in receipts:
                 if not staged.is_file():
                     continue
