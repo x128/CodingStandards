@@ -113,8 +113,11 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
             diagnostics.append(f"repeat analysis failed: {error}")
             progress = fault_cache = None
         checker_changed = repeat != []
+    revised = set()
     if checker_changed:
         new = load(its_check, "new")
+        revised = {name for name, old in getattr(new, "REVISED_WAYS", {}).items()
+                   if old not in WAYS}
         gone_callbacks = [name for mine, its in ((WAYS, new.WAYS), (ACTS, new.ACTS), (NAMES, new.NAMES))
                 for name in mine if name not in its]
         if gone_callbacks:
@@ -225,7 +228,7 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
         # The changed executable must also accept the pristine *old*
         # checkout. Its runner file is still present before injection.
         common = {key for key, fault in prior.items()
-                  if fault[0] not in SOURCE_PROBES and its_faults.get(key) == fault}
+                  if fault[0] not in SOURCE_PROBES and fault[0] not in revised and its_faults.get(key) == fault}
         controls = sorted({prior[key][0] for key in common
                            if not local_edit or prior[key][0] in repeat})
         if controls:
@@ -241,7 +244,7 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
                 prior = {key: fault for key, fault in prior.items() if key not in common}
     if local_edit:
         prior = {key: fault for key, fault in prior.items()
-                 if fault[0] in SOURCE_PROBES or fault[0] in repeat
+                 if fault[0] in SOURCE_PROBES or fault[0] in revised or fault[0] in repeat
                  or its_faults.get(key) != fault}
     if absent_ways:
         prior = {key: fault for key, fault in prior.items() if fault[0] not in absent_ways}
@@ -283,7 +286,7 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
                                and getattr(new, "SHELL_PROBES", None) == SHELL_PROBES
                                and new.TEXT_PROBES == TEXT_PROBES):
         shared = set()
-    separate = set(repeat or ())
+    separate = set(repeat or ()) | revised
     # A partial plan touching source readers already verifies their
     # input contract. Both batches use the candidate reader. prove compares
     # pristine inputs and the mutated target before sharing a result.
@@ -301,7 +304,7 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
         errors = {}
         try:
             missed = prove(root, batch, its_check, progress, phase, shared, separate, controls,
-                           fault_cache, errors, faults)
+                           fault_cache, errors, faults if phase == "base faults" else {})
         except Exception as error:
             errors.setdefault("batch", error)
         else:

@@ -1752,6 +1752,10 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
     # first call in its own process, once per identical source fixture.
     locks = {way: Lock() for way in SOURCE_PROBES}
     controls = {}
+    # A successful source mutation already includes its pristine control.
+    # Snapshot before workers start. Only an identical source fixture counts.
+    verified = {(item[0], item[2]) for item in (shared or ())
+                if len(item) == 4 and item[0] in SOURCE_PROBES}
 
     def probe(name, fd):
         way, script, right, wrong = faults[name]
@@ -1799,7 +1803,9 @@ def prove(standards, faults, check=os.path.abspath(__file__), progress=None, pha
             control = str(clean)
             baseline = [sys.executable, check, "--standards", clean, *options]
             with locks[way]:
-                if not inputs or way not in controls:
+                if inputs and (way, identity) in verified:
+                    failed = False
+                elif not inputs or way not in controls:
                     # The complete-fixture fallback uses --only, which acquires
                     # a worker unless it inherits the slot we already hold.
                     slot = {} if inputs else {"control_fd": fd}
@@ -1864,19 +1870,26 @@ def cases_of(standards):
     helpers.update(re.findall(r"^ *([\w-]+)\s*\(\)\s*\{", source, re.M))
     cases = {}
     section = "selftest"
-    if "# suite: fixtures\n" in source:
-        source = source[source.index("# suite: fixtures\n"):]
     for raw in source.replace("\\\n", "").split("\n"):
         line = raw.strip()
-        if line.startswith(("# suite:", "# part:")):
+        if raw.startswith(("# suite:", "# part:")):
             section = line[2:]
         if not line or line.startswith("#"):
             continue
         try:
-            words = shlex.split(line, comments=True)
-            signature = tuple(shlex.split(line, comments=True, posix=False))
+            # A # inside a shell word is data (notably the argument count).
+            # Only discard a separate, unquoted comment after a check.
+            tokens = shlex.split(line, posix=False)
+            words = shlex.split(line)
+            if tokens and tokens[0] in helpers and "#" in tokens:
+                tokens = tokens[:tokens.index("#")]
+            signature = tuple(tokens)
         except ValueError:
             words, signature = [], ("<unparsed>", line)
+        # Here documents can contain indentation-sensitive programs.
+        indent = raw[:len(raw) - len(raw.lstrip(" \t"))]
+        if indent:
+            signature += ("<indent>" + indent,)
         i = 0
         while i < len(words) and re.match(r"^\w+=", words[i]):
             i += 1
@@ -1899,7 +1912,9 @@ def safe_addition(name, tokens):
     if not name:
         return (tokens[:2] == ("mkdir", "-p") and len(tokens) > 2
                 and all(re.fullmatch(r"[a-zA-Z0-9_./-]+", arg) for arg in tokens[2:]))
-    return (tokens[0] in {"check", "holds", "says", "never_says"}
+    # holds executes its remaining arguments as a command in this shell.
+    # An arbitrary command can exit or overwrite the accumulated failures.
+    return (tokens[0] in {"check", "says", "never_says"}
             and not re.search(r"[;&|<>$`()]", " ".join(tokens)))
 
 
@@ -1908,6 +1923,10 @@ def lost_cases(before, after):
     lost = {name for name, calls in before.items() if isinstance(name, str)
             and any(after.get(name, {}).get(call, 0) < n for call, n in calls.items())}
     yield from lost
+    # A section comment cannot make inserted executable lines disappear.
+    for key in after.keys() - before.keys():
+        if isinstance(key, tuple) and any(not safe_addition(*row) for row in after[key]):
+            yield key[0]
     for key, rows in before.items():
         if isinstance(key, str):
             continue

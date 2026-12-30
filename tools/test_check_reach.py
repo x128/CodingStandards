@@ -2713,6 +2713,23 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
                 return set(ways["lost_cases"](inventory(before), inventory(after)))
 
             check = 'holds "same name" test -s "$file"\n'
+            code = "python3 - <<'PYTHON'\ndef f():\n    return True\nassert f()\nPYTHON\n"
+            section = "# suite: fixtures\n" + check
+            for indent in ("", "  "):
+                hidden = (indent + "# part: inserted\nreturn 0\n" +
+                          indent + "# suite: fixtures\n")
+                with self.subTest(indent=indent):
+                    self.assertTrue(lost(section, hidden + section))
+            guard = "if [ $# -eq 0 ]; then\n" + check + "fi\n"
+            for before, after in (
+                (code, code.replace("assert f()", "    assert f()")),
+                (guard, guard.replace("-eq", "-lt")),
+                (check, check + 'holds "extra" printf -v FAILURES 0\n'),
+                (check, check + 'holds "extra" exit 0\n'),
+                (check, check + 'holds "extra" eval true\n'),
+            ):
+                with self.subTest(after=after):
+                    self.assertTrue(lost(before, after))
             status = 'holds "result" test "$?" -eq 0\n'
             self.assertTrue(lost(status, 'holds "new" true\n' + status))
             self.assertTrue(lost(check, '# hidden\r' + check))
@@ -3303,6 +3320,12 @@ main()
             with patch.dict(ways["prove"].__globals__, run_candidate=run):
                 self.assertEqual(ways["prove"](tmp, faults, shared=set()), [])
             self.assertCountEqual(seen, ["echo ok", *faults])
+            seen.clear()
+            shared = set()
+            with patch.dict(ways["prove"].__globals__, run_candidate=run):
+                for name, fault in faults.items():
+                    self.assertEqual(ways["prove"](tmp, {name: fault}, shared=shared), [])
+            self.assertCountEqual(seen, ["echo ok", *faults])
 
     def test_reference_probe_compares_documents_and_scripts(self):
         import subprocess
@@ -3395,8 +3418,11 @@ main()
                 self.assertEqual(sum("pass_fds" in c.kwargs for c in called.call_args_list), 2)
                 self.assertEqual(run("true"), ["example"])
                 self.assertEqual(run("true"), ["example"])
-                self.assertEqual(called.call_count, 8)
-                self.assertEqual(sum("pass_fds" in c.kwargs for c in called.call_args_list), 4)
+                # Changing only the injected failure must repeat both missed
+                # probes, without repeating the identical successful control.
+                self.assertEqual(["probe" if "pass_fds" in call.kwargs else "control"
+                                  for call in called.call_args_list],
+                                 ["control", "probe", "control", "probe", "probe", "probe"])
 
 
 class Resume(unittest.TestCase):
@@ -3836,6 +3862,31 @@ class MixedReaderPlan(unittest.TestCase):
             path.write_text(SOURCE.replace("def command_spans(text):",
                                           'def command_spans(text):\n    yield "example.sh --new"'))
             self.assertIsNone(ways["changed_ways"](CHECK, path, ways["WAYS"], sharing=True))
+
+    def test_revised_callback_must_detect_the_same_fault(self):
+        from shutil import copytree, ignore_patterns
+        gate = ways["gate"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp, "candidate")
+            copytree(CHECK.parents[1], root, symlinks=True, ignore=ignore_patterns(".git", "__pycache__"))
+            (root / "tools" / CHECK.name).write_text(SOURCE + """
+prior = WAYS["stops: no review"]
+WAYS["previous"] = prior
+def replacement(world):
+    return prior(world)
+WAYS["stops: no review"] = replacement
+REVISED_WAYS = {"stops: no review": "previous"}
+""")
+            seen = []
+            def observe(tree, faults, check, progress, phase, shared, separate, *args):
+                for name, fault in faults.items():
+                    if fault[0] == "stops: no review":
+                        seen.append((phase, args[-1].get(name) == fault))
+                return []
+            with patch.dict(gate.__globals__, cases_of=lambda *_: {}, prove=observe,
+                            try_all=lambda *_: [], run_candidate=lambda *a, **k: 0):
+                self.assertFalse(gate(str(root)))
+            self.assertEqual(set(seen), {("base faults", True), ("candidate faults", False)})
 
     def test_changed_discovery_repeats_only_text_but_shares_no_mutations(self):
         from shutil import copytree, ignore_patterns
