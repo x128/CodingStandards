@@ -887,6 +887,38 @@ def failed_qa(world):
         self.assertIsNone(self.plan(old, new))
         self.assertIsNone(self.plan(new, old))
 
+    def test_callback_default_cannot_disable_an_assertion(self):
+        import shutil
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            observer = Path(tmp, "observe_checks.py")
+            shutil.copyfile(CHECK.with_name(observer.name), observer)
+            candidate = Path(tmp, "candidate.py")
+            step = Path(tmp, "step.sh")
+            step.write_text("#!/bin/sh\nexit 0\n")
+            step.chmod(0o700)
+            source = f"""import subprocess
+SHELL_PROBES = TEXT_PROBES = WITH_EVERY_FILE = set()
+def goes(step, result): assert result[0] == 0
+def scenario(world, *, active=True):
+    done = subprocess.run([{str(step)!r}])
+    goes("the step", (done.returncode, ""))
+    if active:
+        goes("the second check", (done.returncode, ""))
+WAYS = {{"sample": scenario}}
+def halved(): return []
+def main(): WAYS["sample"](None)
+if __name__ == "__main__": main()
+"""
+            Path(tmp, "whole-way.py").write_text(source)
+            for value, expected in (("True", 0), ("False", 1)):
+                candidate.write_text(source.replace("active=True", "active=" + value))
+                result = subprocess.run([sys.executable, "-B", str(observer), str(Path(tmp, "receipt")),
+                                         str(candidate)], timeout=15, capture_output=True, text=True)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                if expected:
+                    self.assertIn("sample:", result.stderr)
+
     def test_second_landing_must_reach_the_final_helper(self):
         import ast
         import inspect
