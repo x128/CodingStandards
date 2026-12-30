@@ -526,6 +526,27 @@ class Repeat(unittest.TestCase):
             after.write_text(new)
             return ways['changed_ways'](str(before), str(after), ways['WAYS'])
 
+    def test_literal_diagnostic_keeps_unchanged_git_read_local(self):
+        old = """def no_review(world):
+    output = world.git("status", "--porcelain")
+    assert output == ""
+def failed_qa(world): pass
+WAYS = {"first": no_review, "second": failed_qa}
+"""
+        new = old.replace('== ""', '== "", "dirty tree"')
+        registry = {}
+        exec(old, registry)
+        with tempfile.TemporaryDirectory() as tmp:
+            before, after = Path(tmp)/"old.py", Path(tmp)/"new.py"
+            before.write_text(old)
+            for share in (False, True):
+                def plan(text):
+                    after.write_text(text)
+                    return ways["changed_ways"](before, after, registry["WAYS"], sharing=share)
+                self.assertEqual(plan(new), ["first"])
+                self.assertIsNone(plan(new.replace('"dirty tree"', 'world.merge()')))
+                self.assertIsNone(plan(new.replace('"status"', '"reset"')))
+
     def test_process_effects_in_either_version_need_full_pass(self):
         for effect in ('os.environ.update(PATH="")', 'os.chdir("/")', 'sys.path.clear()',
                        'Path("shared").touch()', 'p = Path("file"); p.write_text("changed")',
@@ -1914,6 +1935,31 @@ if __name__ == "__main__": main()
             with self.subTest(write=write):
                 self.assertIsNone(self.plan(old, new))
                 self.assertIsNone(self.plan(new, old))
+
+    def test_failed_local_edit_does_not_duplicate_unrelated_project_probes(self):
+        from shutil import copytree, ignore_patterns
+        from collections import Counter
+        gate = ways["gate"]
+        bad = "stops: failed /qa"
+        faults = runpy.run_path(str(CHECK.with_name("faults.py")))["FAULTS"]
+        independent = {key for key, (name, *_) in faults.items()
+                       if name not in ways["SOURCE_PROBES"] and name != bad}
+        self.assertTrue(independent)
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp, "candidate")
+            copytree(CHECK.parents[1], tree, symlinks=True, ignore=ignore_patterns(".git", "__pycache__"))
+            header = "def failed_qa(world):"
+            (tree / "tools" / CHECK.name).write_text(SOURCE.replace(header, header + "\n    print(1)"))
+            attempts = Counter()
+            def probe(root, batch, *args):
+                attempts.update(set(batch) & independent)
+                return []
+            def run(command, expected, **kwargs):
+                return int(bad in expected)
+            with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=probe, run_candidate=run):
+                failures = gate(str(tree))
+            self.assertTrue(any("does not pass" in line and bad in line for line in failures))
+            self.assertEqual(attempts, Counter(independent))
 
     def test_failed_candidate_batch_keeps_independent_controls(self):
         from shutil import copytree, ignore_patterns
