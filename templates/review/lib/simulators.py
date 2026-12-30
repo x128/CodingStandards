@@ -1036,8 +1036,9 @@ def watch_private_launch(platform, filename, key):
                 continue
 
             def verify():
-                if (disputed_launch(platform, record, key) or current() != data or active(data)
-                        or not original_checkout(root, data["checkout"])):
+                # The private pipe binds this watcher to the launch even if
+                # its checkout has gone. Recheck the token, lease and nonce.
+                if disputed_launch(platform, record, key) or current() != data or active(data):
                     raise LeaseEnded("private device ownership changed")
 
             if disputed_launch(platform, record, key):
@@ -1400,8 +1401,11 @@ def exclusive(platform, record, mode, expected=None, *, retry_driver=False):
         if mode == "watch" and active():
             return 3
         data = json.loads(record.read_text())
-        if (data.get("checkout") != initial.get("checkout")
-                or not original_checkout(owner, data.get("checkout"))):
+        # Only the watcher bound to this exact lease can finish after
+        # retirement. Manual requests must still come from the original copy.
+        bound_watcher = mode == "watch" and expected is not None
+        if (not data.get("checkout") or data["checkout"] != initial.get("checkout")
+                or (not bound_watcher and not original_checkout(owner, data["checkout"]))):
             if mode == "watch":
                 return 3
             raise ValueError("this launch belongs to another checkout")
