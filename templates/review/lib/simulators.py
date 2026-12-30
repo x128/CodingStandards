@@ -1393,11 +1393,21 @@ def runner_gone(held):
     return result.returncode == 0 and bool(actual) and actual != expected
 
 
+def pending_holder(platform, record):
+    return home / (platform + ".pending." + record.name.split(".")[-1])
+
+
 def watch_exclusive(platform, filename, mode, expected):
     """Retry only driver outages. Each new attempt must match the original lease."""
     delay = 1
+    pending = pending_holder(platform, record_path(filename))
     while True:
+        had_pending = pending.exists()
         status = exclusive(platform, filename, mode, expected, retry_driver=True)
+        # A waiting session can move the holder while we are still watching
+        # its expiry. Recheck once on that transition, even without an outage.
+        if status == 3 and not had_pending and pending.exists():
+            continue
         if status != 75:
             return status
         # The takeover lock has been released. A new owner wins the next check.
@@ -1410,6 +1420,25 @@ def exclusive(platform, record, mode, expected=None, *, retry_driver=False):
     path = home / (platform + ".lock") / "holder"
     record = record_path(record)
     taking = home / (platform + ".lock.taking")
+    pending = pending_holder(platform, record)
+    displaced = False
+    if mode == "watch" and expected is not None and pending.is_file() and not pending.is_symlink():
+        saved = json.loads(pending.read_text())
+        previous = saved.get("inherited") or {k: saved.get(k) for k in (
+            "pid", "pid_started", "since", "session")}
+        if previous == json.loads(expected):
+            if not record.is_file() or record.is_symlink():
+                return 3
+            data = json.loads(record.read_text())
+            if (data.get("lease") != previous or data.get("root") != saved.get("root")
+                    or data.get("checkout") != saved.get("checkout")):
+                return 3
+            if taking.exists() or path.parent.exists():
+                return 75 if retry_driver else 3
+            path = pending
+            displaced = True
+    if not path.is_file() or path.is_symlink():
+        return 3
     initial = json.loads(path.read_text())
     owner = initial["root"]
     inherited = initial.get("inherited") if initial.get("kind") == "run" else None
@@ -1432,6 +1461,8 @@ def exclusive(platform, record, mode, expected=None, *, retry_driver=False):
         nonlocal initial
         if mode == "now":
             check_releasing_copy()
+        if displaced and ((home / (platform + ".lock")).exists() or pending.is_symlink()):
+            return False
         if not record.is_file() or not path.is_file():
             return False
         held = json.loads(path.read_text())
@@ -1536,6 +1567,8 @@ def exclusive(platform, record, mode, expected=None, *, retry_driver=False):
             elif disputed:
                 return 3
         record.unlink()
+        if displaced:
+            pending.unlink()
         return 0
     finally:
         if taking.exists() and os.path.samestat(directory, taking.stat()):
@@ -1545,14 +1578,25 @@ def exclusive(platform, record, mode, expected=None, *, retry_driver=False):
 def iphone_target():
     """Choose a supported device type, never adopt the example device."""
     options = []
-    for runtime, device in inventory(timeout=10).values():
+    devices = inventory(timeout=10)
+    project = Path(sp.check_output(["git", "rev-parse", "--git-common-dir"],
+                                   text=True, timeout=10).strip()).resolve()
+    catalog = project / "review-simulators.json"
+    known = json.loads(catalog.read_text()) if catalog.is_file() else {}
+    if registry.is_file():
+        known.update(json.loads(registry.read_text()))
+    for key, (runtime, device) in devices.items():
         model = device.get("deviceTypeIdentifier", "")
         version = re.fullmatch(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-(\d+(?:-\d+)*)", runtime)
         if version and re.fullmatch(r"com\.apple\.CoreSimulator\.SimDeviceType\.iPhone-[\w.-]+", model):
-            options.append((tuple(map(int, version[1].split("-"))), model, runtime))
+            entry = known.get(key, {})
+            reusable = (entry.get("project") == str(project) and "owner" not in entry
+                        and not entry.get("error") and device.get("state") == "Shutdown"
+                        and matches(key, entry, devices))
+            options.append((reusable, tuple(map(int, version[1].split("-"))), model, runtime))
     if not options:
         raise CapacityBusy("No available iPhone type and iOS runtime")
-    _, model, runtime = max(options)
+    _, _, model, runtime = max(options)
     print(model, runtime)
 
 
