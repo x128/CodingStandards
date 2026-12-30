@@ -4068,7 +4068,7 @@ main()
 
     def test_candidate_exception_keeps_observed_sibling_and_retry(self):
         import shutil
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):
             root = Path(tmp)
             (root / "templates/review/lib").mkdir(parents=True)
             (root / "update.sh").write_text("true")
@@ -4091,7 +4091,7 @@ main()
                 confirmed = set()
                 failed = ways["failed_controls"](None, "candidate checker", command, names, confirmed, history)
                 self.assertEqual(failed, {names[1]})
-                self.assertEqual(confirmed, failed)
+                self.assertEqual(confirmed, set())
                 self.assertTrue(ways["retry_hint"](history, "candidate checker", names[1]))
                 self.assertFalse(ways["retry_hint"](history, "candidate checker", names[0]))
 
@@ -4446,7 +4446,7 @@ class Resume(unittest.TestCase):
             def launch(command, **options):
                 receipt = Path(command[3])
                 self.assertNotIn("--only", command)
-                if "env" not in options:
+                if not options["env"].get("STANDARDS_RETRY_FIRST"):
                     receipt.write_text(json.dumps([["first"], ["last"]]))
                     return SimpleNamespace(returncode=1)
                 order = []

@@ -17,12 +17,74 @@ spec.loader.exec_module(ways)
 
 
 class FailureBoundaries(unittest.TestCase):
+    def test_bad_control_records_never_grant_partial_credit(self):
+        for record in ('[["a"], [], ["b"], []]', '[["a"], [], "b"]',
+                       '[["a"], [], [["b"]]]', '[["a"], [], ["b", "b"]]', '{'):
+            def launch(command, **options):
+                Path(command[3]).write_text(record)
+                return subprocess.CompletedProcess(command, 1)
+            done, failed = set(), set()
+            with self.subTest(record=record), patch("subprocess.run", side_effect=launch):
+                code = ways.run_candidate([sys.executable, "checker"], ["a", "b"],
+                                          passed_controls=done, confirmed=failed)
+                self.assertEqual((code, done, failed), (1, set(), set()))
+
     def test_old_result_abbreviations_remain_unambiguous(self):
         for flag in ("--r", "--re", "--res", "--result"):
             with self.subTest(flag=flag):
                 result = subprocess.run([sys.executable, "-B", ways.__file__, flag, "log", "--help"],
                                         text=True, capture_output=True, timeout=15)
                 self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_worker_exit_cannot_silently_complete_a_check(self):
+        for status in (0, None, 7):
+            def stop(name):
+                raise SystemExit(status)
+            with ways.concurrent.futures.ThreadPoolExecutor(1) as pool, self.assertRaises(SystemExit) as caught:
+                list(ways.completed(pool, ["test"], stop, None, "control"))
+            self.assertEqual(caught.exception.code, status or 1)
+
+    def test_collector_interruption_marks_only_unreported_work(self):
+        def interrupt(futures):
+            yield next(iter(futures))
+            raise KeyboardInterrupt
+        with tempfile.TemporaryDirectory() as history, ways.concurrent.futures.ThreadPoolExecutor(1) as pool, \
+                patch.object(ways.concurrent.futures, "as_completed", interrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                list(ways.completed(pool, ["done", "other"], lambda name: None, history, "first"))
+            self.assertFalse(ways.retry_hint(history, "first", "done"))
+            self.assertTrue(ways.retry_hint(history, "first", "other"))
+            self.assertFalse(ways.retry_hint(history, "second", "other"))
+
+    def test_interrupted_controls_only_prioritize_unfinished_work(self):
+        def interrupt(*args, passed_controls, **kwargs):
+            passed_controls.add("done")
+            raise KeyboardInterrupt
+        with tempfile.TemporaryDirectory() as history, patch.object(ways, "run_candidate", interrupt):
+            ways.retry_hint(history, "control", "done", True)
+            with self.assertRaises(KeyboardInterrupt):
+                ways.failed_controls(None, "control", ["check"], ["done", "other"], history=history)
+            self.assertFalse(ways.retry_hint(history, "control", "done"))
+            self.assertTrue(ways.retry_hint(history, "control", "other"))
+
+    def test_report_separates_confirmed_failures_from_unfinished_controls(self):
+        from integration_gate import control_diagnostics
+        lines = list(control_diagnostics({"crash", "broken"}, {"broken", "earlier"}, "candidate"))
+        self.assertEqual(lines, ["candidate (confirmed failures): broken",
+                                 "candidate (unfinished checks): crash"])
+
+    def test_child_exit_prioritizes_unfinished_without_confirming_a_fault(self):
+        def stopped(*args, passed_controls, **kwargs):
+            passed_controls.add("done")
+            return 1
+        confirmed = set()
+        with tempfile.TemporaryDirectory() as history, patch.object(ways, "run_candidate", stopped):
+            failed = ways.failed_controls(None, "control", ["check"], ["done", "other"],
+                                          confirmed=confirmed, history=history)
+            self.assertEqual(failed, {"other"})
+            self.assertFalse(confirmed)
+            self.assertFalse(ways.retry_hint(history, "control", "done"))
+            self.assertTrue(ways.retry_hint(history, "control", "other"))
 
     def test_file_worker_keeps_original_error(self):
         original = PermissionError("fixture cannot be read")
@@ -389,6 +451,10 @@ class Progress(unittest.TestCase):
         original_load = ways.load
 
         def load(path, name):
+            # A failed comparison falls back to loading the revised checker.
+            # Raise there, after the first phase has recorded its failures.
+            if name == "new":
+                raise error
             if Path(path).name == "faults.py":
                 return ways.SimpleNamespace(FAULTS={})
             return original_load(path, name)
@@ -400,7 +466,7 @@ class Progress(unittest.TestCase):
                     patch.object(ways, "asks_of_user", return_value=0), \
                     patch.object(ways, "load", load), patch.object(ways, "try_all", return_value=[
                         ("ordinary", "reason", ["trace line"])]), \
-                    patch.object(ways.os.path, "isfile", side_effect=error), \
+                    patch.object(ways.os.path, "isfile", side_effect=OSError("cannot compare")), \
                     patch.object(sys, "argv", ["checker", "--gate", "fixture", *flags]), \
                     patch("builtins.print", side_effect=lambda line, **kw: output.append(line)):
                 with self.assertRaises(RuntimeError) as caught:
@@ -464,12 +530,13 @@ class Progress(unittest.TestCase):
             self.assertIsNone(history)
             raise RuntimeError("ordinary checks reached")
         with tempfile.TemporaryDirectory() as folder, patch.object(ways, "try_all", check), \
-                patch("sys.stdout", io.StringIO()) as output, \
+                patch("sys.stdout", io.StringIO()) as output, patch("sys.stderr", io.StringIO()) as warnings, \
                 patch.object(ways, "snapshot_key", side_effect=OSError("snapshot unavailable")):
             with self.assertRaisesRegex(RuntimeError, "ordinary checks reached"):
                 ways.gate(str(Path(ways.__file__).resolve().parents[1]), fault_cache=folder)
 
-        self.assertIn("OSError: snapshot unavailable", output.getvalue())
+        self.assertIn("Retry order unavailable: OSError: snapshot unavailable", warnings.getvalue())
+        self.assertNotIn("AGAINST  fixture snapshot unavailable", output.getvalue())
         self.assertIn("RuntimeError: ordinary checks reached", output.getvalue())
 
     def test_closed_output_at_gate_entry_preserves_worker_failure(self):

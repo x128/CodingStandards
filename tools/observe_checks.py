@@ -1055,6 +1055,16 @@ def observe(script, arguments, receipt):
     def observed(name, fn):
         reference = retained.get(name, name)
         def run(*args, **kwargs):
+            try:
+                return checked_call(*args, **kwargs)
+            except (Exception, SystemExit):
+                # The observer can reject a callback before it executes, or
+                # after it returns. Neither is a confirmed product failure.
+                if name not in failures:
+                    errors.append(name)
+                raise
+
+        def checked_call(*args, **kwargs):
             original = None if name in revised else base["WAYS"].get(reference)
             if reference in base["WITH_EVERY_FILE"]:
                 world = args[0] if args else None
@@ -1161,9 +1171,6 @@ def observe(script, arguments, receipt):
                                             os.environ.get("STANDARDS_PROBE_TARGET"), expected.executed)
                     verify_project_failure(name, original, fn, error)
                 failures.append(name)
-                raise
-            except Exception:
-                errors.append(name)
                 raise
             finally:
                 expected.active = False
@@ -1297,7 +1304,14 @@ def observe(script, arguments, receipt):
                     failed.append(requested)
             else:
                 done.remove(member)
-        Path(receipt).write_text(json.dumps([sorted(done), sorted(failed)]))
+        results = [sorted(done), sorted(failed)]
+        if errors:
+            unfinished = {extra.get(name, name) for name in errors}
+            if any(failed.count(name) != 1 for name in unfinished):
+                return False
+            results = [sorted(done), sorted(n for n in failed if n not in unfinished),
+                       sorted(unfinished)]
+        Path(receipt).write_text(json.dumps(results))
         return True
 
     # Observe startup only. The candidate runs its normal CLI, including its entry point.
@@ -1306,6 +1320,10 @@ def observe(script, arguments, receipt):
     try:
         runpy.run_path(script, run_name="__main__")
     except SystemExit as error:
+        if errors:
+            if not probe:
+                save_results(failures + errors)
+            raise SystemExit(error.code or "Incomplete check") from error
         code = error.code
     except Exception:
         # Keep observed sibling results for a failed control batch. A crash
