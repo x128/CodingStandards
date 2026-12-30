@@ -215,6 +215,49 @@ def relocated_code(code):
     return code.replace(co_firstlineno=1, co_consts=constants)
 
 
+def same_policy(name, before, after, monitored, seen):
+    """Inspect class state without invoking descriptors or user-defined equality."""
+    if before is after:
+        return True
+    if type(before) is not type(after):
+        return False
+    if type(before) is type:
+        if before.__qualname__ != after.__qualname__ or len(before.__bases__) != len(after.__bases__):
+            return False
+        if (before, after) in seen:
+            return True
+        seen.add((before, after))
+        if not all(same_policy(name, left, right, monitored, seen)
+                   for left, right in zip(before.__bases__, after.__bases__)):
+            return False
+        metadata = {"__module__", "__doc__", "__dict__", "__weakref__", "__firstlineno__"}
+        fields = vars(before).keys() - metadata
+        return fields == vars(after).keys() - metadata and all(
+            same_policy(name, vars(before)[key], vars(after)[key], monitored, seen)
+            for key in fields)
+    if type(before) in (staticmethod, classmethod):
+        return same_policy(name, before.__func__, after.__func__, monitored, seen)
+    if type(before) is property:
+        return all(same_policy(name, left, right, monitored, seen)
+                   for left, right in zip((before.fget, before.fset, before.fdel),
+                                          (after.fget, after.fset, after.fdel)))
+    if inspect.isfunction(before):
+        if relocated_code(before.__code__) != relocated_code(after.__code__):
+            return False
+        check_scenario_inputs(name, before, after, monitored, seen)
+        return True
+    if type(before) in (str, bytes, int, float, bool):
+        return before == after
+    if type(before) in (tuple, list):
+        return len(before) == len(after) and all(same_policy(name, a, b, monitored, seen)
+                                                 for a, b in zip(before, after))
+    if type(before) is dict:
+        # Iteration order and exact types affect control flow even for
+        # dictionaries that Python considers equal (True == 1).
+        return same_policy(name, tuple(before.items()), tuple(after.items()), monitored, seen)
+    return False
+
+
 def check_scenario_inputs(name, original, candidate, monitored=(), seen=None):
     """Check data read at invocation, including module flags that guard assertions."""
     if not inspect.isfunction(original) or not inspect.isfunction(candidate):
@@ -224,6 +267,9 @@ def check_scenario_inputs(name, original, candidate, monitored=(), seen=None):
     if (original, candidate) in seen:
         return
     seen.add((original, candidate))
+    for field in ("__dict__", "__defaults__", "__kwdefaults__", "__annotations__"):
+        if not same_policy(name, getattr(original, field), getattr(candidate, field), monitored, seen):
+            sys.exit(f"{name}: scenario {field} changed")
     old = inspect.getclosurevars(original)
     new = inspect.getclosurevars(candidate)
     for key, value in old.builtins.items():
@@ -241,14 +287,7 @@ def check_scenario_inputs(name, original, candidate, monitored=(), seen=None):
                 # can silently disable a conditional assertion by changing a guard.
                 if key in monitored and other is monitored[key]:
                     continue
-                if (inspect.isfunction(other) and relocated_code(value.__code__) == relocated_code(other.__code__)
-                        and value.__defaults__ == other.__defaults__
-                        and value.__kwdefaults__ == other.__kwdefaults__):
-                    check_scenario_inputs(name, value, other, monitored, seen)
-                    continue
-            if inspect.isclass(value) and inspect.isclass(other) and value.__qualname__ == other.__qualname__:
-                continue
-            if key not in current or type(other) is not type(value) or other != value:
+            if key not in current or not same_policy(name, value, other, monitored, seen):
                 sys.exit(f"{name}: scenario input {key} changed")
 
 
@@ -924,7 +963,7 @@ def observe(script, arguments, receipt):
                     required_args = scenario_arguments(original, None)
                 except (TypeError, ValueError):
                     sys.exit(f"{name}: incompatible scenario arguments")
-                if actual != required_args:
+                if not same_policy(name, actual, required_args, monitored, set()):
                     sys.exit(f"{name}: scenario arguments changed")
             if original and name in source_checks:
                 before = base_sources[original.__code__.co_firstlineno]
