@@ -2732,6 +2732,17 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
             self.assertEqual(self.plan(SOURCE, SOURCE.replace(
                 header, header + "\n    " + expression)), expected)
 
+    def test_unchanged_fixture_cannot_excuse_weaker_checks(self):
+        import integration_gate as gate
+        for line in ('says "text" "full output" "$WORK/log"',
+                     'check "status" 0 "full output" $? "$WORK/log"',
+                     'never_says "private" "secret" "$WORK/log"'):
+            revised = line.replace("full output", "output").replace("secret", "unrelated")
+            for setup in ("", 'echo "old" >"$WORK/other"\n'):
+                with self.subTest(line=line, setup=setup):
+                    self.assertFalse(gate.revised_groups(
+                        {"tools": setup + line}, {"tools": setup.replace("old", "new") + revised}))
+
     def test_revised_group_must_exercise_both_versions(self):
         import integration_gate as gate
         old = 'answer=before\nholds "value read" test "$answer" = before\n'
