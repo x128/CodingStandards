@@ -322,7 +322,7 @@ def supplement(groups, root, missing, cache, env):
         else:
             capacity, options = os.cpu_count() or 1, ()
         require(groups.run_groups(order, min(len(order), capacity),
-                                  Path(tmp), cache, env, *options), "Intermediate group failed")
+                                  Path(tmp).resolve(strict=True), cache, env, *options), "Intermediate group failed")
 
 
 def retry_interrupted(groups, root, common, marker, check, index):

@@ -1476,7 +1476,9 @@ def worker_result(name, future):
         return future.result()
     except SystemExit as error:
         # Even a zero exit from a worker produces no check result.
-        raise RuntimeError(f"{name} exited without a result: {error}") from error
+        if error.code is None or error.code == 0:
+            error.code = 1
+        raise
 
 
 def completed(pool, names, run, history, phase, priority=(), deferred=None):
@@ -1484,21 +1486,29 @@ def completed(pool, names, run, history, phase, priority=(), deferred=None):
     ordered = sorted(names, key=lambda name: (not retry_hint(history, phase, name), name not in priority))
     pending = {pool.submit(run, name): name for name in ordered}
     errors = {}
-    for future in concurrent.futures.as_completed(pending):
-        name = pending[future]
-        try:
-            result = worker_result(name, future)
-        except BaseException as error:
-            # Only defer signals stored by the worker. A signal in the
-            # collecting thread must still reach its caller immediately.
-            if not isinstance(error, Exception) and future.exception() is not error:
-                raise
-            errors[name] = error
+    unreported = set(ordered)
+    try:
+        for future in concurrent.futures.as_completed(pending):
+            name = pending[future]
+            try:
+                result = worker_result(name, future)
+            except BaseException as error:
+                # Only defer signals stored by the worker. A signal in the
+                # collecting thread must still reach its caller immediately.
+                if not isinstance(error, Exception) and future.exception() is not error:
+                    raise
+                unreported.discard(name)
+                errors[name] = error
+                retry_hint(history, phase, name, True)
+                report_during_failure(error, report_exception, name, error)
+            else:
+                retry_hint(history, phase, name, bool(result))
+                unreported.discard(name)
+                yield name, result
+    except (KeyboardInterrupt, SystemExit):
+        for name in unreported:
             retry_hint(history, phase, name, True)
-            report_during_failure(error, report_exception, name, error)
-        else:
-            retry_hint(history, phase, name, bool(result))
-            yield name, result
+        raise
     for name in names:
         if name in errors and not isinstance(errors[name], Exception):
             raise errors[name]
@@ -1705,7 +1715,9 @@ def failed_controls(progress, phase, command, names, confirmed=None, history=Non
         try:
             status = run_candidate(request, pending, passed_controls=completed, confirmed=confirmed,
                                    priority=priority)
-        except KeyboardInterrupt:
+        except (KeyboardInterrupt, SystemExit):
+            for name in pending:
+                retry_hint(history, phase, name, name not in completed)
             for name in completed:
                 individual(name, lambda: True)
             raise
@@ -1715,7 +1727,7 @@ def failed_controls(progress, phase, command, names, confirmed=None, history=Non
                 if status:
                     individual(name, lambda: True)
                     passed.add(name)
-            elif confirmed and name in confirmed:
+            else:
                 retry_hint(history, phase, name, True)
         return status
     if checked(progress, phase, names, execute, 0):
@@ -2132,20 +2144,32 @@ def run_candidate(command, expected, probe_fd=None, target="", control="", origi
             if result.returncode:
                 interrupted()
             return 1
-        completed, failures = json.loads(receipt.read_text())
+        try:
+            results = json.loads(receipt.read_text())
+        except (OSError, ValueError):
+            return 1
+        if (not isinstance(results, list) or len(results) not in ((2,) if probe else (2, 3))
+                or not all(isinstance(part, list) and all(isinstance(n, str) for n in part)
+                           for part in results)):
+            return 1
+        if len(results) == 3 and not probe:
+            completed, failures, unfinished = results
+        else:
+            completed, failures = results
+            unfinished = []
         if probe:
             # A stop can be detected inside the callback or by the runner's postcondition.
             return int(result.returncode != 1 or bool(completed) or failures != expected
                        or f"FAIL  {expected[0]}\n" not in result.stdout)
         # A reported scenario failure is different from a broken observer.
         # Only a complete partition of this batch identifies usable controls.
-        if (passed_controls is not None and result.returncode == 1 and failures
-                and sorted(completed + failures) == sorted(expected)):
+        if (passed_controls is not None and result.returncode == 1 and (failures or unfinished)
+                and sorted(completed + failures + unfinished) == sorted(expected)):
             passed_controls.update(completed)
             if confirmed is not None:
                 confirmed.update(failures)
             return 1
-        if result.returncode or failures or completed != sorted(expected):
+        if result.returncode or failures or unfinished or completed != sorted(expected):
             announce("Incomplete, failed or duplicate scenario results", flush=True)
             return 1
     return 0

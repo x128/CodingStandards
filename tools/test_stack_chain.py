@@ -76,7 +76,9 @@ class ModuleCheck(unittest.TestCase):
                         "    def test_other(self): self.assertFalse(hasattr(test_second, 'bad'))\n")
                 if head == 2:
                     (dest / paths[2]).write_text("import unittest\nbad = True\nclass Extra(unittest.TestCase):\n    def test_self(self): pass\n")
-            with patch.multiple(stack, ROOT=folder, unpack=unpack, output=lambda *a: paths[a[-1]]), \
+            # Each fixture head has distinct contents. Never query the host Git tree.
+            with patch.multiple(stack, ROOT=folder, unpack=unpack, tree=lambda head: str(head),
+                                output=lambda *a: paths[a[-1]]), \
                     patch.object(runpy, "run_path", driver):
                 with self.assertRaisesRegex(SystemExit, "restore missing self-test checks"):
                     stack.integration_ranges("base", [0, 1], reports[:2])
@@ -168,6 +170,55 @@ class IntegrationScope(unittest.TestCase):
 
 
 class Launcher(unittest.TestCase):
+    def test_supplement_uses_physical_project_path(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            alias = root / "alias"
+            alias.symlink_to(root, target_is_directory=True)
+            observed = []
+
+            def run(order, count, parent, cache, env):
+                observed.append(parent)
+                self.assertEqual(parent, parent.resolve())
+                self.assertEqual(parent.parent, root)
+                return True
+
+            groups = SimpleNamespace(selftest_context=None, pieces=lambda: (None, {}),
+                                     sections=lambda parts: {"devices": ""},
+                                     schedule=lambda jobs, cache: list(jobs), run_groups=run)
+            with patch.object(tempfile, "tempdir", str(alias)):
+                stack.supplement(groups, root, ["devices"], root / "cache", "environment")
+            self.assertEqual(len(observed), 1)
+
+    def test_supplement_device_holder_matches_git_root_through_alias(self):
+        import subprocess
+        from types import SimpleNamespace
+        library = Path(__file__).resolve().parents[1] / "templates/review/lib/common.sh"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            alias = root / "alias"
+            alias.symlink_to(root, target_is_directory=True)
+
+            def run(order, count, parent, cache, env):
+                for name in ("project", "copy"):
+                    project = parent / name
+                    subprocess.run(["git", "init", "-q", project], check=True, timeout=15)
+                    subprocess.run(["bash", "-ec", """
+                        . "$1"
+                        cd "$(git rev-parse --show-toplevel)"
+                        holder=$(jq -n --arg root "$2" '{kind:"agent", root:$root}')
+                        hold_is_this_copys_check "$holder"
+                        [[ "$(hold_named "$holder")" == *" of $2 since "* ]]
+                    """, "holder", library, project], cwd=project, check=True, timeout=15)
+                return True
+
+            groups = SimpleNamespace(selftest_context=None, pieces=lambda: (None, {}),
+                                     sections=lambda parts: {"devices": ""},
+                                     schedule=lambda jobs, cache: list(jobs), run_groups=run)
+            with patch.object(tempfile, "tempdir", str(alias)):
+                stack.supplement(groups, root, ["devices"], root / "cache", "environment")
+
     def test_only_inert_changes(self):
         self.assertTrue(stack.same_runner(b"pass", b"pass # note"))
         self.assertFalse(stack.same_runner(b"pass", b"raise SystemExit"))
