@@ -2021,9 +2021,15 @@ def lost_cases(before, after):
     lost = {name for name, calls in before.items() if isinstance(name, str)
             and any(after.get(name, {}).get(call, 0) < n for call, n in calls.items())}
     yield from lost
+    # Each part inherits the suite prefix and the fixture's exit status.
+    # An empty prefix becoming nonempty can mask a failing command too.
+    shared = {("suite: fixtures",)}
+    for key in before.keys() | after.keys():
+        if isinstance(key, tuple) and "/part: " in key[0]:
+            shared.add((key[0].split("/", 1)[0],))
     # A section comment cannot make inserted executable lines disappear.
     for key in after.keys() - before.keys():
-        if isinstance(key, tuple) and any(not safe_addition(*row) for row in after[key]):
+        if key in shared or (isinstance(key, tuple) and any(not safe_addition(*row) for row in after[key])):
             yield key[0]
     for key, rows in before.items():
         if isinstance(key, str):
@@ -2032,6 +2038,12 @@ def lost_cases(before, after):
         # operator, even if the following statement never reads $?. Only
         # appended assertions leave the existing command sequence intact.
         revised = after.get(key, [])
+        # Workers concatenate the fixture, the selected part and the
+        # finish block. Even an appended helper can change the status
+        # seen by the next section.
+        if key in shared and revised != rows:
+            yield key[0]
+            continue
         if revised[:len(rows)] == rows and all(
                 safe_addition(*row) for row in revised[len(rows):]):
             continue

@@ -296,7 +296,8 @@ def source_guards(fn, reference=None, trusted=frozenset()):
         # decorators and iterable can already run at definition time. Keep
         # the full expression when it can affect a reference input.
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.GeneratorExp)):
-            affects_input = any(binds(part) or isinstance(part, ast.Name) and part.id in reads
+            affects_input = any(isinstance(part, ast.Call) or binds(part)
+                                or isinstance(part, ast.Name) and part.id in reads
                                 for part in ast.walk(node))
             if affects_input:
                 prefix.append((scope, ast.dump(node)))
@@ -318,8 +319,9 @@ def source_guards(fn, reference=None, trusted=frozenset()):
                 and not node.keywords and len(node.args) == 2
                 and all(isinstance(arg, ast.Name) for arg in node.args)
                 and node.args[1].id in trusted - {"isinstance"})
-        writes = binds(node) or (isinstance(node, ast.Call) and not pure and any(
-            isinstance(part, ast.Name) and part.id in reads for part in ast.walk(node)))
+        # Aliases need not share a name to reach the same file, process
+        # or global. Only proven pure calls can be ignored before a check.
+        writes = binds(node) or (isinstance(node, ast.Call) and not pure)
         for field, value in ast.iter_fields(node):
             for child in value if isinstance(value, list) else (value,):
                 if isinstance(child, ast.AST):
