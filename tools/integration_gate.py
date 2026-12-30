@@ -134,7 +134,8 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
         # A selective pass supplies no new verdict on the omitted controls.
         inherited = failed - set(expected)
         confirmed.update(inherited)
-        failed = failed_controls(progress, "candidate checker", command, expected, confirmed, fault_cache)
+        failed = failed_controls(progress, "candidate checker", command, expected, confirmed, fault_cache,
+                                 bool(repeat))
         if failed:
             against.append("the changed check does not pass its own standards: " + ", ".join(sorted(failed)))
         failed |= inherited
@@ -178,7 +179,14 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
         if same_readers and not same_fixture:
             libraries = [Path(root, "templates") for root in (here, change)]
             skills = [Path(root, ".agents/skills") for root in (here, change)]
-            same_readers = (all(path.is_dir() and not path.is_symlink() for path in libraries)
+            hooks = [Path(root, ".githooks") for root in (here, change)]
+            attributes = [Path(root, ".gitattributes") for root in (here, change)]
+            same_readers = (not any(path.is_symlink() for path in hooks + attributes)
+                            and (not any(path.exists() for path in hooks) or
+                                 (all(path.is_dir() for path in hooks) and
+                                  snapshot_key(hooks[:1]) == snapshot_key(hooks[1:])))
+                            and (not any(path.exists() for path in attributes) or unchanged(".gitattributes"))
+                            and all(path.is_dir() and not path.is_symlink() for path in libraries)
                             and all(unchanged(name) for name in ("update.sh", "VERSION"))
                             and not any(path.is_symlink() or path.parent.is_symlink() for path in skills)
                             and (not any(path.exists() for path in skills) or

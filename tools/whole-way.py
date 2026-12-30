@@ -1660,7 +1660,7 @@ def shell_inputs(standards, way):
     return tuple((str(path.relative_to(standards)), path.read_bytes()) for path in paths)
 
 
-def failed_controls(progress, phase, command, names, confirmed=None, history=None):
+def failed_controls(progress, phase, command, names, confirmed=None, history=None, allow_subset=True):
     """Reuse a full pass. On failure retain only individually confirmed controls."""
     passed = set()
     def execute():
@@ -1668,7 +1668,7 @@ def failed_controls(progress, phase, command, names, confirmed=None, history=Non
         # another checkout or in another phase cannot authorize an omission.
         def individual(name, job):
             return checked(progress, phase + " completed", [names, name], job, True)
-        if progress is not None:
+        if allow_subset and progress is not None:
             passed.update(name for name in names if individual(name, lambda: False))
         pending = [name for name in names if name not in passed]
         if not pending:
@@ -1890,7 +1890,10 @@ def cases_of(standards):
             words = shlex.split(line)
             if tokens and tokens[0] in helpers and "#" in tokens:
                 tokens = tokens[:tokens.index("#")]
-            signature = tuple(tokens)
+                words = shlex.split(line, comments=True)
+            # Quoted shell words can touch. Keep their true argument boundaries
+            # as well as quoting, which distinguishes expansion from literals.
+            signature = tuple(tokens) + ("argv:", *words)
         except ValueError:
             words, signature = [], ("<unparsed>", line)
         # Here documents can contain indentation-sensitive programs.
@@ -1919,8 +1922,7 @@ def safe_addition(name, tokens):
     if not tokens:
         return False
     if not name:
-        return (tokens[:2] == ("mkdir", "-p") and len(tokens) > 2
-                and all(re.fullmatch(r"[a-zA-Z0-9_./-]+", arg) for arg in tokens[2:]))
+        return False
     # holds executes its remaining arguments as a command in this shell.
     # An arbitrary command can exit or overwrite the accumulated failures.
     return (tokens[0] in {"check", "says", "never_says"}
@@ -1945,7 +1947,7 @@ def lost_cases(before, after):
             if row == wanted:
                 wanted = next(previous, None)
             # Treat added shell statements as control-flow changes unless
-            # they are simple new assertions or literal directory setup.
+            # they are simple new assertions. Even mkdir can disable a guard.
             elif (wanted and any("$?" in word or "${?}" in word or "PIPESTATUS" in word
                                  for word in wanted[1])) or not safe_addition(*row):
                 break
