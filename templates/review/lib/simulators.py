@@ -435,7 +435,10 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
                         # The normal list omits unavailable devices. Absence
                         # alone is not proof that the launch has stopped.
                         raise OSError(f"{key}: waiting for simulator inventory")
-                    if not original_checkout(e["owner"], e.get("checkout")):
+                    # A retired checkout cannot explicitly release this lease.
+                    # Its watcher still has to verify the expired launch against
+                    # the gate token, registry, device identity and live boot.
+                    if mine and not original_checkout(e["owner"], e.get("checkout")):
                         raise ValueError(f"{key}: cannot verify original checkout")
                     # A live automatic run keeps its lease past the startup deadline.
                     until = e["until"] if mine and not run and not e.get("starting") else None
