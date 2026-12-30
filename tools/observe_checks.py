@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import ast
 import copy
+import dis
 import inspect
 import json
 import os
@@ -275,6 +276,31 @@ def same_policy(name, before, after, monitored, seen):
     return False
 
 
+def executable_inputs(code):
+    """Include comprehensions, lambdas and local functions in the same scope."""
+    for instruction in dis.get_instructions(code):
+        if instruction.opname in ("LOAD_GLOBAL", "LOAD_NAME", "LOAD_CONST", "IS_OP"):
+            yield instruction
+    for inner in code.co_consts:
+        if inspect.iscode(inner):
+            yield from executable_inputs(inner)
+
+
+def read_inputs(fn):
+    instructions = list(executable_inputs(fn.__code__))
+    names = {op.argval for op in instructions if op.opname in ("LOAD_GLOBAL", "LOAD_NAME")}
+    globals_read = {k: fn.__globals__[k] for k in names if k in fn.__globals__}
+    builtins_read = {k: fn.__builtins__[k] for k in names - globals_read.keys() if k in fn.__builtins__}
+    # Identity comparisons can observe sharing between a global and a literal.
+    # None and booleans already have process-wide singleton identity.
+    literals = []
+    if any(op.opname == "IS_OP" for op in instructions):
+        literals = [op.argval for op in instructions if op.opname == "LOAD_CONST"
+                    and not inspect.iscode(op.argval) and op.argval is not None
+                    and type(op.argval) is not bool]
+    return globals_read, builtins_read, literals
+
+
 def check_scenario_inputs(name, original, candidate, monitored=(), seen=None):
     """Check data read at invocation, including module flags that guard assertions."""
     if not inspect.isfunction(original) or not inspect.isfunction(candidate):
@@ -291,10 +317,13 @@ def check_scenario_inputs(name, original, candidate, monitored=(), seen=None):
             sys.exit(f"{name}: scenario {field} changed")
     old = inspect.getclosurevars(original)
     new = inspect.getclosurevars(candidate)
-    for key, value in old.builtins.items():
+    globals_read, builtins_read, literals = read_inputs(original)
+    if literals and not same_policy(name, literals, read_inputs(candidate)[2], monitored, seen):
+        sys.exit(f"{name}: literal sharing changed")
+    for key, value in builtins_read.items():
         if candidate.__globals__.get(key, candidate.__builtins__.get(key)) is not value:
             sys.exit(f"{name}: builtin {key} replaced")
-    for previous, current in ((old.globals, candidate.__globals__), (old.nonlocals, new.nonlocals)):
+    for previous, current in ((globals_read, candidate.__globals__), (old.nonlocals, new.nonlocals)):
         for key, value in previous.items():
             other = current.get(key)
             if inspect.isfunction(value):
