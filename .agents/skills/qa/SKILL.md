@@ -31,23 +31,18 @@ only after merge (base builds, PR closure jobs), say why and what will be checke
 
 ### 1. What this run answers for
 
-`/qa` keeps the project's test cases in `qa/test-cases.md` (format:
-`templates/qa/test-cases.example.md`): each says what the user does and sees, and how it is
-covered — by `/qa` by hand, or by a named end-to-end test. A case that no end-to-end test can see
-says why, `manual: <why>`: `/qa` writes that reason, never the one who fixes. A unit or integration
-test does not take a case off `/qa`; an end-to-end test does. A project without the file starts it
-with the list of this run.
+Keep `qa/test-cases.md` per `templates/qa/test-cases.example.md`. Start missing files with this
+run’s list. Record user actions, visible results and the covering end-to-end test. Only that test
+replaces manual QA, never unit or integration tests. Where none can observe the case, `/qa` alone
+supplies `manual: <why>`.
 
 **Merged batch**: run `--full` once on its base commit for all merged tasks. Resume its report in
 `.review/runs/batch-<commit>/`. File defects for the next batch without reopening merged tasks. Skip
 PR-only steps.
 
-**The extent** is that of the task's newest end-to-end run, `.extent.extent` of its `e2e.json`:
-`area`, or none, is `reachable`, the cases the change reaches; `whole` is `full`, every case of
-`qa/test-cases.md`, as with `--full`. Write it and its reason at the top of the list.
-
-Write the list of this run down before the testers start. It is what the report answers for, and the
-testers do not get it.
+Before testing, write the report list privately. Lead with extent and reason from this task’s latest
+`e2e.json` (`.extent.extent`). For `area` or none use `reachable` (affected cases). For `whole` or
+`--full` use `full` (all cases).
 
 1. **The change**: the uncommitted work, or `--base <ref>`; the task and its exit criteria from the
    tracker, each seen in the product, whatever tests cover it. At `LANDING=pr` and `merge`
@@ -59,11 +54,16 @@ testers do not get it.
    the code around the change. Read what the change's author wrote it may affect, and the diff.
    Judge from the whole app which features the change can reach — through shared code, state, data,
    navigation and platforms — including what the author did not name, and take their cases. A
-   behaviour the change adds or changes gets its case added or changed in the file, a new one under
-   the id that `CodingStandards/templates/review/lib/number.sh case` prints. Keep the id (including
-   old numeric ids) when editing or merging cases. A case covered by an end-to-end test is not
-   walked by hand, except a few chosen anew each run to check the tests themselves; a case that
-   fails by hand while its test passes is reported as a fault of that test or its environment.
+   behaviour the change adds or changes gets its case added or changed in the file. For new cases
+   run `CodingStandards/templates/review/lib/number.sh case` once, appending their count for
+   several. Assign one printed id per new case. Keep the id (including old numeric ids) when editing
+   or merging cases. A case covered by an end-to-end test is not walked by hand, except a few chosen
+   anew each run to check the tests themselves; a case that fails by hand while its test passes is
+   reported as a fault of that test or its environment. At planning and reassignment check live
+   tracker links (including `— task: T-…`) for every uncovered or excluded item. Exclude only manual
+   repeats of the same defect owned by another open task on that platform. List them in `report.md`
+   with task and platform, outside verdicts and counts. Keep repairs, uncertain links, other
+   actions, platforms and acceptance checks.
 3. **The numbers the requirements set** for these behaviours — time, memory, size — and where each
    is written: `/qa` has each measured.
 4. **The time the run has**, set by what is at stake, and the share of each tester.
@@ -87,13 +87,13 @@ on every shipped platform. Withhold the list, suggested actions, developer reaso
 testers’ observations. Each acts as an intended user, choosing what, how and how much to explore,
 and reports actions, observations and every defect or requirement mismatch encountered.
 
-Then `/qa` gives each item of the list its verdict by what the testers saw — pass, fail, unproven,
-not checked, after the merge or regression — and gives one more tester the items none of them met.
-What is broken fails, on the list or not: `/qa` writes its case and lists it in `failures`. What the
-app does that is not broken and that no requirement, exit criterion or case describes is none of
-these: nothing says what should be, and `/qa` does not decide it. It is reported apart, with what
-the user does and sees and where, and `/qa` writes no case for it until what should be is decided
-(`/next`, "What goes to the user").
+Recheck transfers both ways. Exclude new repeats, restore expired exclusions to the list and counts,
+then reassign all uncovered items to another tester. Judge from observations. Every observed defect
+fails once, even known, excluded or unlisted ones. Restore its case or write it and add it to
+`failures`. Give distinct defects separate IDs without inherited tasks. Report intact behaviour
+outside requirements, exit criteria and cases separately with actions, results and location. `/qa`
+never sets expectations. Await that decision before writing a case or verdict (`/next`, "What goes
+to the user").
 
 An item is after the merge only when nothing can check it while the pull request is open. Its reason
 says why, and its `check` says what will be looked at then. An item that needs the user — their
