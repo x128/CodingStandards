@@ -157,14 +157,28 @@ def relinquish(key, entry, devices, until=None, run=None):
         raise ValueError(f"{key}: identity changed, left untouched")
     if devices[key][1]["state"] != "Shutdown":
         expected = entry.get("boot") or entry.get("expected")
-        try:
-            current = ios_identity(devices[key]) if expected else None
-        except sp.CalledProcessError as error:
-            # An unmarked restart can report an unset variable with a nonzero exit.
-            if error.cmd[:3] != ["xcrun", "simctl", "getenv"]:
-                raise
-            print(f"{key}: cannot verify boot tag, left untouched", file=sys.stderr)
-            current = None
+        if not expected and entry.get("starting"):
+            # Both inventory reads after boot failed. The saved nonce
+            # must still match the running device before stopping it.
+            expected = ios_identity(devices[key], tag=entry["starting"])
+            if not expected:
+                raise OSError("waiting for a verifiable boot identity")
+        current = None
+        if expected:
+            try:
+                current = ios_identity(devices[key])
+            except sp.CalledProcessError:
+                # A missing tag and a transient driver error share an exit
+                # code. Keep the reservation on uncertainty for a later retry.
+                verify_reservation(key, entry)
+                latest = inventory(timeout=5).get(key)
+                if latest is None:
+                    raise
+                observed = ios_identity(latest, tag=expected[3])
+                if observed is None and latest[1]["state"] != "Shutdown":
+                    raise
+                if observed == expected:
+                    current = ios_identity(latest)
         verify_reservation(key, entry)
         if expected and expected == current:
             sim("shutdown", key, until=until, run=run)
@@ -223,6 +237,8 @@ def reserve(entries, model, runtime, minutes, devices, run, ticket, session):
         devices = inventory()
         if not matches(free, entry, devices):
             raise ValueError("new simulator identity could not be verified")
+        if devices[free][1]["state"] != "Shutdown":
+            raise LeaseEnded("new simulator already started outside this reservation")
         entries[free] = entry
     entry = entries[free]
     entry["last_copy"] = root
@@ -256,6 +272,20 @@ def publish(entries):
         retired.rmdir()
 
 
+def caller_alive(request):
+    if request.get("session") is None:
+        return True
+    caller = request.get("caller")
+    if not isinstance(caller, list) or len(caller) != 2:
+        return False
+    pid, stamp = caller
+    if not isinstance(pid, int) or pid <= 1 or not stamp:
+        return False
+    result = sp.run(["ps", "-o", "lstart=", "-p", str(pid)], text=True,
+                    env=dict(os.environ, LC_ALL="C"), capture_output=True, timeout=5)
+    return result.returncode == 0 and result.stdout.strip() == stamp
+
+
 def waiting(include_exclusive=False, owners=()):
     """Order live requests by arrival, ignoring cancelled or reused processes."""
     queue = []
@@ -274,7 +304,7 @@ def waiting(include_exclusive=False, owners=()):
                 continue
             started = sp.run(["ps", "-o", "lstart=", "-p", str(pid)], text=True,
                              env=dict(os.environ, LC_ALL="C"), capture_output=True).stdout.strip()
-            if started and started == request["pid_started"]:
+            if started and started == request["pid_started"] and caller_alive(request):
                 kind = ("targeted" if request.get("simulator") else
                         "run" if path.name.startswith("ios.run-waiting.") else "manual")
                 queue.append((path.stat().st_mtime_ns, pid, request["root"], kind))
@@ -472,6 +502,9 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
             if not pending():
                 return 143
             entry = entries[key]
+            current = json.loads(registry.read_text()) if registry.exists() else {}
+            if current != before:
+                raise LeaseEnded("reservation changed during discovery")
             if boot:
                 # A crash at any point during boot leaves a reclaimable launch.
                 # Only this boot receives the nonce, even if the UDID is reused.
@@ -488,10 +521,13 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
                                 stdin=sp.DEVNULL)
                 if result.returncode:
                     return result.returncode
-                saved = json.loads(registry.read_text())[key]
-                if saved.get("starting") != tag or not saved.get("expected"):
+                latest = json.loads(registry.read_text())
+                saved = latest[key]
+                if not saved.get("expected") or saved != dict(entry, expected=saved["expected"]):
                     raise LeaseEnded("launch record changed")
                 require_current(until, run)
+                entries = latest
+                entries[key] = entry
                 entry.update(boot=saved["expected"], until=until)
                 del entry["starting"]
             if not pending():
@@ -571,6 +607,16 @@ def verify_run(key, run):
         save(registry, entries)
 
 
+def persist_launch(key, entry, expected):
+    guard()
+    latest = json.loads(registry.read_text())
+    if latest.get(key) != entry:
+        raise LeaseEnded("launch reservation replaced")
+    entry["expected"] = expected
+    latest[key] = entry
+    save(registry, latest)
+
+
 def boot_ios(key, until, run, reservation=None, tag=None):
     tag = reservation[key]["starting"] if reservation else tag
     env = dict(os.environ, SIMCTL_CHILD_REVIEW_BOOT_ID=tag)
@@ -587,9 +633,7 @@ def boot_ios(key, until, run, reservation=None, tag=None):
         if expected:
             if reservation:
                 # The watcher must verify both fields again, even if getenv now fails.
-                guard()
-                reservation[key]["expected"] = expected
-                save(registry, reservation)
+                persist_launch(key, reservation[key], expected)
             if boot_tag(key) != tag:
                 raise LeaseEnded(f"{key}: simulator restarted during boot, left untouched")
             require_current(until, run)
@@ -624,9 +668,7 @@ def launch_reserved(key, descriptor, caller, until, ticket):
         if not entry.get("expected"):
             item = inventory(timeout=5).get(key)
             if item and item[1]["state"] != "Shutdown":
-                guard()
-                entry["expected"] = ios_identity(item, entry["starting"])
-                save(registry, entries)
+                persist_launch(key, entry, ios_identity(item, entry["starting"]))
         raise
     return 0
 
@@ -646,7 +688,7 @@ def android_launch(key):
     return dict(boot=boot, tag=tag)
 
 
-def launch(platform, key, avd, until, run, prepare):
+def launch(platform, key, avd, until, run, prepare, verify):
     if platform == "ios":
         raw = inventory(all_devices=True)
         item = raw.get(key)
@@ -678,6 +720,7 @@ def launch(platform, key, avd, until, run, prepare):
         return identity
     except (OSError, ValueError, sp.SubprocessError):
         if process.poll() is None:
+            verify()
             process.terminate()
         raise
 
@@ -699,7 +742,17 @@ def shutdown(platform, key, proof, until=None, run=None, verify=None):
             verify()
         require_current(until, run)
         sp.run(["xcrun", "simctl", "shutdown", key], timeout=30, check=True)
-    elif re.fullmatch(r"emulator-[0-9]+", key) and proof and android_launch(key) == proof:
+    elif re.fullmatch(r"emulator-[0-9]+", key) and proof:
+        try:
+            actual = android_launch(key)
+        except (OSError, sp.SubprocessError):
+            # A missing emulator is already stopped. An offline device
+            # still appears in the list and keeps its reservation.
+            if stopped_launches(platform, [key]):
+                return
+            raise
+        if actual != proof:
+            raise ValueError("emulator boot changed")
         if verify:
             verify()
         require_current(until, run)
@@ -722,6 +775,8 @@ def current_request(ticket):
     except FileNotFoundError:
         return False
     data = json.loads(raw)
+    if not caller_alive(data):
+        return False
     owner = data["root"]
     work = Path(owner).stat()
     here = Path.cwd().stat()
@@ -873,23 +928,142 @@ def manual_session():
     raise ValueError("cannot identify the launching session")
 
 
+def client_process(session):
+    """Use a persistent client, never its temporary command shell."""
+    if isinstance(session, list):
+        return session
+    pid = int(os.environ.get("REVIEW_DEVICE_CALLER", "0"))
+    seen = set()
+    while pid > 1 and pid not in seen:
+        seen.add(pid)
+        result = sp.run(["ps", "-o", "ppid=,lstart=,comm=", "-p", str(pid)],
+                        text=True, capture_output=True, timeout=5, env=dict(os.environ, LC_ALL="C"))
+        fields = result.stdout.strip().split(None, 1)
+        if result.returncode or len(fields) != 2 or not fields[0].isdigit():
+            break
+        started, command = fields[1][:24], fields[1][24:].strip()
+        if Path(command).name.lower() in ("codex", "claude"):
+            return [pid, started]
+        pid = int(fields[0])
+    return None
+
+
+def watch_private_launch(platform, filename, key):
+    """The launching worker sends a one-use capability over its private pipe."""
+    token, lease, nonce, owner = json.load(sys.stdin)
+    record = record_path(filename)
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    mutex = home / ("scheduler" if platform == "ios" else "android.scheduler")
+
+    def current():
+        if not record.is_file() or record.is_symlink():
+            return None
+        data = json.loads(record.read_text())
+        proof = data.get("proof", {}).get(key)
+        if isinstance(proof, dict):
+            tag = proof.get("pending") if "pending" in proof else proof.get("tag")
+        elif isinstance(proof, list) and len(proof) == 5:
+            tag = proof[3]
+        else:
+            return None
+        if (data.get("root") == root and data.get("lease") == lease
+                and data.get("checkout") == lease.get("checkout")
+                and data.get("watch", {}).get(key) == digest and key in data["devices"]
+                and tag == nonce):
+            return data
+
+    def active(data):
+        if lease.get("run"):
+            return in_use(lease["run"])
+        return not runner_gone(dict(pid=owner[0], pid_started=owner[1]))
+
+    failures = 0
+    while True:
+        data = current()
+        if not data:
+            return 3
+        if active(data):
+            time.sleep(2)
+            continue
+        with mutex.open("a") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                time.sleep(.25)
+                continue
+            data = current()
+            if not data:
+                return 3
+            if active(data):
+                continue
+
+            def verify():
+                if (current() != data or active(data)
+                        or not original_checkout(root, data["checkout"])):
+                    raise LeaseEnded("private device ownership changed")
+
+            verify()
+            try:
+                shutdown(platform, key, data["proof"][key], verify=verify)
+            except (OSError, sp.SubprocessError):
+                failures += 1
+                # Keep the proof while ownership is unchanged. Back off
+                # outside the scheduler and revalidate on every attempt.
+                failures = min(failures, 7)
+            else:
+                verify()
+                forget_launch(record, data, key)
+                return 0
+        # Release the scheduler before retrying. Re-read all proofs.
+        time.sleep(2 ** (failures - 1))
+
+
+def forget_launch(record, data, key):
+    data["devices"].remove(key)
+    for field in ("proof", "watch"):
+        data.get(field, {}).pop(key, None)
+    if data["devices"]:
+        save(record, data)
+    else:
+        record.unlink(missing_ok=True)
+
+
 def manual_boot(platform, key, avd, until, run, record, data, caller, verify):
     # The worker survives a lost caller. Persist the nonce before the driver can start.
+    owner = None
+
     def prepare():
+        nonlocal owner
+        if until is None and not run:
+            owner = client_process(data["lease"]["session"])
+            if not owner:
+                raise LeaseEnded("no persistent client for cleanup, use a platform hold")
         verify()
         if caller != os.getppid():
             raise LeaseEnded("launch cancelled")
         nonce = uuid.uuid4().hex
         data["devices"].append(key)
         data["proof"][key] = {"pending": nonce}
+        # Register before launch so failed inventory and cleanup cannot
+        # orphan the device. The nonce binds both pending and final proof.
+        if until is None and (run or owner):
+            token = secrets.token_hex(32)
+            data.setdefault("watch", {})[key] = hashlib.sha256(token.encode()).hexdigest()
         save(record, data)
+        if until is None and (run or owner):
+            watcher = sp.Popen([sys.executable, __file__, str(home), "watch-private", platform,
+                                str(record), key], start_new_session=True, stdin=sp.PIPE,
+                               stdout=sp.DEVNULL, stderr=sp.DEVNULL, text=True)
+            with watcher.stdin as pipe:
+                json.dump([token, data["lease"], nonce, owner], pipe)
         if until is not None:
-            sp.Popen([sys.executable, __file__, str(home), "exclusive", platform, str(record), "watch"],
+            sp.Popen([sys.executable, __file__, str(home), "exclusive", platform, str(record), "watch",
+                      json.dumps(data["lease"])],
                      start_new_session=True, stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
         return nonce
 
     try:
-        proof = launch(platform, key, avd, until, run, prepare)
+        proof = launch(platform, key, avd, until, run, prepare, verify)
         verify()
         data["proof"][key] = proof
         save(record, data)
@@ -900,12 +1074,7 @@ def manual_boot(platform, key, avd, until, run, record, data, caller, verify):
             verify()
             shutdown(platform, key, data["proof"][key], until, run, verify)
             verify()
-            data["devices"].remove(key)
-            data["proof"].pop(key)
-            if data["devices"]:
-                save(record, data)
-            else:
-                record.unlink(missing_ok=True)
+            forget_launch(record, data, key)
         raise
 
 
@@ -1032,7 +1201,11 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
 
             def verify():
                 verify_holder(data["checkout"])
-                if action != "boot" and json.loads(record.read_text()) != data:
+                # Only the first reservation may start without a record.
+                # From prepare() onward, even failed boots must still own it.
+                if action == "boot" and not data["devices"] and not record.exists():
+                    return
+                if json.loads(record.read_text()) != data:
                     raise LeaseEnded("launch record changed")
 
             if action == "boot":
@@ -1053,9 +1226,7 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
                 shutdown(platform, device, data["proof"].get(device),
                          until, run, verify)
                 verify()
-                data["devices"].remove(device)
-                data["proof"].pop(device)
-                save(record, data)
+                forget_launch(record, data, device)
                 print(f"── {platform}: switched off {device}")
             if not data["devices"]:
                 record.unlink(missing_ok=True)
@@ -1064,7 +1235,30 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
                 taking.rmdir()
 
 
-def exclusive(platform, record, mode):
+def runner_gone(held):
+    """Match hold_ran_out: an expired clock alone cannot evict a live gate."""
+    pid = held.get("pid")
+    if type(pid) is not int or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    expected = held.get("pid_started")
+    if not expected:
+        return False
+    try:
+        result = sp.run(["ps", "-o", "lstart=", "-p", str(pid)], text=True,
+                        env=dict(os.environ, LC_ALL="C"), capture_output=True, timeout=5)
+    except (OSError, sp.SubprocessError):
+        return False
+    actual = result.stdout.strip()
+    return result.returncode == 0 and bool(actual) and actual != expected
+
+
+def exclusive(platform, record, mode, expected=None):
     """Expire a legacy manual lease only while its original holder still owns the gate."""
     path = home / (platform + ".lock") / "holder"
     record = record_path(record)
@@ -1078,21 +1272,37 @@ def exclusive(platform, record, mode):
         return 3
     if mode not in ("now", "finish", "watch"):
         return 3
-    if initial.get("kind") != "agent" and not (inherited and mode == "finish"):
+    if initial.get("kind") != "agent" and not (inherited and mode in ("finish", "watch")):
         return 3
     if Path(owner).resolve() != Path(root):
         return 3
 
+    lease = inherited or {k: initial.get(k) for k in ("pid", "pid_started", "since", "session")}
+    if expected is not None and json.loads(expected) != lease:
+        return 3
+
     def current():
+        nonlocal initial
         if mode == "now":
             check_releasing_copy()
         if not record.is_file() or not path.is_file():
             return False
         held = json.loads(path.read_text())
-        return all(held.get(k) == initial.get(k) for k in ("kind", "root", "pid", "pid_started", "since", "checkout", "session", "inherited"))
+        if mode == "watch" and held.get("kind") == "run":
+            if (held.get("inherited") != lease or held.get("session") != lease.get("session")
+                    or held.get("root") != owner or held.get("checkout") != initial.get("checkout")):
+                return False
+            if initial["kind"] == "agent":
+                initial = held
+        return all(held.get(k) == initial.get(k) for k in (
+            "kind", "root", "pid", "pid_started", "since", "checkout", "session", "inherited"))
+
+    def active():
+        held = json.loads(path.read_text())
+        return held["until"] >= time.time() or (held.get("kind") == "run" and not runner_gone(held))
 
     if mode == "watch":
-        while current() and json.loads(path.read_text())["until"] >= time.time():
+        while current() and active():
             time.sleep(2)
     if not current():
         return 3
@@ -1113,7 +1323,7 @@ def exclusive(platform, record, mode):
     try:
         if not current():
             return 3
-        if mode == "watch" and json.loads(path.read_text())["until"] >= time.time():
+        if mode == "watch" and active():
             return 3
         data = json.loads(record.read_text())
         if (data.get("checkout") != initial.get("checkout")
@@ -1121,8 +1331,7 @@ def exclusive(platform, record, mode):
             if mode == "watch":
                 return 3
             raise ValueError("this launch belongs to another checkout")
-        if data["root"] != owner or data.get("lease") != (inherited or {
-                k: initial.get(k) for k in ("pid", "pid_started", "since", "session")}):
+        if data["root"] != owner or data.get("lease") != lease:
             return 3
         explicit = mode in ("now", "finish")
         until = json.loads(path.read_text())["until"] if explicit else None
@@ -1138,17 +1347,34 @@ def exclusive(platform, record, mode):
             elif deadline >= time.time():
                 raise LeaseEnded("platform reservation renewed")
 
-        for key in list(data["devices"]):
-            try:
+        # The takeover lock is considered stale after one minute. Keep
+        # transient retries inside that window and recheck the holder,
+        # record and launch identity on every attempt.
+        retry_until = time.monotonic() + 10
+        delay = .25
+        while data["devices"]:
+            # Visit every launch before retrying unavailable drivers.
+            # Only forget launches resolved under the same reservation.
+            failure = None
+            for key in list(data["devices"]):
                 verify()
-                shutdown(platform, key, data.get("proof", {}).get(key), until, run, verify)
-            except LeaseEnded:
-                raise
-            except ValueError as error:
-                print(f"{key}: {error}, left untouched", file=sys.stderr)
-            verify()
-            data["devices"].remove(key)
-            save(record, data)
+                try:
+                    shutdown(platform, key, data.get("proof", {}).get(key), until, run, verify)
+                except LeaseEnded:
+                    raise
+                except (OSError, sp.SubprocessError) as error:
+                    failure = error
+                    continue
+                except ValueError as error:
+                    print(f"{key}: {error}, left untouched", file=sys.stderr)
+                verify()
+                data["devices"].remove(key)
+                save(record, data)
+            if failure:
+                if mode != "watch" or time.monotonic() + delay >= retry_until:
+                    raise failure
+                time.sleep(delay)
+                delay *= 2
         record.unlink()
         return 0
     finally:
@@ -1180,6 +1406,8 @@ def main(action, *args):
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     if home.stat().st_uid != os.getuid() or home.stat().st_mode & 0o022:
         raise ValueError("device lock directory must be private")
+    if action == "watch-private":
+        return watch_private_launch(*args)
     if action == "verify-run":
         verify_run(*args)
         return 0
@@ -1218,6 +1446,9 @@ def main(action, *args):
         if len(args) in (4, 5):
             deadline = int(args[3])
             args = args[:3] + args[4:]
+            # Even a busy checkout or scheduler can outlive the caller.
+            if len(args) == 4 and not current_request(Path(args[3])):
+                return 143
         else:
             deadline = 0
     if action == "watch":
