@@ -40,6 +40,29 @@ def local_inspection(stmt):
     return words in {("git", "ls-files"), ("git", "rev-parse", "HEAD"),
                      ("git", "status", "--porcelain")}
 
+def only_assertion_messages(before, after):
+    """Literal failure messages cannot change a successful scenario's operations."""
+    if not before or not after:
+        return False
+
+    # Skip the command fallback only for known read-only calls.
+    for node in ast.walk(before):
+        if isinstance(node, ast.Attribute) and node.attr in {"git", "shell", "step"}:
+            if not any(isinstance(call, ast.Call) and call.func is node
+                       and local_inspection(ast.Expr(value=call)) for call in ast.walk(before)):
+                return False
+
+    def operations(fn):
+        fn = copy.deepcopy(fn)
+        for node in ast.walk(fn):
+            if (isinstance(node, ast.Assert) and isinstance(node.msg, ast.Constant)
+                    and isinstance(node.msg.value, str)):
+                node.msg = None
+        return ast.dump(fn)
+
+    return operations(before) == operations(after)
+
+
 def inspections_added(before, after):
     """Allow only extra literal reads. Every existing statement must stay in order."""
     before, after = copy.copy(before), copy.copy(after)
@@ -873,6 +896,8 @@ def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
     known = {stmt for name in scenarios if name in left and name in base
              and ast.dump(left[name]) == ast.dump(base[name]) for stmt in interactions(left[name])}
     for key in effects:
+        if key in scenarios and only_assertion_messages(left.get(key), right.get(key)):
+            continue
         if (key in scenarios and key in left and key in right and key in base
                 and ast.dump(left[key]) == ast.dump(base[key])
                 and inspections_added(left[key], right[key])
