@@ -460,6 +460,7 @@ def observe(script, arguments, receipt):
     sys.argv = [script, *arguments]
     sys.path[0] = str(Path(script).resolve().parent)
     completed, failures = [], []
+    checkpoint = threading.Lock()
     expected = threading.local()
 
     # Only this disposable child observes the candidate. Keep evidence local to
@@ -958,7 +959,16 @@ def observe(script, arguments, receipt):
             if (name == "files" and result) or (check_merge and args[0].merged_files() != before):
                 failures.append(name)
             else:
-                completed.append(name)
+                with checkpoint:
+                    completed.append(name)
+                    # Only independent returns are resumable. A revised pair
+                    # must be checked together, including on an interrupted run.
+                    if "STANDARDS_PROBE_FD" not in os.environ:
+                        done = [item for item in completed if item not in retained and item not in revised
+                                and item not in extra and item not in extra.values() and item not in failures]
+                        pending = Path(receipt).with_suffix(".writing")
+                        pending.write_text(json.dumps(done))
+                        pending.replace(Path(receipt).with_suffix(".partial"))
             return result
         return run
 

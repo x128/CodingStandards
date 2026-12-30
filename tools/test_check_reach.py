@@ -971,8 +971,17 @@ if __name__ == "__main__": main()
 """)
             self.assertEqual(ways["run_candidate"](fixture_command(script),
                                                    ["the level off", "the level pr"]), 0)
+            # Exercise the observer itself. Only the first scenario returned.
+            original_script = script.read_text()
+            script.write_text(original_script.replace(
+                "for check in WAYS.values(): check(world)",
+                'WAYS["the level pr"](world); raise KeyboardInterrupt'))
+            passed = set()
+            self.assertNotEqual(ways["run_candidate"](fixture_command(script),
+                ["the level off", "the level pr"], passed_controls=passed), 0)
+            self.assertEqual(passed, {"the level pr"})
 
-            script.write_text(script.read_text().replace('level("pr")', 'level("off")'))
+            script.write_text(original_script.replace('level("pr")', 'level("off")'))
             self.assertEqual(ways["run_candidate"](fixture_command(script),
                                                    ["the level off", "the level pr"]), 1)
 
@@ -2059,7 +2068,7 @@ if __name__ == "__main__": main()
             original = template.read_bytes(), module.read_bytes()
             template.write_bytes(original[0] + b"\nChanged template.\n")
             module.write_bytes(original[1] + b"\n# New assertion\n")
-            self.assertFalse(compare())
+            self.assertEqual(compare(), projects)
             template.write_bytes(original[0])
             module.write_bytes(original[1])
             checker = candidate / "tools/whole-way.py"
@@ -2698,7 +2707,8 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
                 return set(ways["lost_cases"](inventory(before), inventory(after)))
 
             check = 'holds "same name" test -s "$file"\n'
-            for altered in ('holds "new" true && exit 0\n' + check, "continue\n" + check, "break\n" + check, ": '\n" + check + "'\n", "false &&\n" + check, "true ||\n" + check, 'holds "same name" true\n', 'if false; then\n' + check + 'fi\n',
+            for altered in ('"exit" 0\n' + check, 'builtin "return" 0\n' + check,
+                            'set -- true\n' + check, 'holds "new" true && exit 0\n' + check, "continue\n" + check, "break\n" + check, ": '\n" + check + "'\n", "false &&\n" + check, "true ||\n" + check, 'holds "same name" true\n', 'if false; then\n' + check + 'fi\n',
                             'cat <<EOF\n' + check + 'EOF\n', 'exit 0\n' + check,
                             'unused() {\n' + check + '}\n'):
                 self.assertIn("same name", lost(check, altered))
@@ -3447,6 +3457,28 @@ class Resume(unittest.TestCase):
                 self.assertEqual(calls[-1], (args + ["--only", "bad"], ["bad"]))
                 self.assertFalse(controls(*request, set()))
             self.assertEqual(len(calls), 4)
+
+    def test_interrupted_child_retains_finished_controls_but_never_a_full_verdict(self):
+        import json
+        from types import SimpleNamespace
+        controls = ways["failed_controls"]
+        for completed, expected in ((["a"], ["b"]), (["a", "a"], ["a", "b"]),
+                                    (["outside"], ["a", "b"]), (["a", "b"], ["a", "b"])):
+            with self.subTest(completed=completed), tempfile.TemporaryDirectory() as work:
+                def interrupted(command, **options):
+                    Path(command[3]).with_suffix(".partial").write_text(json.dumps(completed))
+                    raise KeyboardInterrupt
+                def resume(command, **options):
+                    self.assertEqual(command[5:], ["--only", "b"] if expected == ["b"] else [])
+                    Path(command[3]).write_text(json.dumps([expected, []]))
+                    return SimpleNamespace(returncode=0)
+                args = work, "candidate checker", [sys.executable, "checker"], ["a", "b"]
+                with patch("subprocess.run", side_effect=interrupted):
+                    with self.assertRaises(KeyboardInterrupt):
+                        controls(*args)
+                with patch("subprocess.run", side_effect=resume) as child:
+                    self.assertFalse(controls(*args))
+                    child.assert_called_once()
 
     def test_child_retries_confirmed_failure_without_selecting_a_subset(self):
         import json

@@ -1680,8 +1680,13 @@ def failed_controls(progress, phase, command, names, confirmed=None, history=Non
                 request.extend(["--only", name])
         priority = [name for name in pending if retry_hint(history, phase, name)]
         completed = set()
-        status = run_candidate(request, pending, passed_controls=completed, confirmed=confirmed,
-                               priority=priority)
+        try:
+            status = run_candidate(request, pending, passed_controls=completed, confirmed=confirmed,
+                                   priority=priority)
+        except KeyboardInterrupt:
+            for name in completed:
+                individual(name, lambda: True)
+            raise
         for name in pending:
             if not status or name in completed:
                 retry_hint(history, phase, name, False)
@@ -1888,6 +1893,16 @@ def cases_of(standards):
     return cases
 
 
+def safe_addition(name, tokens):
+    if not tokens:
+        return False
+    if not name:
+        return (tokens[:2] == ("mkdir", "-p") and len(tokens) > 2
+                and all(re.fullmatch(r"[a-zA-Z0-9_./-]+", arg) for arg in tokens[2:]))
+    return (tokens[0] in {"check", "holds", "says", "never_says"}
+            and not re.search(r"[;&|<>$`()]", " ".join(tokens)))
+
+
 def lost_cases(before, after):
     """Allow added checks. Report missing calls by name and a changed flow once."""
     lost = {name for name, calls in before.items() if isinstance(name, str)
@@ -1901,9 +1916,9 @@ def lost_cases(before, after):
         for row in after.get(key, []):
             if row == wanted:
                 wanted = next(previous, None)
-            elif re.search(
-                    r"(?:^|[;&| ])(?:if|for|while|until|case|exit|return|break|continue|function|eval|exec)\b"
-                    r"|<unparsed>|\(\)\s*\{|<<|&&|\|\||^(?:else|elif|fi|done|esac|\})\b", " ".join(row[1])):
+            # Treat added shell statements as control-flow changes unless
+            # they are simple new assertions or literal directory setup.
+            elif not safe_addition(*row):
                 break
         else:
             if wanted is None:
@@ -1940,7 +1955,24 @@ def run_candidate(command, expected, probe_fd=None, target="", control="", origi
                            env=dict(os.environ, STANDARDS_PROBE_FD=str(control_fd)))
         if priority:
             options["env"] = dict(os.environ, STANDARDS_RETRY_FIRST="\n".join(priority))
-        result = subprocess.run([command[0], "-B", observer, receipt, *command[1:]], **options)
+        def interrupted():
+            if probe or passed_controls is None:
+                return
+            try:
+                done = json.loads(receipt.with_suffix(".partial").read_text())
+                if (isinstance(done, list) and all(isinstance(item, str) for item in done)
+                        and len(set(done)) == len(done) and set(done) < set(expected)):
+                    passed_controls.update(done)
+            except (OSError, ValueError):
+                pass
+        try:
+            result = subprocess.run([command[0], "-B", observer, receipt, *command[1:]], **options)
+        except KeyboardInterrupt:
+            interrupted()
+            raise
+        if result.returncode < 0:
+            interrupted()
+            return 1
         if probe and result.stderr:
             print(result.stderr[-300:], file=sys.stderr, flush=True)
         if not receipt.is_file():

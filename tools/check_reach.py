@@ -26,7 +26,8 @@ def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
         "prove": ("target",), "asks_of_user": ("Path(lib, name)",),
         "same": ("Path(one, name)", "Path(other, name)", "first", "two"),
         "cases_of": ('Path(standards, "templates/review/lib/selftest.sh")',),
-        "run_candidate": ("receipt",), "run_gate": ("original", "Path(its_check)", "record"),
+        "run_candidate": ("receipt", 'receipt.with_suffix(".partial")'),
+        "run_gate": ("original", "Path(its_check)", "record"),
     }
     fixture_paths = {ast.dump(ast.parse(expr, mode="eval").body) for expr in (
         "Path(world.shown)", "Path(world.project, path)", "Path(world.lib, name)",

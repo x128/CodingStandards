@@ -173,7 +173,7 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
         # Installed scripts source each other. An identical mutation target
         # does not prove that the rest of the library behaved identically.
         if same_readers and not same_fixture:
-            libraries = [Path(root, "templates/review") for root in (here, change)]
+            libraries = [Path(root, "templates") for root in (here, change)]
             same_readers = (all(path.is_dir() and not path.is_symlink() for path in libraries)
                             and all(unchanged(name) for name in ("update.sh", "VERSION"))
                             and snapshot_key(libraries[:1]) == snapshot_key(libraries[1:]))
