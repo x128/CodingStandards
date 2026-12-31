@@ -2536,6 +2536,12 @@ holds "a failed shutdown is reported" test "$?" -eq 1
 holds "the failed shutdown stays with its owner" jq -e --arg owner "$copy" \
   'any(.owner==$owner and .error)' "$leases/simulators.json"
 rm -f "$leases/busy"
+# An explicit failure preserves the lease. Only expiry permits a watcher retry.
+holds "a failed manual release preserves the deadline" jq -e --arg owner "$copy" \
+  'any(.owner==$owner and .until > now and .retry > 0)' "$leases/simulators.json"
+jq --arg owner "$copy" 'map_values(if .owner==$owner then .until=1 else . end)' \
+  "$leases/simulators.json" >"$leases/expired" && mv "$leases/expired" "$leases/simulators.json" ||
+  fail_setup "expire only the failed lease"
 for ((tick=0; tick<60; tick++)); do
   [ -d "$leases/ios.lock" ] || break
   sleep 1
