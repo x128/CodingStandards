@@ -56,7 +56,7 @@ class SourcedAssertions(unittest.TestCase):
             program = root / "copy/run-group"
             program.parent.mkdir()
             program.write_text('set -uo pipefail\nholds() {\n :\n}\n'
-                               '(. ./library.sh && cd sub && run)\nrm library.sh\n')
+                               '[[ abc =~ (abc) ]]\n(. ./library.sh && cd sub && run)\n: "${BASH_REMATCH[1]}"\nrm library.sh\n')
             (work / "sub").mkdir()
             (work / "library.sh").write_text('run() { true; holds example; }\n')
             sites, trace = root / "sites", root / "assertions"

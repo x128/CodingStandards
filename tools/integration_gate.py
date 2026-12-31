@@ -205,7 +205,8 @@ def record_assertions(program):
     snapshot = r"""
         _record_shell_source() {
             local file="${1#* }";
-            [[ "$file" =~ ^[a-zA-Z0-9_./-]+$ && "$file" != /* && "/$file/" != */../* ]] || return 0;
+            case "$file" in /*|*[!a-zA-Z0-9_./-]*) return 0 ;; esac;
+            [[ "/$file/" != */../* ]] || return 0;
             [[ -f "$file" && ! -L "$file" ]] || return 0;
             builtin printf "%s\0" "$file" "$PWD" "$(<"$file")" >>"$SITE_LOG.sources" || exit 1;
         };
