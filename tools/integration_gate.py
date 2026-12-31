@@ -1302,10 +1302,18 @@ def scenario_signature(root, commands, *, reviewed=None):
             # the audit, as does a symlink or an executable replacement.
             if path.parent == root / "tools" and local_test(path) and key.as_posix() not in linked:
                 continue
-            if literal_library(root, key.as_posix()):
+            suite = key.as_posix() == "templates/review/lib/selftest.sh"
+            if not suite and literal_library(root, key.as_posix()):
                 continue
             digest.update(os.fsencode(key) + b"\0")
             data = path.read_bytes()
+            if suite:
+                # The project driver reads the case inventory but never runs
+                # the suite bodies. Keep the launcher in the reader audit.
+                # Suite selection, replay and snapshot_key use the full file.
+                prefix, marker, _ = data.partition(b"\nexit 0\n\n# suite: fixtures\n")
+                if marker:
+                    data = prefix + marker
             # Match same_checker for subsequent steps. The edited checker
             # itself still runs in isolation with both raw versions.
             if key.as_posix() == "tools/whole-way.py":

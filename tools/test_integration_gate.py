@@ -3200,6 +3200,32 @@ if __name__ == "__main__":
 
 
 class CommandInputs(unittest.TestCase):
+    def test_suite_body_changes_keep_reader_audit_but_not_test_results(self):
+        import integration_gate as gate
+        import runpy
+        snapshot = runpy.run_path(str(Path(__file__).with_name("whole-way.py")))["snapshot_key"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "base"
+            lib = root / "templates/review/lib"
+            lib.mkdir(parents=True)
+            (root / "tools").mkdir()
+            launcher = "#!/bin/bash\nwait \"$worker\"\nexit 0\n\n# suite: fixtures\n"
+            suite = lib / "selftest.sh"
+            suite.write_text(launcher + "echo first\n")
+            commands = ["tools/report.py"]
+            (root / commands[0]).write_text("print(1)\n")
+            manifest = dict(readers=gate.scenario_signature(root, commands), standalone=commands)
+            (root / "tools/project-inputs.json").write_text(json.dumps(manifest))
+            after = Path(tmp) / "after"
+            shutil.copytree(root, after)
+            updated = after / suite.relative_to(root)
+            updated.write_text(launcher + "echo second\n")
+            self.assertEqual(gate.audited_commands(after), set(commands))
+            self.assertFalse(gate.same_project_readers(root, after, snapshot))
+            for changed in ("echo changed\n" + launcher, "echo no_boundary\n"):
+                updated.write_text(changed)
+                self.assertIsNone(gate.audited_commands(after))
+
     def test_review_is_bound_to_the_actual_reader_edits(self):
         import preflight
         import integration_gate as gate
