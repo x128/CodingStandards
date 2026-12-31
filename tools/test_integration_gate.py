@@ -65,17 +65,24 @@ class SourcedAssertions(unittest.TestCase):
     use "$row" || exit 1
   done)"'''
         start = [("a", pipeline), ("a", b"set -o pipefail")]
-        writer = [("a", b'[ "$i" -lt 3 ]'), ("a", b'produce "$i"'), ("a", b"local count")]
+        writer = [("a", b'[ "$i" -lt 3 ]'), ("a", b'produce "$i"'), ("a", b"local count"),
+                  ("a", b"shift 3"), ("a", b'for file in "$@"')]
         read = ("a", b"IFS= read -r row")
         tail = [("a", b'echo "$row"'), read]
         expected = start + [read] + writer + tail
+        def replay(events):
+            sites = {e: ((b"a", b"caller", str(n).encode()), d) for e, n, d in
+                     [(start[0], 10, 0), (start[1], 10, 1), (writer[0], 11, 2),
+                      (writer[1], 12, 2), (read, 14, 2), (tail[0], 15, 2)]}
+            positions = [sites.get(e, ((b"a", b"produce", b"42"), 2)) for e in events]
+            return gate.pipeline_starts(events.copy(), positions)
         for i in range(len(writer) + 1):
             events = start + writer[:i] + [read] + writer[i:] + tail
-            self.assertEqual(gate.pipeline_starts(events), expected)
+            self.assertEqual(replay(events), expected)
         for events in (start + writer + tail, start + [read] + writer[::-1] + tail,
                        start + writer + [("b", read[1])] + tail,
                        start + writer + tail + [read]):
-            self.assertEqual(gate.pipeline_starts(events.copy()), events)
+            self.assertEqual(replay(events), events)
             self.assertNotEqual(events, expected)
 
     def test_issue_guard_rename_preserves_the_request_and_its_observation(self):

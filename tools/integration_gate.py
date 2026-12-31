@@ -959,7 +959,7 @@ def verify_guard_calls(before, program, sites, trace, target, alias):
     return verified
 
 
-def pipeline_starts(commands):
+def pipeline_starts(commands, positions):
     """The first blocking read and the producer's startup run concurrently."""
     for i, event in enumerate(commands):
         if not isinstance(event, tuple) or b"done | while " not in event[1]:
@@ -971,17 +971,28 @@ def pipeline_starts(commands):
             rb' +done \| while (IFS= read -r [a-zA-Z_]\w*); do\n +[^\n]+\n +done\)"', command)
         if not pipeline or commands[i+1:i+2] != [(source, b"set -o pipefail")]:
             continue
-        # Bash may log the function call again at entry. Never move a
-        # subsequent read, a test, or a command from a different source.
+        # A blocking read can start at any point in the producer function.
+        # Only the read in this loop can move, never a read in the producer.
+        (path, owner, line), level = positions[i]
+        writer = pipeline[2].split()[0]
         first = i + 2
         for j in range(first, len(commands)):
             step = commands[j]
             if not isinstance(step, tuple) or step[0] != source:
                 break
-            if step[1] == pipeline[3]:
-                commands.insert(first, commands.pop(j))
+            (file, function, row), depth = positions[j]
+            if file != path or depth < level + 2:
                 break
-            if step[1] not in pipeline.group(1, 2) and not step[1].startswith(b"local "):
+            if function == writer and writer != owner:
+                continue
+            if function != owner or depth != level + 2:
+                break
+            offset = int(row) - int(line)
+            if step[1] == pipeline[3] and offset == 4:
+                commands.insert(first, commands.pop(j))
+                positions.insert(first, positions.pop(j))
+                break
+            if offset not in (1, 2, 3):
                 break
     return commands
 
@@ -1089,6 +1100,7 @@ def replay_commands(sites, program, verified=None, replacements=(), renamed=None
             command = command.replace(marked, original_body)
         return command
     commands = []
+    origins = []
     for index, (number, command) in enumerate(events):
         if isinstance(number, tuple):
             commands.append((number[0], command))
@@ -1096,7 +1108,10 @@ def replay_commands(sites, program, verified=None, replacements=(), renamed=None
             commands.append(renamed[index])
         elif not DATA_WRITE.fullmatch(program[number - 1]):
             commands.append(None if number == verified else normalized(command))
-    return pipeline_starts(commands)
+        else:
+            continue
+        origins.append(positions[index])
+    return pipeline_starts(commands, origins)
 
 
 
