@@ -664,7 +664,7 @@ def standalone_addition(paths, parent, child, readers):
     try:
         for name in paths:
             target = child / name
-            if (not re.fullmatch(r"tools/[a-zA-Z][a-zA-Z0-9_-]*[.]py", name)
+            if (not re.fullmatch(r"(?:tools|templates/review/lib)/[a-zA-Z][a-zA-Z0-9_-]*[.]py", name)
                     or target.stem in getattr(sys, "stdlib_module_names", ())
                     or target.stem in {"sitecustomize", "usercustomize"}
                     or target.is_symlink() or not target.is_file() or os.path.lexists(parent / name)
@@ -674,10 +674,18 @@ def standalone_addition(paths, parent, child, readers):
         before = readers(parent)
         if not before or readers(child) != before | paths:
             return False
-        for path in [*(parent / "tools").glob("*.py"), *targets]:
+        # A new command can shadow an import in either command directory.
+        # Existing callers and new peers must all be independent of it.
+        existing = {path for folder in ("tools", "templates/review/lib")
+                    for extension in ("*.py", "*.sh") for path in (parent / folder).glob(extension)}
+        for path in existing | targets:
             if path.is_symlink():
                 return False
             data = path.read_bytes()
+            if path.suffix == ".sh":
+                if any(target.name.encode() in data or shell_imports(data, target) for target in targets):
+                    return False
+                continue
             imports = imported_modules(data)
             peers = targets - {path}
             if imports is None or any(target.stem in imports or any(

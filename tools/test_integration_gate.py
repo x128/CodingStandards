@@ -947,6 +947,43 @@ else:
         with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
             self.assertEqual(stack.integration_ranges(base, heads, [self.result]*3), [range(3)])
 
+    def test_independent_library_commands_share_but_a_consumer_starts_a_new_batch(self):
+        import stack
+        from unittest.mock import patch
+        self.integration_heads(2)
+        base = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-qb", "library-tools")
+        lib = self.repo / "templates/review/lib"
+        heads = []
+        for name, body in (("export_left", "value = 1"), ("export_right", "value = 2"),
+                           ("combined_export", "from export_left import value")):
+            (lib / (name + ".py")).write_text(body + "\n")
+            self.commit(name)
+            heads.append(self.git("rev-parse", "HEAD"))
+        self.git("checkout", "-q", "--detach", base)
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
+            self.assertEqual(stack.integration_ranges(base, heads, [self.result]*3),
+                             [range(2), range(2, 3)])
+
+    def test_new_library_command_cannot_shadow_an_existing_module_launch(self):
+        import stack
+        with tempfile.TemporaryDirectory() as tmp:
+            parent, child = Path(tmp, "before"), Path(tmp, "after")
+            lib = Path("templates/review/lib")
+            for root in (parent, child):
+                (root / lib).mkdir(parents=True)
+            key = (lib / "external_tool.py").as_posix()
+            (child / key).write_text("print(1)\n")
+            def readers(root):
+                return {"existing"} if root == parent else {"existing", key}
+            for caller, command in (("job.sh", "python3 -m external_tool"),
+                                    ("job.py", "import external_tool")):
+                path = parent / lib / caller
+                path.write_text(command + "\n")
+                with self.subTest(caller=caller):
+                    self.assertFalse(stack.standalone_addition({key}, parent, child, readers))
+                path.unlink()
+
     def test_interdependent_new_commands_are_not_standalone(self):
         import stack
         with tempfile.TemporaryDirectory() as tmp:
