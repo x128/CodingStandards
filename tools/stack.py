@@ -2222,7 +2222,14 @@ def open_chain(number, base=None):
 
 def check_pr(base, number, expected=None):
     """Run only self-tests. Never turn one PR's merge authority into another's."""
-    chain = open_chain(number, base)
+    try:
+        chain = open_chain(number, base)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+        raise SystemExit(
+            f"Cannot select a selftest.sh run for PR {number}. "
+            f"Check GitHub access and retry tools/merge.sh --check-pr {number}. "
+            f"Stack discovery failed: {error}"
+        ) from error
     heads = [row["headRefOid"] for row in chain]
     require(all(re.fullmatch("[0-9a-f]{40}", h) for h in heads), "Invalid PR revision")
     require(len(set(heads)) == len(heads), "Duplicate branch revision")

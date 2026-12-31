@@ -867,6 +867,13 @@ class Submission(unittest.TestCase):
 
 
 class AutomaticPath(unittest.TestCase):
+    def test_bad_repository_response_stops_before_selftest(self):
+        with patch.object(stack, "output", return_value="example/project"), \
+                patch.object(stack, "verify") as verify:
+            with self.assertRaisesRegex(SystemExit, r"selftest\.sh.*--check-pr 2"):
+                stack.check_pr("a" * 40, 2)
+            verify.assert_not_called()
+
     @staticmethod
     def pr(number, parent, branch):
         return dict(number=number, headRefOid=f"{number:040x}", baseRefName=parent,
