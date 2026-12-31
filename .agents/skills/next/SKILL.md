@@ -20,7 +20,7 @@ hooks:
 
 One task per agent. Build, run fast tests, test new behaviour end to end and review once. Retest
 review fixes only with their own tests. Merge ready tasks separately. Run full regression and `/qa`
-once after the last merge, even for one task. File defects as new work. Send standards faults to
+together once after the last merge, even for one task. File defects as new work. Send standards faults to
 `/reflect` while product work continues. Edit shared standards or delegate edits only on request.
 
 ## Instructions
@@ -234,8 +234,8 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
 - Route user objections at task boundaries to `/policy`. Revert merged work or change it by new
   task. Never reopen it.
 - Set up a missing loop or report it. Never imitate it manually.
-- Finish within the chosen Git level. Resume after reports and questions. Work during waits. Stay
-  for results unless completion resumes this session automatically.
+- Finish within the chosen Git level. Resume after reports and questions. Use waits for independent
+  assigned work. Stay for results unless completion resumes this session automatically.
 
 ## Allowed Prompts
 - Read the requirements, the plan, the tracker, the diff, source files, `.review/**` and the
