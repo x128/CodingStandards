@@ -244,6 +244,12 @@ case "$1 $2" in
     record="$(find_pr "$3")"
     case ",$(flag --json "$@")," in
       *,statusCheckRollup,*)
+        if [ -e "$GH_STATE/slow-rollup" ]; then
+          mv "$GH_STATE/slow-rollup" "$GH_STATE/rollup-read" || exit 1
+          sleep 3
+          echo '{"statusCheckRollup":[]}'
+          exit 0
+        fi
         if [ -e "$GH_STATE/broken-rollup" ]; then
           printf '%s' '{"statusCheckRollup":[]}broken'
           exit 0

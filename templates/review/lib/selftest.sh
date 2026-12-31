@@ -7240,6 +7240,15 @@ BASH_ENV="$WORK/late-poll" publish "a delayed second empty answer needs confirma
 holds "the pending check following the second answer prevents merge" not gh_called "pr merge"
 holds "one fresh lookup follows the second answer" gh_count_is "pr checks" 3
 
+published_project origin
+printf 'unread\npending\n' >"$GH_STATE/checks"
+reviewed_pull_request merge CHECKS_WAIT=3
+touch "$GH_STATE/slow-rollup"
+publish "a late empty fallback needs confirmation" 5 "checks are pending" --merge
+holds "the delayed fallback was read" test -e "$GH_STATE/rollup-read"
+holds "one fresh check follows the late fallback" gh_count_is "pr checks" 2
+holds "pending after the fallback stops the merge" not gh_called "pr merge"
+
 
 published_project origin
 printf 'none\npending\npassed\n' >"$GH_STATE/checks"
