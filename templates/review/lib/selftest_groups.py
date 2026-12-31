@@ -1,5 +1,6 @@
 """Run independent parts of the loop self-test on private copies of their inputs."""
 import concurrent.futures
+from contextlib import ExitStack
 import fcntl
 import json
 import math
@@ -7,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import runpy
 import signal
 import statistics
 import threading
@@ -29,7 +31,7 @@ STOP = threading.Event()
 def pieces():
     if (ROOT / SCRIPT).resolve(strict=True) != ROOT.resolve() / SCRIPT:
         raise ValueError("expected local self-test program")
-    chunks = re.split(r"^# suite: (\w+)\n", (ROOT / SCRIPT).read_text(), flags=re.M)
+    chunks = re.split(r"^# suite: (\w+)\n", (ROOT / SCRIPT).read_bytes().decode("utf-8"), flags=re.M)
     if chunks[1::2] != ["fixtures", *GROUPS, "finish"]:
         raise ValueError("unexpected self-test sections")
     return chunks[0], dict(zip(chunks[1::2], chunks[2::2]))
@@ -38,7 +40,7 @@ def pieces():
 def sections(parts):
     """Split only at declared project boundaries. Each worker gets its own fixtures."""
     def require_body(key, body):
-        if not any(line.strip() and not line.lstrip().startswith("#") for line in body.splitlines()):
+        if not any(line.strip() and not line.lstrip().startswith("#") for line in body.split("\n")):
             raise ValueError(f"empty self-test section: {key}")
 
     for name in ("fixtures", "finish"):
@@ -121,7 +123,7 @@ def write_program(root, parts, body):
     program = ('set -uo pipefail\nLIB_DIR="$(cd "$(dirname "$0")/templates/review/lib" && pwd -P)" || exit 1\n'
                'WORK="$1"; shift\n' + parts["fixtures"] + body + parts["finish"] +
                'echo passed >"$WORK/finished"\n')
-    (root / "run-group").write_text(program)
+    (root / "run-group").write_bytes(program.encode("utf-8"))
 
 
 def fingerprint(root, launcher, environment):
@@ -152,7 +154,7 @@ def passed(record, key):
     return not record.is_symlink() and record.is_file() and record.read_bytes() == key.encode()
 
 
-def outstanding(order, cache, environment):
+def outstanding(order, cache, environment, *, completed=None):
     """The launcher still runs even when all of its groups already passed."""
     # Do not pay for a dry run on a cold cache or a single job.
     try:
@@ -165,6 +167,7 @@ def outstanding(order, cache, environment):
         if set(keys) != set(order):
             return order
         pending = []
+        verified = set()
         for name in order:
             if STOP.is_set():
                 return order
@@ -181,6 +184,10 @@ def outstanding(order, cache, environment):
                     continue
                 if not passed(record, key):
                     pending.append(name)
+                else:
+                    verified.add(name)
+        if completed is not None:
+            completed.update(verified)
         return pending
     except Exception:
         # The normal path records individual preparation errors and runs siblings.
@@ -232,7 +239,7 @@ def remember_time(cache, group, seconds):
         print(f"Timing unavailable for {group}: {error}", file=sys.stderr)
 
 
-def run_groups(order, workers, parent, cache, environment):
+def run_groups(order, workers, parent, cache, environment, acquire, *, completed=None):
     """Return busy jobs to the queue without occupying a worker or copying inputs again."""
     ready = dict.fromkeys(order)
     guard = threading.Lock()
@@ -252,7 +259,7 @@ def run_groups(order, workers, parent, cache, environment):
                 STOP.wait(0.2)
                 continue
             try:
-                result = attempt(group, parent, cache, environment, key)
+                result = attempt(group, parent, cache, environment, key, acquire)
             except Exception as error:
                 print(f"FAIL  {group}: {error}", file=sys.stderr, flush=True)
                 result = False
@@ -263,6 +270,9 @@ def run_groups(order, workers, parent, cache, environment):
                 with guard:
                     ready[group] = result
             else:
+                if result and completed is not None:
+                    with guard:
+                        completed.add(group)
                 passed = passed and result
                 tried.clear()
         return False
@@ -272,11 +282,11 @@ def run_groups(order, workers, parent, cache, environment):
     return all(results) and not ready and not STOP.is_set()
 
 
-def run(group, parent, cache, environment):
+def run(group, parent, cache, environment, acquire):
     """Single-group callers need a verdict even when another checkout runs first."""
     key = None
     while not STOP.is_set():
-        result = attempt(group, parent, cache, environment, key)
+        result = attempt(group, parent, cache, environment, key, acquire)
         if not isinstance(result, str):
             return result
         key = result
@@ -285,7 +295,7 @@ def run(group, parent, cache, environment):
     return False
 
 
-def attempt(group, parent, cache, environment, key):
+def attempt(group, parent, cache, environment, key, acquire):
     """Return the input key on contention, otherwise the completed verdict."""
     root, work = parent / group, parent / (group + "-work")
     if key is None:
@@ -300,7 +310,7 @@ def attempt(group, parent, cache, environment, key):
             raise
         unprepared.unlink(missing_ok=True)
     record = cache / f"{group}-{key}"
-    with record.with_suffix(".lock").open("a") as lock:
+    with record.with_suffix(".lock").open("a") as lock, ExitStack() as slots:
         if STOP.is_set():
             return False
         try:
@@ -310,6 +320,9 @@ def attempt(group, parent, cache, environment, key):
         if passed(record, key):
             print(f"── {group}: identical inputs passed earlier", flush=True)
             return True
+        # Only the process doing new work needs a shared slot.
+        if not slots.enter_context(acquire(STOP)):
+            return False
         print(f"── {group}: running", flush=True)
         started = time.monotonic()
         interrupted = cache / (group + ".pending")
@@ -336,7 +349,7 @@ def attempt(group, parent, cache, environment, key):
                         pass
                     return False
         end = work / "finished"
-        if STOP.is_set() or result.returncode or not end.is_file() or end.read_text() != "passed\n":
+        if STOP.is_set() or result.returncode or not end.is_file() or end.read_bytes() != b"passed\n":
             print(f"FAIL  {group}: no complete pass", flush=True)
             return False
         with tempfile.NamedTemporaryFile(dir=cache, delete=False) as out:
@@ -358,22 +371,29 @@ def main():
     target = os.environ.get("SELFTEST_PASS")
     cache = (Path(target).parent if target else parent) / "groups"
     cache.mkdir(parents=True, exist_ok=True)
-    environment = context()
+    environment, group_environment = selftest_context.contexts()
     parts = pieces()[1]
     jobs = sections(parts)
     expected = set(jobs)
-    order = schedule(jobs, cache, parts["fixtures"])
-    workers = min(8, max(3, (os.cpu_count() or 2) - 2))
-    if not order or len(order) != len(expected) or set(order) != expected:
+    order = tuple(schedule(jobs, cache, parts["fixtures"]))
+    if not expected or len(order) != len(expected) or set(order) != expected:
+        print("FAIL  schedule must include each declared group exactly once", file=sys.stderr)
         return 1
-    # Only a stack pays for a preview of inherited group results. An ordinary
-    # run prepares each worker once and consults its record in that copy.
-    pending = outstanding(order, cache, environment) if os.getenv("SELFTEST_STACK") == "1" else order
+    workers = runpy.run_path(str(ROOT / "tools/check_workers.py"))
+    # Account for every declared group independently of which subset
+    # the planner sends to the pool. Only verified hits or successes count.
+    completed = set()
+    pending = (outstanding(order, cache, group_environment, completed=completed)
+               if os.getenv("SELFTEST_STACK") == "1" else order)
     if STOP.is_set():
         return 1
-    if pending and not run_groups(pending, workers, parent, cache, environment):
+    if pending and not run_groups(pending, workers["capacity"](), parent, cache, group_environment,
+                                  workers["worker"], completed=completed):
         return 1
     if STOP.is_set():
+        return 1
+    if completed != expected:
+        print("FAIL  incomplete group results:", sorted(expected ^ completed), file=sys.stderr)
         return 1
     if target:
         path = Path(target)

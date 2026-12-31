@@ -10405,12 +10405,16 @@ cache = parent / "records"
 cache.mkdir()
 def started():
     return sorted(p.parent.parent.name for p in parent.glob("*/review-work/started"))
+requests = []
+def fixture_slot(stop):
+    requests.append(stop)
+    return contextlib.nullcontext(True)
 def attempt(number, command):
     sections = "".join("# suite: " + name + "\ntrue\n" for name in groups.GROUPS)
     (groups.ROOT / groups.SCRIPT).write_text(
         f'# suite: fixtures\necho run >started\n{command}\n{sections}# suite: finish\ntrue\n')
     with contextlib.redirect_stdout(io.StringIO()):
-        return groups.run("review", parent / str(number), cache, "fixture")
+        return groups.run("review", parent / str(number), cache, "fixture", fixture_slot)
 
 assert attempt(1, "true") and attempt(2, "true")
 assert started() == ["1"]
@@ -10431,9 +10435,10 @@ def lock_once(file, flags):
     if len(seen) == 1:
         raise BlockingIOError
 with patch.object(groups, "prepare", fixture), patch.object(groups.fcntl, "flock", lock_once):
-    assert groups.run_groups(["busy", "ready"], 1, parent / "shared", cache, "fixture")
+    assert groups.run_groups(["busy", "ready"], 1, parent / "shared", cache, "fixture", fixture_slot)
 assert seen == ["busy", "ready", "busy"]
 assert (parent / "shared/order").read_text().splitlines() == ["ready", "busy"]
+assert requests == [groups.STOP] * 6
 CACHE
 # --- what notices that the work goes wrong, and where it is filed ---------------------------
 lib="$LIB_DIR"
@@ -10615,7 +10620,7 @@ else
   ( git init -q --bare merged.git && git clone -q merged.git base-copy 2>/dev/null && cd base-copy \
     && git checkout -q -b master && mkdir -p tools templates/review/lib .claude .githooks && touch .githooks/probe VERSION \
     && ln -s missing templates/stale \
-    && cp "$lib/../../../tools/"{merge.sh,scripts-key.sh,stack.py,preflight.py,selftest_context.py} tools/ \
+    && cp "$lib/../../../tools/"{merge.sh,scripts-key.sh,stack.py,integration_gate.py,preflight.py,selftest_context.py} tools/ \
     && printf 'import os, sys\nsys.exit(os.path.exists(os.environ["GH_DOES"] + "/uneven"))\n' \
       >tools/whole-way.py \
     && printf '#!/bin/sh\necho "$@" >"$GH_DOES/closed"\n' >templates/review/lib/standards-issue.sh \
