@@ -649,7 +649,8 @@ def observe(script, arguments, receipt):
     scripts = {path.name: path.read_bytes() if path.is_file() else None for path in entries}
     sys.argv = [script, *arguments]
     sys.path[0] = str(Path(script).resolve().parent)
-    completed, failures = [], []
+    probe = "STANDARDS_PROBE_FD" in os.environ
+    completed, failures, errors = [], [], []
     checkpoint = threading.Lock()
     expected = threading.local()
 
@@ -1054,6 +1055,16 @@ def observe(script, arguments, receipt):
     def observed(name, fn):
         reference = retained.get(name, name)
         def run(*args, **kwargs):
+            try:
+                return checked_call(*args, **kwargs)
+            except (Exception, SystemExit):
+                # The observer can reject a callback before it executes, or
+                # after it returns. Neither is a confirmed product failure.
+                if name not in failures:
+                    errors.append(name)
+                raise
+
+        def checked_call(*args, **kwargs):
             original = None if name in revised else base["WAYS"].get(reference)
             if reference in base["WITH_EVERY_FILE"]:
                 world = args[0] if args else None
@@ -1279,28 +1290,56 @@ def observe(script, arguments, receipt):
             monitored["files_way"] = module["files_way"] = track_execution(module["files_way"])
         monitored["halved"] = module["halved"] = observed("files", module["halved"])
 
+    def save_results(failed):
+        # Both forms of a requested control must have a unique outcome.
+        # An extra control never gets independent credit or a separate retry.
+        done = list(completed)
+        for member, requested in extra.items():
+            if any(done.count(key) + failed.count(key) != 1 for key in (member, requested)):
+                return False
+            if member in failed:
+                failed.remove(member)
+                if requested in done:
+                    done.remove(requested)
+                    failed.append(requested)
+            else:
+                done.remove(member)
+        results = [sorted(done), sorted(failed)]
+        if errors:
+            unfinished = {extra.get(name, name) for name in errors}
+            if any(failed.count(name) != 1 for name in unfinished):
+                return False
+            results = [sorted(done), sorted(n for n in failed if n not in unfinished),
+                       sorted(unfinished)]
+        Path(receipt).write_text(json.dumps(results))
+        return True
+
     # Observe startup only. The candidate runs its normal CLI, including its entry point.
     code = 0
     sys.setprofile(entry)
     try:
         runpy.run_path(script, run_name="__main__")
     except SystemExit as error:
+        if errors:
+            if not probe:
+                save_results(failures + errors)
+            raise SystemExit(error.code or "Incomplete check") from error
         code = error.code
+    except Exception:
+        # Keep observed sibling results for a failed control batch. A crash
+        # can never demonstrate detection of an injected fault.
+        if errors and not probe:
+            try:
+                save_results(failures + errors)
+            except OSError:
+                pass  # The missing receipt fails the batch. Keep the original exception.
+        raise
     finally:
         sys.setprofile(None)
-    for member, requested in extra.items():
-        if completed.count(member) + failures.count(member) != 1:
-            sys.exit(code or "missing original or revised scenario")
-        if member in failures:
-            failures.remove(member)
-            if completed.count(requested) == 1:
-                completed.remove(requested)
-                failures.append(requested)
-        else:
-            completed.remove(member)
-    # The parent checks the exact partition of the requested names, retaining
-    # completed independent controls even when a member of the pair failed.
-    Path(receipt).write_text(json.dumps([sorted(completed), sorted(failures)]))
+    if errors:
+        sys.exit("Candidate suppressed a check exception")
+    if not save_results(list(failures)):
+        sys.exit(code or "missing original or revised scenario")
     sys.exit(code)
 
 

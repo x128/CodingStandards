@@ -1972,7 +1972,7 @@ if __name__ == "__main__": main()
                 return int(bad in expected)
             with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=probe, run_candidate=run):
                 failures = gate(str(tree))
-            self.assertTrue(any("does not pass" in line and bad in line for line in failures))
+            self.assertIn("candidate project checks (unfinished checks): " + bad, failures)
             self.assertEqual(attempts, Counter(independent))
 
     def test_failed_candidate_batch_keeps_independent_controls(self):
@@ -1989,7 +1989,9 @@ if __name__ == "__main__": main()
             with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=probe,
                             run_candidate=lambda *_, **kw: 1):
                 result = gate(str(root))
-            self.assertTrue(any("does not pass" in line for line in result))
+            unfinished = "candidate project checks (unfinished checks): "
+            all_names = ", ".join(sorted(["files", *ways["WAYS"]]))
+            self.assertIn(unfinished + all_names, result)
             self.assertIn("a fault is not seen: missing detection", result)
             self.assertIn("the changed check does not see: missing detection", result)
             self.assertTrue(attempted["candidate faults"])
@@ -2010,14 +2012,16 @@ if __name__ == "__main__": main()
             self.assertTrue(project)
             self.assertLessEqual(project, recovered)
             self.assertNotIn("files", project)
-            self.assertTrue(any("does not pass" in line for line in result))
+            self.assertIn(unfinished + all_names, result)
 
             def mixed(command, names, *, passed_controls, confirmed, priority):
                 confirmed.add(ways["STOP_WAY"])
                 passed_controls.update(set(names) - confirmed)
                 return 1
             with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=probe, run_candidate=mixed):
-                gate(str(root))
+                result = gate(str(root))
+            self.assertIn("candidate project checks (confirmed failures): " + ways["STOP_WAY"], result)
+            self.assertFalse(any(line.startswith(unfinished) for line in result))
             self.assertNotIn(ways["STOP_WAY"], attempted["candidate faults"])
             self.assertIn("one source of names", attempted["candidate faults"])
 
@@ -2202,6 +2206,12 @@ if __name__ == "__main__": main()
             script.write_text(partial)
             passed, failed = set(), set()
             command = fixture_command(script) + ["--only", old, "--only", "independent"]
+            self.assertNotEqual(ways["run_candidate"](command, [old, "independent"],
+                                                      passed_controls=passed, confirmed=failed), 0)
+            self.assertEqual((passed, failed), ({"independent"}, {old}))
+            # A crash in an added control has the same scope as its failed assertion.
+            script.write_text(partial.replace("    return [1]", "    raise RuntimeError('control crashed')"))
+            passed, failed = set(), set()
             self.assertNotEqual(ways["run_candidate"](command, [old, "independent"],
                                                       passed_controls=passed, confirmed=failed), 0)
             self.assertEqual((passed, failed), ({"independent"}, {old}))
@@ -2434,9 +2444,14 @@ if __name__ == "__main__": main()
                 def candidate_control(command, *args, **kwargs):
                     controls.append(command)
                     return int(reject and str(base) in command)
-                with patch.dict(gate.__globals__, HERE=str(base / "tools"), try_all=lambda *_: [],
+                history = Path(work, "this-comparison")
+                def scoped(progress, phase, command, names, confirmed, directory, allow_subset=True):
+                    self.assertEqual(directory, history)
+                    return ways["failed_controls"](progress, phase, command, names, confirmed, directory,
+                                                   allow_subset)
+                with patch.dict(gate.__globals__, failed_controls=scoped, HERE=str(base / "tools"), try_all=lambda *_: [],
                                 prove=count, run_candidate=candidate_control):
-                    self.assertEqual(bool(gate(str(candidate))), reject)
+                    self.assertEqual(bool(gate(str(candidate), history=history)), reject)
                 if len(controls) == 2:
                     self.assertIn(str(base), controls[1])
                     self.assertIn("--only", controls[1])
@@ -3478,9 +3493,10 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
                 probes.clear()
                 self.assertEqual(drive(str(tip), "revise tools — add library observation", progress, cache), [])
             self.assertEqual(len(runs), 2)
-            for checkpoint, saved in runs:
-                self.assertEqual(saved, cache)
-                self.assertEqual(checkpoint.parent, progress)
+            inputs = ways["snapshot_key"]([base, tip])
+            for checkpoint, history in runs:
+                self.assertEqual(history, cache / "retries" / inputs)
+                self.assertEqual(checkpoint, progress / inputs)
             self.assertNotIn("candidate checker", controls)
             self.assertEqual(probes, [tip])
 
@@ -4292,6 +4308,53 @@ WAYS = {'a':build(1),'b':build(2),'c':other}
                 for call in cmd.call_args_list:
                     self.assertEqual(call.args[1], ["stops: failed /qa"])
 
+    def test_gate_selects_the_same_callbacks_it_asks_the_observer_to_run(self):
+        from unittest.mock import Mock
+        gate = ways["gate"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tools").mkdir()
+            (root / "templates").symlink_to(CHECK.parents[1] / "templates")
+            for name in ("stand-ins", "check_workers.py", "faults.py"):
+                (root / "tools" / name).symlink_to(CHECK.parent / name)
+            checker = root / "tools" / CHECK.name
+            for header, expected in [
+                ("def no_review(world):", ["stops: no review"]),
+                ("def command_spans(text):", [ways["TEXT_WAY"]]),
+                ("def try_way(", None),
+            ]:
+                with self.subTest(header=header):
+                    start = SOURCE.index(header)
+                    body = SOURCE.index("\n", start)
+                    checker.write_text(SOURCE[:body] + '\n    print("diagnostic")' + SOURCE[body:])
+                    run = Mock(return_value=0)
+                    with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=lambda *_: [],
+                                    run_candidate=run):
+                        self.assertFalse(gate(str(root)))
+                    run.assert_called_once()
+                    command, names = run.call_args.args
+                    self.assertEqual(names, expected or ["files", *ways["WAYS"]])
+                    self.assertEqual(command[4:], ["--only", *expected] if expected else [])
+
+                    # Exercise the actual CLI and worker dispatch. Replace only the
+                    # project fixture and the bodies that would operate on a project.
+                    main = runpy.run_path(str(checker))["main"]
+                    calls = []
+                    callbacks = {key: (lambda world, name=key: calls.append(name))
+                                 for key in ways["WAYS"]}
+                    def files(*args):
+                        calls.append("files")
+                        return []
+
+                    with patch.dict(main.__globals__, WAYS=callbacks, World=Mock(),
+                                    every_file=lambda world: [], prepare_files=lambda *_: None,
+                                    halved=files), patch.object(sys, "argv", command[1:]), \
+                            patch.dict(os.environ, HOME=tmp), patch("builtins.print"), \
+                            self.assertRaises(SystemExit) as exit_status:
+                        main()
+                    self.assertEqual(exit_status.exception.code, 0)
+                    self.assertCountEqual(calls, names)
+
     def test_multiple_changes_run_together(self):
         names = ["stops: a red check", "stops: a red test"]
         with tempfile.TemporaryDirectory() as tmp:
@@ -4491,6 +4554,35 @@ main()
             self.assertEqual(confirmed, {ways["STOP_WAY"]})
             self.assertEqual(result, 1)
             self.assertEqual(passed, {"one source of names"})
+
+    def test_candidate_exception_keeps_observed_sibling_and_retry(self):
+        import shutil
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):
+            root = Path(tmp)
+            (root / "templates/review/lib").mkdir(parents=True)
+            (root / "update.sh").write_text("true")
+            (root / "AGENTS.md").write_text("No commands.")
+            script = root / CHECK.name
+            shutil.copy(CHECK.with_name("check_workers.py"), root)
+            variants = [
+                SOURCE.replace("def python_options(tree):",
+                    '    raise RuntimeError("exception after inspection")\n\ndef python_options(tree):'),
+                SOURCE.replace("def one_source_of_names(world):",
+                    'def one_source_of_names(world):\n    raise RuntimeError("before inspection")'),
+            ]
+            names = [ways["TEXT_WAY"], "one source of names"]
+            command = [sys.executable, str(script), "--standards", tmp]
+            for name in names:
+                command.extend(["--only", name])
+            for index, variant in enumerate(variants):
+                script.write_text(variant)
+                history = root / str(index)
+                confirmed = set()
+                failed = ways["failed_controls"](None, "candidate checker", command, names, confirmed, history)
+                self.assertEqual(failed, {names[1]})
+                self.assertEqual(confirmed, set())
+                self.assertTrue(ways["retry_hint"](history, "candidate checker", names[1]))
+                self.assertFalse(ways["retry_hint"](history, "candidate checker", names[0]))
 
     def test_mixed_control_batch_uses_only_complete_unique_results(self):
         import json
@@ -4843,7 +4935,7 @@ class Resume(unittest.TestCase):
             def launch(command, **options):
                 receipt = Path(command[3])
                 self.assertNotIn("--only", command)
-                if "env" not in options:
+                if not options["env"].get("STANDARDS_RETRY_FIRST"):
                     receipt.write_text(json.dumps([["first"], ["last"]]))
                     return SimpleNamespace(returncode=1)
                 order = []
