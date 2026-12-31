@@ -655,3 +655,29 @@ class AutomaticPath(unittest.TestCase):
             verify.assert_not_called()
             with self.assertRaisesRegex(SystemExit, "changed"):
                 stack.check_pr("base", 2)
+
+    def test_predecessor_refusal_only_trims_optional_tail(self):
+        from contextlib import nullcontext
+        from subprocess import CalledProcessError
+        from unittest.mock import Mock
+        heads = ["a"*40, "b"*40, "c"*40]
+
+        def transition(pair):
+            if pair[-1].name == heads[-1]:
+                raise CalledProcessError(1, ["preflight"])
+
+        with tempfile.TemporaryDirectory() as work:
+            for needed in (2, 3):
+                ranges = Mock(return_value=[])
+                with patch.multiple(stack, output=lambda *args: work, tree=str, rev=str,
+                                    checkout=lambda folder, name, head: nullcontext(Path(work)/head),
+                                    early=lambda root: True, check_successors=transition,
+                                    source_checks=lambda *args: None, check_ranges=ranges), \
+                        patch.object(stack.subprocess, "run"):
+                    if needed == 3:
+                        with self.assertRaises(CalledProcessError):
+                            stack.verify("0"*40, heads, False, required=needed)
+                        ranges.assert_not_called()
+                    else:
+                        stack.verify("0"*40, heads, False, required=needed)
+                        ranges.assert_called_once_with([Path(work)/h for h in heads[:2]])

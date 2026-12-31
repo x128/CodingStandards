@@ -449,9 +449,17 @@ def verify(base, heads, land, *, required=None):
                 print("Stopping before successor that failed preflight", h, flush=True)
                 heads = heads[:i]
                 break
+            if copies:
+                try:
+                    check_successors([copies[-1], root])
+                except subprocess.CalledProcessError:
+                    if i < required:
+                        raise
+                    print("Predecessor rejected optional successor", h, flush=True)
+                    heads = heads[:i]
+                    break
             copies.append(root)
         steps = [base, *heads]
-        check_successors(copies)
         # A launcher change can split this chain today and disappear after a squash.
         # Source rules see the entire tree, including files outside the suite key.
         if len(copies) > 1:
