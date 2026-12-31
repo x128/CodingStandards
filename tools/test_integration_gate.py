@@ -11,6 +11,31 @@ import unittest
 
 
 class SourcedAssertions(unittest.TestCase):
+    def test_pipeline_branches_keep_order_within_each_process(self):
+        import integration_gate as gate
+        program = ["{", "first", "last", "} | consume", "consume() {", "read value",
+                   "comm <(a) <(b) | while IFS= read -r line; do", "echo", "done | sort"]
+        def replay(sequence):
+            events = [(n, command) for n, command, _, _ in sequence]
+            positions = [((b"script", fn, str(n).encode()), level) for n, _, fn, level in sequence]
+            gate.pipeline_branches(events, positions, program)
+            return events
+        first, last = (2, b"first", b"produce", 2), (3, b"last", b"produce", 2)
+        call = (4, b"consume", b"produce", 1)
+        enter, read = (5, b"consume", b"consume", 2), (6, b"read value", b"consume", 2)
+        expected = replay([call, first, last, enter, read])
+        self.assertEqual(expected, replay([first, call, enter, last, read]))
+        for variant in ([call, last, first, enter, read], [call, first, last, read],
+                        [call, first, first, last, enter, read], [call, first, last, read, enter]):
+            self.assertNotEqual(expected, replay(variant))
+        comm = (7, b"comm <(a) <(b)", b"loop", 0)
+        a, b = (7, b"a", b"loop", 0), (7, b"b", b"loop", 0)
+        step, echo = (7, b"IFS= read -r line", b"loop", 1), (8, b"echo", b"loop", 1)
+        sort = (9, b"sort", b"loop", 0)
+        expected = replay([comm, a, b, step, echo, step, sort])
+        self.assertEqual(expected, replay([comm, sort, step, b, a, echo, step]))
+        self.assertNotEqual(expected, replay([comm, sort, step, b, a, step, echo]))
+
     def test_concurrent_filters_keep_each_call_and_the_producer_order(self):
         import integration_gate as gate
         assignment = b'out="$(produce | sort -u | cut -f2)"'
@@ -95,7 +120,29 @@ class SourcedAssertions(unittest.TestCase):
         for command in ("eval '[[ -f file ]]'", "echo 'ok'$(sh -c test)", "bash -c true"):
             self.assertTrue(gate.opaque_operands(command))
 
-    def test_only_the_review_run_name_can_vary_in_a_fixture_commit(self):
+    def test_disposable_history_keeps_parent_content_across_clock_changes(self):
+        import integration_gate as gate
+        with tempfile.TemporaryDirectory() as folder:
+            trace = Path(folder) / "assertions"
+            def commit(tree, timestamp, parent=b"", author=b"Builder"):
+                identity = author + b" <a@b> " + timestamp + b" +0000\n"
+                raw = (b"tree " + tree + b"\n" + parent + b"author " + identity
+                       + b"committer " + identity + b"\nfixture\n")
+                oid = hashlib.sha1(b"commit %d\0" % len(raw) + raw).hexdigest()
+                trace.with_name("assertions." + oid).write_bytes(raw)
+                return oid.encode()
+
+            def history(time, tree=b"a" * 40, author=b"Builder"):
+                start = commit(tree, time, author=author)
+                head = commit(b"b" * 40, time, b"parent " + start + b"\n")
+                return gate.fixture_commit(trace, head)
+
+            old = history(b"1700000000")
+            self.assertEqual(old, history(b"1800000000"))
+            self.assertNotEqual(old, history(b"1800000000", tree=b"c" * 40))
+            self.assertNotEqual(old, history(b"1800000000", author=b"Other"))
+
+    def test_only_the_review_run_name_can_vary_in_a_fixture_message(self):
         import integration_gate as gate
         with tempfile.TemporaryDirectory() as folder:
             trace = Path(folder) / "assertions"
@@ -162,6 +209,11 @@ class SourcedAssertions(unittest.TestCase):
         self.observe('tool=/bin/sh; ONE=1 TWO="${SET-o/private}" "$tool" -c true; holds done')
         with self.assertRaises(ValueError):
             self.observe('tool=source; ONE=1 TWO=x "$tool" /dev/null; holds done')
+
+    def test_assignment_cannot_hide_a_quoted_or_escaped_loader(self):
+        for word in ("'source'", r"\source", 's"our"ce', "'.'"):
+            with self.subTest(word=word), self.assertRaises(ValueError):
+                self.observe(f'ONE=1 TWO=x {word} /dev/null; holds done')
 
     def test_hash_in_shell_expansion_is_not_a_trace_comment(self):
         self.observe('value="$(if [ "$1" = "${#1}" ]; then\n true\nfi)"; holds done')

@@ -3295,8 +3295,12 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
 git -C "$WORK/local" config user.name Tester
 git -C "$WORK/local" config user.email tester@example.test
 git -C "$WORK/local" commit -qm example --allow-empty
-holds "dated" test -n "${GIT_AUTHOR_DATE:-}"
-holds "commit" test -n "$(git -C "$WORK/local" rev-parse HEAD)"
+holds "real author clock" test -z "${GIT_AUTHOR_DATE:-}"
+holds "real commit clock" test -z "${GIT_COMMITTER_DATE:-}"
+cd "$WORK/local"
+remote_is() { test "$(git rev-parse "$1")" = "$2"; }
+holds "commit" remote_is HEAD "$(git rev-parse HEAD)"
+cd "$WORK"
 """
             script.write_text(prefix + fixture + finish)
             def replay(body):

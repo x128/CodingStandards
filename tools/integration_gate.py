@@ -299,7 +299,7 @@ def record_assertions(program):
         set -T; trap 'case "$BASH_COMMAND" in
             ". "*|"source "*|"builtin . "*|"builtin source "*|"command . "*|"command source "*)
                 _record_shell_source "${BASH_COMMAND#command }" || builtin printf "\0\0\0" >>"$SITE_LOG.sources" ;;
-            [a-zA-Z_]*=*" . "*|[a-zA-Z_]*=*" source "*|[a-zA-Z_]*=*" \"\$"*|[a-zA-Z_]*=*" \$"*)
+            [a-zA-Z_]*=*" "*)
                 case "${BASH_COMMAND%% *}" in *=*)
                     _assigned_path "$BASH_COMMAND" ||
                         builtin printf "%s\0" "$BASH_COMMAND" >>"$SITE_LOG.assignments" || exit 1 ;; esac ;;
@@ -318,7 +318,17 @@ def record_assertions(program):
         line = match[0] + r""" builtin printf '%s\0' "${FUNCNAME[0]}" "${BASH_SOURCE[1]}" "${FUNCNAME[1]:-}" "${BASH_LINENO[0]}" "${BASH_LINENO[${#BASH_LINENO[@]}-2]}" "$#" "$@" >>"$ASSERTION_LOG" || exit 1"""
         if match[1] == "holds":
             # Capture before the disposable checkout is moved or removed.
-            line += r"""; if [[ "${2-}" == remote_is && "${4-}" =~ ^[0-9a-f]{40}$ ]]; then (trap - DEBUG; git --no-replace-objects cat-file commit "$4" >"$ASSERTION_LOG.$4" 2>/dev/null) || :; fi"""
+            capture = r"""; if [[ "${2-}" == remote_is || ( "${2-}" == not && "${3-}" == parent_history ) ]]; then
+                (trap - DEBUG;
+                 for _oid in "${@:4}"; do
+                     [[ "$_oid" =~ ^[0-9a-f]{40}$ ]] || continue;
+                     git --no-replace-objects rev-list --max-count=64 "$_oid" |
+                     while read -r _commit; do
+                         git --no-replace-objects cat-file commit "$_commit" >"$ASSERTION_LOG.$_commit" || exit 1;
+                     done;
+                 done) 2>/dev/null || :;
+            fi"""
+            line += " ".join(part.strip() for part in capture.splitlines())
         return line
     program.write_text(re.sub(helper, record, source, flags=re.M))
     return source.split("\n")
@@ -661,8 +671,12 @@ def preserved(before, after):
     return bool(before) and all(any(item == prior for item in remaining) for prior in before)
 
 
-def fixture_commit(trace, oid, messages=None):
-    """Keep the entire commit except the per-process review directory name."""
+def fixture_commit(trace, oid, messages=None, cache=None):
+    """Compare disposable histories without setting the clock of the program under test."""
+    if cache is None:
+        cache = {}
+    if oid in cache:
+        return cache[oid]
     if not re.fullmatch(rb"[0-9a-f]{40}", oid):
         return oid
     path = trace.with_name(trace.name + "." + oid.decode())
@@ -672,11 +686,21 @@ def fixture_commit(trace, oid, messages=None):
     if hashlib.sha1(b"commit %d\0" % len(data) + data).hexdigest().encode() != oid:
         raise ValueError("invalid test commit evidence")
     trailer = rb"(?m)^(Review-Runs: [1-9][0-9]*, last )[0-9]{8}T[0-9]{6}-[0-9]+$"
-    normalized, count = re.subn(trailer, rb"\1<run>", data)
+    header, separator, body = data.partition(b"\n\n")
+    if not separator:
+        return oid
+    header = re.sub(rb"(?m)^((?:author|committer) .*>) [0-9]+ ([+-][0-9]{4})$", rb"\1 <time> \2", header)
+    def parent(match):
+        value = fixture_commit(trace, match[1], cache=cache)
+        return b"parent " + (value if isinstance(value, bytes) else value[1])
+    header = re.sub(rb"(?m)^parent ([a-f0-9]{40})$", parent, header)
+    normalized, count = re.subn(trailer, rb"\1<run>", body)
     if count == 1 and messages is not None and b"\n\n" in data:
         message = data.split(b"\n\n", 1)[1].rstrip(b"\n")
-        messages[message] = ("reviewed message", normalized.split(b"\n\n", 1)[1].rstrip(b"\n"))
-    return ("reviewed commit", normalized) if count == 1 else oid
+        messages[message] = ("reviewed message", normalized.rstrip(b"\n"))
+    digest = hashlib.sha256(header + separator + normalized).hexdigest().encode()
+    cache[oid] = ("fixture commit", digest)
+    return cache[oid]
 
 
 def revision_trace(program, trace, target, rows):
@@ -689,6 +713,8 @@ def revision_trace(program, trace, target, rows):
     for helper, _, _, args in calls:
         if helper == b"holds" and len(args) == 4 and args[1] == b"remote_is":
             args[3] = fixture_commit(trace, args[3], messages)
+        elif helper == b"holds" and len(args) == 7 and args[1:3] == [b"not", b"parent_history"]:
+            args[5:] = [fixture_commit(trace, arg) for arg in args[5:]]
         elif helper == b"holds" and len(args) == 4 and args[1:3] == [b"test", b"-n"]:
             # Only the exact full message of a previously witnessed commit.
             args[3] = messages.get(args[3], args[3])
@@ -996,11 +1022,67 @@ def concurrent_filters(events, positions):
     return events
 
 
+def pipeline_branches(events, positions, program):
+    """Keep order inside each arm, ignoring scheduling across a literal pipe."""
+    consumed = 0
+    for i, (origin, cmd) in enumerate(events):
+        if i < consumed:
+            continue
+        start = i + 1
+        (source, function, line), depth = positions[i]
+        text = (origin[1] if isinstance(origin, tuple) else program[origin-1].strip()).encode()
+        lanes = []
+        if text == b"} | " + cmd and re.fullmatch(rb"[A-Za-z_]\w*", cmd):
+            # The function entry and the compound producer run in siblings.
+            start = i
+            while start > consumed:
+                (path, name, n), child = positions[start-1]
+                if child != depth+1 or (path, name) != (source, function) or int(n) >= int(line):
+                    break
+                start -= 1
+            lanes = [0] * (i-start) + [1]
+            for j in range(i+1, len(events)):
+                (path, name, n), child = positions[j]
+                if child <= depth or path != source:
+                    break
+                if name == function and int(n) < int(line):
+                    lanes.append(0)
+                elif name == cmd and name != function:
+                    lanes.append(1)
+                else:
+                    break
+        elif text.startswith(cmd + b" | while IFS= read ") and b"<(" in cmd:
+            # Process substitutions and the loop may start before the last filter.
+            parts = re.findall(rb"<\(([^()]+)\)", cmd)
+            if not parts or len(set(parts)) != len(parts):
+                continue
+            for j in range(i+1, len(events)):
+                (path, name, n), child = positions[j]
+                if (path, name) != (source, function):
+                    break
+                site, action = events[j]
+                row = (site[1] if isinstance(site, tuple) else program[site-1].strip()).encode()
+                if n == line and child == depth and action in parts:
+                    lanes.append(parts.index(action))
+                elif child == depth+1 and int(n) >= int(line):
+                    lanes.append(len(parts))
+                elif child == depth and row == b"done | " + action:
+                    lanes.append(len(parts)+1)
+                else:
+                    break
+        if lanes:
+            order = sorted(range(len(lanes)), key=lanes.__getitem__)
+            consumed = start + len(lanes)
+            for entries in (events, positions):
+                entries[start:consumed] = [entries[start+k] for k in order]
+
+
 def replay_commands(sites, program, verified=None, replacements=(), renamed=None):
     """Match observed shell commands even when line numbers moved."""
     positions = []
     events = executed_sites(sites, program, program, False, positions)
     if not renamed:
+        pipeline_branches(events, positions, program)
         concurrent_filters(events, positions)
     def normalized(command):
         for marked, original_body in replacements:
@@ -1384,9 +1466,6 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
                     (home / ".claude").mkdir(parents=True)
                     env = dict(groups.selftest_context.worker_environment(), TMPDIR=str(target),
                                HOME=str(home), CLAUDE_CONFIG_DIR=str(home / ".claude"), GIT_CONFIG_NOSYSTEM="1")
-                    # The same fixture built seconds apart must have the same Git identity.
-                    if replay:
-                        env.update(GIT_AUTHOR_DATE="1700000000 +0000", GIT_COMMITTER_DATE="1700000000 +0000")
                     # A replay can install the old program twice. Compare the
                     # actual disposable copies, including the script, before
                     # tracing. A changed expectation still needs both contrasts.
