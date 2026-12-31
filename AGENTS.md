@@ -4,10 +4,12 @@ Reusable coding standards and agent skills for consistent, clean code across pro
 
 - Every reply to the user in the chat is written with `/write`.
 
-Keep the assignment in the plan or requested Goal. Resume after reports and questions. Before
-dispatch, during long waits and before finishing queues, refresh tracker, comments, PRs, reviews and
-plan. Check dates and authors. Follow the owner's latest explicit priorities. Rank suggestions and
-unlabelled blockers by impact. Retry gaps alongside independent work. Require a complete final read.
+Track the assignment in the plan or requested Goal. Resume after reports and questions. For a queue,
+refresh the plan and tracker, including comments, PRs and reviews, before assigning work, during
+long waits and before finishing. Check authors and dates. Follow the owner's latest explicit
+priorities. Treat agent proposals as suggestions. Rank remaining work by impact, including
+unlabelled blockers. Retry incomplete reads while independent work proceeds. Finish only after a
+full check.
 
 ## Structure
 

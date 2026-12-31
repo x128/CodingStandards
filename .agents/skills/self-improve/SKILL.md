@@ -30,18 +30,18 @@ confirmed quota exhaustion permits retrying unfinished independent work in a fre
 provider. Restart paired trials together (§5).
 
 - Find the private tracker and open issues via `templates/review/lib/standards-issue.sh`. Retry
-  failures. Ask for missing repository names. Require the tracker before edits. File missing issues
-  via `/reflect` first.
+  failures. Ask for missing repository names. Change nothing without the private repository. File
+  missing issues via `/reflect` first.
 - For queues use `--changes FILE` before dispatch and completion. Keep FILE private outside Git.
-  Match `changes` to `rows` and `removed`. Verify disappearances directly. Check authors, dates, PRs
-  and reviews separately. Follow the owner's latest explicit priorities. Acknowledge by token only
-  after processing everything. Omit for replay after interruption. During waits use
-  `--changes FILE wait` for hints. Retry `blocked` alongside verified independent work. Require a
-  full final read without pending changes.
+  Match `changes` to `rows` and `removed`. Verify disappearances directly. Check authors and dates.
+  Read project PRs and reviews separately. Follow the owner's latest explicit priorities.
+  Acknowledge by token only after processing everything. Omit the token for replay after
+  interruption. During waits use `--changes FILE wait` for hints. Retry `blocked` alongside verified
+  independent work. Require a full final read without pending changes.
 - Record refusals in the private issue. Check before starting, delegating or resuming. Never repeat
   denied transfers or questions or evade refusals by switching clients. Continue independent work.
-  Before transfers check each recipient’s inputs, checkout and diff, including fallbacks. Require
-  authorization for private transfers and results specific to this change.
+  Before transfers check each recipient’s inputs, checkout and diff, including fallbacks. Keep
+  private data local unless authorized. Require authorized results for this change.
 
 - **Clean context.** If responsible for the failure, give a fresh agent only the issue number for
   independent diagnosis.
@@ -57,8 +57,8 @@ provider. Restart paired trials together (§5).
   which must pass.
 
 Keep copies and runs outside repositories in the human's chosen folder or `$SELF_IMPROVE_WORK`. Copy
-remote results there first. Before long runs update the private repository with decisions, sources
-per change, measurements and costs for handoff.
+remote results there first. Before long runs update the private repository with the owner's
+decisions about standards, sources for each part, measurements and costs for handoff.
 
 ### 2. One direction, and its hypothesis
 
