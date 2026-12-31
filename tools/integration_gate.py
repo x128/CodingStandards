@@ -204,8 +204,18 @@ def record_assertions(program):
     # Never evaluate shell text. Unknown forms invalidate evidence, not the run.
     snapshot = r"""
         _record_dispatch() {
-            local _dispatch_word="${1#\"}" _dispatch_offset;
+            local _dispatch_word="$1" _dispatch_offset _dispatch_name;
             shift;
+            while :; do
+                case "${_dispatch_word%% *}" in
+                    command|builtin|-p|--|[a-zA-Z_]*=*)
+                        [[ "$_dispatch_word" == *" "* ]] || return 0;
+                        _dispatch_word="${_dispatch_word#* }" ;;
+                    *) break ;;
+                esac;
+            done;
+            _dispatch_word="${_dispatch_word%% *}";
+            _dispatch_word="${_dispatch_word//\"/}";
             case "$_dispatch_word" in
                 "\${@:"*)
                     _dispatch_offset="${_dispatch_word#*:}";
@@ -215,8 +225,21 @@ def record_assertions(program):
                             builtin printf "\0\0\0" >>"$SITE_LOG.sources"; return ;;
                     esac;
                     shift "$((_dispatch_offset - 1))" 2>/dev/null || return 0 ;;
+                "\$@"|"\${@}") ;;
+                "\$"*)
+                    _dispatch_name="${_dispatch_word#?}";
+                    _dispatch_name="${_dispatch_name#\{}";
+                    _dispatch_name="${_dispatch_name%\}}";
+                    _dispatch_name="${_dispatch_name%\[@\]}";
+                    case "$_dispatch_name" in
+                        ""|*[!a-zA-Z0-9_]*) return 0 ;;
+                    esac;
+                    set -- "${!_dispatch_name-}" ;;
+                *) set -- "$_dispatch_word" ;;
             esac;
-            while [[ "${1-}" == command || "${1-}" == builtin ]]; do shift; done;
+            while [[ "${1-}" == command || "${1-}" == builtin ]]; do
+                shift; case "${1-}" in -p|--) shift ;; esac;
+            done;
             case "${1-}" in .|source) builtin printf "\0\0\0" >>"$SITE_LOG.sources" ;; esac;
         };
         _record_shell_source() {
@@ -256,7 +279,7 @@ def record_assertions(program):
             [a-zA-Z_]*=*" . "*|[a-zA-Z_]*=*" source "*)
                 case "${BASH_COMMAND%% *}" in *=*)
                     builtin printf "%s\0" "$BASH_COMMAND" >>"$SITE_LOG.assignments" || exit 1 ;; esac ;;
-            "\"\$@"*|"\$@"*|"\"\${@"*|"\${@"*)
+            command\ *|builtin\ *|[a-zA-Z_]*=*\ *|"\"\$"*|"\$"*)
                 _record_dispatch "$BASH_COMMAND" "$@" ;;
         esac;
         case "${FUNCNAME[0]:-}" in
