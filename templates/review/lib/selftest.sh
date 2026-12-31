@@ -1781,6 +1781,8 @@ cp "$WORK/test-cases.md" qa/test-cases.md
 rm -f TASK_TRACKER.md "$WORK/reviewer-ran"
 
 # part: devices
+# The test driver invokes the same session through different parent processes.
+export CODEX_SESSION_ID=selftest-owner
 git checkout -q -b feature || fail_setup "feature branch"
 # The hold on a platform. One run of the end-to-end tests uses android or ios at a time, in
 # every copy of every project on the machine: e2e-gate.sh holds the platform with a folder in
