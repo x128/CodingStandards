@@ -1162,7 +1162,7 @@ def imported_names(source, *, audited=False):
     return names
 
 
-def command_inputs(root, *, dependencies=None):
+def command_inputs(root, *, dependencies=None, reviewed=None):
     """Trace commands from the integration driver and the installed project.
 
     This is a conservative inventory for the reader audit, not permission to
@@ -1192,13 +1192,14 @@ def command_inputs(root, *, dependencies=None):
         todo.extend(p.relative_to(root).as_posix() for p in (root / folder).rglob("*")
                     if p.is_file() and p.suffix != ".md")
     todo.append("update.sh")
-    try:
-        # The executing checker owns this audit. An incoming PR cannot
-        # approve its own new file reads.
-        audit = json.loads(Path(__file__).with_name("project-inputs.json").read_text())
-        reviewed = audit.get("fixed_paths", {})
-    except (OSError, ValueError):
-        reviewed = {}
+    if reviewed is None:
+        # Only the offline inventory proposal supplies pending hashes.
+        # Verification always uses the executing checker's audit.
+        try:
+            audit = json.loads(Path(__file__).with_name("project-inputs.json").read_text())
+            reviewed = audit.get("fixed_paths", {})
+        except (OSError, ValueError):
+            reviewed = {}
     while todo:
         key = todo.pop()
         data = (root / key).read_bytes()
@@ -1225,12 +1226,12 @@ def command_inputs(root, *, dependencies=None):
     return set(sources) - active - tests
 
 
-def project_test_inputs(root):
+def project_test_inputs(root, *, reviewed=None):
     root = Path(root)
     if not (root / "update.sh").is_file() or not (root / "templates/review/lib").is_dir():
         return set()
     linked = set()
-    command_inputs(root, dependencies=linked)
+    command_inputs(root, dependencies=linked, reviewed=reviewed)
     return linked
 
 
@@ -1273,10 +1274,10 @@ def literal_library(root, name):
     return not shell_reads_inputs(data)
 
 
-def scenario_signature(root, commands):
+def scenario_signature(root, commands, *, reviewed=None):
     """Fingerprint the audited readers, including dynamic loaders and the project scripts."""
     digest = hashlib.sha256()
-    linked = project_test_inputs(root)
+    linked = project_test_inputs(root, reviewed=reviewed)
     # A top-level helper may be passed to an interpreter without an
     # executable bit. Only passive release data can vary independently.
     extra = sorted(path.name for path in root.iterdir()

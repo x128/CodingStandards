@@ -3179,6 +3179,35 @@ if __name__ == "__main__":
 
 
 class CommandInputs(unittest.TestCase):
+    def test_review_is_bound_to_the_actual_reader_edits(self):
+        import preflight
+        import integration_gate as gate
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("tools", "templates/review/lib", ".githooks"):
+                (root / name).mkdir(parents=True)
+            (root / "update.sh").write_text(". templates/review/lib/common.sh")
+            reader = root / "templates/review/lib/common.sh"
+            reader.write_text("echo $PWD")
+            manifest = root / "tools/project-inputs.json"
+            original = dict(fixed_paths={}, readers="old", independent_data="old")
+            manifest.write_text(json.dumps(original))
+            first = preflight.review_inputs(root)
+            self.assertEqual(json.loads(manifest.read_text()), original)
+            reader.write_text("echo $HOME")
+            with self.assertRaises(ValueError):
+                preflight.review_inputs(root, first)
+            self.assertEqual(json.loads(manifest.read_text()), original)
+            current = preflight.review_inputs(root)
+            preflight.review_inputs(root, current)
+            self.assertIsNotNone(gate.audited_commands(root))
+            reader.write_text("cat tools/test_*.py")
+            self.assertIsNone(gate.audited_commands(root))
+            reader.unlink()
+            reader.symlink_to(root / "update.sh")
+            with self.assertRaises(ValueError):
+                preflight.review_inputs(root)
+
     def test_unknown_reader_or_workflow_cannot_hide_a_later_module(self):
         import integration_gate as gate
         module = {"tools/test_a.py"}
