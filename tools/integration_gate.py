@@ -655,7 +655,7 @@ def preserved(before, after):
     return bool(before) and all(any(item == prior for item in remaining) for prior in before)
 
 
-def fixture_commit(trace, oid):
+def fixture_commit(trace, oid, messages=None):
     """Keep the entire commit except the per-process review directory name."""
     if not re.fullmatch(rb"[0-9a-f]{40}", oid):
         return oid
@@ -667,6 +667,9 @@ def fixture_commit(trace, oid):
         raise ValueError("invalid test commit evidence")
     trailer = rb"(?m)^(Review-Runs: [1-9][0-9]*, last )[0-9]{8}T[0-9]{6}-[0-9]+$"
     normalized, count = re.subn(trailer, rb"\1<run>", data)
+    if count == 1 and messages is not None and b"\n\n" in data:
+        message = data.split(b"\n\n", 1)[1].rstrip(b"\n")
+        messages[message] = ("reviewed message", normalized.split(b"\n\n", 1)[1].rstrip(b"\n"))
     return ("reviewed commit", normalized) if count == 1 else oid
 
 
@@ -676,9 +679,13 @@ def revision_trace(program, trace, target, rows):
     # actual source of each assertion and its expanded arguments instead.
     if not calls or not rows:
         raise ValueError("no observed assertions")
+    messages = {}
     for helper, _, _, args in calls:
         if helper == b"holds" and len(args) == 4 and args[1] == b"remote_is":
-            args[3] = fixture_commit(trace, args[3])
+            args[3] = fixture_commit(trace, args[3], messages)
+        elif helper == b"holds" and len(args) == 4 and args[1:3] == [b"test", b"-n"]:
+            # Only the exact full message of a previously witnessed commit.
+            args[3] = messages.get(args[3], args[3])
     return rows, [(helper, line, args) for helper, _, line, args in calls]
 
 

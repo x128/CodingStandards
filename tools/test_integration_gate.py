@@ -80,14 +80,21 @@ class SourcedAssertions(unittest.TestCase):
         import integration_gate as gate
         with tempfile.TemporaryDirectory() as folder:
             trace = Path(folder) / "assertions"
-            def observed(data):
+            def observed(data, messages=None):
                 oid = hashlib.sha1(b"commit %d\0" % len(data) + data).hexdigest()
                 trace.with_name("assertions." + oid).write_bytes(data)
-                return gate.fixture_commit(trace, oid.encode())
+                return gate.fixture_commit(trace, oid.encode(), messages)
 
             first = b"tree abc\nparent def\n\nTask\nGates: build=pass\nReview-Runs: 1, last 20261231T234500-42\n"
             later = first.replace(b"234500-42", b"234501-43")
-            self.assertEqual(observed(first), observed(later))
+            messages = {}
+            self.assertEqual(observed(first, messages), observed(later, messages))
+            self.assertEqual(len(messages), 2)
+            self.assertEqual(len(set(messages.values())), 1)
+            text = first.split(b"\n\n")[1].rstrip(b"\n")
+            self.assertIn(text, messages)
+            self.assertNotIn(text.replace(b"pass", b"fail"), messages)
+            self.assertNotIn(text.replace(b"42", b"99"), messages)
             for old, new in ((b"abc", b"123"), (b"def", b"456"), (b"pass", b"fail"),
                              (b"1, last", b"2, last"), (b"234501-43", b"other")):
                 self.assertNotEqual(observed(first), observed(later.replace(old, new)))
