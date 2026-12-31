@@ -3513,6 +3513,7 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
             source = (base / script).read_text()
             prefix = source.split("# suite: tools\n")[0] + "# suite: tools\n"
             finish = "# suite: finish\n" + source.split("# suite: finish\n")[1]
+            library = script.with_name("common.sh")
             first = 'holds "folder" test -d "$WORK"\n'
             last = 'holds "library" test -d "$LIB_DIR"\n'
             left = 'mkdir "$WORK/one"\nholds "first" test -d "$WORK/one"\n'
@@ -3527,6 +3528,11 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
                                                     require_replay=True, paired=paired)
                 return result, paired, ran.call_count
             new = left + first + right + last
+            # With identical worker inputs the old program need only run once.
+            self.assertEqual(compare(first + last, new), (True, {"tools"}, 2))
+            # A different library must bring back the original-on-candidate run.
+            with (tip / library).open("a") as stream:
+                stream.write("\n# updated library\n")
             self.assertEqual(compare(first + last, new), (True, {"tools"}, 3))
             continued = 'holds "continued" \\\n  test -d "$WORK"\n'
             self.assertEqual(compare(first + last, first + continued + last),

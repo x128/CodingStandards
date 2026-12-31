@@ -199,19 +199,46 @@ def record_assertions(program):
     # Trace functions and subshells too. The six assertion helpers have
     # their own argument trace. A line number alone cannot distinguish
     # the branches of a one-line conditional.
-    source = r"""set -T; trap 'case "${FUNCNAME[0]:-}" in holds|check|says|never_says|record_holds|run_records) ;; *) builtin printf "%s\0%s\0" "$LINENO" "$BASH_COMMAND" >>"$SITE_LOG" || exit 1 ;; esac' DEBUG; """ + program.read_text()
+    source = r"""set -T; trap 'case "${FUNCNAME[0]:-}" in holds|check|says|never_says|record_holds|run_records) ;; *) builtin printf "%s\0" "$BASH_SOURCE" "$LINENO" "$BASH_COMMAND" >>"$SITE_LOG" || exit 1 ;; esac' DEBUG; """ + program.read_text()
     helper = r'^(holds|check|says|never_says|record_holds|run_records)\(\) \{$'
     def record(match):
-        return match[0] + r""" builtin printf '%s\0' "${FUNCNAME[0]}" "${BASH_LINENO[0]}" "$#" "$@" >>"$ASSERTION_LOG" || exit 1"""
+        return match[0] + r""" builtin printf '%s\0' "${FUNCNAME[0]}" "${BASH_SOURCE[1]}" "${BASH_LINENO[0]}" "$#" "$@" >>"$ASSERTION_LOG" || exit 1"""
     program.write_text(re.sub(helper, record, source, flags=re.M))
     return source.split("\n")
 
 
+def source_locations(target, program):
+    """Only run-group positions can witness edits or receive line-specific exemptions."""
+    worker = target / "copy"
+    sources = {"run-group": program}
+
+    def locate(source, raw):
+        number = int(raw)
+        path = Path(os.fsdecode(source))
+        name = str(path.relative_to(worker))
+        if name not in sources:
+            if ".." in path.parts or path.resolve() != path or not path.is_file():
+                raise ValueError("unverified shell source")
+            sources[name] = path.read_text().splitlines()
+        lines = sources[name]
+        if not 1 <= number <= len(lines):
+            raise ValueError("invalid shell position")
+        line = lines[number - 1].strip()
+        if name == "run-group":
+            return number, line
+        site = (name, number)
+        return site, (site, line)
+
+    return locate
+
+
 def executed_sites(log, program, original, added):
     entries = log.read_bytes().split(b"\0")
-    if len(entries) < 3 or len(entries) % 2 != 1 or entries[-1]:
+    if len(entries) < 4 or len(entries) % 3 != 1 or entries[-1]:
         raise ValueError("incomplete command trace")
-    events = [(int(n), command) for n, command in zip(entries[::2], entries[1::2])]
+    locate = source_locations(log.parent, program)
+    events = [(locate(source, n)[0], command)
+              for source, n, command in zip(entries[::3], entries[1::3], entries[2::3])]
     if not added:
         active = {n for n, _ in events}
         if len(program) != len(original) or any(
@@ -226,17 +253,26 @@ def executed_sites(log, program, original, added):
             mapping[n] = len(mapping) + 1
     if len(mapping) != len(original):
         raise ValueError("old command lost")
-    return [(mapping[n], cmd) for n, cmd in events if n in mapping]
+    return [(mapping.get(n, n), cmd) for n, cmd in events if n in mapping or isinstance(n, tuple)]
 
 
 def operations(trace, program, target, added, names, *, exits=None):
     # Compare only within this ephemeral pair. Never store arguments in a receipt.
-    fields = iter(trace.read_bytes().replace(os.fsencode(target), b"<worker>").split(b"\0"))
+    locate = source_locations(target, program)
+    entries = trace.read_bytes().split(b"\0")
+    if entries[-1]:
+        raise ValueError("incomplete assertion trace")
+    fields = iter(entries)
     calls, exercised = [], []
     while helper := next(fields):
-        number, count = int(next(fields)), int(next(fields))
-        args = [next(fields) for _ in range(count)]
-        line = program[number - 1].strip()
+        number, line = locate(next(fields), next(fields))
+        count = int(next(fields))
+        if count < 0:
+            raise ValueError("invalid argument count")
+        args = [next(fields).replace(os.fsencode(target), b"<worker>") for _ in range(count)]
+        if isinstance(number, tuple):
+            calls.append((helper, number, line, args))
+            continue
         if helper in {b"check", b"says", b"never_says"} and args and args[0].decode() in names:
             spec = expectation(line)
             if not spec or spec[:2] != (helper.decode(), args[0].decode()):
@@ -266,6 +302,8 @@ def operations(trace, program, target, added, names, *, exits=None):
         # revise an existing expectation.
         site = None if added else number
         calls.append((helper, site, line, args))
+    if any(True for _ in fields):
+        raise ValueError("trailing assertion data")
     if sorted(exercised) != sorted(names):
         raise ValueError("missing or duplicate assertion")
     return calls
@@ -607,7 +645,8 @@ def verify_command(program, sites, trace, target, revision, candidate):
         raise ValueError("the revised command needs a unique observation")
     number, args = checks[0]
     command = commands[int(candidate)]
-    if len(args) != 5 or args[1] != args[3] or program[number - 2].strip() != command:
+    if (not isinstance(number, int) or number < 2 or len(args) != 5 or args[1] != args[3]
+            or program[number - 2].strip() != command):
         raise ValueError("the observed status does not belong to the revised command")
     actual = [cmd for n, cmd in executed_sites(sites, program, program, False) if n == number - 1]
     if len(actual) != 1 or command_words(actual[0].decode()) != command_words(command):
@@ -622,8 +661,13 @@ def replay_commands(sites, program, verified=None, replacements=()):
         for marked, original_body in replacements:
             command = command.replace(marked, original_body)
         return command
-    return [None if number == verified else normalized(command) for number, command in events
-            if not DATA_WRITE.fullmatch(program[number - 1])]
+    commands = []
+    for number, command in events:
+        if isinstance(number, tuple):
+            commands.append((number, command))
+        elif not DATA_WRITE.fullmatch(program[number - 1]):
+            commands.append(None if number == verified else normalized(command))
+    return commands
 
 
 
@@ -832,7 +876,8 @@ def mark_embedded(worker, plan, candidate):
 def check_full_replay(original, program, trace, target, output):
     """Check individual observation sites after replay, never by label alone."""
     from difflib import SequenceMatcher
-    active = {number for _, number, _, _ in operations(trace, program, target, False, [])}
+    active = {number for _, number, _, _ in operations(trace, program, target, False, [])
+              if isinstance(number, int)}
     if not active or any(line.startswith("FAIL  ") for line in output.splitlines()):
         raise ValueError("no complete record of checks")
     last = max(active)
@@ -1081,7 +1126,8 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
                     # revised_groups accepted only single literal edits.
                     # Every unchanged line must execute the same commands.
                     changed_path = len(path) != len(before_path) or any(
-                        n != old or (cmd != prior and (added or program[n-1] == originals[group][n-1]))
+                        n != old or (cmd != prior and (added or isinstance(n, tuple) or
+                                                      program[n-1] == originals[group][n-1]))
                         for (n, cmd), (old, prior) in zip(path, before_path))
                     if changed_path or rows != before_rows or calls != before_calls:
                         failures.append(f"{version} {group}: executed checks differ")

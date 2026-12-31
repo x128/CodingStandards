@@ -10,6 +10,65 @@ import tempfile
 import unittest
 
 
+class SourcedAssertions(unittest.TestCase):
+    def observe(self, library, argument="one", filename="shared.sh", padding=20):
+        import integration_gate as gate
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            worker = root / "copy"
+            worker.mkdir()
+            program = worker / "run-group"
+            program.write_text('set -uo pipefail\nholds() {\n  :\n}\n'
+                               'printf \'hello\\n\' >"$WORK/value"\n'
+                               '. "$WORK/copy/outer.sh"\nrun "$1"\n')
+            (worker / "outer.sh").write_text('. "$WORK/copy/$FILE"\n')
+            (worker / filename).write_text("\n" * padding + 'run() { ' + library + '; }\n')
+            sites, trace = root / "sites", root / "assertions"
+            lines = gate.record_assertions(program)
+            env = dict(os.environ, WORK=str(root), FILE=filename, SITE_LOG=str(sites),
+                       ASSERTION_LOG=str(trace))
+            subprocess.run(["bash", program, argument], env=env, check=True)
+            return (gate.replay_commands(sites, lines, verified=5),
+                    gate.revision_trace(lines, trace, root, ["ok"])[1],
+                    gate.executed_sites(sites, lines, lines, True))
+
+    def test_nested_source_preserves_commands_and_arguments_across_workers(self):
+        import integration_gate as gate
+        body = 'true; holds "label" "$1"; true'
+        commands, calls, path = self.observe(body)
+        self.assertEqual((commands, calls, path), self.observe(body))
+        self.assertNotEqual(calls, self.observe(body, "two")[1])
+        self.assertNotEqual(calls, self.observe(body, padding=21)[1])
+        other = self.observe(body, filename="other.sh")
+        self.assertNotEqual(commands, other[0])
+        self.assertNotEqual(calls, other[1])
+        fewer = self.observe('true; holds "label" "$1"')
+        self.assertFalse(gate.preserved(commands, fewer[0]))
+        self.assertNotEqual(path, fewer[2])
+
+    def test_bad_positions_and_incomplete_records_fail_closed(self):
+        import integration_gate as gate
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            program = root / "copy/run-group"
+            sites = root / "sites"
+            for source, number in [(program, 0), (program, 2), (root / "other", 1),
+                                   (root / "copy/missing", 1)]:
+                sites.write_bytes(b"\0".join([os.fsencode(source), str(number).encode(), b":", b""]))
+                with self.assertRaises(ValueError):
+                    gate.executed_sites(sites, [":"], [":"], False)
+            sites.write_bytes(b"holds\0" + os.fsencode(program) + b"\0001\0001\0label")
+            with self.assertRaises(ValueError):
+                gate.operations(sites, [":"], root, False, [])
+
+    def test_library_command_cannot_inherit_write_or_verified_exemptions(self):
+        for padding in (3, 4):
+            with self.subTest(padding=padding):
+                first = self.observe('true; holds a', padding=padding)
+                second = self.observe('false; holds a', padding=padding)
+                self.assertNotEqual(first[0], second[0])
+
+
 class RetryScope(unittest.TestCase):
     def test_scoped_marker_follows_only_a_fix_of_the_same_pull(self):
         import runpy
