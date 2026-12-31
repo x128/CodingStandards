@@ -299,12 +299,14 @@ def record_assertions(program):
         set -T; trap 'case "$BASH_COMMAND" in
             ". "*|"source "*|"builtin . "*|"builtin source "*|"command . "*|"command source "*)
                 _record_shell_source "${BASH_COMMAND#command }" || builtin printf "\0\0\0" >>"$SITE_LOG.sources" ;;
-            [a-zA-Z_]*=*" "*)
-                case "${BASH_COMMAND%% *}" in *=*)
-                    _assigned_path "$BASH_COMMAND" ||
-                        builtin printf "%s\0" "$BASH_COMMAND" >>"$SITE_LOG.assignments" || exit 1 ;; esac ;;
-            command\ *|builtin\ *|"\"\$"*|"\$"*|\\*|\"*|"'\''"*)
-                _record_dispatch "$BASH_COMMAND" "$@" || builtin printf "\0\0\0" >>"$SITE_LOG.sources" ;;
+            *) case "${BASH_COMMAND%% *}" in
+                [a-zA-Z_]*=*)
+                    case "$BASH_COMMAND" in *" "*)
+                        _assigned_path "$BASH_COMMAND" ||
+                            builtin printf "%s\0" "$BASH_COMMAND" >>"$SITE_LOG.assignments" || exit 1 ;; esac ;;
+                command|builtin|*\\*|*\"*|*"'\''"*|*"\$"*)
+                    _record_dispatch "$BASH_COMMAND" "$@" || builtin printf "\0\0\0" >>"$SITE_LOG.sources" ;;
+            esac ;;
         esac;
         case "${FUNCNAME[0]:-}" in
             holds|check|says|never_says|record_holds|run_records) ;;
