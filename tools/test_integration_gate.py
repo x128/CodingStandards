@@ -232,9 +232,24 @@ esac
         self.git("checkout", "-q", "main")
         return heads
 
+    def test_optional_successor_cannot_hold_the_requested_path(self):
+        (self.repo / "tools/preflight.py").write_text(
+            "def early(root): return 'reject-this' not in "
+            "(root / 'templates/review/lib/selftest.sh').read_text()\n")
+        self.middle_path("true # reject-this", False)
+
+    def test_stale_successor_stops_at_requested_pr(self):
+        self.middle_path("true # third", True)
+
     def test_middle_pr_discovers_tip_and_resumes_from_a_fresh_process(self):
+        self.middle_path("true # third", False)
+
+    def middle_path(self, last, stale):
         self.env["HOME"] = str(self.repo.parent)
-        heads = self.tip_fixture([(n, f"true # change {n}") for n in range(3)], warm=True)
+        heads = self.tip_fixture([(0, "true # first"), (1, "true # second"), (2, last)], warm=True)
+        if stale:
+            heads[-1] = self.git("rev-parse", "candidate")
+        expected = 2 if stale or "reject-this" in last else 3
         self.git("branch", "lower", heads[0])
         self.env["MIDDLE"] = heads[1]
         self.env["ROWS"] = json.dumps([
@@ -256,10 +271,11 @@ esac
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Use --stack", result.stderr, result.stdout + result.stderr)
         self.assertEqual([x for x in result.stdout.splitlines() if x.startswith("Checking ")],
-                         ["Checking " + heads[-1]])
-        self.assertCountEqual(self.log.read_text().splitlines(), ["p0", "p1", "p2"])
+                         ["Checking " + heads[expected-1]])
+        work = [f"p{i}" for i in range(expected)]
+        self.assertCountEqual(self.log.read_text().splitlines(), work)
         self.invoke("bash", "tools/merge.sh", "--check-pr", "2")
-        self.assertCountEqual(self.log.read_text().splitlines(), ["p0", "p1", "p2"])
+        self.assertCountEqual(self.log.read_text().splitlines(), work)
 
     def test_tip_rejects_reversed_ancestry(self):
         heads = self.tip_fixture([(1, "true # lower"), (2, "true # upper")])

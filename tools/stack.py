@@ -415,17 +415,42 @@ def stack_groups(roots, common, *, origin, run, failed="", markers=()):
     return True
 
 
-def verify(base, heads, land):
+def verify(base, heads, land, *, required=None):
+    # Only automatic self-tests may drop successors beyond the requested PR.
+    if required is None or land:
+        required = len(heads)
+    require(0 < required <= len(heads), "Missing requested revision")
     common = (ROOT / output("git", "rev-parse", "--git-common-dir")).resolve()
     steps = [base, *heads]
-    for previous, head in zip(steps, heads):
-        require(tree(previous) != tree(head) and rev(head) == head, f"Empty or unpinned step {head}")
-        subprocess.run(["git", "merge-base", "--is-ancestor", previous, head], cwd=ROOT, check=True)
+    for i, (previous, head) in enumerate(zip(steps, heads)):
+        require(rev(head) == head, f"Unpinned step {head}")
+        try:
+            subprocess.run(["git", "--no-replace-objects", "merge-base", "--is-ancestor",
+                            previous, head], cwd=ROOT, check=True)
+        except subprocess.CalledProcessError as error:
+            if error.returncode != 1 or i < required:
+                raise
+            print("Stopping before stale successor", head, flush=True)
+            heads = heads[:i]
+            break
+        if tree(previous) == tree(head):
+            require(i >= required, f"Empty required step {head}")
+            print("Stopping before empty successor", head, flush=True)
+            heads = heads[:i]
+            break
     if land:
         chain_receipts(common, base, heads)
     with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
-        copies = [stack.enter_context(checkout(Path(tmp), str(i+1), h)) for i, h in enumerate(heads)]
-        require(all([early(root) for root in copies]), "Repair the named step before integration")
+        copies = []
+        for i, h in enumerate(heads):
+            root = stack.enter_context(checkout(Path(tmp), str(i+1), h))
+            if not early(root):
+                require(i >= required, "Repair the named step before integration")
+                print("Stopping before successor that failed preflight", h, flush=True)
+                heads = heads[:i]
+                break
+            copies.append(root)
+        steps = [base, *heads]
         check_successors(copies)
         # A launcher change can split this chain today and disappear after a squash.
         # Source rules see the entire tree, including files outside the suite key.
@@ -1245,8 +1270,11 @@ def select_chain(rows, number, base):
     while True:
         candidates = children.get(chain[-1]["headRefName"], [])
         if len(candidates) != 1:
-            if candidates:
-                print("Fork after PR", chain[-1]["number"], "— check each successor path separately")
+            for parent in chain:
+                paths = children.get(parent["headRefName"], [])
+                if len(paths) > 1:
+                    print("Fork after PR", parent["number"], "— check each path through PRs",
+                          *(child["number"] for child in paths))
             return chain
         include(candidates[0])
         chain.append(candidates[0])
@@ -1296,7 +1324,8 @@ def check_pr(base, number, expected=None):
             except BlockingIOError:
                 raise SystemExit("Overlapping stack check in progress. Follow it before resuming.")
         require(rev("HEAD") == base, "Base changed before self-test")
-        verify(base, heads, False)
+        requested = next(i for i, row in enumerate(chain, 1) if row["number"] == number)
+        verify(base, heads, False, required=requested)
         require(rev("HEAD") == base and open_chain(number, base) == chain,
                 "PR path changed during checks. Refresh the stack.")
     if expected and len(chain) > 1:

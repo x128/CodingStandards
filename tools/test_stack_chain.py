@@ -639,12 +639,12 @@ class AutomaticPath(unittest.TestCase):
                 patch.object(stack, "output", return_value=tmp), \
                 patch.object(stack, "open_chain", return_value=self.rows), \
                 patch.object(stack, "verify") as verify:
-            def concurrent(*args):
+            def concurrent(*args, **kwargs):
                 with self.assertRaisesRegex(SystemExit, "in progress"):
                     stack.check_pr("base", 2)
             verify.side_effect = concurrent
             stack.check_pr("base", 2)
-            verify.assert_called_once_with("base", [r["headRefOid"] for r in self.rows], False)
+            verify.assert_called_once_with("base", [r["headRefOid"] for r in self.rows], False, required=2)
 
     def test_stale_selection_and_changed_graph_cannot_land(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(stack, "rev", return_value="base"), \
