@@ -1469,16 +1469,6 @@ def report_during_failure(error, report, *args):
             BaseException.add_note(error, "Failure diagnostics unavailable")
 
 
-def worker_result(name, future):
-    try:
-        return future.result()
-    except SystemExit as error:
-        # Even a zero exit from a worker produces no check result.
-        if error.code is None or error.code == 0:
-            error.code = 1
-        raise
-
-
 def completed(pool, names, run, history, phase, priority=(), deferred=None):
     """Submit prior failures first and report each result when ready."""
     ordered = sorted(names, key=lambda name: (not retry_hint(history, phase, name), name not in priority))
@@ -1489,7 +1479,7 @@ def completed(pool, names, run, history, phase, priority=(), deferred=None):
         for future in concurrent.futures.as_completed(pending):
             name = pending[future]
             try:
-                result = worker_result(name, future)
+                result = future.result()
             except BaseException as error:
                 # Only defer signals stored by the worker. A signal in the
                 # collecting thread must still reach its caller immediately.
@@ -1509,7 +1499,12 @@ def completed(pool, names, run, history, phase, priority=(), deferred=None):
         raise
     for name in names:
         if name in errors and not isinstance(errors[name], Exception):
-            raise errors[name]
+            signal = errors[name]
+            # An early exit supplies no check result. Keep the worker's
+            # original signal intact until all siblings have reported.
+            if isinstance(signal, SystemExit) and (signal.code is None or signal.code == 0):
+                raise SystemExit(1) from signal
+            raise signal
     if errors and deferred is not None:
         deferred.update((name, errors[name]) for name in names if name in errors)
     elif errors:
@@ -2138,13 +2133,13 @@ def run_candidate(command, expected, probe_fd=None, target="", control="", origi
             return 1
         if probe and result.stderr:
             announce(result.stderr[-300:], diagnostic=True, flush=True)
-        if not receipt.is_file():
-            if result.returncode:
-                interrupted()
-            return 1
+        # An interrupted worker can leave no final record. An existing
+        # record that cannot be read is an observer error, not a verdict.
         try:
             results = json.loads(receipt.read_text())
-        except (OSError, ValueError):
+        except FileNotFoundError:
+            if result.returncode:
+                interrupted()
             return 1
         if (not isinstance(results, list) or len(results) not in ((2,) if probe else (2, 3))
                 or not all(isinstance(part, list) and all(isinstance(n, str) for n in part)
@@ -2161,7 +2156,10 @@ def run_candidate(command, expected, probe_fd=None, target="", control="", origi
                        or f"FAIL  {expected[0]}\n" not in result.stdout)
         # A reported scenario failure is different from a broken observer.
         # Only a complete partition of this batch identifies usable controls.
-        if (passed_controls is not None and result.returncode == 1 and (failures or unfinished)
+        # An interrupted callback can exit with its own positive status.
+        # Only the observer's complete three-part record can explain that exit.
+        reported = result.returncode == 1 or (result.returncode > 0 and bool(unfinished))
+        if (passed_controls is not None and reported and (failures or unfinished)
                 and sorted(completed + failures + unfinished) == sorted(expected)):
             passed_controls.update(completed)
             if confirmed is not None:

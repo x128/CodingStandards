@@ -11,6 +11,40 @@ import unittest
 
 
 class RetryScope(unittest.TestCase):
+    def test_scoped_marker_follows_only_a_fix_of_the_same_pull(self):
+        import runpy
+        import stack
+        checker = runpy.run_path(str(stack.ROOT / "tools/whole-way.py"))
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "stack-gates"
+            folder.mkdir()
+            change = Path(tmp) / "candidate"
+            change.mkdir()
+            path = change / "file"
+            def comparison(value, pr):
+                path.write_text(value)
+                inputs = [False, "base", value, "report"]
+                history = stack.retry_history(folder, value * 64, inputs, pr, change)
+                return history / checker["snapshot_key"]([stack.ROOT, change])
+            def marker(history, failed=None):
+                return checker["retry_hint"](history, "phase", "job", failed)
+            prior = comparison("a", "10")
+            marker(prior, True)
+            (prior / "passed").touch()
+            self.assertFalse(marker(comparison("b", "11")))
+            fix = comparison("c", "10")
+            self.assertTrue(marker(fix))
+            self.assertFalse((fix / "passed").exists())
+            marker(fix, False)
+            self.assertFalse(marker(comparison("d", "10")))
+            # Revisiting an earlier tree must not resurrect its old priorities.
+            returned = comparison("a", "10")
+            self.assertFalse(marker(returned))
+            self.assertTrue((returned / "passed").is_file())
+            marker(returned, True)
+            self.assertTrue(marker(comparison("a", "10")))
+
+
     def test_unavailable_or_mismatched_comparison_uses_the_checked_tree(self):
         import sys
         from unittest.mock import patch
@@ -44,7 +78,7 @@ class Integration(unittest.TestCase):
         self.env = dict(os.environ, STACK_RETRY_PR="", PATH=str(home) + os.pathsep + os.environ["PATH"],
                         LOG=str(self.log), URL=str(repo), GIT_CONFIG_GLOBAL=os.devnull,
                         CHECKER=str(Path(__file__).resolve().with_name("whole-way.py")))
-        for file in ("merge.sh", "stack.py", "preflight.py"):
+        for file in ("merge.sh", "stack.py", "preflight.py", "integration_gate.py"):
             shutil.copy2(Path(__file__).with_name(file), tools)
         (tools / "whole-way.py").write_text("""
 import os, sys, time

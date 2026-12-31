@@ -64,6 +64,20 @@ class FixtureSelection(unittest.TestCase):
             new.write_text(after)
             return ways["changed_ways"](old, new, ways["WAYS"], sharing=True)
 
+    def test_unchanged_setup_does_not_spread_a_local_observation(self):
+        def append(text):
+            return SOURCE.replace("    whole(world)\n\n\ndef update_after", "    whole(world)\n    " + text + "\n\n\ndef update_after")
+        for statement in ('assert world is not None', 'assert code is not None',
+                          'world.git("status", "--porcelain")', 'assert False, "local failure"'):
+            with self.subTest(statement=statement):
+                # update_after calls update, so both scenarios must run.
+                self.assertEqual(self.plan(SOURCE, append(statement)),
+                                 ["an update of the standards", "an update after a task"])
+        for statement in ('assert world.merge()', 'assert code is not None, world.merge()',
+                          'world.git("config", "--global", "x.y", "true")', 'assert (code := 1)'):
+            with self.subTest(statement=statement):
+                self.assertIsNone(self.plan(SOURCE, append(statement)))
+
     def test_read_only_project_commands_repeat_only_their_own_scenario(self):
         intro = "def failed_qa(world):"
         for command in ('world.git("rev-parse", "HEAD")', 'world.shell("git ls-files")'):
@@ -1958,7 +1972,7 @@ if __name__ == "__main__": main()
                 return int(bad in expected)
             with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=probe, run_candidate=run):
                 failures = gate(str(tree))
-            self.assertTrue(any("does not pass" in line and bad in line for line in failures))
+            self.assertIn("candidate project checks (unfinished checks): " + bad, failures)
             self.assertEqual(attempts, Counter(independent))
 
     def test_failed_candidate_batch_keeps_independent_controls(self):
@@ -1975,8 +1989,9 @@ if __name__ == "__main__": main()
             with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=probe,
                             run_candidate=lambda *_, **kw: 1):
                 result = gate(str(root))
-            summary = next(line for line in result if "does not pass" in line)
-            self.assertEqual(summary.split(": ", 1)[1], ", ".join(sorted(["files", *ways["WAYS"]])))
+            unfinished = "candidate project checks (unfinished checks): "
+            all_names = ", ".join(sorted(["files", *ways["WAYS"]]))
+            self.assertIn(unfinished + all_names, result)
             self.assertIn("a fault is not seen: missing detection", result)
             self.assertIn("the changed check does not see: missing detection", result)
             self.assertTrue(attempted["candidate faults"])
@@ -1997,14 +2012,16 @@ if __name__ == "__main__": main()
             self.assertTrue(project)
             self.assertLessEqual(project, recovered)
             self.assertNotIn("files", project)
-            self.assertTrue(any("does not pass" in line for line in result))
+            self.assertIn(unfinished + all_names, result)
 
             def mixed(command, names, *, passed_controls, confirmed, priority):
                 confirmed.add(ways["STOP_WAY"])
                 passed_controls.update(set(names) - confirmed)
                 return 1
             with patch.dict(gate.__globals__, try_all=lambda *_: [], prove=probe, run_candidate=mixed):
-                gate(str(root))
+                result = gate(str(root))
+            self.assertIn("candidate project checks (confirmed failures): " + ways["STOP_WAY"], result)
+            self.assertFalse(any(line.startswith(unfinished) for line in result))
             self.assertNotIn(ways["STOP_WAY"], attempted["candidate faults"])
             self.assertIn("one source of names", attempted["candidate faults"])
 
@@ -2593,9 +2610,22 @@ if __name__ == "__main__": main()
             original = template.read_bytes(), module.read_bytes()
             template.write_bytes(original[0] + b"\nChanged template.\n")
             module.write_bytes(original[1] + b"\n# New assertion\n")
-            self.assertEqual(compare(), projects)
-            template.write_bytes(original[0])
+            updates = {k for k in projects if faults[k][0] == "an update of the standards"}
+            self.assertTrue(updates and projects - updates)
+            self.assertEqual(compare(), updates)
             module.write_bytes(original[1])
+            self.assertEqual(compare(), updates)
+            template.write_bytes(original[0])
+            installed = candidate / ".agents/skills/next/SKILL.md"
+            body = installed.read_bytes()
+            installed.write_bytes(body + b"\nMore explanation.\n")
+            self.assertEqual(compare(), updates)
+            config = candidate / "templates/agents/agents.conf"
+            settings = config.read_bytes()
+            config.write_bytes(settings + b"\n# new setting\n")
+            self.assertEqual(compare(), projects)
+            config.write_bytes(settings)
+            installed.write_bytes(body)
             checker = candidate / "tools/whole-way.py"
             driver = candidate / "tools/integration_gate.py"
             driver.write_bytes(driver.read_bytes() + b"\n# driver documentation\n")
@@ -3229,6 +3259,465 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
         with patch("os.listdir", side_effect=PermissionError("unreadable")):
             with self.assertRaises(PermissionError):
                 ways["shell_inputs"](CHECK.parents[1], ways["STOP_WAY"])
+
+    def test_replay_keeps_the_original_check_on_the_candidate(self):
+        import shutil
+        import integration_gate as gate
+        with tempfile.TemporaryDirectory() as d:
+            a, b = (Path(d) / 'a', Path(d) / 'b')
+            shutil.copytree(CHECK.parents[1], a, symlinks=True, ignore=shutil.ignore_patterns('.git', '__pycache__'))
+            shutil.copytree(a, b, symlinks=True)
+            script = Path('templates/review/lib/selftest.sh')
+            source = (a / script).read_text()
+            prefix = source.split('# suite: tools\n')[0] + '# suite: tools\n'
+            finish = '# suite: finish\n' + source.split('# suite: finish\n')[1]
+
+            def make(root, body):
+                (root / script).write_text(prefix + body + finish)
+            old = 'printf \'ready\\n\' >"$WORK/value"\nsays "value exists" "ready" "$WORK/value"\n'
+            new = 'cat >"$WORK/value" <<\'END\'\nready now\nEND\nsays "value exists" "ready" "$WORK/value"\nholds "extra line" test -s "$WORK/value"\n'
+            make(a, old)
+            make(b, new)
+
+            def valid():
+                return gate.verified_revision(a, b, ways['load'], ways['check_workers'],
+                    requested=lambda key: key == 'tools', require_replay=True)
+            self.assertFalse(gate.verified_revision(a, b, ways['load'], ways['check_workers']))
+            self.assertTrue(valid())
+            for broken in [new.replace('ready now', 'failed'), new.replace('says "value exists"', 'true "value exists"'), new.replace('says "value exists"', 'false && says "value exists"'), new.replace('"ready"', '"rea"')]:
+                make(b, broken)
+                self.assertFalse(valid(), broken)
+            make(b, new)
+            make(a, old.replace('ready\\n', 'wrong\\n'))
+            self.assertFalse(valid())
+
+    def test_silent_conditions_survive_replay(self):
+        import integration_gate as gate
+        visible = 'says "still active" "ok" "$WORK/log"\n'
+        for line in ('[ -s "$WORK/log" ] || exit 1\n', 'test -f existing\n',
+                     'python3 - <<\'END\' || exit 1\nassert good\nEND\n'):
+            with self.subTest(line=line):
+                self.assertFalse(gate.retained_program(visible + line, visible))
+                self.assertFalse(gate.retained_program(visible + line, visible + '# ' + line))
+                self.assertFalse(gate.retained_program(visible + line * 2, visible + line))
+                self.assertTrue(gate.retained_program(line, line + visible))
+
+    def test_embedded_data_cannot_hide_a_program_change(self):
+        import integration_gate as gate
+        script = "python3 - <<'END'\nassert ok\nEND\n"
+        self.assertFalse(gate.retained_program(script, script.replace('assert ok', 'pass')))
+        self.assertFalse(gate.retained_program(script, script.replace('assert', 'if False: assert')))
+        self.assertFalse(gate.retained_program(script, script.replace('ok', 'True')))
+        self.assertFalse(gate.retained_program(script, script.replace('python3', 'cat')))
+
+    def test_data_changes_must_not_suppress_silent_operands(self):
+        import integration_gate as gate
+        inputs = ['printf \'before\\n\' >"$WORK/log"\n',
+                  'cat >"$WORK/log" <<\'END\'\nbefore\nEND\n']
+        guards = ['[[ $(<"$WORK/log") = after || -f "$WORK/required" ]] || exit 1\n',
+                  'python3 - <<\'END\'\nif ready():\n    assert good()\nEND\n',
+                  'validate_file "$WORK/log"\n', 'if [ -s "$WORK/log" ]; then run; fi\n']
+        visible = 'holds "visible" test -s "$WORK/log"\n'
+        for setup in inputs:
+            for guard in guards:
+                old = setup + guard + visible
+                self.assertFalse(gate.retained_program(old, old.replace("before", "after")))
+                self.assertTrue(gate.retained_program(guard, guard + visible))
+            self.assertTrue(gate.retained_program(setup + visible, setup.replace("before", "after") + visible))
+
+    def test_verified_additions_across_worker_boundaries(self):
+        import integration_gate as gate
+        import shutil
+        with tempfile.TemporaryDirectory() as d:
+            a, b = Path(d) / "base", Path(d) / "candidate"
+            shutil.copytree(CHECK.parents[1], a, symlinks=True,
+                            ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            shutil.copytree(a, b, symlinks=True)
+            script = Path("templates/review/lib/selftest.sh")
+            source = (a / script).read_text()
+            prefix = source.split("# suite: review\n")[0]
+            finish = "# suite: finish\n" + source.split("# suite: finish\n")[1]
+            header = "".join(f'# suite: {name}\nholds "{name}" test -d "$WORK"\n'
+                             for name in ("review", "publish", "setup", "update"))
+            header += "# suite: tools\n# part: core\n"
+            first = 'holds "folder" test -d "$WORK"\n'
+            last = 'holds "repository" test -d "$LIB_DIR"\n'
+            extra = 'echo done >"$WORK/new"\nholds "new" test -s "$WORK/new"\n'
+            (a / script).write_text(prefix + header + first + last + finish)
+
+            def valid(body, setup=""):
+                (b / script).write_text(prefix + setup + header + body + finish)
+                return gate.verified_revision(a, b, ways["load"], ways["check_workers"],
+                                              requested=lambda key: bool(setup) or key.startswith("tools-"),
+                                              require_replay=True)
+
+            for body, setup in ((first + extra + last, ""),
+                                (first + last + "# part: independent\n" + extra, ""),
+                                (first + last, 'echo setup >"$WORK/prepared"\n')):
+                with self.subTest(body=body, setup=setup):
+                    self.assertTrue(valid(body, setup))
+            self.assertFalse(valid(first + extra))
+            self.assertFalse(valid(first + last + "# part: independent\n" + extra + 'false && missing\n'))
+            self.assertFalse(valid(first + last, 'exit 0\n'))
+
+    def test_inserted_setup_cannot_hide_a_later_operand(self):
+        import integration_gate as gate
+        import shutil
+        with tempfile.TemporaryDirectory() as d:
+            a, b = Path(d) / "base", Path(d) / "candidate"
+            shutil.copytree(CHECK.parents[1], a, symlinks=True,
+                            ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            shutil.copytree(a, b, symlinks=True)
+            script = Path("templates/review/lib/selftest.sh")
+            source = (a / script).read_text()
+            prefix = source.split("# suite: tools\n")[0] + "# suite: tools\n"
+            finish = "# suite: finish\n" + source.split("# suite: finish\n")[1]
+            first = 'holds "folder" test -d "$WORK"\n'
+            extra = 'mkdir "$WORK/added"\nholds "added" test -d "$WORK/added"\n'
+            for guard in ('[[ -d "$WORK/added" || -d "$WORK" ]] || exit 1\n',
+                          'python3 -c \'import os; assert os.path.isdir("added") or os.path.isdir(".")\'\n'):
+                with self.subTest(guard=guard):
+                    (a / script).write_text(prefix + first + guard + finish)
+                    (b / script).write_text(prefix + first + extra + guard + finish)
+                    self.assertFalse(gate.verified_revision(a, b, ways["load"], ways["check_workers"],
+                                     requested=lambda key: key == "tools", require_replay=True))
+
+    def test_revised_command_still_checks_the_actual_exit_and_output(self):
+        import integration_gate as gate
+        import shutil
+        with tempfile.TemporaryDirectory() as d:
+            a, b = Path(d) / "base", Path(d) / "candidate"
+            shutil.copytree(CHECK.parents[1], a, symlinks=True,
+                            ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            shutil.copytree(a, b, symlinks=True)
+            script = Path("templates/review/lib/selftest.sh")
+            source = (a / script).read_text()
+            prefix = source.split("# suite: tools\n")[0] + "# suite: tools\n"
+            finish = "# suite: finish\n" + source.split("# suite: finish\n")[1]
+            for root in (a, b):
+                (root / script.parent / "render.sh").write_text(
+                    'case "$1" in old|new) echo ready ;; bad) echo error ;; *) echo ready; exit 4 ;; esac\n')
+            body = ('holds "work" test -d "$WORK"\n'
+                    'bash "$LIB_DIR/render.sh" old >"$WORK/log"\n'
+                    'check "output" 0 "ready" "$?" "$WORK/log"\n'
+                    'holds "result" test -s "$WORK/log"\n')
+            (a / script).write_text(prefix + body + finish)
+            def valid(candidate):
+                (b / script).write_text(prefix + candidate + finish)
+                return gate.verified_revision(a, b, ways["load"], ways["check_workers"],
+                                              requested=lambda key: key == "tools", require_replay=True)
+            self.assertTrue(valid(body.replace(" old ", " new ")))
+            for value in ("bad", "failed", "new && true", "new; true"):
+                self.assertFalse(valid(body.replace(" old ", " " + value + " ")), value)
+            self.assertFalse(valid(body.replace(" old ", " new ").replace('"$?"', '"0"')))
+            (b / script.parent / "render.sh").write_text('test "$1" = new && echo ready\n')
+            self.assertFalse(valid(body.replace(" old ", " new ")))
+
+    def test_embedded_revision_preserves_silent_checks_in_setup(self):
+        import integration_gate as gate
+        def block(code):
+            return "python3 - <<'END' || exit 1\nvalue = 2\n" + code + "assert value == 2\nEND\n"
+        for check in ("if value != 2: raise AssertionError()\n",
+                      "if value != 2: sys.exit(1)\n", "verify(value)\n",
+                      "check = compare(value)\n", "assertions.validate(value)\n"):
+            with self.subTest(check=check):
+                self.assertIsNone(gate.embedded_revision(block(check), block("")))
+                self.assertIsNone(gate.embedded_revision(block(check), block("if False: " + check)))
+        self.assertIsNone(gate.embedded_revision(block("verify(value)\n"),
+                                                  block("verify = lambda _: None\nverify(value)\n")))
+
+    def test_setup_cannot_disable_a_non_assert_check(self):
+        import integration_gate as gate
+        def block(expr, extra=""):
+            return ("python3 - <<'END' || exit 1\nassert ready\n" + extra +
+                    "value = " + expr + "\nif value == 2: verify(value)\nEND\n")
+        for value in ("int('3')", "__import__('sys').exit(0)", "(verify := lambda _: None)",
+                      "3", "sum([0, 3])"):
+            with self.subTest(value=value):
+                self.assertIsNone(gate.embedded_revision(block("2"), block(value)))
+        for setup in ("assert (verify := lambda _: None)\n", "assert sys.exit(0)\n",
+                      "def helper(x=sys.exit(0)): pass\n"):
+            with self.subTest(setup=setup):
+                self.assertIsNone(gate.embedded_revision(block("2"), block("2", setup)))
+
+    def test_replay_preserves_progress_and_requires_embedded_checks(self):
+        import shutil
+        import integration_gate as gate
+        with tempfile.TemporaryDirectory() as d:
+            base, tip = Path(d) / "base", Path(d) / "candidate"
+            shutil.copytree(CHECK.parents[1], base, symlinks=True,
+                            ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            shutil.copytree(base, tip, symlinks=True)
+            script = Path("templates/review/lib/selftest.sh")
+            source = (base / script).read_text()
+            prefix = source.split("# suite: tools\n")[0] + "# suite: tools\n"
+            finish = "# suite: finish\n" + source.split("# suite: finish\n")[1]
+            visible = 'holds "folder" test -d "$WORK"\n'
+            before = "printf 'ready\\n' >\"$WORK/value\"\n"
+            nested = ("python3 - \"$WORK/value\" <<'END' || exit 1\nimport sys\nfrom pathlib import Path\n"
+                      "if Path(sys.argv[1]).read_text().strip() == 'ready':\n"
+                      "    assert Path(sys.argv[1]).is_file()\nEND\n")
+            def write(root, text):
+                (root / script).write_text(prefix + text + visible + finish)
+            write(base, before + nested)
+            write(tip, before.replace("ready", "skipped") + nested)
+            with self.subTest("conditional"):
+                self.assertFalse(gate.verified_revision(base, tip, ways["load"], ways["check_workers"],
+                                                        requested=lambda k: k == "tools", require_replay=True))
+            with self.subTest("still executed"):
+                write(tip, before.replace("ready", "  ready  ") + nested)
+                self.assertTrue(gate.verified_revision(base, tip, ways["load"], ways["check_workers"],
+                                                       requested=lambda k: k == "tools", require_replay=True))
+            write(base, "")
+            write(tip, 'holds "library" test -d "$LIB_DIR"\n')
+            drive = runpy.run_path(str(base / "tools/whole-way.py"))["gate"]
+            progress, cache = Path(d) / "progress", Path(d) / "cache"
+            progress.mkdir()
+            cache.mkdir()
+            runs, controls, probes = [], [], []
+            def scenarios(tree, only, mode, checkpoint, saved):
+                runs.append((checkpoint, saved))
+                return []
+            def controls_seen(_, phase, *args):
+                controls.append(phase)
+                return set()
+            def faults(tree, batch, *args):
+                probes.append(Path(tree))
+                return []
+            with patch.dict(drive.__globals__, try_all=scenarios, failed_controls=controls_seen,
+                            prove=faults, lost_cases=lambda *_: ["multiline shell source"]):
+                self.assertEqual(drive(str(tip), "revise tools — add library observation", progress, cache), [])
+                self.assertCountEqual(probes, [base, tip])
+                staged = progress / "base-faults"
+                staged.replace(cache / staged.read_text())
+                probes.clear()
+                self.assertEqual(drive(str(tip), "revise tools — add library observation", progress, cache), [])
+            self.assertEqual(len(runs), 2)
+            inputs = ways["snapshot_key"]([base, tip])
+            for checkpoint, history in runs:
+                self.assertEqual(history, cache / "retries" / inputs)
+                self.assertEqual(checkpoint, progress / inputs)
+            self.assertNotIn("candidate checker", controls)
+            self.assertEqual(probes, [tip])
+
+    def test_unclassified_changes_run_full_groups_without_credit_for_missing_checks(self):
+        import integration_gate as gate
+        import shutil
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            base, tip = Path(d) / "base", Path(d) / "candidate"
+            shutil.copytree(CHECK.parents[1], base, symlinks=True,
+                            ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            shutil.copytree(base, tip, symlinks=True)
+            script = Path("templates/review/lib/selftest.sh")
+            source = (base / script).read_text()
+            prefix = source.split("# suite: tools\n")[0] + "# suite: tools\n"
+            finish = "# suite: finish\n" + source.split("# suite: finish\n")[1]
+            first = 'holds "folder" test -d "$WORK"\n'
+            last = 'holds "library" test -d "$LIB_DIR"\n'
+            left = 'mkdir "$WORK/one"\nholds "first" test -d "$WORK/one"\n'
+            right = 'touch "$WORK/two"\nholds "second" test -f "$WORK/two"\n'
+            def compare(old, new):
+                for root, text in ((base, old), (tip, new)):
+                    (root / script).write_text(prefix + text + finish)
+                paired = set()
+                with patch.object(gate, "record_assertions", wraps=gate.record_assertions) as ran:
+                    result = gate.verified_revision(base, tip, ways["load"], ways["check_workers"],
+                                                    requested=lambda key: key == "tools",
+                                                    require_replay=True, paired=paired)
+                return result, paired, ran.call_count
+            new = left + first + right + last
+            self.assertEqual(compare(first + last, new), (True, {"tools"}, 3))
+            continued = 'holds "continued" \\\n  test -d "$WORK"\n'
+            self.assertEqual(compare(first + last, first + continued + last),
+                             (True, {"tools"}, 3))
+            self.assertFalse(compare(first + last, first + last + continued + "false\n")[0])
+            self.assertFalse(compare(first + last, first + "false && " + continued + last)[0])
+            # A fixture can change while unrelated observations are added far apart.
+            write = "printf 'ready\\n' >\"$WORK/value\"\n"
+            more = write.replace("ready", "ready now")
+            final = 'says "value" "ready" "$WORK/value"\n'
+            before = write + first + final + last
+            after = more + left + first + right + final + last
+            self.assertEqual(compare(before, after), (True, {"tools"}, 3))
+            self.assertFalse(compare(before, after.replace(final, ""))[0])
+            self.assertFalse(compare(before, after.replace("ready now", "no"))[0])
+            self.assertFalse(compare(before, after.replace(final, "false && " + final))[0])
+            for broken in (new.replace(first, ""), new.replace(first, "false && " + first),
+                           new.replace("test -d", "test -f"), new.replace("touch ", "false && touch "),
+                           new.replace('holds "second"', 'false && holds "second"')):
+                with self.subTest(broken=broken):
+                    self.assertFalse(compare(first + last, broken)[0])
+            self.assertFalse(compare(first + "exit 1\n" + last, new)[0])
+
+    def test_full_revision_runs_both_programs_and_refuses_silent_loss(self):
+        import integration_gate as gate
+        import shutil
+        with tempfile.TemporaryDirectory() as d:
+            a, b = Path(d) / "base", Path(d) / "candidate"
+            shutil.copytree(CHECK.parents[1], a, symlinks=True,
+                            ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            shutil.copytree(a, b, symlinks=True)
+            script = Path("templates/review/lib/selftest.sh")
+            source = (a / script).read_text()
+            prefix = source.split("# suite: tools\n")[0] + "# suite: tools\n"
+            finish = "# suite: finish\n" + source.split("# suite: finish\n")[1]
+            old = ("python3 - <<'END' || exit 1\nvalue = 2\nassert value == 2\nEND\n"
+                   'holds "folder" test -d "$WORK"\n')
+            new = old.replace("value = 2", "values = [1, 1]\nvalue = sum(values)")
+            paired = set()
+            def verify(left, right):
+                (a / script).write_text(prefix + left + finish)
+                (b / script).write_text(prefix + right + finish)
+                return gate.verified_revision(a, b, ways["load"], ways["check_workers"],
+                                              requested=lambda key: key == "tools", require_replay=True,
+                                              paired=paired)
+            self.assertTrue(verify(old, new))
+            self.assertEqual(paired, {"tools"})
+            for broken in (new.replace("assert value == 2", "pass"),
+                           new.replace("assert value", "if False: assert value"),
+                           new.replace("assert value == 2", "assert True"),
+                           new.replace("1, 1", "1, 2"), new.replace("holds", "false && holds")):
+                with self.subTest(broken=broken):
+                    self.assertFalse(verify(old, broken))
+            callback = old.replace("value = 2", "def run(fn=None):\n    if fn: fn()\nvalue = 2")
+            callback = callback.replace("\nEND", "\nrun()\nint('2')\nEND")
+            stopped = callback.replace("\nrun()", "\ndef stop(): raise SystemExit(0)\nrun(stop)")
+            self.assertFalse(verify(callback, stopped))
+            self.assertFalse(verify(old.replace("value = 2", "value = 3"), new))
+
+    def test_append_command_requires_existing_and_new_checks(self):
+        import integration_gate as gate
+        old = 'holds "existing" test -d "$WORK"\n'
+        command = 'bash -c \'echo new; exit 7\' >"$WORK/new"\n'
+        check = 'check "new result" 7 "new" "$?" "$WORK/new"\n'
+        extra = command + check
+        with tempfile.TemporaryDirectory() as d:
+            a, b = Path(d) / "base", Path(d) / "candidate"
+            import shutil
+            shutil.copytree(CHECK.parents[1], a, symlinks=True,
+                            ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            shutil.copytree(a, b, symlinks=True)
+            script = Path("templates/review/lib/selftest.sh")
+            source = (a / script).read_text()
+            prefix = source.split("# suite: tools\n")[0] + "# suite: tools\n"
+            finish = "# suite: finish\n" + source.split("# suite: finish\n")[1]
+            (a / script).write_text(prefix + old + finish)
+
+            def valid(program):
+                (b / script).write_text(prefix + program + finish)
+                return gate.verified_revision(a, b, ways["load"], ways["check_workers"],
+                                              requested=lambda key: key == "tools", require_replay=True)
+
+            def executions():
+                with patch.object(gate.subprocess, "run", wraps=gate.subprocess.run) as called:
+                    self.assertTrue(valid(old + extra))
+                return sum("run-group" in str(call.args[0]) for call in called.call_args_list)
+
+            self.assertEqual(executions(), 2)
+            helper = b / "templates/review/lib/common.sh"
+            original = helper.read_bytes()
+            helper.write_bytes(original + b"\n# changed installed input\n")
+            self.assertEqual(executions(), 3)
+            helper.write_bytes(original)
+            mode = helper.stat().st_mode
+            helper.chmod(mode ^ 0o020)
+            self.assertEqual(executions(), 3)
+            helper.chmod(mode)
+            for hidden in ('false && land "missing"', 'if false; then reviewer_ran "missed"; fi',
+                           'false && future_wrapper "skipped"', 'if false; then\n  future_case\nfi'):
+                with self.subTest(hidden=hidden):
+                    self.assertFalse(valid(old + extra + hidden + "\n"))
+            for skipped in ('false && holds "missing" true', 'if false; then holds "missing" true; fi'):
+                with self.subTest(skipped=skipped):
+                    self.assertFalse(valid(old + extra + skipped + "\n"))
+            for broken in (old + extra.replace("exit 7", "exit 6"),
+                           old + "if false; then\n" + extra + "fi\n", old + command, extra):
+                self.assertFalse(valid(broken), broken)
+
+    def test_changed_message_needs_both_cross_failures(self):
+        import shutil
+        import integration_gate as gate
+        with tempfile.TemporaryDirectory() as d:
+            a, b = (Path(d) / 'a', Path(d) / 'b')
+            shutil.copytree(CHECK.parents[1], a, symlinks=True, ignore=shutil.ignore_patterns('.git', '__pycache__'))
+            shutil.copytree(a, b, symlinks=True)
+            script = Path('templates/review/lib/selftest.sh')
+            source = (a / script).read_text()
+            prefix = source.split('# suite: tools\n')[0] + '# suite: tools\n'
+            finish = '# suite: finish\n' + source.split('# suite: finish\n')[1]
+
+            def make(root, body):
+                (root / script).write_text(prefix + body + finish)
+            old = ('bash "$LIB_DIR/label.sh" >"$WORK/value"\n'
+                   'says "value exists" "pending" "$WORK/value"\n'
+                   'holds "second check" test -s "$WORK/value"\n')
+            new = old.replace('"pending"', '"finished"')
+            for root, value, body in ((a, "pending", old), (b, "finished", new)):
+                make(root, body)
+                (root / script.parent / "label.sh").write_text("echo " + value + "\n")
+
+            def valid():
+                return gate.verified_revision(a, b, ways["load"], ways["check_workers"],
+                    requested=lambda key: key == "tools", require_replay=True)
+
+            self.assertTrue(valid())
+            for broken in (new.replace("holds ", "true "), new.replace("finished", "pen"),
+                           new.replace("finished", "pending"), new.replace("test -s", "test -d")):
+                make(b, broken)
+                self.assertFalse(valid(), broken)
+            make(b, new)
+            (b / script.parent / "label.sh").write_text("echo pending finished\n")
+            self.assertFalse(valid(), "the old check must catch the changed behaviour")
+
+            # Both the message and the exit code must match the actual command.
+            for root, message in ((a, "pending"), (b, "finished")):
+                (root / script.parent / "label.sh").write_text("echo " + message + "\nexit 3\n")
+                body = old.splitlines()[0] + '\ncheck "label" 3 "' + message + '" "$?" "$WORK/value"\n'
+                make(root, body)
+            self.assertTrue(valid())
+            make(b, body.replace(' 3 ', ' 0 '))
+            self.assertFalse(valid())
+
+            # A deliberate change in exit status needs both versions of
+            # the command, and both tests must reject the opposite version.
+            command = b / script.parent / "label.sh"
+            command.write_text("echo pending\nexit 0\n")
+            changed = body.replace("finished", "pending").replace(" 3 ", " 0 ")
+            make(b, changed)
+            self.assertTrue(valid())
+            command.write_text("echo pending\nexit 4\n")
+            self.assertFalse(valid())
+            command.write_text("echo pending\nexit 0\n")
+            make(b, changed.replace('"$?"', '0'))
+            self.assertFalse(valid())
+            make(b, changed.replace('check "label"', 'true "label"'))
+            self.assertFalse(valid())
+
+    def test_terminal_fixture_keeps_every_check_in_a_real_group(self):
+        import integration_gate as gate
+        script = CHECK.parents[1] / "templates/review/lib/selftest.sh"
+        setup = script.read_text().split("# suite: setup\n")[1].split("# suite: update\n")[0]
+        revised = setup.replace("printf 'LANDING = merge", "printf 'LANDING  = merge")
+        self.assertNotEqual(setup, revised)
+        self.assertEqual(gate.revised_groups({"setup": setup}, {"setup": revised}),
+                         {"setup": ["a LANDING line that only looks like one is named"]})
+        for rejected in (revised.replace("setup_check ", "other_check "),
+                         revised.replace("LANDING  =", "$(true)"),
+                         revised.replace("LANDING  =", "x' && false #"),
+                         revised.replace("is not LANDING=<level>", "is not"),
+                         revised.replace("land.conf", "elsewhere"),
+                         revised + "echo ok\n", revised.split("printf 'LANDING  =")[0]):
+            self.assertFalse(gate.revised_groups({"setup": setup}, {"setup": rejected}))
+
+    def test_terminal_fixture_is_independent_of_helper_and_path_names(self):
+        import integration_gate as gate
+        old = ("prepare\nprintf 'SCALE=2\\n' >\"$project/options\"\n"
+               'size_check "scale recognized" 0 "valid" "$project"\n')
+        new = old.replace("SCALE=2", "SCALE=3")
+        self.assertEqual(gate.terminal_fixture(old, new), "scale recognized")
+        for suffix in ("\nexit 0", " && true", "\nother_check"):
+            self.assertIsNone(gate.terminal_fixture(old + suffix, new + suffix))
 
     def test_revised_fixture_cannot_bypass_another_condition(self):
         import integration_gate as gate
@@ -4810,7 +5299,14 @@ class MixedReaderPlan(unittest.TestCase):
                     faults = runpy.run_path(str(root / "tools/faults.py"))["FAULTS"]
                     self.assertTrue(faults)
                     self.assertEqual(calls[-1], (root, set(faults)))
-                    self.assertEqual(len(calls), 2 if name == "check_workers.py" else 1)
+                    self.assertEqual(len(calls), 1, name)
+                helper = root / "tools/check_workers.py"
+                with helper.open("a") as out:
+                    out.write("\ndef capacity(): return 1\n")
+                calls.clear()
+                self.assertFalse(gate(str(root)))
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(calls[-1], (root, set(faults)))
 
 
     def test_text_presence_does_not_hide_shell_content(self):

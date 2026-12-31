@@ -507,7 +507,7 @@ def checkout_stamp(root):
     return files
 
 
-def retry_history(folder, execution, inputs, pull_number):
+def retry_history(folder, execution, inputs, pull_number, change_root=None):
     """Order failing checks first across fixes. Never share completion records."""
     if pull_number:
         change = ["pull", pull_number]
@@ -532,11 +532,42 @@ def retry_history(folder, execution, inputs, pull_number):
         if previous != execution:
             if len(previous) == 64 and all(c in "0123456789abcdef" for c in previous):
                 pending = folder / (previous + ".partial") / "retries" / key
-                for marker in pending.glob("retry-*"):
-                    suffix = marker.name[6:]
-                    if len(suffix) == 64 and all(c in "0123456789abcdef" for c in suffix) and marker.is_file():
-                        history.mkdir(parents=True, exist_ok=True)
-                        (history / marker.name).touch()
+                # Standalone checks qualify even an explicit shared history by the
+                # actual inputs. Only the same task may carry hints to a new pair.
+                def markers(path):
+                    return [p.name for p in path.glob("retry-*")
+                            if re.fullmatch(r"retry-[0-9a-f]{64}", p.name)
+                            and not p.is_symlink() and p.is_file()]
+
+                def snapshots(path):
+                    return [p for p in path.glob("*") if re.fullmatch("[0-9a-f]{64}", p.name)
+                            and not p.is_symlink() and p.is_dir()]
+
+                if any(p.is_symlink() for root in (history, pending)
+                       for p in (root, root.parent, root.parent.parent)):
+                    return history
+                scopes = snapshots(pending)
+                target = history
+                names = markers(pending) if not scopes else []
+                if len(scopes) == 1 and change_root is not None:
+                    names = markers(scopes[0])
+                    if names:
+                        import runpy
+                        key_of = runpy.run_path(str(ROOT / "tools/whole-way.py"))["snapshot_key"]
+                        target = history / key_of([ROOT, change_root])
+                # A return to a previous revision must replace, not combine,
+                # the priorities from two visits. Leave completion records alone.
+                if target.is_symlink():
+                    return history
+                for scope in [history, *snapshots(history)]:
+                    for name in markers(scope):
+                        if scope != target or name not in names:
+                            (scope / name).unlink(missing_ok=True)
+                if names:
+                    target.mkdir(parents=True, exist_ok=True)
+                    for name in names:
+                        if not os.path.lexists(target / name):
+                            (target / name).touch(exist_ok=False)
             with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out:
                 out.write(execution.encode())
             os.replace(out.name, latest)
@@ -592,7 +623,7 @@ def gate(head, result, expected=None, pull_number=None):
             # Scope reusable fault results to the same runtime as the full gate.
             runtime = hashlib.sha256(json.dumps([inputs[0], *inputs[4:]]).encode()).hexdigest()
             cache = folder / ("faults-" + runtime)
-            history = retry_history(folder, execution, inputs, pull_number)
+            history = retry_history(folder, execution, inputs, pull_number, change)
             receipts = [(progress / "base-faults", ""), (progress / "candidate-faults", ""),
                         (progress / "verified-inputs", "inputs-")]
             for staged, _ in receipts:
