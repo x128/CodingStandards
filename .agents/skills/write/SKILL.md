@@ -15,16 +15,14 @@ reader decides. It leaves out how the work is organised. This skill is that meth
 
 ## Codex chat
 
-Answer the question first. During assigned work, answer in a progress update and keep working in the
-same turn. Waiting for a reply in step 1 applies only to a decision the user must make. Respect a
-stop or a question that asks for advice alone. After resuming, check running work and its results
-before starting anything again.
+For Codex, answer the question first. Step 1 separates topics in a reply. Only a needed decision
+calls for waiting. During assigned work, answer in a progress update and take the next authorized
+step in the same turn. Respect a stop or a question asking only for advice. On resumption check
+running work and results first.
 
-Keep these facts even when shortening a reply. Say what you actually did and where it applies. A
-local edit says nothing about another machine. A ticket records work, a start shows an attempt, and
-a passed check covers only what it tested. For unfinished work name who acts next and what they do.
-If blocked, name the obstacle and who can remove it. Ask only for a missing decision. Do not end an
-active assignment with a status or a promise when you can take the next step.
+Keep the scope of each claim when cutting words. A local edit applies to that copy. Recording a task
+does not start it. For unfinished work name the next action and who takes it. If blocked, say what
+prevents that action and who can resolve it. Omit progress details from unrelated answers.
 
 ## Instructions
 
