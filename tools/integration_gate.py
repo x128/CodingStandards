@@ -208,7 +208,11 @@ def record_assertions(program):
                 "${SITE_LOG%/*}"/work/*) ;;
                 /*|*[!a-zA-Z0-9_./-]*) return 0 ;;
             esac;
-            [[ "/$file/" != */../* && -f "$file" && ! -L "$file" ]] || return 0;
+            [[ -f "$file" && ! -L "$file" ]] || return 0;
+            local folder=.;
+            case "$file" in */*) folder="${file%/*}" ;; esac;
+            folder="$(cd -P -- "$folder" && pwd -P)" || exit 1;
+            case "$folder/" in "${SITE_LOG%/*}"/copy/*|"${SITE_LOG%/*}"/work/*) ;; *) return 0 ;; esac;
             builtin printf "%s\0" "$file" "$PWD" "$(<"$file")" >>"$SITE_LOG.sources" || exit 1;
         };
     """
@@ -227,7 +231,7 @@ def record_assertions(program):
     source = " ".join(line.strip() for line in (snapshot + observer).splitlines()) + " " + program.read_text()
     helper = r'^(holds|check|says|never_says|record_holds|run_records)\(\) \{$'
     def record(match):
-        return match[0] + r""" builtin printf '%s\0' "${FUNCNAME[0]}" "${BASH_SOURCE[1]}" "${BASH_LINENO[0]}" "$#" "$@" >>"$ASSERTION_LOG" || exit 1"""
+        return match[0] + r""" builtin printf '%s\0' "${FUNCNAME[0]}" "${BASH_SOURCE[1]}" "${BASH_LINENO[0]}" "${BASH_LINENO[${#BASH_LINENO[@]}-2]}" "$#" "$@" >>"$ASSERTION_LOG" || exit 1"""
     program.write_text(re.sub(helper, record, source, flags=re.M))
     return source.split("\n")
 
@@ -245,7 +249,7 @@ def source_locations(target, program):
             raise ValueError("incomplete source snapshot")
         for raw, cwd, body in zip(fields[::3], fields[1::3], fields[2::3]):
             path = Path(os.fsdecode(raw))
-            origin = (Path(os.fsdecode(cwd)) / path).relative_to(target)
+            origin = (Path(os.fsdecode(cwd)) / path).resolve().relative_to(target)
             if len(origin.parts) < 2 or origin.parts[0] not in ("copy", "work"):
                 raise ValueError("unverified source root")
             name = (str(origin.relative_to("copy")) if origin.parts[0] == "copy"
@@ -260,9 +264,18 @@ def source_locations(target, program):
     def locate(source, raw):
         number = int(raw)
         path = Path(os.fsdecode(source))
-        name = snapshotted[path] if path in snapshotted else str(path.relative_to(worker))
+        if path in snapshotted:
+            name = snapshotted[path]
+        elif path == worker / "run-group":
+            name = "run-group"
+        else:
+            if not path.is_absolute():
+                raise ValueError("unresolved relative shell source")
+            name = str(path.resolve().relative_to(worker))
+            if name == "run-group":
+                raise ValueError("ambiguous driver alias")
         if name not in sources:
-            if ".." in path.parts or path.resolve() != path or not path.is_file():
+            if not path.is_file():
                 raise ValueError("unverified shell source")
             sources[name] = path.read_text().splitlines()
         lines = sources[name]
@@ -303,7 +316,7 @@ def executed_sites(log, program, original, added):
     return [(mapping.get(n, n), cmd) for n, cmd in events if n in mapping or isinstance(n, tuple)]
 
 
-def operations(trace, program, target, added, names, *, exits=None):
+def operations(trace, program, target, added, names, *, exits=None, callers=None):
     # Compare only within this ephemeral pair. Never store arguments in a receipt.
     locate = source_locations(target, program)
     entries = trace.read_bytes().split(b"\0")
@@ -320,11 +333,16 @@ def operations(trace, program, target, added, names, *, exits=None):
     calls, exercised = [], []
     while helper := take():
         number, line = locate(take(), take())
+        driver = int(take())
+        if not 1 <= driver <= len(program):
+            raise ValueError("invalid driver caller")
         count = int(take())
         if count < 0:
             raise ValueError("invalid argument count")
         args = [take().replace(os.fsencode(target), b"<worker>") for _ in range(count)]
         if isinstance(number, tuple):
+            if callers is not None:
+                callers.add(driver)
             calls.append((helper, number, line, args))
             continue
         if helper in {b"check", b"says", b"never_says"} and args and args[0].decode() in names:
@@ -930,11 +948,14 @@ def mark_embedded(worker, plan, candidate):
 def check_full_replay(original, program, trace, target, output):
     """Check individual observation sites after replay, never by label alone."""
     from difflib import SequenceMatcher
-    active = {number for _, number, _, _ in operations(trace, program, target, False, [])
-              if isinstance(number, int)}
-    if not active or any(line.startswith("FAIL  ") for line in output.splitlines()):
+    # A library call can mark the last observation, but cannot prove a
+    # changed assertion at the same line in the driver.
+    callers = set()
+    calls = operations(trace, program, target, False, [], callers=callers)
+    active = {number for _, number, _, _ in calls if isinstance(number, int)}
+    if not calls or any(line.startswith("FAIL  ") for line in output.splitlines()):
         raise ValueError("no complete record of checks")
-    last = max(active)
+    last = max(active | callers)
     while last < len(program) and program[last - 1].endswith("\\"):
         last += 1
     # Require evidence for each changed shell assertion, including new ones

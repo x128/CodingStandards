@@ -55,7 +55,8 @@ class SourcedAssertions(unittest.TestCase):
             lib = program.parent / "lib"
             lib.mkdir(parents=True)
             program.write_text('set -uo pipefail\nholds() {\n :\n}\n'
-                               'cd lib && . ./shared.sh && cd .. && run\n')
+                               'cd lib/sub && . ../shared.sh && cd ../.. && run\n')
+            (lib / "sub").mkdir()
             (lib / "shared.sh").write_text('run() { holds from_copy; }\n')
             sites, trace = root / "sites", root / "assertions"
             lines = gate.record_assertions(program)
@@ -63,6 +64,9 @@ class SourcedAssertions(unittest.TestCase):
             subprocess.run(["bash", program], cwd=program.parent, env=env, check=True)
             self.assertIn(("lib/shared.sh", b"holds from_copy"), gate.replay_commands(sites, lines))
             self.assertEqual(gate.operations(trace, lines, root, False, [])[0][3], [b"from_copy"])
+            gate.check_full_replay(lines, lines, trace, root, "ok    from_copy")
+            with self.assertRaises(ValueError):
+                gate.check_full_replay(lines, lines + ["false"], trace, root, "ok    from_copy")
 
     def test_relative_source_removed_by_project_retains_its_events(self):
         import integration_gate as gate
@@ -115,7 +119,7 @@ class SourcedAssertions(unittest.TestCase):
                 sites.write_bytes(b"\0".join([os.fsencode(source), str(number).encode(), b":", b""]))
                 with self.assertRaises(ValueError):
                     gate.executed_sites(sites, [":"], [":"], False)
-            sites.write_bytes(b"\0".join([b"holds", os.fsencode(program), b"1", b"2", b""]))
+            sites.write_bytes(b"\0".join([b"holds", os.fsencode(program), b"1", b"1", b"2", b""]))
             with self.assertRaises(ValueError):
                 gate.operations(sites, [":"], root, False, [])
             sites.write_bytes(b"missing terminator")
