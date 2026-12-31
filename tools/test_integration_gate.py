@@ -133,8 +133,14 @@ class SourcedAssertions(unittest.TestCase):
 
     def test_missing_or_ambiguous_source_cannot_borrow_the_other_file(self):
         import integration_gate as gate
-        for other in ("function run { holds check; }", "run()\n{ holds check; }", None):
-            with self.subTest(other=other), tempfile.TemporaryDirectory() as folder:
+        for other, load in (
+                ("function run { holds check; }", '. "$f"'),
+                ("run()\n{ holds check; }", '. "$f"'),
+                (None, '. "$f"'),
+                (None, 'builtin . ./lib.sh'),
+                (None, 'builtin source ./lib.sh'),
+                (None, '. ./"lib.sh"\n. ./empty.sh')):
+            with self.subTest(other=other, load=load), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder).resolve()
                 program = root / "copy/run-group"
                 for name in ("left", "right"):
@@ -142,9 +148,10 @@ class SourcedAssertions(unittest.TestCase):
                     lib.mkdir(parents=True)
                     body = other if name == "right" and other else "run() { holds check; }"
                     (lib / "lib.sh").write_text(body + "\n")
+                (program.parent / "right/empty.sh").write_text("# empty\n")
                 cleanup = "" if other else "rm ../left/lib.sh\n"
                 program.write_text('set -uo pipefail\nholds() {\n :\n}\n'
-                                   'f=./lib.sh\ncd left && . "$f"\ncd ../right && . "$f"\n'
+                                   'f=./lib.sh\ncd left && . "$f"\ncd ../right && ' + load + '\n'
                                    + cleanup + 'run\n')
                 sites, trace = root / "sites", root / "assertions"
                 lines = gate.record_assertions(program)

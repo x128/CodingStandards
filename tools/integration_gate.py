@@ -204,7 +204,8 @@ def record_assertions(program):
     # Never evaluate shell text. Unknown forms invalidate evidence, not the run.
     snapshot = r"""
         _record_shell_source() {
-            local _src_word="$1" _src_path="" _src_name _src_dir=. _src_tail;
+            local _src_word="${1#builtin }" _src_path="" _src_name _src_dir=. _src_tail;
+            _src_word="${_src_word#* }";
             case "$_src_word" in
                 \"*) _src_tail="${_src_word#?}";
                      _src_word="${_src_tail%%\"*}";
@@ -235,8 +236,8 @@ def record_assertions(program):
     observer = r"""
         set -T; trap 'case "${FUNCNAME[0]:-}" in
             holds|check|says|never_says|record_holds|run_records) ;;
-            *) case "$BASH_COMMAND" in ". "*|"source "*)
-                   _record_shell_source "${BASH_COMMAND#* }" || builtin printf "?" >>"$SITE_LOG.sources" ;; esac;
+            *) case "$BASH_COMMAND" in ". "*|"source "*|"builtin . "*|"builtin source "*)
+                   _record_shell_source "$BASH_COMMAND" || builtin printf "\0\0\0" >>"$SITE_LOG.sources" ;; esac;
                builtin printf "%s\0" "$BASH_SOURCE" "${FUNCNAME[0]:-}" "$LINENO" "$BASH_COMMAND" >>"$SITE_LOG" || exit 1 ;;
         esac' DEBUG;
     """
@@ -260,6 +261,8 @@ def source_locations(target, program):
         if fields[-1] or len(fields) % 3 != 1:
             raise ValueError("incomplete source snapshot")
         for raw, cwd, body in zip(fields[::3], fields[1::3], fields[2::3]):
+            if not raw:
+                raise ValueError("unresolved shell source")
             path = Path(os.fsdecode(raw))
             origin = (Path(os.fsdecode(cwd)) / path).resolve().relative_to(target)
             if len(origin.parts) < 2 or origin.parts[0] not in ("copy", "work"):
