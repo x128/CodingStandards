@@ -67,6 +67,26 @@ class SourcedAssertions(unittest.TestCase):
             self.assertIn((("work", "library.sh"), b"true"), gate.replay_commands(sites, lines))
             self.assertEqual(gate.operations(trace, lines, root, False, [])[0][3], [b"example"])
 
+    def test_variable_points_to_a_generated_library_removed_before_replay(self):
+        import integration_gate as gate
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            work = root / "work"
+            work.mkdir()
+            program = root / "copy/run-group"
+            program.parent.mkdir()
+            program.write_text('set -uo pipefail\nholds() {\n :\n}\n'
+                               'file="$PWD/my library.sh"\n. "$file"\nrun\nrm "$file"\n')
+            (work / "my library.sh").write_text("\n" * 50 + 'run() { holds generated; }\n')
+            sites, trace = root / "sites", root / "assertions"
+            lines = gate.record_assertions(program)
+            env = dict(os.environ, SITE_LOG=str(sites), ASSERTION_LOG=str(trace))
+            subprocess.run(["bash", program], cwd=work, env=env, check=True)
+            self.assertFalse((work / "my library.sh").exists())
+            self.assertIn((("work", "my library.sh"), b"holds generated"),
+                          gate.replay_commands(sites, lines))
+            self.assertEqual(gate.operations(trace, lines, root, False, [])[0][3], [b"generated"])
+
     def test_bad_positions_and_incomplete_records_fail_closed(self):
         import integration_gate as gate
         with tempfile.TemporaryDirectory() as folder:
