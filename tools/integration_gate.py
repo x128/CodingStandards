@@ -323,7 +323,8 @@ def record_assertions(program):
                     case "$BASH_COMMAND" in *" "*)
                         _assigned_path "$BASH_COMMAND" ||
                             builtin printf "%s\0" "$BASH_COMMAND" >>"$SITE_LOG.assignments" || exit 1 ;; esac ;;
-                command|builtin|*\\*|*\"*|*"'\''"*|*"\$"*)
+                ":"|"["|"[["|"(("*|"!") ;;
+                command|builtin|*[!a-zA-Z0-9_./+-]*)
                     _record_dispatch "$BASH_COMMAND" "$@" || builtin printf "\0\0\0" >>"$SITE_LOG.sources" ;;
             esac ;;
         esac;
