@@ -11,6 +11,25 @@ import unittest
 
 
 class SourcedAssertions(unittest.TestCase):
+    def test_concurrent_filters_keep_each_call_and_the_producer_order(self):
+        import integration_gate as gate
+        assignment = b'out="$(produce | sort -u | cut -f2)"'
+        sort, cut = b"sort -u", b"cut -f2"
+        def replay(sequence, expression=assignment):
+            events = [(1, expression)] + [(site, cmd) for site, _, cmd in sequence]
+            positions = [(1, 0)] + [(site, depth) for site, depth, _ in sequence]
+            return gate.concurrent_filters(events, positions)
+        first, second = (2, 2, b"first"), (2, 2, b"second")
+        a, b = (1, 1, sort), (1, 1, cut)
+        expected = replay([a, b, first, second])
+        self.assertEqual(replay([first, b, second, a]), expected)
+        for sequence in ([first, second, a], [second, first, a, b], [first, second, a, b, b],
+                         [first, second, a, (3, 1, cut)], [first, second, a, (1, 2, cut)],
+                         [first, second, (1, 0, sort), b]):
+            self.assertNotEqual(replay(sequence), expected)
+        quoted = b'''out="$(echo 'x | sort -u | cut -f2')"'''
+        self.assertNotEqual(replay([first, a], quoted), replay([a, first], quoted))
+
     def test_pipeline_start_keeps_every_read_and_the_producer_order(self):
         import integration_gate as gate
         pipeline = b'''items="$(set -o pipefail
@@ -328,7 +347,7 @@ class SourcedAssertions(unittest.TestCase):
             sites = root / "sites"
             for source, number in [(program, 0), (program, 2), (root / "other", 1),
                                    (root / "copy/missing", 1)]:
-                sites.write_bytes(b"\0".join([os.fsencode(source), b"", str(number).encode(), b":", b""]))
+                sites.write_bytes(b"\0".join([os.fsencode(source), b"", f"{number}:0".encode(), b":", b""]))
                 with self.assertRaises(ValueError):
                     gate.executed_sites(sites, [":"], [":"], False)
             sites.write_bytes(b"\0".join([b"holds", os.fsencode(program), b"", b"1", b"1", b"2", b""]))

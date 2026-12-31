@@ -309,7 +309,7 @@ def record_assertions(program):
         case "${FUNCNAME[0]:-}" in
             holds|check|says|never_says|record_holds|run_records) ;;
             *)
-               builtin printf "%s\0" "$BASH_SOURCE" "${FUNCNAME[0]:-}" "$LINENO" "$BASH_COMMAND" >>"$SITE_LOG" || exit 1 ;;
+               builtin printf "%s\0" "$BASH_SOURCE" "${FUNCNAME[0]:-}" "$LINENO:$BASH_SUBSHELL" "$BASH_COMMAND" >>"$SITE_LOG" || exit 1 ;;
         esac' DEBUG;
     """
     source = " ".join(line.strip() for line in (snapshot + observer).splitlines()) + " " + program.read_text()
@@ -416,13 +416,19 @@ def source_locations(target, program):
     return locate
 
 
-def executed_sites(log, program, original, added):
+def executed_sites(log, program, original, added, positions=None):
     entries = log.read_bytes().split(b"\0")
     if len(entries) < 5 or len(entries) % 4 != 1 or entries[-1]:
         raise ValueError("incomplete command trace")
     locate = source_locations(log.parent, program)
-    events = [(locate(source, function, n)[0], command)
-              for source, function, n, command in zip(*(entries[i::4] for i in range(4)))]
+    events = []
+    for source, function, raw, command in zip(*(entries[i::4] for i in range(4))):
+        n, _, depth = raw.partition(b":")
+        if not n.isdigit() or not depth.isdigit():
+            raise ValueError("invalid command position")
+        events.append((locate(source, function, n)[0], command))
+        if positions is not None:
+            positions.append(((source, function, n), int(depth)))
     if not added:
         active = {n for n, _ in events}
         if len(program) != len(original) or any(
@@ -954,9 +960,48 @@ def pipeline_starts(commands):
     return commands
 
 
+def concurrent_filters(events, positions):
+    """Keep the producer's order independent of when downstream filters started."""
+    for i, (_, expression) in enumerate(events):
+        outer = re.fullmatch(rb'\w+="\$\((.+)\)"', expression)
+        if not outer or b" | " not in expression:
+            continue
+        try:
+            words = command_words(outer[1].decode(), traced=True)
+        except ValueError:
+            continue
+        if "|" not in words or any(w in ("&&", "||", "&") for w in words):
+            continue
+        site, level = positions[i]
+        filters = []
+        j = i + 1
+        while j < len(events) and positions[j][1] > level:
+            cmd = events[j][1]
+            if (positions[j] == (site, level + 1)
+                    and re.fullmatch(rb"(?:sort|tr|cut)(?: [a-zA-Z0-9._-]+| '[^']*')+", cmd)
+                    and expression.count(b"| " + cmd) == 1):
+                args = command_words(cmd.decode(), traced=True)
+                if any(w == "|" and words[k+1:k+1+len(args)] == args and
+                       (k+1+len(args) == len(words) or words[k+1+len(args)] in ("|", ")"))
+                       for k, w in enumerate(words)):
+                    filters.append(j)
+            j += 1
+        if filters:
+            # Move only the observed filters of this exact invocation. Keep
+            # duplicates, nested calls and the command text (including pipes).
+            order = sorted(filters, key=lambda k: expression.index(b"| " + events[k][1]))
+            others = [k for k in range(i + 1, j) if k not in filters]
+            events[i+1:j] = [events[k] for k in order + others]
+            positions[i+1:j] = [positions[k] for k in order + others]
+    return events
+
+
 def replay_commands(sites, program, verified=None, replacements=(), renamed=None):
     """Match observed shell commands even when line numbers moved."""
-    events = executed_sites(sites, program, program, False)
+    positions = []
+    events = executed_sites(sites, program, program, False, positions)
+    if not renamed:
+        concurrent_filters(events, positions)
     def normalized(command):
         for marked, original_body in replacements:
             command = command.replace(marked, original_body)
