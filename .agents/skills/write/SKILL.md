@@ -13,17 +13,6 @@ A message is understood on the first reading when it answers the reader's questi
 happened in the order it happened, gives the reason for each thing done and ends with what the
 reader decides. It leaves out how the work is organised. This skill is that method, step by step.
 
-## Codex chat
-
-For Codex, answer the question first. Step 1 separates topics in a reply. Only a needed decision
-calls for waiting. During assigned work, answer in a progress update and take the next authorized
-step in the same turn. Respect a stop or a question asking only for advice. On resumption check
-running work and results first.
-
-Keep the scope of each claim when cutting words. A local edit applies to that copy. Recording a task
-does not start it. For unfinished work name the next action and who takes it. If blocked, say what
-prevents that action and who can resolve it. Omit progress details from unrelated answers.
-
 ## Instructions
 
 1. **One subject per message.** When there are several things to tell or ask, the message takes
