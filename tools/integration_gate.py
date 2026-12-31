@@ -226,6 +226,16 @@ def record_assertions(program):
                     _dispatch_name="${_dispatch_name#\{}";
                     _dispatch_name="${_dispatch_name%\}}";
                     case "$_dispatch_name" in
+                        *\[@\])
+                            _dispatch_name="${_dispatch_name%\[@\]}";
+                            case "$_dispatch_name" in
+                                ""|[0-9]*|*[!a-zA-Z0-9_]*) return 1 ;;
+                            esac;
+                            case "$(builtin declare -p "$_dispatch_name" 2>/dev/null)" in
+                                "declare -a "*) ;; *) return 1 ;;
+                            esac ;;
+                    esac;
+                    case "$_dispatch_name" in
                         ""|*[!a-zA-Z0-9_]*) return 1 ;;
                     esac;
                     set -- "${!_dispatch_name-}" ;;
@@ -234,6 +244,26 @@ def record_assertions(program):
             case "${1-}" in
                 ""|.|source|command|builtin|*[!a-zA-Z0-9_./+-]*) return 1 ;;
             esac;
+        };
+        _assigned_path() {
+            local _ap_rest="$1" _ap_word _ap_name _ap_value;
+            while [[ "$_ap_rest" == *" "* ]]; do
+                _ap_word="${_ap_rest%% *}";
+                [[ "$_ap_word" == *=* ]] || break;
+                _ap_name="${_ap_word%%=*}";
+                case "$_ap_name" in ""|[0-9]*|*[!a-zA-Z0-9_]*) return 1 ;; esac;
+                _ap_value="${_ap_word#*=}";
+                case "$_ap_value" in
+                    \"*\") _ap_value="${_ap_value#\"}"; _ap_value="${_ap_value%\"}" ;;
+                esac;
+                case "$_ap_value" in *[!a-zA-Z0-9_./+=\$\{\}-]*) return 1 ;; esac;
+                _ap_rest="${_ap_rest#* }";
+            done;
+            _ap_word="${_ap_rest%% *}";
+            case "$_ap_word" in "\"\$"*\" ) ;; *) return 1 ;; esac;
+            _ap_name="${_ap_word:2:${#_ap_word}-3}";
+            case "$_ap_name" in ""|[0-9]*|_ap_*|*[!a-zA-Z0-9_]*) return 1 ;; esac;
+            [[ "${!_ap_name-}" == */* ]];
         };
         _record_shell_source() {
             local _src_word="${1#builtin }" _src_path="" _src_name _src_dir=. _src_tail;
@@ -271,8 +301,9 @@ def record_assertions(program):
                 _record_shell_source "${BASH_COMMAND#command }" || builtin printf "\0\0\0" >>"$SITE_LOG.sources" ;;
             [a-zA-Z_]*=*" . "*|[a-zA-Z_]*=*" source "*|[a-zA-Z_]*=*" \"\$"*|[a-zA-Z_]*=*" \$"*)
                 case "${BASH_COMMAND%% *}" in *=*)
-                    builtin printf "%s\0" "$BASH_COMMAND" >>"$SITE_LOG.assignments" || exit 1 ;; esac ;;
-            command\ *|builtin\ *|"\"\$"*|"\$"*|\\*|\"*)
+                    _assigned_path "$BASH_COMMAND" ||
+                        builtin printf "%s\0" "$BASH_COMMAND" >>"$SITE_LOG.assignments" || exit 1 ;; esac ;;
+            command\ *|builtin\ *|"\"\$"*|"\$"*|\\*|\"*|"'\''"*)
                 _record_dispatch "$BASH_COMMAND" "$@" || builtin printf "\0\0\0" >>"$SITE_LOG.sources" ;;
         esac;
         case "${FUNCNAME[0]:-}" in
@@ -284,9 +315,20 @@ def record_assertions(program):
     source = " ".join(line.strip() for line in (snapshot + observer).splitlines()) + " " + program.read_text()
     helper = r'^(holds|check|says|never_says|record_holds|run_records)\(\) \{$'
     def record(match):
-        return match[0] + r""" builtin printf '%s\0' "${FUNCNAME[0]}" "${BASH_SOURCE[1]}" "${FUNCNAME[1]:-}" "${BASH_LINENO[0]}" "${BASH_LINENO[${#BASH_LINENO[@]}-2]}" "$#" "$@" >>"$ASSERTION_LOG" || exit 1"""
+        line = match[0] + r""" builtin printf '%s\0' "${FUNCNAME[0]}" "${BASH_SOURCE[1]}" "${FUNCNAME[1]:-}" "${BASH_LINENO[0]}" "${BASH_LINENO[${#BASH_LINENO[@]}-2]}" "$#" "$@" >>"$ASSERTION_LOG" || exit 1"""
+        if match[1] == "holds":
+            # Capture before the disposable checkout is moved or removed.
+            line += r"""; if [[ "${2-}" == remote_is && "${4-}" =~ ^[0-9a-f]{40}$ ]]; then (trap - DEBUG; git --no-replace-objects cat-file commit "$4" >"$ASSERTION_LOG.$4" 2>/dev/null) || :; fi"""
+        return line
     program.write_text(re.sub(helper, record, source, flags=re.M))
     return source.split("\n")
+
+
+# The DEBUG trap records commands inside a substitution separately. Only a
+# complete assignment without a trailing command can use this shortcut.
+# Leave nested substitutions and ambiguous shell syntax to the strict path.
+VALUE_ONLY = re.compile(
+    rb"""[A-Za-z_][A-Za-z0-9_]*="\$\((?:[^()'"`\\#<]|'[^']*'|"[^"()`\\]*")*\)""" + b'"')
 
 
 def source_locations(target, program):
@@ -301,9 +343,15 @@ def source_locations(target, program):
         if records[-1]:
             raise ValueError("incomplete assignment trace")
         for record in records[:-1]:
-            for word in command_words(record.decode()):
+            if VALUE_ONLY.fullmatch(record):
+                continue
+            for word in command_words(record.decode(), traced=True):
                 if re.match(r"^[A-Za-z_][A-Za-z0-9_]*\+?=", word):
                     continue
+                # A literal path suffix rules out a shell builtin, including
+                # calls such as PATH=... "$lib/standards-issue.sh".
+                if re.fullmatch(r"\$[a-zA-Z_][a-zA-Z0-9_]*/[a-zA-Z0-9_./+-]+", word):
+                    break
                 if word in (".", "source", "builtin", "command") or word.startswith("$"):
                     raise ValueError("unverified load after an assignment")
                 break
@@ -607,12 +655,30 @@ def preserved(before, after):
     return bool(before) and all(any(item == prior for item in remaining) for prior in before)
 
 
+def fixture_commit(trace, oid):
+    """Keep the entire commit except the per-process review directory name."""
+    if not re.fullmatch(rb"[0-9a-f]{40}", oid):
+        return oid
+    path = trace.with_name(trace.name + "." + oid.decode())
+    if not path.is_file() or path.is_symlink():
+        return oid
+    data = path.read_bytes()
+    if hashlib.sha1(b"commit %d\0" % len(data) + data).hexdigest().encode() != oid:
+        raise ValueError("invalid test commit evidence")
+    trailer = rb"(?m)^(Review-Runs: [1-9][0-9]*, last )[0-9]{8}T[0-9]{6}-[0-9]+$"
+    normalized, count = re.subn(trailer, rb"\1<run>", data)
+    return ("reviewed commit", normalized) if count == 1 else oid
+
+
 def revision_trace(program, trace, target, rows):
     calls = operations(trace, program, target, False, [])
     # Line numbers can move with fixture setup. Preserve the helper, the
     # actual source of each assertion and its expanded arguments instead.
     if not calls or not rows:
         raise ValueError("no observed assertions")
+    for helper, _, _, args in calls:
+        if helper == b"holds" and len(args) == 4 and args[1] == b"remote_is":
+            args[3] = fixture_commit(trace, args[3])
     return rows, [(helper, line, args) for helper, _, line, args in calls]
 
 
@@ -682,11 +748,14 @@ def inserted_observations(old, new):
     return tuple(names)
 
 
-def command_words(command):
+def command_words(command, *, traced=False):
     """Allow shell formatting changes in the DEBUG trace, including redirects."""
     import shlex
     lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
+    if traced:
+        # Bash already removed comments. A # in ${#array[@]} is part of the expansion.
+        lexer.commenters = ""
     return tuple(lexer)
 
 
@@ -1021,6 +1090,16 @@ def mark_embedded(worker, plan, candidate):
     return marks, replacements
 
 
+def opaque_operands(line):
+    """Distinguish interpreter input from branch creation and literal output."""
+    if " -c " not in line and "[[" not in line:
+        return False
+    # Consume only the known prefix. A second command still needs checking.
+    rest = re.sub(r"^\s*(?:git +switch +(?:-q +)?-c +(?=[A-Za-z0-9_])|"
+                  r"(?:else +)?echo +'[^']*'(?=\s|;|$))", "", line)
+    return "[[" in rest or " -c " in rest
+
+
 def check_full_replay(original, program, trace, target, output):
     """Check individual observation sites after replay, never by label alone."""
     from difflib import SequenceMatcher
@@ -1050,7 +1129,7 @@ def check_full_replay(original, program, trace, target, output):
                 raise ValueError("unobserved changed assertion")
         # A shell command event cannot prove which inner operands ran.
         # Reject ambiguous tail effects even if the group happened to pass.
-        if any("[[" in line or " -c " in line for line in original[end:]
+        if any(opaque_operands(line) for line in original[end:]
                if not line.startswith("echo passed ")):
             raise ValueError("unverified conditional after setup")
 
@@ -1170,6 +1249,9 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
                     (home / ".claude").mkdir(parents=True)
                     env = dict(groups.selftest_context.worker_environment(), TMPDIR=str(target),
                                HOME=str(home), CLAUDE_CONFIG_DIR=str(home / ".claude"), GIT_CONFIG_NOSYSTEM="1")
+                    # The same fixture built seconds apart must have the same Git identity.
+                    if replay:
+                        env.update(GIT_AUTHOR_DATE="1700000000 +0000", GIT_COMMITTER_DATE="1700000000 +0000")
                     # A replay can install the old program twice. Compare the
                     # actual disposable copies, including the script, before
                     # tracing. A changed expectation still needs both contrasts.
@@ -1245,21 +1327,28 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
                             or not completed_assertions(expected, run.stdout)):
                         failures.append(f"{version} {group}: group failed or assertions missing")
                         continue
+                    stage = "assertion arguments"
                     try:
                         if replay:
                             if group in insertions and version == "candidate":
+                                stage = "new commands"
                                 verify_insertion(program, trace, target, originals[group], insertions[group], run.stdout, sites)
                             if group in extended and version == "candidate":
+                                stage = "checks after changed setup"
                                 check_full_replay(originals[group], program, trace, target, run.stdout)
                             verified = None
                             if group in commands:
+                                stage = "revised command and its exit status"
                                 verified = verify_command(program, sites, trace, target, commands[group],
                                                           version == "candidate")
-                            seen = (*revision_trace(program, trace, target, rows),
-                                    replay_commands(sites, program, verified, replacements))
+                            stage = "assertion arguments"
+                            observations = revision_trace(program, trace, target, rows)
+                            stage = "executed commands and their source files"
+                            seen = (*observations, replay_commands(sites, program, verified, replacements))
                             original = observed.setdefault(group, seen)
-                            if not all(preserved(a, b) for a, b in zip(original, seen)):
-                                raise ValueError("a prior observation was lost or changed")
+                            for stage, a, b in zip(("output", "assertions", "commands"), original, seen):
+                                if not preserved(a, b):
+                                    raise ValueError("a prior observation was lost or changed")
                             continue
                         path = executed_sites(sites, program, originals[group], added)
                         terminal = terminal_fixture(previous[group], current[group])
@@ -1270,7 +1359,7 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
                             if len(checks) != 1 or len(checks[0]) != 5 or checks[0][1] != checks[0][3]:
                                 raise ValueError("unverified terminal check")
                     except (ValueError, StopIteration, IndexError):
-                        failures.append(f"{version} {group}: cannot verify assertion arguments")
+                        failures.append(f"{version} {group}: cannot verify {stage}")
                         continue
                     rows = [row for row in rows if row not in {"ok    " + name for name in expected}
                             and not any(row.startswith("ok    " + name + " (exit ") for name in expected)]

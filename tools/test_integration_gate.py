@@ -11,6 +11,36 @@ import unittest
 
 
 class SourcedAssertions(unittest.TestCase):
+    def test_literal_output_and_branch_creation_do_not_hide_later_conditions(self):
+        import integration_gate as gate
+        for prefix in ("git switch -c feature", "  git switch -q -c task/42",
+                       "else echo '[[]]'", "echo '[[ -f file ]]'"):
+            self.assertFalse(gate.opaque_operands(prefix))
+            for suffix in (" && python3 -c 'assert False'", "; [[ -f file ]]"):
+                self.assertTrue(gate.opaque_operands(prefix + suffix))
+        for command in ("eval '[[ -f file ]]'", "echo 'ok'$(sh -c test)", "bash -c true"):
+            self.assertTrue(gate.opaque_operands(command))
+
+    def test_only_the_review_run_name_can_vary_in_a_fixture_commit(self):
+        import integration_gate as gate
+        with tempfile.TemporaryDirectory() as folder:
+            trace = Path(folder) / "assertions"
+            def observed(data):
+                oid = hashlib.sha1(b"commit %d\0" % len(data) + data).hexdigest()
+                trace.with_name("assertions." + oid).write_bytes(data)
+                return gate.fixture_commit(trace, oid.encode())
+
+            first = b"tree abc\nparent def\n\nTask\nGates: build=pass\nReview-Runs: 1, last 20261231T234500-42\n"
+            later = first.replace(b"234500-42", b"234501-43")
+            self.assertEqual(observed(first), observed(later))
+            for old, new in ((b"abc", b"123"), (b"def", b"456"), (b"pass", b"fail"),
+                             (b"1, last", b"2, last"), (b"234501-43", b"other")):
+                self.assertNotEqual(observed(first), observed(later.replace(old, new)))
+            fake = "0" * 40
+            trace.with_name("assertions." + fake).write_bytes(first)
+            with self.assertRaises(ValueError):
+                gate.fixture_commit(trace, fake.encode())
+
     def observe(self, library, argument="one", filename="shared.sh", padding=20):
         import integration_gate as gate
         with tempfile.TemporaryDirectory() as folder:
@@ -47,6 +77,28 @@ class SourcedAssertions(unittest.TestCase):
         self.assertFalse(gate.preserved(commands, fewer[0]))
         self.assertNotEqual(path, fewer[2])
 
+    def test_command_variable_after_environment_assignments(self):
+        self.observe('tool=/bin/sh; ONE=1 TWO="${SET-o/private}" "$tool" -c true; holds done')
+        with self.assertRaises(ValueError):
+            self.observe('tool=source; ONE=1 TWO=x "$tool" /dev/null; holds done')
+
+    def test_hash_in_shell_expansion_is_not_a_trace_comment(self):
+        self.observe('value="$(if [ "$1" = "${#1}" ]; then\n true\nfi)"; holds done')
+
+    def test_assignment_does_not_dispatch_its_quoted_message(self):
+        self.observe('value="$(for entry in one; do echo "   $entry is unreadable"; done)"; holds done')
+        for line in ('value="$(echo one)" source /dev/null "$(echo two)"',
+                     'value="$(source /dev/null)"'):
+            with self.assertRaises(ValueError):
+                self.observe(line + '; holds done')
+
+    def test_command_array_uses_its_first_executable(self):
+        self.observe('args=(/bin/sh -c true); "${args[@]}"; holds done')
+        self.observe('args=(python3 -c pass); data="$("${args[@]}")"; holds done')
+        for declaration in ('args=(source /dev/null)', 'args=([1]=source [2]=/dev/null)'):
+            with self.assertRaises(ValueError):
+                self.observe(declaration + '; "${args[@]}"; holds done')
+
     def test_relative_source_within_the_worker_is_not_the_driver(self):
         import integration_gate as gate
         with tempfile.TemporaryDirectory() as folder:
@@ -55,6 +107,7 @@ class SourcedAssertions(unittest.TestCase):
             lib = program.parent / "lib"
             lib.mkdir(parents=True)
             program.write_text('set -uo pipefail\nholds() {\n :\n}\n'
+                               'root=/bin\nVAR=x "$root/sh" -c true || exit 1\n'
                                'file="shared lib.sh"\ncd lib/sub && . "../$file" arg && cd ../.. && run\n')
             (lib / "sub").mkdir()
             (lib / "shared lib.sh").write_text('run() { holds from_copy; }\n')
@@ -139,6 +192,8 @@ class SourcedAssertions(unittest.TestCase):
                 (None, '. "$f"'),
                 (None, 'VAR=x . ./lib.sh'),
                 (None, 'holds test . ./lib.sh'),
+                (None, "'source' ./lib.sh"),
+                (None, "'.' ./lib.sh"),
                 (None, 'args=(command . ./lib.sh)\n"${args[@]}"'),
                 (None, 'args=(source)\n"${args[0]}" ./lib.sh'),
                 (None, '"${loader:-source}" ./lib.sh'),
