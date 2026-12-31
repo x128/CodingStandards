@@ -20,7 +20,7 @@ result() {
 result failed 1 red before ios
 result passed 2 pass before ios
 result latest 3 red now ios
-flaky_noted .review/runs/passed "" "$history" | flaky_owners >observed
+flaky_noted .review/runs/passed "" "$history" >observed
 jq -e '.owners==[] and .task==null and .times==1' observed >/dev/null
 cp "$history" original
 expect() {
@@ -39,6 +39,28 @@ link() {
 expect 1 'no verified open task' unassigned
 link Suite.open T-002
 expect 0 'open: T-002' linked
+flaky_noted .review/runs/passed T-001 linked.jsonl >reported
+jq -e '.owners==["T-002"] and .task=="T-001"' reported >/dev/null
+jq -e 'has("owners") | not' linked.jsonl >/dev/null
+mv TASK_TRACKER.md tracker
+expect 1 'no verified open task' tracker-unavailable
+mv tracker TASK_TRACKER.md
+jq '.reasons=["ios: failed: pkg.Suite.openOther"]' .review/runs/latest/e2e.json >other
+cp other .review/runs/latest/e2e.json
+expect 1 'open: T-002' unrelated-failure
+result latest 3 red now ios
+jq '.reasons=["ios: failed: pkg.Suite.open","ios: .review/e2e.sh exited 7"]' .review/runs/latest/e2e.json >other
+cp other .review/runs/latest/e2e.json
+expect 0 'open: T-002' reported-exit
+result latest 3 red now ios
+cp TASK_TRACKER.md before
+awk '{print} /^### T-002:/{print "**Status** Done"}' before >TASK_TRACKER.md
+expect 1 'no verified open task' task-closed-while-link-remains
+cp before TASK_TRACKER.md
+expect 0 'open: T-002' reopened
+printf '%s\n' '- **TC-555 Open.** Check — e2e: `Suite.open`' '  - Previous — task: T-002' >qa/test-cases.md
+expect 1 'no verified open task' historical-task-link
+cmp original "$history"
 link Suite.open T-003
 expect 1 'no verified open task' closed
 link Suite.open T-999

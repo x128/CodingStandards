@@ -99,7 +99,7 @@ say_flaky() {
     echo "   the flaky tests of $1 could not be written into or read from $list" >&2
   [ -n "$flaky" ] || return 0
   echo "── flaky: failed, then passed on the same work — written into $list:"
-  printf '%s\n' "$flaky" | flaky_owners | jq -r "$JQ_FLAKY_TASK"'"   \(.platform): \(.test) — \(.times) in all — \(ownership)"'
+  printf '%s\n' "$flaky" | jq -r "$JQ_FLAKY_TASK"'"   \(.platform): \(.test) — \(.times) in all — \(ownership)"'
 }
 # The last words of a run whose end is red end-to-end tests: what the list says of them, and,
 # where each fails at times by itself, that this work is run once more before anybody changes
@@ -204,7 +204,7 @@ GATES_SCRIPT="$(git hash-object "$REVIEW_DIR/gates.sh")" || exit 1
 PATHS="$(read_conf "$REVIEW_DIR/land.conf" E2E_PATHS "")"
 REPEAT=""
 if [ -n "$TASK_ID" ] && [ "$AGAIN" = false ]; then
-  REPEAT="$(autotests_run_of "$TASK_ID")"
+  REPEAT="$(autotests_run_of "$TASK_ID")" || exit 1
   [ "$REPEAT" = "$(jq -r '.[-1].run // ""' <<<"$RUNS")" ] || REPEAT=""
 fi
 if [ -n "$REPEAT" ]; then
@@ -213,6 +213,10 @@ if [ -n "$REPEAT" ]; then
     .tree_fingerprint == $fingerprint and .task_file == $task and .diff_from == $from
       and .gates == {script: $script, passed: true} and .paths == $paths' \
     "$REPEAT/meta.json" || REPEAT=""
+fi
+if [ -n "$REPEAT" ] && ! green_gate_report "$REPEAT/gates.json"; then
+  echo "$REPEAT/gates.json is missing, damaged or not green; running fresh gates" >&2
+  REPEAT=""
 fi
 if [ -n "$REPEAT" ]; then
   case "$(jq -r '.status // ""' "$(run_e2e_record "$REPEAT")" 2>/dev/null)" in
