@@ -82,8 +82,8 @@ say_whether_standards_behind() {
   here="${standards#"$PROJECT_ROOT"/}"
   [ "$behind" -ne 1 ] || commits="commit"
   {
-    echo "   The standards in $here/ are $behind $commits behind their origin. The run goes on."
-    echo "   Read $here/update.sh --check-release for the published changes and next steps."
+    echo "   The standards in $here/ are $behind $commits behind their origin: the update is"\
+" $here/update.sh; the run goes on."
     [ -z "$changed" ] || { echo "   changed there among the files copied into the project:"
       printf '%s\n' "$changed" | sed 's/^/     /'; }
   } >&2
@@ -429,12 +429,7 @@ act_on_stop() {
 
 # The disk. Builds, simulators and recordings take gigabytes, and a disk that fills
 # up stops the user's own work too, which they learn only when they come back. Below
-# MIN_FREE_GB free, nothing runs; the run is not counted. Whose turn it is is read from
-# what the loop left under runs: where that is as much as is missing, the loop deletes
-# it; where it is less, only the user can free the disk. The measure is of all that is
-# under runs, and the loop may delete only a part of it: the script
-# cannot tell that part, so the loop's line ends with whose the stop is once nothing of it
-# is left — the user's, in the words of that kind (turn_words).
+# MIN_FREE_GB free, retry cleanup of finished work and measure again before stopping.
 MIN_FREE_GB="$(read_conf "$REVIEW_DIR/land.conf" MIN_FREE_GB 15)"
 case "$MIN_FREE_GB" in
   ''|*[!0-9]*|??????*)
@@ -446,17 +441,14 @@ FREE_GB=$(( $(df -Pk . | awk 'NR == 2 { print $4 }') / 1048576 ))
 if [ "$FREE_GB" -lt "$MIN_FREE_GB" ]; then
   echo "DISK LOW — $FREE_GB GB free, $MIN_FREE_GB needed (MIN_FREE_GB); nothing ran." >&2
   MISSING_GB=$((MIN_FREE_GB - FREE_GB))
-  LEFT_KB="$(du -sk "$REVIEW_DIR/runs" 2>/dev/null | awk 'NR == 1 { print $1 }')"
-  case "$LEFT_KB" in ''|*[!0-9]*) LEFT_KB=0 ;; esac
-  if [ "$LEFT_KB" -ge $((MISSING_GB * 1048576)) ]; then
-    turn loop "delete what the loop left behind — recordings, frames, "\
-"copies of the code and builds under $REVIEW_DIR/runs of tasks that landed — and run again. "\
-"With nothing of that left to delete: $(turn_words user:only-theirs): free $MISSING_GB GB on "\
-"this disk"
-  else
-    turn user:only-theirs "free $MISSING_GB GB on this disk: what the loop left under "\
-"$REVIEW_DIR/runs takes only $((LEFT_KB / 1024)) MB"
-  fi
+  python3 -I -B "$LIB_DIR/session_outputs.py" "$REVIEW_DIR/runs" >&2 || echo "Session inventory incomplete." >&2
+  turn loop "review space used by completed tasks under $REVIEW_DIR/runs. "\
+"Check recordings, frames, copies and builds of landed tasks before cleanup. "\
+"Identify large session outputs by task ID, never by newest log. "\
+"Never read a running command’s own output to diagnose its growth. "\
+"Compare allocated sizes from metadata and confirm which command owns it before acting. "\
+"Preserve active work and evidence. If safe cleanup cannot free $MISSING_GB GB, continue "\
+"independent work and report what remains."
   exit 1
 fi
 
@@ -513,6 +505,8 @@ if landing_opens_pull_request "$LANDING" && [ "$DRY_RUN" = false ]; then
   fi
   BRANCH="$(current_branch)"
   [ -n "$BRANCH" ] || pr_refuse "HEAD is detached — there is no pull request to look at"
+  dependency_target "$BASE_BRANCH" "$BRANCH" review || pr_refuse "verify the predecessor PR"
+  BASE_BRANCH="$PR_TARGET"
   UNCOMMITTED="$(uncommitted_task_work)"
   [ -z "$UNCOMMITTED" ] || \
     pr_refuse "the task's work is not committed: $(printf '%s\n' "$UNCOMMITTED" | tr '\n' ' ')"\
@@ -527,6 +521,8 @@ if landing_opens_pull_request "$LANDING" && [ "$DRY_RUN" = false ]; then
     git show-ref --verify --quiet "refs/remotes/$REMOTE/$BASE_BRANCH" || \
       pr_refuse "$(remote_gives_no_answer "$REMOTE"), and its $BASE_BRANCH was never fetched here"
   fi
+  [ -z "$TARGET_TIP" ] || [ "$TARGET_TIP" = "$(git rev-parse "refs/remotes/$REMOTE/$BASE_BRANCH")" ] ||
+    pr_refuse "PR target changed during fetch. Recheck the dependency."
   if [ -z "$OFFLINE" ]; then
     PULL_REQUEST="$(pull_request_of "$(remote_repository "$REMOTE")" "$BRANCH" "$BASE_BRANCH" all)"
     if [ $? -ne 0 ]; then
@@ -538,7 +534,7 @@ if landing_opens_pull_request "$LANDING" && [ "$DRY_RUN" = false ]; then
 fi
 if [ -n "$OFFLINE" ]; then
   PR_URL="$(last_heard_pull "$TASK_ID" "$BRANCH")"
-  MERGE_BASE="$(git merge-base "refs/remotes/$REMOTE/$BASE_BRANCH" HEAD)" || \
+  MERGE_BASE="$(git merge-base "${TARGET_TIP:-refs/remotes/$REMOTE/$BASE_BRANCH}" HEAD)" || \
     pr_refuse "HEAD has no commit in common with $BASE_BRANCH of $REMOTE"
   echo "── $OFFLINE gives no answer: going on here, from $BASE_BRANCH as last fetched "\
 "($(git rev-parse --short "refs/remotes/$REMOTE/$BASE_BRANCH")); the run is posted when it "\
@@ -560,7 +556,7 @@ elif landing_opens_pull_request "$LANDING" && [ "$DRY_RUN" = false ]; then
     pr_refuse "the head of $PR_URL is $PR_HEAD, which HEAD does not contain" \
       user:only-theirs "bring the two together: that commit was pushed to $BRANCH from elsewhere"
   fi
-  MERGE_BASE="$(git merge-base "refs/remotes/$REMOTE/$BASE_BRANCH" HEAD)" || \
+  MERGE_BASE="$(git merge-base "${TARGET_TIP:-refs/remotes/$REMOTE/$BASE_BRANCH}" HEAD)" || \
     pr_refuse "HEAD has no commit in common with $BASE_BRANCH of $REMOTE"
 fi
 
@@ -573,8 +569,7 @@ fi
 # — land.sh does not see those files as changed, so it would refuse forever.
 # --base <ref> widens the review to a whole branch for a final pass; landing
 # still only ever commits the uncommitted work. At the pull request levels the work
-# is committed first, and the branch holds this task alone — land.sh refuses another
-# task's commits on it — so the review is of the pull request, from its merge base.
+# is committed first. Review this task alone from its verified PR target.
 if [ -n "$BASE" ]; then
   DIFF_FROM="$(git merge-base "$BASE" HEAD)" || exit 1
 elif [ -n "$MERGE_BASE" ]; then
