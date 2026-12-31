@@ -92,6 +92,56 @@ with pool.worker(Waiting()):
             with patch.dict(os.environ, STANDARDS_PROBE_FD=str(first.fileno())):
                 self.assertTrue(pool.inherited())
 
+    def test_stalled_registration_cannot_block_free_slots(self):
+        self.queue.mkdir(parents=True)
+        stop = threading.Event()
+        guard = threading.Timer(2, stop.set)
+        guard.start()
+        try:
+            with (self.queue / "register").open("a") as paused:
+                self.assertTrue(pool.acquire(paused))
+                with pool.worker(stop) as first, pool.worker(stop) as second:
+                    self.assertIsNotNone(first)
+                    self.assertIsNotNone(second)
+        finally:
+            guard.cancel()
+        self.await_count(0)
+
+    def test_pause_before_publication_leaves_both_places_available(self):
+        paused = threading.Event()
+        resume = threading.Event()
+        granted = threading.Event()
+        original = Path.rename
+
+        def publish(path, destination):
+            if threading.current_thread() is first:
+                paused.set()
+                if not resume.wait(5):
+                    raise TimeoutError("registration stalled")
+            return original(path, destination)
+
+        def register():
+            with pool.worker(self.deadline) as place:
+                if place is not None:
+                    granted.set()
+
+        first = threading.Thread(target=register, daemon=True)
+        with patch.object(Path, "rename", publish):
+            first.start()
+            try:
+                self.assertTrue(paused.wait(2))
+                self.await_count(0)
+                with pool.worker(self.deadline) as one, pool.worker(self.deadline) as two:
+                    self.assertIsNotNone(one)
+                    self.assertIsNotNone(two)
+                    self.assertFalse(granted.is_set())
+            finally:
+                resume.set()
+                first.join(3)
+        self.assertTrue(granted.is_set())
+        self.await_count(0)
+        self.assertEqual(list(self.queue.glob(".joining-*")), [])
+
     def test_dead_waiter_and_ticket_from_before_restart(self):
         with pool.worker(), pool.worker():
             child = subprocess.Popen([sys.executable, "-B", "-c",
@@ -205,13 +255,25 @@ with pool.worker(Waiting()):
                 if thread.is_alive():
                     thread.join(3)
 
+    def test_front_cancellation_advances_next_waiter(self):
+        self.check_cancellation(0, [1, 2])
+
     def test_middle_cancellation_keeps_neighbours_in_order(self):
+        self.check_cancellation(1, [0, 2])
+
+    def test_tail_cancellation_keeps_earlier_waiters(self):
+        self.check_cancellation(2, [0, 1])
+
+    def check_cancellation(self, cancelled, expected):
+        skipped = []
         order = []
         stops = [threading.Event() for _ in range(3)]
 
         def wait(index):
             with pool.worker(stops[index]) as slot:
-                if slot is not None:
+                if slot is None:
+                    skipped.append(index)
+                else:
                     order.append(index)
 
         threads = [threading.Thread(target=wait, args=(i,), daemon=True) for i in range(3)]
@@ -221,9 +283,10 @@ with pool.worker(Waiting()):
                 for i, thread in enumerate(threads):
                     thread.start()
                     self.await_count(i + 1)
-                stops[1].set()
-                threads[1].join(3)
-                self.assertFalse(threads[1].is_alive())
+                stops[cancelled].set()
+                threads[cancelled].join(3)
+                self.assertFalse(threads[cancelled].is_alive())
+                self.assertEqual(skipped, [cancelled])
                 self.await_count(2)
                 self.assertEqual(order, [])
                 # Release only one place. Whoever gets it must pass it to the last waiter.
@@ -231,7 +294,7 @@ with pool.worker(Waiting()):
                 for thread in threads:
                     thread.join(3)
                     self.assertFalse(thread.is_alive())
-                self.assertEqual(order, [0, 2])
+                self.assertEqual(order, expected)
                 self.await_count(0)
         finally:
             for stop in stops:
