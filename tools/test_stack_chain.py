@@ -606,3 +606,52 @@ class Submission(unittest.TestCase):
                     stack.submit("1", "a", "base", "r", "main", record)
                 self.assertEqual(record.read_text(), "a\nbase\nmain\nother-ticket\n")
                 send.assert_not_called()
+
+
+class AutomaticPath(unittest.TestCase):
+    @staticmethod
+    def pr(number, parent, branch):
+        return dict(number=number, headRefOid=f"{number:040x}", baseRefName=parent,
+                    headRefName=branch, isCrossRepository=False)
+
+    def setUp(self):
+        self.rows = [self.pr(1, "main", "a"), self.pr(2, "a", "b"), self.pr(3, "b", "c")]
+
+    def test_middle_uses_complete_chain_in_any_order(self):
+        self.assertEqual(stack.select_chain(self.rows[::-1], 2, "main"), self.rows)
+
+    def test_unrelated_branch_and_fork(self):
+        rows = self.rows + [self.pr(4, "a", "d"), self.pr(5, "main", "e")]
+        self.assertEqual(stack.select_chain(rows, 5, "main"), rows[-1:])
+        self.assertEqual(stack.select_chain(rows, 1, "main"), rows[:1])
+        self.assertEqual(stack.select_chain(rows, 4, "main"), [rows[0], rows[3]])
+
+    def test_missing_parent_duplicate_and_cycle_fail_closed(self):
+        for rows in [self.rows[1:], self.rows * 2, self.rows + [self.pr(4, "c", "main2"),
+                     self.pr(5, "main2", "main3")]]:
+            if len(rows) == 5:
+                rows[0] = self.pr(1, "main3", "a")
+            with self.assertRaises(SystemExit):
+                stack.select_chain(rows, 2, "main")
+
+    def test_one_shared_verification_and_no_second_launch(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(stack, "rev", return_value="base"), \
+                patch.object(stack, "output", return_value=tmp), \
+                patch.object(stack, "open_chain", return_value=self.rows), \
+                patch.object(stack, "verify") as verify:
+            def concurrent(*args):
+                with self.assertRaisesRegex(SystemExit, "in progress"):
+                    stack.check_pr("base", 2)
+            verify.side_effect = concurrent
+            stack.check_pr("base", 2)
+            verify.assert_called_once_with("base", [r["headRefOid"] for r in self.rows], False)
+
+    def test_stale_selection_and_changed_graph_cannot_land(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(stack, "rev", return_value="base"), \
+                patch.object(stack, "output", return_value=tmp), patch.object(stack, "verify") as verify, \
+                patch.object(stack, "open_chain", side_effect=[self.rows, self.rows, self.rows[:2]]):
+            with self.assertRaisesRegex(SystemExit, "moved"):
+                stack.check_pr("base", 2, "stale")
+            verify.assert_not_called()
+            with self.assertRaisesRegex(SystemExit, "changed"):
+                stack.check_pr("base", 2)

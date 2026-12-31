@@ -232,6 +232,35 @@ esac
         self.git("checkout", "-q", "main")
         return heads
 
+    def test_middle_pr_discovers_tip_and_resumes_from_a_fresh_process(self):
+        self.env["HOME"] = str(self.repo.parent)
+        heads = self.tip_fixture([(n, f"true # change {n}") for n in range(3)], warm=True)
+        self.git("branch", "lower", heads[0])
+        self.env["MIDDLE"] = heads[1]
+        self.env["ROWS"] = json.dumps([
+            dict(number=i + 1, headRefOid=head, headRefName=name,
+                 baseRefName=parent, isCrossRepository=False)
+            for i, (head, name, parent) in enumerate(zip(
+                heads, ["lower", "middle", "tip"], ["main", "lower", "middle"]))])
+        (self.repo.parent / "gh").write_text(r"""#!/bin/sh
+case "$*" in
+  "repo view --json url"*) echo "$URL";;
+  "repo view --json nameWithOwner,defaultBranchRef") echo '{"nameWithOwner":"fixture/repo","defaultBranchRef":{"name":"main"}}';;
+  "pr view 2 --json headRefOid"*) printf '%s\tlower\n' "$MIDDLE";;
+  "pr list "*) echo "$ROWS";;
+  *) exit 2;;
+esac
+""")
+        result = subprocess.run(["bash", "tools/merge.sh", "2", "2", str(self.result)],
+                                cwd=self.repo, env=self.env, capture_output=True, text=True, timeout=120)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Use --stack", result.stderr, result.stdout + result.stderr)
+        self.assertEqual([x for x in result.stdout.splitlines() if x.startswith("Checking ")],
+                         ["Checking " + heads[-1]])
+        self.assertCountEqual(self.log.read_text().splitlines(), ["p0", "p1", "p2"])
+        self.invoke("bash", "tools/merge.sh", "--check-pr", "2")
+        self.assertCountEqual(self.log.read_text().splitlines(), ["p0", "p1", "p2"])
+
     def test_tip_rejects_reversed_ancestry(self):
         heads = self.tip_fixture([(1, "true # lower"), (2, "true # upper")])
         self.invoke("bash", "tools/merge.sh", "--check-stack", *reversed(heads), succeeds=False)
