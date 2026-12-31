@@ -199,37 +199,44 @@ def record_assertions(program):
     # Trace functions and subshells too. The six assertion helpers have
     # their own argument trace. A line number alone cannot distinguish
     # the branches of a one-line conditional.
-    # Bash expands quotes, variables and source arguments. Keep the directory
-    # at load time. Capture plain names early and use BASH_SOURCE for expansions.
-    # Keep the executing function too: separate libraries can share a basename.
+    # Bash exposes the unexpanded command before loading a library. Resolve
+    # only a plain path or a double-quoted word with simple scalar expansions.
+    # Never evaluate shell text. Unknown forms invalidate evidence, not the run.
     snapshot = r"""
-        _source_dirs=();
         _record_shell_source() {
-            local file="$1" dir path folder;
-            for dir in "${_source_dirs[@]}"; do
-                case "$file" in /*) path="$file" ;; *) path="$dir/$file" ;; esac;
-                [[ -f "$path" && ! -L "$path" ]] || continue;
-                folder="$(cd -P -- "${path%/*}" && pwd -P)" || continue;
-                case "$folder/" in "${SITE_LOG%/*}"/copy/*|"${SITE_LOG%/*}"/work/*) ;; *) continue ;; esac;
-                builtin printf "%s\0" "$file" "$dir" "$(<"$path")" >>"$SITE_LOG.sources" || exit 1;
-                case "$file" in /*) break ;; esac;
+            local _src_word="$1" _src_path="" _src_name _src_dir=. _src_tail;
+            case "$_src_word" in
+                \"*) _src_tail="${_src_word#?}";
+                     _src_word="${_src_tail%%\"*}";
+                     case "${_src_tail#"$_src_word"}" in \"|\"\ *) ;; *) return 1 ;; esac ;;
+                *) _src_word="${_src_word%% *}";
+                   case "$_src_word" in *[!a-zA-Z0-9_./-]*) return 1 ;; esac ;;
+            esac;
+            case "$_src_word" in *[\\\`]*) return 1 ;; esac;
+            while [[ "$_src_word" == *\$* ]]; do
+                _src_path+="${_src_word%%\$*}"; _src_word="${_src_word#*\$}";
+                case "$_src_word" in
+                    \{*) _src_name="${_src_word#?}"; _src_name="${_src_name%%\}*}";
+                         _src_word="${_src_word#*\}}";;
+                    *) _src_tail="${_src_word#"${_src_word%%[!a-zA-Z0-9_]*}"}";
+                       _src_name="${_src_word%"$_src_tail"}"; _src_word="$_src_tail" ;;
+                esac;
+                case "$_src_name" in ""|[0-9]*|_src_*|*[!a-zA-Z0-9_]*) return 1 ;; esac;
+                _src_path+="${!_src_name-}";
             done;
-        };
-        _record_shell_load() {
-            _last_verified_source=""; _source_dirs+=("$PWD");
-            case "$1" in *[!a-zA-Z0-9_./-]*) ;; *) _record_shell_source "$1" ;; esac;
+            _src_path+="$_src_word";
+            [[ -f "$_src_path" && ! -L "$_src_path" ]] || return 1;
+            case "$_src_path" in */*) _src_dir="${_src_path%/*}" ;; esac;
+            _src_dir="$(cd -P -- "$_src_dir" && pwd -P)" || return 1;
+            case "$_src_dir/" in "${SITE_LOG%/*}"/copy/*|"${SITE_LOG%/*}"/work/*) ;; *) return 1 ;; esac;
+            builtin printf "%s\0" "$_src_path" "$PWD" "$(<"$_src_path")" >>"$SITE_LOG.sources";
         };
     """
     observer = r"""
         set -T; trap 'case "${FUNCNAME[0]:-}" in
             holds|check|says|never_says|record_holds|run_records) ;;
             *) case "$BASH_COMMAND" in ". "*|"source "*)
-                   _record_shell_load "${BASH_COMMAND#* }" ;; esac;
-               case "$BASH_SOURCE" in "${SITE_LOG%/*}"/copy/run-group) ;;
-                   *) if [[ "$BASH_SOURCE" != "${_last_verified_source:-}" ]]; then
-                       _record_shell_source "$BASH_SOURCE"; _last_verified_source="$BASH_SOURCE";
-                   fi ;;
-               esac;
+                   _record_shell_source "${BASH_COMMAND#* }" || builtin printf "?" >>"$SITE_LOG.sources" ;; esac;
                builtin printf "%s\0" "$BASH_SOURCE" "${FUNCNAME[0]:-}" "$LINENO" "$BASH_COMMAND" >>"$SITE_LOG" || exit 1 ;;
         esac' DEBUG;
     """

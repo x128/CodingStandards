@@ -144,7 +144,7 @@ class SourcedAssertions(unittest.TestCase):
                     (lib / "lib.sh").write_text(body + "\n")
                 cleanup = "" if other else "rm ../left/lib.sh\n"
                 program.write_text('set -uo pipefail\nholds() {\n :\n}\n'
-                                   'cd left && . ./lib.sh\ncd ../right && . ./lib.sh\n'
+                                   'f=./lib.sh\ncd left && . "$f"\ncd ../right && . "$f"\n'
                                    + cleanup + 'run\n')
                 sites, trace = root / "sites", root / "assertions"
                 lines = gate.record_assertions(program)
