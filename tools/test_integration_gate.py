@@ -1427,6 +1427,27 @@ else:
         self.land_chain(True, self.integration_heads(3, checker=1))
         self.assertEqual(self.log.read_text().splitlines().count("gate"), 3)
 
+    def test_exact_checker_restore_resumes_sharing_only_after_both_boundaries(self):
+        import stack
+        from unittest.mock import patch
+        independent = self.integration_heads(2)
+        base = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-qb", "restored")
+        checker = self.repo / "tools/whole-way.py"
+        original = checker.read_bytes()
+        heads = []
+        for data in (original + b"\nREVISED = True\n", original):
+            checker.write_bytes(data)
+            self.commit("checker boundary")
+            heads.append(self.git("rev-parse", "HEAD"))
+        for step in independent:
+            self.git("cherry-pick", step)
+            heads.append(self.git("rev-parse", "HEAD"))
+        self.git("checkout", "-q", "--detach", base)
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
+            self.assertEqual(stack.integration_ranges(base, heads, [self.result] * len(heads)),
+                             [range(1), range(1, 2), range(2, 4)])
+
     def test_collision_preserves_both_shared_parts(self):
         self.land_chain(True, self.integration_heads(4, repeat=2))
         self.assert_jobs(2)

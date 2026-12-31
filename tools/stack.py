@@ -799,9 +799,12 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=()):
             child.mkdir()
             unpack(head, child)
             linked.append(has_link(child))
-            if suspended and not separate_remaining and tree(base) == tree(trusted):
+            # Both the checker edit and its reversal keep their own gates.
+            # Only the next step sees the original checker and all its inputs.
+            if suspended and tree(base) == tree(trusted):
                 eligible, independent_modules, independent_docs = prior_permissions
                 suspended = False
+                separate_remaining = False
             paths = set(output("git", "diff", "--no-renames", "--name-only", base, head).splitlines())
             modules = {p for p in paths if re.fullmatch(r"tools/test_[a-zA-Z0-9_]+[.]py", p)}
             shell_tests = {p for p in paths if re.fullmatch(r"tools/test-[a-zA-Z0-9_-]+[.]sh", p)}

@@ -1,5 +1,5 @@
 {
-  "readers": "f33e02a39e50bc271f1793fcecfd3c6edf879ec7f2bc646a70bf59fdd027202f",
+  "readers": "dc14b36af33543b3101e48651ef01c60c9ccacd578fbd04694443a2360c82d6d",
   "fixed_paths": {
     "templates/review/lib/as-asked.py": "e86d72e1992ae6d03af428d833c5ffbfad72e1fa63ef01c396a0bc53545e3495",
     "templates/review/lib/codex_eval.py": "9d0528f2496ae8ddaf4f8093c87ce2cfdb042c246b8d18bf60201833603ab896",
@@ -20,14 +20,14 @@
     "tools/preflight.py": "20846ba5ebf36edfebbc782ba001fb0feaa557bd7bffc863a8208b003311f62d",
     "tools/requirements-page.py": "548680c43048dc90775ba3a7c8494bca1e2ef534a5bf89a80e640306dc5315ad",
     "tools/selftest_context.py": "0a85911149ab0f6f809ae7bc28700fd82db1bf1290df5cf9c2e68c351de80e24",
-    "tools/stack.py": "8f7aaa64c0497c85306801bc74958eb6fa48cc495aac0c9afc5fb46ede8e975a",
+    "tools/stack.py": "317273d569fa425e2c4948c16f36b1722fc4b8b9d32ecc300cf8db31965ac025",
     "tools/test_alternate_settings.py": "1b517c1483eff04f528bc917e2adf002e75ae35cc81b170fefd38bd3f38bc9f8",
     "tools/test_check_reach.py": "b97e226f1497f2ac4b893b7cdb3b7230d0bcdc71c0ff875b73f6dd841f2efb48",
     "tools/test_command_references.py": "98e8883ab7e5c93b114b1baf647820afafc669080647378a617084464c884581",
     "tools/test_extent.py": "04f1efc410ca52bf2e0d9a0f3c8fa466ba9749def74e2343eac772ef468aa11a",
     "tools/test_fault_progress.py": "85f03d9b4551f4153cc2c87696357f1ae17f9213b744ce98c55e4e2f8e232301",
     "tools/test_history.py": "f0572f7e81437b98c8f7faab2c68ab49df9837c2fef69c3b6299c5fba2621428",
-    "tools/test_integration_gate.py": "c8407837c8295dd148f4f2e44e20fee55ec95dce879b42ed628ab1532b6e9b34",
+    "tools/test_integration_gate.py": "e2be50605d724bbff28ceeba55d7e2d4d120a5f89bbf77a52053028344e4badc",
     "tools/test_observe_scope.py": "83ccae598915634d009667ed885b23c31630051763e4972a6285e788cebf4820",
     "tools/test_predecessor.py": "b280b5fce05712eafb208cab973707f198888edac900304f745934f870991dc4",
     "tools/test_ready_tasks.py": "d83f4254d7e970d87a2b125d4a727426080e7133d02b04b2094424cef0c59b1e",
@@ -41,5 +41,5 @@
     "templates/review/lib/common.sh": "b1e67c10dd354e30e0b2d22489dd9d588ad98af2b35fffd047df0448732fe926",
     "templates/review/lib/standstill.sh": "a8d318cb080bbbc2c91b7e5431c189b8bf5a998d83d6d69641a6ec2be7d6e206"
   },
-  "independent_data": "f33e02a39e50bc271f1793fcecfd3c6edf879ec7f2bc646a70bf59fdd027202f"
+  "independent_data": "dc14b36af33543b3101e48651ef01c60c9ccacd578fbd04694443a2360c82d6d"
 }
