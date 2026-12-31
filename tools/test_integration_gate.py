@@ -247,6 +247,8 @@ class SourcedAssertions(unittest.TestCase):
                 self.observe(line + '; holds done')
 
     def test_command_array_uses_its_first_executable(self):
+        self.observe('args=(/bin/sh); "${args[0]}" -c true; holds done')
+        self.observe('tool="$WORK/tool with spaces"; ln -s /usr/bin/true "$tool"; "$tool"; holds done')
         self.observe('args=(/bin/sh -c true); "${args[@]}"; holds done')
         self.observe('args=(python3 -c pass); data="$("${args[@]}")"; holds done')
         for declaration in ('args=(source /dev/null)', 'args=([1]=source [2]=/dev/null)'):
@@ -333,7 +335,13 @@ class SourcedAssertions(unittest.TestCase):
                           gate.replay_commands(sites, lines))
             self.assertEqual(gate.operations(trace, lines, root, False, [])[0][3], [b"generated"])
 
+    def test_computed_loads_with_a_shared_name(self):
+        self.relative_loads('. "./${missing_name_158:-lib}.sh"', 'source "./${file%.txt}.sh"')
+
     def test_two_relative_loads_with_the_same_name_keep_distinct_origins(self):
+        self.relative_loads('. ./lib.sh', '. ./lib.sh')
+
+    def relative_loads(self, first, second):
         import integration_gate as gate
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve()
@@ -344,7 +352,8 @@ class SourcedAssertions(unittest.TestCase):
                 lib.mkdir()
                 (lib / "lib.sh").write_text(name + "() { holds check; }\n")
             program.write_text('set -uo pipefail\nholds() {\n :\n}\n'
-                               'cd left && . ./lib.sh\ncd ../right && . ./lib.sh\n'
+                               'unset missing_name_158\nfile=lib.txt\n'
+                               f'cd left && {first}\ncd ../right && {second}\n'
                                'cd .. && left && right\n')
             sites, trace = root / "sites", root / "assertions"
             lines = gate.record_assertions(program)

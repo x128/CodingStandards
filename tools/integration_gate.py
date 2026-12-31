@@ -199,9 +199,9 @@ def record_assertions(program):
     # Trace functions and subshells too. The six assertion helpers have
     # their own argument trace. A line number alone cannot distinguish
     # the branches of a one-line conditional.
-    # Bash exposes the unexpanded command before loading a library. Resolve
-    # only a plain path or a double-quoted word with simple scalar expansions.
-    # Never evaluate shell text. Unknown forms invalidate evidence, not the run.
+    # Bash reports the resolved file at its first command. For definitions only,
+    # the next DEBUG event carries the last argument of the completed load in $_.
+    # Only use that fallback for a single operand. Never evaluate command text.
     snapshot = r"""
         _record_dispatch() {
             local _dispatch_word="$1" _dispatch_name _dispatch_default="";
@@ -235,8 +235,8 @@ def record_assertions(program):
                     _dispatch_name="${_dispatch_name#\{}";
                     _dispatch_name="${_dispatch_name%\}}";
                     case "$_dispatch_name" in
-                        *\[@\])
-                            _dispatch_name="${_dispatch_name%\[@\]}";
+                        *\[@\]|*\[0\])
+                            _dispatch_name="${_dispatch_name%\[?\]}";
                             case "$_dispatch_name" in
                                 ""|[0-9]*|*[!a-zA-Z0-9_]*) return 1 ;;
                             esac;
@@ -251,7 +251,10 @@ def record_assertions(program):
                     case "$_dispatch_name" in
                         ""|*[!a-zA-Z0-9_]*) return 1 ;;
                     esac;
-                    set -- "${!_dispatch_name:-$_dispatch_default}" ;;
+                    set -- "${!_dispatch_name:-$_dispatch_default}";
+                    case "$_dispatch_word" in
+                        \"*\") case "$1" in /*) return 0 ;; esac ;;
+                    esac ;;
                 *) set -- "$_dispatch_word" ;;
             esac;
             case "${1-}" in
@@ -281,6 +284,14 @@ def record_assertions(program):
         _record_shell_source() {
             local _src_word="${1#builtin }" _src_path="" _src_name _src_dir=. _src_tail;
             _src_word="${_src_word#* }";
+            case "$_src_word" in
+                \"*\")
+                    _src_tail="${_src_word:1:${#_src_word}-2}";
+                    case "$_src_tail" in
+                        *\"*|*@*|*\\*|*\`*|*\(* ) ;;
+                        *) if [[ "$3" == 1 ]]; then _pending_load="$BASH_SUBSHELL"; return 0; fi ;;
+                    esac ;;
+            esac;
             local _src_relative="\"\$(dirname \"\${BASH_SOURCE[0]}\")/";
             case "$_src_word" in
                 "$_src_relative"*)
@@ -307,6 +318,10 @@ def record_assertions(program):
                 _src_path+="${!_src_name-}";
             done;
             _src_path+="$_src_word";
+            _snapshot_file "$_src_path";
+        };
+        _snapshot_file() {
+            local _src_path="$1" _src_dir=.;
             [[ -f "$_src_path" && ! -L "$_src_path" ]] || return 1;
             case "$_src_path" in */*) _src_dir="${_src_path%/*}" ;; esac;
             _src_dir="$(cd -P -- "$_src_dir" && pwd -P)" || return 1;
@@ -315,9 +330,16 @@ def record_assertions(program):
         };
     """
     observer = r"""
-        set -T; trap 'case "$BASH_COMMAND" in
+        unset _pending_load;
+        set -T; trap '_loaded_arg="${_-}";
+        if [[ "${_pending_load-}" == "$BASH_SUBSHELL" ]]; then
+            unset _pending_load;
+            if (( ${#BASH_SOURCE[@]} > 1 )); then _loaded_arg="$BASH_SOURCE"; fi;
+            _snapshot_file "$_loaded_arg" || builtin printf "\0\0\0" >>"$SITE_LOG.sources";
+        fi;
+        case "$BASH_COMMAND" in
             ". "*|"source "*|"builtin . "*|"builtin source "*|"command . "*|"command source "*)
-                _record_shell_source "${BASH_COMMAND#command }" "$BASH_SOURCE" || builtin printf "\0\0\0" >>"$SITE_LOG.sources" ;;
+                _record_shell_source "${BASH_COMMAND#command }" "$BASH_SOURCE" "${#BASH_SOURCE[@]}" || builtin printf "\0\0\0" >>"$SITE_LOG.sources" ;;
             *) case "${BASH_COMMAND%% *}" in
                 [a-zA-Z_]*=*)
                     case "$BASH_COMMAND" in *" "*)
@@ -1508,7 +1530,10 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
     trials = [(here, "original"), (change, "candidate")]
     if replay:
         trials.insert(1, (change, "original on candidate"))
-    if contrasts:
+    # A fixture rename changes the input. Require each program to behave
+    # identically on both trees, including its exact command arguments.
+    candidate_traces = {}
+    if contrasts or renames:
         trials.append((here, "candidate on original"))
     for root, version in trials:
         groups.ROOT = Path(root).resolve()
@@ -1518,7 +1543,7 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
             if group in fresh and version != "candidate":
                 continue
             edits = contrasts.get(group)
-            if version == "candidate on original" and not edits:
+            if version == "candidate on original" and not edits and group not in renames:
                 continue
             try:
                 with tempfile.TemporaryDirectory() as folder, workers()["worker"]() as acquired:
@@ -1539,7 +1564,7 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
                     # A replay can install the old program twice. Compare the
                     # actual disposable copies, including the script, before
                     # tracing. A changed expectation still needs both contrasts.
-                    if replay and not edits and version in ("original", "original on candidate"):
+                    if replay and not edits and group not in renames and version in ("original", "original on candidate"):
                         try:
                             # The normal suite fingerprint changes permissions.
                             # Here both original programs must see untouched files.
@@ -1622,7 +1647,7 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
                                 check_full_replay(originals[group], program, trace, target, run.stdout)
                             verified = None
                             renamed = None
-                            if group in renames and version == "candidate":
+                            if group in renames and version.startswith("candidate"):
                                 stage = "guard input and its observation"
                                 renamed = verify_guard_calls(originals[group], program, sites, trace,
                                                              target, renames[group])
@@ -1635,9 +1660,14 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
                             stage = "executed commands and their source files"
                             seen = (*observations, replay_commands(sites, program, verified, replacements))
                             original = observed.setdefault(group, seen)
+                            if group in renames and version.startswith("candidate"):
+                                if version == "candidate":
+                                    candidate_traces[group] = seen
+                                elif candidate_traces.get(group) != seen:
+                                    raise ValueError("the revised fixture changed across checkouts")
                             for stage, a, b in zip(("output", "assertions", "commands"), original, seen):
                                 if group in renames:
-                                    if stage == "commands" and version == "candidate":
+                                    if stage == "commands" and version.startswith("candidate"):
                                         if not guard_comparison(a, b, renamed):
                                             raise ValueError("unverified guard input difference")
                                     elif a != b:
