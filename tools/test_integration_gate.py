@@ -47,6 +47,23 @@ class SourcedAssertions(unittest.TestCase):
         self.assertFalse(gate.preserved(commands, fewer[0]))
         self.assertNotEqual(path, fewer[2])
 
+    def test_relative_source_within_the_worker_is_not_the_driver(self):
+        import integration_gate as gate
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            program = root / "copy/run-group"
+            lib = program.parent / "lib"
+            lib.mkdir(parents=True)
+            program.write_text('set -uo pipefail\nholds() {\n :\n}\n'
+                               'cd lib && . ./shared.sh && cd .. && run\n')
+            (lib / "shared.sh").write_text('run() { holds from_copy; }\n')
+            sites, trace = root / "sites", root / "assertions"
+            lines = gate.record_assertions(program)
+            env = dict(os.environ, SITE_LOG=str(sites), ASSERTION_LOG=str(trace))
+            subprocess.run(["bash", program], cwd=program.parent, env=env, check=True)
+            self.assertIn(("lib/shared.sh", b"holds from_copy"), gate.replay_commands(sites, lines))
+            self.assertEqual(gate.operations(trace, lines, root, False, [])[0][3], [b"from_copy"])
+
     def test_relative_source_removed_by_project_retains_its_events(self):
         import integration_gate as gate
         with tempfile.TemporaryDirectory() as folder:

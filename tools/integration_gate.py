@@ -245,8 +245,13 @@ def source_locations(target, program):
             raise ValueError("incomplete source snapshot")
         for raw, cwd, body in zip(fields[::3], fields[1::3], fields[2::3]):
             path = Path(os.fsdecode(raw))
-            origin = (Path(os.fsdecode(cwd)) / path).relative_to(target / "work")
-            name = ("work", str(origin))
+            origin = (Path(os.fsdecode(cwd)) / path).relative_to(target)
+            if len(origin.parts) < 2 or origin.parts[0] not in ("copy", "work"):
+                raise ValueError("unverified source root")
+            name = (str(origin.relative_to("copy")) if origin.parts[0] == "copy"
+                    else ("work", str(origin.relative_to("work"))))
+            if name == "run-group":
+                raise ValueError("cannot source the instrumented driver")
             lines = body.decode().splitlines()
             if (".." in origin.parts or snapshotted.setdefault(path, name) != name
                     or sources.setdefault(name, lines) != lines):
