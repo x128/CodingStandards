@@ -203,6 +203,22 @@ def record_assertions(program):
     # only a plain path or a double-quoted word with simple scalar expansions.
     # Never evaluate shell text. Unknown forms invalidate evidence, not the run.
     snapshot = r"""
+        _record_dispatch() {
+            local _dispatch_word="${1#\"}" _dispatch_offset;
+            shift;
+            case "$_dispatch_word" in
+                "\${@:"*)
+                    _dispatch_offset="${_dispatch_word#*:}";
+                    _dispatch_offset="${_dispatch_offset%%[}:]*}";
+                    case "$_dispatch_offset" in
+                        ""|0*|*[!0-9]*|??????*)
+                            builtin printf "\0\0\0" >>"$SITE_LOG.sources"; return ;;
+                    esac;
+                    shift "$((_dispatch_offset - 1))" 2>/dev/null || return 0 ;;
+            esac;
+            while [[ "${1-}" == command || "${1-}" == builtin ]]; do shift; done;
+            case "${1-}" in .|source) builtin printf "\0\0\0" >>"$SITE_LOG.sources" ;; esac;
+        };
         _record_shell_source() {
             local _src_word="${1#builtin }" _src_path="" _src_name _src_dir=. _src_tail;
             _src_word="${_src_word#* }";
@@ -240,8 +256,8 @@ def record_assertions(program):
             [a-zA-Z_]*=*" . "*|[a-zA-Z_]*=*" source "*)
                 case "${BASH_COMMAND%% *}" in *=*)
                     builtin printf "%s\0" "$BASH_COMMAND" >>"$SITE_LOG.assignments" || exit 1 ;; esac ;;
-            "\"\$@\""|"\$@")
-                case "${1-}" in .|source) builtin printf "\0\0\0" >>"$SITE_LOG.sources" ;; esac ;;
+            "\"\$@"*|"\$@"*|"\"\${@"*|"\${@"*)
+                _record_dispatch "$BASH_COMMAND" "$@" ;;
         esac;
         case "${FUNCNAME[0]:-}" in
             holds|check|says|never_says|record_holds|run_records) ;;
