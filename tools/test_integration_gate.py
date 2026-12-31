@@ -108,6 +108,29 @@ class SourcedAssertions(unittest.TestCase):
                           gate.replay_commands(sites, lines))
             self.assertEqual(gate.operations(trace, lines, root, False, [])[0][3], [b"generated"])
 
+    def test_two_relative_loads_with_the_same_name_keep_distinct_origins(self):
+        import integration_gate as gate
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            program = root / "copy/run-group"
+            program.parent.mkdir()
+            for name in ("left", "right"):
+                lib = program.parent / name
+                lib.mkdir()
+                (lib / "lib.sh").write_text(name + "() { holds check; }\n")
+            program.write_text('set -uo pipefail\nholds() {\n :\n}\n'
+                               'cd left && . ./lib.sh\ncd ../right && . ./lib.sh\n'
+                               'cd .. && left && right\n')
+            sites, trace = root / "sites", root / "assertions"
+            lines = gate.record_assertions(program)
+            env = dict(os.environ, SITE_LOG=str(sites), ASSERTION_LOG=str(trace))
+            subprocess.run(["bash", program], cwd=program.parent, env=env, check=True)
+            calls = gate.operations(trace, lines, root, False, [])
+            self.assertEqual([line[0] for _, _, line, _ in calls], ["left/lib.sh", "right/lib.sh"])
+            commands = gate.replay_commands(sites, lines)
+            self.assertIn(("left/lib.sh", b"holds check"), commands)
+            self.assertIn(("right/lib.sh", b"holds check"), commands)
+
     def test_bad_positions_and_incomplete_records_fail_closed(self):
         import integration_gate as gate
         with tempfile.TemporaryDirectory() as folder:
@@ -116,10 +139,10 @@ class SourcedAssertions(unittest.TestCase):
             sites = root / "sites"
             for source, number in [(program, 0), (program, 2), (root / "other", 1),
                                    (root / "copy/missing", 1)]:
-                sites.write_bytes(b"\0".join([os.fsencode(source), str(number).encode(), b":", b""]))
+                sites.write_bytes(b"\0".join([os.fsencode(source), b"", str(number).encode(), b":", b""]))
                 with self.assertRaises(ValueError):
                     gate.executed_sites(sites, [":"], [":"], False)
-            sites.write_bytes(b"\0".join([b"holds", os.fsencode(program), b"1", b"1", b"2", b""]))
+            sites.write_bytes(b"\0".join([b"holds", os.fsencode(program), b"", b"1", b"1", b"2", b""]))
             with self.assertRaises(ValueError):
                 gate.operations(sites, [":"], root, False, [])
             sites.write_bytes(b"missing terminator")

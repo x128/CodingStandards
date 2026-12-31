@@ -201,7 +201,7 @@ def record_assertions(program):
     # the branches of a one-line conditional.
     # Bash expands quotes, variables and source arguments. Keep the directory
     # at load time and use BASH_SOURCE at execution, never parse the argument.
-    # A relative name resolving in two load directories is ambiguous.
+    # Keep the executing function too: separate libraries can share a basename.
     snapshot = r"""
         _source_dirs=();
         _record_shell_source() {
@@ -226,13 +226,13 @@ def record_assertions(program):
                        _record_shell_source "$BASH_SOURCE"; _last_verified_source="$BASH_SOURCE";
                    fi ;;
                esac;
-               builtin printf "%s\0" "$BASH_SOURCE" "$LINENO" "$BASH_COMMAND" >>"$SITE_LOG" || exit 1 ;;
+               builtin printf "%s\0" "$BASH_SOURCE" "${FUNCNAME[0]:-}" "$LINENO" "$BASH_COMMAND" >>"$SITE_LOG" || exit 1 ;;
         esac' DEBUG;
     """
     source = " ".join(line.strip() for line in (snapshot + observer).splitlines()) + " " + program.read_text()
     helper = r'^(holds|check|says|never_says|record_holds|run_records)\(\) \{$'
     def record(match):
-        return match[0] + r""" builtin printf '%s\0' "${FUNCNAME[0]}" "${BASH_SOURCE[1]}" "${BASH_LINENO[0]}" "${BASH_LINENO[${#BASH_LINENO[@]}-2]}" "$#" "$@" >>"$ASSERTION_LOG" || exit 1"""
+        return match[0] + r""" builtin printf '%s\0' "${FUNCNAME[0]}" "${BASH_SOURCE[1]}" "${FUNCNAME[1]:-}" "${BASH_LINENO[0]}" "${BASH_LINENO[${#BASH_LINENO[@]}-2]}" "$#" "$@" >>"$ASSERTION_LOG" || exit 1"""
     program.write_text(re.sub(helper, record, source, flags=re.M))
     return source.split("\n")
 
@@ -258,15 +258,25 @@ def source_locations(target, program):
             if name == "run-group":
                 raise ValueError("cannot source the instrumented driver")
             lines = body.decode().splitlines()
-            if (".." in origin.parts or snapshotted.setdefault(path, name) != name
-                    or sources.setdefault(name, lines) != lines):
+            snapshotted.setdefault(path, set()).add(name)
+            if sources.setdefault(name, lines) != lines:
                 raise ValueError("ambiguous shell source")
 
-    def locate(source, raw):
+    def locate(source, function, raw):
         number = int(raw)
         path = Path(os.fsdecode(source))
         if path in snapshotted:
-            name = snapshotted[path]
+            choices = snapshotted[path]
+            if len(choices) > 1:
+                # A line number or the current working directory alone cannot
+                # distinguish two sourced files. Require a unique declaration.
+                declaration = re.compile(r"^\s*(?:function\s+)?" + re.escape(function.decode())
+                                         + r"\s*\(\s*\)\s*\{")
+                choices = {key for key in choices if function and
+                           any(declaration.match(line) for line in sources[key][:number])}
+            if len(choices) != 1:
+                raise ValueError("ambiguous shell source")
+            name, = choices
         elif path == worker / "run-group":
             name = "run-group"
         else:
@@ -295,11 +305,11 @@ def source_locations(target, program):
 
 def executed_sites(log, program, original, added):
     entries = log.read_bytes().split(b"\0")
-    if len(entries) < 4 or len(entries) % 3 != 1 or entries[-1]:
+    if len(entries) < 5 or len(entries) % 4 != 1 or entries[-1]:
         raise ValueError("incomplete command trace")
     locate = source_locations(log.parent, program)
-    events = [(locate(source, n)[0], command)
-              for source, n, command in zip(entries[::3], entries[1::3], entries[2::3])]
+    events = [(locate(source, function, n)[0], command)
+              for source, function, n, command in zip(*(entries[i::4] for i in range(4)))]
     if not added:
         active = {n for n, _ in events}
         if len(program) != len(original) or any(
@@ -333,7 +343,7 @@ def operations(trace, program, target, added, names, *, exits=None, callers=None
 
     calls, exercised = [], []
     while helper := take():
-        number, line = locate(take(), take())
+        number, line = locate(take(), take(), take())
         driver = int(take())
         if not 1 <= driver <= len(program):
             raise ValueError("invalid driver caller")
