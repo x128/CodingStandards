@@ -722,8 +722,8 @@ CHANGES_REQUESTED="$(printf '%s' "$REVIEWS" | jq -r '
 # that is no list of checks is "none" or a read that failed, and gh ends with 1 for both:
 # a second request says which, by its exit code and a field. No word of an answer is
 # looked for: the description of a check may hold any, and so may an error. What gh says
-# on stderr is kept apart for a failed read. Require one complete fallback response.
-# Slurping makes even empty input produce an array whose length can be checked.
+# on stderr is kept apart for a failed read. Compare the printed type because jq 1.6
+# can exit 0 with -e on empty input. Slurp the fallback to require exactly one reply.
 CHECKS_ERROR="$(mktemp)" || fail "no temporary file for what gh says of the checks"
 trap 'CODE=$?; rm -f "$CHECKS_ERROR"; say_next_step "$CODE"' EXIT
 read_checks() {
