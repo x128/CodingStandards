@@ -355,11 +355,45 @@ def record_assertions(program):
     return source.split("\n")
 
 
-# The DEBUG trap records commands inside a substitution separately. Only a
-# complete assignment without a trailing command can use this shortcut.
-# Leave nested substitutions and ambiguous shell syntax to the strict path.
-VALUE_ONLY = re.compile(
-    rb"""[A-Za-z_][A-Za-z0-9_]*="\$\((?:[^()'"`\\#<]|'[^']*'|"[^"()`\\]*")*\)""" + b'"')
+def assignment_command(record):
+    """Read past complete assignment words, not just the first token of a value."""
+    text = record.decode()
+    while prefix := re.match(r"[A-Za-z_][A-Za-z0-9_]*\+?=", text):
+        i = prefix.end()
+        closing = []
+        while i < len(text):
+            char = text[i]
+            last = closing[-1] if closing else None
+            if char.isspace() and not closing:
+                break
+            if char == last:
+                closing.pop()
+            elif last == "'":
+                pass
+            elif char == "\\":
+                i += 1
+            elif char == "`":
+                raise ValueError("ambiguous command substitution")
+            elif text.startswith("$(", i):
+                closing.append(")")
+                i += 1
+            elif last != '"':
+                if char in ("'", '"'):
+                    closing.append(char)
+                elif char == "(":
+                    closing.append(")")
+                elif char == ")":
+                    raise ValueError("unbalanced assignment")
+            i += 1
+        if closing or i > len(text):
+            raise ValueError("incomplete assignment")
+        text = text[i:].lstrip()
+    if not text:
+        return None
+    words = command_words(text, traced=True)
+    if not words:
+        raise ValueError("unresolved command after assignment")
+    return words[0]
 
 
 def source_locations(target, program):
@@ -374,18 +408,14 @@ def source_locations(target, program):
         if records[-1]:
             raise ValueError("incomplete assignment trace")
         for record in records[:-1]:
-            if VALUE_ONLY.fullmatch(record):
+            word = assignment_command(record)
+            if word is None:
                 continue
-            for word in command_words(record.decode(), traced=True):
-                if re.match(r"^[A-Za-z_][A-Za-z0-9_]*\+?=", word):
-                    continue
-                # A literal path suffix rules out a shell builtin, including
-                # calls such as PATH=... "$lib/standards-issue.sh".
-                if re.fullmatch(r"\$[a-zA-Z_][a-zA-Z0-9_]*/[a-zA-Z0-9_./+-]+", word):
-                    break
-                if word in (".", "source", "builtin", "command") or word.startswith("$"):
-                    raise ValueError("unverified load after an assignment")
-                break
+            if re.fullmatch(r"\$[a-zA-Z_][a-zA-Z0-9_]*/[a-zA-Z0-9_./+-]+", word):
+                continue
+            if word in (".", "source", "builtin", "command") or not re.fullmatch(
+                    r"[a-zA-Z0-9_./+-]+", word):
+                raise ValueError("unverified load after an assignment")
     snapshotted = {}
     snapshots = target / "sites.sources"
     if snapshots.exists():

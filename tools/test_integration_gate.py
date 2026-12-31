@@ -234,6 +234,12 @@ class SourcedAssertions(unittest.TestCase):
         self.observe('value="$(if [ "$1" = "${#1}" ]; then\n true\nfi)"; holds done')
 
     def test_assignment_does_not_dispatch_its_quoted_message(self):
+        import integration_gate as gate
+        self.assertEqual(gate.assignment_command(b'X=$(echo "$(echo two)")tail Y=2 echo arg'), "echo")
+        self.assertEqual(gate.assignment_command(b'X=$(echo ")") Y=3 source ./lib.sh'), "source")
+        self.assertIsNone(gate.assignment_command(b'X=$((1 + (2 * 3)))'))
+        with self.assertRaises(ValueError):
+            gate.assignment_command(b'X=$(echo one')
         self.observe('value="$(for entry in one; do echo "   $entry is unreadable"; done)"; holds done')
         for line in ('value="$(echo one)" source /dev/null "$(echo two)"',
                      'value="$(source /dev/null)"'):
@@ -357,6 +363,11 @@ class SourcedAssertions(unittest.TestCase):
                 ("run()\n{ holds check; }", '. "$f"'),
                 (None, '. "$f"'),
                 (None, 'VAR=x . ./lib.sh'),
+                (None, 'VAR=$(echo one) source ./lib.sh'),
+                (None, "VAR=$(echo one) 'source' ./lib.sh"),
+                (None, 'part=our\nVAR=1 s${part}ce ./lib.sh'),
+                (None, 'A=$(echo x)tail B=y . ./lib.sh'),
+                (None, 'A=$((1 + 2)) B=y builtin source ./lib.sh'),
                 (None, 'holds test . ./lib.sh'),
                 (None, "'source' ./lib.sh"),
                 (None, 's"our"ce ./lib.sh'),
