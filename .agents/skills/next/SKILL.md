@@ -20,8 +20,8 @@ hooks:
 
 One task per agent. Build, run fast tests, test new behaviour end to end and review once. Retest
 review fixes only with their own tests. Merge ready tasks separately. Run full regression and `/qa`
-together once after the last merge, even for one task. File defects as new work. Send standards faults to
-`/reflect` while product work continues. Edit shared standards or delegate edits only on request.
+together once after the last merge, even for one task. File defects as new work. Send standards faults
+to `/reflect` while product work continues. Edit shared standards or delegate edits only on request.
 
 ## Instructions
 
