@@ -30,9 +30,19 @@ unfinished independent step in a fresh authorized `EVAL_FALLBACK` session. Witho
 progress and name an available authorized client for `EVAL_PROVIDER`. Restart paired trials together
 (§5).
 
-- Find the private repository and open issues with `templates/review/lib/standards-issue.sh`. On
-  failure stop and ask which repository. Change nothing without one. File any missing issue first
-  through `/reflect`.
+- Find the private repository and open issues with `templates/review/lib/standards-issue.sh`. Retry
+  failed reads. Ask for a missing repository name. Change nothing without the private repository.
+  File missing issues first through `/reflect`.
+- For queues run it with `--changes FILE` before dispatch and completion. Keep FILE private outside
+  Git. Match `changes` to its `rows` and `removed`. Verify disappearances directly. Check authors
+  and dates. Follow the owner's latest explicit priorities. Read project PRs and reviews separately.
+  Pass the token only after processing all pending changes. Omit it after interruption to replay.
+  Use `--changes FILE wait` for hints during waits. Retry `blocked` alongside verified independent
+  work. Finish only after a full read with no pending changes.
+- Before work, delegation or resumption check the private issue for refusals. Record refusals there.
+  Never repeat denied transfers or questions or switch clients to evade a refusal. Continue
+  independent work. Check inputs, checkout and diff for each recipient, including fallbacks, before
+  transfer. Keep private data local unless authorized. Require authorized results for this change.
 - **Clean context.** Authors judge their own work too kindly. If this session did the failed work,
   give a fresh agent just the issue number to diagnose independently.
 - **Trace the facts.** From the issue, work records, run logs and available local history (Claude:

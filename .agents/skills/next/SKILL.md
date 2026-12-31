@@ -41,6 +41,11 @@ without creating a task. Run every other task, tracked or stated, through the lo
 tasks concurrently in separate working copies. Share builds only for identical build inputs. A
 common build never makes one task depend on another. Keep each task's checks and review.
 
+For an assigned queue, refresh tasks, comments, PRs and reviews before dispatch, during waits and
+before finishing. Check authors and dates. Follow the owner's latest explicit priorities. Assess
+suggestions by impact, including unlabelled blockers. Retry incomplete reads while independent work
+continues. Keep single tasks scoped.
+
 #### Who does what
 
 Give each role the full requirements chain (requirements.md). For `EVAL_PROVIDER` use the role in
@@ -230,8 +235,9 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
 - Send user objections at task boundaries to `/policy`. Change merged work by new task or revert.
   Never reopen it.
 - Set up a missing loop or report it missing. Never imitate it manually.
-- Finish the assigned work within the chosen Git level. Wait for long commands unless completion
-  resumes this session automatically.
+- Finish the assignment within the chosen Git level. Resume after reports and side questions.
+  Use waits for independent assigned work. Stay for results unless completion resumes this session
+  automatically.
 
 ## Allowed Prompts
 - Read the requirements, the plan, the tracker, the diff, source files, `.review/**` and the
