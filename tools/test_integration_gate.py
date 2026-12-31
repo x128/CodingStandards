@@ -11,6 +11,61 @@ import unittest
 
 
 class SourcedAssertions(unittest.TestCase):
+    def test_pipeline_start_keeps_every_read_and_the_producer_order(self):
+        import integration_gate as gate
+        pipeline = b'''items="$(set -o pipefail
+  while [ "$i" -lt 3 ]; do
+    produce "$i" || exit 1
+    i=$((i + 1))
+  done | while IFS= read -r row; do
+    use "$row" || exit 1
+  done)"'''
+        start = [("a", pipeline), ("a", b"set -o pipefail")]
+        writer = [("a", b'[ "$i" -lt 3 ]'), ("a", b'produce "$i"'), ("a", b"local count")]
+        read = ("a", b"IFS= read -r row")
+        tail = [("a", b'echo "$row"'), read]
+        expected = start + [read] + writer + tail
+        for i in range(len(writer) + 1):
+            events = start + writer[:i] + [read] + writer[i:] + tail
+            self.assertEqual(gate.pipeline_starts(events), expected)
+        for events in (start + writer + tail, start + [read] + writer[::-1] + tail,
+                       start + writer + [("b", read[1])] + tail,
+                       start + writer + tail + [read]):
+            self.assertEqual(gate.pipeline_starts(events.copy()), events)
+            self.assertNotEqual(events, expected)
+
+    def test_issue_guard_rename_preserves_the_request_and_its_observation(self):
+        import integration_gate as gate
+        command = """guarded '{"command": "gh issue edit 7 -R org/CodingStandards-One --add-label low"}' actor"""
+        check = 'holds "allowed" [ $? -eq 0 ]'
+        before = command + "\n" + check
+        after = before.replace("-One", "-Two")
+        self.assertEqual(gate.guard_rename(before, after), ("One", "Two"))
+        for old, new in (("actor", "other"), ("edit", "close"), ("org/", "new/"),
+                         ("low", "high"), ("-Two", "-Two; true"), ("allowed", "ignored"),
+                         ("$?", "0"), ("-eq 0", "-eq 1")):
+            self.assertIsNone(gate.guard_rename(before, after.replace(old, new)))
+        self.assertIsNone(gate.guard_rename(before + "\n" + before,
+                                            after + "\n" + after.replace("Two", "More")))
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            program = root / "copy/run-group"
+            program.parent.mkdir()
+            program.write_text('set -uo pipefail\nholds() {\n shift; "$@"\n}\n'
+                               'guarded() { :; }\n' + after + '\n')
+            sites, trace = root / "sites", root / "assertions"
+            lines = gate.record_assertions(program)
+            env = dict(os.environ, SITE_LOG=str(sites), ASSERTION_LOG=str(trace))
+            subprocess.run(["bash", program], cwd=program.parent, env=env, check=True)
+            original = [line.replace("-Two", "-One") for line in lines]
+            verified = gate.verify_guard_calls(original, lines, sites, trace, root, ("One", "Two"))
+            commands = gate.replay_commands(sites, lines, renamed=verified)
+            self.assertIn(command.encode(), commands)
+            self.assertFalse(any(b"CodingStandards-Two" in cmd for cmd in commands if cmd))
+            trace.write_bytes(b"")
+            with self.assertRaises(ValueError):
+                gate.verify_guard_calls(original, lines, sites, trace, root, ("One", "Two"))
+
     def test_literal_output_and_branch_creation_do_not_hide_later_conditions(self):
         import integration_gate as gate
         for prefix in ("git switch -c feature", "  git switch -q -c task/42",

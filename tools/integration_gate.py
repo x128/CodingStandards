@@ -871,7 +871,83 @@ def verify_command(program, sites, trace, target, revision, candidate):
     return number - 1
 
 
-def replay_commands(sites, program, verified=None, replacements=()):
+def guard_rename(before, after):
+    """Only a consistent repository suffix in literal issue guard inputs may vary."""
+    left, right = before.splitlines(), after.splitlines()
+    if len(left) != len(right):
+        return None
+    pattern = re.compile(
+        r""" *guarded '\{"command": "gh (?:issue [a-z]+(?: [0-9]+)? -R |api repos/)"""
+        r"""[A-Za-z0-9_-]+/CodingStandards-([A-Za-z0-9_]+)(?:/issues)?(?: [a-zA-Z0-9= -]+)?"\}'(?: [a-zA-Z0-9_-]+)?""")
+    aliases = set()
+    for i, (old, new) in enumerate(zip(left, right)):
+        if old == new:
+            continue
+        a, b = pattern.fullmatch(old), pattern.fullmatch(new)
+        if not a or not b or old[:a.start(1)] + b[1] + old[a.end(1):] != new:
+            return None
+        if i+1 == len(left) or not re.fullmatch(
+                r' *(?:holds "[^"$\\]+?" \[ \$\? -eq 0 \]|check "[^"$\\]+" [0-9]+ "[^"$\\]+" \$\? guard\.log)',
+                left[i+1]):
+            return None
+        aliases.add((a[1], b[1]))
+    return aliases.pop() if len(aliases) == 1 else None
+
+
+def verify_guard_calls(before, program, sites, trace, target, alias):
+    if guard_rename("\n".join(before), "\n".join(program)) != alias:
+        raise ValueError("the worker changed more than the guard input")
+    events = executed_sites(sites, program, program, False)
+    calls = operations(trace, program, target, False, [])
+    verified = {}
+    for n, (old, new) in enumerate(zip(before, program), 1):
+        if old == new:
+            continue
+        seen = [i for i, (line, _) in enumerate(events) if line == n]
+        checks = [args for _, line, _, args in calls if line == n+1]
+        if (len(seen) != 1 or command_words(events[seen[0]][1].decode()) != command_words(new)
+                or len(checks) != 1):
+            raise ValueError("unobserved guard input or result")
+        index = seen[0]
+        verified[index] = old.strip().encode()
+        # With functrace, Bash repeats the invocation at function entry.
+        # Only the adjacent, identical event in the same driver belongs to it.
+        if index + 1 < len(events):
+            line, command = events[index + 1]
+            if (isinstance(line, int) and program[line-1].lstrip().startswith("guarded() {")
+                    and command == events[index][1]):
+                verified[index + 1] = verified[index]
+    return verified
+
+
+def pipeline_starts(commands):
+    """The first blocking read and the producer's startup run concurrently."""
+    for i, event in enumerate(commands):
+        if not isinstance(event, tuple) or b"done | while " not in event[1]:
+            continue
+        source, command = event
+        pipeline = re.fullmatch(
+            rb'\w+="\$\(set -o pipefail\n +while (\[ [^\n;]+ \]); do\n'
+            rb' +([a-zA-Z_]\w* [^\n|;]+) \|\| exit 1\n +[^\n]+\n'
+            rb' +done \| while (IFS= read -r [a-zA-Z_]\w*); do\n +[^\n]+\n +done\)"', command)
+        if not pipeline or commands[i+1:i+2] != [(source, b"set -o pipefail")]:
+            continue
+        # Bash may log the function call again at entry. Never move a
+        # subsequent read, a test, or a command from a different source.
+        first = i + 2
+        for j in range(first, len(commands)):
+            step = commands[j]
+            if not isinstance(step, tuple) or step[0] != source:
+                break
+            if step[1] == pipeline[3]:
+                commands.insert(first, commands.pop(j))
+                break
+            if step[1] not in pipeline.group(1, 2) and not step[1].startswith(b"local "):
+                break
+    return commands
+
+
+def replay_commands(sites, program, verified=None, replacements=(), renamed=None):
     """Match observed shell commands even when line numbers moved."""
     events = executed_sites(sites, program, program, False)
     def normalized(command):
@@ -879,12 +955,14 @@ def replay_commands(sites, program, verified=None, replacements=()):
             command = command.replace(marked, original_body)
         return command
     commands = []
-    for number, command in events:
+    for index, (number, command) in enumerate(events):
         if isinstance(number, tuple):
             commands.append((number[0], command))
+        elif renamed and index in renamed:
+            commands.append(renamed[index])
         elif not DATA_WRITE.fullmatch(program[number - 1]):
             commands.append(None if number == verified else normalized(command))
-    return commands
+    return pipeline_starts(commands)
 
 
 
@@ -1165,6 +1243,7 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
     contrasts = {}
     insertions = {}
     commands = {}
+    renames = {}
     setup = old["fixtures"] != new["fixtures"]
     fresh = current.keys() - previous.keys()
     revised = {} if require_replay or setup or fresh else revised_groups(previous, current)
@@ -1188,6 +1267,10 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
                 return False
             if setup:
                 extended.add(key)
+                continue
+            alias = guard_rename(previous[key], current[key])
+            if alias:
+                renames[key] = alias
                 continue
             command = revised_command(previous[key], current[key])
             if command:
@@ -1337,6 +1420,11 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
                                 stage = "checks after changed setup"
                                 check_full_replay(originals[group], program, trace, target, run.stdout)
                             verified = None
+                            renamed = None
+                            if group in renames and version == "candidate":
+                                stage = "guard input and its observation"
+                                renamed = verify_guard_calls(originals[group], program, sites, trace,
+                                                             target, renames[group])
                             if group in commands:
                                 stage = "revised command and its exit status"
                                 verified = verify_command(program, sites, trace, target, commands[group],
@@ -1344,7 +1432,7 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
                             stage = "assertion arguments"
                             observations = revision_trace(program, trace, target, rows)
                             stage = "executed commands and their source files"
-                            seen = (*observations, replay_commands(sites, program, verified, replacements))
+                            seen = (*observations, replay_commands(sites, program, verified, replacements, renamed))
                             original = observed.setdefault(group, seen)
                             for stage, a, b in zip(("output", "assertions", "commands"), original, seen):
                                 if not preserved(a, b):
