@@ -82,6 +82,34 @@ def inspections_added(before, after):
     return ast.dump(before) == ast.dump(kept)
 
 
+def appended_observations(before, after):
+    """Only direct observations after a complete, unchanged callback body."""
+    if not isinstance(before, ast.FunctionDef) or not isinstance(after, ast.FunctionDef):
+        return False
+    kept = copy.copy(after)
+    kept.body = after.body[:len(before.body)]
+    if ast.dump(kept) != ast.dump(before) or len(kept.body) == len(after.body):
+        return False
+    scope = symtable.symtable(ast.unparse(before), "<callback>", "exec").get_children()[0]
+    local = set(scope.get_locals())
+    for stmt in after.body[len(before.body):]:
+        if local_inspection(stmt) and "world" in scope.get_parameters():
+            continue
+        if not isinstance(stmt, ast.Assert) or (stmt.msg is not None and not isinstance(stmt.msg, ast.Constant)):
+            return False
+        # Identity tests never call user-defined equality or truth methods.
+        test = stmt.test
+        if isinstance(test, ast.Constant):
+            continue
+        if not (isinstance(test, ast.Compare) and len(test.ops) == 1
+                and isinstance(test.ops[0], (ast.Is, ast.IsNot))
+                and isinstance(test.left, ast.Name) and test.left.id in local
+                and isinstance(test.comparators[0], ast.Constant)
+                and test.comparators[0].value is None):
+            return False
+    return True
+
+
 def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
     """Repeat only isolated scenario bodies and their callers. None means the full second pass."""
     def names(node):
@@ -591,27 +619,7 @@ def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
             refs.update(referenced(child))
         return refs
 
-    # Project settings are data for the disposable project. A factory
-    # captures its arguments, so include every callback made by a reader,
-    # even when some invocations take another branch.
-    if changed == {"SETTINGS"} and not additions:
-        def project_shape(module):
-            clone = copy.deepcopy(module)
-            tables = [part for part in clone.body if isinstance(part, ast.Assign)
-                      and len(part.targets) == 1 and getattr(part.targets[0], "id", None) == "SETTINGS"]
-            if len(tables) != 1 or not isinstance(tables[0].value, ast.Dict):
-                return None
-            table = tables[0].value
-            for value in table.values:
-                if not isinstance(value, ast.Constant) or type(value.value) is not str:
-                    return None
-                if re.fullmatch(r"[a-zA-Z0-9_.-]+", value.value):
-                    value.value = "fixture"
-            return ast.dump(clone)
-
-        trusted = project_shape(ast.parse(source))
-        if not trusted or any(project_shape(m) != trusted for m in (prior_module, new_module)):
-            return None
+    def affected_callbacks():
         references = {part: referenced(symtable.symtable(ast.unparse(part), "<fixture>", "exec"))
                       for part in new_module.body}
         affected = changed.copy()
@@ -637,7 +645,30 @@ def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
                   for name in refs if name != part.name}
         if readers - called - set(callbacks.values()):
             return None
-        return [label for label, name in callbacks.items() if name in readers] or None
+        return [label for label, name in callbacks.items() if name in affected] or None
+
+    # Project settings are data for the disposable project. A factory
+    # captures its arguments, so include every callback made by a reader,
+    # even when some invocations take another branch.
+    if changed == {"SETTINGS"} and not additions:
+        def project_shape(module):
+            clone = copy.deepcopy(module)
+            tables = [part for part in clone.body if isinstance(part, ast.Assign)
+                      and len(part.targets) == 1 and getattr(part.targets[0], "id", None) == "SETTINGS"]
+            if len(tables) != 1 or not isinstance(tables[0].value, ast.Dict):
+                return None
+            table = tables[0].value
+            for value in table.values:
+                if not isinstance(value, ast.Constant) or type(value.value) is not str:
+                    return None
+                if re.fullmatch(r"[a-zA-Z0-9_.-]+", value.value):
+                    value.value = "fixture"
+            return ast.dump(clone)
+
+        trusted = project_shape(ast.parse(source))
+        if not trusted or any(project_shape(m) != trusted for m in (prior_module, new_module)):
+            return None
+        return affected_callbacks()
 
     def fixture_shape(module):
         # Keep the installed call graph, destinations, operations and assertions
@@ -706,11 +737,18 @@ def changed_ways(previous, candidate, ways, text_probes=(), *, sharing=False):
     if changed and not additions and changed <= {fn.__name__ for fn in ways.values()}:
         if external_dispatch(prior_module) or external_dispatch(new_module):
             return None
-        trusted = fixture_shape(ast.parse(source))
-        if (all(fixture_shape(module) == trusted for module in (prior_module, new_module))
-                and not any(names(part) & changed for part in new_module.body
-                            if not (isinstance(part, ast.Assign) and len(part.targets) == 1
-                                    and getattr(part.targets[0], "id", None) == "WAYS"))):
+        # An unchanged callback may already perform complex setup. When
+        # only observations follow it, that setup gains no new effects.
+        # Require the entire installed runner, including dispatch and helpers.
+        direct = not any(names(part) & changed for part in new_module.body
+                         if not (isinstance(part, ast.Assign) and len(part.targets) == 1
+                                 and getattr(part.targets[0], "id", None) == "WAYS"))
+        installed = ast.parse(source)
+        if (ast.dump(prior_module) == ast.dump(installed)
+                and all(k in left and appended_observations(left[k], right[k]) for k in changed)):
+            return affected_callbacks()
+        trusted = fixture_shape(installed)
+        if direct and all(fixture_shape(module) == trusted for module in (prior_module, new_module)):
             return [name for name, fn in ways.items() if fn.__name__ in changed]
 
     added = after - before

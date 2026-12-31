@@ -85,6 +85,30 @@ def expectation(line):
     return helper, name, source, message
 
 
+def terminal_fixture(before, after):
+    """Only literal data written immediately before a final, unchanged check.
+
+    No shell operators, expressions called by a later command or changes to the
+    assertion itself. The worker must still observe the exact same check.
+    """
+    left, right = before.split("\n"), after.split("\n")
+    if len(left) != len(right):
+        return None
+    diff = [i for i, pair in enumerate(zip(left, right)) if pair[0] != pair[1]]
+    if len(diff) != 1:
+        return None
+    i = diff[0]
+    write = re.compile(r"""printf '[A-Za-z0-9_ .=/-]+\\n' >("\$[a-z][a-z0-9_]*/[.a-zA-Z0-9_/-]+")""")
+    old, new = write.fullmatch(left[i]), write.fullmatch(right[i])
+    if not old or not new or old[1] != new[1]:
+        return None
+    tail = "\n".join(left[i+1:]).rstrip("\n").replace("\\\n", " ")
+    call = re.fullmatch(r'([a-z][a-z0-9_]*_check) "([^"$`\\]+)" [0-9]+ +"[^"$`\\]+" "\$([a-z][a-z0-9_]*)"', tail)
+    if not call or not old[1].startswith('"$' + call[3] + "/"):
+        return None
+    return call[2]
+
+
 def revised_groups(old, new):
     """Recognize literal fixture changes without permitting a different command."""
     if old.keys() != new.keys():
@@ -92,6 +116,10 @@ def revised_groups(old, new):
     result = {}
     for group, body in old.items():
         if body == new[group]:
+            continue
+        last = terminal_fixture(body, new[group])
+        if last:
+            result[group] = [last]
             continue
         left, right = body.split("\n"), new[group].split("\n")
         if len(left) < len(right):
@@ -201,7 +229,7 @@ def executed_sites(log, program, original, added):
     return [(mapping[n], cmd) for n, cmd in events if n in mapping]
 
 
-def operations(trace, program, target, added, names):
+def operations(trace, program, target, added, names, *, exits=None):
     # Compare only within this ephemeral pair. Never store arguments in a receipt.
     fields = iter(trace.read_bytes().replace(os.fsencode(target), b"<worker>").split(b"\0"))
     calls, exercised = [], []
@@ -215,7 +243,9 @@ def operations(trace, program, target, added, names):
                 raise ValueError("unverified assertion source")
             exercised.append(spec[1])
             if helper == b"check":
-                if len(args) != 5 or args[1] != args[3]:
+                expected = (exits or {}).get(spec[1])
+                if len(args) != 5 or (expected is None and args[1] != args[3]) or (
+                        expected is not None and (args[1], args[3]) != expected):
                     raise ValueError("exit status not observed")
                 args = [args[0], args[-1]]
             else:
@@ -385,7 +415,451 @@ print(hashlib.sha256(json.dumps([prefix, parts, jobs, programs], sort_keys=True)
         raise ValueError("group launcher changed the declared self-test program")
 
 
-def verified_revision(here, change, load, workers):
+def preserved(before, after):
+    """Match actual invocations in order, preserving duplicate checks."""
+    remaining = iter(after)
+    return bool(before) and all(any(item == prior for item in remaining) for prior in before)
+
+
+def revision_trace(program, trace, target, rows):
+    calls = operations(trace, program, target, False, [])
+    # Line numbers can move with fixture setup. Preserve the helper, the
+    # actual source of each assertion and its expanded arguments instead.
+    if not calls or not rows:
+        raise ValueError("no observed assertions")
+    return rows, [(helper, line, args) for helper, _, line, args in calls]
+
+
+DATA_WRITE = re.compile(
+    r" *(?:printf '[A-Za-z0-9 ./_=-]+\\n' *|cat *)>"
+    r'("\$WORK/[A-Za-z0-9_][A-Za-z0-9_./-]*")(?: +<<\x27(\w+)\x27)?')
+
+
+def replay_shape(body):
+    """Keep shell conditions and embedded programs intact, including silent ones."""
+    lines = iter(body.rstrip("\n").split("\n"))
+    result = []
+    for line in lines:
+        write = DATA_WRITE.fullmatch(line)
+        if write and bool(write[2]) == line.lstrip().startswith("cat"):
+            content = [line]
+            if write[2]:
+                for data in lines:
+                    content.append(data)
+                    if data == write[2]:
+                        break
+                    if not re.fullmatch(r"[A-Za-z0-9 ./_=-]*", data):
+                        return None
+                else:
+                    return None
+            result.append((write[1], content))
+        elif "<<" in line or line.endswith("\\"):
+            # Never reinterpret code inside an opaque embedded program as data.
+            result.extend([line, *lines])
+            break
+        else:
+            result.append(line)
+    return result
+
+
+def additions(old, new):
+    """Match original lines in order. Preserve duplicates across disjoint edits."""
+    matched = 0
+    extra = []
+    for index, line in enumerate(new):
+        if matched < len(old) and old[matched] == line:
+            matched += 1
+        else:
+            extra.append(index)
+    return extra if matched == len(old) else []
+
+
+def inserted_observations(old, new):
+    original = old.splitlines(keepends=True)
+    lines = new.splitlines(keepends=True)
+    added = additions(original, lines)
+    if not added:
+        return None
+    # A physical line is not an execution site for a continued command.
+    # Compare actual calls and expanded arguments on the full replay instead.
+    if any(lines[i].rstrip("\n").endswith("\\") for i in added):
+        return None
+    # Setup inserted anywhere may disable a silent operand in the retained suffix.
+    if not direct_observations(replay_shape("".join(original[added[0]:]))):
+        return None
+    names = []
+    for index in added:
+        line = lines[index]
+        case = re.match(r'^\s*(check|says|never_says|holds|record_holds|run_records)\s+"([^"$\x60\\]+)"', line)
+        if case:
+            names.append((case[1], case[2]))
+    return tuple(names)
+
+
+def command_words(command):
+    """Allow shell formatting changes in the DEBUG trace, including redirects."""
+    import shlex
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    return tuple(lexer)
+
+
+def verify_insertion(program, trace, target, original, expected, output, sites):
+    """Verify every added command, including calls to previously unknown wrappers."""
+    extra = {index + 1 for index in additions(original, program)}
+    if not extra:
+        raise ValueError("the worker did not preserve the old program")
+    executed = {(n, command_words(cmd.decode())) for n, cmd in executed_sites(sites, program, program, False)
+                if n in extra}
+    for number in extra:
+        words = command_words(program[number - 1])
+        if words and (number, words) not in executed:
+            raise ValueError("an appended command did not run in full")
+    calls = operations(trace, program, target, False, [])
+    actual = []
+    for helper, number, _, args in calls:
+        if number not in extra:
+            continue
+        if not args or (helper == b"check" and (len(args) != 5 or args[1] != args[3])):
+            raise ValueError("appended check has no matching result")
+        actual.append((helper.decode(), args[0].decode()))
+    if (tuple(actual) != expected or not completed_assertions([name for _, name in expected], output)
+            or any(line.startswith("FAIL  ") for line in output.splitlines())):
+        raise ValueError("missing or failed appended observation")
+
+
+
+def retained_program(old, new):
+    """The first changed input can affect every subsequent decision."""
+    before, after = replay_shape(old), replay_shape(new)
+    if not before or not after or len(after) < len(before):
+        return False
+    # DEBUG sees the compound command, not the operands it actually tested.
+    # After an edited write allow only direct observations. Never infer the
+    # execution of conditions inside other commands from their exit status.
+    start = len(before)
+    for i, (a, b) in enumerate(zip(before, after)):
+        if a != b:
+            if not (isinstance(a, tuple) and isinstance(b, tuple) and a[0] == b[0]):
+                return False
+            start = min(start, i)
+    return direct_observations(after[start:])
+
+
+def direct_observations(items):
+    if items is None:
+        return False
+    for item in items:
+        if isinstance(item, tuple):
+            continue
+        if not item.strip():
+            continue
+        if re.fullmatch(r' *holds "[^"$\x60\\]+" test -[sfedr] "\$(?:WORK|LIB_DIR)(?:/[A-Za-z0-9_./-]+)?"', item):
+            continue
+        spec = expectation(item)
+        if not (spec and spec[0] in ("says", "never_says") and
+                re.fullmatch(r' +"\$WORK/[A-Za-z0-9_./-]+"', spec[2] or "")):
+            return False
+    return True
+
+
+
+def revised_command(before, after):
+    """One direct invocation feeds the same exit and output assertion in both programs."""
+    left, right = before.splitlines(), after.splitlines()
+    if len(left) != len(right):
+        return None
+    changed = [i for i, pair in enumerate(zip(left, right)) if pair[0] != pair[1]]
+    if len(changed) != 1 or changed[0] + 1 >= len(left):
+        return None
+    i = changed[0]
+    spec = expectation(left[i+1])
+    if not spec or spec[0] != "check" or not direct_observations(replay_shape("\n".join(left[i+2:]))):
+        return None
+    # Keep redirection and the check linked. No shell lists, expansions of
+    # arbitrary expressions, interpreter snippets or substituted exit codes.
+    source = re.fullmatch(r' +(?:"\$\?"|\$\?) +("\$WORK/[A-Za-z0-9_./-]+")', spec[2])
+    if not source:
+        return None
+    commands = []
+    for line in (left[i], right[i]):
+        if not line.endswith(">" + source[1]):
+            return None
+        call = line[:-(1 + len(source[1]))].strip()
+        if not re.fullmatch(r'(?:[A-Za-z0-9_./=:+-]+|"\$(?:LIB_DIR|WORK)/[A-Za-z0-9_./-]+")'
+                            r'(?: +(?:[A-Za-z0-9_./=:+-]+|"\$(?:LIB_DIR|WORK)/[A-Za-z0-9_./-]+"))*', call):
+            return None
+        words = command_words(call)
+        if not words or not (words[0].startswith("$LIB_DIR/") or
+                len(words) >= 2 and words[0] in ("bash", "sh", "python3") and words[1].startswith("$LIB_DIR/")):
+            return None
+        commands.append(line.strip())
+    return commands, spec[1]
+
+
+def verify_command(program, sites, trace, target, revision, candidate):
+    """Use a stable location only after the actual command and assertion both ran."""
+    commands, label = revision
+    calls = operations(trace, program, target, False, [])
+    checks = [(n, args) for helper, n, _, args in calls
+              if helper == b"check" and args and args[0].decode() == label]
+    if len(checks) != 1:
+        raise ValueError("the revised command needs a unique observation")
+    number, args = checks[0]
+    command = commands[int(candidate)]
+    if len(args) != 5 or args[1] != args[3] or program[number - 2].strip() != command:
+        raise ValueError("the observed status does not belong to the revised command")
+    actual = [cmd for n, cmd in executed_sites(sites, program, program, False) if n == number - 1]
+    if len(actual) != 1 or command_words(actual[0].decode()) != command_words(command):
+        raise ValueError("the revised command was not run directly")
+    return number - 1
+
+
+def replay_commands(sites, program, verified=None, replacements=()):
+    """Match observed shell commands even when line numbers moved."""
+    events = executed_sites(sites, program, program, False)
+    def normalized(command):
+        for marked, original_body in replacements:
+            command = command.replace(marked, original_body)
+        return command
+    return [None if number == verified else normalized(command) for number, command in events
+            if not DATA_WRITE.fullmatch(program[number - 1])]
+
+
+
+def changed_expectations(before, after):
+    """Allow literal messages and exit codes to change only at the same observation site."""
+    left, right = before.splitlines(), after.splitlines()
+    if len(left) != len(right):
+        return {}
+    edits = {}
+    for a, b in zip(left, right):
+        if a == b:
+            continue
+        old, new = expectation(a), expectation(b)
+        if not old or not new or old[:3] != new[:3] or old[0] not in ("says", "check"):
+            return {}
+        name = old[1]
+        if name in edits or (old[3] != new[3] and (old[3] in new[3] or new[3] in old[3])):
+            return {}
+        statuses = (None, None)
+        if old[0] == "check":
+            statuses = tuple(line.split('"')[2].strip() for line in (a, b))
+        if old[3] == new[3] and statuses[0] == statuses[1]:
+            return {}
+        edits[name] = ((old[3], statuses[0]), (new[3], statuses[1]))
+    return edits
+
+
+def contrast_result(run, work, edits, crossed, candidate_program):
+    """A crossed run must fail precisely the changed assertions and nothing else."""
+    rows = run.stdout.splitlines()
+    failed = [row for row in rows if row.startswith("FAIL  ")]
+    if not crossed:
+        return not failed and run.returncode == 0 and (work / "finished").read_bytes() == b"passed\n"
+    expected = []
+    for name, pair in edits.items():
+        message, status = pair[candidate_program]
+        actual = pair[not candidate_program][1]
+        if status is None:
+            expected.append(f"FAIL  {name}: no «{message}» — log follows")
+        else:
+            expected.append(f"FAIL  {name}: expected exit {status} and «{message}», "
+                            f"got exit {actual} — log follows")
+    return (run.returncode == 1 and not (work / "finished").exists()
+            and failed == expected and rows[-1:] == [f"{len(edits)} case(s) failed"])
+
+
+PYTHON_BLOCK = re.compile(
+    r"^(python3 [^\n]*<<'(\w+)'[^\n]*\n)(.*?)(^\2$)", re.M | re.S)
+COPY_LIST = re.compile(r'(?m)^([ \t]*(?:&& )?cp "[^"\n]+/")(\{[\w.,-]+\})( [\w./-]+/ *\\?)$')
+
+
+def same_setup_value(expr, original, literals):
+    """Prove the same primitive input without evaluating candidate code."""
+    try:
+        if isinstance(expr, ast.Name):
+            value = literals[expr.id]
+        elif (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name)
+              and expr.func.id == "sum" and len(expr.args) == 1 and not expr.keywords):
+            source = expr.args[0]
+            items = literals[source.id] if isinstance(source, ast.Name) else ast.literal_eval(source)
+            if not isinstance(items, (list, tuple)) or not all(type(v) is int for v in items):
+                return False
+            value = sum(items)
+        else:
+            value = ast.literal_eval(expr)
+    except (ValueError, KeyError, TypeError):
+        return False
+    return type(value) is type(original) and value == original
+
+
+def retains_statements(old, new):
+    """Preserve all executable statements and nesting, including non-assert checks."""
+    names = {node.id for node in ast.walk(old) if isinstance(node, ast.Name)}
+    names.update(node.name for node in ast.walk(old) if isinstance(node, (ast.ClassDef, ast.FunctionDef)))
+    callbacks = set()
+    literals = {}
+    remaining = iter(old.body)
+    expected = next(remaining, None)
+    for statement in new.body:
+        if isinstance(statement, ast.FunctionDef) and statement.name not in names and not statement.decorator_list:
+            if (statement.args.defaults or any(statement.args.kw_defaults)
+                    or statement.returns or any(isinstance(n, ast.arg) and n.annotation
+                                                for n in ast.walk(statement))):
+                return False
+            callbacks.add(statement.name)
+            names.add(statement.name)
+            continue
+        if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
+            target = statement.targets[0]
+            if isinstance(target, ast.Name) and target.id not in names:
+                try:
+                    literals[target.id] = ast.literal_eval(statement.value)
+                except (ValueError, TypeError):
+                    return False
+                names.add(target.id)
+                continue
+        # A newly supplied fixture callback may follow the original arguments.
+        for node in ast.walk(statement):
+            if (isinstance(node, ast.Call) and node.args and isinstance(node.args[-1], ast.Name)
+                    and node.args[-1].id in callbacks):
+                node.args.pop()
+        if expected is not None and ast.dump(statement) == ast.dump(expected):
+            expected = next(remaining, None)
+            continue
+        if expected is None and isinstance(statement, ast.Assert):
+            # Added observations cannot alter the execution of earlier checks.
+            if any(isinstance(n, (ast.NamedExpr, ast.Call)) for n in ast.walk(statement)):
+                return False
+            continue
+        # A literal setup value can instead be computed from literal inputs.
+        if (isinstance(statement, ast.Assign) and isinstance(expected, ast.Assign)
+                and len(statement.targets) == len(expected.targets) == 1
+                and isinstance(expected.targets[0], ast.Name)
+                and ast.dump(statement.targets[0]) == ast.dump(expected.targets[0])
+                and isinstance(expected.value, ast.Constant)
+                and same_setup_value(statement.value, expected.value.value, literals)):
+            expected = next(remaining, None)
+            continue
+        return False
+    return expected is None
+
+
+def embedded_revision(before, after):
+    """Match the unchanged shell and verify each changed Python check at runtime."""
+    left, right = (list(PYTHON_BLOCK.finditer(body)) for body in (before, after))
+    if not left or len(left) != len(right):
+        return None
+    shell, candidate = [PYTHON_BLOCK.sub(r"\1\4", body) for body in (before, after)]
+    copies = []
+    for a, b in zip(COPY_LIST.finditer(shell), COPY_LIST.finditer(candidate)):
+        if a[2] == b[2]:
+            continue
+        if not preserved(a[2][1:-1].split(","), b[2][1:-1].split(",")):
+            return None
+        candidate = candidate.replace(b[0], b[1] + a[2] + b[3], 1)
+        copies.append((b[2], a[2]))
+    if candidate != shell:
+        return None
+    changes = []
+    for a, b in zip(left, right):
+        if a[3] == b[3]:
+            continue
+        try:
+            trees = [ast.parse(block[3]) for block in (a, b)]
+        except SyntaxError:
+            return None
+        checks = [sorted((n for n in ast.walk(tree) if isinstance(n, ast.Assert)),
+                         key=lambda n: n.lineno) for tree in trees]
+        if not checks[0] or not retains_statements(*trees):
+            return None
+        changes.append(((a[3], b[3]), checks))
+    return (changes, copies) if changes else None
+
+
+def affected_programs(before, after):
+    """Observe unchanged Python assertions that may receive different shell input."""
+    left, right = (list(PYTHON_BLOCK.finditer(body)) for body in (before, after))
+    if len(left) != len(right):
+        return None
+    changes = []
+    for a, b in zip(left, right):
+        if a[3] != b[3]:
+            return None
+        if before[:a.start(3)] == after[:b.start(3)]:
+            continue
+        try:
+            tree = ast.parse(a[3])
+        except SyntaxError:
+            return None
+        checks = sorted((n for n in ast.walk(tree) if isinstance(n, ast.Assert)), key=lambda n: n.lineno)
+        if not checks:
+            return None
+        changes.append(((a[3], b[3]), [checks, checks]))
+    return changes
+
+
+def mark_embedded(worker, plan, candidate):
+    """Require a positive observation after every assert in each changed block."""
+    source = worker.read_text()
+    marks, replacements = [], []
+    for index, (bodies, checks) in enumerate(plan[0]):
+        body = bodies[candidate]
+        if source.count(body) != 1:
+            raise ValueError("ambiguous embedded program")
+        lines = body.splitlines(keepends=True)
+        for node in checks[candidate]:
+            key = f"{index}-{node.lineno}"
+            marks.append(key)
+            line = lines[node.end_lineno - 1]
+            if len(line.rstrip().encode()) != node.end_col_offset:
+                raise ValueError("ambiguous assertion ending")
+            lines[node.end_lineno - 1] = line.rstrip() + (
+                f"; __import__('os').write(2, b'\\nasserted {key}\\n')\n")
+        # Exit zero inside a callback can skip checks after the last assert.
+        marks.append(f"{index}-0")
+        lines.append(f"\n__import__('os').write(2, b'\\nasserted {index}-0\\n')\n")
+        marked = "".join(lines)
+        source = source.replace(body, marked)
+        replacements.append((marked.encode(), bodies[0].encode()))
+    worker.write_text(source)
+    if candidate:
+        replacements.extend((new.encode(), old.encode()) for new, old in plan[1])
+    return marks, replacements
+
+
+def check_full_replay(original, program, trace, target, output):
+    """Check individual observation sites after replay, never by label alone."""
+    from difflib import SequenceMatcher
+    active = {number for _, number, _, _ in operations(trace, program, target, False, [])}
+    if not active or any(line.startswith("FAIL  ") for line in output.splitlines()):
+        raise ValueError("no complete record of checks")
+    last = max(active)
+    while last < len(program) and program[last - 1].endswith("\\"):
+        last += 1
+    # Require evidence for each changed shell assertion, including new ones
+    # behind a guard. Retained calls are compared separately, with arguments.
+    helper = re.compile(r"(?:^|[;&|() \t])(holds|says|never_says|check|record_holds|run_records)\s+")
+    for mode, start, end, left, right in SequenceMatcher(None, original, program, autojunk=False).get_opcodes():
+        if mode == "equal":
+            continue
+        # A command after the last observation can fail without affecting
+        # the suite's failure counter. Its exit status alone is not evidence.
+        if any(line.strip() and not line.lstrip().startswith("#")
+               for line in program[max(left, last):right]):
+            raise ValueError("unobserved work after the final check")
+        for index in range(left, right):
+            if helper.search(program[index]) and index + 1 not in active:
+                raise ValueError("unobserved changed assertion")
+        # A shell command event cannot prove which inner operands ran.
+        # Reject ambiguous tail effects even if the group happened to pass.
+        if any("[[" in line or " -c " in line for line in original[end:]
+               if not line.startswith("echo passed ")):
+            raise ValueError("unverified conditional after setup")
+
+
+def verified_revision(here, change, load, workers, *, requested=None, require_replay=False, paired=None):
     """Use the original group launcher on both checkouts. Never publish a suite pass."""
     runner = Path(here, "templates/review/lib/selftest_groups.py")
     path = sys.path[:]
@@ -400,7 +874,7 @@ def verified_revision(here, change, load, workers):
     except ValueError:
         # A partial or malformed suite cannot prove a revision.
         return False
-    if prefix != launcher or any(old[key] != new[key] for key in ("fixtures", "finish")):
+    if prefix != launcher or old["finish"] != new["finish"]:
         return False
     # A DEBUG event describes a compound command, not the operands
     # actually reached. Only the standard failure counter is independent
@@ -411,16 +885,79 @@ def verified_revision(here, change, load, workers):
     if any("LINENO" in section for parts in (old, new) for section in parts.values()):
         return False
     previous, current = groups.sections(old), groups.sections(new)
-    revised = revised_groups(previous, current)
-    if not revised:
-        return False
+    extended = set()
+    embedded = {}
+    contrasts = {}
+    insertions = {}
+    commands = {}
+    setup = old["fixtures"] != new["fixtures"]
+    fresh = current.keys() - previous.keys()
+    revised = {} if require_replay or setup or fresh else revised_groups(previous, current)
+    replay = not revised
+    if replay:
+        if requested is None or previous.keys() - current.keys():
+            return False
+        revised = {key: [] for key in current if setup or previous.get(key) != current[key]}
+        if not revised or not all(requested(key) for key in revised):
+            return False
+        # A skipped assertion must not disappear just because neither run reached it.
+        for key in revised:
+            additions = inserted_observations(old["fixtures"] + previous.get(key, ""),
+                                              new["fixtures"] + current[key])
+            if additions is not None and (additions or setup and previous.get(key) == current[key]):
+                insertions[key] = additions
+                if paired is not None:
+                    paired.add(key)
+                continue
+            if key in fresh:
+                return False
+            if setup:
+                extended.add(key)
+                continue
+            command = revised_command(previous[key], current[key])
+            if command:
+                commands[key] = command
+                continue
+            edits = changed_expectations(previous[key], current[key])
+            if edits:
+                contrasts[key] = edits
+                continue
+            if not retained_program(previous[key], current[key]):
+                plan = embedded_revision(previous[key], current[key])
+                if not plan:
+                    extended.add(key)
+                    continue
+                embedded[key] = plan
+                if paired is not None:
+                    paired.add(key)
+    if paired is not None:
+        paired.update(extended)
+    plans = embedded.copy()
+    for key in extended:
+        plan = affected_programs(old["fixtures"] + previous[key], new["fixtures"] + current[key])
+        if plan is None:
+            return False
+        if plan:
+            plans[key] = (plan, [])
     observed = {}
+    original_inputs = {}
     originals = {}
     failures = []
-    for root in (here, change):
+    trials = [(here, "original"), (change, "candidate")]
+    if replay:
+        trials.insert(1, (change, "original on candidate"))
+    if contrasts:
+        trials.append((here, "candidate on original"))
+    for root, version in trials:
         groups.ROOT = Path(root).resolve()
         for group, names in revised.items():
-            version = "original" if root == here else "candidate"
+            if group in embedded and version == "original on candidate":
+                continue
+            if group in fresh and version != "candidate":
+                continue
+            edits = contrasts.get(group)
+            if version == "candidate on original" and not edits:
+                continue
             try:
                 with tempfile.TemporaryDirectory() as folder, workers()["worker"]() as acquired:
                     if not acquired:
@@ -428,25 +965,83 @@ def verified_revision(here, change, load, workers):
                     target = Path(folder).resolve()
                     worker, work = target / "copy", target / "work"
                     groups.prepare(group, worker)
+                    if version == "original on candidate":
+                        groups.write_program(worker, old, previous[group])
+                    elif version == "candidate on original":
+                        groups.write_program(worker, new, current[group])
                     work.mkdir()
                     home = target / "home"
                     (home / ".claude").mkdir(parents=True)
                     env = dict(groups.selftest_context.worker_environment(), TMPDIR=str(target),
                                HOME=str(home), CLAUDE_CONFIG_DIR=str(home / ".claude"), GIT_CONFIG_NOSYSTEM="1")
+                    # A replay can install the old program twice. Compare the
+                    # actual disposable copies, including the script, before
+                    # tracing. A changed expectation still needs both contrasts.
+                    if replay and not edits and version in ("original", "original on candidate"):
+                        try:
+                            # The normal suite fingerprint changes permissions.
+                            # Here both original programs must see untouched files.
+                            modes = [(str(p.relative_to(worker)), p.lstat().st_mode)
+                                     for p in sorted(worker.rglob("*"))]
+                            key = groups.tree_key(worker, sorted(worker.iterdir()), prefix,
+                                                  json.dumps(modes), json.dumps(
+                                                      groups.selftest_context.worker_environment(),
+                                                      sort_keys=True))
+                        except (OSError, ValueError):
+                            key = None
+                        if version == "original":
+                            original_inputs[group] = key
+                        elif key and not failures and group in observed and original_inputs.get(group) == key:
+                            continue
                     program = record_assertions(worker / "run-group")
                     sites = target / "sites"
                     sites.touch(mode=0o600)
                     env["SITE_LOG"] = str(sites)
-                    originals.setdefault(group, program)
+                    if group in fresh:
+                        # Compare a new part against the unmodified shared fixture and finish.
+                        groups.write_program(worker, old, "")
+                        originals[group] = record_assertions(worker / "run-group")
+                        groups.write_program(worker, new, current[group])
+                        program = record_assertions(worker / "run-group")
                     trace = target / "assertions"
                     trace.touch(mode=0o600)
                     env["ASSERTION_LOG"] = str(trace)
-                    run = subprocess.run(["bash", worker / "run-group", work], cwd=work, env=env,
+                    replacements = ()
+                    if group in plans:
+                        marks, replacements = mark_embedded(worker / "run-group", plans[group],
+                                                            version == "candidate")
+                        # Shell trace positions refer to the instrumented worker.
+                        program = (worker / "run-group").read_text().split("\n")
+                    originals.setdefault(group, program)
+                    run = subprocess.run(["bash", worker / "run-group", work],
+                                         stderr=subprocess.PIPE if group in plans else None, cwd=work, env=env,
                                          stdout=subprocess.PIPE, text=True, timeout=600, umask=0o022)
+                    if group in plans:
+                        reached = re.findall(r"^asserted ([0-9]+-[0-9]+)$", run.stderr, re.M)
+                        if reached != marks:
+                            return False
                     # Changing one fixture can disable other checks behind a
                     # conditional. Preserve their order and multiplicity as well.
                     rows = [row for row in run.stdout.splitlines() if row.startswith("ok    ")]
-                    added = len(previous[group].split("\n")) < len(current[group].split("\n"))
+                    if edits:
+                        crossed = " on " in version
+                        candidate = version.startswith("candidate")
+                        if not contrast_result(run, work, edits, crossed, candidate):
+                            raise ValueError("unexpected failures in changed expectations")
+                        # The program supplies the expected status. The checkout
+                        # supplies the actual one, even when running the opposite test.
+                        exits = {name: (pair[candidate][1].encode(), pair[root == change][1].encode())
+                                 for name, pair in edits.items() if pair[candidate][1] is not None}
+                        calls = operations(trace, program, target, False, list(edits), exits=exits)
+                        labels = [f"{name} (exit {exits[name][0].decode()})" if name in exits else name
+                                  for name in edits]
+                        unchanged = [r for r in rows if r[6:] not in labels]
+                        if not crossed and any(rows.count("ok    " + name) != 1 for name in labels):
+                            raise ValueError("missing changed assertion")
+                        if observed.setdefault(group, (unchanged, calls)) != (unchanged, calls):
+                            raise ValueError("unrelated observation changed")
+                        continue
+                    added = len(previous.get(group, "").split("\n")) < len(current[group].split("\n"))
                     expected = [] if added and root == here else names
                     if (run.returncode or not (work / "finished").is_file()
                             or (work / "finished").read_bytes() != b"passed\n"
@@ -454,8 +1049,29 @@ def verified_revision(here, change, load, workers):
                         failures.append(f"{version} {group}: group failed or assertions missing")
                         continue
                     try:
+                        if replay:
+                            if group in insertions and version == "candidate":
+                                verify_insertion(program, trace, target, originals[group], insertions[group], run.stdout, sites)
+                            if group in extended and version == "candidate":
+                                check_full_replay(originals[group], program, trace, target, run.stdout)
+                            verified = None
+                            if group in commands:
+                                verified = verify_command(program, sites, trace, target, commands[group],
+                                                          version == "candidate")
+                            seen = (*revision_trace(program, trace, target, rows),
+                                    replay_commands(sites, program, verified, replacements))
+                            original = observed.setdefault(group, seen)
+                            if not all(preserved(a, b) for a, b in zip(original, seen)):
+                                raise ValueError("a prior observation was lost or changed")
+                            continue
                         path = executed_sites(sites, program, originals[group], added)
-                        calls = operations(trace, program, target, added, expected)
+                        terminal = terminal_fixture(previous[group], current[group])
+                        calls = operations(trace, program, target, added, [] if terminal else expected)
+                        if terminal:
+                            checks = [args for helper, _, _, args in calls if helper == b"check"
+                                      and args and args[0] == terminal.encode()]
+                            if len(checks) != 1 or len(checks[0]) != 5 or checks[0][1] != checks[0][3]:
+                                raise ValueError("unverified terminal check")
                     except (ValueError, StopIteration, IndexError):
                         failures.append(f"{version} {group}: cannot verify assertion arguments")
                         continue
@@ -494,6 +1110,23 @@ def has_link(root):
     return False
 
 
+def same_worker_program(before, after):
+    """The trusted slot manager runs code, never its source or traceback text."""
+    import marshal
+    before, after = Path(before), Path(after)
+    if (before.is_symlink() or after.is_symlink() or not before.is_file()
+            or not after.is_file() or before.stat().st_mode != after.stat().st_mode):
+        return False
+    source = before.read_bytes()
+    if source != Path(__file__).with_name("check_workers.py").read_bytes():
+        return False
+    # Compare compiled programs including constants, exception tables and
+    # line positions. Never execute the candidate to decide equivalence.
+    def program(data):
+        return marshal.dumps(compile(data, "check_workers.py", "exec", dont_inherit=True, optimize=0))
+    return program(source) == program(after.read_bytes())
+
+
 def isolated_runner(root):
     """A local import can change a scenario without changing its source."""
     # The worker is loaded explicitly and compared separately. For any
@@ -519,6 +1152,30 @@ def isolated_runner(root):
     return True
 
 
+# These scenarios use scripted review replies. They depend on the names
+# and modes of installed instructions, but never on their wording. Update
+# scenarios exercise template content; new scenarios also keep both copies.
+SCRIPTED_REVIEW = {
+    # every_file stages agents.conf, not the Markdown instructions.
+    "files", "the level on", "other settings", "two tasks", "a second landing",
+    "the base is taken in", "no network at the landing",
+    "stops: another task's file", "stops: no review", "stops: a setting by hand",
+    "stops: failed /qa", "stops: not what was asked", "stops: a red test",
+    "findings, major, merge", "findings, major, push",
+    "findings, blocker, push", "findings, nit, push",
+}
+
+
+def same_installation(roots, pattern, snapshot_key, *, scripted=False):
+    omitted = set()
+    if scripted:
+        for path in roots[0].glob(pattern):
+            if path.is_file() and not path.is_symlink() and not path.stat().st_mode & 0o111:
+                omitted.add(path.relative_to(roots[0]))
+    before, after = (snapshot_key([root], ignore_content=omitted) for root in roots)
+    return before == after
+
+
 def run_gate(change, result, progress, fault_cache, full, diagnostics, against, errors, *,
         HERE, USER_ASKS, ACTS, NAMES, WAYS, SHELL_PROBES, SOURCE_PROBES, TEXT_PROBES, announce,
         asks_of_user, cases_of, changed_ways, check_workers, failed_controls, fault_key, load,
@@ -532,14 +1189,21 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
         before, after = cases_of(here), cases_of(change)
         silent = sorted({case for case in lost_cases(before, after)
                          if not (says_why(result, case) and label_change(before, after, case))})
-        if (silent and "multiline shell source" not in silent
-                and verified_revision(here, change, load, check_workers)):
-            silent = []
+        if silent:
+            def requested(group):
+                return says_why(result, "revise " + group)
+            multiline = "multiline shell source" in silent
+            if (not multiline or "revise " in result) and verified_revision(
+                    here, change, load, check_workers, requested=requested, require_replay=multiline):
+                # Replay proves this revision only. Independent integration
+                # probes still validate their own inputs before resuming.
+                silent = []
         if "multiline shell source" in silent:
             inventory_unknown = True
         if silent:
             diagnostics.append("restore missing self-test checks or explain a verified revision "
-                               "(<case> — <why>): " + "; ".join(silent))
+                               "(<case> — <why> for a rename, revise <group> — <why> for replay): "
+                               + "; ".join(silent))
     except Exception as error:
         # Comparison only authorizes reuse. Its failure must not stop
         # independent checks. Interrupts still propagate to the caller.
@@ -594,10 +1258,19 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
     original = Path(HERE, "whole-way.py")
     repeat = None
     share_probes = False
+    equivalent_worker = None
     try:
         helper = "tools/check_workers.py"
         absent = all(not os.path.exists(os.path.join(root, helper)) for root in (here, change))
-        runner_same = (unchanged("tools/stand-ins/gh") and (absent or unchanged(helper))
+        worker_same = absent or unchanged(helper)
+        if not worker_same and unchanged("tools/whole-way.py"):
+            # A scenario may observe the text of an otherwise identical
+            # helper. Require the complete source-reader analysis as well.
+            worker_same = (same_worker_program(Path(here, helper), Path(change, helper))
+                           and changed_ways(original, its_check, WAYS, sharing=True) == [])
+            if worker_same:
+                equivalent_worker = Path(helper).relative_to("tools")
+        runner_same = (unchanged("tools/stand-ins/gh") and worker_same
                        and isolated_runner(here) and isolated_runner(change))
         checker_changed = (inventory_unknown or not runner_same
                            or original.stat().st_mode != Path(its_check).stat().st_mode)
@@ -714,12 +1387,14 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
         # A project edit can accompany an unrelated unit test. Compare
         # only the actual readers here. Never use this for saved evidence.
         same_readers = (same_tools or only_unit_tests_changed(here, change)
-                        or trusted_probe_tools(HERE, change, ignore_units=True)
+                        or trusted_probe_tools(HERE, change, equivalent=equivalent_worker,
+                                               ignore_units=True)
                         or (share_probes and repeat == [] and
                             trusted_probe_tools(HERE, change, equivalent=Path(original.name),
                                                 ignore_units=True)))
         # Installed scripts source each other. An identical mutation target
         # does not prove that the rest of the library behaved identically.
+        same_scripted = False
         if same_readers and not same_fixture:
             libraries = [Path(root, "templates") for root in (here, change)]
             skills = [Path(root, ".agents/skills") for root in (here, change)]
@@ -733,10 +1408,17 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
                             and all(path.is_dir() and not path.is_symlink() for path in libraries)
                             and all(unchanged(name) for name in ("update.sh", "VERSION"))
                             and not any(path.is_symlink() or path.parent.is_symlink() for path in skills)
-                            and (not any(path.exists() for path in skills) or
-                                 (all(path.is_dir() for path in skills) and
-                                  snapshot_key(skills[:1]) == snapshot_key(skills[1:])))
-                            and snapshot_key(libraries[:1]) == snapshot_key(libraries[1:]))
+                            and (not any(path.exists() for path in skills)
+                                 or all(path.is_dir() for path in skills)))
+
+            def installed(scripted):
+                return (same_installation(libraries, "agents/*.md", snapshot_key, scripted=scripted)
+                        and (not skills[0].exists() or
+                             same_installation(skills, "*/SKILL.md", snapshot_key, scripted=scripted)))
+
+            if same_readers and not installed(False):
+                same_readers = False
+                same_scripted = not linked and installed(True)
         # A failed local callback still needs separate controls below.
         # It does not change inputs for callbacks outside the repeat set.
         local_edit = (repeat and share_probes and failed.issubset(repeat) and not absent_ways
@@ -777,7 +1459,8 @@ def run_gate(change, result, progress, fault_cache, full, diagnostics, against, 
             # Test the candidate project in full. An unchanged checker does not
             # also owe a baseline project run solely because the project changed.
             # Changed fault definitions and targets are handled above.
-            or (fault[0] not in SOURCE_PROBES and not same_readers and not same_fixture)}
+            or (fault[0] not in SOURCE_PROBES and not same_readers and not same_fixture
+                and not (same_scripted and fault[0] in SCRIPTED_REVIEW))}
     except Exception as error:
         diagnostics.append(f"probe inventory unverified: {error}")
         full_batches = True
