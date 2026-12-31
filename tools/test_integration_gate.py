@@ -131,6 +131,32 @@ class SourcedAssertions(unittest.TestCase):
             self.assertIn(("left/lib.sh", b"holds check"), commands)
             self.assertIn(("right/lib.sh", b"holds check"), commands)
 
+    def test_missing_or_ambiguous_source_cannot_borrow_the_other_file(self):
+        import integration_gate as gate
+        for other in ("function run { holds check; }", "run()\n{ holds check; }", None):
+            with self.subTest(other=other), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder).resolve()
+                program = root / "copy/run-group"
+                for name in ("left", "right"):
+                    lib = program.parent / name
+                    lib.mkdir(parents=True)
+                    body = other if name == "right" and other else "run() { holds check; }"
+                    (lib / "lib.sh").write_text(body + "\n")
+                cleanup = "" if other else "rm ../left/lib.sh\n"
+                program.write_text('set -uo pipefail\nholds() {\n :\n}\n'
+                                   'cd left && . ./lib.sh\ncd ../right && . ./lib.sh\n'
+                                   + cleanup + 'run\n')
+                sites, trace = root / "sites", root / "assertions"
+                lines = gate.record_assertions(program)
+                env = dict(os.environ, SITE_LOG=str(sites), ASSERTION_LOG=str(trace))
+                result = subprocess.run(["bash", program], cwd=program.parent, env=env)
+                if other is None:
+                    self.assertNotEqual(result.returncode, 0)
+                else:
+                    self.assertEqual(result.returncode, 0)
+                    with self.assertRaises(ValueError):
+                        gate.replay_commands(sites, lines)
+
     def test_bad_positions_and_incomplete_records_fail_closed(self):
         import integration_gate as gate
         with tempfile.TemporaryDirectory() as folder:

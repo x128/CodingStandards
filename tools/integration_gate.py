@@ -208,9 +208,9 @@ def record_assertions(program):
             local file="$1" dir path folder;
             for dir in "${_source_dirs[@]}"; do
                 case "$file" in /*) path="$file" ;; *) path="$dir/$file" ;; esac;
-                [[ -f "$path" && ! -L "$path" ]] || continue;
+                [[ -f "$path" && ! -L "$path" ]] || exit 1;
                 folder="$(cd -P -- "${path%/*}" && pwd -P)" || exit 1;
-                case "$folder/" in "${SITE_LOG%/*}"/copy/*|"${SITE_LOG%/*}"/work/*) ;; *) continue ;; esac;
+                case "$folder/" in "${SITE_LOG%/*}"/copy/*|"${SITE_LOG%/*}"/work/*) ;; *) exit 1 ;; esac;
                 builtin printf "%s\0" "$file" "$dir" "$(<"$path")" >>"$SITE_LOG.sources" || exit 1;
                 case "$file" in /*) break ;; esac;
             done;
@@ -270,10 +270,16 @@ def source_locations(target, program):
             if len(choices) > 1:
                 # A line number or the current working directory alone cannot
                 # distinguish two sourced files. Require a unique declaration.
-                declaration = re.compile(r"^\s*(?:function\s+)?" + re.escape(function.decode())
-                                         + r"\s*\(\s*\)\s*\{")
-                choices = {key for key in choices if function and
-                           any(declaration.match(line) for line in sources[key][:number])}
+                # Any mention elsewhere is inconclusive, including alternate
+                # function syntax, comments or dynamically constructed code.
+                symbol = function.decode()
+                choices = {key for key in choices if symbol and
+                           any(symbol in line for line in sources[key])}
+                if len(choices) == 1:
+                    declaration = re.compile(r"^\s*(?:function\s+)?" + re.escape(symbol)
+                                             + r"\s*\(\s*\)\s*\{")
+                    if not any(declaration.match(line) for line in sources[next(iter(choices))][:number]):
+                        raise ValueError("unverified function declaration")
             if len(choices) != 1:
                 raise ValueError("ambiguous shell source")
             name, = choices
