@@ -204,7 +204,7 @@ def record_assertions(program):
     # Never evaluate shell text. Unknown forms invalidate evidence, not the run.
     snapshot = r"""
         _record_dispatch() {
-            local _dispatch_word="$1" _dispatch_name;
+            local _dispatch_word="$1" _dispatch_name _dispatch_default="";
             shift;
             while :; do
                 case "${_dispatch_word%% *}" in
@@ -216,7 +216,16 @@ def record_assertions(program):
             done;
             _dispatch_word="${_dispatch_word%% *}";
             case "$_dispatch_word" in
-                \"*/*\") case "$_dispatch_word" in *\{*|*\(* ) return 1 ;; *) return 0 ;; esac ;;
+                \"*/*\")
+                    case "$_dispatch_word" in
+                        \"\$\{*\}/*\")
+                            _dispatch_name="${_dispatch_word%%\}/*}";
+                            _dispatch_name="${_dispatch_name:3}";
+                            case "$_dispatch_name" in ""|[0-9]*|*[!a-zA-Z0-9_]*) return 1 ;; esac;
+                            return 0 ;;
+                        *\{*|*\(* ) return 1 ;;
+                        *) return 0 ;;
+                    esac ;;
                 "\"\$@\""|"\$@"|"\"\${@}\""|"\${@}")
                     case "${1-}" in .|source|command|builtin) return 1 ;; *) return 0 ;; esac ;;
                 "\"\$"*\"|"\$"*)
@@ -236,9 +245,13 @@ def record_assertions(program):
                             esac ;;
                     esac;
                     case "$_dispatch_name" in
+                        *:-*) _dispatch_default="${_dispatch_name#*:-}";
+                              _dispatch_name="${_dispatch_name%%:-*}" ;;
+                    esac;
+                    case "$_dispatch_name" in
                         ""|*[!a-zA-Z0-9_]*) return 1 ;;
                     esac;
-                    set -- "${!_dispatch_name-}" ;;
+                    set -- "${!_dispatch_name:-$_dispatch_default}" ;;
                 *) set -- "$_dispatch_word" ;;
             esac;
             case "${1-}" in
@@ -268,6 +281,12 @@ def record_assertions(program):
         _record_shell_source() {
             local _src_word="${1#builtin }" _src_path="" _src_name _src_dir=. _src_tail;
             _src_word="${_src_word#* }";
+            local _src_relative="\"\$(dirname \"\${BASH_SOURCE[0]}\")/";
+            case "$_src_word" in
+                "$_src_relative"*)
+                    _src_path="${2%/*}/";
+                    _src_word="\"${_src_word#"$_src_relative"}" ;;
+            esac;
             case "$_src_word" in
                 \"*) _src_tail="${_src_word#?}";
                      _src_word="${_src_tail%%\"*}";
@@ -298,7 +317,7 @@ def record_assertions(program):
     observer = r"""
         set -T; trap 'case "$BASH_COMMAND" in
             ". "*|"source "*|"builtin . "*|"builtin source "*|"command . "*|"command source "*)
-                _record_shell_source "${BASH_COMMAND#command }" || builtin printf "\0\0\0" >>"$SITE_LOG.sources" ;;
+                _record_shell_source "${BASH_COMMAND#command }" "$BASH_SOURCE" || builtin printf "\0\0\0" >>"$SITE_LOG.sources" ;;
             *) case "${BASH_COMMAND%% *}" in
                 [a-zA-Z_]*=*)
                     case "$BASH_COMMAND" in *" "*)
@@ -950,7 +969,7 @@ def verify_guard_calls(before, program, sites, trace, target, alias):
                 or len(checks) != 1):
             raise ValueError("unobserved guard input or result")
         index = seen[0]
-        verified[index] = old.strip().encode()
+        verified[index] = (old.strip().encode(), events[index][1])
         # With functrace, Bash repeats the invocation at function entry.
         # Only the adjacent, identical event in the same driver belongs to it.
         if index + 1 < len(events):
@@ -958,7 +977,13 @@ def verify_guard_calls(before, program, sites, trace, target, alias):
             if (isinstance(line, int) and program[line-1].lstrip().startswith("guarded() {")
                     and command == events[index][1]):
                 verified[index + 1] = verified[index]
-    return verified
+    return [verified[index] for index in sorted(verified)]
+
+
+def guard_comparison(before, after, witnessed):
+    """Keep both real traces. Require exactly the observed pairs, in order."""
+    return (bool(witnessed) and len(before) == len(after)
+            and [(a, b) for a, b in zip(before, after) if a != b] == witnessed)
 
 
 def pipeline_starts(commands, positions):
@@ -1090,13 +1115,12 @@ def pipeline_branches(events, positions, program):
                 entries[start:consumed] = [entries[start+k] for k in order]
 
 
-def replay_commands(sites, program, verified=None, replacements=(), renamed=None):
+def replay_commands(sites, program, verified=None, replacements=()):
     """Match observed shell commands even when line numbers moved."""
     positions = []
     events = executed_sites(sites, program, program, False, positions)
-    if not renamed:
-        pipeline_branches(events, positions, program)
-        concurrent_filters(events, positions)
+    pipeline_branches(events, positions, program)
+    concurrent_filters(events, positions)
     def normalized(command):
         for marked, original_body in replacements:
             command = command.replace(marked, original_body)
@@ -1106,8 +1130,6 @@ def replay_commands(sites, program, verified=None, replacements=(), renamed=None
     for index, (number, command) in enumerate(events):
         if isinstance(number, tuple):
             commands.append((number[0], command))
-        elif renamed and index in renamed:
-            commands.append(renamed[index])
         elif not DATA_WRITE.fullmatch(program[number - 1]):
             commands.append(None if number == verified else normalized(command))
         else:
@@ -1580,9 +1602,16 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
                             stage = "assertion arguments"
                             observations = revision_trace(program, trace, target, rows)
                             stage = "executed commands and their source files"
-                            seen = (*observations, replay_commands(sites, program, verified, replacements, renamed))
+                            seen = (*observations, replay_commands(sites, program, verified, replacements))
                             original = observed.setdefault(group, seen)
                             for stage, a, b in zip(("output", "assertions", "commands"), original, seen):
+                                if group in renames:
+                                    if stage == "commands" and version == "candidate":
+                                        if not guard_comparison(a, b, renamed):
+                                            raise ValueError("unverified guard input difference")
+                                    elif a != b:
+                                        raise ValueError("guard checks changed")
+                                    continue
                                 if not preserved(a, b):
                                     raise ValueError("a prior observation was lost or changed")
                             continue

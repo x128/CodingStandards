@@ -110,9 +110,17 @@ class SourcedAssertions(unittest.TestCase):
             subprocess.run(["bash", program], cwd=program.parent, env=env, check=True)
             original = [line.replace("-Two", "-One") for line in lines]
             verified = gate.verify_guard_calls(original, lines, sites, trace, root, ("One", "Two"))
-            commands = gate.replay_commands(sites, lines, renamed=verified)
-            self.assertIn(command.encode(), commands)
-            self.assertFalse(any(b"CodingStandards-Two" in cmd for cmd in commands if cmd))
+            commands = gate.replay_commands(sites, lines)
+            changed = command.replace("-One", "-Two").encode()
+            self.assertIn(changed, commands)
+            self.assertNotIn(command.encode(), commands)
+            baseline = [command.encode() if cmd == changed else cmd for cmd in commands]
+            self.assertTrue(gate.guard_comparison(baseline, commands, verified))
+            self.assertFalse(gate.guard_comparison(baseline, commands[:-1], verified))
+            self.assertFalse(gate.guard_comparison(baseline, commands + [changed], verified))
+            self.assertFalse(gate.guard_comparison(baseline, commands, verified[:-1]))
+            self.assertFalse(gate.guard_comparison(
+                baseline, [b"new argument" if c == changed else c for c in commands], verified))
             trace.write_bytes(b"")
             with self.assertRaises(ValueError):
                 gate.verify_guard_calls(original, lines, sites, trace, root, ("One", "Two"))
@@ -260,6 +268,24 @@ class SourcedAssertions(unittest.TestCase):
             gate.check_full_replay(lines, lines, trace, root, "ok    from_copy")
             with self.assertRaises(ValueError):
                 gate.check_full_replay(lines, lines + ["false"], trace, root, "ok    from_copy")
+
+    def test_library_relative_to_the_caller_and_non_loader_words(self):
+        import integration_gate as gate
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            program = root / "copy/run-group"
+            program.parent.mkdir()
+            (program.parent / "lib.sh").write_text("run() { holds from_library; }\n")
+            program.write_text('set -eu\nholds() {\n :\n}\n'
+                               '. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"\n'
+                               'BIN_DIR=/usr/bin\n"${BIN_DIR}/true"\n'
+                               'unset executable\n"${executable:-true}"\nrun\n')
+            sites, trace = root / "sites", root / "assertions"
+            lines = gate.record_assertions(program)
+            env = dict(os.environ, SITE_LOG=str(sites), ASSERTION_LOG=str(trace))
+            subprocess.run(["bash", program], cwd=root, env=env, check=True)
+            self.assertIn(("lib.sh", b"holds from_library"), gate.replay_commands(sites, lines))
+            self.assertEqual(gate.operations(trace, lines, root, False, [])[0][3], [b"from_library"])
 
     def test_relative_source_removed_by_project_retains_its_events(self):
         import integration_gate as gate
