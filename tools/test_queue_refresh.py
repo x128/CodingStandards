@@ -81,6 +81,16 @@ esac""",
         result = self.scan([[], [], [], []])
         self.assertEqual(result["removed"], ["2"])
 
+    def test_edit_during_first_scan_with_stable_count_and_parent(self):
+        comments = [comment(3, "old"), comment(4, "edited")]
+        comments[1]["updated_at"] = "2099-01-01T00:00:00Z"
+        pages = [issue(2), comments, comments, issue(2)]
+        first = self.scan(pages)
+        self.assertEqual(first["changes"], ["2/4"])
+        replay = self.scan(pages)
+        self.assertEqual(replay["changes"], ["2/4"])
+        self.assertEqual(self.scan(pages, replay["token"])["changes"], [])
+
     def test_recent_edit_without_change_in_issue_metadata(self):
         self.scan([issue(2)], fails=True)
         comments = [comment(3, "old"), comment(4, "edited")]

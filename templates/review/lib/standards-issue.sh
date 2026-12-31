@@ -42,6 +42,9 @@ repository="$(git config --get standards.issues)" || \
   stop "no repository is set for the issues about the standards" user:only-theirs \
     "which private repository the issues about the standards go to: "\
 "git config --global standards.issues <owner>/<repository>"
+if [ -n "${STACK_ISSUES:-}" ] && [ "$repository" != "$STACK_ISSUES" ]; then
+  stop "the issue repository changed during the stack merge"
+fi
 seen="$(gh repo view "$repository" --json visibility -q .visibility 2>/dev/null)" \
   || stop "GitHub does not show $repository: is the name right, is gh signed in?"
 [ "$seen" != PUBLIC ] || stop "$repository is public, and an issue tells of the owner's projects"
@@ -197,7 +200,6 @@ def refresh():
                     or not all(re.fullmatch("[1-9][0-9]*", k) for k in initial["ids"])):
                 raise ValueError
         initial.setdefault("start", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
-    retry = initial is not None and "issues" in initial
     rows = read(initial=initial)
     if initial is not None:
         # Keep the first closed history across retries. A new comment arriving
@@ -206,10 +208,10 @@ def refresh():
             closed = {k for k, row in rows.items() if row.get("state") == "closed" and "error" not in row}
             del initial["issues"]
             # A comment can change without changing its parent or the count.
-            # On retry keep edits since the interrupted scan out of ignored history.
+            # Keep edits since the first scan began, even if neither read failed.
             initial["closed"] = {
                 k: row for k, row in rows.items() if k.partition("/")[0] in closed
-                and not (retry and "/" in k and row.get("updated", "") >= initial["start"])
+                and not ("/" in k and row.get("updated", "") >= initial["start"])
             }
             save(started, initial)
         before = initial["closed"]

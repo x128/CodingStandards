@@ -4,10 +4,12 @@ Reusable coding standards and agent skills for consistent, clean code across pro
 
 - Every reply to the user in the chat is written with `/write`.
 
-Track assigned outcomes in the plan or requested Goal. Before dispatch, completion and during long
-waits, refresh issues and comments. Separately read project PRs and reviews. Retry gaps. Rank ready
-work by impact and priority, including unlabelled blockers. Resume after reports and questions.
-Pause only affected work. Continue verified independent tasks.
+Track the assignment in the plan or requested Goal. Resume after reports and questions. For a queue,
+refresh the plan and tracker, including comments, PRs and reviews, before assigning work, during
+long waits and before finishing. Check authors and dates. Follow the owner's latest explicit
+priorities. Treat agent proposals as suggestions. Rank remaining work by impact, including
+unlabelled blockers. Retry incomplete reads while independent work proceeds. Finish only after a
+full check.
 
 ## Structure
 
@@ -44,20 +46,21 @@ CodingStandards/
     ├── mdwrap.py              # line breaks of the Markdown at 100 columns: check, fill
     ├── acts.sh                # tries what the standards promise on copies of the projects
     ├── evals/                 # what agents do with the standards, on cases kept privately
-    ├── merge.sh               # merges, queues regression and closes the issue
-    ├── regression.py          # checks the merged batch in the background
+    ├── merge.sh               # merges what passed its gates, closes its issue
     └── release.sh             # tags and publishes a release with its notes
 ```
 
 Only the language standards and `gates.sh` and `e2e.sh` of `templates/review/project/` know a
 project's language.
 
-Projects use this submodule at `CodingStandards/`. Run shared scripts there. Hosts never copy or
-edit anything in `templates/review/lib/`. Hosts own the copies of `templates/review/project/` in
-`.review/`, `templates/agents/` in `.claude/agents/`, `agents.conf` in `.claude/` and
-`qa/test-cases.md` following `templates/qa/`. Decide whether each addition to `templates/` is shared
-unchanged or project-specific. Keep copied templates’ names and locations stable. `update.sh` uses
-names, so renaming installs a blank copy beside the project’s own file.
+This repo is consumed as a submodule at `CodingStandards/`. Templates are split by ownership:
+`templates/review/lib/` runs from the submodule and is never copied or edited by host projects;
+`templates/review/project/` and `templates/agents/` are copied out into `.review/`, and into
+`.claude/agents/` and `.claude/` (`agents.conf`), and belong to the host project from then on, as
+does `qa/test-cases.md`, written in the form of `templates/qa/`. When adding to `templates/`, decide
+which side a file is on — shared and identical everywhere, or project-specific. A template that is
+copied out keeps its name and its place in the project: `update.sh` carries a file by its name, and
+a renamed one reaches the project as a blank copy beside the project's own file.
 
 ## Handling Review Feedback
 
@@ -67,9 +70,8 @@ against the text and the issue, and fix the cause, which may be elsewhere.
 ## Contributing Guidelines
 
 - Who writes to git: the agent, full cycle through merge in CodingStandards.
-- Publish only on the owner's request, through `tools/release.sh` after full regression on the
-  merged commit. These grants apply only here. Check each step before taking it. Follow any narrower
-  instruction.
+- Release authority: publish each checked release after merge. Both grants apply only here. Run each
+  step’s checks before taking it. Follow any narrower instruction.
 
 Read `requirements/` before any change, of a document, a skill or a script: the owner's goals and
 policies for these standards. A change that contradicts one is not made; the owner alone changes a
@@ -95,10 +97,10 @@ direction as research, all this waits for its end (`/self-improve`, "Research mo
 - A rule of the code stands in its standard in words, in one sentence in
   `standards/checklists/<standard>.md`, and its BAD/GOOD example in
   `standards/examples/<standard>.md`, where the rule points at it by number
-- Count one pending `VERSION` from the last published release. Use major for manual updates, minor
-  for changes to rules or script behaviour, patch otherwise. Merges queue regression in the
-  background. Continue other work. Leave missing private checks to an authorized runner without
-  asking in chat. Never publish with failed or missing checks.
+- Changes made in one piece of work are one release, however many tasks it closes: the last of them
+  raises `VERSION` once, and after the merge `tools/release.sh <notes.md>` tags and publishes it.
+  Major where a project must act by hand when it updates, minor where a rule or a script's behaviour
+  changes, patch for the rest
 
 ## Adding New Standards
 
