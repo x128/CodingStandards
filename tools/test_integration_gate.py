@@ -150,12 +150,30 @@ class SourcedAssertions(unittest.TestCase):
                 lines = gate.record_assertions(program)
                 env = dict(os.environ, SITE_LOG=str(sites), ASSERTION_LOG=str(trace))
                 result = subprocess.run(["bash", program], cwd=program.parent, env=env)
-                if other is None:
-                    self.assertNotEqual(result.returncode, 0)
-                else:
-                    self.assertEqual(result.returncode, 0)
-                    with self.assertRaises(ValueError):
-                        gate.replay_commands(sites, lines)
+                self.assertEqual(result.returncode, 0)
+                with self.assertRaises(ValueError):
+                    gate.replay_commands(sites, lines)
+
+    def test_mixed_load_directories_and_rewritten_copy(self):
+        import integration_gate as gate
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            program = root / "copy/run-group"
+            sub = program.parent / "sub"
+            sub.mkdir(parents=True)
+            (program.parent / "first.sh").write_text("first() { holds original; }\n")
+            (sub / "next.sh").write_text("second() { holds another; }\n")
+            program.write_text('set -uo pipefail\nholds() {\n :\n}\n'
+                               '. "$PWD/first.sh"\nfirst\ncd sub && . ./next.sh\nsecond\n'
+                               'echo replaced >../first.sh\n')
+            sites, trace = root / "sites", root / "assertions"
+            lines = gate.record_assertions(program)
+            env = dict(os.environ, SITE_LOG=str(sites), ASSERTION_LOG=str(trace))
+            subprocess.run(["bash", program], cwd=program.parent, env=env, check=True)
+            calls = gate.operations(trace, lines, root, False, [])
+            self.assertEqual([line[0] for _, _, line, _ in calls], ["first.sh", "sub/next.sh"])
+            self.assertIn("holds original", calls[0][2][1])
+            self.assertIn(("first.sh", b"holds original"), gate.replay_commands(sites, lines))
 
     def test_bad_positions_and_incomplete_records_fail_closed(self):
         import integration_gate as gate

@@ -200,7 +200,7 @@ def record_assertions(program):
     # their own argument trace. A line number alone cannot distinguish
     # the branches of a one-line conditional.
     # Bash expands quotes, variables and source arguments. Keep the directory
-    # at load time and use BASH_SOURCE at execution, never parse the argument.
+    # at load time. Capture plain names early and use BASH_SOURCE for expansions.
     # Keep the executing function too: separate libraries can share a basename.
     snapshot = r"""
         _source_dirs=();
@@ -208,20 +208,24 @@ def record_assertions(program):
             local file="$1" dir path folder;
             for dir in "${_source_dirs[@]}"; do
                 case "$file" in /*) path="$file" ;; *) path="$dir/$file" ;; esac;
-                [[ -f "$path" && ! -L "$path" ]] || exit 1;
-                folder="$(cd -P -- "${path%/*}" && pwd -P)" || exit 1;
-                case "$folder/" in "${SITE_LOG%/*}"/copy/*|"${SITE_LOG%/*}"/work/*) ;; *) exit 1 ;; esac;
+                [[ -f "$path" && ! -L "$path" ]] || continue;
+                folder="$(cd -P -- "${path%/*}" && pwd -P)" || continue;
+                case "$folder/" in "${SITE_LOG%/*}"/copy/*|"${SITE_LOG%/*}"/work/*) ;; *) continue ;; esac;
                 builtin printf "%s\0" "$file" "$dir" "$(<"$path")" >>"$SITE_LOG.sources" || exit 1;
                 case "$file" in /*) break ;; esac;
             done;
+        };
+        _record_shell_load() {
+            _last_verified_source=""; _source_dirs+=("$PWD");
+            case "$1" in *[!a-zA-Z0-9_./-]*) ;; *) _record_shell_source "$1" ;; esac;
         };
     """
     observer = r"""
         set -T; trap 'case "${FUNCNAME[0]:-}" in
             holds|check|says|never_says|record_holds|run_records) ;;
             *) case "$BASH_COMMAND" in ". "*|"source "*)
-                   _last_verified_source=""; _source_dirs+=("$PWD") ;; esac;
-               case "$BASH_SOURCE" in "${SITE_LOG%/*}"/copy/*) ;;
+                   _record_shell_load "${BASH_COMMAND#* }" ;; esac;
+               case "$BASH_SOURCE" in "${SITE_LOG%/*}"/copy/run-group) ;;
                    *) if [[ "$BASH_SOURCE" != "${_last_verified_source:-}" ]]; then
                        _record_shell_source "$BASH_SOURCE"; _last_verified_source="$BASH_SOURCE";
                    fi ;;
@@ -286,15 +290,7 @@ def source_locations(target, program):
         elif path == worker / "run-group":
             name = "run-group"
         else:
-            if not path.is_absolute():
-                raise ValueError("unresolved relative shell source")
-            name = str(path.resolve().relative_to(worker))
-            if name == "run-group":
-                raise ValueError("ambiguous driver alias")
-        if name not in sources:
-            if not path.is_file():
-                raise ValueError("unverified shell source")
-            sources[name] = path.read_text().splitlines()
+            raise ValueError("unrecorded shell source")
         lines = sources[name]
         if not 1 <= number <= len(lines):
             raise ValueError("invalid shell position")
