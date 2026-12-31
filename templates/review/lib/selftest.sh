@@ -2126,16 +2126,34 @@ printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nE2E_TIMEOUT=2\n' >.rev
 : >"$WORK/stamps"
 E2E_STAMPS="$WORK/stamps" E2E_SLEEP=60 held_start "$repository" "$WORK/run.log" --again
 stamped "android start" || fail_setup "the tests of the run to time out did not start"
-started_at="$(date +%s)"
+# Measure the harness and the lock, not the subsequent delivery of the report.
+read -r timed_platform timed_event timed_pid <"$WORK/stamps"
+[ "$timed_platform $timed_event" = "android start" ] && [[ "$timed_pid" =~ ^[1-9][0-9]*$ ]] ||
+  fail_setup "no timed harness identity"
+started_at=$SECONDS
+while kill -0 "$timed_pid" 2>/dev/null || [ -e "$holds/android.lock" ]; do
+  [ "$((SECONDS - started_at))" -lt 20 ] || break
+  sleep 0.1
+done
+occupied=$((SECONDS - started_at))
+# The whole run must still beat the harness's normal 60-second completion.
+while kill -0 "$held_pid" 2>/dev/null; do
+  if [ "$((SECONDS - started_at))" -ge 60 ]; then
+    kill -TERM "$held_pid" 2>/dev/null || :
+    fail_setup "the timed run did not finish its report"
+  fi
+  sleep 0.1
+done
+[ "$((SECONDS - started_at))" -lt 60 ] || fail_setup "the timed run did not finish its report"
 wait "$held_pid"
 check "a harness that does not end is stopped" 75 \
   "android: .review/e2e.sh did not end in 2 s (E2E_TIMEOUT) and was stopped" $? "$WORK/run.log"
-if [ $(( $(date +%s) - started_at )) -lt 20 ] && [ ! -e "$holds/android.lock" ]; then
+if [ "$occupied" -lt 20 ] && [ ! -e "$holds/android.lock" ] &&
+   ! kill -0 "$timed_pid" 2>/dev/null && ! grep -q '^android end ' "$WORK/stamps"; then
   echo "ok    the run then ends, and gives the platform back"
 else
-  echo "FAIL  the run then ends, and gives the platform back: it took"\
-" $(( $(date +%s) - started_at )) s; the hold is"\
-" $([ -e "$holds/android.lock" ] && echo "still there" || echo gone)"
+  echo "FAIL  timed harness or hold lasted ${occupied}s or the harness ended normally"
+  echo "      android.lock: $([ -e "$holds/android.lock" ] && echo 'still there' || echo gone)"
   FAILURES=$((FAILURES + 1))
 fi
 # What a platform that E2E_TIMEOUT stopped comes to is read from what its harness left.
