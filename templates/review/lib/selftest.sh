@@ -1419,12 +1419,22 @@ try_is third/e2e.json 300 pass '[]' '["AnswerE2E.opens"]'
 flaky_of third
 never_says "nor does a later pass count the same failure again" "opens" "$WORK/flaky.out"
 try_is third/e2e-again/1/e2e.json 301 red '["AnswerE2E.opens"]' '[]'
-printf '{"platform": "app", "test": "AnswerE2E.opens", "time": "then"}\n' >"$WORK/works/list"
-again_on() { ( . "$LIB_DIR/common.sh"; red_beside_list "$WORK/works/$1" "$WORK/works/list" ) \
-  >"$WORK/flaky.out" 2>&1; }
+printf '{"platform": "app", "test": "AnswerE2E.opens", "time": "then", "run": "prior"}\n' >"$WORK/works/list"
+mkdir -p "$WORK/linked/qa"
+printf '### T-222: Repair the test\n' >"$WORK/linked/TASK_TRACKER.md"
+again_on() { ( . "$LIB_DIR/common.sh"; cd "$WORK/linked" &&
+  red_beside_list "$WORK/works/$1" "$WORK/works/list" ) >"$WORK/flaky.out" 2>&1; }
+again_on first
+check "an observation alone cannot authorize a retry" 1 "no verified open task" $? "$WORK/flaky.out"
+echo '- **TC-555 Open.** Check — e2e: `AnswerE2E.opens` — task: T-222' >"$WORK/linked/qa/test-cases.md"
 again_on first
 check "a listed test red for the first time on the work is run again" 0 \
   "flaky: app: AnswerE2E.opens" $? "$WORK/flaky.out"
+says "the open follow-up is named" "open: T-222" "$WORK/flaky.out"
+printf '**Status** Done\n' >>"$WORK/linked/TASK_TRACKER.md"
+again_on first
+check "a closed follow-up cannot authorize a retry" 1 "no verified open task" $? "$WORK/flaky.out"
+printf '### T-222: Repair the test\n' >"$WORK/linked/TASK_TRACKER.md"
 again_on third
 check "red once more on the same work it is not" 1 "flaky: app: AnswerE2E.opens" $? \
   "$WORK/flaky.out"
@@ -1450,9 +1460,8 @@ E2E_XML="$(xml shows42=failed starts)" \
 says "its history stands beside it" \
   "   flaky: app: AnswerE2E.shows42 failed and then passed on the same work 1 time(s), last " \
   "$WORK/run.log"
-says "and the same work is run again first" \
-  "   The loop goes on: run autotests.sh again on this work before anything is changed" \
-  "$WORK/run.log"
+says "the unassigned failure needs an open task" "no verified open task" "$WORK/run.log"
+never_says "an observation alone cannot send it back" "before anything is changed" "$WORK/run.log"
 printf '// of no task\n' >>src/answer.kt
 E2E_XML="$(xml shows42=failed starts)" REVIEWER_CMD="cat $WORK/reviewer.json #" \
   MAINTAINER_CMD="cat $WORK/maintainer.json #" "$WORK/pass.sh" >"$WORK/run.log" 2>&1

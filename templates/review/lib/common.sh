@@ -1366,7 +1366,7 @@ AWK_MARK='
 '
 case_marks() {
   [ -f qa/test-cases.md ] || return 0
-  awk "$AWK_CASE$AWK_MARK"'
+  awk -v current_only="${1:-}" "$AWK_CASE$AWK_MARK"'
     function flush(   text, at, marked) {
       if (current == "") return
       text = block
@@ -1388,9 +1388,11 @@ case_marks() {
     (heading = case_id()) != "" {
       flush()
       current = heading
+      notes = 0
       block = ""
     }
-    current != "" { block = block " " $0 }
+    current_only == "current" && !heading && /^[ \t]*([-*+]|[0-9]+[.)])[ \t]/ { notes = 1 }
+    current != "" && !notes { block = block " " $0 }
     END { flush() }' qa/test-cases.md
 }
 
@@ -1932,12 +1934,14 @@ area_noted() {
   jq -c --arg task "$2" --argjson seconds "$3" --argjson affects "$4" --argjson added "$5" \
     --argjson asked "$asked" "$JQ_HIT$JQ_PLAIN"'
     select(.kept == null and .extent != null and (.status == "pass" or .status == "red"))
+    | (if .extent.extent == "area" or $asked == null then [] else
+         [.results // {} | to_entries[] | .key as $platform | .value.failed[]?
+          | select(plain as $id | any($asked[]; . as $test | $id | hit($test)) | not)
+          | {platform: $platform, test: .}] | unique end) as $misses
     | .extent + {time: (.time | floor), task: $task, status, seconds: ($seconds - (.waited // 0)),
         tests: ([.results[]? | .passed, .failed | length] | add // 0),
         cases: ($affects | length), added: ($added | length),
-        missed: (if .extent.extent == "area" or $asked == null then [] else
-          [.results[]?.failed[]? | select(plain as $id
-             | any($asked[]; . as $test | $id | hit($test)) | not)] | unique end)}' "$record" \
+        missed: ($misses | map(.test) | unique), missedByPlatform: $misses}' "$record" \
     2>/dev/null >>"$(mkdir -p "$(shared_records)" && shared_records)/area.jsonl" \
     || echo "   the area of $2 could not be noted for times.sh" >&2
 }
@@ -2369,7 +2373,9 @@ tries_on_work() {
 # run_flaky_tests <run> prints them, one {platform, test} a line. flaky_noted <run> <task-id>
 # <list> writes those the list has not for this run into the project's list of such tests,
 # one line a test — {time, task, run, platform, test} — and prints each line it wrote with
-# `times`, how often the list now holds the test on the platform. The list is a record of
+# the count on that platform and the currently verified repair tasks. A missing
+# case or unavailable tracker leaves owners empty. Never persist that lookup.
+# The list is a record of
 # the loop (RECORDS): no test passes or fails by it, only the words beside a red one are read
 # from it (red_beside_list). A line of it that is no record is passed over. What it writes
 # first goes beside the list under this script's own number, so that two runs at once write
@@ -2404,14 +2410,44 @@ flaky_noted() {
     | {time: (now | todate), task: (if $task == "" then null else $task end), run: $run}
       + $flaky' >"$list.$$" || { rm -f "$list.$$"; return 1; }
   cat "$list.$$" >>"$list" || { rm -f "$list.$$"; return 1; }
-  jq -c --slurpfile noted <(jq -Rc 'fromjson? | objects' "$list" 2>/dev/null) '
+  ( set -o pipefail
+    jq -c --slurpfile noted <(jq -Rc 'fromjson? | objects' "$list" 2>/dev/null) '
     . as $flaky
     | . + {times: ([$noted[] | select(.platform == $flaky.platform and .test == $flaky.test)]
-                   | length)}' "$list.$$"
+                   | length)}' "$list.$$" | flaky_owners )
   named=$?
   rm -f "$list.$$"
   return "$named"
 }
+
+# The task in a historical record ran the test. Only a current case link can
+# say who takes its defect. Resolve again on each read, including old records.
+flaky_owners() {
+  local open tasks marks
+  open="$(tracker_tasks open)" || open='[]'
+  tasks="$(case_tasks | jq -Rsc 'split("\n") | map(select(length>0) | split("\t"))')" ||
+    tasks='[]'
+  marks="$(case_marks current | marks_json)" || marks='[]'
+  jq -c --argjson open "$open" --argjson tasks "$tasks" --argjson marks "$marks" "$JQ_HIT"'
+    . as $row
+    | [$marks[] | select(.test as $id | $row.test | hit($id))] as $matches
+    | ($matches | map(.test | length) | max) as $specific
+    | .owners = ([$matches[] as $mark | select(($mark.test | length) == $specific)
+                   | $tasks[] | select(.[0] == $mark.case) | .[1]
+                   | select(. as $id | $open | index($id) != null)] | unique)'
+}
+
+flaky_history() {
+  jq -Rc 'fromjson? | objects
+      | select([.test,.platform,.time,.run] | all(type == "string" and length > 0))' "$1" 2>/dev/null \
+    | flaky_owners
+}
+
+JQ_FLAKY_TASK='def ownership:
+  if (.owners | length) == 0 then
+    "no verified open task; link the test case to its open tracker task (— task: T-nnn)"
+  else "open: " + (.owners | join(", ")) end;
+'
 
 # What the list says of the tests that are red in the newest try of <run>: red_beside_list
 # <run> <list> prints a line for each that is on it. It fails unless running the same work
@@ -2420,27 +2456,29 @@ flaky_noted() {
 red_beside_list() {
   local known said tries
   tries="$(tries_on_work "$1")" || return 1
-  known="$(jq -Rc 'fromjson? | objects | select((.test | type) == "string")' "$2" 2>/dev/null \
-    | jq -sc 'group_by([.platform, .test])
-        | map({platform: .[0].platform, test: .[0].test, times: length, last: last.time})')"
-  said="$(printf '%s' "$tries" | jq -c --argjson known "${known:-[]}" "$JQ_HIT"'
+  known="$(flaky_history "$2" | jq -sc 'group_by([.platform, .test])
+        | map({owners: .[0].owners, platform: .[0].platform, test: .[0].test, times: length, last: last.time})')"
+  said="$(printf '%s' "$tries" | jq -c --argjson known "${known:-[]}" "$JQ_HIT$JQ_FLAKY_TASK"'
     . as $tries | last // {} | select(.status == "red") | . as $newest
     | [.results | to_entries[] | .key as $platform
        | (.value | objects | (.failed // []) | arrays)[] | {platform: $platform, test: .}] as $red
     | [$red[] | . as $one
        | [$known[] | select(.platform == $one.platform and .test == $one.test)][0] | values]
       as $listed
-    | ([$listed[] | "\(.platform): failed: \(.test)"]
-       + [$listed[] | "\(.platform): .review/e2e.sh exited "]) as $words
+    | [$listed[] | "\(.platform): failed: \(.test)"] as $words
     | {again: (($listed | length) > 0 and ($listed | length) == ($red | length)
+         and all($listed[]; (.owners | length) > 0)
          and all(($newest.reasons // [])[]; . as $reason
-                 | any($words[]; . as $word | $reason | startswith($word))
+                 | any($words[]; . == $reason)
+                   or any($listed[]; .platform as $p
+                         | "\($p): .review/e2e.sh exited " as $prefix
+                         | $reason | startswith($prefix) and (ltrimstr($prefix) | test("^[1-9][0-9]*$")))
                    or ($reason | startswith("named but did not pass: ")
                        and (ltrimstr("named but did not pass: ") as $mark
                             | any($listed[].test; hit($mark)))))
          and ([$tries[] | select(.status == "red") | .time] | unique | length) == 1),
        lines: [$listed[] | "   flaky: \(.platform): \(.test) failed and then passed on the same "
-         + "work \(.times) time(s), last \(.last)"]}')" || return 1
+         + "work \(.times) time(s), last \(.last) — \(ownership)"]}')" || return 1
   [ -n "$said" ] || return 1
   printf '%s' "$said" | jq -r '.lines[]'
   [ "$(printf '%s' "$said" | jq '.again')" = true ]
