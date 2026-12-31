@@ -234,10 +234,18 @@ def record_assertions(program):
         };
     """
     observer = r"""
-        set -T; trap 'case "${FUNCNAME[0]:-}" in
+        set -T; trap 'case "$BASH_COMMAND" in
+            ". "*|"source "*|"builtin . "*|"builtin source "*|"command . "*|"command source "*)
+                _record_shell_source "${BASH_COMMAND#command }" || builtin printf "\0\0\0" >>"$SITE_LOG.sources" ;;
+            [a-zA-Z_]*=*" . "*|[a-zA-Z_]*=*" source "*)
+                case "${BASH_COMMAND%% *}" in *=*)
+                    builtin printf "%s\0" "$BASH_COMMAND" >>"$SITE_LOG.assignments" || exit 1 ;; esac ;;
+            "\"\$@\""|"\$@")
+                case "${1-}" in .|source) builtin printf "\0\0\0" >>"$SITE_LOG.sources" ;; esac ;;
+        esac;
+        case "${FUNCNAME[0]:-}" in
             holds|check|says|never_says|record_holds|run_records) ;;
-            *) case "$BASH_COMMAND" in ". "*|"source "*|"builtin . "*|"builtin source "*)
-                   _record_shell_source "$BASH_COMMAND" || builtin printf "\0\0\0" >>"$SITE_LOG.sources" ;; esac;
+            *)
                builtin printf "%s\0" "$BASH_SOURCE" "${FUNCNAME[0]:-}" "$LINENO" "$BASH_COMMAND" >>"$SITE_LOG" || exit 1 ;;
         esac' DEBUG;
     """
@@ -254,6 +262,19 @@ def source_locations(target, program):
     worker = target / "copy"
     sources = {"run-group": program}
 
+    # A quoted assignment can itself contain shell-looking text (e.g. jq filters).
+    assignments = target / "sites.assignments"
+    if assignments.exists():
+        records = assignments.read_bytes().split(b"\0")
+        if records[-1]:
+            raise ValueError("incomplete assignment trace")
+        for record in records[:-1]:
+            for word in command_words(record.decode()):
+                if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", word):
+                    continue
+                if word in (".", "source", "builtin", "command"):
+                    raise ValueError("unverified load after an assignment")
+                break
     snapshotted = {}
     snapshots = target / "sites.sources"
     if snapshots.exists():

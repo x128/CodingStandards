@@ -137,6 +137,9 @@ class SourcedAssertions(unittest.TestCase):
                 ("function run { holds check; }", '. "$f"'),
                 ("run()\n{ holds check; }", '. "$f"'),
                 (None, '. "$f"'),
+                (None, 'VAR=x . ./lib.sh'),
+                (None, 'holds test . ./lib.sh'),
+                (None, 'command . ./lib.sh'),
                 (None, 'builtin . ./lib.sh'),
                 (None, 'builtin source ./lib.sh'),
                 (None, '. ./"lib.sh"\n. ./empty.sh')):
@@ -150,7 +153,7 @@ class SourcedAssertions(unittest.TestCase):
                     (lib / "lib.sh").write_text(body + "\n")
                 (program.parent / "right/empty.sh").write_text("# empty\n")
                 cleanup = "" if other else "rm ../left/lib.sh\n"
-                program.write_text('set -uo pipefail\nholds() {\n :\n}\n'
+                program.write_text('set -uo pipefail\nholds() {\n shift; "$@"\n}\n'
                                    'f=./lib.sh\ncd left && . "$f"\ncd ../right && ' + load + '\n'
                                    + cleanup + 'run\n')
                 sites, trace = root / "sites", root / "assertions"
