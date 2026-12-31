@@ -418,18 +418,51 @@ def stack_groups(roots, common, *, origin, run, failed="", markers=()):
     return True
 
 
-def verify(base, heads, land):
+def verify(base, heads, land, *, required=None):
+    # Only automatic self-tests may drop successors beyond the requested PR.
+    if required is None or land:
+        required = len(heads)
+    require(0 < required <= len(heads), "Missing requested revision")
     common = (ROOT / output("git", "rev-parse", "--git-common-dir")).resolve()
     steps = [base, *heads]
-    for previous, head in zip(steps, heads):
-        require(tree(previous) != tree(head) and rev(head) == head, f"Empty or unpinned step {head}")
-        subprocess.run(["git", "merge-base", "--is-ancestor", previous, head], cwd=ROOT, check=True)
+    for i, (previous, head) in enumerate(zip(steps, heads)):
+        require(rev(head) == head, f"Unpinned step {head}")
+        try:
+            subprocess.run(["git", "--no-replace-objects", "merge-base", "--is-ancestor",
+                            previous, head], cwd=ROOT, check=True)
+        except subprocess.CalledProcessError as error:
+            if error.returncode != 1 or i < required:
+                raise
+            print("Stopping before stale successor", head, flush=True)
+            heads = heads[:i]
+            break
+        if tree(previous) == tree(head):
+            require(i >= required, f"Empty required step {head}")
+            print("Stopping before empty successor", head, flush=True)
+            heads = heads[:i]
+            break
     if land:
         chain_receipts(common, base, heads)
     with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
-        copies = [stack.enter_context(checkout(Path(tmp), str(i+1), h)) for i, h in enumerate(heads)]
-        require(all([early(root) for root in copies]), "Repair the named step before integration")
-        check_successors(copies)
+        copies = []
+        for i, h in enumerate(heads):
+            root = stack.enter_context(checkout(Path(tmp), str(i+1), h))
+            if not early(root):
+                require(i >= required, "Repair the named step before integration")
+                print("Stopping before successor that failed preflight", h, flush=True)
+                heads = heads[:i]
+                break
+            if copies:
+                try:
+                    check_successors([copies[-1], root])
+                except subprocess.CalledProcessError:
+                    if i < required:
+                        raise
+                    print("Predecessor rejected optional successor", h, flush=True)
+                    heads = heads[:i]
+                    break
+            copies.append(root)
+        steps = [base, *heads]
         # A launcher change can split this chain today and disappear after a squash.
         # Source rules see the entire tree, including files outside the suite key.
         if len(copies) > 1:
@@ -2131,12 +2164,101 @@ def long_stack(base, args):
         cleanup()
 
 
+def select_chain(rows, number, base):
+    """Walk both ways from one PR. Never choose between competing children."""
+    by_number = {row["number"]: row for row in rows}
+    require(len(by_number) == len(rows) and number in by_number,
+            "Incomplete PR list or requested PR no longer open")
+    by_head = {}
+    children = {}
+    for row in rows:
+        by_head.setdefault(row["headRefName"], []).append(row)
+        children.setdefault(row["baseRefName"], []).append(row)
+    chain = [by_number[number]]
+    seen = {number}
+
+    def include(row):
+        require(row["number"] not in seen, "Cycle in open PRs")
+        seen.add(row["number"])
+
+    while chain[0]["baseRefName"] != base:
+        parents = by_head.get(chain[0]["baseRefName"], [])
+        require(len(parents) == 1, "Missing or ambiguous predecessor, refresh the branch chain")
+        include(parents[0])
+        chain.insert(0, parents[0])
+    while True:
+        candidates = children.get(chain[-1]["headRefName"], [])
+        if len(candidates) != 1:
+            for parent in chain:
+                paths = children.get(parent["headRefName"], [])
+                if len(paths) > 1:
+                    print("Fork after PR", parent["number"], "— check each path through PRs",
+                          *(child["number"] for child in paths))
+            return chain
+        include(candidates[0])
+        chain.append(candidates[0])
+
+
+def open_chain(number, base=None):
+    repo = json.loads(output("gh", "repo", "view", "--json", "nameWithOwner,defaultBranchRef"))
+    fields = "number,headRefName,headRefOid,baseRefName,isCrossRepository"
+    rows = json.loads(output("gh", "pr", "list", "--repo", repo["nameWithOwner"],
+                             "--state", "open", "--limit", "1001", "--json", fields))
+    require(len(rows) < 1001, "Incomplete PR list, cannot determine the stack")
+    default = repo["defaultBranchRef"]["name"]
+    chain = select_chain([row for row in rows if row["isCrossRepository"] is False],
+                         number, default)
+    if base:
+        url = output("gh", "repo", "view", "--json", "url", "-q", ".url")
+        require(tip(url, default) == base, "Refresh the default branch before checking the stack")
+        for row in chain:
+            sha = row["headRefOid"]
+            require(re.fullmatch("[0-9a-f]{40}", sha), "Invalid PR revision")
+            if subprocess.run(["git", "cat-file", "-e", sha + "^{commit}"], cwd=ROOT,
+                              env=git_environment(), stderr=subprocess.DEVNULL).returncode:
+                output("git", "fetch", "--no-tags", "--no-write-fetch-head", url, sha)
+    return chain
+
+
+def check_pr(base, number, expected=None):
+    """Run only self-tests. Never turn one PR's merge authority into another's."""
+    chain = open_chain(number, base)
+    heads = [row["headRefOid"] for row in chain]
+    require(all(re.fullmatch("[0-9a-f]{40}", h) for h in heads), "Invalid PR revision")
+    require(len(set(heads)) == len(heads), "Duplicate branch revision")
+    if expected:
+        require(any(row["number"] == number and row["headRefOid"] == expected for row in chain),
+                "Requested PR moved")
+    if len(chain) == 1:
+        print("No unique continuation from this PR on the default branch")
+    print("Self-test path:", " -> ".join(str(row["number"]) for row in chain), flush=True)
+    common = (ROOT / output("git", "rev-parse", "--git-common-dir")).resolve()
+    locks = common / "stack-checks"
+    locks.mkdir(exist_ok=True)
+    with contextlib.ExitStack() as stack:
+        for head in sorted(set(heads)):
+            handle = stack.enter_context((locks / head).open("a"))
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise SystemExit("Overlapping stack check in progress. Follow it before resuming.")
+        require(rev("HEAD") == base, "Base changed before self-test")
+        requested = next(i for i, row in enumerate(chain, 1) if row["number"] == number)
+        verify(base, heads, False, required=requested)
+        require(rev("HEAD") == base and open_chain(number, base) == chain,
+                "PR path changed during checks. Refresh the stack.")
+    if expected and len(chain) > 1:
+        raise SystemExit("Shared self-test complete. Use --stack with separate reports for landing.")
+
+
 def main(mode, *args):
     if mode == "--check-lower" and len(args) == 4:
         return check_lower(*args[:3], Path(args[3]))
     if mode == "--link-stack":
         return link(args)
     base = rev("HEAD")
+    if mode == "--check-pr" and len(args) in (1, 2):
+        return check_pr(base, int(args[0]), *args[1:])
     if mode == "--gate" and len(args) in (2, 3, 7):
         return gate(*args, pull_number=os.getenv("STACK_RETRY_PR"), batch=os.getenv("STACK_GATE_BATCH") or None)
     if mode == "--check-merge" and len(args) == 2:

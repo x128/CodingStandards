@@ -233,6 +233,51 @@ esac
         self.git("checkout", "-q", "main")
         return heads
 
+    def test_optional_successor_cannot_hold_the_requested_path(self):
+        (self.repo / "tools/preflight.py").write_text(
+            "def early(root): return 'reject-this' not in "
+            "(root / 'templates/review/lib/selftest.sh').read_text()\n")
+        self.middle_path("true # reject-this", False)
+
+    def test_stale_successor_stops_at_requested_pr(self):
+        self.middle_path("true # third", True)
+
+    def test_middle_pr_discovers_tip_and_resumes_from_a_fresh_process(self):
+        self.middle_path("true # third", False)
+
+    def middle_path(self, last, stale):
+        self.env["HOME"] = str(self.repo.parent)
+        heads = self.tip_fixture([(0, "true # first"), (1, "true # second"), (2, last)], warm=True)
+        if stale:
+            heads[-1] = self.git("rev-parse", "candidate")
+        expected = 2 if stale or "reject-this" in last else 3
+        self.git("branch", "lower", heads[0])
+        self.env["MIDDLE"] = heads[1]
+        self.env["ROWS"] = json.dumps([
+            dict(number=i + 1, headRefOid=head, headRefName=name,
+                 baseRefName=parent, isCrossRepository=False)
+            for i, (head, name, parent) in enumerate(zip(
+                heads, ["lower", "middle", "tip"], ["main", "lower", "middle"]))])
+        (self.repo.parent / "gh").write_text(r"""#!/bin/sh
+case "$*" in
+  "repo view --json url"*) echo "$URL";;
+  "repo view --json nameWithOwner,defaultBranchRef") echo '{"nameWithOwner":"fixture/repo","defaultBranchRef":{"name":"main"}}';;
+  "pr view 2 --json headRefOid"*) printf '%s\tlower\n' "$MIDDLE";;
+  "pr list "*) echo "$ROWS";;
+  *) exit 2;;
+esac
+""")
+        result = subprocess.run(["bash", "tools/merge.sh", "2", "2", str(self.result)],
+                                cwd=self.repo, env=self.env, capture_output=True, text=True, timeout=120)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Use --stack", result.stderr, result.stdout + result.stderr)
+        self.assertEqual([x for x in result.stdout.splitlines() if x.startswith("Checking ")],
+                         ["Checking " + heads[expected-1]])
+        work = [f"p{i}" for i in range(expected)]
+        self.assertCountEqual(self.log.read_text().splitlines(), work)
+        self.invoke("bash", "tools/merge.sh", "--check-pr", "2")
+        self.assertCountEqual(self.log.read_text().splitlines(), work)
+
     def test_tip_rejects_reversed_ancestry(self):
         heads = self.tip_fixture([(1, "true # lower"), (2, "true # upper")])
         self.invoke("bash", "tools/merge.sh", "--check-stack", *reversed(heads), succeeds=False)
