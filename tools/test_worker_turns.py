@@ -255,13 +255,25 @@ with pool.worker(Waiting()):
                 if thread.is_alive():
                     thread.join(3)
 
+    def test_front_cancellation_advances_next_waiter(self):
+        self.check_cancellation(0, [1, 2])
+
     def test_middle_cancellation_keeps_neighbours_in_order(self):
+        self.check_cancellation(1, [0, 2])
+
+    def test_tail_cancellation_keeps_earlier_waiters(self):
+        self.check_cancellation(2, [0, 1])
+
+    def check_cancellation(self, cancelled, expected):
+        skipped = []
         order = []
         stops = [threading.Event() for _ in range(3)]
 
         def wait(index):
             with pool.worker(stops[index]) as slot:
-                if slot is not None:
+                if slot is None:
+                    skipped.append(index)
+                else:
                     order.append(index)
 
         threads = [threading.Thread(target=wait, args=(i,), daemon=True) for i in range(3)]
@@ -271,9 +283,10 @@ with pool.worker(Waiting()):
                 for i, thread in enumerate(threads):
                     thread.start()
                     self.await_count(i + 1)
-                stops[1].set()
-                threads[1].join(3)
-                self.assertFalse(threads[1].is_alive())
+                stops[cancelled].set()
+                threads[cancelled].join(3)
+                self.assertFalse(threads[cancelled].is_alive())
+                self.assertEqual(skipped, [cancelled])
                 self.await_count(2)
                 self.assertEqual(order, [])
                 # Release only one place. Whoever gets it must pass it to the last waiter.
@@ -281,7 +294,7 @@ with pool.worker(Waiting()):
                 for thread in threads:
                     thread.join(3)
                     self.assertFalse(thread.is_alive())
-                self.assertEqual(order, [0, 2])
+                self.assertEqual(order, expected)
                 self.await_count(0)
         finally:
             for stop in stops:

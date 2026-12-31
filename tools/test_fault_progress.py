@@ -1,5 +1,6 @@
 """Fault checks report as completed, but the final list stays reproducible."""
 import importlib.util
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -17,9 +18,22 @@ spec.loader.exec_module(ways)
 
 
 class FailureBoundaries(unittest.TestCase):
+    def test_nonzero_worker_exit_keeps_only_the_final_partition(self):
+        for status in (7, 75, 0, -9):
+            def launch(command, **options):
+                Path(command[3]).write_text(json.dumps([["ok"], ["error"], ["unfinished"]]))
+                return subprocess.CompletedProcess(command, status, "", "")
+            done, failed = set(), set()
+            with self.subTest(status=status), patch("subprocess.run", side_effect=launch):
+                code = ways.run_candidate([sys.executable, "checker"], ["ok", "error", "unfinished"],
+                                          passed_controls=done, confirmed=failed)
+                self.assertEqual(code, 1)
+                expected = ({"ok"}, {"error"}) if status > 0 else (set(), set())
+                self.assertEqual((done, failed), expected)
+
     def test_bad_control_records_never_grant_partial_credit(self):
         for record in ('[["a"], [], ["b"], []]', '[["a"], [], "b"]',
-                       '[["a"], [], [["b"]]]', '[["a"], [], ["b", "b"]]', '{'):
+                       '[["a"], [], [["b"]]]', '[["a"], [], ["b", "b"]]'):
             def launch(command, **options):
                 Path(command[3]).write_text(record)
                 return subprocess.CompletedProcess(command, 1)
@@ -28,6 +42,25 @@ class FailureBoundaries(unittest.TestCase):
                 code = ways.run_candidate([sys.executable, "checker"], ["a", "b"],
                                           passed_controls=done, confirmed=failed)
                 self.assertEqual((code, done, failed), (1, set(), set()))
+
+    def test_final_record_read_errors_reach_the_caller_without_credit(self):
+        for probe in (False, True):
+            for raw, kind in ((b"{", json.JSONDecodeError), (bytes([255]), UnicodeDecodeError),
+                              (None, IsADirectoryError)):
+                def launch(command, **options):
+                    record = Path(command[3])
+                    if raw is None:
+                        record.mkdir()
+                    else:
+                        record.write_bytes(raw)
+                    return subprocess.CompletedProcess(command, 1, "", "")
+                done, failed = set(), set()
+                with self.subTest(probe=probe, kind=kind), patch("subprocess.run", side_effect=launch):
+                    with self.assertRaises(kind):
+                        ways.run_candidate([sys.executable, "checker"], ["a"],
+                                           probe_fd=5 if probe else None,
+                                           passed_controls=done, confirmed=failed)
+                    self.assertEqual((done, failed), (set(), set()))
 
     def test_old_result_abbreviations_remain_unambiguous(self):
         for flag in ("--r", "--re", "--res", "--result"):
@@ -43,6 +76,20 @@ class FailureBoundaries(unittest.TestCase):
             with ways.concurrent.futures.ThreadPoolExecutor(1) as pool, self.assertRaises(SystemExit) as caught:
                 list(ways.completed(pool, ["test"], stop, None, "control"))
             self.assertEqual(caught.exception.code, status or 1)
+
+    def test_worker_exit_keeps_the_original_signal_and_reports_siblings(self):
+        signal = SystemExit(0)
+        def run(name):
+            if name == "early":
+                raise signal
+            return []
+        results = []
+        with ways.concurrent.futures.ThreadPoolExecutor(1) as pool, self.assertRaises(SystemExit) as caught:
+            results.extend(ways.completed(pool, ["early", "finished"], run, None, "control"))
+        self.assertEqual(results, [("finished", [])])
+        self.assertEqual(caught.exception.code, 1)
+        self.assertEqual(signal.code, 0)
+        self.assertIs(caught.exception.__cause__, signal)
 
     def test_collector_interruption_marks_only_unreported_work(self):
         def interrupt(futures):
@@ -563,6 +610,23 @@ class Progress(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "interrupted"):
                     ways.gate(str(Path(ways.__file__).resolve().parents[1]), report,
                               root / "progress", root / "cache")
+        self.assertEqual(seen, [False, True, False])
+
+    def test_explicit_retry_folder_does_not_mix_comparisons(self):
+        seen = []
+        def check(tree, only, mode, progress, history):
+            seen.append(ways.retry_hint(history, "base checker", "first"))
+            ways.retry_hint(history, "base checker", "first", True)
+            raise RuntimeError("interrupted")
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(ways, "try_all", check), \
+                patch.object(ways, "snapshot_key", side_effect=["tree-a", "tree-a", "tree-b"]), \
+                patch("builtins.print"):
+            root = Path(folder)
+            for report in ("initial", "reworded", "reworded"):
+                with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                    ways.gate(str(Path(ways.__file__).resolve().parents[1]), report,
+                              history=root / "shared")
         self.assertEqual(seen, [False, True, False])
 
     def test_selected_success(self):

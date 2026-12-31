@@ -11,6 +11,40 @@ import unittest
 
 
 class RetryScope(unittest.TestCase):
+    def test_scoped_marker_follows_only_a_fix_of_the_same_pull(self):
+        import runpy
+        import stack
+        checker = runpy.run_path(str(stack.ROOT / "tools/whole-way.py"))
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "stack-gates"
+            folder.mkdir()
+            change = Path(tmp) / "candidate"
+            change.mkdir()
+            path = change / "file"
+            def comparison(value, pr):
+                path.write_text(value)
+                inputs = [False, "base", value, "report"]
+                history = stack.retry_history(folder, value * 64, inputs, pr, change)
+                return history / checker["snapshot_key"]([stack.ROOT, change])
+            def marker(history, failed=None):
+                return checker["retry_hint"](history, "phase", "job", failed)
+            prior = comparison("a", "10")
+            marker(prior, True)
+            (prior / "passed").touch()
+            self.assertFalse(marker(comparison("b", "11")))
+            fix = comparison("c", "10")
+            self.assertTrue(marker(fix))
+            self.assertFalse((fix / "passed").exists())
+            marker(fix, False)
+            self.assertFalse(marker(comparison("d", "10")))
+            # Revisiting an earlier tree must not resurrect its old priorities.
+            returned = comparison("a", "10")
+            self.assertFalse(marker(returned))
+            self.assertTrue((returned / "passed").is_file())
+            marker(returned, True)
+            self.assertTrue(marker(comparison("a", "10")))
+
+
     def test_unavailable_or_mismatched_comparison_uses_the_checked_tree(self):
         import sys
         from unittest.mock import patch
@@ -44,7 +78,7 @@ class Integration(unittest.TestCase):
         self.env = dict(os.environ, HOME=str(home), STACK_RETRY_PR="", PATH=str(home) + os.pathsep + os.environ["PATH"],
                         LOG=str(self.log), URL=str(repo), GIT_CONFIG_GLOBAL=os.devnull,
                         CHECKER=str(Path(__file__).resolve().with_name("whole-way.py")))
-        for file in ("merge.sh", "stack.py", "preflight.py"):
+        for file in ("merge.sh", "stack.py", "preflight.py", "integration_gate.py"):
             shutil.copy2(Path(__file__).with_name(file), tools)
         (tools / "whole-way.py").write_text("""
 import os, sys, time
@@ -601,6 +635,69 @@ else:
                 stack.integration_ranges(base, heads, [self.result]*2)
             self.assertIn("test_agreement", failure.exception.cmd)
 
+    def ranges_with_link(self, link, target):
+        import stack
+        from unittest.mock import patch
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(target)
+        self.commit("add link")
+        heads = self.integration_heads(2)
+        base = self.git("rev-parse", "HEAD")
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
+            return stack.integration_ranges(base, heads, [self.result]*2)
+
+    def check_library_suffix(self, program, share, name="templates/review/lib/independent.sh"):
+        import stack
+        from unittest.mock import patch
+        self.integration_heads(2)
+        if name == "helper.py":
+            (self.repo / name).write_text("pass\n")
+            self.commit("existing helper")
+        start = self.git("rev-parse", "HEAD")
+        (self.repo / name).write_text(program)
+        self.commit("library change")
+        heads = [self.git("rev-parse", "HEAD")]
+        for i in range(2):
+            with (self.repo / f"tools/test_item{i}.py").open("a") as out:
+                out.write("class Case(unittest.TestCase):\n    def test_step(self): pass\n")
+            self.commit(str(i))
+            heads.append(self.git("rev-parse", "HEAD"))
+        for base, items in [(start, heads), (heads[0], heads[1:])]:
+            self.git("checkout", "-q", "--detach", base)
+            with self.subTest(length=len(items)), patch.object(stack, "ROOT", self.repo), \
+                    patch.dict(os.environ, self.env):
+                groups = [range(i, i+1) for i in range(len(items))]
+                if share:
+                    groups[-2:] = [range(len(items)-2, len(items))]
+                self.assertEqual(stack.integration_ranges(base, items, [self.result]*len(items)), groups)
+
+    def test_interpreted_helper_invalidates_the_reader_inventory(self):
+        self.check_library_suffix("from pathlib import Path\nprint(list(Path('tools').glob('test_*')))\n",
+                                  False, "helper.py")
+
+    def test_isolated_version_preserves_the_next_batch(self):
+        self.check_library_suffix("9.8.7\n", True, "VERSION")
+
+    def test_changed_installer_cannot_authorize_the_next_batch(self):
+        self.check_library_suffix("cat tools/test_item*.py\n", False, "update.sh")
+
+    def test_literal_library_preserves_independent_tests_before_and_after_merge(self):
+        self.check_library_suffix("echo ready\n", True)
+
+    def test_library_reader_keeps_tests_separate_before_and_after_merge(self):
+        self.check_library_suffix('echo "$(cat tools/test_item*.py)"\n', False)
+
+    def test_external_link_cannot_support_a_shared_result(self):
+        self.assertEqual(self.ranges_with_link(self.repo / "alias", "../outside"),
+                         [range(1), range(1, 2)])
+
+    def test_standard_skill_link_still_shares_a_tip(self):
+        skill = self.repo / ".agents/skills/example"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("Example")
+        self.assertEqual(self.ranges_with_link(self.repo / ".claude/skills/example",
+                                               "../../.agents/skills/example"), [range(2)])
+
     def test_document_edits_with_unchanged_scenario_inputs_share_one_tip(self):
         import stack
         from unittest.mock import patch
@@ -852,6 +949,18 @@ else:
                              [range(2), range(2, 3)])
 
     def test_new_commands_with_their_own_tests_share_a_tip(self):
+        self.command_pair(None, [range(2)])
+
+    def test_independent_guides_preserve_command_sharing(self):
+        self.command_pair("{}.md", [range(2)])
+
+    def test_locally_checked_guide_preserves_command_sharing(self):
+        self.command_pair("guide.md", [range(2)])
+
+    def test_shared_installed_prompt_keeps_command_transitions_separate(self):
+        self.command_pair("templates/review/lib/guide.md", [range(1), range(1, 2)])
+
+    def command_pair(self, guide, expected):
         import stack
         from unittest.mock import patch
         self.integration_heads(2)
@@ -863,11 +972,13 @@ else:
             (self.repo / "tools" / ("test_" + name + ".py")).write_text(
                 f"import unittest, {name}\nclass Check(unittest.TestCase):\n"
                 f"    def test_value(self): self.assertEqual({name}.value, 1)\n")
+            if guide:
+                (self.repo / guide.format(name)).write_text(name + "\n")
             self.commit("add " + name)
             heads.append(self.git("rev-parse", "HEAD"))
         self.git("checkout", "-q", "main")
         with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
-            self.assertEqual(stack.integration_ranges(base, heads, [self.result]*2), [range(2)])
+            self.assertEqual(stack.integration_ranges(base, heads, [self.result]*2), expected)
 
     def test_new_test_follows_the_command_across_a_shared_run(self):
         import stack

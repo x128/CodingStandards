@@ -757,10 +757,15 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=()):
     suspended = False
     with tempfile.TemporaryDirectory() as tmp:
         parent = start
+        # A link outside the snapshot can change between checking the tip
+        # and landing a member. Use the same exclusions as publication.
+        has_link = runpy.run_path(str(Path(__file__).with_name("integration_gate.py")))["has_link"]
+        linked = [has_link(start)]
         for index, (head, report) in enumerate(zip(heads, snapshots)):
             child = Path(tmp, str(index))
             child.mkdir()
             unpack(head, child)
+            linked.append(has_link(child))
             if suspended and not separate_remaining and tree(base) == tree(trusted):
                 eligible, independent_modules, independent_docs = prior_permissions
                 suspended = False
@@ -792,7 +797,9 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=()):
             # New unit tests travel with the command they exercise. The
             # original driver still checks the entire child inventory, and
             # every changed test runs locally on this and later checkouts.
-            proposed = paths - modules
+            # Data files have their own reader and overlap checks below.
+            # Only command paths belong in the executable inventory.
+            proposed = paths - modules - docs
             if (eligible and proposed and proposed.isdisjoint(eligible)
                     and standalone_addition(proposed, parent, child, commands)):
                 addition = proposed
@@ -804,12 +811,29 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=()):
                            or (parent / name).is_symlink()
                            or (name not in addition and not (parent / name).is_file())}
             unknown = (paths - modules - docs - eligible) | unavailable
-            if unknown:
+            # A separate transition outside the project readers need not
+            # revoke the audit for every later step. The transition still
+            # runs alone. Reuse only the original, unchanged inventory.
+            stable = (unknown and not suspended and inventory is not None
+                      and not unavailable and all(Path(name).parent == Path(".")
+                          and not name.startswith(".") and name != "update.sh"
+                          and all((root / name).is_file() and not (root / name).is_symlink()
+                                  and not (root / name).stat().st_mode & 0o111
+                                  for root in (parent, child)) for name in unknown)
+                      and audit(child) == inventory)
+            if unknown and not stable:
                 if not suspended:
                     trusted = base
                     prior_permissions = eligible, independent_modules, independent_docs
                     suspended = True
-                independent_modules = False
+                # Keep the workflow step separate. Authorize later local
+                # tests only if the base checker still recognizes its own
+                # reader inventory. Never trust a replacement manifest.
+                literal = compare.get("literal_library")
+                independent_modules = bool(
+                    independent_modules and literal and not unavailable
+                    and all(literal(child, name) for name in unknown)
+                    and audit(child) == inventory)
                 eligible = set()
                 # A standalone library command still has its own gate. If
                 # it cannot read files, it adds no reader of later guides.
@@ -978,7 +1002,8 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=()):
         # and reference checks below. Project inputs remain shared hazards.
         local = [docs if "project" not in effects else set() for _, _, docs, effects in changes]
         batches = compare["integration_batches"](
-            [(paths, effects) for paths, _, _, effects in changes], checked_locally=local)
+            [(paths, set() if linked[i] or linked[i+1] else effects)
+             for i, (paths, _, _, effects) in enumerate(changes)], checked_locally=local)
         batches = list(batches)
         earlier = set(inherited)
         for index, (files, modules, docs, effects) in enumerate(changes):
@@ -1166,19 +1191,8 @@ def computed_import(source, local=(), root=None):
 
 
 def shell_reads_inputs(data, changed=None, root=None):
-    """Literal file tests read one named path. Unknown shell commands may read any."""
-    for line in data.split(b"\n"):
-        line = line.strip(b" \t")
-        if not line or line.startswith(b"#"):
-            continue
-        probe = re.fullmatch(rb"test -[defsr] ([a-zA-Z0-9_./-]+)", line)
-        if probe and changed is not None and root is not None and b"/" not in probe[1]:
-            target = root / os.fsdecode(probe[1])
-            if target.name != changed.name and not target.is_symlink() and target.is_file():
-                continue
-        if not re.fullmatch(rb"(?:true|false|:|exit [0-9]+|set -[eux]+|set -[eux]*o pipefail|echo [a-zA-Z0-9_. -]+)", line):
-            return True
-    return False
+    from integration_gate import shell_reads_inputs as reads
+    return reads(data, changed, root)
 
 
 @functools.lru_cache(maxsize=256)
@@ -1338,7 +1352,7 @@ def chain_pass(folder, base, head, report, member, runtime):
     return covered_step(folder, chain["integration"], origin, tree(base), remaining, report, runtime)
 
 
-def retry_history(folder, execution, inputs, pull_number):
+def retry_history(folder, execution, inputs, pull_number, change_root=None):
     """Order failing checks first across fixes. Never share completion records."""
     if pull_number:
         change = ["pull", pull_number]
@@ -1363,11 +1377,42 @@ def retry_history(folder, execution, inputs, pull_number):
         if previous != execution:
             if len(previous) == 64 and all(c in "0123456789abcdef" for c in previous):
                 pending = folder / (previous + ".partial") / "retries" / key
-                for marker in pending.glob("retry-*"):
-                    suffix = marker.name[6:]
-                    if len(suffix) == 64 and all(c in "0123456789abcdef" for c in suffix) and marker.is_file():
-                        history.mkdir(parents=True, exist_ok=True)
-                        (history / marker.name).touch()
+                # Standalone checks qualify even an explicit shared history by the
+                # actual inputs. Only the same task may carry hints to a new pair.
+                def markers(path):
+                    return [p.name for p in path.glob("retry-*")
+                            if re.fullmatch(r"retry-[0-9a-f]{64}", p.name)
+                            and not p.is_symlink() and p.is_file()]
+
+                def snapshots(path):
+                    return [p for p in path.glob("*") if re.fullmatch("[0-9a-f]{64}", p.name)
+                            and not p.is_symlink() and p.is_dir()]
+
+                if any(p.is_symlink() for root in (history, pending)
+                       for p in (root, root.parent, root.parent.parent)):
+                    return history
+                scopes = snapshots(pending)
+                target = history
+                names = markers(pending) if not scopes else []
+                if len(scopes) == 1 and change_root is not None:
+                    names = markers(scopes[0])
+                    if names:
+                        import runpy
+                        key_of = runpy.run_path(str(ROOT / "tools/whole-way.py"))["snapshot_key"]
+                        target = history / key_of([ROOT, change_root])
+                # A return to a previous revision must replace, not combine,
+                # the priorities from two visits. Leave completion records alone.
+                if target.is_symlink():
+                    return history
+                for scope in [history, *snapshots(history)]:
+                    for name in markers(scope):
+                        if scope != target or name not in names:
+                            (scope / name).unlink(missing_ok=True)
+                if names:
+                    target.mkdir(parents=True, exist_ok=True)
+                    for name in names:
+                        if not os.path.lexists(target / name):
+                            (target / name).touch(exist_ok=False)
             with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out:
                 out.write(execution.encode())
             os.replace(out.name, latest)
@@ -1428,7 +1473,7 @@ def gate(head, result, expected=None, *member, pull_number=None, batch=None):
             # Scope reusable fault results to the same runtime as the full gate.
             runtime = hashlib.sha256(json.dumps([inputs[0], *inputs[4:]]).encode()).hexdigest()
             cache = folder / ("faults-" + runtime)
-            history = retry_history(folder, execution, inputs, pull_number)
+            history = retry_history(folder, execution, inputs, pull_number, change)
             receipts = [(progress / "base-faults", ""), (progress / "candidate-faults", ""),
                         (progress / "verified-inputs", "inputs-")]
             for staged, _ in receipts:

@@ -48,6 +48,7 @@
       "tools/evals",
       "tools/merge.sh",
       "tools/stack.py",
+      "tools/integration_gate.py",
       "tools/preflight.py",
       "tools/scripts-key.sh",
       "tools/selftest_context.py",
