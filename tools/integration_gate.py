@@ -204,7 +204,7 @@ def record_assertions(program):
     # Never evaluate shell text. Unknown forms invalidate evidence, not the run.
     snapshot = r"""
         _record_dispatch() {
-            local _dispatch_word="$1" _dispatch_offset _dispatch_name;
+            local _dispatch_word="$1" _dispatch_name;
             shift;
             while :; do
                 case "${_dispatch_word%% *}" in
@@ -215,32 +215,25 @@ def record_assertions(program):
                 esac;
             done;
             _dispatch_word="${_dispatch_word%% *}";
-            _dispatch_word="${_dispatch_word//\"/}";
             case "$_dispatch_word" in
-                "\${@:"*)
-                    _dispatch_offset="${_dispatch_word#*:}";
-                    _dispatch_offset="${_dispatch_offset%%[}:]*}";
-                    case "$_dispatch_offset" in
-                        ""|0*|*[!0-9]*|??????*)
-                            builtin printf "\0\0\0" >>"$SITE_LOG.sources"; return ;;
-                    esac;
-                    shift "$((_dispatch_offset - 1))" 2>/dev/null || return 0 ;;
-                "\$@"|"\${@}") ;;
-                "\$"*)
-                    _dispatch_name="${_dispatch_word#?}";
+                \"*/*\") case "$_dispatch_word" in *\{*|*\(* ) return 1 ;; *) return 0 ;; esac ;;
+                "\"\$@\""|"\$@"|"\"\${@}\""|"\${@}")
+                    case "${1-}" in .|source|command|builtin) return 1 ;; *) return 0 ;; esac ;;
+                "\"\$"*\"|"\$"*)
+                    _dispatch_name="${_dispatch_word#\"}";
+                    _dispatch_name="${_dispatch_name%\"}";
+                    _dispatch_name="${_dispatch_name#?}";
                     _dispatch_name="${_dispatch_name#\{}";
                     _dispatch_name="${_dispatch_name%\}}";
-                    _dispatch_name="${_dispatch_name%\[@\]}";
                     case "$_dispatch_name" in
-                        ""|*[!a-zA-Z0-9_]*) return 0 ;;
+                        ""|*[!a-zA-Z0-9_]*) return 1 ;;
                     esac;
                     set -- "${!_dispatch_name-}" ;;
                 *) set -- "$_dispatch_word" ;;
             esac;
-            while [[ "${1-}" == command || "${1-}" == builtin ]]; do
-                shift; case "${1-}" in -p|--) shift ;; esac;
-            done;
-            case "${1-}" in .|source) builtin printf "\0\0\0" >>"$SITE_LOG.sources" ;; esac;
+            case "${1-}" in
+                ""|.|source|command|builtin|*[!a-zA-Z0-9_./+-]*) return 1 ;;
+            esac;
         };
         _record_shell_source() {
             local _src_word="${1#builtin }" _src_path="" _src_name _src_dir=. _src_tail;
@@ -276,11 +269,11 @@ def record_assertions(program):
         set -T; trap 'case "$BASH_COMMAND" in
             ". "*|"source "*|"builtin . "*|"builtin source "*|"command . "*|"command source "*)
                 _record_shell_source "${BASH_COMMAND#command }" || builtin printf "\0\0\0" >>"$SITE_LOG.sources" ;;
-            [a-zA-Z_]*=*" . "*|[a-zA-Z_]*=*" source "*)
+            [a-zA-Z_]*=*" . "*|[a-zA-Z_]*=*" source "*|[a-zA-Z_]*=*" \"\$"*|[a-zA-Z_]*=*" \$"*)
                 case "${BASH_COMMAND%% *}" in *=*)
                     builtin printf "%s\0" "$BASH_COMMAND" >>"$SITE_LOG.assignments" || exit 1 ;; esac ;;
-            command\ *|builtin\ *|[a-zA-Z_]*=*\ *|"\"\$"*|"\$"*)
-                _record_dispatch "$BASH_COMMAND" "$@" ;;
+            command\ *|builtin\ *|"\"\$"*|"\$"*|\\*|\"*)
+                _record_dispatch "$BASH_COMMAND" "$@" || builtin printf "\0\0\0" >>"$SITE_LOG.sources" ;;
         esac;
         case "${FUNCNAME[0]:-}" in
             holds|check|says|never_says|record_holds|run_records) ;;
@@ -309,9 +302,9 @@ def source_locations(target, program):
             raise ValueError("incomplete assignment trace")
         for record in records[:-1]:
             for word in command_words(record.decode()):
-                if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", word):
+                if re.match(r"^[A-Za-z_][A-Za-z0-9_]*\+?=", word):
                     continue
-                if word in (".", "source", "builtin", "command"):
+                if word in (".", "source", "builtin", "command") or word.startswith("$"):
                     raise ValueError("unverified load after an assignment")
                 break
     snapshotted = {}
