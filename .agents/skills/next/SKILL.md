@@ -29,8 +29,8 @@ to `/reflect` while product work continues. Edit shared standards or delegate ed
 
 In Codex export `EVAL_PROVIDER=codex` for setup and the loop unless another client was chosen. Run
 `CodingStandards/templates/review/lib/setup-check.sh` first. Finish printed steps including any
-required GitHub repository before work. Reuse project answers including Git permissions.
-Consumer setup grants no CodingStandards rights.
+required GitHub repository before work. Reuse project answers including Git permissions. Consumer
+setup grants no CodingStandards rights.
 
 ### The loop
 
@@ -50,12 +50,12 @@ scoped.
 Give roles the full requirements chain (requirements.md). For `EVAL_PROVIDER` use the role in
 `.claude/agents.conf` (Claude by default) or `CODEX_<role>` (Codex, CLI default if absent). Only on
 confirmed quota exhaustion, retry the unfinished step in a fresh authorized `EVAL_FALLBACK` session.
-Without a reserve save progress and name an authorized `EVAL_PROVIDER`. Record clients
-per step. Direct agents and scripts, decide the rest. Develop or delegate to `EXECUTOR`.
-The developer reads the stack checklists and changes requirements, code and tests in scope. Use
-separate sessions for review and `/qa`. The reviewer reads the stack standards and code for defects,
-changes and runs nothing. `review.sh` starts review and triage. Only accepted findings reach the
-developer. QA reads the cases and checks the built product as a user.
+Without a reserve save progress and name an authorized `EVAL_PROVIDER`. Record clients per step.
+Direct agents and scripts, decide the rest. Develop or delegate to `EXECUTOR`. The developer reads
+the stack checklists and changes requirements, code and tests in scope. Use separate sessions for
+review and `/qa`. The reviewer reads the stack standards and code for defects, changes and runs
+nothing. `review.sh` starts review and triage. Only accepted findings reach the developer. QA reads
+the cases and checks the built product as a user.
 
 #### The steps
 
