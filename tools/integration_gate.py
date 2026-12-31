@@ -199,29 +199,30 @@ def record_assertions(program):
     # Trace functions and subshells too. The six assertion helpers have
     # their own argument trace. A line number alone cannot distinguish
     # the branches of a one-line conditional.
-    # Remember literal relative sources before a cd, and generated libraries
-    # at their first executed command. Never evaluate text from BASH_COMMAND.
+    # Bash expands quotes, variables and source arguments. Keep the directory
+    # at load time and use BASH_SOURCE at execution, never parse the argument.
+    # A relative name resolving in two load directories is ambiguous.
     snapshot = r"""
+        _source_dirs=();
         _record_shell_source() {
-            local file="$1";
-            case "$file" in
-                "${SITE_LOG%/*}"/work/*) ;;
-                /*|*[!a-zA-Z0-9_./-]*) return 0 ;;
-            esac;
-            [[ -f "$file" && ! -L "$file" ]] || return 0;
-            local folder=.;
-            case "$file" in */*) folder="${file%/*}" ;; esac;
-            folder="$(cd -P -- "$folder" && pwd -P)" || exit 1;
-            case "$folder/" in "${SITE_LOG%/*}"/copy/*|"${SITE_LOG%/*}"/work/*) ;; *) return 0 ;; esac;
-            builtin printf "%s\0" "$file" "$PWD" "$(<"$file")" >>"$SITE_LOG.sources" || exit 1;
+            local file="$1" dir path folder;
+            for dir in "${_source_dirs[@]}"; do
+                case "$file" in /*) path="$file" ;; *) path="$dir/$file" ;; esac;
+                [[ -f "$path" && ! -L "$path" ]] || continue;
+                folder="$(cd -P -- "${path%/*}" && pwd -P)" || exit 1;
+                case "$folder/" in "${SITE_LOG%/*}"/copy/*|"${SITE_LOG%/*}"/work/*) ;; *) continue ;; esac;
+                builtin printf "%s\0" "$file" "$dir" "$(<"$path")" >>"$SITE_LOG.sources" || exit 1;
+                case "$file" in /*) break ;; esac;
+            done;
         };
     """
     observer = r"""
         set -T; trap 'case "${FUNCNAME[0]:-}" in
             holds|check|says|never_says|record_holds|run_records) ;;
-            *) case "$BASH_COMMAND" in ". "*|"source "*) _last_verified_source=""; _record_shell_source "${BASH_COMMAND#* }" ;; esac;
-               case "$BASH_SOURCE" in "${SITE_LOG%/*}"/work/*)
-                   if [[ "$BASH_SOURCE" != "${_last_verified_source:-}" ]]; then
+            *) case "$BASH_COMMAND" in ". "*|"source "*)
+                   _last_verified_source=""; _source_dirs+=("$PWD") ;; esac;
+               case "$BASH_SOURCE" in "${SITE_LOG%/*}"/copy/*) ;;
+                   *) if [[ "$BASH_SOURCE" != "${_last_verified_source:-}" ]]; then
                        _record_shell_source "$BASH_SOURCE"; _last_verified_source="$BASH_SOURCE";
                    fi ;;
                esac;

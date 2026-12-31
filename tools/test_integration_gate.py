@@ -55,14 +55,14 @@ class SourcedAssertions(unittest.TestCase):
             lib = program.parent / "lib"
             lib.mkdir(parents=True)
             program.write_text('set -uo pipefail\nholds() {\n :\n}\n'
-                               'cd lib/sub && . ../shared.sh && cd ../.. && run\n')
+                               'file="shared lib.sh"\ncd lib/sub && . "../$file" arg && cd ../.. && run\n')
             (lib / "sub").mkdir()
-            (lib / "shared.sh").write_text('run() { holds from_copy; }\n')
+            (lib / "shared lib.sh").write_text('run() { holds from_copy; }\n')
             sites, trace = root / "sites", root / "assertions"
             lines = gate.record_assertions(program)
             env = dict(os.environ, SITE_LOG=str(sites), ASSERTION_LOG=str(trace))
             subprocess.run(["bash", program], cwd=program.parent, env=env, check=True)
-            self.assertIn(("lib/shared.sh", b"holds from_copy"), gate.replay_commands(sites, lines))
+            self.assertIn(("lib/shared lib.sh", b"holds from_copy"), gate.replay_commands(sites, lines))
             self.assertEqual(gate.operations(trace, lines, root, False, [])[0][3], [b"from_copy"])
             gate.check_full_replay(lines, lines, trace, root, "ok    from_copy")
             with self.assertRaises(ValueError):
