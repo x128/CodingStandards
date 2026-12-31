@@ -3260,6 +3260,35 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
             with self.assertRaises(PermissionError):
                 ways["shell_inputs"](CHECK.parents[1], ways["STOP_WAY"])
 
+    def test_replay_tracks_sourced_assertions_when_both_files_move(self):
+        import integration_gate as gate
+        import shutil
+        with tempfile.TemporaryDirectory() as d:
+            base, tip = Path(d) / "base", Path(d) / "candidate"
+            shutil.copytree(CHECK.parents[1], base, symlinks=True,
+                            ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            lib = Path("templates/review/lib")
+            script = base / lib / "selftest.sh"
+            source = script.read_text()
+            prefix = source.split("# suite: tools\n")[0] + "# suite: tools\n"
+            finish = "# suite: finish\n" + source.split("# suite: finish\n")[1]
+            body = '. "$LIB_DIR/probe.sh"\nprobe\nholds "folder" test -d "$WORK"\n'
+            script.write_text(prefix + body + finish)
+            probe = 'probe() { holds "library" test -d "$LIB_DIR"; }\n'
+            (base / lib / "probe.sh").write_text("\n" * 1500 + probe)
+            shutil.copytree(base, tip, symlinks=True)
+            (tip / lib / "selftest.sh").write_text(
+                prefix + 'mkdir "$WORK/new"\n' + body + 'holds "new" test -d "$WORK/new"\n' + finish)
+
+            def verify(contents):
+                (tip / lib / "probe.sh").write_text("# shifted\n" + contents)
+                return gate.verified_revision(base, tip, ways["load"], ways["check_workers"],
+                                              requested=lambda key: key == "tools", require_replay=True)
+
+            self.assertTrue(verify(probe))
+            self.assertFalse(verify(probe.replace("$LIB_DIR", "$WORK")))
+            self.assertFalse(verify("probe() { :; }\n"))
+
     def test_replay_keeps_the_original_check_on_the_candidate(self):
         import shutil
         import integration_gate as gate

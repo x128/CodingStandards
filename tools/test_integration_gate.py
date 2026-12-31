@@ -38,13 +38,34 @@ class SourcedAssertions(unittest.TestCase):
         commands, calls, path = self.observe(body)
         self.assertEqual((commands, calls, path), self.observe(body))
         self.assertNotEqual(calls, self.observe(body, "two")[1])
-        self.assertNotEqual(calls, self.observe(body, padding=21)[1])
+        shifted = self.observe(body, padding=21)
+        self.assertEqual((commands, calls), shifted[:2])
         other = self.observe(body, filename="other.sh")
         self.assertNotEqual(commands, other[0])
         self.assertNotEqual(calls, other[1])
         fewer = self.observe('true; holds "label" "$1"')
         self.assertFalse(gate.preserved(commands, fewer[0]))
         self.assertNotEqual(path, fewer[2])
+
+    def test_relative_source_removed_by_project_retains_its_events(self):
+        import integration_gate as gate
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            work = root / "work"
+            work.mkdir()
+            program = root / "copy/run-group"
+            program.parent.mkdir()
+            program.write_text('set -uo pipefail\nholds() {\n :\n}\n'
+                               '(. ./library.sh && cd sub && run)\nrm library.sh\n')
+            (work / "sub").mkdir()
+            (work / "library.sh").write_text('run() { true; holds example; }\n')
+            sites, trace = root / "sites", root / "assertions"
+            lines = gate.record_assertions(program)
+            env = dict(os.environ, SITE_LOG=str(sites), ASSERTION_LOG=str(trace))
+            subprocess.run(["bash", program], cwd=work, env=env, check=True)
+            self.assertFalse((work / "library.sh").exists())
+            self.assertIn((("work", "library.sh"), b"true"), gate.replay_commands(sites, lines))
+            self.assertEqual(gate.operations(trace, lines, root, False, [])[0][3], [b"example"])
 
     def test_bad_positions_and_incomplete_records_fail_closed(self):
         import integration_gate as gate
@@ -57,7 +78,10 @@ class SourcedAssertions(unittest.TestCase):
                 sites.write_bytes(b"\0".join([os.fsencode(source), str(number).encode(), b":", b""]))
                 with self.assertRaises(ValueError):
                     gate.executed_sites(sites, [":"], [":"], False)
-            sites.write_bytes(b"holds\0" + os.fsencode(program) + b"\0001\0001\0label")
+            sites.write_bytes(b"\0".join([b"holds", os.fsencode(program), b"1", b"2", b""]))
+            with self.assertRaises(ValueError):
+                gate.operations(sites, [":"], root, False, [])
+            sites.write_bytes(b"missing terminator")
             with self.assertRaises(ValueError):
                 gate.operations(sites, [":"], root, False, [])
 

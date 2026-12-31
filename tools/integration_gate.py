@@ -199,7 +199,26 @@ def record_assertions(program):
     # Trace functions and subshells too. The six assertion helpers have
     # their own argument trace. A line number alone cannot distinguish
     # the branches of a one-line conditional.
-    source = r"""set -T; trap 'case "${FUNCNAME[0]:-}" in holds|check|says|never_says|record_holds|run_records) ;; *) builtin printf "%s\0" "$BASH_SOURCE" "$LINENO" "$BASH_COMMAND" >>"$SITE_LOG" || exit 1 ;; esac' DEBUG; """ + program.read_text()
+    # A relative source may be removed (or the process may cd) before
+    # the first call. Snapshot literal project sources at the dot command.
+    # Never evaluate command text or guess where a dynamic path pointed.
+    snapshot = r"""
+        _record_shell_source() {
+            local file="${1#* }";
+            [[ "$file" =~ ^[a-zA-Z0-9_./-]+$ && "$file" != /* && "/$file/" != */../* ]] || return 0;
+            [[ -f "$file" && ! -L "$file" ]] || return 0;
+            builtin printf "%s\0" "$file" "$PWD" "$(<"$file")" >>"$SITE_LOG.sources" || exit 1;
+        };
+    """
+    observer = r"""
+        set -T; trap 'case "${FUNCNAME[0]:-}" in
+            holds|check|says|never_says|record_holds|run_records) ;;
+            *) case "$BASH_COMMAND" in ". "*|"source "*) _record_shell_source "$BASH_COMMAND" ;; esac;
+               builtin printf "%s\0" "$BASH_SOURCE" "$LINENO" "$BASH_COMMAND" >>"$SITE_LOG" || exit 1 ;;
+        esac' DEBUG;
+    """
+    source = (" ".join(line.strip() for line in (snapshot + observer).splitlines())
+              + " " + program.read_text())
     helper = r'^(holds|check|says|never_says|record_holds|run_records)\(\) \{$'
     def record(match):
         return match[0] + r""" builtin printf '%s\0' "${FUNCNAME[0]}" "${BASH_SOURCE[1]}" "${BASH_LINENO[0]}" "$#" "$@" >>"$ASSERTION_LOG" || exit 1"""
@@ -212,10 +231,25 @@ def source_locations(target, program):
     worker = target / "copy"
     sources = {"run-group": program}
 
+    relative = {}
+    snapshots = target / "sites.sources"
+    if snapshots.exists():
+        fields = snapshots.read_bytes().split(b"\0")
+        if fields[-1] or len(fields) % 3 != 1:
+            raise ValueError("incomplete source snapshot")
+        for raw, cwd, body in zip(fields[::3], fields[1::3], fields[2::3]):
+            path = Path(os.fsdecode(raw))
+            origin = (Path(os.fsdecode(cwd)) / path).relative_to(target / "work")
+            name = ("work", str(origin))
+            lines = body.decode().splitlines()
+            if (".." in origin.parts or path.is_absolute() or relative.setdefault(path, name) != name
+                    or sources.setdefault(name, lines) != lines):
+                raise ValueError("ambiguous shell source")
+
     def locate(source, raw):
         number = int(raw)
         path = Path(os.fsdecode(source))
-        name = str(path.relative_to(worker))
+        name = relative[path] if path in relative else str(path.relative_to(worker))
         if name not in sources:
             if ".." in path.parts or path.resolve() != path or not path.is_file():
                 raise ValueError("unverified shell source")
@@ -227,7 +261,7 @@ def source_locations(target, program):
         if name == "run-group":
             return number, line
         site = (name, number)
-        return site, (site, line)
+        return site, (name, line)
 
     return locate
 
@@ -263,13 +297,20 @@ def operations(trace, program, target, added, names, *, exits=None):
     if entries[-1]:
         raise ValueError("incomplete assertion trace")
     fields = iter(entries)
+
+    def take():
+        try:
+            return next(fields)
+        except StopIteration:
+            raise ValueError("incomplete assertion record") from None
+
     calls, exercised = [], []
-    while helper := next(fields):
-        number, line = locate(next(fields), next(fields))
-        count = int(next(fields))
+    while helper := take():
+        number, line = locate(take(), take())
+        count = int(take())
         if count < 0:
             raise ValueError("invalid argument count")
-        args = [next(fields).replace(os.fsencode(target), b"<worker>") for _ in range(count)]
+        args = [take().replace(os.fsencode(target), b"<worker>") for _ in range(count)]
         if isinstance(number, tuple):
             calls.append((helper, number, line, args))
             continue
@@ -664,7 +705,7 @@ def replay_commands(sites, program, verified=None, replacements=()):
     commands = []
     for number, command in events:
         if isinstance(number, tuple):
-            commands.append((number, command))
+            commands.append((number[0], command))
         elif not DATA_WRITE.fullmatch(program[number - 1]):
             commands.append(None if number == verified else normalized(command))
     return commands
@@ -1067,7 +1108,8 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
                             return False
                     # Changing one fixture can disable other checks behind a
                     # conditional. Preserve their order and multiplicity as well.
-                    rows = [row for row in run.stdout.splitlines() if row.startswith("ok    ")]
+                    rows = [row.replace(str(target), "<worker>") for row in run.stdout.splitlines()
+                            if row.startswith("ok    ")]
                     if edits:
                         crossed = " on " in version
                         candidate = version.startswith("candidate")
