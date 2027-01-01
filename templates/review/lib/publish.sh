@@ -722,8 +722,8 @@ CHANGES_REQUESTED="$(printf '%s' "$REVIEWS" | jq -r '
 # that is no list of checks is "none" or a read that failed, and gh ends with 1 for both:
 # a second request says which, by its exit code and a field. No word of an answer is
 # looked for: the description of a check may hold any, and so may an error. What gh says
-# on stderr is kept apart for a failed read. Compare the printed type because jq 1.6
-# can exit 0 with -e on empty input. Slurp the fallback to require exactly one reply.
+# on stderr is kept apart for a failed read. An empty stdout needs the alternate
+# lookup. A damaged or multiple reply must not be replaced by an empty snapshot.
 CHECKS_ERROR="$(mktemp)" || fail "no temporary file for what gh says of the checks"
 trap 'CODE=$?; rm -f "$CHECKS_ERROR"; say_next_step "$CODE"' EXIT
 read_checks() {
@@ -732,7 +732,12 @@ read_checks() {
   LOOP_CHECKS='[]'
   CHECKS_OUTPUT="$(gh pr checks "$PR_URL" --repo "$REPOSITORY" --json name,bucket,description \
     2>"$CHECKS_ERROR")"
-  if [ "$(printf '%s' "$CHECKS_OUTPUT" | jq -r 'type' 2>/dev/null)" = "array" ]; then
+  if [ -n "$CHECKS_OUTPUT" ]; then
+    if ! printf '%s' "$CHECKS_OUTPUT" | jq -se 'length == 1 and (.[0] | type == "array")' \
+         >/dev/null 2>>"$CHECKS_ERROR"; then
+      CHECKS_STATE=unread
+      return
+    fi
     if LOOP_CHECKS="$(printf '%s' "$CHECKS_OUTPUT" \
          | jq -c '[.[] | select(.name | startswith("loop/"))]' 2>>"$CHECKS_ERROR")" &&
        CHECKS_STATE="$(printf '%s' "$CHECKS_OUTPUT" | jq -r '
