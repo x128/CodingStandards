@@ -139,7 +139,7 @@
   "shell_readers": {
     "tools/acts.sh": "4955baf79c0cf9b1aa0e00dbb916174809763afde1a907f9b21af8f61baa28bc",
     "tools/promised.sh": "d31ddda4a9e3e238f8b877474ccd2bb4ef32d3087a5d6753dae562b7e65c338e",
-    "tools/release.sh": "3b266e0c915fae0eac71a3d40f1be2e16d5758c1602c7b6cbbba18d248525b1a",
+    "tools/release.sh": "351636b7c47ca86be553beb8d2d07f0cc46383e0f966d6a52b1a9d8248489563",
     "tools/scripts-key.sh": "340981c83c153a3555686dc03f89719b4bf2a18b1840fcbdeede20d3f5a1d17e",
     "templates/review/lib/batch.sh": "216d3a530558e2a34178d6370cff64b4f3783fd4561dc17230f599145381773e",
     "templates/review/lib/e2e-gate.sh": "ad4c0d4e75b48df8a843341c6bf97fc0752696b1e9556fd571d9841f32741b0a",
