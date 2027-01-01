@@ -364,7 +364,7 @@ def record_assertions(program):
     return source.split("\n")
 
 
-def assignment_command(record):
+def after_assignments(record):
     """Read past complete assignment words, not just the first token of a value."""
     text = record.decode()
     while prefix := re.match(r"[A-Za-z_][A-Za-z0-9_]*\+?=", text):
@@ -397,6 +397,14 @@ def assignment_command(record):
         if closing or i > len(text):
             raise ValueError("incomplete assignment")
         text = text[i:].lstrip()
+    return text
+
+
+def assignment_command(record):
+    return first_command_word(after_assignments(record))
+
+
+def first_command_word(text):
     if not text:
         return None
     words = command_words(text, traced=True)
@@ -417,7 +425,12 @@ def source_locations(target, program):
         if records[-1]:
             raise ValueError("incomplete assignment trace")
         for record in records[:-1]:
-            word = assignment_command(record)
+            # One quoted word containing a literal slash cannot expand to a
+            # shell loader. Check before shlex discards the quotation marks.
+            text = after_assignments(record)
+            if re.match(r'"\$[A-Za-z_][A-Za-z0-9_]*/\$[A-Za-z_][A-Za-z0-9_]*"(?=\s|$)', text):
+                continue
+            word = first_command_word(text)
             if word is None:
                 continue
             if re.fullmatch(r"\$[a-zA-Z_][a-zA-Z0-9_]*/[a-zA-Z0-9_./+-]+", word):

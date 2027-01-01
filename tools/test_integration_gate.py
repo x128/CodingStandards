@@ -11,6 +11,12 @@ import unittest
 
 
 class SourcedAssertions(unittest.TestCase):
+    def test_assigned_command_with_variable_directory_and_filename(self):
+        self.observe('dir=/bin; file=sh; A="a b" B=1 "$dir/$file" -c true; holds done')
+        # Without quotes a leading field can still invoke the source builtin.
+        with self.assertRaises(ValueError):
+            self.observe('dir="source "; file=dev/null; A="a b" B=1 $dir/$file; holds done')
+
     def test_byte_count_is_not_a_command_string(self):
         import integration_gate as gate
         self.assertFalse(gate.ambiguous_tail('echo "size $(wc -c <"$file") bytes"'))
