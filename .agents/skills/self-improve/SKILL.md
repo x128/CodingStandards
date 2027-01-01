@@ -30,9 +30,8 @@ unfinished independent step in a fresh authorized `EVAL_FALLBACK` session. Witho
 progress and name an available authorized client for `EVAL_PROVIDER`. Restart paired trials together
 (§5).
 
-- Find the private repository and open issues with `templates/review/lib/standards-issue.sh`. On
-  failure stop and ask which repository. Change nothing without one. File any missing issue first
-  through `/reflect`.
+- Check `./create-issue --resume` and `--list`. Route pending or missing issues to `/reflect`.
+  Change nothing without an issue. Continue independent work.
 - **Clean context.** Authors judge their own work too kindly. If this session did the failed work,
   give a fresh agent just the issue number to diagnose independently.
 - **Trace the facts.** From the issue, work records, run logs and available local history (Claude:
@@ -104,9 +103,12 @@ compares two versions names `diff -ru`. Before any project sees the change:
 5. **A changed skill is run**, on a small project made for it, and a second agent compares what it
    did with what its name and its text say.
 6. **The loop's scripts:** after a change to `autotests.sh`, `review.sh`, `land.sh`, `publish.sh`,
-   `pr-post.sh`, `common.sh`, `update.sh`, the schemas or the decision rules,
-   `templates/review/lib/selftest.sh` passes, and `tools/acts.sh` of this repository shows that what
-   changed acts in the human's projects.
+   `pr-post.sh`, `common.sh`, `update.sh`, the schemas or the decision rules, self-tests must pass.
+   For an open PR, start or resume from the clean default branch with
+   `tools/merge.sh --check-pr NUMBER`. It finds the path through that PR and checks compatible
+   changes together. Follow running checks. At a fork check each path through its tip. Before a PR
+   exists use `templates/review/lib/selftest.sh`. Run `tools/acts.sh` to show that what changed acts
+   in the human's projects.
 
 ### Research mode
 
@@ -152,13 +154,18 @@ finds is filed, not changed in the same run.
 - Use only the Git and release decisions in CodingStandards’ base `AGENTS.md` or explicit user
   instructions here. Respect narrower limits. A question grants nothing. Without Git authority give
   files and a commit message.
-- At full cycle verify the exact pull request head, rechecking changes. Once green, immediately run
-  the base branch’s `tools/merge.sh <pr> <issue> <result.md>`. It alone runs full `whole-way.py`.
-  For two dependent changes targeting the same base branch, compare each against its predecessor.
-  From the clean base run `tools/merge.sh --check-stack SHA1 SHA2` early. After fixes update both
-  branches in order and repeat. Land both with
+- At full cycle land only checked heads. For a single PR run the base branch’s
+  `tools/merge.sh <pr> <issue> <result.md>`. It alone runs full `whole-way.py`. Target each
+  dependent PR at its predecessor. As each joins, run `tools/merge.sh --link-stack PR1 PR2 ...` from
+  the clean base in order. It reads membership before writing, so retry an unanswered call. Cite
+  only a confirmed stack. If unavailable, report the branch chain. As each PR joins, run
+  `--check-pr` on it. A shared build alone creates no dependency. Compare each change against its
+  predecessor. Land from the bottom. After fixes update branches in order and resume with
+  `--check-pr`. Land a pair with
   `tools/merge.sh --stack PR1 SHA1 ISSUE1 RESULT1 PR2 SHA2 ISSUE2 RESULT2` using full commit IDs. If
-  the first landed, resume only the second. Verify merge and issue closure. With separate release
+  the first landed, finish its issue, retarget the next PR to the updated base and recheck the
+  remaining changes in order. Integrate the squash without rewriting history, verify the expected
+  tree and rerun checks on the new head. Verify merge and issue closure. With separate release
   authority run `tools/release.sh <notes.md>` on the updated base and verify publication. Keep
   private state current.
 

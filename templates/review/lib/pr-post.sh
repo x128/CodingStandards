@@ -273,6 +273,8 @@ if [ "$COMMAND" != after-merge ]; then
       refuse "$TASK_FILE is not the task HEAD was committed for, $TASK_ID"
   fi
 
+  dependency_target "$BASE" "$BRANCH" "$COMMAND" || refuse "verify the predecessor PR"
+  BASE="$PR_TARGET"
   if [ -z "$TO" ] && [ "$COMMAND" != work ] && [ -z "$OFFLINE" ]; then
     if OPEN="$(pull_request_of "$REPOSITORY" "$BRANCH" "$BASE")"; then
       PR_URL="$(printf '%s' "$OPEN" | jq -r '.url // ""')"
@@ -414,17 +416,27 @@ post_status() {
 # checked the work as it is now, so a commit of the loop's files alone keeps them, and
 # new work shows pending. A run of --dry-run, or of another level, is no review here. The checks
 # and the end-to-end tests are those of the newest run on this work, of the autotests or a review.
+post_review_result() {
+  local state="$2" text="$3"
+  if [ "$state" = success ] && [ "${DEPENDENT:-no}" = yes ] && [ "$PARENT_REVIEW" != success ]; then
+    text="Child passed. Parent review $PARENT_REVIEW. Rechecked before merge."
+  fi
+  post_status "$HEAD_COMMIT" "$1" "$state" "$text"
+}
+
 post_statuses() {
   local fingerprint merge_base run checked reason state text platform result later waiting
   local base_ref="refs/remotes/$REMOTE/$BASE"
   git fetch -q "$REMOTE" "+refs/heads/$BASE:$base_ref" || \
     fail "could not read $BASE from $REMOTE; git says why above"
+  [ -z "${TARGET_TIP:-}" ] || [ "$TARGET_TIP" = "$(git rev-parse "$base_ref")" ] ||
+    fail "PR target changed during fetch. Recheck the dependency."
   merge_base="$(git merge-base "$base_ref" HEAD)" || \
     fail "HEAD has no commit in common with $BASE of $REMOTE"
   fingerprint="$(tree_fingerprint)"
   run="$(review_runs_on "$TASK_ID" "$PR_URL" | tail -1)"
   if [ -n "$run" ] && batch_repair "$run" "$TASK_FILE" "$fingerprint" "$merge_base"; then
-    post_status "$HEAD_COMMIT" loop/repair success "Focused tests failed before and passed after the repair" || return 1
+    post_review_result loop/repair success "Focused tests failed before and passed after the repair" || return 1
     post_qa_status
     return $?
   fi
@@ -433,12 +445,7 @@ post_statuses() {
        [ "$(jq -r '.merge_base // ""' "$run/meta.json")" != "$merge_base" ]; }; then
     run=""
   fi
-  checked="$(grep -lF -- "$fingerprint" .review/runs/*/meta.json 2>/dev/null \
-    | while IFS= read -r meta; do
-        jq -c --arg id "$TASK_ID" --arg work "$fingerprint" --arg base "$merge_base" \
-          --arg run "${meta%/meta.json}" 'select(.task == $id and .tree_fingerprint == $work
-            and .merge_base == $base) | {time: (.time // 0), run: $run}' "$meta" 2>/dev/null
-      done | jq -sr 'sort_by(.time) | last | .run // empty')"
+  checked="$(latest_checked_run "$TASK_ID" "$fingerprint" "$merge_base")"
 
   # A failed gate that does not block is no failure of the change.
   if [ -n "$checked" ] && [ -f "$checked/gates.json" ]; then
@@ -469,6 +476,13 @@ post_statuses() {
         "$(run_e2e_record "$checked")" \
         >/dev/null 2>&1; then
       reason="the paths the tests depend on have changed since — run the autotests again"
+    fi
+    local moved="" body=""
+    if [ -z "$reason" ] && [ -f "$checked/e2e-transfers.json" ] &&
+       [ -n "$run" ] && [ "$run" = "$checked" ] &&
+       [ -z "$(why_not run_e2e_passed "$checked" "$fingerprint")" ]; then
+      body="$(gh pr view "$PR_URL" --repo "$REPOSITORY" --json body --jq .body)" || return 1
+      moved="$(e2e_transfers "$checked" "$body" | jq -er 'join(", ")')" || moved=""
     fi
     for platform in $(platforms); do
       result="$(jq -r --arg platform "$platform" --arg stale "$reason" '
@@ -501,6 +515,12 @@ post_statuses() {
                  elif $kept then " — only documents have changed since"
                  elif .chosen == true then ", the area of this work"
                  else "" end) end end' "$(run_e2e_record "$checked")")" || return 1
+      if [ -n "$moved" ] && jq -e --arg p "$platform" '.results[$p].outcome=="red"' \
+          "$(run_e2e_record "$checked")" >/dev/null; then
+        post_status "$HEAD_COMMIT" "loop/transfer-$platform" success \
+          "Failed tests tracked in $moved" || return 1
+        continue
+      fi
       post_status "$HEAD_COMMIT" "loop/e2e-$platform" "${result%%$'\t'*}" "${result#*$'\t'}" \
         || return 1
     done
@@ -533,7 +553,7 @@ post_statuses() {
       fi
     fi
   fi
-  post_status "$HEAD_COMMIT" loop/review "$state" "$text" || return 1
+  post_review_result loop/review "$state" "$text" || return 1
 
   post_qa_status
 }
@@ -582,7 +602,15 @@ post_qa_status() {
 # ---------------------------------------------------------------------------
 
 write_body() {
-  local runs qa_records qa_asks later waiting times
+  local joint links runs qa_records qa_asks later waiting times run moves='[]'
+  joint="$(joint_result "$TASK_ID")" || return 1
+  links="$(joint_links "$joint")" || return 1
+  if [ -n "$PR_URL" ]; then
+    run="$(review_runs_on "$TASK_ID" "$PR_URL" | tail -1)"
+    if [ -n "$run" ] && e2e_transfers "$run" >/dev/null; then
+      moves="$(cat "$run/e2e-transfers.json")" || return 1
+    fi
+  fi
   runs="$( { if [ -n "$PR_URL" ]; then review_runs_on "$TASK_ID" "$PR_URL"
              else review_runs_of "$TASK_ID"; fi; } | while IFS= read -r run; do
       jq -c --arg run "$(basename "$run")" --arg result "$(run_result "$run")" \
@@ -604,7 +632,8 @@ write_body() {
   times="$(stage_times "$TASK_ID" "$(task_landed_at "$TASK_ID")")" || return 1
   times="$(times_table "$times")" || return 1
   squash_trailers "$TASK_FILE" "$PR_URL" >"$SCRATCH/trailers" || return 1
-  jq -nr --slurpfile task "$TASK_FILE" --argjson runs "$runs" --argjson qa "$qa_records" \
+  jq -nr --slurpfile task "$TASK_FILE" --arg links "$links" --argjson moves "$moves" \
+         --argjson runs "$runs" --argjson qa "$qa_records" \
          --argjson asks "$qa_asks" --arg asked "$(turn_words user:what-should-be)" \
          --arg times "$times" \
          --argjson later "$later" --argjson waiting "$waiting" \
@@ -622,6 +651,8 @@ write_body() {
       "### Scope",
       ([$task.scope[]? | "`\(.)`"] | join(", ")),
       "",
+      (if $links!="" then $links else empty end),
+      ($moves[] | "- Follow-up: \(.followup) \(.platform) \(.test)"),
       "### Review runs",
       (if $runs == [] then "None yet."
        else "| Run | Head | Result | Verified | Accepted | Escalated | Rejected |",
@@ -1234,8 +1265,10 @@ case "$COMMAND" in
               }
               echo "── $OFFLINE gives no answer: the merge base is of $BASE as last fetched" >&2
             fi
+            [ -z "$TARGET_TIP" ] || [ "$TARGET_TIP" = "$(git rev-parse "refs/remotes/$REMOTE/$BASE")" ] ||
+              refuse "PR target changed during fetch. Recheck the dependency."
             jq -n --arg work "$(tree_fingerprint)" --arg head "$HEAD_COMMIT" \
-              --arg merge_base "$(git merge-base "refs/remotes/$REMOTE/$BASE" HEAD)" \
+              --arg merge_base "$(git merge-base "${TARGET_TIP:-refs/remotes/$REMOTE/$BASE}" HEAD)" \
               '{work: $work, head: $head, merge_base: $merge_base}' ;;
   answers)  post_answers "$ARGUMENT"
             post_statuses || fail "the statuses could not be posted on $PR_URL"

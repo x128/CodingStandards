@@ -22,6 +22,12 @@ def renamed_task():
     return source, re.sub(argument, r'\1"${1%s}"', broken)
 
 
+# This module runs inside batch.sh. The joint scenario checks both outputs
+# through that command, including the exact wrong verdict, on every run.
+JOINT_FAULT = ("stops: joint failures", "batch_decisions.py",
+               'action="repair" if key in repair', 'action="review" if key in repair')
+
+
 FAULTS = {
     "the merge refuses a setting an update carried": (
         "an update of the standards", "common.sh",
@@ -121,6 +127,9 @@ FAULTS = {
         "findings, nit, push", "common.sh",
         '  [ "$count" -gt 0 ] || return 0\n  [ -f "$answers" ] || \\\n',
         '  return 0\n  [ -f "$answers" ] || \\\n'),
+    "a documented Python option disappears": (
+        "the texts name what is there", "permissions.py",
+        '.add_argument("--install",', '.add_argument("--renamed-install",'),
     "a text for agents names an option the script takes no more": (
         "the texts name what is there", "publish.sh",
         '    --check)     MODE=check; shift ;;', '    --look)      MODE=check; shift ;;'),

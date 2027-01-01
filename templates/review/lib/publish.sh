@@ -168,22 +168,38 @@ fi
 
 # HEAD itself, unless a person merged the base into the branch on top of it: the
 # first-parent line then still ends in the commit of the landing.
-TASK_COMMIT="$(git rev-list -1 --no-merges --first-parent HEAD)"
+HEAD_COMMIT="$(git rev-parse HEAD)" || refuse "cannot read current commit"
+TASK_COMMIT="$(git rev-list -1 --no-merges --first-parent "$HEAD_COMMIT")"
 [ "$(task_id_of "$TASK_COMMIT")" = "$TASK_ID" ] || \
   refuse "HEAD does not carry the trailer Task-Id: $TASK_ID — "\
 "only a commit land.sh made for this task is published" \
     loop "land the task: at pr and merge land.sh commits on top of a commit made by hand and "\
 "takes it in; nothing is moved or forced"
 
-HEAD_COMMIT="$(git rev-parse HEAD)"
 
-# What the merge would take is measured against the base branch as it is now.
-if [ "$LANDING" = "merge" ] || [ "$MODE" != publish ]; then
-  git fetch -q "$REMOTE" "+refs/heads/$BASE:refs/remotes/$REMOTE/$BASE" || remote_waits || \
+DESTINATION="$BASE"
+DEPENDENT=no
+if landing_opens_pull_request "$LANDING"; then
+  dependency_target "$DESTINATION" "$BRANCH" "$MODE" || refuse "verify the predecessor PR"
+  BASE="$PR_TARGET"
+  [ "$MODE" = publish ] || [ "$BASE" = "$DESTINATION" ] ||
+    waiting "merge the predecessor first, then integrate $DESTINATION and recheck this child"
+
+  # Even after a landing, another task can enter the branch. Refuse before any push.
+  BASE_REF="refs/remotes/$REMOTE/$BASE"
+  git fetch -q "$REMOTE" "+refs/heads/$BASE:$BASE_REF" || remote_waits ||
     fail "could not read $BASE from $REMOTE; git says why above"
+  [ -z "$TARGET_TIP" ] || [ "$TARGET_TIP" = "$(git rev-parse "$BASE_REF")" ] ||
+    waiting "PR target changed during fetch. Recheck the dependency."
+  if [ "$MODE" = publish ]; then
+    OTHER_TASKS="$(other_tasks_on "$BASE_REF" "$TASK_ID" "$VERIFIED_PARENT" "$DESTINATION_TIP")" ||
+      refuse "cannot read task history"
+    [ -z "$OTHER_TASKS" ] || refuse "unexpected tasks before publication: $OTHER_TASKS" \
+      user:only-theirs "decide whether to continue this undeclared work or start from the updated base"
+  fi
 fi
 
-UNLANDED="$(commits_no_landing_made "$LANDING" "$REMOTE" "$BASE")"
+UNLANDED="$(commits_no_landing_made "$LANDING" "$REMOTE" "$BASE" "${DESTINATION_TIP:-${VERIFIED_PARENT:-}}")"
 if [ -n "$UNLANDED" ]; then
   UNLANDED="LANDING=$LANDING would publish commits no landing made: "\
 "$(printf '%s' "$UNLANDED" | tr '\n' ';')"
@@ -191,6 +207,31 @@ if [ -n "$UNLANDED" ]; then
     refuse "$UNLANDED" loop "land the task: land.sh commits on top of them and takes them in"
   refuse "$UNLANDED" \
     user:only-theirs "push or move them: the loop publishes only what its landings made"
+fi
+
+# A second copy of this task may have advanced without changing the reviewed tree.
+# The same-task exception still needs a clean merge and the actual tracked branch.
+# A merge can add files that neither parent contained, even with no trailer.
+if [ "$MODE" = publish ] && landing_opens_pull_request "$LANDING" && [ "$HEAD_COMMIT" != "$TASK_COMMIT" ]; then
+  merges="$(git rev-list --first-parent "$TASK_COMMIT..$HEAD_COMMIT")" ||
+    refuse "cannot verify the history after landing"
+  for commit in $merges; do
+    read -r first second extra <<<"$(git show -s --format=%P "$commit")"
+    [ -n "$second" ] && [ -z "$extra" ] &&
+      { integration_source "$second" "$BASE_REF" "${DESTINATION_TIP:-$VERIFIED_PARENT}" ||
+        { [ "$(task_id_of "$second")" = "$TASK_ID" ] &&
+          git merge-base --is-ancestor "$second" "refs/remotes/$REMOTE/$BRANCH" &&
+          git diff --quiet --ignore-submodules=none "$first" "$commit" --; }; } &&
+      { if expected="$(git merge-tree --write-tree "$first" "$second")"; then
+          [ "$expected" = "$(git rev-parse "$commit^{tree}")" ]
+        else
+          # A resolved destination conflict goes through review and /qa on the new head.
+          [ "$DEPENDENT" = no ] && [ "$second" = "$(git rev-parse "$BASE_REF")" ] &&
+            python3 "$LIB_DIR/predecessor.py" --resolved-content "$first" "$second" "$commit"
+        fi; } ||
+      refuse "unverified merge after landing: $commit" loop \
+        "review the assembled changes and land the task again before publishing"
+  done
 fi
 
 # ---------------------------------------------------------------------------
@@ -285,7 +326,7 @@ finish_on_base() {
 
 if landing_opens_pull_request "$LANDING"; then
   REPOSITORY="$(remote_repository "$REMOTE")"
-  LATEST="$(pull_request_of "$REPOSITORY" "$BRANCH" "$BASE" all)" || github_waits || \
+  LATEST="$(pull_request_of "$REPOSITORY" "$BRANCH" "${RETARGET_FROM:-$BASE}" all)" || github_waits || \
     fail "gh could not say whether $BRANCH has a pull request into $BASE"
   PR_URL="$(printf '%s' "$LATEST" | jq -r '.url // ""')"
   PR_NUMBER="$(printf '%s' "$LATEST" | jq -r '.number // ""')"
@@ -328,8 +369,18 @@ if [ "$MODE" = publish ]; then
   #    on stdout before git's `To`, and no line before that one is read.
   # -------------------------------------------------------------------------
 
-  PUSH_REFSPEC="refs/heads/$BRANCH:refs/heads/$BRANCH"
-  PUSH_OUTPUT="$(git push --porcelain -u "$REMOTE" "$PUSH_REFSPEC")"
+  if [ "${DEPENDENT:-no}" = yes ]; then
+    [ "$CHILD_NUMBER" = "$PR_NUMBER" ] &&
+      { [ -z "$PR_NUMBER" ] || { [ "$PR_HEAD" = "$CHILD_HEAD" ] &&
+        git merge-base --is-ancestor "$PR_HEAD" "$HEAD_COMMIT"; }; } ||
+      waiting "child PR or head changed. Fetch and check the branch before publishing."
+  fi
+  # Pin the source even if the local branch moves during push negotiation.
+  [ "$(git symbolic-ref -q HEAD)" = "refs/heads/$BRANCH" ] &&
+    [ "$(git rev-parse HEAD)" = "$HEAD_COMMIT" ] ||
+    refuse "local branch changed during publication. Recheck the new head."
+  PUSH_REFSPEC="$HEAD_COMMIT:refs/heads/$BRANCH"
+  PUSH_OUTPUT="$(git push --porcelain "$REMOTE" "$PUSH_REFSPEC")"
   PUSH_EXIT=$?
   [ -z "$PUSH_OUTPUT" ] || printf '%s\n' "$PUSH_OUTPUT"
   if [ "$PUSH_EXIT" -ne 0 ]; then
@@ -342,6 +393,13 @@ if [ "$MODE" = publish ]; then
     esac
   fi
 
+  [ "$(git symbolic-ref -q HEAD)" = "refs/heads/$BRANCH" ] &&
+    [ "$(git rev-parse HEAD)" = "$HEAD_COMMIT" ] ||
+    refuse "published the checked commit but the local branch moved. Recheck before continuing."
+  # Like push -u, record the upstream even with a narrow fetch refspec.
+  git config --local --replace-all "branch.$BRANCH.remote" "$REMOTE" &&
+    git config --local --replace-all "branch.$BRANCH.merge" "refs/heads/$BRANCH" ||
+    fail "published the checked commit but cannot set the upstream"
   if ! landing_opens_pull_request "$LANDING"; then
     echo "published $TASK_ID: $BRANCH on $REMOTE"
     exit 0
@@ -357,18 +415,44 @@ if [ "$MODE" = publish ]; then
   #    that is --merge, once the review, /qa and the answers allow it.
   # -------------------------------------------------------------------------
 
+  if [ -n "$RETARGET_FROM" ]; then
+    dependency_target "$DESTINATION" "$BRANCH" pushed "$HEAD_COMMIT" ||
+      waiting "recheck the pushed child and destination before changing its target"
+    [ "$PR_TARGET" = "$BASE" ] && [ "$PR_NUMBER" = "$CHILD_NUMBER" ] ||
+      waiting "child or target changed. Recheck the PR."
+  fi
   if [ -z "$PR_URL" ]; then
     BODY_FILE="$(mktemp)" || fail "no temporary file for the description"
     "$LIB_DIR/pr-post.sh" body --to "$BODY_FILE" --task-file "$TASK_FILE" || {
       rm -f "$BODY_FILE"
       fail "the description of the pull request could not be written; pr-post.sh says why above"
     }
+    if [ "$DEPENDENT" = yes ]; then
+      original_tip="$TARGET_TIP"
+      original_destination="$DESTINATION_TIP"
+      original_parent="$PREDECESSOR_PIN"
+      if ! dependency_target "$DESTINATION" "$BRANCH" publish ||
+          ! remote_head="$(git ls-remote --exit-code "$REMOTE" "refs/heads/$BRANCH")" ||
+          [ "$remote_head" != "$HEAD_COMMIT"$'\t'"refs/heads/$BRANCH" ] ||
+          [ "$DEPENDENT" != yes ] || [ "$PR_TARGET" != "$BASE" ] ||
+          [ "$DESTINATION_TIP" != "$original_destination" ] || \
+          [ "$TARGET_TIP" != "$original_tip" ] || [ "$PREDECESSOR_PIN" != "$original_parent" ] ||
+          [ -n "$CHILD_NUMBER" ] || [ "$(git rev-parse HEAD)" != "$HEAD_COMMIT" ]; then
+        rm -f "$BODY_FILE"
+        waiting "publication inputs changed during description. Recheck before opening the PR."
+      fi
+    fi
     PR_URL="$(gh pr create --repo "$REPOSITORY" --base "$BASE" --head "$BRANCH" \
       --title "$TASK_ID: $(jq -r '.title // .id' "$TASK_FILE")" --body-file "$BODY_FILE")"
     CREATE_EXIT=$?
     rm -f "$BODY_FILE"
     [ "$CREATE_EXIT" -eq 0 ] || github_waits || \
       fail "gh could not open a pull request of $BRANCH into $BASE"
+  fi
+  if [ "$DEPENDENT" = yes ]; then
+    dependency_target "$DESTINATION" "$BRANCH" confirm "$PR_URL" ||
+      waiting "PR published. Retry publish.sh to confirm its dependency and stack."
+    [ "$PR_TARGET" = "$BASE" ] || waiting "target changed. Refresh the PR and recheck."
   fi
   heard pull "$BRANCH" "$PR_URL"
   echo "pull request: $PR_URL"
@@ -380,6 +464,8 @@ if [ "$MODE" = publish ]; then
     75) waits_for_github "GitHub gives no answer" ;;
     *) fail "$PR_URL is open, but what is owed to it is not all sent; pr-post.sh says why above" ;;
   esac
+  [ "$STACK_PENDING" = false ] || waiting "$PR_URL published with reports. Native stack registration pending." \
+    loop "continue the checks and retry publication on the same PR"
   echo "published $TASK_ID: $BRANCH on $REMOTE"
   exit 0
 fi
@@ -598,11 +684,37 @@ fi
 
 # A branch stacked on an unmerged task would take that task into the base branch
 # past its own pull request, whatever review stands on it there.
-OTHER_TASKS="$(other_tasks_on "refs/remotes/$REMOTE/$BASE" "$TASK_ID")"
+OTHER_TASKS="$(other_tasks_on "refs/remotes/$REMOTE/$BASE" "$TASK_ID" "$VERIFIED_PARENT")" || refuse "cannot read task history"
 [ -z "$OTHER_TASKS" ] || \
-  waiting "$PR_URL also carries ${OTHER_TASKS}which is not on $BASE yet: "\
-"that task's pull request goes first, then run publish.sh --$MODE again"
+  waiting "$PR_URL also carries ${OTHER_TASKS}outside $BASE. A squash leaves the original "\
+"commits out of $BASE." user:only-theirs "decide whether to continue this undeclared work or "\
+"start from the updated base. For an approved dependency, declare the predecessor PR and head, "\
+"integrate $BASE after it lands, then republish and recheck."
 
+check_test_transfers() {
+  local body joint
+  joint="$(joint_result "$TASK_ID")" || waiting "cannot read joint test decisions"
+  if [ "$joint" != null ]; then
+    jq -e --arg task "$TASK_ID" --arg head "$HEAD_COMMIT" \
+      '.task==$task and .head==$head and .action=="review"' <<<"$joint" >/dev/null ||
+      waiting "joint checks require repair or updated evidence for $TASK_ID"
+    if jq -e '.failures|length>0' <<<"$joint" >/dev/null; then
+      body="$(gh pr view "$PR_URL" --repo "$REPOSITORY" --json body --jq .body)" ||
+        waiting "cannot read joint follow-ups"
+      joint_followups "$REPOSITORY" "$joint" "$body" ||
+        waiting "missing open joint follow-up or PR reference"
+    fi
+  fi
+  if json_holds '.status=="red"' "$(run_e2e_record "$RUN")"; then
+    if [ "$(latest_checked_run "$TASK_ID" "$FINGERPRINT" "$MERGE_BASE")" != "$RUN" ]; then
+      waiting "a later check superseded the reviewed test transfers"
+    fi
+    body="$(gh pr view "$PR_URL" --repo "$REPOSITORY" --json body --jq .body)" ||
+      waiting "could not verify the follow-up in the pull request"
+    e2e_transfers "$RUN" "$body" >/dev/null || waiting "missing follow-up for a failed test"
+  fi
+}
+check_test_transfers
 PR_VIEW="$(gh pr view "$PR_URL" --repo "$REPOSITORY" --json headRefOid,reviewDecision)" || \
   github_waits || fail "gh could not read the review decision of $PR_URL"
 PR_HEAD="$(printf '%s' "$PR_VIEW" | jq -r '.headRefOid')" || \
@@ -641,7 +753,7 @@ trap 'CODE=$?; rm -f "$CHECKS_ERROR"; say_next_step "$CODE"' EXIT
 read_checks() {
   local rollup
   LOOP_CHECKS='[]'
-  CHECKS_OUTPUT="$(gh pr checks "$PR_URL" --repo "$REPOSITORY" --json name,bucket,description \
+  CHECKS_OUTPUT="$(gh pr checks "$PR_URL" --repo "$REPOSITORY" --json name,bucket,description,completedAt,startedAt \
     2>"$CHECKS_ERROR")"
   if [ "$(printf '%s' "$CHECKS_OUTPUT" | jq -r 'type' 2>/dev/null)" = "array" ]; then
     if LOOP_CHECKS="$(printf '%s' "$CHECKS_OUTPUT" \
@@ -697,7 +809,14 @@ esac
 # The merge does not take its own word for them: what the people saw is what merges.
 LOOP_WANTED="$( { jq -r 'to_entries[] | select(.value.blocking != false) | "loop/\(.key)"' \
                     "$RUN/gates.json"
-                  platforms | sed 's|^|loop/e2e-|'
+                  for platform in $(platforms); do
+                    if jq -e --arg p "$platform" '.status=="red" and .results[$p].outcome=="red"' \
+                        "$(run_e2e_record "$RUN")" >/dev/null; then
+                      echo "loop/transfer-$platform"
+                    else
+                      echo "loop/e2e-$platform"
+                    fi
+                  done
                   printf 'loop/review\n'
                   [ "$BATCH" = yes ] || printf 'loop/qa\n'; } | jq -R . | jq -sc .)"
 if [ "$REPAIRED" = yes ]; then
@@ -706,11 +825,7 @@ if [ "$REPAIRED" = yes ]; then
   LOOP_WANTED='["loop/repair"]'
   [ "$BATCH" = yes ] || LOOP_WANTED='["loop/repair","loop/qa"]'
 fi
-NOT_GREEN="$(jq -nr --argjson wanted "$LOOP_WANTED" --argjson seen "$LOOP_CHECKS" '
-  [$wanted[] as $name | ([$seen[] | select(.name == $name)] | last) as $status
-   | if $status == null then "\($name) is not posted"
-     elif $status.bucket != "pass" then "\($name): \($status.description // $status.bucket)"
-     else empty end] | first // empty')"
+NOT_GREEN="$(pending_loop_status "$LOOP_WANTED" "$LOOP_CHECKS")" || fail "cannot read loop statuses"
 [ -z "$NOT_GREEN" ] || \
   waiting "a status of the loop at $HEAD_COMMIT is not green on $PR_URL — $NOT_GREEN; "\
 "pr-post.sh statuses posts them again"
@@ -744,11 +859,17 @@ CHECKS_RECORD="$(mktemp)" || fail "no temporary file"
   printf '%s' "$LOOP_CHECKS" | jq -r '.[] | "- \(.name): \(.bucket) \(.description // "")"'
 } >"$CHECKS_RECORD"
 WHAT_WAS_ASKED+=("$CHECKS_RECORD")
-ASKED_KEY="$( { printf '%s\n' "$FINGERPRINT" "$MERGE_BASE"; cat "${WHAT_WAS_ASKED[@]}"; } \
+ASKED_KEY="$( { printf '%s\n' "$FINGERPRINT" "$MERGE_BASE"; cat "$LIB_DIR/as-asked.py" "${WHAT_WAS_ASKED[@]}"; } \
   | sha256_stdin)"
 ASKED_PASSED=".review/runs/as-asked/$ASKED_KEY"
 if [ ! -f "$ASKED_PASSED" ]; then
-  ASKED_SAID="$("$LIB_DIR/as-asked.py" "${WHAT_WAS_ASKED[@]}" --from "$MERGE_BASE")"
+  # Repair records contain mandatory review instructions. Keep them in scope.
+  if [ "$REPAIRED" = yes ]; then
+    ASKED_INPUTS=("${WHAT_WAS_ASKED[@]}")
+  else
+    ASKED_INPUTS=("$TASK_FILE" --evidence "${WHAT_WAS_ASKED[@]:1}")
+  fi
+  ASKED_SAID="$("$LIB_DIR/as-asked.py" "${ASKED_INPUTS[@]}" --from "$MERGE_BASE")"
   ASKED_EXIT=$?
   rm -f "$CHECKS_RECORD"
   case $ASKED_EXIT in
@@ -767,6 +888,12 @@ cat "$ASKED_PASSED"
 AFTER_MERGE="$(qa_after_merge_items "$TASK_ID")" || \
   fail "the /qa records of $TASK_ID could not be read; the line before this one says which"
 
+if [ "$DEPENDENT" = yes ]; then
+  dependency_target "$DESTINATION" "$BRANCH" final "$PR_URL" || waiting "refresh child PR and checks"
+  [ "$PR_TARGET" = "$DESTINATION" ] &&
+    [ "$(git rev-parse "refs/remotes/$REMOTE/$DESTINATION")" = "$MERGE_BASE" ] ||
+    waiting "destination changed. Integrate and recheck the child."
+fi
 if [ "$MODE" = check ]; then
   echo "ready to merge: $PR_URL — with squash; its description ends with the trailers"
   printf '%s' "$AFTER_MERGE" | jq -r 'select(length > 0)
@@ -792,6 +919,7 @@ if [ "$REPAIRED" = yes ]; then
 else
   run_has_no_findings "$RUN"
 fi
+check_test_transfers
 if [ "$TRACKER_AT_REVIEW" != "$(git hash-object TASK_TRACKER.md 2>/dev/null || echo missing)" ]; then
   qa_left_nothing_open "$TASK_ID" "refs/remotes/$REMOTE/$BASE"
 fi
