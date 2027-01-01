@@ -2292,6 +2292,12 @@ def check_transition(parent, child, report, problems, *args):
     def test_refreshed_runner_keeps_guides_and_units_together(self):
         self.assert_driver_suffix(4, False, ("stack.py",), guides=("docs/a.md", "docs/b.md"))
 
+    def test_scheduling_changes_preserve_independent_guides(self):
+        self.assert_driver_suffix(2, False, ("whole-way.py",), guides=("docs/a.md", "docs/b.md"))
+
+    def test_timeout_changes_preserve_independent_guides(self):
+        self.assert_driver_suffix(2, False, ("integration_gate.py",), guides=("docs/a.md", "docs/b.md"))
+
     def test_added_fault_keeps_independent_guides_together(self):
         self.assert_driver_suffix(3, False, ("faults.py",), guides=("a.md", "b.md", "c.md"))
 
@@ -2311,7 +2317,9 @@ def check_transition(parent, child, report, problems, *args):
         for name in runners:
             driver = self.repo / "tools" / name
             script = driver.read_text().replace("capacity=lambda: 3", "capacity=lambda: 2")
-            if guides and name == "faults.py":
+            if guides and name == "integration_gate.py":
+                script = script.replace("timeout=600,", "timeout=550,")
+            elif guides and name == "faults.py":
                 script = script.replace("FAULTS = {", "FAULTS = {\n    'extra': ('check', 'common.sh', 'old', 'new'),")
                 if reads_unit:
                     script += "\nassert Path('a.md').read_text() == Path('b.md').read_text()\n"

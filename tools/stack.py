@@ -840,9 +840,31 @@ def distinct_document(root, source, paths):
         return False
 
 
-def added_script_faults(before, after):
+def reader_program(source):
+    """Ignore positive scheduling constants only. Retain all calls, paths and conditions."""
+    tree = ast.parse(source)
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call):
+            continue
+        target = ast.unparse(call.func)
+        for option in call.keywords:
+            value = option.value
+            if target == "dict" and option.arg == "capacity" and isinstance(value, ast.Lambda):
+                value = value.body
+            elif option.arg != "timeout" or target not in {
+                    "subprocess.run", "subprocess.check_call", "subprocess.check_output"}:
+                continue
+            if isinstance(value, ast.Constant) and type(value.value) is int and value.value > 0:
+                value.value = 1
+    return tree
+
+
+def same_reader(before, after, name):
     """Allow extra literal mutations of scripts without authorizing new reader code."""
-    old, new = ast.parse(before), ast.parse(after)
+    old, new = reader_program(before), reader_program(after)
+    if name != "faults.py":
+        return ast.dump(old) == ast.dump(new)
+
     def table(tree):
         entries = [node.value for node in tree.body if isinstance(node, ast.Assign)
                    and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
@@ -872,8 +894,8 @@ def shared_data_reader(root, inputs):
     """Only an independently reviewed reader inventory can exempt data edits.
 
     The command inventory alone says nothing about document comparisons.
-    Pin that separate conclusion to the same executable snapshot. Changing
-    any reader invalidates it even if the command inventory is refreshed.
+    Pin that separate conclusion to the same executable snapshot. Keep reader
+    changes isolated even after a refresh unless only scheduling or literal faults changed.
     """
     try:
         manifest = ROOT / "tools/project-inputs.json"
@@ -891,10 +913,10 @@ def shared_data_reader(root, inputs):
             data = reader.read_bytes()
             expected = review["fixed_paths"]["tools/" + name]
             if hashlib.sha256(data).hexdigest() != expected:
-                if name != "faults.py" or not all(item.endswith(".md") for item in inputs):
+                if not all(item.endswith(".md") for item in inputs):
                     return True
                 original = (ROOT / "tools" / name).read_bytes()
-                if hashlib.sha256(original).hexdigest() != expected or not added_script_faults(original, data):
+                if hashlib.sha256(original).hexdigest() != expected or not same_reader(original, data, name):
                     return True
             # Keep the checker's own directory conservative. Elsewhere,
             # match audited paths just as command_checks does. References
