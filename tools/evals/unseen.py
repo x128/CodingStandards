@@ -296,16 +296,23 @@ def unseen_situations(issue, _revision):
 
 def scope(folder, issue, base, scripts):
     """Keep preparation and retries separate even when two tasks have the same file name."""
-    key = reader_key(base, issue.stem, issue.read_text())
+    key = reader_key(base, issue.stem, issue.read_text(), str(head_history()))
     return folder / "prepared" / key / ("scripts" if scripts else "texts")
 
 
 def set_of(folder, issue, of_scripts):
     """The set that waits for this issue: written before the change was begun, or after a run."""
-    sets = [cases for cases in sorted(folder.glob(f"{issue.stem}.*.json"))
-            if cases.name.endswith(".scripts.json") == of_scripts]
-    waiting = [cases for cases in sets if not cases.with_suffix(".spent").exists()]
-    return waiting[-1] if waiting else None
+    # Only an explicitly published preparation can be waiting. Replacement
+    # invalidates all older sets, even after the replacement has been spent.
+    pointer = folder / "waiting"
+    if not pointer.is_file() or pointer.is_symlink():
+        return None
+    name = pointer.read_text()
+    if (pathlib.Path(name).name != name or not name.startswith(issue.stem + ".")
+            or not name.endswith(".json") or name.endswith(".scripts.json") != of_scripts):
+        return None
+    cases = folder / name
+    return None if cases.with_suffix(".spent").exists() else cases
 
 
 def reader_key(*inputs):
@@ -314,15 +321,140 @@ def reader_key(*inputs):
     return hashlib.sha256(data.encode()).hexdigest()
 
 
-def write_set(folder, issue, of_scripts, revision):
+def head_history():
+    return (ROOT / git("rev-parse", "--git-path", "logs/HEAD")).resolve()
+
+
+def preparation_state(base):
+    """Observe the clean worktree before and after the case writer runs."""
+    if git("rev-parse", "HEAD") != base or git("status", "--porcelain"):
+        overfit.no_verdict("prepare from the clean base, before editing")
+    return history_boundary()
+
+
+def history_boundary():
+    log = head_history()
+    if not log.is_file():
+        overfit.no_verdict("cannot establish preparation order without a HEAD reflog")
+    history = log.read_bytes()
+    return dict(log=str(log), offset=len(history), prefix=hashlib.sha256(history).hexdigest())
+
+
+def preparation_inputs(kept, base, issue):
+    return dict(base=base, issue=issue.name, task=hashlib.sha256(issue.read_text().encode()).hexdigest(),
+                name=kept.name, cases=hashlib.sha256(kept.read_bytes()).hexdigest())
+
+
+def record_preparation(kept, base, issue, start):
+    if preparation_state(base) != start:
+        overfit.no_verdict("checkout moved during preparation")
+    proof = dict(start=start, inputs=preparation_inputs(kept, base, issue))
+    kept.with_suffix(".prepared").write_text(json.dumps(proof))
+    with tempfile.NamedTemporaryFile("w", dir=kept.parent, delete=False) as pointer:
+        pointer.write(kept.name)
+    pathlib.Path(pointer.name).replace(kept.parent / "waiting")
+
+
+def reusable_preparation(kept, base, issue, start):
+    if not kept or kept.is_symlink():
+        return False
+    proof = kept.with_suffix(".prepared")
+    if proof.is_symlink():
+        return False
+    try:
+        return json.loads(proof.read_text()) == dict(
+            start=start, inputs=preparation_inputs(kept, base, issue))
+    except (ValueError, OSError):
+        return False
+
+
+def prepared_before(kept, base, issue):
+    """Only creation of the change after the recorded boundary establishes order."""
+    proof = kept.with_suffix(".prepared")
+    if kept.is_symlink() or proof.is_symlink() or not proof.is_file():
+        return False
+    try:
+        record = json.loads(proof.read_text())
+        if record["inputs"] != preparation_inputs(kept, base, issue):
+            return False
+        return follows_boundary(record["start"], base)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def follows_boundary(start, base, previous=None):
+    """After a trial only amendments of its first commit can replace it."""
+    try:
+        log = head_history()
+        if str(log) != start["log"]:
+            return False
+        with log.open("rb") as stream:
+            if hashlib.sha256(stream.read(start["offset"])).hexdigest() != start["prefix"]:
+                return False
+            changes = stream.read().splitlines()
+        first = series_start(base)
+        if not first:
+            return False
+        if previous == first:
+            return True
+        created = {previous.encode()} if previous else set()
+        for line in changes:
+            entry, _, action = line.partition(b"\t")
+            old, new = entry.split()[:2]
+            if ((not previous and old.decode() == base and action.startswith(
+                    (b"commit:", b"cherry-pick:", b"rebase (pick):", b"am:"))) or
+                    (old in created and action.startswith(b"commit (amend):"))):
+                created.add(new)
+            if new.decode() == first:
+                return new in created
+    except (OSError, ValueError, IndexError, KeyError, TypeError):
+        return False
+    return False
+
+
+def series_start(base, head="HEAD"):
+    commits = git("rev-list", "--reverse", "--first-parent", f"{base}..{head}").splitlines()
+    return commits[0] if commits else None
+
+
+def trial_identity(base, head, issue, text):
+    return dict(start=history_boundary(), first=series_start(base, head),
+                base=base, issue=issue.name, task=hashlib.sha256(text.encode()).hexdigest())
+
+
+def spend(kept, trial):
+    # The text evaluator can replace cases. Refresh only those bytes, never
+    # the task or checkout that authorized the original comparison.
+    inputs = dict(base=trial["base"], issue=trial["issue"], task=trial["task"],
+                  name=kept.name, cases=hashlib.sha256(kept.read_bytes()).hexdigest())
+    record = dict(inputs=inputs, start=trial["start"], first=trial["first"])
+    kept.with_suffix(".spent").write_text(json.dumps(record))
+
+
+def spent_in_scope(marker, issue, base):
+    kept = marker.with_suffix(".json")
+    if marker.is_symlink() or kept.is_symlink() or not kept.is_file():
+        return False
+    try:
+        text = marker.read_text()
+        record = json.loads(text)
+        return (record["inputs"] == preparation_inputs(kept, base, issue)
+                and isinstance(record["first"], str) and bool(record["first"])
+                and follows_boundary(record["start"], base, record["first"]))
+    except (ValueError, OSError, TypeError, KeyError):
+        return False
+
+
+def write_set(folder, issue, of_scripts, revision, text):
     end = ".scripts.json" if of_scripts else ".json"
-    kept = folder / f"{issue.stem}.{time.strftime('%Y%m%d-%H%M%S')}{end}"
     folder.mkdir(parents=True, exist_ok=True)
-    text = issue.read_text()
     key = reader_key(revision, text)
     pending = folder / f"{issue.stem}.{key}.pending"
     cases = unseen_situations(text, revision) if of_scripts else unseen_cases(text, revision, pending)
-    kept.write_text(json.dumps(cases, ensure_ascii=False, indent=1) + "\n")
+    with tempfile.NamedTemporaryFile("w", dir=folder, delete=False, suffix=end,
+                                     prefix=f"{issue.stem}.{time.time_ns()}.") as output:
+        output.write(json.dumps(cases, ensure_ascii=False, indent=1) + "\n")
+        kept = pathlib.Path(output.name)
     if not of_scripts:
         pending.unlink(missing_ok=True)
     return kept
@@ -383,7 +515,7 @@ def right_on(revision, cases, records):
     return {case: None if case in unshown else int(right) >= 2 for right, case in rows}
 
 
-def shown_on(kept, issue, base):
+def shown_on(kept, task_text, base):
     """Every case of the set shown: right or wrong after the change, and what is known of the base.
     One that the change cannot show and the base can is what the change broke."""
     cases, records = json.loads(kept.read_text()), kept.with_suffix(".records")
@@ -402,7 +534,7 @@ def shown_on(kept, issue, base):
         need = {}
         for name in away:
             need[name.split("-")[0]] = need.get(name.split("-")[0], 0) + 1
-        others = fit_cases(issue.read_text(), base, need,
+        others = fit_cases(task_text, base, need,
                            [{"say": case["say"], "must": case["expect"]["must"]} for case in cases])
         waiting = [as_tried(others[name.split("-")[0]].pop(), name) for name in away]
         print(f"another case in the place of {', '.join(away)}: neither side could show it")
@@ -413,9 +545,9 @@ def shown_on(kept, issue, base):
     overfit.no_verdict("three cases in one place could not be shown")
 
 
-def of_texts_right(kept, issue, base, shorter):
+def of_texts_right(kept, task_text, base, shorter):
     """Right before and after, by id: the base runs only where the answer hangs on it."""
-    cases, new, old = shown_on(kept, issue, base)
+    cases, new, old = shown_on(kept, task_text, base)
     cured = sum(good for name, good in new.items() if name.startswith("cause"))
     left = [case for case in cases if case["id"] not in old]
     if left and (cured >= 2 or shorter):
@@ -505,7 +637,52 @@ def public_inputs(options, asked):
     return text
 
 
+def preparation_root(path):
+    """Allow a newer writer to prepare a clean sibling before updating the evaluator itself."""
+    target = pathlib.Path(path).resolve()
+    common = (ROOT / git("rev-parse", "--git-common-dir")).resolve()
+    registered = git("worktree", "list", "--porcelain", "-z").split("\0")
+    if f"worktree {target}" not in registered:
+        overfit.no_verdict("prepare in a registered worktree of this repository")
+    actual = git("-C", str(target), "rev-parse", "--git-common-dir")
+    if (target / actual).resolve() != common:
+        overfit.no_verdict("preparation repository changed")
+    return target
+
+
+def ready_for_trial(kept, source, issue, base):
+    if kept is not None:
+        return prepared_before(kept, base, issue)
+    # A previous trial permits generating fresh cases only.
+    return any(spent_in_scope(marker, issue, base) for marker in source.glob("*.spent"))
+
+
+def check_task(issue, original):
+    if issue.read_text() != original:
+        overfit.no_verdict("the task changed during comparison")
+
+
+def begin_trial(kept, trial, folder, retry, provider, issue, original):
+    spend(kept, trial)
+    target = folder / retry.name
+    target.write_text(kept.name)
+    if target != retry:
+        retry.unlink(missing_ok=True)
+    check_task(issue, original)
+    overfit.select_provider(provider)
+
+
+def run_trial(kept, trial, of_scripts, task_text, base, shorter):
+    try:
+        if of_scripts:
+            return of_scripts_right(kept, base)
+        return of_texts_right(kept, task_text, base, shorter)
+    finally:
+        spend(kept, trial)
+
+
 def main():
+    global ROOT
     options = argparse.ArgumentParser(description=__doc__,
                                       formatter_class=argparse.RawDescriptionHelpFormatter)
     options.add_argument("issue")
@@ -522,7 +699,12 @@ def main():
     options.add_argument("--evidence", action="append", default=[], type=os.path.abspath,
                          help="a record of checks made outside the code")
     options.add_argument("--base", default="@{upstream}")
+    options.add_argument("--worktree", help="prepare in a clean sibling checkout with --write")
     asked = options.parse_args()
+    if asked.worktree:
+        if not asked.write or asked.why:
+            options.error("--worktree is for --write only")
+        ROOT = preparation_root(asked.worktree)
     if asked.plan and (not asked.write or asked.why):
         options.error("--plan is for --write only")
     original = pathlib.Path(asked.issue).absolute()
@@ -606,13 +788,20 @@ def evaluate(asked, issue, original):
     if asked.write:
         # An issue can be filed past standards-issue.sh, from a project or by hand: none is begun
         # before it has passed.
+        start = preparation_state(base)
         check(lib / "overfit.py", str(issue))
         root = case_root(asked.cases_from)
         for kind in (asked.plan,) if asked.plan else ("texts", "scripts"):
             scripts = kind == "scripts"
             folder = scope(root, issue, base, scripts)
-            if set_of(folder, issue, scripts) is None:
-                write_set(folder, issue, scripts, base)
+            previous = set_of(folder, issue, scripts)
+            if not reusable_preparation(previous, base, issue, start):
+                kept = write_set(folder, issue, scripts, base, inputs[4])
+                if issue.read_text() != inputs[4]:
+                    overfit.no_verdict("task changed during preparation")
+                record_preparation(kept, base, issue, start)
+        if issue.read_text() != inputs[4] or preparation_state(base) != start:
+            overfit.no_verdict("inputs changed during preparation")
         pending.unlink()
         print("WRITTEN — they are not to be read")
         return
@@ -633,7 +822,8 @@ def evaluate(asked, issue, original):
             if retry.is_symlink() or pathlib.Path(name).name != name or not name.startswith(issue.stem + "."):
                 overfit.no_verdict("invalid interrupted set")
             kept = source / name
-            if (not kept.is_file() or kept.is_symlink() or not kept.with_suffix(".spent").exists()
+            if (not kept.is_file() or kept.is_symlink()
+                    or not spent_in_scope(kept.with_suffix(".spent"), issue, base)
                     or kept.name.endswith(".scripts.json") != of_scripts):
                 overfit.no_verdict("cannot recover the interrupted set")
         else:
@@ -648,13 +838,11 @@ def evaluate(asked, issue, original):
         check(lib / "overfit.py", str(issue), diff.name)
     check(HERE / "linked.py", "--base", base)
     if measured:
-        begun = int(git("log", "--reverse", "--format=%at", f"{base}..HEAD").splitlines()[0])
-        ran_before = any(marker.with_suffix(".json").is_file() and not marker.is_symlink()
-                         for marker in source.glob("*.spent"))
-        # A base without this script is the change that brings it: nothing could write them before.
-        could_be_written = git("ls-tree", base, "tools/evals/unseen.py")
-        late = kept is None or kept.stat().st_mtime > begun
-        if late and not ran_before and could_be_written:
+        if git("rev-parse", "HEAD") != inputs[2]:
+            overfit.no_verdict("the checkout moved before comparison")
+        check_task(issue, inputs[4])
+        trial = trial_identity(base, inputs[2], issue, inputs[4])
+        if not retry.exists() and not ready_for_trial(kept, source, issue, base):
             kind = "scripts" if of_scripts else "texts"
             overfit.no_verdict(f"no prewritten {kind} cases for this change: unseen.py "
                                f"--write {'' if asked.public else '--private-inputs '}"
@@ -663,22 +851,19 @@ def evaluate(asked, issue, original):
         if kept and (source != folder or kept.with_suffix(".spent").exists()):
             folder.mkdir(parents=True, exist_ok=True)
             end = ".scripts.json" if of_scripts else ".json"
-            target = folder / f"{issue.stem}.{time.strftime('%Y%m%d-%H%M%S')}.retry{end}"
-            if target.exists():
-                overfit.no_verdict("this set was already transferred")
-            shutil.copy2(kept, target)
-            kept.with_suffix(".spent").touch()
+            with tempfile.NamedTemporaryFile(dir=folder, delete=False, suffix=end,
+                                             prefix=f"{issue.stem}.{time.time_ns()}.retry.") as output:
+                output.write(kept.read_bytes())
+                target = pathlib.Path(output.name)
+            spend(kept, trial)
             kept = target
-            retry.unlink(missing_ok=True)
         if kept is None:
-            kept = write_set(folder, issue, of_scripts, base)
+            kept = write_set(folder, issue, of_scripts, base, inputs[4])
         # Allow a reserve while preparing cases. Pin both trials and judges before comparing.
-        overfit.select_provider(provider)
-        kept.with_suffix(".spent").touch()
+        begin_trial(kept, trial, folder, retry, provider, issue, inputs[4])
         shorter = of_texts and is_shorter(base)
         try:
-            old, new = of_scripts_right(kept, base) if of_scripts \
-                else of_texts_right(kept, issue, base, shorter)
+            old, new = run_trial(kept, trial, of_scripts, inputs[4], base, shorter)
         except overfit.NoVerdict as error:
             (folder / retry.name).write_text(("quota " if error.quota else "") + kept.name)
             if not error.quota:
@@ -695,9 +880,10 @@ def evaluate(asked, issue, original):
     pending.unlink(missing_ok=True)
     passed = pathlib.Path(ROOT / git("rev-parse", "--git-common-dir")) / "unseen"
     passed.mkdir(exist_ok=True)
-    tree = git("rev-parse", "HEAD^{tree}")
+    tree = git("rev-parse", inputs[2] + "^{tree}")
     if git("rev-parse", "HEAD") != inputs[2] or git("status", "--porcelain"):
         overfit.no_verdict("the checkout moved during comparison")
+    check_task(issue, inputs[4])
     receipt = f"{original}\nprovider={provider}\n"
     (passed / provider).mkdir(exist_ok=True)
     (passed / provider / tree).write_text(receipt)
