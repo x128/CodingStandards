@@ -38,13 +38,13 @@ else
   command="$(field .tool_input.command | tr '\n' ';')"
   if grep -qE '\bgh issue (create|edit|comment|close)\b.*CodingStandards|\bgh api [^;]*CodingStandards[^;]*/issues[^;]* (-[fFX]|--(raw-)?field|--input|--method)' <<<"$command" \
     && ! grep -qE -- '--(add|remove)-label' <<<"$command"; then
-    echo "An issue about these standards is written by templates/review/lib/standards-issue.sh"\
+    echo "Use /reflect and ./create-issue. It submits through templates/review/lib/standards-issue.sh"\
 " alone: it asks whether the issue names a cause or fits one case, and closes one with its"\
 " result and the version (--close)." >&2
     exit 2
   fi
   if grep -qE '\bgh issue reopen\b.*CodingStandards' <<<"$command"; then
-    echo "A merged issue is not opened again: what is left or comes back is a new one, filed by"\
+    echo "A merged issue is not opened again: what is left or comes back is a new one, filed by ./create-issue via"\
 " templates/review/lib/standards-issue.sh." >&2
     exit 2
   fi
