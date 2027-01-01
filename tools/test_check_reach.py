@@ -1079,6 +1079,44 @@ def failed_qa(world):
         self.assertIsNone(self.plan(old, new))
         self.assertIsNone(self.plan(new, old))
 
+    def test_driver_directory_across_real_checkouts(self):
+        from observe_checks import InputPairs, check_scenario_inputs
+        import shutil
+        name = "stops: joint failures"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            other = root / "tools" / CHECK.name
+            other.parent.mkdir()
+            shutil.copyfile(CHECK, other)
+            alias = root / "linked"
+            alias.symlink_to(other.parent, target_is_directory=True)
+            scripts = (str(CHECK), str(alias / CHECK.name))
+            def compare():
+                after = runpy.run_path(str(other))["WAYS"][name]
+                check_scenario_inputs(name, ways["WAYS"][name], after, {}, InputPairs(scripts))
+
+            compare()
+            for field, value in (("HERE", repr(str(CHECK.parent))),
+                                 ("SOURCE_PROBES", 'SOURCE_PROBES | {"unexpected"}')):
+                other.write_text(SOURCE + f"\n{field} = {value}\n")
+                with self.assertRaisesRegex(SystemExit, "scenario input " + field):
+                    compare()
+
+    def test_directory_binding_is_independent_of_global_name(self):
+        from observe_checks import InputPairs, check_scenario_inputs
+        scripts = ("/original/tools/whole-way.py", "/next/tools/whole-way.py")
+        def step(script, directory):
+            scope = {"DRIVER_ROOT": directory}
+            exec(compile("def step(): return DRIVER_ROOT", script, "exec"), scope)
+            return scope["step"]
+
+        before = step(scripts[0], "/original/tools")
+        after = step(scripts[1], "/next/tools")
+        check_scenario_inputs("step", before, after, {}, InputPairs(scripts))
+        with self.assertRaises(SystemExit):
+            check_scenario_inputs("step", before, step(scripts[1], "/original/tools"),
+                                  {}, InputPairs(scripts))
+
     def test_driver_directory_follows_only_the_two_observed_scripts(self):
         from observe_checks import InputPairs, check_scenario_inputs
         scripts = ("/original/tools/whole-way.py", "/next/tools/whole-way.py")

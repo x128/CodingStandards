@@ -341,6 +341,22 @@ def documentation_only(before, after, key):
     return ast.dump(source) == ast.dump(revised)
 
 
+def driver_directory(name, key, value, other, original, candidate, scripts):
+    """Match only the two driver directories supplied by the observer."""
+    def bound(path, script):
+        return path in (os.path.dirname(script), os.path.dirname(os.path.realpath(script)))
+
+    if key != "HERE" and not os.path.isabs(value):
+        return False
+    if key != "HERE" and not bound(value, scripts[0]):
+        return False
+    for fn, directory, script in zip((original, candidate), (value, other), scripts):
+        source = os.path.abspath(fn.__code__.co_filename)
+        if not bound(directory, script) or source not in (script, os.path.realpath(script)):
+            sys.exit(f"{name}: scenario input {key} changed")
+    return True
+
+
 def membership_only(fn, key):
     """Only direct membership tests can ignore a mutable set's hidden pop position."""
     # Do not infer direct access across another scope or namespace lookup.
@@ -390,14 +406,9 @@ def check_scenario_inputs(name, original, candidate, monitored=(), seen=None, *,
     for previous, current in ((globals_read, candidate.__globals__), (old.nonlocals, new.nonlocals)):
         for key, value in previous.items():
             other = current.get(key)
-            # HERE names the directory of each driver, not a shared checkout.
-            # Bind both sides to paths supplied by the observer before invocation.
-            if (previous is globals_read and key == "HERE" and seen.scripts
-                    and type(value) is type(other) is str):
-                paths = (original.__code__.co_filename, candidate.__code__.co_filename)
-                if (tuple(map(os.path.abspath, paths)) != seen.scripts
-                        or (value, other) != tuple(map(os.path.dirname, seen.scripts))
-                        or not seen.matches(value, other)):
+            if (previous is globals_read and seen.scripts and type(value) is type(other) is str
+                    and driver_directory(name, key, value, other, original, candidate, seen.scripts)):
+                if not seen.matches(value, other):
                     sys.exit(f"{name}: scenario input {key} changed")
                 continue
             if (previous is globals_read and type(value) is type(other) is set
