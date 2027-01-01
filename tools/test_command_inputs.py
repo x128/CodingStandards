@@ -531,6 +531,14 @@ class CommandInputs(unittest.TestCase):
                      for paths, effects in changes]
             return list(gate.integration_batches(changes, checked_locally=local))
         self.assertEqual(batches(first, second, project), [range(3)])
+        independent = ({suite}, {"worker:second", "tools/test_other.py"})
+        third = ({suite}, {"worker:third"})
+        self.assertEqual(batches(first, independent, project), [range(3)])
+        self.assertEqual(batches(first, independent, third, project), [range(4)])
+        self.assertEqual(batches(first, independent, first, project), [range(2), range(2, 4)])
+        for changed in (reader, "tools/test_other.py"):
+            self.assertEqual(batches(first, independent, ({changed}, {changed})),
+                             [range(2), range(2, 3)])
         self.assertEqual(batches(first, skills), [range(2)])
         self.assertEqual(batches(project, first), [range(1), range(1, 2)])
         self.assertEqual(batches(first, first, project), [range(1), range(1, 3)])
