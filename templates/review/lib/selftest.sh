@@ -5959,7 +5959,7 @@ never_says "the user is not asked about an item put off" "For the user" "$WORK/q
 holds "the status of /qa says so" qa_status_ends success ", 0 not checked, 1 after the merge"
 publish "--check says what is owed after the merge" 0 \
   "ready to merge: https://example.test/pull/1" --check
-says "and names each check" "   after the merge the task owes 1 check(s): the build of main" \
+says "and names each check" "   after the merge /qa owes 1 check(s): the build of main" \
   "$WORK/publish.log"
 holds "the description lists it under the /qa runs" \
   jq_true --arg line "- After the merge: the build of main — the run of the build workflow on main, at the merge commit" \
@@ -6062,10 +6062,10 @@ batch_case() (
     {"text":"scan","deferred":{"id":"D1","reason":"reader offline","check":"scan card",
      "when":"reader attached","task":"T-002"}}]}' >task
   criteria_verified task
-  test "$(criteria_summary task)" = "Exit-Criteria: 1 verified, 1 to check after the merge"
+  criteria_summary task >summary
   jq '.left = [{"by":"human","task":"T-003","what":"start","why":"new scope"}]
       | .exit_criteria[0].verified_by = "manual"' task >moved
-  test "$(criteria_summary moved)" = "Exit-Criteria: 0 verified, 1 transferred, 1 to check after the merge"
+  criteria_summary moved >moved-summary
   items="$(merge_checks task T-001)"
   jq 'del(.exit_criteria[1].deferred.task)' task >missing
   if (criteria_verified missing); then exit 1; fi
@@ -6101,8 +6101,10 @@ BATCH
 )
 batch_case
 holds "external checks survive a batch and require evidence" test "$?" = 0
+holds "a deferred criterion is counted separately" test "$(cat "$WORK/batch/summary")" = "Exit-Criteria: 1 verified, 1 to check after the merge"
+holds "a transfer does not settle a deferral" test "$(cat "$WORK/batch/moved-summary")" = "Exit-Criteria: 0 verified, 1 transferred, 1 to check after the merge"
 
-# A task may name a manual case before /qa knows who can check it.
+# A task may name a manual case before /qa identifies the person who can verify it.
 manual_case() (
   set -eo pipefail
   . "$LIB_DIR/common.sh"
@@ -6238,7 +6240,7 @@ jq '.exit_criteria[0].verified_by = "regression: the frame rate on a phone"' \
 publish "an item left to regression testing does not hold the merge" 0 "merged T-001" --merge
 never_says "and nothing is owed for it after the merge" "OWED" "$WORK/publish.log"
 holds "the description of the pull request lists it with its check" \
-  jq_true --arg line "- [ ] Regression testing: the frame rate on a phone (see Regression-Testing below)" \
+  jq_true --arg line "- Regression testing: the frame rate on a phone — scroll the list: 120 frames a second" \
   '.[0].body | contains($line)' "$GH_STATE/prs.json"
 holds "the squash counts it, and the criterion it stands for" \
   remote_log_has main "QA: qa-$qa_runs (full; 1 left to regression testing)"
@@ -6347,7 +6349,7 @@ holds "that merge ends with what the loop does now" \
 ready_pr origin pr
 qa_checked '[]' "" 0 "$put_off"
 publish "at pr --check says what is owed after the merge" 0 \
-  "   after the merge the task owes 1 check(s): the build of main" --check
+  "   after the merge /qa owes 1 check(s): the build of main" --check
 says "with the pull request ready to merge" "ready to merge: https://example.test/pull/1" \
   "$WORK/publish.log"
 holds "at pr nothing is owed before the user merged" not test -e "$owed"
@@ -6387,14 +6389,14 @@ holds "the status of /qa waits on such a count" \
   "$GH_STATE/statuses.json"
 qa_checked '[]' "" 0 "$put_off"
 publish "a later /qa of the whole pull request that lists what it puts off clears it" 0 \
-  "   after the merge the task owes 1 check(s): the build of main" --check
+  "   after the merge /qa owes 1 check(s): the build of main" --check
 later_check="the run of the build workflow on main, and of the deploy that follows it"
 qa_checked '[]' "$(git rev-parse HEAD)" 0 "$(with_items '{"id": "the build of main",
   "verdict": "after_merge", "reason": "the workflow runs only on a push to the base branch",
   "check": "'"$later_check"'"}, {"id": "the release job", "verdict": "after_merge",
   "reason": "it runs when the pull request closes", "check": "the release job of the merge"}')"
 publish "what a later /qa puts off is owed beside what an earlier one did" 0 \
-  "   after the merge the task owes 2 check(s): the build of main; the release job" --check
+  "   after the merge /qa owes 2 check(s): the build of main; the release job" --check
 holds "of an item two records put off the newest says the check" \
   jq_true --arg line "- After the merge: the build of main — $later_check" \
   '.[0].body | contains($line)' "$GH_STATE/prs.json"
@@ -6403,7 +6405,7 @@ holds "the status counts what the task puts off" \
 qa_checked '[]' "$(git rev-parse HEAD)" 0 \
   "$(with_items '{"id": "the release job", "verdict": "pass"}')"
 publish "an item a later /qa checked is owed no more" 0 \
-  "   after the merge the task owes 1 check(s): the build of main" --check
+  "   after the merge /qa owes 1 check(s): the build of main" --check
 never_says "and is not named among what is owed" "the release job" "$WORK/publish.log"
 criterion_is() {
   jq --arg claim "$1" '.exit_criteria = [{text: "the build of main stays green",
@@ -6439,7 +6441,7 @@ ready_pr origin merge
 qa_checked '[]' "" 0 "$put_off"
 printf 'a file where the folder goes\n' >"$owed"
 publish "a merge that cannot write down what is owed says so" 1 \
-  "https://example.test/pull/1 is merged into main, but its checks could not be saved" \
+  "https://example.test/pull/1 is merged into main, but the checks /qa put off until after the merge could not be written down" \
   --merge
 says "and says what the loop does about it" \
   "   The loop goes on: run publish.sh again on this branch: it writes the list and merges nothing twice" \
@@ -6455,7 +6457,7 @@ later_task T-001
 publish "a task that takes the id of one that merged is ready with its own /qa" 0 \
   "ready to merge: https://example.test/pull/2" --check
 never_says "what the task that landed put off is not owed by the one that took its id" \
-  "after the merge the task owes" "$WORK/publish.log"
+  "after the merge /qa owes" "$WORK/publish.log"
 later_check="the run of the build workflow on main, at the second merge commit"
 qa_checked '[]' "" 0 "$(with_items "$passed_case, "'{"id": "the build of main",
   "verdict": "after_merge", "reason": "the workflow runs only on a push to the base branch",

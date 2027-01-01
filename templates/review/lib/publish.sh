@@ -269,15 +269,18 @@ save_checks() {
 }
 
 owe_checks() {
-  local file items=""
+  local file items="" missing="the checks /qa put off until after the merge could not be written down"
   file="$(checks_snapshot)" || fail "cannot identify merged pull request"
   if [ -e "$file" ]; then
     items="$(jq -ce --arg url "$PR_URL" --arg head "$PR_HEAD" --arg task "$TASK_ID" '
       select(.url == $url and .head == $head and .task == $task)
       | .items | arrays' "$file")" || fail "cannot read merged checks from $file"
   fi
+  if [ -n "$items" ] && jq -e 'any(.[]; has("when"))' <<<"$items" >/dev/null; then
+    missing="the outstanding checks could not be saved"
+  fi
   owe_after_merge "$TASK_ID" "$PR_URL" "$PR_NUMBER" "$BASE" "$items" || \
-    fail "$PR_URL is merged into $BASE, but its checks could not be saved" \
+    fail "$PR_URL is merged into $BASE, but $missing" \
       loop "run publish.sh again on this branch: it writes the list and merges nothing twice"
 }
 
@@ -944,8 +947,10 @@ fi
 if [ "$MODE" = check ]; then
   if [ "$AFTER_MERGE" = '[]' ]; then review_still_current; fi
   echo "ready to merge: $PR_URL — with squash; its description ends with the trailers"
-  printf '%s' "$AFTER_MERGE" | jq -r 'select(length > 0)
-    | "   after the merge the task owes \(length) check(s): \(map(.id) | join("; "))"'
+  printf '%s' "$AFTER_MERGE" | jq -r '
+    (map(select(has("when") | not)) | select(length > 0)
+      | "   after the merge /qa owes \(length) check(s): \(map(.id) | join("; "))"),
+    (.[] | select(has("when")) | "   external check \(.id) in \(.task) when \(.when): \(.check)")'
   qa_asks "$TASK_ID"
   exit 0
 fi

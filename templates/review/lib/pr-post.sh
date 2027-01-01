@@ -669,8 +669,8 @@ write_body() {
            elif $kind == "regression" and (. | regression_id as $id | any($waiting[]; .id == $id and (.earlier | not))) then empty
            else "- [ ] \(.text) — \(.verified_by)" end | gsub("\\s+"; " ")) end),
       ($waiting[] | .id as $id
-       | (if .earlier then "- [ ] Still open from earlier work: " else "- [ ] Regression testing: " end)
-         + "\(.id) (see Regression-Testing below)" ,
+       | (if .earlier then "- [ ] Still open from earlier work: " else "- Regression testing: " end)
+         + "\(.id) — \(.check)" ,
          (select(.earlier | not) | $task.exit_criteria[]? | select(criterion == "regression" and regression_id == $id)
           | "  - \(.text)") | gsub("[\\r\\n]+"; " ")),
       "",
