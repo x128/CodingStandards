@@ -1689,6 +1689,37 @@ else:
                 stack.integration_ranges(base, heads, [self.result]*3)
             self.assertIn("test_send", failure.exception.cmd)
 
+    def test_inventory_refresh_keeps_independent_suffix(self):
+        import integration_gate as gate
+        import json
+        import stack
+        from unittest.mock import patch
+        self.integration_heads(2)
+        manifest = self.repo / "tools/project-inputs.json"
+
+        def record():
+            signature = gate.scenario_signature(self.repo, gate.command_inputs(self.repo))
+            self.assertTrue(signature)
+            spec = json.loads(manifest.read_text())
+            spec.update(readers=signature, independent_data=signature)
+            manifest.write_text(json.dumps(spec))
+            self.commit("audit")
+            return self.git("rev-parse", "HEAD")
+
+        base = self.git("rev-parse", "HEAD")
+        with (self.repo / "update.sh").open("a") as out:
+            out.write("\necho updated\n")
+        heads = [record()]
+        for i in range(2):
+            (self.repo / f"tools/test_new{i}.py").write_text(
+                "import unittest\nclass Case(unittest.TestCase):\n    def test_ok(self): pass\n")
+            self.commit(f"new {i}")
+            heads.append(self.git("rev-parse", "HEAD"))
+        self.git("checkout", "-q", "--detach", base)
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
+            self.assertEqual(stack.integration_ranges(base, heads, [self.result]*3),
+                             [range(1), range(1, 3)])
+
     def test_checker_change_cannot_hide_a_later_repaired_module(self):
         import stack
         from unittest.mock import patch

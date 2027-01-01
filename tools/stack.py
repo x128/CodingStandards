@@ -699,7 +699,31 @@ def standalone_addition(paths, parent, child, readers):
     return True
 
 
-def changes_gate(name, parent, child):
+def refreshed_readers(parent, child, audit):
+    """Only the reader fingerprints may change under the original audit."""
+    policies = []
+    try:
+        for root in (parent, child):
+            manifest = root / "tools/project-inputs.json"
+            if manifest.is_symlink() or not manifest.is_file():
+                return False
+            spec = json.loads(manifest.read_text())
+            if not isinstance(spec, dict) or "standalone" in spec:
+                return False
+            if spec.pop("readers") != spec.pop("independent_data"):
+                return False
+            commands = audit(root)
+            if commands is None:
+                return False
+            policies.append((spec, commands))
+    except (OSError, KeyError, ValueError, TypeError):
+        return False
+    return policies[0] == policies[1]
+
+
+def changes_gate(name, parent, child, audit=None):
+    if name == "tools/project-inputs.json" and audit:
+        return not refreshed_readers(parent, child, audit)
     # Shell utilities run as separate commands. Only the merge launcher
     # controls admission; an isolated utility change still gets its own gate.
     if name.endswith(".sh"):
@@ -1016,7 +1040,7 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=()):
                         # A new gate can enforce a cross-file invariant that
                         # the current transition checks do not know about.
                         # Never let a later edit hide its first failure.
-                        if any(changes_gate(name, parent, child)
+                        if any(changes_gate(name, parent, child, compare.get("audited_commands"))
                                for name in scripts if name.startswith("tools/")):
                             separate_remaining = True
                             base, parent = head, child
