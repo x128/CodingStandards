@@ -699,9 +699,10 @@ def standalone_addition(paths, parent, child, readers):
     return True
 
 
-def refreshed_readers(parent, child, audit):
-    """Only the reader fingerprints may change under the original audit."""
+def refreshed_readers(parent, child, audit, *, transition=False):
+    """Keep the original policy and command set across a reviewed reader refresh."""
     policies = []
+    drivers = []
     try:
         for root in (parent, child):
             manifest = root / "tools/project-inputs.json"
@@ -712,13 +713,28 @@ def refreshed_readers(parent, child, audit):
                 return False
             if spec.pop("readers") != spec.pop("independent_data"):
                 return False
+            if transition:
+                # The per-step rule runs on every later PR, even inside a
+                # batch. No change to a shared probe or its callers qualifies.
+                name = "tools/integration_gate.py"
+                path = root / name
+                if path.is_symlink() or not path.is_file():
+                    return False
+                source = path.read_bytes()
+                if spec["fixed_paths"].pop(name) != hashlib.sha256(source).hexdigest():
+                    return False
+                tree = ast.parse(source)
+                rule, = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+                         and node.name == "check_transition"]
+                rule.body = []
+                drivers.append(ast.dump(tree))
             commands = audit(root)
             if commands is None:
                 return False
             policies.append((spec, commands))
-    except (OSError, KeyError, ValueError, TypeError):
+    except (OSError, KeyError, ValueError, TypeError, SyntaxError, AttributeError):
         return False
-    return policies[0] == policies[1]
+    return policies[0] == policies[1] and (not transition or drivers[0] == drivers[1])
 
 
 def changes_gate(name, parent, child, audit=None):
@@ -1040,8 +1056,12 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=()):
                         # A new gate can enforce a cross-file invariant that
                         # the current transition checks do not know about.
                         # Never let a later edit hide its first failure.
-                        if any(changes_gate(name, parent, child, compare.get("audited_commands"))
-                               for name in scripts if name.startswith("tools/")):
+                        audit_reader = compare.get("audited_commands")
+                        per_step = (scripts == {"tools/integration_gate.py", "tools/project-inputs.json"}
+                                    and audit_reader and refreshed_readers(
+                                        parent, child, audit_reader, transition=True))
+                        if not per_step and any(changes_gate(name, parent, child, audit_reader)
+                                                for name in scripts if name.startswith("tools/")):
                             separate_remaining = True
                             base, parent = head, child
                             continue

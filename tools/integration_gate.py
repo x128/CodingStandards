@@ -1176,6 +1176,19 @@ def check_full_replay(original, program, trace, target, output):
             raise ValueError("unverified conditional after setup")
 
 
+def shared_setup(old, new, key):
+    """A new part inherits the existing suite's setup, never a sibling's test body."""
+    suite, separator, _ = key.partition("-")
+    if not separator or old["fixtures"] != new["fixtures"]:
+        return ""
+    marker = re.compile(r"^# part: \w+\n", re.M)
+    before = marker.split(old.get(suite, ""), maxsplit=1)
+    after = marker.split(new.get(suite, ""), maxsplit=1)
+    if len(before) == len(after) == 2 and before[0] == after[0]:
+        return before[0]
+    return ""
+
+
 def verified_revision(here, change, load, workers, *, requested=None, require_replay=False, paired=None):
     """Use the original group launcher on both checkouts. Never publish a suite pass."""
     runner = Path(here, "templates/review/lib/selftest_groups.py")
@@ -1211,6 +1224,7 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
     commands = {}
     setup = old["fixtures"] != new["fixtures"]
     fresh = current.keys() - previous.keys()
+    inherited = {key: shared_setup(old, new, key) for key in fresh}
     revised = {} if require_replay or setup or fresh else revised_groups(previous, current)
     replay = not revised
     if replay:
@@ -1221,7 +1235,7 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
             return False
         # A skipped assertion must not disappear just because neither run reached it.
         for key in revised:
-            additions = inserted_observations(old["fixtures"] + previous.get(key, ""),
+            additions = inserted_observations(old["fixtures"] + previous.get(key, inherited.get(key, "")),
                                               new["fixtures"] + current[key])
             if additions is not None and (additions or setup and previous.get(key) == current[key]):
                 insertions[key] = additions
@@ -1318,7 +1332,7 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
                     env["SITE_LOG"] = str(sites)
                     if group in fresh:
                         # Compare a new part against the unmodified shared fixture and finish.
-                        groups.write_program(worker, old, "")
+                        groups.write_program(worker, old, inherited[group])
                         originals[group] = record_assertions(worker / "run-group")
                         groups.write_program(worker, new, current[group])
                         program = record_assertions(worker / "run-group")

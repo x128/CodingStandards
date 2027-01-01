@@ -3334,6 +3334,30 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
             with self.assertRaises(PermissionError):
                 ways["shell_inputs"](CHECK.parents[1], ways["STOP_WAY"])
 
+    def test_new_part_reuses_only_unchanged_shared_setup(self):
+        import integration_gate as gate
+        import shutil
+        with tempfile.TemporaryDirectory() as d:
+            base, tip = Path(d) / "base", Path(d) / "tip"
+            shutil.copytree(CHECK.parents[1], base, symlinks=True,
+                            ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            script = Path("templates/review/lib/selftest.sh")
+            source = (base / script).read_text()
+            split = "# part: remote\n"
+            shutil.copytree(base, tip, symlinks=True)
+
+            def verify(body, original=source):
+                (tip / script).write_text(original.replace(split, "# part: extra\n" + body + split))
+                return gate.verified_revision(base, tip, ways["load"], ways["check_workers"],
+                                              requested=lambda key: key == "publish-extra")
+
+            assertion = 'holds "new worker has a folder" test -d "$WORK"\n'
+            self.assertTrue(verify(assertion))
+            self.assertFalse(verify(assertion.replace("test -d", "test -f")))
+            self.assertFalse(verify("exit 0\n" + assertion))
+            self.assertFalse(verify(assertion, source.replace("# suite: publish\n",
+                                                               "# suite: publish\nfalse\n")))
+
     def test_replay_tracks_sourced_assertions_when_both_files_move(self):
         import integration_gate as gate
         import shutil

@@ -1720,6 +1720,39 @@ else:
             self.assertEqual(stack.integration_ranges(base, heads, [self.result]*3),
                              [range(1), range(1, 3)])
 
+    def test_audited_transition_rule_checks_every_report_before_sharing(self):
+        import integration_gate as gate
+        import stack
+        from unittest.mock import patch
+        independent = self.integration_heads(6)
+        base = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-qb", "reports")
+        driver = self.repo / "tools/integration_gate.py"
+        marker = '    """Check one member against its immediate parent and its own report."""'
+        driver.write_text(driver.read_text().replace(marker, marker + '\n'
+                          '    if result == "missing": diagnostics.append("missing evidence")'))
+        manifest = self.repo / "tools/project-inputs.json"
+        spec = json.loads(manifest.read_text())
+        spec["fixed_paths"]["tools/integration_gate.py"] = hashlib.sha256(driver.read_bytes()).hexdigest()
+        signature = gate.scenario_signature(self.repo, gate.command_inputs(self.repo))
+        spec.update(readers=signature, independent_data=signature)
+        manifest.write_text(json.dumps(spec))
+        self.commit("check each report")
+        heads = [self.git("rev-parse", "HEAD")]
+        for step in independent:
+            self.git("cherry-pick", step)
+            heads.append(self.git("rev-parse", "HEAD"))
+        self.git("checkout", "-q", "--detach", base)
+        missing = self.result.with_name("missing")
+        missing.write_text("missing")
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
+            reports = [self.result] * len(heads)
+            self.assertEqual(stack.integration_ranges(base, heads, reports),
+                             [range(1), range(1, 7)])
+            reports[1] = missing
+            with self.assertRaisesRegex(SystemExit, "missing evidence"):
+                stack.integration_ranges(base, heads[:3], reports[:3])
+
     def test_checker_change_cannot_hide_a_later_repaired_module(self):
         import stack
         from unittest.mock import patch
