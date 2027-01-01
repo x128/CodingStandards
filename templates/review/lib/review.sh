@@ -553,6 +553,9 @@ start_run review "$(jq -n --arg threshold "$THRESHOLD" --arg models "$MODELS" \
 cp "$AUTOTESTS/gates.json" "$RUN_DIR/gates.json" \
   && cp "$(run_e2e_record "$AUTOTESTS")" "$RUN_DIR/e2e.json" \
   && the_change >"$RUN_DIR/diff.patch" || exit 1
+if [ -f "$AUTOTESTS/e2e-transfers.json" ]; then
+  cp "$AUTOTESTS/e2e-transfers.json" "$RUN_DIR/" || exit 1
+fi
 
 # REVIEW_END is the review's own end once it is made: every run that made a review has its count.
 # `minor_only`: the review of answer work accepted findings, and none an error in an answer;
@@ -810,7 +813,11 @@ if [ "$FINDING_COUNT" -eq 0 ]; then
   say_second_estimate
   echo
   echo "── review complete: $RUN_DIR"
-  echo "CLEAN — autotests green, no verified findings."
+  if json_holds '.status=="red"' "$RUN_DIR/e2e.json"; then
+    echo "Review clean. End-to-end tests failed and are tracked in follow-up tasks."
+  else
+    echo "CLEAN — autotests green, no verified findings."
+  fi
   exit 0
 fi
 
