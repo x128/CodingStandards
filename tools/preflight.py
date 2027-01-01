@@ -28,6 +28,16 @@ def review_inputs(root, reviewed=None):
             if name in records and records[name] != digest:
                 print("Review changed", label + ":", name)
                 records[name] = digest
+    # The normal refresh reviews input discovery. Only a separate inspection
+    # can establish that a command still runs exclusively after landing.
+    stale = []
+    for name, review in sorted(spec.get("after_merge", {}).items()):
+        if name not in fixed or review.get("sha256") != fixed[name]:
+            stale.append(f"{name} ({', '.join(sorted(review.get('commands', {})))})")
+    if stale:
+        raise ValueError("Stale after_merge review for " + ", ".join(stale)
+                         + ". Inspect each caller. Remove obsolete exclusions or renew the"
+                         " separate sha256 in tools/project-inputs.json after review.")
     commands = gate.command_inputs(root, reviewed=fixed)
     signature = gate.scenario_signature(root, commands, reviewed=fixed)
     if not signature:
@@ -85,12 +95,15 @@ def check(root, lib, world):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--review-inputs"]:
-        key = review_inputs(ROOT)
-        print("Review dynamic file access and document dependencies before recording with",
-              "python3 tools/preflight.py --record-inputs", key)
-        sys.exit(0)
-    if len(sys.argv) == 3 and sys.argv[1] == "--record-inputs":
-        review_inputs(ROOT, sys.argv[2])
-        sys.exit(0)
+    try:
+        if sys.argv[1:] == ["--review-inputs"]:
+            key = review_inputs(ROOT)
+            print("Review dynamic file access and document dependencies before recording with",
+                  "python3 tools/preflight.py --record-inputs", key)
+            sys.exit(0)
+        if len(sys.argv) == 3 and sys.argv[1] == "--record-inputs":
+            review_inputs(ROOT, sys.argv[2])
+            sys.exit(0)
+    except ValueError as error:
+        sys.exit(str(error))
     sys.exit(0 if early(Path(sys.argv[1]).resolve()) else 1)

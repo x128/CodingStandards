@@ -377,6 +377,39 @@ class CommandInputs(unittest.TestCase):
                 updated.write_text(changed)
                 self.assertIsNone(gate.audited_commands(after))
 
+    def test_refresh_requires_separate_review_of_each_late_command(self):
+        import preflight
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("tools", "templates/review/lib", ".githooks"):
+                (root / name).mkdir(parents=True)
+            (root / "update.sh").write_text("echo ready")
+            names = ("tools/stack.py", "tools/merge.sh")
+            original = hashlib.sha256(b"# old").hexdigest()
+            spec = dict(fixed_paths={}, after_merge={})
+            for name in names:
+                (root / name).write_text("# new")
+                spec["fixed_paths"][name] = original
+                spec["after_merge"][name] = dict(sha256=original, commands={name + ".late": "after landing"})
+            manifest = root / "tools/project-inputs.json"
+            manifest.write_text(json.dumps(spec))
+            for token in (None, "obsolete"):
+                with self.assertRaises(ValueError) as error:
+                    preflight.review_inputs(root, token)
+                for name in names:
+                    self.assertIn(name + ".late", str(error.exception))
+                self.assertEqual(json.loads(manifest.read_text()), spec)
+            del spec["after_merge"][names[0]]
+            fresh = hashlib.sha256((root / names[1]).read_bytes()).hexdigest()
+            spec["after_merge"][names[1]]["sha256"] = fresh
+            manifest.write_text(json.dumps(spec))
+            token = preflight.review_inputs(root)
+            preflight.review_inputs(root, token)
+            self.assertEqual(json.loads(manifest.read_text())["after_merge"], spec["after_merge"])
+            (root / names[1]).write_text("# changed again")
+            with self.assertRaisesRegex(ValueError, "merge.sh.late"):
+                preflight.review_inputs(root, token)
+
     def test_review_is_bound_to_the_actual_reader_edits(self):
         import preflight
         import integration_gate as gate
