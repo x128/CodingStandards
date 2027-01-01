@@ -3289,28 +3289,6 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
             self.assertFalse(verify(probe.replace("$LIB_DIR", "$WORK")))
             self.assertFalse(verify("probe() { :; }\n"))
 
-            # The same fixture commit must produce the same argument even if
-            # the replay crosses a second. A different commit must still fail.
-            fixture = """git init -q "$WORK/local"
-git -C "$WORK/local" config user.name Tester
-git -C "$WORK/local" config user.email tester@example.test
-git -C "$WORK/local" commit -qm example --allow-empty
-holds "real author clock" test -z "${GIT_AUTHOR_DATE:-}"
-holds "real commit clock" test -z "${GIT_COMMITTER_DATE:-}"
-cd "$WORK/local"
-remote_is() { test "$(git rev-parse "$1")" = "$2"; }
-holds "commit" remote_is HEAD "$(git rev-parse HEAD)"
-cd "$WORK"
-"""
-            script.write_text(prefix + fixture + finish)
-            def replay(body):
-                (tip / lib / "selftest.sh").write_text(
-                    prefix + body + 'holds "new" test -d "$WORK"\n' + finish)
-                return gate.verified_revision(base, tip, ways["load"], ways["check_workers"],
-                                              requested=lambda key: key == "tools", require_replay=True)
-            self.assertTrue(replay(fixture))
-            self.assertFalse(replay(fixture.replace("-qm example", "-qm changed")))
-
     def test_replay_keeps_the_original_check_on_the_candidate(self):
         import shutil
         import integration_gate as gate

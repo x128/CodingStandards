@@ -353,27 +353,13 @@ def record_assertions(program):
         case "${FUNCNAME[0]:-}" in
             holds|check|says|never_says|record_holds|run_records) ;;
             *)
-               builtin printf "%s\0" "$BASH_SOURCE" "${FUNCNAME[0]:-}" "$LINENO:$BASH_SUBSHELL" "$BASH_COMMAND" >>"$SITE_LOG" || exit 1 ;;
+               builtin printf "%s\0" "$BASH_SOURCE" "${FUNCNAME[0]:-}" "$LINENO" "$BASH_COMMAND" >>"$SITE_LOG" || exit 1 ;;
         esac' DEBUG;
     """
     source = " ".join(line.strip() for line in (snapshot + observer).splitlines()) + " " + program.read_text()
     helper = r'^(holds|check|says|never_says|record_holds|run_records)\(\) \{$'
     def record(match):
-        line = match[0] + r""" builtin printf '%s\0' "${FUNCNAME[0]}" "${BASH_SOURCE[1]}" "${FUNCNAME[1]:-}" "${BASH_LINENO[0]}" "${BASH_LINENO[${#BASH_LINENO[@]}-2]}" "$#" "$@" >>"$ASSERTION_LOG" || exit 1"""
-        if match[1] == "holds":
-            # Capture before the disposable checkout is moved or removed.
-            capture = r"""; if [[ "${2-}" == remote_is || ( "${2-}" == not && "${3-}" == parent_history ) ]]; then
-                (trap - DEBUG;
-                 for _oid in "${@:4}"; do
-                     [[ "$_oid" =~ ^[0-9a-f]{40}$ ]] || continue;
-                     git --no-replace-objects rev-list --max-count=64 "$_oid" |
-                     while read -r _commit; do
-                         git --no-replace-objects cat-file commit "$_commit" >"$ASSERTION_LOG.$_commit" || exit 1;
-                     done;
-                 done) 2>/dev/null || :;
-            fi"""
-            line += " ".join(part.strip() for part in capture.splitlines())
-        return line
+        return match[0] + r""" builtin printf '%s\0' "${FUNCNAME[0]}" "${BASH_SOURCE[1]}" "${FUNCNAME[1]:-}" "${BASH_LINENO[0]}" "${BASH_LINENO[${#BASH_LINENO[@]}-2]}" "$#" "$@" >>"$ASSERTION_LOG" || exit 1"""
     program.write_text(re.sub(helper, record, source, flags=re.M))
     return source.split("\n")
 
@@ -500,19 +486,13 @@ def source_locations(target, program):
     return locate
 
 
-def executed_sites(log, program, original, added, positions=None):
+def executed_sites(log, program, original, added):
     entries = log.read_bytes().split(b"\0")
     if len(entries) < 5 or len(entries) % 4 != 1 or entries[-1]:
         raise ValueError("incomplete command trace")
     locate = source_locations(log.parent, program)
-    events = []
-    for source, function, raw, command in zip(*(entries[i::4] for i in range(4))):
-        n, _, depth = raw.partition(b":")
-        if not n.isdigit() or not depth.isdigit():
-            raise ValueError("invalid command position")
-        events.append((locate(source, function, n)[0], command))
-        if positions is not None:
-            positions.append(((source, function, n), int(depth)))
+    events = [(locate(source, function, n)[0], command)
+              for source, function, n, command in zip(*(entries[i::4] for i in range(4)))]
     if not added:
         active = {n for n, _ in events}
         if len(program) != len(original) or any(
@@ -745,53 +725,12 @@ def preserved(before, after):
     return bool(before) and all(any(item == prior for item in remaining) for prior in before)
 
 
-def fixture_commit(trace, oid, messages=None, cache=None):
-    """Compare disposable histories without setting the clock of the program under test."""
-    if cache is None:
-        cache = {}
-    if oid in cache:
-        return cache[oid]
-    if not re.fullmatch(rb"[0-9a-f]{40}", oid):
-        return oid
-    path = trace.with_name(trace.name + "." + oid.decode())
-    if not path.is_file() or path.is_symlink():
-        return oid
-    data = path.read_bytes()
-    if hashlib.sha1(b"commit %d\0" % len(data) + data).hexdigest().encode() != oid:
-        raise ValueError("invalid test commit evidence")
-    trailer = rb"(?m)^(Review-Runs: [1-9][0-9]*, last )[0-9]{8}T[0-9]{6}-[0-9]+$"
-    header, separator, body = data.partition(b"\n\n")
-    if not separator:
-        return oid
-    header = re.sub(rb"(?m)^((?:author|committer) .*>) [0-9]+ ([+-][0-9]{4})$", rb"\1 <time> \2", header)
-    def parent(match):
-        value = fixture_commit(trace, match[1], cache=cache)
-        return b"parent " + (value if isinstance(value, bytes) else value[1])
-    header = re.sub(rb"(?m)^parent ([a-f0-9]{40})$", parent, header)
-    normalized, count = re.subn(trailer, rb"\1<run>", body)
-    if count == 1 and messages is not None and b"\n\n" in data:
-        message = data.split(b"\n\n", 1)[1].rstrip(b"\n")
-        messages[message] = ("reviewed message", normalized.rstrip(b"\n"))
-    digest = hashlib.sha256(header + separator + normalized).hexdigest().encode()
-    cache[oid] = ("fixture commit", digest)
-    return cache[oid]
-
-
 def revision_trace(program, trace, target, rows):
     calls = operations(trace, program, target, False, [])
     # Line numbers can move with fixture setup. Preserve the helper, the
     # actual source of each assertion and its expanded arguments instead.
     if not calls or not rows:
         raise ValueError("no observed assertions")
-    messages = {}
-    for helper, _, _, args in calls:
-        if helper == b"holds" and len(args) == 4 and args[1] == b"remote_is":
-            args[3] = fixture_commit(trace, args[3], messages)
-        elif helper == b"holds" and len(args) == 7 and args[1:3] == [b"not", b"parent_history"]:
-            args[5:] = [fixture_commit(trace, arg) for arg in args[5:]]
-        elif helper == b"holds" and len(args) == 4 and args[1:3] == [b"test", b"-n"]:
-            # Only the exact full message of a previously witnessed commit.
-            args[3] = messages.get(args[3], args[3])
     return rows, [(helper, line, args) for helper, _, line, args in calls]
 
 
@@ -984,211 +923,20 @@ def verify_command(program, sites, trace, target, revision, candidate):
     return number - 1
 
 
-def guard_rename(before, after):
-    """Only a consistent repository suffix in literal issue guard inputs may vary."""
-    left, right = before.splitlines(), after.splitlines()
-    if len(left) != len(right):
-        return None
-    pattern = re.compile(
-        r""" *guarded '\{"command": "gh (?:issue [a-z]+(?: [0-9]+)? -R |api repos/)"""
-        r"""[A-Za-z0-9_-]+/CodingStandards-([A-Za-z0-9_]+)(?:/issues)?(?: [a-zA-Z0-9= -]+)?"\}'(?: [a-zA-Z0-9_-]+)?""")
-    aliases = set()
-    for i, (old, new) in enumerate(zip(left, right)):
-        if old == new:
-            continue
-        a, b = pattern.fullmatch(old), pattern.fullmatch(new)
-        if not a or not b or old[:a.start(1)] + b[1] + old[a.end(1):] != new:
-            return None
-        if i+1 == len(left) or not re.fullmatch(
-                r' *(?:holds "[^"$\\]+?" \[ \$\? -eq 0 \]|check "[^"$\\]+" [0-9]+ "[^"$\\]+" \$\? guard\.log)',
-                left[i+1]):
-            return None
-        aliases.add((a[1], b[1]))
-    return aliases.pop() if len(aliases) == 1 else None
-
-
-def verify_guard_calls(before, program, sites, trace, target, alias):
-    if guard_rename("\n".join(before), "\n".join(program)) != alias:
-        raise ValueError("the worker changed more than the guard input")
-    events = executed_sites(sites, program, program, False)
-    calls = operations(trace, program, target, False, [])
-    verified = {}
-    for n, (old, new) in enumerate(zip(before, program), 1):
-        if old == new:
-            continue
-        seen = [i for i, (line, _) in enumerate(events) if line == n]
-        checks = [args for _, line, _, args in calls if line == n+1]
-        if (len(seen) != 1 or command_words(events[seen[0]][1].decode()) != command_words(new)
-                or len(checks) != 1):
-            raise ValueError("unobserved guard input or result")
-        index = seen[0]
-        verified[index] = (old.strip().encode(), events[index][1])
-        # With functrace, Bash repeats the invocation at function entry.
-        # Only the adjacent, identical event in the same driver belongs to it.
-        if index + 1 < len(events):
-            line, command = events[index + 1]
-            if (isinstance(line, int) and program[line-1].lstrip().startswith("guarded() {")
-                    and command == events[index][1]):
-                verified[index + 1] = verified[index]
-    return [verified[index] for index in sorted(verified)]
-
-
-def guard_comparison(before, after, witnessed):
-    """Keep both real traces. Require exactly the observed pairs, in order."""
-    return (bool(witnessed) and len(before) == len(after)
-            and [(a, b) for a, b in zip(before, after) if a != b] == witnessed)
-
-
-def pipeline_starts(commands, positions):
-    """The first blocking read and the producer's startup run concurrently."""
-    for i, event in enumerate(commands):
-        if not isinstance(event, tuple) or b"done | while " not in event[1]:
-            continue
-        source, command = event
-        pipeline = re.fullmatch(
-            rb'\w+="\$\(set -o pipefail\n +while (\[ [^\n;]+ \]); do\n'
-            rb' +([a-zA-Z_]\w* [^\n|;]+) \|\| exit 1\n +[^\n]+\n'
-            rb' +done \| while (IFS= read -r [a-zA-Z_]\w*); do\n +[^\n]+\n +done\)"', command)
-        if not pipeline or commands[i+1:i+2] != [(source, b"set -o pipefail")]:
-            continue
-        # A blocking read can start at any point in the producer function.
-        # Only the read in this loop can move, never a read in the producer.
-        (path, owner, line), level = positions[i]
-        writer = pipeline[2].split()[0]
-        first = i + 2
-        for j in range(first, len(commands)):
-            step = commands[j]
-            if not isinstance(step, tuple) or step[0] != source:
-                break
-            (file, function, row), depth = positions[j]
-            if file != path or depth < level + 2:
-                break
-            if function == writer and writer != owner:
-                continue
-            if function != owner or depth != level + 2:
-                break
-            offset = int(row) - int(line)
-            if step[1] == pipeline[3] and offset == 4:
-                commands.insert(first, commands.pop(j))
-                positions.insert(first, positions.pop(j))
-                break
-            if offset not in (1, 2, 3):
-                break
-    return commands
-
-
-def concurrent_filters(events, positions):
-    """Keep the producer's order independent of when downstream filters started."""
-    for i, (_, expression) in enumerate(events):
-        outer = re.fullmatch(rb'\w+="\$\((.+)\)"', expression)
-        if not outer or b" | " not in expression:
-            continue
-        try:
-            words = command_words(outer[1].decode(), traced=True)
-        except ValueError:
-            continue
-        if "|" not in words or any(w in ("&&", "||", "&") for w in words):
-            continue
-        site, level = positions[i]
-        filters = []
-        j = i + 1
-        while j < len(events) and positions[j][1] > level:
-            cmd = events[j][1]
-            if (positions[j] == (site, level + 1)
-                    and re.fullmatch(rb"(?:sort|tr|cut)(?: [a-zA-Z0-9._-]+| '[^']*')+", cmd)
-                    and expression.count(b"| " + cmd) == 1):
-                args = command_words(cmd.decode(), traced=True)
-                if any(w == "|" and words[k+1:k+1+len(args)] == args and
-                       (k+1+len(args) == len(words) or words[k+1+len(args)] in ("|", ")"))
-                       for k, w in enumerate(words)):
-                    filters.append(j)
-            j += 1
-        if filters:
-            # Move only the observed filters of this exact invocation. Keep
-            # duplicates, nested calls and the command text (including pipes).
-            order = sorted(filters, key=lambda k: expression.index(b"| " + events[k][1]))
-            others = [k for k in range(i + 1, j) if k not in filters]
-            events[i+1:j] = [events[k] for k in order + others]
-            positions[i+1:j] = [positions[k] for k in order + others]
-    return events
-
-
-def pipeline_branches(events, positions, program):
-    """Keep order inside each arm, ignoring scheduling across a literal pipe."""
-    consumed = 0
-    for i, (origin, cmd) in enumerate(events):
-        if i < consumed:
-            continue
-        start = i + 1
-        (source, function, line), depth = positions[i]
-        text = (origin[1] if isinstance(origin, tuple) else program[origin-1].strip()).encode()
-        lanes = []
-        if text == b"} | " + cmd and re.fullmatch(rb"[A-Za-z_]\w*", cmd):
-            # The function entry and the compound producer run in siblings.
-            start = i
-            while start > consumed:
-                (path, name, n), child = positions[start-1]
-                if child != depth+1 or (path, name) != (source, function) or int(n) >= int(line):
-                    break
-                start -= 1
-            lanes = [0] * (i-start) + [1]
-            for j in range(i+1, len(events)):
-                (path, name, n), child = positions[j]
-                if child <= depth or path != source:
-                    break
-                if name == function and int(n) < int(line):
-                    lanes.append(0)
-                elif name == cmd and name != function:
-                    lanes.append(1)
-                else:
-                    break
-        elif text.startswith(cmd + b" | while IFS= read ") and b"<(" in cmd:
-            # Process substitutions and the loop may start before the last filter.
-            parts = re.findall(rb"<\(([^()]+)\)", cmd)
-            if not parts or len(set(parts)) != len(parts):
-                continue
-            for j in range(i+1, len(events)):
-                (path, name, n), child = positions[j]
-                if (path, name) != (source, function):
-                    break
-                site, action = events[j]
-                row = (site[1] if isinstance(site, tuple) else program[site-1].strip()).encode()
-                if n == line and child == depth and action in parts:
-                    lanes.append(parts.index(action))
-                elif child == depth+1 and int(n) >= int(line):
-                    lanes.append(len(parts))
-                elif child == depth and row == b"done | " + action:
-                    lanes.append(len(parts)+1)
-                else:
-                    break
-        if lanes:
-            order = sorted(range(len(lanes)), key=lanes.__getitem__)
-            consumed = start + len(lanes)
-            for entries in (events, positions):
-                entries[start:consumed] = [entries[start+k] for k in order]
-
-
 def replay_commands(sites, program, verified=None, replacements=()):
     """Match observed shell commands even when line numbers moved."""
-    positions = []
-    events = executed_sites(sites, program, program, False, positions)
-    pipeline_branches(events, positions, program)
-    concurrent_filters(events, positions)
+    events = executed_sites(sites, program, program, False)
     def normalized(command):
         for marked, original_body in replacements:
             command = command.replace(marked, original_body)
         return command
     commands = []
-    origins = []
-    for index, (number, command) in enumerate(events):
+    for number, command in events:
         if isinstance(number, tuple):
             commands.append((number[0], command))
         elif not DATA_WRITE.fullmatch(program[number - 1]):
             commands.append(None if number == verified else normalized(command))
-        else:
-            continue
-        origins.append(positions[index])
-    return pipeline_starts(commands, origins)
+    return commands
 
 
 
@@ -1394,16 +1142,6 @@ def mark_embedded(worker, plan, candidate):
     return marks, replacements
 
 
-def opaque_operands(line):
-    """Distinguish interpreter input from branch creation and literal output."""
-    if " -c " not in line and "[[" not in line:
-        return False
-    # Consume only the known prefix. A second command still needs checking.
-    rest = re.sub(r"^\s*(?:git +switch +(?:-q +)?-c +(?=[A-Za-z0-9_])|"
-                  r"(?:else +)?echo +'[^']*'(?=\s|;|$))", "", line)
-    return "[[" in rest or " -c " in rest
-
-
 def check_full_replay(original, program, trace, target, output):
     """Check individual observation sites after replay, never by label alone."""
     from difflib import SequenceMatcher
@@ -1433,7 +1171,7 @@ def check_full_replay(original, program, trace, target, output):
                 raise ValueError("unobserved changed assertion")
         # A shell command event cannot prove which inner operands ran.
         # Reject ambiguous tail effects even if the group happened to pass.
-        if any(opaque_operands(line) for line in original[end:]
+        if any("[[" in line or " -c " in line for line in original[end:]
                if not line.startswith("echo passed ")):
             raise ValueError("unverified conditional after setup")
 
@@ -1469,7 +1207,6 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
     contrasts = {}
     insertions = {}
     commands = {}
-    renames = {}
     setup = old["fixtures"] != new["fixtures"]
     fresh = current.keys() - previous.keys()
     revised = {} if require_replay or setup or fresh else revised_groups(previous, current)
@@ -1493,10 +1230,6 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
                 return False
             if setup:
                 extended.add(key)
-                continue
-            alias = guard_rename(previous[key], current[key])
-            if alias:
-                renames[key] = alias
                 continue
             command = revised_command(previous[key], current[key])
             if command:
@@ -1530,10 +1263,7 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
     trials = [(here, "original"), (change, "candidate")]
     if replay:
         trials.insert(1, (change, "original on candidate"))
-    # A fixture rename changes the input. Require each program to behave
-    # identically on both trees, including its exact command arguments.
-    candidate_traces = {}
-    if contrasts or renames:
+    if contrasts:
         trials.append((here, "candidate on original"))
     for root, version in trials:
         groups.ROOT = Path(root).resolve()
@@ -1543,7 +1273,7 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
             if group in fresh and version != "candidate":
                 continue
             edits = contrasts.get(group)
-            if version == "candidate on original" and not edits and group not in renames:
+            if version == "candidate on original" and not edits:
                 continue
             try:
                 with tempfile.TemporaryDirectory() as folder, workers()["worker"]() as acquired:
@@ -1564,7 +1294,7 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
                     # A replay can install the old program twice. Compare the
                     # actual disposable copies, including the script, before
                     # tracing. A changed expectation still needs both contrasts.
-                    if replay and not edits and group not in renames and version in ("original", "original on candidate"):
+                    if replay and not edits and version in ("original", "original on candidate"):
                         try:
                             # The normal suite fingerprint changes permissions.
                             # Here both original programs must see untouched files.
@@ -1636,45 +1366,21 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
                             or not completed_assertions(expected, run.stdout)):
                         failures.append(f"{version} {group}: group failed or assertions missing")
                         continue
-                    stage = "assertion arguments"
                     try:
                         if replay:
                             if group in insertions and version == "candidate":
-                                stage = "new commands"
                                 verify_insertion(program, trace, target, originals[group], insertions[group], run.stdout, sites)
                             if group in extended and version == "candidate":
-                                stage = "checks after changed setup"
                                 check_full_replay(originals[group], program, trace, target, run.stdout)
                             verified = None
-                            renamed = None
-                            if group in renames and version.startswith("candidate"):
-                                stage = "guard input and its observation"
-                                renamed = verify_guard_calls(originals[group], program, sites, trace,
-                                                             target, renames[group])
                             if group in commands:
-                                stage = "revised command and its exit status"
                                 verified = verify_command(program, sites, trace, target, commands[group],
                                                           version == "candidate")
-                            stage = "assertion arguments"
-                            observations = revision_trace(program, trace, target, rows)
-                            stage = "executed commands and their source files"
-                            seen = (*observations, replay_commands(sites, program, verified, replacements))
+                            seen = (*revision_trace(program, trace, target, rows),
+                                    replay_commands(sites, program, verified, replacements))
                             original = observed.setdefault(group, seen)
-                            if group in renames and version.startswith("candidate"):
-                                if version == "candidate":
-                                    candidate_traces[group] = seen
-                                elif candidate_traces.get(group) != seen:
-                                    raise ValueError("the revised fixture changed across checkouts")
-                            for stage, a, b in zip(("output", "assertions", "commands"), original, seen):
-                                if group in renames:
-                                    if stage == "commands" and version.startswith("candidate"):
-                                        if not guard_comparison(a, b, renamed):
-                                            raise ValueError("unverified guard input difference")
-                                    elif a != b:
-                                        raise ValueError("guard checks changed")
-                                    continue
-                                if not preserved(a, b):
-                                    raise ValueError("a prior observation was lost or changed")
+                            if not all(preserved(a, b) for a, b in zip(original, seen)):
+                                raise ValueError("a prior observation was lost or changed")
                             continue
                         path = executed_sites(sites, program, originals[group], added)
                         terminal = terminal_fixture(previous[group], current[group])
@@ -1685,7 +1391,7 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
                             if len(checks) != 1 or len(checks[0]) != 5 or checks[0][1] != checks[0][3]:
                                 raise ValueError("unverified terminal check")
                     except (ValueError, StopIteration, IndexError):
-                        failures.append(f"{version} {group}: cannot verify {stage}")
+                        failures.append(f"{version} {group}: cannot verify assertion arguments")
                         continue
                     rows = [row for row in rows if row not in {"ok    " + name for name in expected}
                             and not any(row.startswith("ok    " + name + " (exit ") for name in expected)]
