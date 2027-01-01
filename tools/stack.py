@@ -817,9 +817,16 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=()):
     if not driver.is_file():
         return separate
     import runpy
-    checks = runpy.run_path(str(start / "tools/whole-way.py"))
-    compare = runpy.run_path(str(driver))
-    if "integration_batches" not in compare or "check_transition" not in compare:
+    try:
+        checks = runpy.run_path(str(start / "tools/whole-way.py"))
+        compare = runpy.run_path(str(driver))
+    except SystemExit as error:
+        raise SystemExit("Stack checker exited while loading its rules") from error
+    required = {"snapshot_key", "USER_ASKS", "asks_of_user", "cases_of", "lost_cases", "says_why"}
+    if "verified_revision" in compare:
+        required.update(("load", "check_workers"))
+    if (not required.issubset(checks) or "integration_batches" not in compare
+            or "check_transition" not in compare):
         return separate
     suffix = []
     changes = []
@@ -1348,7 +1355,8 @@ def command_checks(root, command, consumers=None, *, standalone=()):
     # follow literal calls transitively below, including calls to helpers.
     for path, data in helpers.items():
         if (path.parent == tools and path.match("test-*.sh") and
-                not (command.relative_to(root).as_posix() in standalone and
+                not ((command.relative_to(root).as_posix() in standalone or
+                      command.parent == tools and command.match("test_*.py")) and
                      shell_readers.get("tools/" + path.name) == hashlib.sha256(data).hexdigest()) and
                 shell_reads_inputs(data, command, root)):
             yield "tools/" + path.name

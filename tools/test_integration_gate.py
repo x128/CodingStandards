@@ -377,35 +377,36 @@ class Integration(unittest.TestCase):
         for file in ("merge.sh", "stack.py", "preflight.py", "integration_gate.py"):
             shutil.copy2(Path(__file__).with_name(file), tools)
         (tools / "whole-way.py").write_text("""
-import os, sys, time
-from pathlib import Path
-log = Path(os.environ["LOG"])
-if os.getenv("TEST_RETRY"):
-    hints = Path(sys.argv[sys.argv.index("--retry-history") + 1])
-    from concurrent.futures import ThreadPoolExecutor
-    import runpy
-    completed = runpy.run_path(os.environ["CHECKER"])["completed"]
-    failed = os.getenv("TEST_RETRY") == "fail"
-    order = []
-    def check(name):
-        order.append(name)
-        return failed and name == "last"
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        results = dict(completed(pool, ["first", "last"], check, hints, "base checker"))
-    assert set(results) == {"first", "last"}
+if __name__ == '__main__':
+    import os, sys, time
+    from pathlib import Path
+    log = Path(os.environ["LOG"])
+    if os.getenv("TEST_RETRY"):
+        hints = Path(sys.argv[sys.argv.index("--retry-history") + 1])
+        from concurrent.futures import ThreadPoolExecutor
+        import runpy
+        completed = runpy.run_path(os.environ["CHECKER"])["completed"]
+        failed = os.getenv("TEST_RETRY") == "fail"
+        order = []
+        def check(name):
+            order.append(name)
+            return failed and name == "last"
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            results = dict(completed(pool, ["first", "last"], check, hints, "base checker"))
+        assert set(results) == {"first", "last"}
+        with log.open("a") as out:
+            print(",".join(order), file=out)
+        if any(results.values()):
+            (hints / "passed").touch()
+            sys.exit(1)
+        assert not (hints / "passed").exists()
+        sys.exit(0)
+    if os.getenv("EXPECT_INPUT"):
+        assert (Path(sys.argv[2]) / "input").read_text() == "a"
     with log.open("a") as out:
-        print(",".join(order), file=out)
-    if any(results.values()):
-        (hints / "passed").touch()
-        sys.exit(1)
-    assert not (hints / "passed").exists()
-    sys.exit(0)
-if os.getenv("EXPECT_INPUT"):
-    assert (Path(sys.argv[2]) / "input").read_text() == "a"
-with log.open("a") as out:
-    print("gate", file=out)
-time.sleep(0.2)
-sys.exit(int(log.with_suffix(".fail").exists()))
+        print("gate", file=out)
+    time.sleep(0.2)
+    sys.exit(int(log.with_suffix(".fail").exists()))
 """)
         def script(path, body):
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -1891,6 +1892,12 @@ def check_transition(parent, child, report, problems, *args):
             self.assertEqual(stack.integration_ranges(base, heads, [good, self.result, good]),
                              [range(1), range(1, 2), range(2, 3)])
 
+    def refresh_fixture_readers(self, readers):
+        manifest = self.repo / "tools/project-inputs.json"
+        inventory = json.loads(manifest.read_text())
+        inventory.update(readers=readers, independent_data=readers)
+        manifest.write_text(json.dumps(inventory))
+
     def test_module_coupling_and_local_fixture_reads(self):
         import stack
         import integration_gate
@@ -1904,7 +1911,7 @@ def check_transition(parent, child, report, problems, *args):
             if audit:
                 commands = integration_gate.command_inputs(self.repo)
                 key = integration_gate.scenario_signature(self.repo, commands)
-                (tools / "project-inputs.json").write_text(json.dumps(dict(readers=key)))
+                self.refresh_fixture_readers(key)
             else:
                 reader = tools / "whole-way.py"
                 reader.write_text(reader.read_text() + "\nfrom pathlib import Path\n"
@@ -2079,7 +2086,7 @@ def check_transition(parent, child, report, problems, *args):
         fixture.write_text('names = ("test_new_a.py", "test_new_b.py")\n')
         commands = integration_gate.command_inputs(self.repo)
         readers = integration_gate.scenario_signature(self.repo, commands)
-        (self.repo / "tools/project-inputs.json").write_text(json.dumps(dict(readers=readers)))
+        self.refresh_fixture_readers(readers)
         self.commit("literal fixture")
         base = self.git("rev-parse", "HEAD")
         self.git("checkout", "-qb", "add-tests")
@@ -3374,6 +3381,13 @@ with stack.checkout(Path.cwd().parent, 'trial', sys.argv[1]) as root:
         self.git("checkout", "-q", "main")
         self.ordered_retry(lower, upper)
 
+    def test_checker_exit_zero_cannot_end_a_stack_successfully(self):
+        import stack
+        driver = self.repo / "tools/whole-way.py"
+        driver.write_text("raise SystemExit(0)\n")
+        with self.assertRaisesRegex(SystemExit, "exited while loading"):
+            stack.integration_ranges("unused", ["a", "b"], [], self.repo)
+
     def test_tip_lands_two_steps(self):
         lower, upper = self.tip_fixture([(1, "true # lower"), (2, "true # upper")])
         self.git("branch", "-f", "candidate", lower)
@@ -3685,6 +3699,18 @@ class CommandInputs(unittest.TestCase):
         checks = set(stack.command_checks(root, candidate))
         self.assertNotIn("tools/test_integration_gate.py", checks)
         self.assertNotIn("tools/test_check_reach.py", checks)
+        self.assertNotIn("tools/test-transfer-current.sh", checks)
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp)
+            (copy / "tools").mkdir()
+            script = copy / "tools/test-transfer-current.sh"
+            shutil.copyfile(root / "tools/test-transfer-current.sh", script)
+            module = copy / "tools" / candidate.name
+            module.write_text("answer = 42\n")
+            self.assertNotIn("tools/test-transfer-current.sh", stack.command_checks(copy, module))
+            with script.open("a") as out:
+                out.write('python3 "$unit"\n')
+            self.assertIn("tools/test-transfer-current.sh", stack.command_checks(copy, module))
         # A known input continues to select its actual reader.
         source = root / "templates/review/lib/session_outputs.py"
         self.assertIn("tools/test_disk_outputs.py", stack.command_checks(root, source))
