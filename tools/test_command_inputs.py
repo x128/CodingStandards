@@ -1,0 +1,311 @@
+"""Local checks for command selection, separate from the full integration suite."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+
+
+from test_integration_gate import IntegrationFixture
+
+
+class ProjectCommands(IntegrationFixture):
+    def test_permission_names_do_not_join_unrelated_shell_commands(self):
+        import integration_gate as gate
+        import stack
+        from unittest.mock import patch
+        self.integration_heads(2)
+        lib = self.repo / "templates/review/lib"
+        commands = [lib / name for name in ("setup-check.sh", "device.sh", "batch.sh", "times.sh")]
+        header = '#!/bin/bash\n. "$LIB_DIR/common.sh"\nnames_next_step\n'
+        issue = lib / "standards-issue.sh"
+        issue.write_text(header + issue.read_text())
+        for path in commands:
+            path.write_text(header + "echo old\n")
+        manifest = self.repo / "tools/project-inputs.json"
+        spec = json.loads(manifest.read_text())
+        # The fixture just added a source header to the local issue stub.
+        spec["shell_readers"]["templates/review/lib/standards-issue.sh"] = hashlib.sha256(issue.read_bytes()).hexdigest()
+        readers = gate.command_inputs(self.repo)
+        self.assertTrue(all(path.relative_to(self.repo).as_posix() in readers for path in commands))
+        spec["readers"] = gate.scenario_signature(self.repo, readers)
+        manifest.write_text(json.dumps(spec))
+        self.commit("separate entry points")
+        base = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-qb", "entries")
+        heads = []
+        for path in commands:
+            path.write_text(header + "echo revised\n")
+            self.commit(path.name)
+            heads.append(self.git("rev-parse", "HEAD"))
+        self.git("checkout", "-q", "--detach", base)
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
+            self.assertEqual(stack.integration_ranges(base, heads, [self.result]*4), [range(4)])
+
+
+class CommandInputs(unittest.TestCase):
+    def test_project_calls_are_distinct_from_comments_and_source_exclusions(self):
+        import integration_gate as gate
+        import stack
+        root = Path(__file__).resolve().parents[1]
+        lib = Path("templates/review/lib")
+        standalone = gate.audited_commands(root)
+        stop, hook = (str(lib / name) for name in ("stop.sh", "standstill.sh"))
+        self.assertTrue({stop, hook} <= standalone)
+        for script, reader in ((stop, str(lib / "task-run.sh")), (hook, "tools/stack.py")):
+            readers = set()
+            tests = set(stack.command_checks(root, root / script, readers, standalone=standalone))
+            self.assertNotIn(reader, readers)
+            if script == stop:
+                self.assertIn("tools/acts.sh", readers)
+            else:
+                self.assertIn("tools/test_selftest_inputs.py", tests)
+        with tempfile.TemporaryDirectory() as folder:
+            copy = Path(folder) / "project"
+            shutil.copytree(root, copy, symlinks=True, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            with (copy / lib / "task-run.sh").open("a") as out:
+                out.write('\n"$LIB_DIR/stop.sh"\n')
+            self.assertNotIn(stop, gate.command_inputs(copy))
+            readers = set()
+            list(stack.command_checks(copy, copy / stop, readers, standalone=standalone))
+            self.assertIn(str(lib / "task-run.sh"), readers)
+
+    def test_diagnostics_and_real_command_reads_are_distinct(self):
+        import integration_gate as gate
+        import stack
+        root = Path(__file__).resolve().parents[1]
+        commands = gate.audited_commands(root)
+        lib = Path("templates/review/lib")
+        timing, batch = (str(lib / name) for name in ("times.sh", "batch.sh"))
+        self.assertTrue({timing, batch} <= commands)
+        readers = set()
+        tests = set(stack.command_checks(root, root / timing, readers, standalone=commands))
+        self.assertIn("tools/test-flaky-owner.sh", tests)
+        self.assertNotIn(batch, readers)
+        self.assertNotIn(str(lib / "autotests.sh"), readers)
+        for line in ('echo "$(bash target.sh)" >&2', 'echo "`target.sh`" >&2', 'bash target.sh'):
+            self.assertIn("target.sh", gate.executable_lines(line))
+
+    def test_permissions_are_not_hooks_or_dynamic_loaders(self):
+        import integration_gate as gate
+        source = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "copy"
+            shutil.copytree(source, root, symlinks=True, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            commands = gate.audited_commands(root)
+            name = "templates/review/lib/device.sh"
+            self.assertIn(name, commands)
+            self.assertNotIn("templates/review/lib/review.sh", commands)
+            self.assertNotIn("templates/review/lib/publish.sh", commands)
+            settings = root / "templates/review/project/settings.example.json"
+            contents = settings.read_bytes()
+            settings.write_text(json.dumps({"hooks": {"command": name}}))
+            self.assertNotIn(name, gate.command_inputs(root))
+            settings.write_bytes(contents)
+            reader = root / "templates/review/lib/permissions.py"
+            with reader.open("a") as out:
+                out.write('\nsubprocess.run(["bash", "device.sh"])\n')
+            self.assertNotIn(name, gate.command_inputs(root))
+            self.assertIsNone(gate.audited_commands(root))
+
+    def test_shell_unit_audit_is_invalid_after_a_reader_edit(self):
+        import stack
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lib = root / "templates/review/lib"
+            lib.mkdir(parents=True)
+            reader = lib / "device.sh"
+            shutil.copyfile(Path(__file__).resolve().parents[1] /
+                            "templates/review/lib/device.sh", reader)
+            tools = root / "tools"
+            tools.mkdir()
+            test = tools / "test_observer.py"
+            test.write_text('name = "device.sh"\n')
+            module = tools / "test_independent.py"
+            module.write_text("answer = 42\n")
+            def selected():
+                return "tools/test_observer.py" in stack.command_checks(root, module)
+            self.assertFalse(selected())
+            with reader.open("a") as out:
+                out.write('python3 "$unit"\n')
+            self.assertTrue(selected())
+
+    def test_unrelated_unit_does_not_schedule_the_entire_checker(self):
+        import stack
+        root = Path(__file__).resolve().parents[1]
+        candidate = root / "tools/test_independent_example.py"
+        checks = set(stack.command_checks(root, candidate))
+        self.assertNotIn("tools/test_integration_gate.py", checks)
+        self.assertNotIn("tools/test_check_reach.py", checks)
+        self.assertNotIn("tools/test-transfer-current.sh", checks)
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp)
+            (copy / "tools").mkdir()
+            script = copy / "tools/test-transfer-current.sh"
+            shutil.copyfile(root / "tools/test-transfer-current.sh", script)
+            module = copy / "tools" / candidate.name
+            module.write_text("answer = 42\n")
+            self.assertNotIn("tools/test-transfer-current.sh", stack.command_checks(copy, module))
+            with script.open("a") as out:
+                out.write('python3 "$unit"\n')
+            self.assertIn("tools/test-transfer-current.sh", stack.command_checks(copy, module))
+        # A known input continues to select its actual reader.
+        source = root / "templates/review/lib/session_outputs.py"
+        self.assertIn("tools/test_disk_outputs.py", stack.command_checks(root, source))
+
+    def test_checked_in_reader_inventory_supports_shared_project_checks(self):
+        import integration_gate as gate
+        # A fixture that writes its own inventory cannot detect a stale
+        # checkout after a merge. Use the actual scripts and committed inputs.
+        root = Path(__file__).resolve().parents[1]
+        self.assertIsNotNone(gate.audited_commands(root),
+                             "Review reader changes with tools/preflight.py --review-inputs")
+
+    def test_suite_body_changes_keep_reader_audit_but_not_test_results(self):
+        import integration_gate as gate
+        import runpy
+        snapshot = runpy.run_path(str(Path(__file__).with_name("whole-way.py")))["snapshot_key"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "base"
+            lib = root / "templates/review/lib"
+            lib.mkdir(parents=True)
+            (root / "tools").mkdir()
+            launcher = "#!/bin/bash\nwait \"$worker\"\nexit 0\n\n# suite: fixtures\n"
+            suite = lib / "selftest.sh"
+            suite.write_text(launcher + "echo first\n")
+            commands = ["tools/report.py"]
+            (root / commands[0]).write_text("print(1)\n")
+            manifest = dict(readers=gate.scenario_signature(root, commands), standalone=commands)
+            (root / "tools/project-inputs.json").write_text(json.dumps(manifest))
+            after = Path(tmp) / "after"
+            shutil.copytree(root, after)
+            updated = after / suite.relative_to(root)
+            updated.write_text(launcher + "echo second\n")
+            self.assertEqual(gate.audited_commands(after), set(commands))
+            self.assertFalse(gate.same_project_readers(root, after, snapshot))
+            for changed in ("echo changed\n" + launcher, "echo no_boundary\n"):
+                updated.write_text(changed)
+                self.assertIsNone(gate.audited_commands(after))
+
+    def test_review_is_bound_to_the_actual_reader_edits(self):
+        import preflight
+        import integration_gate as gate
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("tools", "templates/review/lib", ".githooks"):
+                (root / name).mkdir(parents=True)
+            (root / "update.sh").write_text(". templates/review/lib/common.sh")
+            reader = root / "templates/review/lib/common.sh"
+            reader.write_text("echo $PWD")
+            manifest = root / "tools/project-inputs.json"
+            original = dict(fixed_paths={}, readers="old", independent_data="old")
+            manifest.write_text(json.dumps(original))
+            first = preflight.review_inputs(root)
+            self.assertEqual(json.loads(manifest.read_text()), original)
+            reader.write_text("echo $HOME")
+            with self.assertRaises(ValueError):
+                preflight.review_inputs(root, first)
+            self.assertEqual(json.loads(manifest.read_text()), original)
+            current = preflight.review_inputs(root)
+            for mode in (0o644, 0o640, 0o600):
+                manifest.chmod(mode)
+                preflight.review_inputs(root, current)
+                self.assertEqual(manifest.stat().st_mode & 0o777, mode)
+            self.assertIsNotNone(gate.audited_commands(root))
+            reader.write_text("cat tools/test_*.py")
+            self.assertIsNone(gate.audited_commands(root))
+            reader.unlink()
+            reader.symlink_to(root / "update.sh")
+            with self.assertRaises(ValueError):
+                preflight.review_inputs(root)
+
+    def test_unknown_reader_or_workflow_cannot_hide_a_later_module(self):
+        import integration_gate as gate
+        module = {"tools/test_a.py"}
+        step = module, module
+        for other in [({"guides/example.md"}, {"integration data"}),
+                      ({"README.md"}, {"unaudited reader"}),
+                      ({"templates/review/lib/example.sh"}, {"project"})]:
+            for ordered in ([other, step], [step, other]):
+                with self.subTest(ordered=ordered):
+                    self.assertEqual(list(gate.integration_batches(ordered)),
+                                     [range(1), range(1, 2)])
+
+    def test_audited_project_excludes_only_new_regular_unit_modules(self):
+        import integration_gate as gate
+        import runpy
+        key = runpy.run_path(str(Path(__file__).with_name("whole-way.py")))["snapshot_key"]
+        with tempfile.TemporaryDirectory() as tmp:
+            base, tip = Path(tmp, "base"), Path(tmp, "tip")
+            for folder in ("tools", "templates", ".githooks"):
+                (base / folder).mkdir(parents=True)
+            (base / "update.sh").write_text("exit 0")
+            (base / "tools/example.py").write_text("pass")
+            (base / "tools/whole-way.py").write_text("pass")
+            spec = dict(standalone=["tools/example.py"],
+                        readers=gate.scenario_signature(base, {"tools/example.py"}))
+            (base / "tools/project-inputs.json").write_text(json.dumps(spec))
+            shutil.copytree(base, tip)
+            for name in ("test_a.py", "test_b.py"):
+                (tip / "tools" / name).write_text("import unittest")
+            same = gate.same_project_readers
+            self.assertTrue(same(base, tip, key))
+            (base / "tools/test_a.py").write_text("import unittest; value = 2")
+            self.assertTrue(same(base, tip, key))
+            (base / "README.md").write_text("before")
+            (tip / "README.md").write_text("after")
+            self.assertTrue(same(base, tip, key))
+            path = tip / "tools/test_b.py"
+            path.chmod(0o755)
+            self.assertFalse(same(base, tip, key))
+            path.unlink()
+            path.symlink_to("example.py")
+            self.assertFalse(same(base, tip, key))
+            path.unlink()
+            (tip / "tools/whole-way.py").write_text("import test_a")
+            self.assertFalse(same(base, tip, key))
+
+    def test_dynamic_loader_change_invalidates_command_audit(self):
+        import integration_gate as gate
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tools").mkdir()
+            (root / "templates").mkdir()
+            (root / ".githooks").mkdir()
+            (root / "update.sh").write_text("exit 0")
+            command = "tools/example.py"
+            (root / command).write_text("def run(): pass")
+            reader = root / "tools/whole-way.py"
+            reader.write_text("pass")
+            manifest = root / "tools/project-inputs.json"
+            manifest.write_text(json.dumps(dict(standalone=[command],
+                readers=gate.scenario_signature(root, {command}))))
+            self.assertEqual(gate.standalone_commands(root), {command})
+            (root / command).write_text("def main(): pass")
+            self.assertEqual(gate.standalone_commands(root), {command})
+            unit = root / "tools/test_independent.py"
+            unit.write_text("import decimal")
+            self.assertEqual(gate.standalone_commands(root), {command})
+            unit.write_text("import fractions")
+            self.assertEqual(gate.standalone_commands(root), {command})
+            unit.unlink()
+            unit.symlink_to(reader)
+            self.assertFalse(gate.standalone_commands(root))
+            unit.unlink()
+            reader.write_text("for tool in lib.glob('*.py'): load(tool).run()")
+            self.assertFalse(gate.standalone_commands(root))
+
+    def test_command_changes_keep_their_own_transition(self):
+        import integration_gate as gate
+        commands = ["tools/a.py", "tools/b.py"]
+        steps = [({key}, {key}) for key in commands]
+        self.assertEqual(list(gate.integration_batches(steps)), [range(1), range(1, 2)])
+        self.assertEqual(list(gate.integration_batches(steps, [{key} for key in commands])), [range(2)])
+
+    def test_second_edit_to_same_helper_keeps_both_checks(self):
+        import integration_gate as gate
+        files = {"tools/a.py"}
+        self.assertEqual(list(gate.integration_batches([(files, files)] * 2, [files, files])),
+                         [range(1), range(1, 2)])

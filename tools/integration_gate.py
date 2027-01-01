@@ -1541,19 +1541,21 @@ def command_inputs(root, *, dependencies=None, reviewed=None):
         todo.extend(p.relative_to(root).as_posix() for p in (root / folder).rglob("*")
                     if p.is_file() and p.suffix != ".md")
     todo.append("update.sh")
+    # Only the executing checker can classify a mention as non-executable.
+    # A changed reader cannot carry over the old classification.
+    try:
+        audit = json.loads(Path(__file__).with_name("project-inputs.json").read_text())
+    except (OSError, ValueError):
+        audit = {}
     if reviewed is None:
-        # Only the offline inventory proposal supplies pending hashes.
-        # Verification always uses the executing checker's audit.
-        try:
-            audit = json.loads(Path(__file__).with_name("project-inputs.json").read_text())
-            reviewed = audit.get("fixed_paths", {})
-        except (OSError, ValueError):
-            reviewed = {}
+        reviewed = audit.get("fixed_paths", {})
     while todo:
         key = todo.pop()
         data = (root / key).read_bytes()
         source = data.decode()
         audited = reviewed.get(key) == hashlib.sha256(data).hexdigest()
+        excluded = (audit.get("non_inputs", {}).get(key, {}) if audited and
+                    audit.get("fixed_paths", {}).get(key) == reviewed.get(key) else {})
         # An appended note cannot change which modules the audited driver
         # loads. Keep scanning the full source for explicit file references.
         if key == "tools/whole-way.py" and not audited:
@@ -1582,7 +1584,7 @@ def command_inputs(root, *, dependencies=None, reviewed=None):
         if audited and key in {"templates/review/lib/common.sh", "templates/review/lib/autotests.sh"}:
             source = executable_lines(source)
         for name, child in names.items():
-            if child in active:
+            if child in active or child in excluded:
                 continue
             imported = imports is None or (Path(name).stem in imports and not (
                 literal_shell and name.endswith(".sh")))
@@ -1702,7 +1704,7 @@ def audited_commands(root, *, reviewed=None):
             return None
         spec = json.loads(manifest.read_text())
         commands = (set(spec["standalone"]) if "standalone" in spec else command_inputs(root, reviewed=reviewed))
-        signature = scenario_signature(root, commands)
+        signature = scenario_signature(root, commands, reviewed=reviewed)
         if signature and signature == spec["readers"]:
             return commands
         print("Integration readers changed. Recheck command dependencies before sharing.", file=sys.stderr)

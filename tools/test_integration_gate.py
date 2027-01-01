@@ -368,7 +368,7 @@ class RetryScope(unittest.TestCase):
                                  folder / "key.partial/retries")
 
 
-class Integration(unittest.TestCase):
+class IntegrationFixture(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -537,6 +537,136 @@ esac
         self.git("checkout", "-q", "main")
         return heads
 
+    def integration_heads(self, count, *, bad=None, checker=None, repeat=None, documents=(), remove_case=False, no_commands=False):
+        tools = self.repo / "tools"
+        for name in ("integration_gate.py", "selftest_context.py", "faults.py", "check_workers.py"):
+            shutil.copy2(Path(__file__).with_name(name), tools)
+        source = Path(__file__).resolve().parents[1]
+        for folder in ("templates/review/lib", "tools/stand-ins"):
+            for path in (source / folder).rglob("*"):
+                target = self.repo / path.relative_to(source)
+                if path.is_file() and path.suffix != ".md" and not target.exists() and "__pycache__" not in path.parts:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(path, target)
+        (self.repo / "AGENTS.md").write_text(
+            "`permissions.py --install`\n`publish.sh --check`\n`number.sh task`\n")
+        for name in ("update.sh", "VERSION"):
+            shutil.copy2(source / name, self.repo / name)
+        # Keep the real scheduler. Only replace the execution of the jobs
+        # it selects, so extra scenarios and mutation batches remain visible.
+        (tools / "whole-way.py").write_text("""
+import os, runpy, sys
+from pathlib import Path
+real = runpy.run_path(REAL_CHECK_PATH)
+if __name__ == "__main__":
+    def record(label, names):
+        with open(os.environ["LOG"], "a") as out:
+            for name in names:
+                print(label, name, file=out)
+    # Count inside the actual worker. Preserve filtering, dispatch, retry
+    # and reuse. Replace only the expensive project and subprocess bodies.
+    import threading
+    local = threading.local()
+    checked = real["checked"]
+    def observe(progress, phase, name, job, passed):
+        def execute():
+            local.name = name
+            return job()
+        return checked(progress, phase, name, execute, passed)
+    def regular(*args):
+        record("scenario", [local.name])
+        return []
+    def candidate(command, names, *args, **kwargs):
+        if len(args) >= 2 and args[1]:
+            record("mutation", [local.name])
+        elif "--only" not in command and "--shell-probe" not in command and "--text-probe" not in command:
+            record("candidate", names)
+        return 0
+    gate = real["gate"]
+    gate.__globals__.update(HERE=str(Path(__file__).parent.resolve()), checked=observe,
+                            World=lambda *a: None, every_file=lambda *a: [], halved=regular,
+                            try_way=regular, run_candidate=candidate,
+                            check_workers=lambda: dict(capacity=lambda: 3,
+                                worker=lambda: open(os.devnull), inherited=lambda: False))
+    report = Path(sys.argv[sys.argv.index("--result")+1]).read_text()
+    record("report", [report])
+    if "OBSERVED_PROMPT" in os.environ:
+        prompt = Path(sys.argv[2], os.environ["OBSERVED_PROMPT"])
+        if "BROKEN" in prompt.read_text():
+            raise SystemExit("invalid installed prompt")
+    failures = gate(sys.argv[2], report)
+    if failures:
+        raise SystemExit(str(failures))
+    with open(os.environ["LOG"], "a") as out:
+        print("gate", file=out)
+else:
+    globals().update(real)
+    original_prove = prove
+    def prove(root, batch, *args, **kwargs):
+        with open(os.environ["LOG"], "a") as out:
+            for name in batch:
+                print("local", name, file=out)
+        return original_prove(root, batch, *args, **kwargs)
+""".replace("REAL_CHECK_PATH", repr(str(Path(__file__).with_name("whole-way.py").resolve()))))
+        self.env["REAL_CHECK"] = str(Path(__file__).with_name("whole-way.py").resolve())
+        for i in range(count):
+            (tools / f"test_item{i}.py").write_text(
+                "import unittest\n"
+                "from pathlib import Path\n"
+                "class Baseline(unittest.TestCase):\n"
+                "    def test_module_location(self): self.assertEqual(Path(__file__).parent.name, 'tools')\n")
+        suite = self.repo / "templates/review/lib/selftest.sh"
+        if remove_case:
+            suite.write_text("#!/bin/sh\nexit 0\ncheck original\n")
+        for name in documents:
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("# Guide\n")
+        import integration_gate
+        commands = integration_gate.command_inputs(self.repo)
+        readers = integration_gate.scenario_signature(self.repo, commands)
+        # The copied driver consults its own audit when planning a stack.
+        # Keep the fixed file hashes of the scripts copied unchanged.
+        inventory = json.loads(Path(__file__).with_name("project-inputs.json").read_text())
+        fixed = inventory["fixed_paths"]
+        # The local key and issue stand-ins only examine the supplied
+        # input and log. Bind this audit to those two exact replacements.
+        for key in ("tools/scripts-key.sh", "templates/review/lib/standards-issue.sh"):
+            inventory["shell_readers"][key] = hashlib.sha256((self.repo / key).read_bytes()).hexdigest()
+        # The synthetic driver only records calls and reads its external report.
+        # Its data audit must stay bound to this exact driver after later edits.
+        fixed["tools/whole-way.py"] = hashlib.sha256((tools / "whole-way.py").read_bytes()).hexdigest()
+        (tools / "project-inputs.json").write_text(json.dumps(dict(
+            readers=readers, independent_data=readers, fixed_paths=fixed,
+            shell_readers=inventory["shell_readers"], non_inputs=inventory["non_inputs"],
+            library_reads=inventory["library_reads"])))
+        if no_commands:
+            readers = integration_gate.scenario_signature(self.repo, set())
+            (tools / "project-inputs.json").write_text(json.dumps(dict(readers=readers, independent_data=readers, standalone=[], fixed_paths=fixed)))
+        self.commit("checker")
+        self.git("checkout", "-qb", "series")
+        heads = []
+        for i in range(count):
+            if i == 0 and remove_case:
+                suite.write_text("#!/bin/sh\nexit 0\n")
+            elif i < len(documents):
+                with (self.repo / documents[i]).open("a") as out:
+                    out.write("Clarify the example.\n")
+            elif checker == i:
+                with (tools / "whole-way.py").open("a") as out:
+                    out.write("# revised checker\n")
+            else:
+                item = i-1 if i == repeat else i
+                with (tools / f"test_item{item}.py").open("a") as out:
+                    out.write(f"class Check{i}(unittest.TestCase):\n")
+                    out.write(f"    def test_feature(self): self.assertTrue({bad != i})\n")
+            self.commit(str(i))
+            heads.append(self.git("rev-parse", "HEAD"))
+        self.git("checkout", "-q", "main")
+        return heads
+
+
+class Integration(IntegrationFixture):
     def test_optional_successor_cannot_hold_the_requested_path(self):
         (self.repo / "tools/preflight.py").write_text(
             "def early(root): return 'reject-this' not in "
@@ -649,133 +779,6 @@ esac
 
     def test_land_across_restored_launcher(self):
         self.land_chain(linked=True, heads=self.changed_launcher_chain())
-
-    def integration_heads(self, count, *, bad=None, checker=None, repeat=None, documents=(), remove_case=False, no_commands=False):
-        tools = self.repo / "tools"
-        for name in ("integration_gate.py", "selftest_context.py", "faults.py", "check_workers.py"):
-            shutil.copy2(Path(__file__).with_name(name), tools)
-        source = Path(__file__).resolve().parents[1]
-        for folder in ("templates/review/lib", "tools/stand-ins"):
-            for path in (source / folder).rglob("*"):
-                target = self.repo / path.relative_to(source)
-                if path.is_file() and path.suffix != ".md" and not target.exists() and "__pycache__" not in path.parts:
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(path, target)
-        (self.repo / "AGENTS.md").write_text(
-            "`permissions.py --install`\n`publish.sh --check`\n`number.sh task`\n")
-        for name in ("update.sh", "VERSION"):
-            shutil.copy2(source / name, self.repo / name)
-        # Keep the real scheduler. Only replace the execution of the jobs
-        # it selects, so extra scenarios and mutation batches remain visible.
-        (tools / "whole-way.py").write_text("""
-import os, runpy, sys
-from pathlib import Path
-real = runpy.run_path(REAL_CHECK_PATH)
-if __name__ == "__main__":
-    def record(label, names):
-        with open(os.environ["LOG"], "a") as out:
-            for name in names:
-                print(label, name, file=out)
-    # Count inside the actual worker. Preserve filtering, dispatch, retry
-    # and reuse. Replace only the expensive project and subprocess bodies.
-    import threading
-    local = threading.local()
-    checked = real["checked"]
-    def observe(progress, phase, name, job, passed):
-        def execute():
-            local.name = name
-            return job()
-        return checked(progress, phase, name, execute, passed)
-    def regular(*args):
-        record("scenario", [local.name])
-        return []
-    def candidate(command, names, *args, **kwargs):
-        if len(args) >= 2 and args[1]:
-            record("mutation", [local.name])
-        elif "--only" not in command and "--shell-probe" not in command and "--text-probe" not in command:
-            record("candidate", names)
-        return 0
-    gate = real["gate"]
-    gate.__globals__.update(HERE=str(Path(__file__).parent.resolve()), checked=observe,
-                            World=lambda *a: None, every_file=lambda *a: [], halved=regular,
-                            try_way=regular, run_candidate=candidate,
-                            check_workers=lambda: dict(capacity=lambda: 3,
-                                worker=lambda: open(os.devnull), inherited=lambda: False))
-    report = Path(sys.argv[sys.argv.index("--result")+1]).read_text()
-    record("report", [report])
-    if "OBSERVED_PROMPT" in os.environ:
-        prompt = Path(sys.argv[2], os.environ["OBSERVED_PROMPT"])
-        if "BROKEN" in prompt.read_text():
-            raise SystemExit("invalid installed prompt")
-    failures = gate(sys.argv[2], report)
-    if failures:
-        raise SystemExit(str(failures))
-    with open(os.environ["LOG"], "a") as out:
-        print("gate", file=out)
-else:
-    globals().update(real)
-    original_prove = prove
-    def prove(root, batch, *args, **kwargs):
-        with open(os.environ["LOG"], "a") as out:
-            for name in batch:
-                print("local", name, file=out)
-        return original_prove(root, batch, *args, **kwargs)
-""".replace("REAL_CHECK_PATH", repr(str(Path(__file__).with_name("whole-way.py").resolve()))))
-        self.env["REAL_CHECK"] = str(Path(__file__).with_name("whole-way.py").resolve())
-        for i in range(count):
-            (tools / f"test_item{i}.py").write_text(
-                "import unittest\n"
-                "from pathlib import Path\n"
-                "class Baseline(unittest.TestCase):\n"
-                "    def test_module_location(self): self.assertEqual(Path(__file__).parent.name, 'tools')\n")
-        suite = self.repo / "templates/review/lib/selftest.sh"
-        if remove_case:
-            suite.write_text("#!/bin/sh\nexit 0\ncheck original\n")
-        for name in documents:
-            path = self.repo / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("# Guide\n")
-        import integration_gate
-        commands = integration_gate.command_inputs(self.repo)
-        readers = integration_gate.scenario_signature(self.repo, commands)
-        # The copied driver consults its own audit when planning a stack.
-        # Keep the fixed file hashes of the scripts copied unchanged.
-        inventory = json.loads(Path(__file__).with_name("project-inputs.json").read_text())
-        fixed = inventory["fixed_paths"]
-        # The local key and issue stand-ins only examine the supplied
-        # input and log. Bind this audit to those two exact replacements.
-        for key in ("tools/scripts-key.sh", "templates/review/lib/standards-issue.sh"):
-            inventory["shell_readers"][key] = hashlib.sha256((self.repo / key).read_bytes()).hexdigest()
-        # The synthetic driver only records calls and reads its external report.
-        # Its data audit must stay bound to this exact driver after later edits.
-        fixed["tools/whole-way.py"] = hashlib.sha256((tools / "whole-way.py").read_bytes()).hexdigest()
-        (tools / "project-inputs.json").write_text(json.dumps(dict(
-            readers=readers, independent_data=readers, fixed_paths=fixed,
-            shell_readers=inventory["shell_readers"])))
-        if no_commands:
-            readers = integration_gate.scenario_signature(self.repo, set())
-            (tools / "project-inputs.json").write_text(json.dumps(dict(readers=readers, independent_data=readers, standalone=[], fixed_paths=fixed)))
-        self.commit("checker")
-        self.git("checkout", "-qb", "series")
-        heads = []
-        for i in range(count):
-            if i == 0 and remove_case:
-                suite.write_text("#!/bin/sh\nexit 0\n")
-            elif i < len(documents):
-                with (self.repo / documents[i]).open("a") as out:
-                    out.write("Clarify the example.\n")
-            elif checker == i:
-                with (tools / "whole-way.py").open("a") as out:
-                    out.write("# revised checker\n")
-            else:
-                item = i-1 if i == repeat else i
-                with (tools / f"test_item{item}.py").open("a") as out:
-                    out.write(f"class Check{i}(unittest.TestCase):\n")
-                    out.write(f"    def test_feature(self): self.assertTrue({bad != i})\n")
-            self.commit(str(i))
-            heads.append(self.git("rev-parse", "HEAD"))
-        self.git("checkout", "-q", "main")
-        return heads
 
     def test_shared_gate_through_merge_command(self):
         self.land_chain(True, self.integration_heads(9))
@@ -2218,6 +2221,45 @@ def check_transition(parent, child, report, problems, *args):
             self.assertEqual(stack.integration_ranges(base, heads, [self.result]*3),
                              [range(3)])
 
+    def test_revised_scenario_driver_replans_eight_independent_units(self):
+        self.assert_driver_suffix(8, False)
+
+    def test_revised_scenario_reading_a_unit_keeps_that_step_separate(self):
+        self.assert_driver_suffix(3, True)
+
+    def assert_driver_suffix(self, count, reads_unit):
+        import integration_gate as gate
+        import stack
+        from unittest.mock import patch
+        independent = self.integration_heads(count)
+        base = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-qb", "capacity")
+        driver = self.repo / "tools/whole-way.py"
+        script = driver.read_text().replace("capacity=lambda: 3", "capacity=lambda: 2")
+        if reads_unit:
+            script += '\nif __name__ == "__main__":\n    assert Path(sys.argv[2], "tools/test_item0.py").read_text()\n'
+        driver.write_text(script)
+        manifest = self.repo / "tools/project-inputs.json"
+        spec = json.loads(manifest.read_text())
+        fixed = spec["fixed_paths"]
+        fixed["tools/whole-way.py"] = hashlib.sha256(driver.read_bytes()).hexdigest()
+        commands = gate.command_inputs(self.repo, reviewed=fixed)
+        signature = gate.scenario_signature(self.repo, commands, reviewed=fixed)
+        spec.update(readers=signature, independent_data=signature)
+        manifest.write_text(json.dumps(spec))
+        self.commit("change worker capacity")
+        heads = [self.git("rev-parse", "HEAD")]
+        for step in independent:
+            self.git("cherry-pick", step)
+            heads.append(self.git("rev-parse", "HEAD"))
+        self.git("checkout", "-q", "--detach", base)
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
+            plan = stack.integration_ranges(base, heads, [self.result] * len(heads))
+        if reads_unit:
+            self.assertEqual(plan[:2], [range(1), range(1, 2)])
+        else:
+            self.assertEqual(plan, [range(1), range(1, count + 1)])
+
     def test_comment_only_checker_keeps_independent_suffix(self):
         import stack
         from unittest.mock import patch
@@ -2323,36 +2365,6 @@ def check_transition(parent, child, report, problems, *args):
                     self.assertEqual(sum("tools/test_docs.py" in call.args[1]
                                          for call in local.call_args_list), 2)
                 self.assertEqual(batches, expected)
-
-    def test_permission_names_do_not_join_unrelated_shell_commands(self):
-        import integration_gate as gate
-        import stack
-        from unittest.mock import patch
-        self.integration_heads(2)
-        lib = self.repo / "templates/review/lib"
-        commands = [lib / name for name in ("setup-check.sh", "device.sh", "batch.sh", "times.sh")]
-        header = '#!/bin/bash\n. "$LIB_DIR/common.sh"\nnames_next_step\n'
-        issue = lib / "standards-issue.sh"
-        issue.write_text(header + issue.read_text())
-        for path in commands:
-            path.write_text(header + "echo old\n")
-        manifest = self.repo / "tools/project-inputs.json"
-        spec = json.loads(manifest.read_text())
-        readers = gate.command_inputs(self.repo)
-        self.assertTrue(all(path.relative_to(self.repo).as_posix() in readers for path in commands))
-        spec["readers"] = gate.scenario_signature(self.repo, readers)
-        manifest.write_text(json.dumps(spec))
-        self.commit("separate entry points")
-        base = self.git("rev-parse", "HEAD")
-        self.git("checkout", "-qb", "entries")
-        heads = []
-        for path in commands:
-            path.write_text(header + "echo revised\n")
-            self.commit(path.name)
-            heads.append(self.git("rev-parse", "HEAD"))
-        self.git("checkout", "-q", "--detach", base)
-        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
-            self.assertEqual(stack.integration_ranges(base, heads, [self.result]*4), [range(4)])
 
     def test_shell_command_dependencies_are_seen_in_either_order(self):
         import stack
@@ -3700,243 +3712,3 @@ esac
 
 if __name__ == "__main__":
     unittest.main()
-
-
-class CommandInputs(unittest.TestCase):
-    def test_diagnostics_and_real_command_reads_are_distinct(self):
-        import integration_gate as gate
-        import stack
-        root = Path(__file__).resolve().parents[1]
-        commands = gate.audited_commands(root)
-        lib = Path("templates/review/lib")
-        timing, batch = (str(lib / name) for name in ("times.sh", "batch.sh"))
-        self.assertTrue({timing, batch} <= commands)
-        readers = set()
-        tests = set(stack.command_checks(root, root / timing, readers, standalone=commands))
-        self.assertIn("tools/test-flaky-owner.sh", tests)
-        self.assertNotIn(batch, readers)
-        self.assertNotIn(str(lib / "autotests.sh"), readers)
-        for line in ('echo "$(bash target.sh)" >&2', 'echo "`target.sh`" >&2', 'bash target.sh'):
-            self.assertIn("target.sh", gate.executable_lines(line))
-
-    def test_permissions_are_not_hooks_or_dynamic_loaders(self):
-        import integration_gate as gate
-        source = Path(__file__).resolve().parents[1]
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "copy"
-            shutil.copytree(source, root, symlinks=True, ignore=shutil.ignore_patterns(".git", "__pycache__"))
-            commands = gate.audited_commands(root)
-            name = "templates/review/lib/device.sh"
-            self.assertIn(name, commands)
-            self.assertNotIn("templates/review/lib/review.sh", commands)
-            self.assertNotIn("templates/review/lib/publish.sh", commands)
-            settings = root / "templates/review/project/settings.example.json"
-            contents = settings.read_bytes()
-            settings.write_text(json.dumps({"hooks": {"command": name}}))
-            self.assertNotIn(name, gate.command_inputs(root))
-            settings.write_bytes(contents)
-            reader = root / "templates/review/lib/permissions.py"
-            with reader.open("a") as out:
-                out.write('\nsubprocess.run(["bash", "device.sh"])\n')
-            self.assertNotIn(name, gate.command_inputs(root))
-            self.assertIsNone(gate.audited_commands(root))
-
-    def test_shell_unit_audit_is_invalid_after_a_reader_edit(self):
-        import stack
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            lib = root / "templates/review/lib"
-            lib.mkdir(parents=True)
-            reader = lib / "device.sh"
-            shutil.copyfile(Path(__file__).resolve().parents[1] /
-                            "templates/review/lib/device.sh", reader)
-            tools = root / "tools"
-            tools.mkdir()
-            test = tools / "test_observer.py"
-            test.write_text('name = "device.sh"\n')
-            module = tools / "test_independent.py"
-            module.write_text("answer = 42\n")
-            def selected():
-                return "tools/test_observer.py" in stack.command_checks(root, module)
-            self.assertFalse(selected())
-            with reader.open("a") as out:
-                out.write('python3 "$unit"\n')
-            self.assertTrue(selected())
-
-    def test_unrelated_unit_does_not_schedule_the_entire_checker(self):
-        import stack
-        root = Path(__file__).resolve().parents[1]
-        candidate = root / "tools/test_independent_example.py"
-        checks = set(stack.command_checks(root, candidate))
-        self.assertNotIn("tools/test_integration_gate.py", checks)
-        self.assertNotIn("tools/test_check_reach.py", checks)
-        self.assertNotIn("tools/test-transfer-current.sh", checks)
-        with tempfile.TemporaryDirectory() as tmp:
-            copy = Path(tmp)
-            (copy / "tools").mkdir()
-            script = copy / "tools/test-transfer-current.sh"
-            shutil.copyfile(root / "tools/test-transfer-current.sh", script)
-            module = copy / "tools" / candidate.name
-            module.write_text("answer = 42\n")
-            self.assertNotIn("tools/test-transfer-current.sh", stack.command_checks(copy, module))
-            with script.open("a") as out:
-                out.write('python3 "$unit"\n')
-            self.assertIn("tools/test-transfer-current.sh", stack.command_checks(copy, module))
-        # A known input continues to select its actual reader.
-        source = root / "templates/review/lib/session_outputs.py"
-        self.assertIn("tools/test_disk_outputs.py", stack.command_checks(root, source))
-
-    def test_checked_in_reader_inventory_supports_shared_project_checks(self):
-        import integration_gate as gate
-        # A fixture that writes its own inventory cannot detect a stale
-        # checkout after a merge. Use the actual scripts and committed inputs.
-        root = Path(__file__).resolve().parents[1]
-        self.assertIsNotNone(gate.audited_commands(root),
-                             "Review reader changes with tools/preflight.py --review-inputs")
-
-    def test_suite_body_changes_keep_reader_audit_but_not_test_results(self):
-        import integration_gate as gate
-        import runpy
-        snapshot = runpy.run_path(str(Path(__file__).with_name("whole-way.py")))["snapshot_key"]
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "base"
-            lib = root / "templates/review/lib"
-            lib.mkdir(parents=True)
-            (root / "tools").mkdir()
-            launcher = "#!/bin/bash\nwait \"$worker\"\nexit 0\n\n# suite: fixtures\n"
-            suite = lib / "selftest.sh"
-            suite.write_text(launcher + "echo first\n")
-            commands = ["tools/report.py"]
-            (root / commands[0]).write_text("print(1)\n")
-            manifest = dict(readers=gate.scenario_signature(root, commands), standalone=commands)
-            (root / "tools/project-inputs.json").write_text(json.dumps(manifest))
-            after = Path(tmp) / "after"
-            shutil.copytree(root, after)
-            updated = after / suite.relative_to(root)
-            updated.write_text(launcher + "echo second\n")
-            self.assertEqual(gate.audited_commands(after), set(commands))
-            self.assertFalse(gate.same_project_readers(root, after, snapshot))
-            for changed in ("echo changed\n" + launcher, "echo no_boundary\n"):
-                updated.write_text(changed)
-                self.assertIsNone(gate.audited_commands(after))
-
-    def test_review_is_bound_to_the_actual_reader_edits(self):
-        import preflight
-        import integration_gate as gate
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            for name in ("tools", "templates/review/lib", ".githooks"):
-                (root / name).mkdir(parents=True)
-            (root / "update.sh").write_text(". templates/review/lib/common.sh")
-            reader = root / "templates/review/lib/common.sh"
-            reader.write_text("echo $PWD")
-            manifest = root / "tools/project-inputs.json"
-            original = dict(fixed_paths={}, readers="old", independent_data="old")
-            manifest.write_text(json.dumps(original))
-            first = preflight.review_inputs(root)
-            self.assertEqual(json.loads(manifest.read_text()), original)
-            reader.write_text("echo $HOME")
-            with self.assertRaises(ValueError):
-                preflight.review_inputs(root, first)
-            self.assertEqual(json.loads(manifest.read_text()), original)
-            current = preflight.review_inputs(root)
-            for mode in (0o644, 0o640, 0o600):
-                manifest.chmod(mode)
-                preflight.review_inputs(root, current)
-                self.assertEqual(manifest.stat().st_mode & 0o777, mode)
-            self.assertIsNotNone(gate.audited_commands(root))
-            reader.write_text("cat tools/test_*.py")
-            self.assertIsNone(gate.audited_commands(root))
-            reader.unlink()
-            reader.symlink_to(root / "update.sh")
-            with self.assertRaises(ValueError):
-                preflight.review_inputs(root)
-
-    def test_unknown_reader_or_workflow_cannot_hide_a_later_module(self):
-        import integration_gate as gate
-        module = {"tools/test_a.py"}
-        step = module, module
-        for other in [({"guides/example.md"}, {"integration data"}),
-                      ({"README.md"}, {"unaudited reader"}),
-                      ({"templates/review/lib/example.sh"}, {"project"})]:
-            for ordered in ([other, step], [step, other]):
-                with self.subTest(ordered=ordered):
-                    self.assertEqual(list(gate.integration_batches(ordered)),
-                                     [range(1), range(1, 2)])
-
-    def test_audited_project_excludes_only_new_regular_unit_modules(self):
-        import integration_gate as gate
-        import runpy
-        key = runpy.run_path(str(Path(__file__).with_name("whole-way.py")))["snapshot_key"]
-        with tempfile.TemporaryDirectory() as tmp:
-            base, tip = Path(tmp, "base"), Path(tmp, "tip")
-            for folder in ("tools", "templates", ".githooks"):
-                (base / folder).mkdir(parents=True)
-            (base / "update.sh").write_text("exit 0")
-            (base / "tools/example.py").write_text("pass")
-            (base / "tools/whole-way.py").write_text("pass")
-            spec = dict(standalone=["tools/example.py"],
-                        readers=gate.scenario_signature(base, {"tools/example.py"}))
-            (base / "tools/project-inputs.json").write_text(json.dumps(spec))
-            shutil.copytree(base, tip)
-            for name in ("test_a.py", "test_b.py"):
-                (tip / "tools" / name).write_text("import unittest")
-            same = gate.same_project_readers
-            self.assertTrue(same(base, tip, key))
-            (base / "tools/test_a.py").write_text("import unittest; value = 2")
-            self.assertTrue(same(base, tip, key))
-            (base / "README.md").write_text("before")
-            (tip / "README.md").write_text("after")
-            self.assertTrue(same(base, tip, key))
-            path = tip / "tools/test_b.py"
-            path.chmod(0o755)
-            self.assertFalse(same(base, tip, key))
-            path.unlink()
-            path.symlink_to("example.py")
-            self.assertFalse(same(base, tip, key))
-            path.unlink()
-            (tip / "tools/whole-way.py").write_text("import test_a")
-            self.assertFalse(same(base, tip, key))
-
-    def test_dynamic_loader_change_invalidates_command_audit(self):
-        import integration_gate as gate
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "tools").mkdir()
-            (root / "templates").mkdir()
-            (root / ".githooks").mkdir()
-            (root / "update.sh").write_text("exit 0")
-            command = "tools/example.py"
-            (root / command).write_text("def run(): pass")
-            reader = root / "tools/whole-way.py"
-            reader.write_text("pass")
-            manifest = root / "tools/project-inputs.json"
-            manifest.write_text(json.dumps(dict(standalone=[command],
-                readers=gate.scenario_signature(root, {command}))))
-            self.assertEqual(gate.standalone_commands(root), {command})
-            (root / command).write_text("def main(): pass")
-            self.assertEqual(gate.standalone_commands(root), {command})
-            unit = root / "tools/test_independent.py"
-            unit.write_text("import decimal")
-            self.assertEqual(gate.standalone_commands(root), {command})
-            unit.write_text("import fractions")
-            self.assertEqual(gate.standalone_commands(root), {command})
-            unit.unlink()
-            unit.symlink_to(reader)
-            self.assertFalse(gate.standalone_commands(root))
-            unit.unlink()
-            reader.write_text("for tool in lib.glob('*.py'): load(tool).run()")
-            self.assertFalse(gate.standalone_commands(root))
-
-    def test_command_changes_keep_their_own_transition(self):
-        import integration_gate as gate
-        commands = ["tools/a.py", "tools/b.py"]
-        steps = [({key}, {key}) for key in commands]
-        self.assertEqual(list(gate.integration_batches(steps)), [range(1), range(1, 2)])
-        self.assertEqual(list(gate.integration_batches(steps, [{key} for key in commands])), [range(2)])
-
-    def test_second_edit_to_same_helper_keeps_both_checks(self):
-        import integration_gate as gate
-        files = {"tools/a.py"}
-        self.assertEqual(list(gate.integration_batches([(files, files)] * 2, [files, files])),
-                         [range(1), range(1, 2)])

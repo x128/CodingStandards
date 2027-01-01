@@ -699,7 +699,7 @@ def standalone_addition(paths, parent, child, readers):
     return True
 
 
-def refreshed_readers(parent, child, audit, *, transition=False):
+def refreshed_readers(parent, child, audit, *, transition=False, scenario=False):
     """Keep the original policy and command set across a reviewed reader refresh."""
     policies = []
     drivers = []
@@ -713,10 +713,8 @@ def refreshed_readers(parent, child, audit, *, transition=False):
                 return False
             if spec.pop("readers") != spec.pop("independent_data"):
                 return False
-            if transition:
-                # The per-step rule runs on every later PR, even inside a
-                # batch. No change to a shared probe or its callers qualifies.
-                name = "tools/integration_gate.py"
+            if transition or scenario:
+                name = "tools/whole-way.py" if scenario else "tools/integration_gate.py"
                 path = root / name
                 if path.is_symlink() or not path.is_file():
                     return False
@@ -724,6 +722,7 @@ def refreshed_readers(parent, child, audit, *, transition=False):
                 reviewed = dict(spec["fixed_paths"])
                 if spec["fixed_paths"].pop(name) != hashlib.sha256(source).hexdigest():
                     return False
+            if transition:
                 tree = ast.parse(source)
                 # Only discard bodies called on each member. If another
                 # consumer starts using a helper, keep its body in the
@@ -739,15 +738,29 @@ def refreshed_readers(parent, child, audit, *, transition=False):
                     rule.body = []
                 drivers.append(ast.dump(tree))
             # Use the original reader on both inventories. A refreshed
-            # fingerprint is accepted only if both policies, command sets
-            # and all code outside the transition rules match below.
-            commands = audit(root, reviewed=reviewed) if transition else audit(root)
+            # fingerprint still requires identical policies and command sets.
+            commands = audit(root, reviewed=reviewed) if transition or scenario else audit(root)
             if commands is None:
                 return False
             policies.append((spec, commands))
     except (OSError, KeyError, ValueError, TypeError, SyntaxError, AttributeError):
         return False
     return policies[0] == policies[1] and (not transition or drivers[0] == drivers[1])
+
+
+def independent_unit_suffix(base, heads):
+    """Only existing unit modules may cross a changed scenario boundary.
+
+    Check every intermediate tree against its parent. The new driver then
+    selects its own inputs and each affected module still runs locally.
+    """
+    for head in heads:
+        rows = output("git", "diff", "--no-renames", "--name-status", base, head).splitlines()
+        if not rows or not all(re.fullmatch(r"M\ttools/test_[a-zA-Z0-9_]+[.]py", row)
+                               for row in rows):
+            return False
+        base = head
+    return True
 
 
 def changes_gate(name, parent, child, audit=None):
@@ -1119,7 +1132,10 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=()):
                         per_step = (scripts == {"tools/integration_gate.py", "tools/project-inputs.json"}
                                     and audit_reader and refreshed_readers(
                                         parent, child, audit_reader, transition=True))
-                        if not per_step and any(changes_gate(name, parent, child, audit_reader)
+                        replan = (paths == {"tools/whole-way.py", "tools/project-inputs.json"}
+                                  and audit_reader and independent_unit_suffix(head, heads[offset:])
+                                  and refreshed_readers(parent, child, audit_reader, scenario=True))
+                        if not (per_step or replan) and any(changes_gate(name, parent, child, audit_reader)
                                                 for name in scripts if name.startswith("tools/")):
                             separate_remaining = True
                             base, parent = head, child
@@ -1377,13 +1393,6 @@ def literal_filenames(data):
                      if isinstance(node, ast.Constant) and isinstance(node.value, str))
 
 
-LIBRARY_READS = {
-    "common.sh": {"predecessor.py"},
-    "standstill.sh": set(),
-    "predecessor.py": set(),
-}
-
-
 def command_checks(root, command, consumers=None, *, standalone=()):
     """Run existing tests before a later PR can weaken their assertions."""
     tools = root / "tools"
@@ -1398,6 +1407,8 @@ def command_checks(root, command, consumers=None, *, standalone=()):
     except (OSError, ValueError):
         audit = {}
     reviewed = audit.get("fixed_paths", {}) if isinstance(audit, dict) else {}
+    library_reads = audit.get("library_reads", {}) if isinstance(audit, dict) else {}
+    non_inputs = audit.get("non_inputs", {}) if isinstance(audit, dict) else {}
     if not isinstance(reviewed, dict):
         reviewed = {}
     # These exact scripts have no computed reads of the base's standalone
@@ -1432,10 +1443,13 @@ def command_checks(root, command, consumers=None, *, standalone=()):
             # These audited files name callers in help text. Their actual
             # library reads are fixed. Any changed reader loses this shortcut.
             relative = path.relative_to(root).as_posix()
+            if (source.relative_to(root).as_posix() in non_inputs.get(relative, {})
+                    and reviewed.get(relative) == hashlib.sha256(data).hexdigest()):
+                continue
             if (source.suffix in {".sh", ".py"} and path.parent != tools
-                    and path.name in LIBRARY_READS
+                    and path.name in library_reads
                     and reviewed.get(relative) == hashlib.sha256(data).hexdigest()
-                    and source.name not in LIBRARY_READS[path.name]):
+                    and source.name not in library_reads[path.name]):
                 continue
             literal = source.name.encode() in data
             if (literal and relative == "templates/review/lib/autotests.sh"
