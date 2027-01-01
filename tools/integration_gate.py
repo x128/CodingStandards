@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import subprocess
+import shutil
 import tempfile
 
 
@@ -1731,6 +1732,32 @@ def standalone_commands(root):
     return audited_commands(root) or set()
 
 
+def matching_snapshot(snapshot, base, candidate, ignored, added):
+    """Compare every entry except individually verified additions, using the base reader."""
+    expected = snapshot([base], ignore_content=ignored)
+    if not added:
+        return expected == snapshot([candidate], ignore_content=ignored)
+
+    def omit(parent, names):
+        return {name for name in names if name in {".git", "__pycache__"}
+                or (Path(parent, name).relative_to(candidate) in added
+                    and not Path(parent, name).is_symlink() and Path(parent, name).is_file())}
+
+    with tempfile.TemporaryDirectory() as tmp:
+        view = Path(tmp, "candidate")
+        shutil.copytree(candidate, view, symlinks=True, ignore=omit)
+        # A new directory may also contain an unrelated file. Never hide that subtree.
+        for path in sorted(added, key=lambda p: len(p.parts), reverse=True):
+            entry = view / path
+            if entry.is_symlink():
+                return False
+            if entry.is_dir():
+                if any(entry.iterdir()):
+                    return False
+                entry.rmdir()
+        return expected == snapshot([view], ignore_content=ignored)
+
+
 def same_project_readers(base, candidate, snapshot_key):
     """Share only audited commands and independent additions. Shell and text probes
     compare their own inputs independently of this decision."""
@@ -1764,8 +1791,7 @@ def same_project_readers(base, candidate, snapshot_key):
         notes = {Path("README.md")} if all((r / "README.md").is_file() and
                 not (r / "README.md").is_symlink() for r in (base, candidate)) else set()
         notes.update(existing | {Path(name) for name in commands})
-        return snapshot_key([base], ignore_content=notes) == snapshot_key(
-            [candidate], added=added, ignore_content=notes)
+        return matching_snapshot(snapshot_key, base, candidate, notes, added)
     ignored = {Path(key) for key in commands}
     return snapshot_key([base], ignore_content=ignored) == snapshot_key(
         [candidate], ignore_content=ignored)

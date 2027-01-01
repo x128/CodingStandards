@@ -897,7 +897,7 @@ esac
         (tip / "tools/whole-way.py").write_text("import send")
         self.assertFalse(same(self.repo, tip, key))
 
-    def command_chain(self, settings=()):
+    def command_chain(self, settings=(), *, count=9):
         import integration_gate
         self.integration_heads(2)
         lib = self.repo / "templates/review/lib"
@@ -905,7 +905,7 @@ esac
         issue.write_text(f'#!/bin/bash\nLIB_DIR="{lib}"\n. "$LIB_DIR/common.sh"\nnames_next_step\n'
                          + issue.read_text())
         paths = []
-        for number in range(9):
+        for number in range(count):
             if number % 2:
                 path = self.repo / "templates/review/lib" / f"extra{number}.sh"
                 path.write_text('#!/bin/bash\n. "$LIB_DIR/common.sh"\nnames_next_step\nexit 0\n')
@@ -1337,6 +1337,32 @@ esac
         for name, body in (("export_left", "value = 1"), ("export_right", "value = 2"),
                            ("combined_export", "from export_left import value")):
             (lib / (name + ".py")).write_text(body + "\n")
+            self.commit(name)
+            heads.append(self.git("rev-parse", "HEAD"))
+        self.git("checkout", "-q", "--detach", base)
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
+            self.assertEqual(stack.integration_ranges(base, heads, [self.result]*3),
+                             [range(2), range(2, 3)])
+
+    def test_independent_shell_additions_stop_sharing_at_the_first_reader(self):
+        self.check_shell_additions(0o644)
+
+    def test_executable_shell_additions_keep_the_reader_boundary(self):
+        self.check_shell_additions(0o755)
+
+    def check_shell_additions(self, mode):
+        import stack
+        from unittest.mock import patch
+        self.command_chain(count=0)
+        base = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-qb", "more-commands")
+        heads = []
+        common = '. "$LIB_DIR/common.sh"\nnames_next_step\n'
+        for name, body in (("templates/review/lib/alpha-report.sh", common + "echo alpha"),
+                           ("tools/beta-export.sh", "echo beta"),
+                           ("templates/review/lib/combined.sh", common + 'source "$LIB_DIR/alpha-report.sh"')):
+            (self.repo / name).write_text("#!/bin/bash\n" + body + "\n")
+            (self.repo / name).chmod(mode)
             self.commit(name)
             heads.append(self.git("rev-parse", "HEAD"))
         self.git("checkout", "-q", "--detach", base)

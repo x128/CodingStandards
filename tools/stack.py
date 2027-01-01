@@ -678,10 +678,28 @@ def standalone_addition(paths, parent, child, readers):
     try:
         for name in paths:
             target = child / name
-            if (not re.fullmatch(r"(?:tools|templates/review/lib)/[a-zA-Z][a-zA-Z0-9_-]*[.]py", name)
-                    or target.stem in getattr(sys, "stdlib_module_names", ())
+            if (not re.fullmatch(r"(?:tools|templates/review/lib)/[a-zA-Z][a-zA-Z0-9_-]*[.](py|sh)", name)
+                    or target.is_symlink() or not target.is_file() or os.path.lexists(parent / name)):
+                return False
+            if target.suffix == ".sh":
+                # Only independent shell leaves. Unknown expansion, redirection or
+                # another executable can introduce a dependency without a filename.
+                data = target.read_bytes()
+                if (data.startswith(b"#!") or target.stat().st_mode & 0o111) and data.split(b"\n", 1)[0] not in (
+                        b"#!/bin/bash", b"#!/bin/sh", b"#!/usr/bin/env bash"):
+                    return False
+                # A library command must install the shared exit handler. The
+                # parent audit covers common.sh. Do not admit other sources.
+                if name.startswith("templates/review/lib/"):
+                    handler = b'. "$LIB_DIR/common.sh"\nnames_next_step\n'
+                    if data.count(handler) != 1 or not (parent / "templates/review/lib/common.sh").is_file():
+                        return False
+                    data = data.replace(b"\n" + handler, b"\n")
+                if shell_reads_inputs(data):
+                    return False
+                continue
+            if (target.stem in getattr(sys, "stdlib_module_names", ())
                     or target.stem in {"sitecustomize", "usercustomize"}
-                    or target.is_symlink() or not target.is_file() or os.path.lexists(parent / name)
                     or importlib.util.find_spec(target.stem) is not None):
                 return False
             compile(target.read_bytes(), name, "exec")
@@ -1001,6 +1019,9 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=()):
                            if (child / name).is_symlink() or not (child / name).is_file()
                            or (parent / name).is_symlink()
                            or (name not in addition and not (parent / name).is_file())}
+            # Revoking permission to share must not erase the earlier
+            # commands when checking what this step reads.
+            known_commands = eligible
             unknown = (paths - modules - docs - eligible) | unavailable
             # A command often ships with its tests. The base worker assembles
             # the actual programs including their shared setup. Only their
@@ -1083,10 +1104,11 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=()):
             effects = modules | docs | readers | (consumers & eligible)
             # A newly introduced reader did not exist when the provider
             # was checked. Follow its imports back to earlier steps too.
-            prior = eligible & set().union(*(row[0] for row in changes))
+            prior = known_commands & set().union(*(row[0] for row in changes))
             if prior:
+                changed = (paths & known_commands) | (scripts - {SELFTEST})
                 for root in (parent, child):
-                    effects.update(prior_inputs(root, paths & eligible, eligible, prior))
+                    effects.update(prior_inputs(root, changed, known_commands, prior))
             # A test may compare two documents even when their commands
             # never change. Select its existing version before a later edit
             # can repair the first one and conceal the disagreement.
@@ -1147,7 +1169,8 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=()):
                      (parent / p).stat().st_mode != (child / p).stat().st_mode
                      for p in ignored - added):
                 isolate = True
-            elif any((child / p).stat().st_mode & 0o111 for p in added if str(p) not in shell_tests):
+            elif any((child / p).stat().st_mode & 0o111 for p in added
+                     if str(p) not in shell_tests and not (str(p) in addition and p.suffix == ".sh")):
                 isolate = True
             if not scripts and not isolate:
                 snapshot = checks["snapshot_key"]
@@ -1155,8 +1178,12 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=()):
                 # Still visit their contents and compare every unrelated entry.
                 added |= {folder for path in added for folder in path.parents
                           if not (parent / folder).exists() and not (parent / folder).is_symlink()}
-                isolate = snapshot([parent], ignore_content=ignored) != snapshot(
-                    [child], ignore_content=ignored, **({"added": added} if added else {}))
+                if added:
+                    match = compare.get("matching_snapshot")
+                    isolate = not match or not match(snapshot, parent, child, ignored, added)
+                else:
+                    isolate = snapshot([parent], ignore_content=ignored) != snapshot(
+                        [child], ignore_content=ignored)
             if isolate or separate_remaining:
                 # The changed checker owns each subsequent report. Continue
                 # collecting modules here so the local checks below still run
