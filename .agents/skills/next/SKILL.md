@@ -69,13 +69,14 @@ Use scripts in `CodingStandards/templates/review/lib/`.
    remaining part’s status in the plan through handoffs. Before an epic's first task, `/groom` it.
    Screens without an `agreed` look in `requirements/` wait for `/ui-design`. Write
    `.review/current-task.json` with `id`, `title`, `category`, `scope` (allowed code, test and
-   `requirements/` paths) and `exit_criteria`. Before review set `"regression": "after-merge"` and
-   list the changed cases in `affects`. Batch ready tasks. Deliver each promptly. At PR levels, only
-   if the task needs an open task's code, start from that task's published head. Set `predecessor`
-   to an object with its `task` ID, PR `number` and full commit ID `head`. If it advances, integrate
-   the new head, update the pin and recheck. Keep one PR per task. Review against the immediate
-   predecessor. Report a GitHub stack only after confirmation. If registration fails, keep the PRs
-   and retry publication.
+   `requirements/` paths) and `exit_criteria`. Include each external observation the request needs
+   as a separate criterion with its original `text`. Before review set `"regression": "after-merge"`
+   and list the changed cases in `affects`. Batch ready tasks. Deliver each promptly. At PR levels,
+   only if the task needs an open task's code, start from that task's published head. Set
+   `predecessor` to an object with its `task` ID, PR `number` and full commit ID `head`. If it
+   advances, integrate the new head, update the pin and recheck. Keep one PR per task. Review
+   against the immediate predecessor. Report a GitHub stack only after confirmation. If registration
+   fails, keep the PRs and retry publication.
 2. **Work** within scope. Read task requirements and stack checklists first. Ask before widening
    scope. Update requirements and tests with the code. Number each point. Mark choices left open
    `Decided by: agent`. Record affected uses, shared state and visible risks for the batch.
@@ -103,9 +104,18 @@ Use scripts in `CodingStandards/templates/review/lib/`.
    same optional item open, transfer only unavailable environments or unchanged behaviour. Keep the
    verdict and reason. Add `task` and `cause` (`environment` or `unchanged`) to the second item and
    `- QA <full source task id>: <item id>` to the receiving open task.
-8. **Evidence**. Prove each exit criterion by test, `/qa` observation or manual check. Mark done in
-   the tracker. Record findings for later tasks on those tasks. Run `/groom --change` if plan
-   assumptions change. Land records (step 3).
+8. **Evidence**. Give each completed criterion a `verified_by` with the check and what it showed.
+   Run every available check, including an equivalent test. Fix failures and incomplete work. For a
+   current `/qa` item use `regression: <id>` for an owner check or `after the merge: <id>` for a
+   check possible only then. If the work is complete and only an external prerequisite is
+   unavailable, open a follow-up. Replace `verified_by` on that criterion with a `deferred` object.
+   Give it a unique `id`, the missing prerequisite in `reason`, the method and expected observation
+   in `check`, the trigger in `when` and the open follow-up ID in `task`. Require independent review
+   of the deferral at delivery. If the prerequisite returns, perform the check and update the
+   evidence. Keep the pending check visible in the PR and handoff. Land records (step 3). Record
+   delivery after it succeeds (after merge for PRs). Keep the follow-up open until the result is
+   recorded. A closed task alone proves nothing. Record findings on their tasks. Run
+   `/groom --change` if plan assumptions change.
 9. **Merge**: `publish.sh --task-file .review/current-task.json --merge`. It merges once everything
    holds and otherwise names what is missing. With `LANDING=pr` it is `--check`, and the user
    merges. Merge from the bottom into the project base only. After the predecessor merges, integrate
