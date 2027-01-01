@@ -21,10 +21,29 @@ class ProjectCommands(IntegrationFixture):
     def test_new_part_shares_with_an_independent_worker_only(self):
         self.check_worker_batches(add_command=False, new_part=True)
 
-    def check_worker_batches(self, *, add_command, new_part=False):
-        import integration_gate as gate
+    def test_worker_before_a_project_change_keeps_its_own_report(self):
         import stack
         from unittest.mock import patch
+        base, lib, suite, body, names, commands = self.worker_fixture(False)
+        self.git("checkout", "-qb", "test-before-project")
+        body = body.replace("# part: first", '# part: first\nsays "sample" "#" "$LIB_DIR/sample_a.sh"')
+        suite.write_text(body)
+        self.commit("check a standalone command")
+        worker = self.git("rev-parse", "HEAD")
+        report = self.result.with_name("worker")
+        report.write_text("revise review-first — also check the existing command")
+        with (lib / "common.sh").open("a") as out:
+            out.write("\n# project input\n")
+        self.commit("change a project input")
+        heads = [worker, self.git("rev-parse", "HEAD")]
+        self.git("checkout", "-q", "--detach", base)
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
+            self.assertEqual(stack.integration_ranges(base, heads, [report, self.result]), [range(2)])
+            with self.assertRaises(SystemExit):
+                stack.integration_ranges(base, heads, [self.result, report])
+
+    def worker_fixture(self, new_part):
+        import integration_gate as gate
         self.integration_heads(2)
         lib = self.repo / "templates/review/lib"
         shutil.copy2(Path(__file__).with_name("scripts-key.sh"), self.repo / "tools/scripts-key.sh")
@@ -59,6 +78,13 @@ class ProjectCommands(IntegrationFixture):
         manifest.write_text(json.dumps(spec))
         self.commit("separate programs")
         base = self.git("rev-parse", "HEAD")
+        return base, lib, suite, body, names, commands
+
+    def check_worker_batches(self, *, add_command, new_part=False):
+        import integration_gate as gate
+        import stack
+        from unittest.mock import patch
+        base, lib, suite, body, names, commands = self.worker_fixture(new_part)
         self.git("checkout", "-qb", "commands-with-tests")
         heads, reports = [], []
         for name, part in zip(names, ("first", "second", "first")):
@@ -458,6 +484,27 @@ class CommandInputs(unittest.TestCase):
             unit.unlink()
             reader.write_text("for tool in lib.glob('*.py'): load(tool).run()")
             self.assertFalse(gate.standalone_commands(root))
+
+    def test_checked_worker_prefix_can_use_the_next_project_tip(self):
+        import integration_gate as gate
+        suite = "templates/review/lib/selftest.sh"
+        reader = "tools/test_local.py"
+        first = ({suite}, {"worker:first", reader})
+        second = ({suite}, {"worker:second", reader})
+        project = ({"templates/review/lib/land.sh"}, {"project", reader})
+        skills = ({".agents/skills/next/SKILL.md"}, {"integration data", reader})
+        def batches(*changes):
+            local = [paths & {suite} if any(x.startswith("worker:") for x in effects) else set()
+                     for paths, effects in changes]
+            return list(gate.integration_batches(changes, checked_locally=local))
+        self.assertEqual(batches(first, second, project), [range(3)])
+        self.assertEqual(batches(first, skills), [range(2)])
+        self.assertEqual(batches(project, first), [range(1), range(1, 2)])
+        self.assertEqual(batches(first, first, project), [range(1), range(1, 3)])
+        for barrier in (({"templates/review/lib/selftest_groups.py"}, {"project"}),
+                        ({suite}, {"self-test"}), ({"tools/stack.py"}, {"project"}),
+                        ({"README.md"}, set()), ({reader}, {reader})):
+            self.assertEqual(batches(first, barrier), [range(1), range(1, 2)])
 
     def test_command_changes_keep_their_own_transition(self):
         import integration_gate as gate
