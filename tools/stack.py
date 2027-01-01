@@ -1450,6 +1450,7 @@ def command_checks(root, command, consumers=None, *, standalone=()):
     # These exact scripts have no computed reads of the base's standalone
     # commands or unit modules. Literal dependencies are always followed.
     shell_readers = audit.get("shell_readers", {}) if isinstance(audit, dict) else {}
+    documents = audit.get("document_paths", {}) if isinstance(audit, dict) else {}
     if not isinstance(shell_readers, dict):
         shell_readers = {}
     # A shell loop can generate both filenames without naming either.
@@ -1479,6 +1480,17 @@ def command_checks(root, command, consumers=None, *, standalone=()):
             # These audited files name callers in help text. Their actual
             # library reads are fixed. Any changed reader loses this shortcut.
             relative = path.relative_to(root).as_posix()
+            # Only the reviewed version of a reader can distinguish a
+            # root guide from another document with the same basename.
+            if source.suffix == ".md" and isinstance(documents, dict):
+                readers = documents.get(source.name, {})
+                paths = readers.get(relative) if isinstance(readers, dict) else None
+                digest = reviewed.get(relative) or shell_readers.get(relative)
+                if (isinstance(paths, list) and all(isinstance(p, str) for p in paths)
+                        and digest == hashlib.sha256(data).hexdigest()
+                        and source.relative_to(root).as_posix() not in paths
+                        and all((root / p).resolve() != source.resolve() for p in paths)):
+                    continue
             if (source.relative_to(root).as_posix() in non_inputs.get(relative, {})
                     and reviewed.get(relative) == hashlib.sha256(data).hexdigest()):
                 continue

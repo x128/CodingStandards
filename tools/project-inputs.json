@@ -1,4 +1,28 @@
 {
+  "document_paths": {
+    "README.md": {
+      "tools/acts.sh": [],
+      "tools/integration_gate.py": [
+        "README.md"
+      ],
+      "tools/stack.py": [
+        "README.md"
+      ],
+      "tools/test_check_reach.py": [
+        "README.md"
+      ],
+      "tools/test_command_inputs.py": [
+        "README.md"
+      ],
+      "tools/test_integration_gate.py": [
+        "README.md",
+        "tools/README.md"
+      ],
+      "tools/whole-way.py": [
+        "README.md"
+      ]
+    }
+  },
   "non_inputs": {
     "templates/review/lib/task-run.sh": {
       "templates/review/lib/stop.sh": "Only named in a comment describing process ownership."
@@ -14,10 +38,10 @@
     "standstill.sh": [],
     "predecessor.py": []
   },
-  "readers": "1ca0f70c5a48c6e92cea32fbb5442baa3d6acc9f721551975578d5e13fbbaeb1",
+  "readers": "f614a1da48cac22501f2c99cd5695e50eadc0bea4879fec871480a5899cdf472",
   "fixed_paths": {
     "tools/test_issue_recovery.py": "8c5e0f899e324b2d5601011e3f6bcb374239150523e038c2bd6ef4d3e90ee3dc",
-    "tools/test_command_inputs.py": "03aaea6a2a6ec968d616d579b581e7c94612e802937120ae82b517a892bb75fb",
+    "tools/test_command_inputs.py": "17384dae596225c63c02fa028f601bc60e86229ddfeade38a3f8c52229c5fb01",
     "templates/review/lib/task-run.sh": "11a842c74ebce37c97724e6850327dfc63bf2e603e32e4dff95c1aad06b6a3b5",
     "templates/review/lib/as-asked.py": "e86d72e1992ae6d03af428d833c5ffbfad72e1fa63ef01c396a0bc53545e3495",
     "templates/review/lib/codex_eval.py": "9d0528f2496ae8ddaf4f8093c87ce2cfdb042c246b8d18bf60201833603ab896",
@@ -43,7 +67,7 @@
     "tools/preflight.py": "c01861c8cf57a8bb480de15891431561da540a430b2c7f145244bd27d4097d97",
     "tools/requirements-page.py": "548680c43048dc90775ba3a7c8494bca1e2ef534a5bf89a80e640306dc5315ad",
     "tools/selftest_context.py": "0a85911149ab0f6f809ae7bc28700fd82db1bf1290df5cf9c2e68c351de80e24",
-    "tools/stack.py": "aeb4d02a986f9bc9c826e13fd51dda559e596fb689b8dd7755379c904a9ab814",
+    "tools/stack.py": "2c9d6f8d1681b32196f121530f09652bf8e32dec8ace36609fe9137736bc8c79",
     "tools/test_alternate_settings.py": "1b517c1483eff04f528bc917e2adf002e75ae35cc81b170fefd38bd3f38bc9f8",
     "tools/test_check_reach.py": "5eeb4f4fc598738704e99d86ae20ef31af88c3042ac6c35dc9b48cc2abd8c664",
     "tools/test_command_references.py": "98e8883ab7e5c93b114b1baf647820afafc669080647378a617084464c884581",
@@ -64,7 +88,7 @@
     "tools/whole-way.py": "51dda88d55f621bb09e74ad9957a0f529ace3f08bbf681b62c04454831f5bfb0",
     "templates/review/lib/autotests.sh": "9e19a0ac2830da5df60cdf449ee9cd4e147d07eed94a6ce174f8b241cbcebb54"
   },
-  "independent_data": "1ca0f70c5a48c6e92cea32fbb5442baa3d6acc9f721551975578d5e13fbbaeb1",
+  "independent_data": "f614a1da48cac22501f2c99cd5695e50eadc0bea4879fec871480a5899cdf472",
   "shell_readers": {
     "tools/acts.sh": "4955baf79c0cf9b1aa0e00dbb916174809763afde1a907f9b21af8f61baa28bc",
     "tools/promised.sh": "d31ddda4a9e3e238f8b877474ccd2bb4ef32d3087a5d6753dae562b7e65c338e",

@@ -116,6 +116,22 @@ class ProjectCommands(IntegrationFixture):
 
 
 class CommandInputs(unittest.TestCase):
+    def test_equal_document_names_keep_their_own_readers(self):
+        import stack
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as folder:
+            copy = Path(folder) / "project"
+            shutil.copytree(root, copy, symlinks=True, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            nested = copy / "templates" / "example" / "README.md"
+            nested.parent.mkdir(exist_ok=True)
+            nested.write_text("A different guide")
+            reader = "tools/test_check_reach.py"
+            self.assertIn(reader, stack.command_checks(copy, copy / "README.md"))
+            self.assertNotIn(reader, stack.command_checks(copy, nested))
+            with (copy / reader).open("a") as out:
+                out.write("\nGUIDE = (Path(__file__).parents[1] / 'templates' / 'example' / 'README.md').read_text()\n")
+            self.assertIn(reader, stack.command_checks(copy, nested))
+
     def test_project_calls_are_distinct_from_comments_and_source_exclusions(self):
         import integration_gate as gate
         import stack
