@@ -29,15 +29,15 @@ confirmed quota exhaustion permits retrying unfinished independent work in a fre
 `EVAL_FALLBACK` session. Without a reserve preserve progress and name an authorized available
 provider. Restart paired trials together (§5).
 
-- Find the private tracker and open issues via `templates/review/lib/standards-issue.sh`. Retry
-  failures. Ask for missing repository names. Change nothing without the private repository. File
-  missing issues via `/reflect` first.
-- For queues use `--changes FILE` before dispatch and completion. Keep FILE private outside Git.
-  Match `changes` to `rows` and `removed`. Verify disappearances directly. Check authors and dates.
-  Read project PRs and reviews separately. Follow the owner's latest explicit priorities.
-  Acknowledge by token only after processing everything. Omit the token for replay after
-  interruption. During waits use `--changes FILE wait` for hints. Retry `blocked` alongside verified
-  independent work. Require a full final read without pending changes.
+- Check `./create-issue --resume` and `--list`. Route pending or missing issues to `/reflect`.
+  Change nothing without an issue. Continue independent work.
+- For queues run `templates/review/lib/standards-issue.sh --changes FILE` before dispatch and
+  completion. Keep FILE private outside Git. Match `changes` to `rows` and `removed`. Verify
+  disappearances directly. Check authors and dates. Read project PRs and reviews separately. Follow
+  the owner's latest explicit priorities. Acknowledge by token only after processing everything.
+  Omit the token for replay after interruption. During waits use `--changes FILE wait` for hints.
+  Retry `blocked` alongside verified independent work. Require a full final read without pending
+  changes.
 - Record refusals in the private issue. Check before starting, delegating or resuming. Never repeat
   denied transfers or questions or evade refusals by switching clients. Continue independent work.
   Before transfers check each recipient’s inputs, checkout and diff, including fallbacks. Keep

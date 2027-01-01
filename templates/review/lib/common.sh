@@ -1195,8 +1195,8 @@ turn_words() {
 
 # What follows a stop that names no step of its own (halt).
 WAY_ON="mend what it names and run this again. Where the loop cannot — a rule of the standards or "\
-"a guard of the machine stands in the way — standards-issue.sh files it, this task waits for that, "\
-"and the next one is taken; the report says so in one line, and nothing is asked"
+"a guard of the machine stands in the way — use /reflect and CodingStandards/create-issue. "\
+"Keep the draft until delivery is verified. Continue independent work. Never ask the owner to submit"
 turn() {
   local words
   words="$(turn_words "$1")" || {

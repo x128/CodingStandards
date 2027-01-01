@@ -3,6 +3,7 @@
 Reusable coding standards and agent skills for consistent, clean code across projects.
 
 - Every reply to the user in the chat is written with `/write`.
+- File standards issues yourself through `/reflect`. Recover drafts with `./create-issue --resume`.
 
 Track the assignment in the plan or requested Goal. Resume after reports and questions. For a queue,
 refresh the plan and tracker, including comments, PRs and reviews, before assigning work, during
