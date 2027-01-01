@@ -3393,9 +3393,13 @@ holds "the first session still has its device" test -s "$WORK/device.log.emulato
 cp "$WORK/device.log.emulator-5558" "$WORK/first-tag"
 echo 00000000000000000000000000000000 >"$WORK/device.log.emulator-5558"
 device "$repository" "$WORK/device-off.log" off android android emulator-5558
-holds "a replacement with the same kernel boot ID cannot be stopped" test "$?" -ne 0
+check "retire only the old launch on a changed tag" 0 "removed stale record, left replacement untouched" $? "$WORK/device-off.log"
 never_says "no kill on a replacement" "adb -s emulator-5558 emu kill" "$WORK/device.log"
 mv "$WORK/first-tag" "$WORK/device.log.emulator-5558"
+device "$repository" "$WORK/device-off.log" off android android emulator-5558
+check "the old tag cannot restore ownership" 1 "not a device this copy recorded" $? "$WORK/device-off.log"
+never_says "no kill after retirement" "adb -s emulator-5558 emu kill" "$WORK/device.log"
+device "$repository" "$WORK/device-booted.log" boot android Test 5566
 device "$repository" "$WORK/device-booted.log" boot android Test 5556
 device "$repository" "$WORK/device-booted.log" boot android Test 5562
 device "$repository" "$WORK/device-booted.log" booted ios ios 00000000-0000-0000-0000-000000000001
@@ -3406,17 +3410,17 @@ holds "another checkout cannot claim without its own lease" test "$?" -ne 0
 jq -n --arg root "$copy" '{root:$root,devices:["emulator-5570"]}' >"$holds/android.booted.foreign"
 device "$repository" "$WORK/device-booted.log" boot android Test 5570
 holds "an existing record prevents a new launch" test "$?" -ne 0
-device "$repository" "$WORK/device-off.log" off android android emulator-5558
+device "$repository" "$WORK/device-off.log" off android android emulator-5566
 check "device.sh off switches a device off while this copy holds its platform" 0 \
-  "── android: switched off emulator-5558" $? "$WORK/device-off.log"
-says "with adb" "adb -s emulator-5558 emu kill" "$WORK/device.log"
+  "── android: switched off emulator-5566" $? "$WORK/device-off.log"
+says "with adb" "adb -s emulator-5566 emu kill" "$WORK/device.log"
 device "$repository" "$WORK/device-off.log" off ios ios ""
 check "an empty simulator ID cannot select every device" 1 "needs one simulator UDID" $? "$WORK/device-off.log"
 device "$repository" "$WORK/device-off.log" off ios 00000000-0000-0000-0000-000000000000
 check "and a simulator" 0 "── ios: switched off 00000000-0000-0000-0000-000000000000" $? "$WORK/device-off.log"
 says "with simctl" "xcrun simctl shutdown 00000000-0000-0000-0000-000000000000" "$WORK/device.log"
 cp "$WORK/device.log" "$WORK/device.log.before"
-for foreign in emulator-5554 emulator-5570 emulator-5558; do
+for foreign in emulator-5554 emulator-5570 emulator-5558 emulator-5566; do
   device "$repository" "$WORK/device-off.log" off android android "$foreign"
   check "off refuses $foreign, which this copy did not record or has switched off" 1 \
     "android: $foreign is not a device this copy recorded as booted" $? "$WORK/device-off.log"
