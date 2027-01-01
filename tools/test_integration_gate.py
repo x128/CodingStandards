@@ -2301,6 +2301,9 @@ def check_transition(parent, child, report, problems, *args):
     def test_added_fault_keeps_independent_guides_together(self):
         self.assert_driver_suffix(3, False, ("faults.py",), guides=("a.md", "b.md", "c.md"))
 
+    def test_worker_helper_cannot_join_dependent_guides(self):
+        self.assert_driver_suffix(2, True, ("check_workers.py",), guides=("a.md", "b.md"))
+
     def test_new_reader_cannot_join_guides(self):
         self.assert_driver_suffix(2, True, ("faults.py",), guides=("a.md", "b.md"))
 
@@ -2317,7 +2320,11 @@ def check_transition(parent, child, report, problems, *args):
         for name in runners:
             driver = self.repo / "tools" / name
             script = driver.read_text().replace("capacity=lambda: 3", "capacity=lambda: 2")
-            if guides and name == "integration_gate.py":
+            if guides and name == "stack.py":
+                script = script.replace("timeout=180)", "timeout=175)")
+            elif guides and name == "check_workers.py":
+                script += "\nfrom pathlib import Path\nassert Path('a.md').read_text() == Path('b.md').read_text()\n"
+            elif guides and name == "integration_gate.py":
                 script = script.replace("timeout=600,", "timeout=550,")
             elif guides and name == "faults.py":
                 script = script.replace("FAULTS = {", "FAULTS = {\n    'extra': ('check', 'common.sh', 'old', 'new'),")

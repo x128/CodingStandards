@@ -890,7 +890,7 @@ def same_reader(before, after, name):
     return ast.dump(old) == ast.dump(new)
 
 
-def shared_data_reader(root, inputs):
+def shared_data_reader(root, inputs, changed_readers=()):
     """Only an independently reviewed reader inventory can exempt data edits.
 
     The command inventory alone says nothing about document comparisons.
@@ -906,7 +906,12 @@ def shared_data_reader(root, inputs):
             return True
         # The base signature has already been checked by audited_commands.
         # Check the active drivers too after an isolated change in this stack.
-        for name in ("whole-way.py", "integration_gate.py", "faults.py"):
+        drivers = {"whole-way.py", "integration_gate.py", "faults.py"}
+        for path in changed_readers:
+            if Path(path).parent != Path("tools"):
+                return True
+            drivers.add(Path(path).name)
+        for name in sorted(drivers):
             reader = root / "tools" / name
             if reader.is_symlink():
                 return True
@@ -982,7 +987,7 @@ def section_batches(batches, sections):
     return result
 
 
-def integration_ranges(base, heads, snapshots, start=None, inherited=()):
+def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed_readers=()):
     """Use the base's own fixture reader. A shared file or unknown input stays separate."""
     separate = [range(i, i+1) for i in range(len(heads))]
     start = start or ROOT
@@ -1170,7 +1175,7 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=()):
             # never change. Select its existing version before a later edit
             # can repair the first one and conceal the disagreement.
             data_paths = docs - eligible
-            if data_paths and shared_data_reader(parent, data_paths):
+            if data_paths and shared_data_reader(parent, data_paths, changed_readers):
                 effects.add("integration data")
             for name in data_paths:
                 for root in (parent, child):
@@ -1278,7 +1283,11 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=()):
                             continue
                         else:
                             active = set(inherited).union(*(row[1] for row in changes))
-                            rest = integration_ranges(head, heads[offset:], snapshots[offset:], child, active)
+                            # Carry every changed helper across boundaries. A refreshed
+                            # inventory alone cannot exclude new document dependencies.
+                            updated = set(changed_readers).union(readers)
+                            rest = integration_ranges(head, heads[offset:], snapshots[offset:],
+                                                      child, active, updated)
                         suffix = [range(offset + batch.start, offset + batch.stop) for batch in rest]
                     break
                 base, parent = head, child
