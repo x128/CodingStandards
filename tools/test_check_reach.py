@@ -1033,6 +1033,103 @@ def failed_qa(world):
         self.assertIsNone(self.plan(old, new))
         self.assertIsNone(self.plan(new, old))
 
+    def test_driver_directory_across_real_checkouts(self):
+        from observe_checks import InputPairs, check_scenario_inputs
+        import shutil
+        name = "stops: joint failures"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            other = root / "tools" / CHECK.name
+            other.parent.mkdir()
+            shutil.copyfile(CHECK, other)
+            alias = root / "linked"
+            alias.symlink_to(other.parent, target_is_directory=True)
+            scripts = (str(CHECK), str(alias / CHECK.name))
+            def compare():
+                after = runpy.run_path(str(other))["WAYS"][name]
+                check_scenario_inputs(name, ways["WAYS"][name], after, {}, InputPairs(scripts))
+
+            compare()
+            for field, value in (("HERE", repr(str(CHECK.parent))),
+                                 ("SOURCE_PROBES", 'SOURCE_PROBES | {"unexpected"}')):
+                other.write_text(SOURCE + f"\n{field} = {value}\n")
+                with self.assertRaisesRegex(SystemExit, "scenario input " + field):
+                    compare()
+
+    def test_directory_binding_is_independent_of_global_name(self):
+        from observe_checks import InputPairs, check_scenario_inputs
+        scripts = ("/original/tools/whole-way.py", "/next/tools/whole-way.py")
+        def step(script, directory):
+            scope = {"DRIVER_ROOT": directory}
+            exec(compile("def step(): return DRIVER_ROOT", script, "exec"), scope)
+            return scope["step"]
+
+        before = step(scripts[0], "/original/tools")
+        after = step(scripts[1], "/next/tools")
+        check_scenario_inputs("step", before, after, {}, InputPairs(scripts))
+        with self.assertRaises(SystemExit):
+            check_scenario_inputs("step", before, step(scripts[1], "/original/tools"),
+                                  {}, InputPairs(scripts))
+
+    def test_driver_directory_follows_only_the_two_observed_scripts(self):
+        from observe_checks import InputPairs, check_scenario_inputs
+        scripts = ("/original/tools/whole-way.py", "/next/tools/whole-way.py")
+        def step(script, folder):
+            scope = {"HERE": folder}
+            exec(compile("def step(): return HERE", script, "exec"), scope)
+            return scope["step"]
+
+        before = step(scripts[0], "/original/tools")
+        after = step(scripts[1], "/next/tools")
+        check_scenario_inputs("step", before, after, {}, InputPairs(scripts).invocation())
+        for wrong in (step(scripts[1], "/original/tools"), step(scripts[1], "/other"),
+                      step("/other/whole-way.py", "/next/tools")):
+            with self.assertRaises(SystemExit):
+                check_scenario_inputs("step", before, wrong, {}, InputPairs(scripts))
+        with self.assertRaises(SystemExit):
+            check_scenario_inputs("step", before, after, {})
+
+    def test_scenario_reads_unchanged_probe_names(self):
+        from observe_checks import check_scenario_inputs
+        copy = runpy.run_path(str(CHECK))
+        for name, scenario in ways["WAYS"].items():
+            with self.subTest(name=name):
+                check_scenario_inputs(name, scenario, copy["WAYS"][name], {})
+
+    def test_probe_membership_and_aliases_survive_repeated_calls(self):
+        from observe_checks import InputPairs, check_scenario_inputs
+        program = "def step(): return 'run' in first and 'skip' not in second"
+        left, right = {}, {}
+        for scope in (left, right):
+            scope["first"] = scope["second"] = {"run"}
+            exec(program, scope)
+        pairs = InputPairs()
+        check_scenario_inputs("step", left["step"], right["step"], {}, pairs)
+        right["first"].add("skip")
+        with self.assertRaises(SystemExit):
+            check_scenario_inputs("step", left["step"], right["step"], {}, pairs.invocation())
+        right["first"].remove("skip")
+        right["second"] = {"run"}
+        with self.assertRaises(SystemExit):
+            check_scenario_inputs("step", left["step"], right["step"], {})
+
+    def test_mutable_set_state_cannot_be_inferred_from_its_members(self):
+        from observe_checks import check_scenario_inputs
+        for expression in ("names.pop()", "'a' in names and names.pop()", "list(names)",
+                           "any(names.pop() for _ in (1,))",
+                           "'a' in names and any(names.pop() for _ in (1,))",
+                           "'a' in names and globals()['names'].pop()",
+                           "'a' in names and step.__globals__['names'].pop()", "'a' in names"):
+            with self.subTest(expression=expression):
+                left, right = {}, {}
+                for scope in (left, right):
+                    exec("names = {'a', 'b', 'c'}\ndef step(): return " + expression, scope)
+                right["names"].add(right["names"].pop())
+                if expression == "'a' in names":
+                    exec("def step(): return names.pop()", right)
+                with self.assertRaises(SystemExit):
+                    check_scenario_inputs("step", left["step"], right["step"], {})
+
     def test_helper_observes_identity_of_caller_literals(self):
         from observe_checks import check_scenario_inputs
         program = """

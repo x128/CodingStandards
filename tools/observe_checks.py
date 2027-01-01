@@ -218,15 +218,16 @@ def relocated_code(code):
 
 class InputPairs(set):
     """Preserve shared objects in both directions, including cyclic inputs."""
-    def __init__(self):
+    def __init__(self, scripts=None):
         super().__init__()
+        self.scripts = scripts
         self.forward = {}
         self.reverse = {}
 
     def invocation(self):
         # Re-read mutable inputs on every invocation, but keep aliases
         # shared with the caller and all previous calls in this scenario.
-        current = InputPairs()
+        current = InputPairs(self.scripts)
         current.forward = self.forward
         current.reverse = self.reverse
         return current
@@ -340,6 +341,36 @@ def documentation_only(before, after, key):
     return ast.dump(source) == ast.dump(revised)
 
 
+def driver_directory(name, key, value, other, original, candidate, scripts):
+    """Match only the two driver directories supplied by the observer."""
+    def bound(path, script):
+        return path in (os.path.dirname(script), os.path.dirname(os.path.realpath(script)))
+
+    if key != "HERE" and not os.path.isabs(value):
+        return False
+    if key != "HERE" and not bound(value, scripts[0]):
+        return False
+    for fn, directory, script in zip((original, candidate), (value, other), scripts):
+        source = os.path.abspath(fn.__code__.co_filename)
+        if not bound(directory, script) or source not in (script, os.path.realpath(script)):
+            sys.exit(f"{name}: scenario input {key} changed")
+    return True
+
+
+def membership_only(fn, key):
+    """Only direct membership tests can ignore a mutable set's hidden pop position."""
+    # Do not infer direct access across another scope or namespace lookup.
+    if any(inspect.iscode(code) for code in fn.__code__.co_consts):
+        return False
+    if set(fn.__code__.co_names) & {"globals", "locals", "vars", "eval", "exec", "__import__",
+                                  "__globals__", "__dict__", "f_globals", "getattr", "_getframe",
+                                  "currentframe", "getmodule", "import_module"}:
+        return False
+    ops = list(dis.get_instructions(fn))
+    reads = [i for i, op in enumerate(ops) if op.opname == "LOAD_GLOBAL" and op.argval == key]
+    return bool(reads) and all(ops[i + 1].opname == "CONTAINS_OP" for i in reads)
+
+
 def check_scenario_inputs(name, original, candidate, monitored=(), seen=None, *, description=False):
     """Check data read at invocation, including module flags that guard assertions."""
     if not inspect.isfunction(original) or not inspect.isfunction(candidate):
@@ -375,6 +406,16 @@ def check_scenario_inputs(name, original, candidate, monitored=(), seen=None, *,
     for previous, current in ((globals_read, candidate.__globals__), (old.nonlocals, new.nonlocals)):
         for key, value in previous.items():
             other = current.get(key)
+            if (previous is globals_read and seen.scripts and type(value) is type(other) is str
+                    and driver_directory(name, key, value, other, original, candidate, seen.scripts)):
+                if not seen.matches(value, other):
+                    sys.exit(f"{name}: scenario input {key} changed")
+                continue
+            if (previous is globals_read and type(value) is type(other) is set
+                    and all(type(item) is str for names in (value, other) for item in names)
+                    and membership_only(original, key) and membership_only(candidate, key)
+                    and seen.matches(value, other) and value == other):
+                continue
             if inspect.isfunction(value):
                 if key not in current:
                     continue  # Missing calls are diagnosed by the required-step check.
@@ -1078,7 +1119,8 @@ def observe(script, arguments, receipt):
                     required_args = scenario_arguments(original, None)
                 except (TypeError, ValueError):
                     sys.exit(f"{name}: incompatible scenario arguments")
-                inputs = InputPairs()
+                inputs = InputPairs((os.path.abspath(Path(__file__).with_name("whole-way.py")),
+                                     os.path.abspath(script)))
                 if not same_policy(name, required_args, actual, monitored, inputs):
                     sys.exit(f"{name}: scenario arguments changed")
             if original and name in source_checks:
