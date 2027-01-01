@@ -182,6 +182,28 @@ class CommandInputs(unittest.TestCase):
                 out.write("\nGUIDE = (Path(__file__).parents[1] / 'templates' / 'example' / 'README.md').read_text()\n")
             self.assertIn(reader, stack.command_checks(copy, nested))
 
+    def test_post_merge_command_is_local_until_a_scenario_reads_it(self):
+        import integration_gate as gate
+        import stack
+        source = Path(__file__).resolve().parents[1]
+        issue = "templates/review/lib/standards-issue.sh"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "copy"
+            shutil.copytree(source, root, symlinks=True, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            commands = gate.command_inputs(root)
+            self.assertIn(issue, commands)
+            tests = set(stack.command_checks(root, root / issue, standalone=commands))
+            self.assertIn("tools/test_selftest_inputs.py", tests)
+            for name in ("tools/stack.py", "tools/whole-way.py", "templates/review/lib/land.sh"):
+                path = root / name
+                original = path.read_bytes()
+                path.write_bytes(original + b'\n"standards-issue.sh"\n')
+                self.assertNotIn(issue, gate.command_inputs(root), name)
+                refreshed = json.loads((root / "tools/project-inputs.json").read_text())["fixed_paths"]
+                refreshed[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+                self.assertNotIn(issue, gate.command_inputs(root, reviewed=refreshed), name)
+                path.write_bytes(original)
+
     def test_project_calls_are_distinct_from_comments_and_source_exclusions(self):
         import integration_gate as gate
         import stack

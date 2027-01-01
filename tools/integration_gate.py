@@ -1571,6 +1571,13 @@ def command_inputs(root, *, dependencies=None, reviewed=None):
         audited = reviewed.get(key) == hashlib.sha256(data).hexdigest()
         excluded = (audit.get("non_inputs", {}).get(key, {}) if audited and
                     audit.get("fixed_paths", {}).get(key) == reviewed.get(key) else {})
+        # A command run only after landing is still an input to local
+        # tests and recovery. Exclude only this reviewed edge from the
+        # project graph. Every other caller is scanned independently.
+        # A routine inventory refresh cannot renew this separate review.
+        late = audit.get("after_merge", {}).get(key, {})
+        if audited and late.get("sha256") == reviewed.get(key):
+            excluded = set(excluded) | set(late.get("commands", {}))
         # An appended note cannot change which modules the audited driver
         # loads. Keep scanning the full source for explicit file references.
         if key == "tools/whole-way.py" and not audited:
