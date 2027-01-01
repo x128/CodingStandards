@@ -38,7 +38,10 @@ git clone -q --no-local source finished
 cd finished
 echo '**Status**: Done' >>TASK_TRACKER.md
 recover_merge_checks
-test ! -e "$list"
+after_merge_unsettled | jq -se 'length == 1 and .[0].id=="D1" and .[0].why=="no result"'
+echo '[{"id":"D1","verdict":"pass","evidence":"scanned"}]' >"${list%/*}/results.json"
+recover_merge_checks
+test -z "$(after_merge_unsettled)"
 cd ../source
 local_checks="$(local_check_trailer "$(jq -c .items "$file")")"
 [[ "$local_checks" != *"unpublished QA log"* ]]
@@ -47,12 +50,15 @@ $local_checks"
 cd ..
 git clone -q --no-local source local-copy
 cd local-copy
-local_pending_checks | jq -se 'length == 1 and .[0].task=="T-003" and
+recover_local_checks
+after_merge_unsettled | jq -se 'length == 1 and .[0].task=="T-003" and
   .[0].followup=="T-002" and .[0].due=="reader attached" and .[0].check=="scan card"'
 say_after_merge_unsettled .review/land.conf 2>reminders
 grep -Fq 'T-003: D1 in T-002 (reader attached) — scan card' reminders
 echo '**Status**: Done' >>TASK_TRACKER.md
-test -z "$(local_pending_checks)"
+say_after_merge_unsettled .review/land.conf 2>reminders
+grep -Fq 'T-003: D1 in T-002' reminders
+echo '[{"id":"D1","verdict":"pass","evidence":"scanned"}]' >.review/runs/after-merge-T-003/results.json
 say_after_merge_unsettled .review/land.conf 2>reminders
 if grep -Fq 'T-003: D1' reminders; then exit 1; fi
 cd ../source

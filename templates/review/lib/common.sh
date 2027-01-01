@@ -4547,27 +4547,32 @@ checked_trailer() {
   merge_check_trailers "$file" "$key" "$digest"
 }
 
-# Local commits have no PR or merge receipt. Only the open tracker task can
-# keep a reminder alive. History never supplies a successful result.
+# Local commits have no PR. The commit identifies the delivery. As with a PR,
+# closing a follow-up is not evidence that the check ran.
 local_check_trailer() {
-  jq -r '[.[] | select(has("when") and has("task")) | {id,task,check,when}]
+  jq -r '[.[] | select(has("when") and has("task")) | {id,task,check,when,reason,from}]
     | select(length > 0) | "Local-Checks: " + tojson' <<<"$1"
 }
 
-local_pending_checks() {
-  local rows open
+recover_local_checks() {
+  local rows commit owner record items
   git rev-parse --verify -q HEAD >/dev/null || return 0
   rows="$(git log --fixed-strings --grep='Local-Checks: ' \
-    --format='%(trailers:key=Task-Id,valueonly,separator=%x2C)%x09%(trailers:key=Local-Checks,valueonly,separator=%x2C)' HEAD)" || return 1
-  [ -n "$rows" ] || return 0
-  open="$(tracker_tasks open)" || return 1
-  jq -Rsc --argjson open "$open" '
-    [split("\n")[] | split("\t") | select(length==2)
-      | .[0] as $owner | (.[1] | fromjson? | arrays | .[] | objects)
-      | select([$owner,.task,.id,.when,.check] | all(.[]; type=="string" and test("\\S")))
-      | select(.task as $t | $t != $owner and ($open | index($t)) != null)
-      | {task:$owner,id,followup:.task,check,due:.when}]
-    | unique[]' <<<"$rows"
+    --format='%H%x09%(trailers:key=Task-Id,valueonly,separator=%x2C)%x09%(trailers:key=Local-Checks,valueonly,separator=%x2C)' HEAD)" || return 1
+  while IFS=$'\t' read -r commit owner record; do
+    [ -n "$record" ] || continue
+    task_id_names_branch "$owner" || return 1
+    items="$(external_items "$owner" <<<"$record")" || return 1
+    owe_after_merge "$owner" "commit:$commit" "$commit" "$commit" "$items" || return 1
+  done <<<"$rows"
+}
+
+external_items() {
+  jq -ce --arg owner "$1" '
+    arrays | select(length>0 and (map(.id)|unique|length)==length)
+    | select(all(.[]; .task != $owner and
+      ([.id,.task,.check,.reason,.when,.from] | all(.[]; type=="string" and test("\\S")))))
+    | map({id,task,check,reason,when,from})'
 }
 
 # Carry only the public external obligations. Local QA records and verdicts stay local.
@@ -4764,9 +4769,9 @@ after_merge_unsettled() {
 
 # A merge may switch to base and delete the source branch before the
 # publisher writes owed.json. Prefer the exact local snapshot. In a new
-# checkout only restore obligations with a still-open follow-up, never results.
+# checkout restore obligations, never results.
 recover_merge_checks() {
-  local ref="${1:-HEAD}" rows owner key digest file task url number base items record open=""
+  local ref="${1:-HEAD}" rows owner key digest file task url number base items record
   if [ "$ref" = HEAD ] && ! git rev-parse --verify -q HEAD >/dev/null; then return 0; fi
   rows="$(git log --fixed-strings --grep='Merge-Checks: ' \
     --format='%(trailers:key=Task-Id,valueonly,separator=%x2C)%x09%(trailers:key=Merge-Checks,valueonly,separator=%x2C)%x09%(trailers:key=External-Checks,valueonly,separator=%x2C)' "$ref")" || return 1
@@ -4778,15 +4783,12 @@ recover_merge_checks() {
       record="$(cat "$file")" || return 1
     else
       [ -n "$record" ] || continue
-      [ -n "$open" ] || open="$(tracker_tasks open)" || return 1
-      record="$(jq -ce --argjson open "$open" '
+      items="$(jq -ce .items <<<"$record" | external_items "$owner")" || return 1
+      record="$(jq -ce --argjson items "$items" '
         select((.url | test("^https://[^[:space:]]+/pull/[0-9]+$")) and
           (.url | split("/") | last) == (.number | tostring) and
           (.head | test("^[0-9a-f]{40,64}$")))
-        | .items |= map(select(.task as $t | ($open | index($t)) != null)
-          | select([.id,.check,.reason,.when,.from] | all(.[]; type=="string" and length>0))
-          | {id,task,check,reason,when,from})' <<<"$record")" || return 1
-      jq -e '.items != []' <<<"$record" >/dev/null || continue
+        | .items = $items' <<<"$record")" || return 1
       [ "$(jq -r '.url,.head' <<<"$record" | sha256_stdin)" = "$key" ] || return 1
     fi
     task="$(jq -er .task <<<"$record")" && [ "$task" = "$owner" ] && task_id_names_branch "$task" || return 1
@@ -4856,9 +4858,7 @@ owe_merged_unlisted() {
 # list first (owe_merged_unlisted): say_after_merge_unsettled <land.conf>.
 say_after_merge_unsettled() {
   local unsettled
-  local_pending_checks | jq -r '
-    "OWED — \(.task): \(.id) in \(.followup) (\(.due)) — \(.check)"' >&2 ||
-    echo "WARNING — cannot read pending local checks" >&2
+  recover_local_checks || echo "WARNING — cannot read pending local checks" >&2
   recover_merge_checks || echo "WARNING — cannot restore the checks of a merged task" >&2
   owe_merged_unlisted "$1"
   unsettled="$(after_merge_unsettled)"
@@ -4866,7 +4866,7 @@ say_after_merge_unsettled() {
   printf '%s\n' "$unsettled" | jq -r '
     if .kind == "list"
     then "OWED — \(.folder)/owed.json, the list of the checks a merged task owes, is not readable"
-    elif .followup then "OWED — \(.task): \(.id) in \(.followup) (\(.due))"
+    elif .followup then "OWED — \(.task): \(.id) in \(.followup) (\(.due)) — \(.check)"
     else "OWED — \(.task): \(.id), put off until after its merge: \(.why) (\(.folder))" end' >&2
 }
 
