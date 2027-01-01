@@ -967,7 +967,7 @@ task_landed_at() {
     --format="%ct%x09%(trailers:key=Task-Id,$one)%x09%(trailers:key=Review-Run,$one)"\
 "%(trailers:key=Review-Runs,$one)" HEAD 2>/dev/null \
     | awk -F'\t' -v id="$1" '
-        $2 == id && $3 != "" && $1 + 0 > newest { newest = $1 + 0 }
+        ("id:" $2) == ("id:" id) && $3 != "" && $1 + 0 > newest { newest = $1 + 0 }
         END { printf "%d\n", newest }'
 }
 
@@ -1098,6 +1098,7 @@ commits_no_landing_made() {
   if landing_opens_pull_request "$level" \
      && git show-ref --verify --quiet "refs/remotes/$remote/$base"; then
     published="^refs/remotes/$remote/$base"
+    [ -z "${4:-}" ] || published+=$'\n'"^$4"
   else
     published="$(git ls-remote --heads "$remote" 2>/dev/null | cut -f1 \
                  | git cat-file --batch-check='%(objectname) %(objecttype)' \
@@ -1194,8 +1195,8 @@ turn_words() {
 
 # What follows a stop that names no step of its own (halt).
 WAY_ON="mend what it names and run this again. Where the loop cannot — a rule of the standards or "\
-"a guard of the machine stands in the way — standards-issue.sh files it, this task waits for that, "\
-"and the next one is taken; the report says so in one line, and nothing is asked"
+"a guard of the machine stands in the way — use /reflect and CodingStandards/create-issue. "\
+"Keep the draft until delivery is verified. Continue independent work. Never ask the owner to submit"
 turn() {
   local words
   words="$(turn_words "$1")" || {
@@ -1365,7 +1366,7 @@ AWK_MARK='
 '
 case_marks() {
   [ -f qa/test-cases.md ] || return 0
-  awk "$AWK_CASE$AWK_MARK"'
+  awk -v current_only="${1:-}" "$AWK_CASE$AWK_MARK"'
     function flush(   text, at, marked) {
       if (current == "") return
       text = block
@@ -1387,9 +1388,11 @@ case_marks() {
     (heading = case_id()) != "" {
       flush()
       current = heading
+      notes = 0
       block = ""
     }
-    current != "" { block = block " " $0 }
+    current_only == "current" && !heading && /^[ \t]*([-*+]|[0-9]+[.)])[ \t]/ { notes = 1 }
+    current != "" && !notes { block = block " " $0 }
     END { flush() }' qa/test-cases.md
 }
 
@@ -1588,7 +1591,10 @@ qa_keeps_words() {
   kept="$(jq -c --argjson digests "$digests" \
     '[.failures[].case | select($digests[.] != null) | {(.): $digests[.]}] | add // {}' \
     "$qa_dir/qa.json")" || return 1
-  [ "$kept" = "{}" ] || printf '%s\n' "$kept" >"$qa_dir/cases.json"
+  [ "$kept" != "{}" ] || return 0
+  # The report can be withdrawn independently of the original case wording.
+  jq -ce '{task: (.task | strings)}' "$qa_dir/qa.json" >"$qa_dir/cases-task.json" || return 1
+  printf '%s\n' "$kept" >"$qa_dir/cases.json"
 }
 
 # The cases that say why no end-to-end test can see them, one `TC-id` TAB `<why>` per
@@ -1803,6 +1809,41 @@ whole_set_passed() {
     | while IFS= read -r tree; do git update-ref -d "$tree"; done
 }
 
+# Git separates records with NUL. Only the first two tabs delimit fields.
+app_lines() {
+  local row file pattern weight add del lines=0
+  local LC_ALL="${LC_ALL:-}" locale="${LC_ALL:-}"
+  local -a paths=() risks=()
+  read -r -a paths <<<"$1"
+  read -r -a risks <<<"$2"
+  while IFS= read -r -d '' row; do
+    [ "$LC_ALL" = "$locale" ] || LC_ALL="$locale"
+    [[ "$row" == $'-\t-\t'* ]] && continue
+    if ! [[ "$row" =~ ^([0-9]+)$'\t'([0-9]+)$'\t'(.+)$ ]]; then
+      # Git permits paths outside the active locale. Only retry this record as bytes.
+      LC_ALL=C
+      [[ "$row" =~ ^([0-9]+)$'\t'([0-9]+)$'\t'(.+)$ ]] || return 1
+    fi
+    add="${BASH_REMATCH[1]}"; del="${BASH_REMATCH[2]}"; file="${BASH_REMATCH[3]}"
+    # Only the separator before the path can mark its root.
+    [[ $'\t'"${file//$'\t'/ }" =~ $NO_APP_CODE ]] && continue
+    for pattern in ${paths[@]+"${paths[@]}"}; do
+      # shellcheck disable=SC2053
+      [[ "$file" == $pattern ]] || continue
+      weight=1
+      for pattern in ${risks[@]+"${risks[@]}"}; do
+        # shellcheck disable=SC2053
+        if [[ "$file" == $pattern ]]; then weight=10; break; fi
+      done
+      lines=$((lines + (add + del) * weight))
+      break
+    done
+  done
+  [ -z "$row" ] || return 1
+  printf '%s\n' "$lines"
+}
+
+
 # The end-to-end tests a task runs before its merge: those of its area, or the whole set
 # where much has changed since a whole set passed — in the tasks merged since and in this one
 # together, so that no small changes add up unseen. e2e_extent <land.conf> <tree of the work>
@@ -1810,30 +1851,39 @@ whole_set_passed() {
 # of the app since the nearest such tree, tests, texts and data left out, one of RISK_PATHS
 # counted as ten; the rest, the settings it was decided by, for times.sh to compare.
 e2e_extent() {
-  local config="$1" tree="$2" after paths ref changed lines best="" harness="" why="" scratch
+  local config="$1" tree="$2" after paths risk refs ref lines best="" harness="" why=""
   after="$(read_conf "$config" WHOLE_SET_AFTER 2000)"
   case "$after" in ""|*[!0-9]*)
     echo "WHOLE_SET_AFTER in $config must be a whole number of lines, not '$after'" >&2
     return 1 ;;
   esac
   paths="$(read_conf "$config" E2E_PATHS "")"
-  scratch="$(mktemp)" || return 1
-  for ref in $(git for-each-ref --format='%(refname)' refs/e2e/whole); do
-    changed="$(changed_lines "$ref" "$tree" -- 2>/dev/null | grep -vE "$NO_APP_CODE")"
-    cut -f3- <<<"$changed" | inside_globs "${paths:-*}" >"$scratch"
-    inside_globs "$(read_conf "$config" RISK_PATHS "")" <"$scratch" | sed 's/^/risk:/' \
-      >"$scratch.risk"
-    cat "$scratch.risk" >>"$scratch"
-    lines="$(awk -F'\t' 'NR == FNR { app[$0]; next }
-      $3 in app { n += ($1 + $2) * (("risk:" $3) in app ? 10 : 1) } END { print n + 0 }' \
-      "$scratch" - <<<"$changed")"
+  risk="$(read_conf "$config" RISK_PATHS "")"
+  if ! refs="$(git for-each-ref --format='%(objectname)' refs/e2e/whole)"; then
+    why="cannot read the saved snapshots"
+  fi
+  while IFS= read -r ref && [ -n "$ref" ]; do
+    if ! lines="$(set -o pipefail
+        git diff --numstat --no-renames -z "$ref" "$tree" -- | app_lines "${paths:-*}" "$risk")"; then
+      why="cannot compare the saved snapshots"
+      best=""
+      break
+    fi
     [ -z "$best" ] || [ "$lines" -le "$best" ] || continue
     best="$lines"
     harness=""
-    git diff --quiet "$ref" "$tree" -- "${HARNESS[@]}" 2>/dev/null || harness=changed
-  done
-  rm -f "$scratch" "$scratch.risk"
-  if ! harness_takes_tests; then why="the harness cannot run chosen tests"
+    git diff --quiet "$ref" "$tree" -- "${HARNESS[@]}" || {
+      if [ "$?" -eq 1 ]; then
+        harness=changed
+      else
+        why="cannot compare the test harness"
+        best=""
+        break
+      fi
+    }
+  done <<<"$refs"
+  if [ -n "$why" ]; then : # Preserve snapshot errors even without a usable harness.
+  elif ! harness_takes_tests; then why="the harness cannot run chosen tests"
   elif [ -z "$(case_words)" ]; then why="qa/test-cases.md has no case to name an area by"
   elif [ -z "$best" ]; then why="no whole set has passed yet"
   elif [ -n "$harness" ]; then why=".review/e2e.sh changed since the last one"
@@ -1884,12 +1934,14 @@ area_noted() {
   jq -c --arg task "$2" --argjson seconds "$3" --argjson affects "$4" --argjson added "$5" \
     --argjson asked "$asked" "$JQ_HIT$JQ_PLAIN"'
     select(.kept == null and .extent != null and (.status == "pass" or .status == "red"))
+    | (if .extent.extent == "area" or $asked == null then [] else
+         [.results // {} | to_entries[] | .key as $platform | .value.failed[]?
+          | select(plain as $id | any($asked[]; . as $test | $id | hit($test)) | not)
+          | {platform: $platform, test: .}] | unique end) as $misses
     | .extent + {time: (.time | floor), task: $task, status, seconds: ($seconds - (.waited // 0)),
         tests: ([.results[]? | .passed, .failed | length] | add // 0),
         cases: ($affects | length), added: ($added | length),
-        missed: (if .extent.extent == "area" or $asked == null then [] else
-          [.results[]?.failed[]? | select(plain as $id
-             | any($asked[]; . as $test | $id | hit($test)) | not)] | unique end)}' "$record" \
+        missed: ($misses | map(.test) | unique), missedByPlatform: $misses}' "$record" \
     2>/dev/null >>"$(mkdir -p "$(shared_records)" && shared_records)/area.jsonl" \
     || echo "   the area of $2 could not be noted for times.sh" >&2
 }
@@ -2047,28 +2099,101 @@ pull_request_outside_scope() {
       done
 }
 
+# Keep each file a separate JSON stream. One unfinished record must never absorb
+# the next. Split a failed batch before emitting anything from it.
+run_batch() {
+  local id="$1" kind="$2" after="$3" rows half file filter
+  local -a inputs=()
+  shift 3
+  for file in "$@"; do inputs+=(--slurpfile "$file" "$file"); done
+  filter="$JQ_LANDED_SINCE"'
+    $ARGS.named | del(.id,.kind,.after) | to_entries[] | .key as $file |
+    if $kind != "review" and (.value | length) > 1 and
+       all(.value[]; type == "object" and (.kind == null or .kind == "review") and
+           has("task") and (.task == null or (.task | type) == "string") and
+           ($kind == "autotests" or (.task // "") != $id))
+    then empty
+    elif $kind == "autotests" and ((.value | length) != 1 or (.value[0] | type) != "object")
+    then error("invalid record")
+    elif $kind == "history" then
+      if (.value | length) != 1 or (.value[0] | type) != "object" then error("invalid record")
+      else .value[0] | select(.task == $id and landed_since($after)) | $file end
+    else
+      .value[] | select(if $kind == "review" then .task == $id and .kind != "autotests"
+                        else .kind == "autotests" and (.task // "") == $id end)
+      | if $kind == "autotests" and (.time | type) != "number"
+        then error("missing autotest time") else . end
+      | {time: (.time // 0), run: ($file | rtrimstr("/meta.json"))}
+    end'
+  if rows="$(jq -cnr --arg id "$id" --arg kind "$kind" --argjson after "$after"       "${inputs[@]}" "$filter" 2>/dev/null)"; then
+    [ -z "$rows" ] || printf '%s\n' "$rows"
+  elif [ "$#" -gt 1 ]; then
+    half=$(($# / 2))
+    if [ "$kind" = review ]; then
+      run_batch "$id" "$kind" "$after" "${@:1:half}"
+    else
+      run_batch "$id" "$kind" "$after" "${@:1:half}" || return 1
+    fi
+    run_batch "$id" "$kind" "$after" "${@:half+1}"
+  elif [ "$kind" != review ]; then
+    unreadable_meta "$1"
+    return 1
+  else
+    # Preserve complete documents preceding a damaged one in a legacy stream.
+    jq -c --arg id "$id" --arg kind "$kind" --arg file "$1" '
+      select(if $kind == "review" then .task == $id and .kind != "autotests"
+             else .kind == "autotests" and (.task // "") == $id end)
+      | {time: (.time // 0), run: ($file | rtrimstr("/meta.json"))}' "$1" 2>/dev/null
+  fi
+}
+
 # The review runs of a task, oldest first by the time each records, one folder per line. A
 # folder of a landing (land-*), of /qa (qa-*) or of the autotests is no review run. One made before
 # the autotests were apart from the review (no `kind`) is, whatever ended it.
-review_runs_of() {
-  local meta
-  for meta in .review/runs/*/meta.json; do
-    [ -f "$meta" ] || continue
-    case "$meta" in .review/runs/land-*|.review/runs/qa-*) continue ;; esac
-    jq -c --arg id "$1" --arg run "${meta%/meta.json}" \
-      'select(.task == $id and .kind != "autotests") | {time: (.time // 0), run: $run}' \
-      "$meta" 2>/dev/null
-  done | jq -sr 'sort_by(.time) | .[].run'
+selected_runs() {
+  local meta last=no status=0
+  local -a batch=()
+  {
+    for meta in .review/runs/*/meta.json; do
+      last=no
+      [ -f "$meta" ] || continue
+      case "$meta" in .review/runs/land-*|.review/runs/qa-*) continue ;; esac
+      if [ "${#batch[@]}" -eq 128 ]; then
+        if [ "$2" = review ]; then
+          run_batch "$1" "$2" 0 "${batch[@]}"
+        else
+          run_batch "$1" "$2" 0 "${batch[@]}" || return 1
+        fi
+        batch=()
+      fi
+      last=yes
+      batch+=("$meta")
+    done
+    if [ "${#batch[@]}" -gt 0 ]; then
+      run_batch "$1" "$2" 0 "${batch[@]}"
+      status=$?
+    fi
+    if [ "$2" = autotests ] || [ "$last" = yes ]; then return "$status"; fi
+  }
 }
 
-# The newest run of the autotests of a task, or with an empty id of work with no task.
+review_runs_of() {
+  selected_runs "$1" review | jq -sr 'sort_by(.time) | .[].run'
+}
+
 autotests_run_of() {
-  grep -l '"kind": *"autotests"' .review/runs/*/meta.json 2>/dev/null \
-    | while IFS= read -r meta; do
-        jq -c --arg id "$1" --arg run "${meta%/meta.json}" \
-          'select(.kind == "autotests" and (.task // "") == $id)
-           | {time: (.time // 0), run: $run}' "$meta" 2>/dev/null
-      done | jq -sr 'sort_by(.time) | last | .run // empty'
+  local rows
+  rows="$(selected_runs "$1" autotests)" || return 1
+  printf '%s\n' "$rows" | jq -sr 'sort_by(.time) | last | .run // empty'
+}
+
+# Only a single readable gate object can support a green result. An advisory
+# failure is allowed. A project with no configured gates writes an empty object.
+green_gate_report() {
+  [ -f "$1" ] && [ -r "$1" ] && jq -se '
+    length == 1 and (.[0] | type == "object" and all(.[];
+      type == "object" and (.status == "pass" or
+        (.status == "fail" and .blocking == false))))' "$1" >/dev/null 2>&1
 }
 
 # Why the autotests do not stand for the work as it is, in words; nothing where they do:
@@ -2089,6 +2214,9 @@ autotests_lack() {
     elif .gates.script != $script then ".review/gates.sh has changed since they ran"
     elif .paths != $paths then "E2E_PATHS of .review/land.conf has changed since they ran"
     else "" end' "$run/meta.json" 2>/dev/null)" || lack="their record cannot be read"
+  if [ -z "$lack" ] && ! green_gate_report "$run/gates.json"; then
+    lack="$run/gates.json is missing, damaged or not green"
+  fi
   [ -n "$lack" ] || lack="$(why_not run_e2e_passed "$run" "$(tree_fingerprint)")"
   [ -z "$lack" ] || printf '%s (%s)\n' "$lack" "$(basename "$run")"
 }
@@ -2106,20 +2234,67 @@ why_not() {
 }
 
 # The report of the project's checks where they are green on this very work, nothing otherwise:
-# gates_passed_on <fingerprint> <from>. It is the newest report, of a run of the autotests or of a
-# landing, made on the work of that fingerprint by the gates.sh that is there now, with the
-# change starting at the commit <from>: `gates` of meta.json or landing.json is {script, passed}.
+# Buffer a complete batch. A partial result cannot authorize reuse, even if a
+# caller captures stdout without checking the status of the pipeline.
+gate_reports() {
+  local work="$1" from="$2" script="$3" record
+  local -a inputs=()
+  shift 3
+  for record in "$@"; do inputs+=(--slurpfile "$record" "$record"); done
+  jq -cn --arg work "$work" --arg from "$from" --arg script "$script" "${inputs[@]}" '
+    $ARGS.named | del(.work,.from,.script) | to_entries[] | .key as $file |
+    if (.value | length) > 1 and ($file | endswith("/meta.json")) and
+       all(.value[]; type == "object" and (.kind == null or .kind == "review") and
+           has("task") and (.task == null or (.task | type) == "string") and
+           (.kind == "review" or (.tree_fingerprint // .work) != $work or .diff_from != $from))
+    then empty
+    elif (.value | length) != 1 or (.value[0] | type) != "object" then error($file)
+    else .value[0] end |
+    select(($file | endswith("/landing.json")) or .kind == null or .kind == "autotests") |
+    select((.tree_fingerprint // .work) == $work and .diff_from == $from
+           and .gates != null) |
+    if (.gates | type) != "object" or (.gates.script | type) != "string"
+       or .gates.script == "" then error($file)
+    elif .gates.script != $script then empty
+    elif (.time | type) != "number" or (.gates.passed | type) != "boolean"
+    then error($file) else
+      {time, passed: .gates.passed, report: ($file | sub("[^/]+$"; "gates.json"))}
+    end'
+}
+
+gate_history() {
+  local record script="$3"
+  local -a batch=()
+  for record in .review/runs/*/meta.json .review/runs/land-*/landing.json; do
+    case "$record" in .review/runs/qa-*/meta.json|.review/runs/land-*/meta.json) continue ;; esac
+    [ -f "$record" ] || continue
+    batch+=("$record")
+    if [ "${#batch[@]}" -eq 128 ]; then
+      gate_reports "$1" "$2" "$script" "${batch[@]}" || exit 1
+      batch=()
+    fi
+  done
+  if [ "${#batch[@]}" -gt 0 ]; then
+    gate_reports "$1" "$2" "$script" "${batch[@]}" || exit 1
+  fi
+}
+
+# gates_passed_on <fingerprint> <from>. An uncertain history requires fresh gates.
 gates_passed_on() {
-  local record
-  grep -lF -- "$1" .review/runs/*/meta.json .review/runs/land-*/landing.json 2>/dev/null \
-    | while IFS= read -r record; do
-        [ -f "${record%/*}/gates.json" ] || continue
-        jq -c --arg work "$1" --arg from "$2" --arg report "${record%/*}/gates.json" \
-          --arg script "$(git hash-object .review/gates.sh 2>/dev/null)" \
-          'select((.tree_fingerprint // .work) == $work and .diff_from == $from
-                  and .gates != null and .gates.script == $script)
-           | {time: (.time // 0), passed: .gates.passed, report: $report}' "$record" 2>/dev/null
-      done | jq -sr 'sort_by(.time) | last | select(.passed == true) | .report'
+  local script rows latest report
+  script="$(git hash-object .review/gates.sh 2>/dev/null)" || return 0
+  [ -n "$script" ] || return 0
+  rows="$(gate_history "$1" "$2" "$script")" || return 0
+  # Choose by metadata first. A lost report must never expose an older pass.
+  latest="$(printf '%s\n' "$rows" | jq -sr 'sort_by(.time) | last | objects |
+    (if .passed then "+" else "-" end) + .report')" || return 0
+  [ -n "$latest" ] || return 0
+  report="${latest#?}"
+  if ! green_gate_report "$report"; then
+    printf '%s is missing, damaged or not green; running fresh gates\n' "$report" >&2
+  elif [ "${latest:0:1}" = + ]; then
+    printf '%s\n' "$report"
+  fi
 }
 
 # The review runs of a task made on a pull request, oldest first: those whose meta.json names
@@ -2198,7 +2373,9 @@ tries_on_work() {
 # run_flaky_tests <run> prints them, one {platform, test} a line. flaky_noted <run> <task-id>
 # <list> writes those the list has not for this run into the project's list of such tests,
 # one line a test — {time, task, run, platform, test} — and prints each line it wrote with
-# `times`, how often the list now holds the test on the platform. The list is a record of
+# the count on that platform and the currently verified repair tasks. A missing
+# case or unavailable tracker leaves owners empty. Never persist that lookup.
+# The list is a record of
 # the loop (RECORDS): no test passes or fails by it, only the words beside a red one are read
 # from it (red_beside_list). A line of it that is no record is passed over. What it writes
 # first goes beside the list under this script's own number, so that two runs at once write
@@ -2233,14 +2410,44 @@ flaky_noted() {
     | {time: (now | todate), task: (if $task == "" then null else $task end), run: $run}
       + $flaky' >"$list.$$" || { rm -f "$list.$$"; return 1; }
   cat "$list.$$" >>"$list" || { rm -f "$list.$$"; return 1; }
-  jq -c --slurpfile noted <(jq -Rc 'fromjson? | objects' "$list" 2>/dev/null) '
+  ( set -o pipefail
+    jq -c --slurpfile noted <(jq -Rc 'fromjson? | objects' "$list" 2>/dev/null) '
     . as $flaky
     | . + {times: ([$noted[] | select(.platform == $flaky.platform and .test == $flaky.test)]
-                   | length)}' "$list.$$"
+                   | length)}' "$list.$$" | flaky_owners )
   named=$?
   rm -f "$list.$$"
   return "$named"
 }
+
+# The task in a historical record ran the test. Only a current case link can
+# say who takes its defect. Resolve again on each read, including old records.
+flaky_owners() {
+  local open tasks marks
+  open="$(tracker_tasks open)" || open='[]'
+  tasks="$(case_tasks | jq -Rsc 'split("\n") | map(select(length>0) | split("\t"))')" ||
+    tasks='[]'
+  marks="$(case_marks current | marks_json)" || marks='[]'
+  jq -c --argjson open "$open" --argjson tasks "$tasks" --argjson marks "$marks" "$JQ_HIT"'
+    . as $row
+    | [$marks[] | select(.test as $id | $row.test | hit($id))] as $matches
+    | ($matches | map(.test | length) | max) as $specific
+    | .owners = ([$matches[] as $mark | select(($mark.test | length) == $specific)
+                   | $tasks[] | select(.[0] == $mark.case) | .[1]
+                   | select(. as $id | $open | index($id) != null)] | unique)'
+}
+
+flaky_history() {
+  jq -Rc 'fromjson? | objects
+      | select([.test,.platform,.time,.run] | all(type == "string" and length > 0))' "$1" 2>/dev/null \
+    | flaky_owners
+}
+
+JQ_FLAKY_TASK='def ownership:
+  if (.owners | length) == 0 then
+    "no verified open task; link the test case to its open tracker task (— task: T-nnn)"
+  else "open: " + (.owners | join(", ")) end;
+'
 
 # What the list says of the tests that are red in the newest try of <run>: red_beside_list
 # <run> <list> prints a line for each that is on it. It fails unless running the same work
@@ -2249,27 +2456,29 @@ flaky_noted() {
 red_beside_list() {
   local known said tries
   tries="$(tries_on_work "$1")" || return 1
-  known="$(jq -Rc 'fromjson? | objects | select((.test | type) == "string")' "$2" 2>/dev/null \
-    | jq -sc 'group_by([.platform, .test])
-        | map({platform: .[0].platform, test: .[0].test, times: length, last: last.time})')"
-  said="$(printf '%s' "$tries" | jq -c --argjson known "${known:-[]}" "$JQ_HIT"'
+  known="$(flaky_history "$2" | jq -sc 'group_by([.platform, .test])
+        | map({owners: .[0].owners, platform: .[0].platform, test: .[0].test, times: length, last: last.time})')"
+  said="$(printf '%s' "$tries" | jq -c --argjson known "${known:-[]}" "$JQ_HIT$JQ_FLAKY_TASK"'
     . as $tries | last // {} | select(.status == "red") | . as $newest
     | [.results | to_entries[] | .key as $platform
        | (.value | objects | (.failed // []) | arrays)[] | {platform: $platform, test: .}] as $red
     | [$red[] | . as $one
        | [$known[] | select(.platform == $one.platform and .test == $one.test)][0] | values]
       as $listed
-    | ([$listed[] | "\(.platform): failed: \(.test)"]
-       + [$listed[] | "\(.platform): .review/e2e.sh exited "]) as $words
+    | [$listed[] | "\(.platform): failed: \(.test)"] as $words
     | {again: (($listed | length) > 0 and ($listed | length) == ($red | length)
+         and all($listed[]; (.owners | length) > 0)
          and all(($newest.reasons // [])[]; . as $reason
-                 | any($words[]; . as $word | $reason | startswith($word))
+                 | any($words[]; . == $reason)
+                   or any($listed[]; .platform as $p
+                         | "\($p): .review/e2e.sh exited " as $prefix
+                         | $reason | startswith($prefix) and (ltrimstr($prefix) | test("^[1-9][0-9]*$")))
                    or ($reason | startswith("named but did not pass: ")
                        and (ltrimstr("named but did not pass: ") as $mark
                             | any($listed[].test; hit($mark)))))
          and ([$tries[] | select(.status == "red") | .time] | unique | length) == 1),
        lines: [$listed[] | "   flaky: \(.platform): \(.test) failed and then passed on the same "
-         + "work \(.times) time(s), last \(.last)"]}')" || return 1
+         + "work \(.times) time(s), last \(.last) — \(ownership)"]}')" || return 1
   [ -n "$said" ] || return 1
   printf '%s' "$said" | jq -r '.lines[]'
   [ "$(printf '%s' "$said" | jq '.again')" = true ]
@@ -2506,7 +2715,7 @@ unreadable_meta() {
 "remove that run folder" >&2
 }
 
-# The run folders are read 500 at a time, one jq for each 500: a project keeps hundreds of
+# The run folders are read 128 at a time, one jq for each group: a project keeps hundreds of
 # them, and every run of autotests.sh and review.sh reads them all.
 task_runs_json() {
   local meta from=0 entries
@@ -2517,16 +2726,10 @@ task_runs_json() {
     [ -s "$meta" ] || { unreadable_meta "$meta"; return 1; }
     metas+=("$meta")
   done
-  entries="$(while [ "$from" -lt "${#metas[@]}" ]; do
-      jq -r --arg id "$1" --argjson after "${2:-0}" "$JQ_LANDED_SINCE"'
-        if type == "object" then select(.task == $id and landed_since($after)) | input_filename
-        else error("no object") end' "${metas[@]:from:500}" 2>/dev/null || {
-        for meta in "${metas[@]:from:500}"; do
-          jq -e 'type == "object"' "$meta" >/dev/null 2>&1 || { unreadable_meta "$meta"; break; }
-        done
-        exit 1
-      }
-      from=$((from + 500))
+  entries="$(set -o pipefail
+    while [ "$from" -lt "${#metas[@]}" ]; do
+      run_batch "$1" history "${2:-0}" "${metas[@]:from:128}" || exit 1
+      from=$((from + 128))
     done | while IFS= read -r meta; do
       task_run_json "${meta%/meta.json}" || exit 1
     done)" || return 1
@@ -2720,26 +2923,146 @@ task_reading() {
     | jq -c "$JQ_WORKS_FAILED$JQ_READING"
 }
 
+# Earlier updates of a squashed parent remain reachable from its verified head.
+integration_source() {
+  local revision="$1" destination="$2" predecessor="$3"
+  git merge-base --is-ancestor "$revision" "$destination" ||
+    { [ -n "$predecessor" ] && git merge-base --is-ancestor "$revision" "$predecessor"; }
+}
+
+# A declared dependency changes only the PR target. Keep the final destination protected.
+dependency_target() {
+  local data repo code closed mode="$3" pinned=""
+  PR_TARGET="$1"
+  VERIFIED_PARENT=""
+  DESTINATION_TIP=""
+  CHILD_NUMBER=""
+  CHILD_HEAD=""
+  DEPENDENT=no
+  PARENT_REVIEW=unknown
+  TARGET_TIP=""
+  RETARGET_FROM=""
+  STACK_PENDING=false
+  task_id_names_branch "$TASK_ID" || return 0
+  # A fresh checkout has no local receipt. The landing records its dependency,
+  # but only a fresh GitHub check can confirm the actual review and stack.
+  local markers owner pin pattern='^[A-Za-z0-9._-]+ [1-9][0-9]* [0-9a-f]{40}$'
+  markers="$(git log --reverse --first-parent --regexp-ignore-case --grep=Task-Predecessor \
+    --format='%(trailers:key=Task-Id,valueonly,separator=%x2C)%x09%(trailers:key=Task-Predecessor,key_value_separator=%x3A,separator=%x2C)' HEAD)" ||
+    return 1
+  # An update without a trailer cannot cancel an earlier landing. Validate each transition in order.
+  while IFS=$'\t' read -r owner pin; do
+    [ -n "$pin" ] || continue
+    [[ ",$owner," == *",$TASK_ID,"* ]] || continue
+    pin="${pin#*:}"
+    [ "$owner" = "$TASK_ID" ] &&
+      [[ "$pin" =~ $pattern ]] ||
+      { echo "Invalid predecessor record for $TASK_ID" >&2; return 1; }
+    if [ -n "$pinned" ] && [ "$pin" != "$pinned" ]; then
+      [ "${pin% *}" = "${pinned% *}" ] &&
+        git merge-base --is-ancestor "${pinned##* }" "${pin##* }" ||
+        { echo "Conflicting predecessor records for $TASK_ID" >&2; return 1; }
+    fi
+    pinned="$pin"
+  done <<<"$markers"
+  PREDECESSOR_PIN=""
+  if [ ! -f ".review/runs/.dependencies/$TASK_ID.json" ] &&
+      ! { [ -n "$TASK_FILE" ] && jq -e 'has("predecessor")' "$TASK_FILE" >/dev/null; }; then
+    [ -z "$pinned" ] && return 0
+    echo "Restore the predecessor declaration from the task landing and verify it before publishing" >&2
+    return 1
+  fi
+  repo="$(remote_repository "$REMOTE")" || return 1
+  local offline_mode=offline-published
+  if [ "$mode" = land ]; then offline_mode=offline; fi
+  local resolver=(python3 "$LIB_DIR/predecessor.py" "$repo" "$REMOTE" "$1" "$2" "$TASK_ID" "$TASK_FILE")
+  case "$mode" in
+    land|review|work|reply|run|answers|qa|statuses|body|comments|owed) [ -z "${OFFLINE:-}" ] || mode="$offline_mode" ;;
+  esac
+  if data="$("${resolver[@]}" "$mode" "${4:-}" "$pinned")"; then :
+  else
+    [ "$?" = 75 ] || return 1
+    case "$mode" in
+      land|review|work|reply|run|answers|qa|statuses|body|comments|owed)
+        github_lost "$repo" || connection_lost "$REMOTE" || return 1
+        data="$("${resolver[@]}" "$offline_mode" "" "$pinned")" || return 1
+        OFFLINE=GitHub ;;
+      *) return 1 ;;
+    esac
+  fi
+  closed="$(jq -r '.closed // empty' <<<"$data")"
+  if [ -n "$closed" ]; then
+    code=3
+    case "$mode" in publish|check|merge) code=5 ;; review) code=1 ;; esac
+    halt "$code" "$closed was closed without a merge. Nothing was reopened." \
+      user:only-theirs "reopen it, or say that the task ends here"
+  fi
+  if jq -e '.independent' <<<"$data" >/dev/null; then
+    [ -z "$pinned" ] || { echo "Missing dependency for this landing" >&2; return 1; }
+    return 0
+  fi
+  PREDECESSOR_PIN="$(jq -er '.parent | [.task, .number, .head] | @tsv' <<<"$data")" || return 1
+  PREDECESSOR_PIN="${PREDECESSOR_PIN//$'\t'/ }"
+  if [ -n "$pinned" ] && [ "$pinned" != "$PREDECESSOR_PIN" ]; then
+    # A clean parent advance can be reviewed without an empty child commit.
+    [ "${pinned% *}" = "${PREDECESSOR_PIN% *}" ] &&
+      [[ "${pinned##* }" =~ ^[0-9a-f]{40}$ ]] &&
+      git merge-base --is-ancestor "${pinned##* }" "${PREDECESSOR_PIN##* }" ||
+      { echo "Predecessor identity or ancestry changed since landing" >&2; return 1; }
+  fi
+  DEPENDENT=yes
+  PARENT_REVIEW="$(jq -r '.parent_review // "unknown"' <<<"$data")" || return 1
+  PR_TARGET="$(jq -er .target <<<"$data")" || return 1
+  TARGET_TIP="$(jq -er .tip <<<"$data")" || return 1
+  if [ "$PR_TARGET" != "$1" ] && [ -z "${OFFLINE:-}" ]; then
+    DESTINATION_TIP="$(jq -er .destination_tip <<<"$data")" || return 1
+    [[ "$DESTINATION_TIP" =~ ^[0-9a-f]{40}$ ]] || return 1
+  fi
+  VERIFIED_PARENT="$(jq -r .exempt <<<"$data")" || return 1
+  RETARGET_FROM="$(jq -r '.retarget // empty' <<<"$data")"
+  STACK_PENDING="$(jq -r '.pending // false' <<<"$data")"
+  CHILD_HEAD="$(jq -r '.child_head // empty' <<<"$data")" || return 1
+  CHILD_NUMBER="$(jq -r '.number // empty' <<<"$data")"
+}
+
 # The tasks other than <task-id> whose commits are between <base-ref> and HEAD, one line,
 # each followed by a space. A commit with no Task-Id trailer is none: commits_no_landing_made
 # judges those.
 other_tasks_on() {
-  local commit commit_task
-  git rev-list --no-merges "$1..HEAD" | while IFS= read -r commit; do
-    commit_task="$(task_id_of "$commit")"
-    [ -z "$commit_task" ] || [ "$commit_task" = "$2" ] || printf '%s\n' "$commit_task"
-  done | sort -u | tr '\n' ' '
+  # Merge commits can carry a different task even when neither parent
+  # has its trailer. Read the full range in a single Git command.
+  local tasks
+  local excluded=("^$1")
+  [ -z "${4:-}" ] || excluded+=("^$4")
+  tasks="$(git log --format='%(trailers:key=Task-Id,valueonly)' "${3:-$1}..HEAD" "${excluded[@]}")" || return 1
+  printf '%s\n' "$tasks" | awk -v own="$2" 'NF && ("id:" $0) != ("id:" own)' | sort -u | tr '\n' ' '
 }
 
 # The open pull request of <branch> into <base> in <repository>, from this repository and not
 # a fork, as {url, number, state, headRefOid}; {} when there is none. With "all" as the fourth
-# argument, the newest of any state.
+# argument, prefer the open PR, otherwise the newest one for that destination.
 pull_request_of() {
   local found
-  found="$(gh pr list --repo "$1" --head "$2" --base "$3" --state "${4:-open}" \
-    --json url,number,state,headRefOid,isCrossRepository)" || return 1
-  printf '%s' "$found" | jq -c '[.[] | select(.isCrossRepository | not)][0] // {}
-    | del(.isCrossRepository)'
+  # A task branch may already have a child PR after a checkout lost its
+  # receipt. Unrelated destinations such as a hotfix remain separate.
+  found="$(gh pr list --repo "$1" --head "$2" --state "${4:-open}" --limit 100 \
+    --json url,number,state,headRefOid,isCrossRepository,baseRefName)" || return 1
+  printf '%s' "$found" | jq -c --arg pinned "${CHILD_NUMBER:-}" --arg target "$3" '
+    if type != "array" or length >= 100 then error("Incomplete PR history") else . end
+    | if any(.[]; (.isCrossRepository | type) != "boolean" or
+             (.state != "OPEN" and .state != "CLOSED" and .state != "MERGED"))
+        then error("Unknown PR origin or state") else . end
+    | map(select(.isCrossRepository == false))
+    | if any(.[]; (.baseRefName | type) != "string" or .baseRefName == "")
+        then error("Missing PR target") else . end
+    | if any(.[]; .baseRefName != $target and (.baseRefName | startswith("task/"))
+                   and .state != "MERGED")
+        then error("Restore the predecessor declaration for the existing task PR") else . end
+    | map(select(.baseRefName == $target))
+    | if (map(select(.state == "OPEN")) | length) > 1 then error("Ambiguous PR history")
+      else (map(select(.state == "OPEN"))[0] // .[0] // {}) end
+    | if $pinned != "" and (.number | tostring) != $pinned then error("Child PR changed")
+      else del(.isCrossRepository,.baseRefName) end'
 }
 
 # What people wrote on pull request <number> of <repository> that the loop has not settled, as
@@ -2926,6 +3249,7 @@ qa_records_renumbered() {
             | {($was): .}] | add // {}) as $now
         | if $now == {} then . else
             .renumbered = $now
+            | .original_words = ($said | with_entries(select(.key as $id | $now | has($id))))
             | .failures |= (map(.case as $was
                 | if $now[$was] != null then .case = $now[$was] else . end) | unique_by(.case))
             | if has("items") then
@@ -3408,7 +3732,7 @@ criteria_verified() {
 # 7, /qa. /qa checked the task, and each failure it recorded — in a qa.json, or in the
 #    qa_failures an e2e.json of this task took from one, which outlasts a qa.json rewritten or
 #    removed — is proven. For each failing case the first of these that holds decides:
-#    - the user answered it: proven. The loop never asks for that answer.
+#    A disposition or skipped test does not show the failure was fixed.
 #    - its case names a task of the tracker that takes the defect (case_tasks), open and
 #      none of this task's ids, and the case's mark was not taken off (below): proven. Its
 #      test and its fix are that task's, and so is taking the task off the case.
@@ -3416,9 +3740,9 @@ criteria_verified() {
 #      taken off a failing case, and nothing proves it.
 #    - it has a marked test: that test failed in a try of another run of this task made
 #      after /qa recorded the failure — the run's own or a repeat's (run_e2e_tries) —, and
-#      passes in the newest try of this run, or is skipped in it under a tag of the case for
-#      the task it belongs to — the red side may also be the tests of now run on the
-#      version /qa failed (e2e-before.json of e2e-gate.sh before, in any folder) —, and the
+#      passes on the same platform with the same parameters in the newest try of this run.
+#      The red side may also be the tests of now
+#      run on the version /qa failed (e2e-before.json of e2e-gate.sh before). The
 #      words of the case are those the newest /qa that failed it failed it with (cases.json
 #      beside its record, kept by pr-post.sh qa), or, where none was kept, those the oldest
 #      such red try recorded (cases in its e2e.json; a run made before they were recorded is
@@ -3441,7 +3765,7 @@ criteria_verified() {
 #    No test stays skipped for the task. Every record is read: an unreadable one refuses,
 #    never reads as "no failures".
 qa_failures_proven() {
-  local run="$1" task_id="$2" records record tags task still runs failures now answered
+  local run="$1" task_id="$2" records record tags task still runs failures now
   local case_id tests manual moved digests kept verdict reason folder
   local unproven="" unpassed="" lost="" reworded=""
   records="$(qa_records_of "$task_id")" || \
@@ -3457,7 +3781,7 @@ qa_failures_proven() {
     still="$(printf '%s\n' "$tags" | awk -F'\t' -v task="$task" '
       { split($1, tag, ": "); n = split(tag[1], ids, "+")
         for (i = 1; i <= n; i++)
-          if (ids[i] == task) { cases = cases " " tag[2]; files = files " " $2 } }
+          if (("id:" ids[i]) == ("id:" task)) { cases = cases " " tag[2]; files = files " " $2 } }
       END { if (cases != "")
               print substr(cases, 2) " is still skipped for " task " — make it pass:" files }')"
     [ -z "$still" ] || refuse 7 "the end-to-end test of $still"
@@ -3480,36 +3804,55 @@ qa_failures_proven() {
           "$record" || exit 1
       done || exit 1
     done | jq -sc --arg id "$task_id" '[.[] | select(.task == $id)
-      | {run, landed, time: (.time // 0), qa: (.qa_failures // []),
-         failed: [.results[]?.failed[]?], marks: (.marks // []), cases: (.cases // {})}]')" || \
+      | {run, landed, time: .time, passed: (.status == "pass"), qa: (.qa_failures // []),
+         failed: [(.results // {} | to_entries[]) as $p | $p.value.failed[]?
+                  | {platform: $p.key, test: .}], marks, cases: (.cases // {})}]')" || \
     refuse 7 "an e2e.json is unreadable — refusing to read it as no failures"
-  # What a run recorded as failed by /qa under a number the case no longer has is that
-  # case's, unless a record fails the case that has the number now.
+  # Map each automated attempt by the wording it recorded. A later
+  # occupant of the same number has its own evidence, even without QA.
   runs="$(jq -nc --argjson records "$records" --argjson runs "$runs" \
-    '([$records[].renumbered // {}] | add // {}) as $now
+    --argjson current_marks "$(case_marks | marks_json)" "$JQ_HIT"'
+     def owners($marks; $test):
+       [$marks[]? | select(.test as $id | $test | hit($id)) | .case] | unique;
+     def assign:
+       .marks as $marks
+       | .failed |= map(.test as $test | .owners = owners($marks; $test)
+           | if .owners == [] then .owners = owners($current_marks; $test) else . end);
+     [$records[] as $r | ($r.renumbered // {}) | to_entries[]
+       | {old:.key, new:.value, words:$r.original_words[.key]}] as $moves
      | [$records[].failures[].case] as $failing
-     | [$runs[] | .qa |= (map(. as $was
-          | if $now[$was] != null and ($failing | index($was)) == null then $now[$was]
-            else . end) | unique)]')" || refuse 7 "could not gather the /qa failures of $task_id"
+     | def current($cases; $passed): . as $was
+       | [$moves[] | select(.old == $was)
+          | select(($cases[$was] != null and .words == $cases[$was]) or
+                   (($cases[$was] == null or $passed) and ($failing | index($was)) == null)) | .new] | unique
+       | if length == 1 then .[0] else $was end;
+     # A retry carries outstanding numbers. Only a failure of this
+     # scenario can make the new wording evidence against the old number.
+     [$runs[] | assign | .failed as $failed
+       | def remap($cases): . as $id
+         | current($cases; all($failed[]; .owners != [] and (.owners | index($id)) == null));
+       .cases as $cases | .qa as $original | .qa |= (map(remap($cases)) | unique)
+       | .failed |= map(.owners |= (map(remap($cases)) | unique))
+       # A renumbering already proved the old wording against the QA snapshot.
+       # A digest under the destination number belongs to its previous occupant.
+       | .qa as $mapped | .cases |= with_entries(select(.key as $id |
+           ($original | index($id)) != null or ($mapped | index($id)) == null))
+       | if .marks == null then . else .marks |= map(
+           if (.case as $id | $original | index($id)) != null then .case |= remap($cases) else . end) end]')" || refuse 7 "could not gather the /qa failures of $task_id"
   failures="$(jq -nc --argjson records "$records" --argjson runs "$runs" \
     '[$records[].failures[].case] + [$runs[].qa[]] | unique')" || \
     refuse 7 "could not gather the /qa failures of $task_id"
   # A run that never got as far as its end-to-end tests saw nothing pass. What passed is
   # the newest try of the run's tests, a repeat of them included (run_e2e_record).
-  now='{"passed": [], "skipped": []}'
+  now='{}'
   if [ -f "$(run_e2e_record "$run")" ]; then
-    now="$(jq -c '{passed: [.results[]?.passed[]?], skipped: [.results[]?.skipped[]?]}' \
+    now="$(jq -c '{results: (.results // {}), time: (if .kept == null then .time else .kept.time end)}' \
       "$(run_e2e_record "$run")")" || refuse 7 "$(run_e2e_record "$run") is unreadable"
   fi
-  # Only the user's answer counts, and only one that lets the task land: `fixed` means review
-  # again.
-  answered="[]"
   if [ -f "$run/escalations-answered.json" ]; then
-    require_array_length "$run/escalations-answered.json" >/dev/null && \
-    answered="$(jq -c '[.[] | select(.by == "human"
-        and (.resolution == "accepted-as-is" or .resolution == "deferred"))
-      | .finding_id]' "$run/escalations-answered.json")" || \
-      refuse 7 "$run/escalations-answered.json is unreadable — refusing to assume an answer"
+    require_array_length "$run/escalations-answered.json" >/dev/null &&
+    jq -e 'all(.[]; type == "object")' "$run/escalations-answered.json" >/dev/null ||
+      refuse 7 "$run/escalations-answered.json is unreadable"
   fi
   manual="$(case_manual | cut -f1 | jq -R . | jq -sc .)" || \
     refuse 7 "could not read the cases of qa/test-cases.md"
@@ -3518,32 +3861,72 @@ qa_failures_proven() {
   digests="$(case_digests)" || refuse 7 "could not read the cases of qa/test-cases.md"
   # The words each failing case had when /qa failed it, the newest such /qa last. Those of a
   # renumbered case are its words of now, but for the number: that is how it was found.
-  kept="$(printf '%s' "$records" | jq -c '.[]' | while IFS= read -r record; do
+  # A later run may be the only remaining record of the failure ID.
+  # Never attribute another task's snapshot by case number alone.
+  local recovered
+  recovered='[]'
+  if [ "$moved" != '[]' ]; then
+    recovered="$(for folder in .review/runs/*/cases.json; do
+        [ -f "$folder" ] || continue
+        folder="${folder%/cases.json}"
+        [ ! -f "$folder/qa.json" ] || continue
+        local owner="$folder/cases-task.json"
+        [ -f "$owner" ] || owner="$folder/meta.json"
+        [ -f "$owner" ] || continue
+        jq -c --arg task "$task_id" --arg run "$folder" \
+          'select(.task == $task) | $run' "$owner" || exit 1
+      done | jq -sc .)" || refuse 7 "cannot identify the task of a saved QA snapshot"
+  fi
+  # A repeat can still name a failed case after the QA report was amended
+  # or removed. Read its parent snapshot once, alongside surviving reports.
+  kept="$(jq -nc --argjson records "$records" --argjson runs "$runs" --argjson moved "$moved" \
+      --argjson recovered "$recovered" '
+      # A failure can survive in either source independently. Search only
+      # snapshots owned by this task, with the full set of transferred IDs.
+      (([$records[].failures[].case] + [$runs[].qa[]]) | unique
+        | map(select(. as $id | $moved | index($id)))) as $wanted
+      | ([$runs[] | select(any(.qa[]; . as $id | $wanted | index($id)))
+           | ".review/runs/" + (.run | split("/") | first)] + $recovered | unique) as $folders
+      | ($records + [($folders - [$records[].run])[] | {run:., failures:[]}])[]
+      # A renumbered snapshot belongs to its destination alone. The old
+      # number may now have a separate failure in a later report.
+      | .extra = ($wanted - ((.renumbered // {}) | keys))' |
+    while IFS= read -r record; do
       folder="$(printf '%s' "$record" | jq -r '.run')"
       [ -f "$folder/cases.json" ] || continue
       printf '%s' "$record" | jq -c --slurpfile kept "$folder/cases.json" \
         --argjson digests "$digests" '(.run | split("/") | last) as $run
          | ((.renumbered // {}) | to_entries | map({(.value): .key}) | add // {}) as $was
-         | [.failures[].case as $case | $kept[0][$was[$case] // $case] | strings
+         | ((.failures | map(.case)) + .extra)
+         | unique | [.[] as $case | $kept[0][$was[$case] // $case] | strings
             | {($case): {digest: (if $was[$case] then $digests[$case] else . end), run: $run}}]
          | add // {}' || exit 1
-    done | jq -sc 'add // {}')" || \
+    done | jq -sc '.')" || \
     refuse 7 "a cases.json beside a qa.json of $task_id is unreadable — pr-post.sh qa writes it"
 
   for case_id in $(printf '%s' "$failures" | jq -r '.[]'); do
-    tests="$(case_tests "$case_id" | while IFS= read -r test_id; do
-        tagged=false
-        skip_tag_on "$tags" "$case_id" "$test_id" && tagged=true
-        jq -nc --arg test "$test_id" --argjson tagged "$tagged" '{test: $test, tagged: $tagged}'
-      done | jq -sc .)"
+    tests="$(case_tests "$case_id" | jq -R . | jq -sc .)" ||
+      refuse 7 "could not read the tests of $case_id"
     # proven, lost, unpassed or `unpassed <the items>`, `words <run>`, or anything else:
     # not proven. A query that dies proves nothing.
     verdict="$(jq -rn --argjson tests "$tests" --argjson runs "$runs" --argjson now "$now" \
-          --argjson answered "$answered" --argjson records "$records" \
-          --argjson manual "$manual" --argjson digests "$digests" --argjson kept "$kept" \
+          --argjson records "$records" \
+          --argjson manual "$manual" --argjson digests "$digests" --argjson snapshots "$kept" \
           --argjson moved "$moved" --arg case "$case_id" \
           "$JQ_HIT$JQ_OF_CASE"'
-      def among($rows): . as $id | any($rows[]; hit($id));
+      def matches($ids): .test as $test | any($ids[]; . as $id | $test | hit($id));
+      def marked: matches($tests);
+      # Unknown historical ownership cannot clear a conflicting snapshot.
+      def case_failures:
+        .failed |= map(select(.owners == [] or (.owners | index($case)) != null));
+      def passed:
+        .test as $test | $now.results[.platform]
+        | any(.passed[]?; . == $test) and all(.skipped[]?, .failed[]?; . != $test);
+      def newer_than($reds):
+        ($now.time | type) == "number"
+        and all($reds[]; (.time | type) == "number" and .time < $now.time)
+        and all($records[] | select(any(.failures[]; .case == $case));
+                (.time | type) == "number" and .time < $now.time);
       def passed_later:
         ([$records[] | select(any(.failures[]; .case == $case))] | last) as $failed
         | ([$records[] | select(any(.items[]?; .id | of_case($case)))] | last) as $checked
@@ -3551,11 +3934,13 @@ qa_failures_proven() {
                                 and ($failed | has("items") | not)
                                 and ($checked == null
                                      or ($checked.time // 0) <= ($failed.time // 0))
-                                and (.time // 0) > ($failed.time // 0)
+                                and (.time | type) == "number" and .time > $failed.time
                                 and ($failed.work // "") != "" and (.work // "") != ""
                                 and .work != $failed.work)] | last) as $plain
-        | if $failed != null and $checked != null
-             and ($checked.time // 0) > ($failed.time // 0)
+        | if any($records[]; any(.failures[]; .case == $case) and (.time | type) != "number")
+          then "unpassed"
+          elif $failed != null and $checked != null
+             and ($checked.time | type) == "number" and $checked.time > $failed.time
              and ($failed.work // "") != "" and ($checked.work // "") != ""
              and $checked.work != $failed.work
           then
@@ -3570,19 +3955,46 @@ qa_failures_proven() {
             | if $missing == [] then "proven" else "unpassed \($missing | join(", "))" end
           elif $plain != null then "proven"
           else "unpassed" end;
-      if ($answered | index($case)) != null then "proven"
-      elif ($tests | length) == 0 and any($runs[]; any(.marks[]; .case == $case)) then "lost"
-      elif ($moved | index($case)) != null then "proven"
+      def first_snapshot:
+        map(select(.cases[$case] != null)) | first
+        | if . != null then {digest: .cases[$case], run} else null end;
+      # Keep ordinary red-to-green proof on the current test list.
+      # Historical ownership applies only when moving a failure.
+      ([$runs[] | select((.qa | index($case)) != null)
+         | if ($moved | index($case)) != null then
+             # Keep the snapshot even if only another scenario failed.
+             case_failures
+           else . end]
+        | sort_by(.time)) as $history
+      | ($history | map(select((.landed | not) and any(.failed[]; marked)))) as $reds
+      | ($snapshots | add // {}) as $kept
+      | ($kept[$case] // ($reds | first_snapshot)) as $said
+      | if ($tests | length) == 0 and any($runs[]; any(.marks[]?; .case == $case)) then "lost"
+      elif ($moved | index($case)) != null then
+        # A passing run repeats outstanding IDs with the wording at run time.
+        # Use the first known wording and every direct failure, not later passes.
+        ([$snapshots[][$case] | objects]) as $direct
+        | ($records | map(select(any(.failures[]; .case == $case)))) as $reports
+        # A run with its own QA snapshot has a direct source for the words.
+        # When that pairing was lost, the earliest outstanding record can be
+        # the only evidence left before a later report reused the number.
+        | [($history | map(select(. as $attempt | any($direct[];
+               .run == ($attempt.run | split("/") | first)))) | length == 0) as $orphan
+           | (if $orphan then
+                $history | map(select($reports == [] or .time <= $reports[0].time)) | first_snapshot
+              else empty end),
+            ($reports | to_entries[] | .key as $i | .value as $report
+             | select(all($direct[]; .run != ($report.run | split("/") | last)))
+             | $history | map(select(.time >= ($report.time // 0)
+                 and ($reports[$i+1] == null or .time < $reports[$i+1].time)))
+             | first_snapshot
+           )] as $fallback
+        | ([($direct[], $fallback[],
+           ($history[] | select(.failed | length > 0) | {digest: .cases[$case], run}))
+          | select(.digest != null and .digest != $digests[$case])] | first) as $changed
+        | if $changed != null then "words \($changed.run)" else "proven" end
       elif ($tests | length) > 0 then
-        [$tests[] | select(. as $mark | ($mark.test | among($now.passed))
-                           or ($mark.tagged and ($mark.test | among($now.skipped))))] as $green
-        | ([$runs[] | select((.landed | not) and (.qa | index($case)) != null)
-            | select(. as $run | any($green[]; .test | among($run.failed)))]
-           | sort_by(.time)) as $reds
-        | ($kept[$case]
-           // ([$reds[] | select(.cases[$case] != null)] | first
-               | if . == null then null else {digest: .cases[$case], run} end)) as $said
-        | if ($reds | length) == 0 then
+        if ($reds | length) == 0 then
             if $kept[$case] != null and $digests[$case] != null
                and $kept[$case].digest != $digests[$case]
             then "words \($kept[$case].run)"
@@ -3591,6 +4003,8 @@ qa_failures_proven() {
                 elif startswith("unpassed ") then "unproven " + ltrimstr("unpassed ")
                 else "unproven" end
             end
+          elif (newer_than($reds) | not) or any($reds[].failed[]; marked and (passed | not))
+            then "unproven"
           elif $said != null and $digests[$case] != null and $said.digest != $digests[$case]
             then "words \($said.run)"
           else "proven" end

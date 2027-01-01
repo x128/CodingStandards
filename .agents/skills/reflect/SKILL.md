@@ -41,14 +41,13 @@ to go on with.
    are and what would prove it wrong, what measuring it would cost, and whether it needs the human
    (a new or removed rule, anything against one of their decisions, anything they would want to
    see first) or can be tried next and brought back with its result.
-4. **The issue**: the problem, the cause and what is not sure about it, what to do, done when, and
-   the cases, a line each with where the facts are. No quotes of the human: their meaning is the
-   problem. `standards-issue.sh`, in `templates/review/lib/` of the standards, shows the open
-   issues; the same cause there gets its text anew with this case in it (`--to`), a new one a new
-   issue. It sends nothing that answers one case alone: a fresh model names other situations of the
-   cause, and what it says goes back to step 2, not into other words for the same proposal. Where it
-   still files nothing, tell the user why, with the text of the issue. A cause in the project itself
-   goes into its requirements or, on how its code is made, into its `AGENTS.md`.
+4. **The issue**: describe the problem without quoting the owner, cause, uncertainties, fix,
+   acceptance and evidence per case. Use `./create-issue` here or `CodingStandards/create-issue`
+   in projects. Run `--resume`, then `--draft "title" report.md`. Follow its instructions. Combine
+   matching causes. On rejection read the log and revisit step 2. Reconcile uncertain delivery
+   before retrying. Verify the case at its private link. If blocked, report why privately, retain
+   the draft, continue work and resume here. Never delegate delivery to the owner. Project issues
+   belong in requirements or, for coding practices, `AGENTS.md`.
 5. **The report**, short: expected and happened; causes; lost or contradicted; keep; the issue.
 
 ## Allowed Prompts
