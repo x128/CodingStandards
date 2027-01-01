@@ -507,11 +507,11 @@ fi
 review_still_current() {
   local current
   [ "$TASK_AT_REVIEW" = "$(sha256_stdin <"$TASK_FILE")" ] || refuse M11 "task changed during review"
-  current="$(qa_input | sha256_stdin)" || refuse M5 "cannot read current /qa results"
+  current="$(qa_input | sha256_stdin)" || fail "cannot read current /qa results or its items do not hold"
   [ "$current" = "$QA_AT_REVIEW" ] || refuse M5 "/qa changed during review" loop \
     "read the latest /qa results and check the task against them before publishing"
 }
-QA_AT_REVIEW="$(qa_input | sha256_stdin)" || refuse M5 "cannot read /qa results"
+QA_AT_REVIEW="$(qa_input | sha256_stdin)" || fail "cannot read the /qa record or its items do not hold; see the error above"
 TASK_AT_REVIEW="$(sha256_stdin <"$TASK_FILE")" || fail "cannot read task"
 
 # The description says where the task stands, at every check, refused or not.
