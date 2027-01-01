@@ -1669,7 +1669,7 @@ tracker_tasks() {
       if (id == "" || (open != "" && (closed || id == "T-000"))) return
       if (open == "receipts") printf "%s", refs; else print id
     }
-    open == "receipts" && /^- (QA|Review) / { refs = refs id " " $0 "\n" }
+    open == "receipts" && /^- (QA|Review|Acceptance:) / { refs = refs id " " $0 "\n" }
     /^### / { keep(); id = ""; refs = ""; closed = 0
               line = substr($0, 5); at = index(line, ": ")
               if (at > 1) id = substr(line, 1, at - 1); next }
@@ -2210,12 +2210,15 @@ autotests_lack() {
     if .tree_fingerprint != $fingerprint then "the work has changed since they ran"
     elif (.task_file // "") != $task then "they ran for another task file, \(.task_file)"
     elif (.diff_from // "") != $from then "they ran on a change that starts at another commit"
-    elif .end != "passed" then $ending
+    elif .end != "passed" and .end != "e2e-red" then $ending
     elif .gates.script != $script then ".review/gates.sh has changed since they ran"
     elif .paths != $paths then "E2E_PATHS of .review/land.conf has changed since they ran"
     else "" end' "$run/meta.json" 2>/dev/null)" || lack="their record cannot be read"
   if [ -z "$lack" ] && ! green_gate_report "$run/gates.json"; then
     lack="$run/gates.json is missing, damaged or not green"
+  fi
+  if [ -z "$lack" ] && json_holds '.end=="e2e-red"' "$run/meta.json"; then
+    e2e_transfers "$run" >/dev/null || lack="$(run_result "$run")"
   fi
   [ -n "$lack" ] || lack="$(why_not run_e2e_passed "$run" "$(tree_fingerprint)")"
   [ -z "$lack" ] || printf '%s (%s)\n' "$lack" "$(basename "$run")"
@@ -3594,6 +3597,111 @@ run_reviewed_this_tree() {
 #    A change that reached none of E2E_PATHS ran no test (e2e-gate.sh unreached): its record
 #    holds while the tree and E2E_PATHS are as the review found them. So does the record of a
 #    pass that was kept, since only documents had changed after it (`kept`, e2e-gate.sh).
+# Shared across the worktrees of this repository, scoped to one task and tested head.
+pending_loop_status() {
+  jq -nr --argjson wanted "$1" --argjson seen "$2" '
+  [$wanted[] as $name | ([$seen[] | select(.name == $name)] | last) as $status
+   | ([$seen[] | select(.name == ($name | sub("^loop/transfer-";"loop/e2e-")))] | last) as $raw
+   | if ($name | startswith("loop/transfer-")) and $raw != null and
+        (($raw.completedAt // $raw.startedAt // "") == "" or
+         ($raw.completedAt // $raw.startedAt) >= ($status.completedAt // $status.startedAt // ""))
+     then "verify the latest test result before applying a transfer"
+     elif $status == null then "\($name) is not posted"
+     elif $status.bucket != "pass" then "\($name): \($status.description // $status.bucket)"
+     else empty end] | first // empty'
+}
+
+latest_checked_run() {
+  local TASK_ID="$1" fingerprint="$2" merge_base="$3"
+  grep -lF -- "$fingerprint" .review/runs/*/meta.json 2>/dev/null \
+    | while IFS= read -r meta; do
+        jq -c --arg id "$TASK_ID" --arg work "$fingerprint" --arg base "$merge_base" \
+          --arg run "${meta%/meta.json}" 'select(.task == $id and .tree_fingerprint == $work
+            and .merge_base == $base) | {time: (.time // 0), run: $run}' "$meta" 2>/dev/null
+      done | jq -sr 'sort_by(.time) | last | .run // empty'
+}
+
+joint_result() {
+  local root
+  root="$(git rev-parse --git-common-dir)" || return 1
+  if [ ! -d "$root/joint-results" ]; then echo null; return; fi
+  python3 "$LIB_DIR/batch_decisions.py" read "$root/joint-results" "$1"
+}
+
+joint_links() {
+  jq -r '.failures[]? | select(.critical==false and .followup!=null)
+    | "- Follow-up: \(.followup) \(.test)"' <<<"$1"
+}
+
+# Read each linked GitHub issue once per publication check. A local task id
+# still requires its tracker receipt, even if an issue has the same number.
+joint_followups() {
+  local repository="$1" report="$2" body="$3" receipts number issue numbers
+  receipts='[]'
+  if [ -f TASK_TRACKER.md ]; then
+    receipts="$(tracker_tasks receipts | jq -ce 'map(select(startswith("#")|not))')" || return 1
+  fi
+  numbers="$(jq -er '[.failures[].followup | select(test("^#[1-9][0-9]*$"))
+    | ltrimstr("#")] | unique | join(" ")' <<<"$report")" || return 1
+  for number in $numbers; do
+    issue="$(gh_repo_api "$repository" "issues/$number")" || return 1
+    receipts="$(jq -ce --argjson old "$receipts" --arg n "$number" '
+      select(.state=="open" and (.number|tostring)==$n and (has("pull_request")|not))
+      | $old + [(.body | split("\n")[] | rtrimstr("\r"))
+        | select(startswith("- Acceptance: ")) | "#"+$n+" "+.]' <<<"$issue")" || return 1
+  done
+  jq -e --arg body "$body" --argjson receipts "$receipts" '
+    all(.failures[]; . as $row |
+      $row.critical==false and
+      ($receipts|index($row.followup+" - Acceptance: "+$row.test))!=null and
+      ($body|split("\n")|index("- Follow-up: "+$row.followup+" "+$row.test))!=null)
+    ' <<<"$report" >/dev/null
+}
+
+# Verify each failed test separately. This does not change the recorded result.
+# A caller checking publication supplies the actual PR body as the second argument.
+e2e_transfers() {
+  local run="$1" record
+  record="$(run_e2e_record "$run")"
+  landing_opens_pull_request "$(landing_level .review/land.conf)" || return 1
+  [ -s "$run/e2e-transfers.json" ] || return 1
+  jq -ce --argjson open "$(tracker_tasks open)" --argjson receipts "$(tracker_tasks receipts)" \
+    --arg body "${2:-}" --argjson publish "$([ "$#" -gt 1 ] && echo true || echo false)" \
+    --slurpfile meta "$run/meta.json" --slurpfile moves "$run/e2e-transfers.json" '
+    def present: type == "string" and test("\\S");
+    select(.status=="red" and (.fingerprint|present) and .chosen==false
+        and .task==$meta[0].task and $meta[0].gates.passed==true
+        and (.environment|length)==0 and (.unmade|length)==0)
+    | select((.reasons|length)>0 and (.platforms|length)>0)
+    | . as $record
+    | $meta[0].task as $task
+    | select($task|present)
+    | select(($moves|length)==1 and ($moves[0]|type)=="array")
+    | select((.platforms|sort)==(.results|keys))
+    | [.results|to_entries[] | .key as $p | .value.failed[] | [$p,.]] as $failed
+    | select(($failed|length)>0 and ($failed|length)==($moves[0]|length))
+    | select(all(.results[]; .skipped==[] and (.failed|type)=="array"
+        and (.passed|type)=="array" and all(.failed[]; present) and
+        (if .outcome=="pass" then .exit==0 and (.passed|length)>0 and .failed==[]
+         else .outcome=="red" and (.failed|length)>0 and
+              (.exit==0 or .exit==1 or .exit==65) end)))
+    | select(all(.reasons[]; . as $why | any($failed[]; . as [$p,$t] |
+        $why=="named but did not pass: \($t)" or
+        $why=="\($p): failed: \($t)" or
+        $why=="\($p): .review/e2e.sh exited \($record.results[$p].exit)")))
+    | select(($failed|unique|length)==($failed|length))
+    | [$failed[] as [$p,$t]
+       | ([$moves[0][] | select(.task==$task and .fingerprint==$record.fingerprint
+          and .platform==$p and .test==$t)] | select(length==1) | .[0]) as $m
+       | select($m.critical==false and ($m.reason|present) and ($m.fix|present))
+       | $m.followup as $id
+       | select(($id|test("^T-[0-9]+$")) and ($open|index($id))!=null
+                and ($task|split("+")|index($id))==null)
+       | select(($receipts|index($id+" - Acceptance: "+$p+" "+$t))!=null)
+       | select(($publish|not) or ($body|split("\n")|index("- Follow-up: "+$id+" "+$p+" "+$t))!=null)
+       | $id] | select(length==($failed|length)) | unique' "$record"
+}
+
 run_e2e_passed() {
   local run="$1" fingerprint="$2" platforms_now record
   record="$(run_e2e_record "$run")"
@@ -3613,6 +3721,12 @@ run_e2e_passed() {
 "review again"
   fi
   platforms_now="$(platforms | jq -R . | jq -sc .)"
+  if [ -f "$run/e2e-transfers.json" ] && e2e_transfers "$run" >/dev/null &&
+     jq -e --arg fingerprint "$fingerprint" --argjson need "$platforms_now" \
+       '.fingerprint==$fingerprint and (.platforms|sort)==($need|sort)' "$record" >/dev/null; then
+    run_e2e_checked_now "$run"
+    return 0
+  fi
   jq -e --arg fingerprint "$fingerprint" --argjson need "$platforms_now" \
     '.status == "pass" and .fingerprint == $fingerprint and (($need - .platforms) | length) == 0' \
     "$record" >/dev/null 2>&1 || \
