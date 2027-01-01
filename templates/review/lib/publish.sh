@@ -886,7 +886,13 @@ ASKED_KEY="$( { echo criteria-v4 "$QA_AT_REVIEW"; printf '%s\n' "$FINGERPRINT" "
   | sha256_stdin)"
 ASKED_PASSED=".review/runs/as-asked/$ASKED_KEY"
 if [ ! -f "$ASKED_PASSED" ]; then
-  ASKED_SAID="$(python3 "$LIB_DIR/as-asked.py" "${WHAT_WAS_ASKED[@]}" --from "$MERGE_BASE")"
+  # Repair records contain mandatory review instructions. Keep them in scope.
+  if [ "$REPAIRED" = yes ]; then
+    ASKED_INPUTS=("${WHAT_WAS_ASKED[@]}")
+  else
+    ASKED_INPUTS=("${WHAT_WAS_ASKED[0]}" --evidence "${WHAT_WAS_ASKED[@]:1}")
+  fi
+  ASKED_SAID="$("$LIB_DIR/as-asked.py" "${ASKED_INPUTS[@]}" --from "$MERGE_BASE")"
   ASKED_EXIT=$?
   rm -f "$CHECKS_RECORD"
   case $ASKED_EXIT in

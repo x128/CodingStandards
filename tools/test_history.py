@@ -111,25 +111,57 @@ class History(unittest.TestCase):
         with patch.dict(run.__globals__, WAYS={"one": None, "two": None},
                         World=unittest.mock.Mock(side_effect=OSError("setup")),
                         try_way=lambda s, f, n: [(n, "broken", [])]), redirect_stdout(output):
-            with self.assertRaisesRegex(RuntimeError, "files.*setup"):
+            with self.assertRaisesRegex(OSError, "setup"):
                 run(self.source)
+        self.assertIn("check raised OSError: files", output.getvalue())
         self.assertNotIn("FAIL  files", output.getvalue())
         for name in ("one", "two"):
             self.assertIn("FAIL  " + name, output.getvalue())
 
     def test_halves_keep_both_setup_failures_and_sibling_results(self):
         split = runner["halved"]
+        original = PermissionError("setup-left")
         def prepare(source, root, work):
             if len(work) == 1 and work[0][1] == "left":
-                raise OSError("setup-left")
+                raise original
             def check():
                 raise runner["Broken"]("failed-" + work[-1][1])
             return unittest.mock.Mock(log=["details"]), check
 
-        with patch.dict(split.__globals__, files_way=prepare):
-            with self.assertRaises(RuntimeError) as error:
+        import traceback
+        output = StringIO()
+        with patch.dict(split.__globals__, files_way=prepare), redirect_stdout(output):
+            try:
                 split(self.shared, self.root, [("add", "left"), ("add", "right")])
-        self.assertIn("setup-left", str(error.exception))
-        self.assertIn("failed-right", str(error.exception))
-        self.assertIn("details", str(error.exception))
-        self.assertIn("in prepare", str(error.exception))
+            except PermissionError as error:
+                self.assertIs(error, original)
+                trace = traceback.format_exc()
+            else:
+                self.fail("the left failure disappeared")
+        self.assertIn("in prepare", trace)
+        self.assertIn("setup-left", trace)
+        for detail in ("failed-right", "details"):
+            self.assertIn(detail, output.getvalue())
+            if hasattr(BaseException, "add_note"):
+                self.assertIn(detail, trace)
+
+    def test_both_halves_raise_during_setup(self):
+        split = runner["halved"]
+        primary = PermissionError("left setup")
+        secondary = FileNotFoundError("right setup")
+
+        def prepare(source, root, work):
+            if len(work) == 1:
+                raise primary if work[0][1] == "left" else secondary
+            return unittest.mock.Mock(log=["details"]), unittest.mock.Mock(
+                side_effect=runner["Broken"]("combined failure"))
+
+        output = StringIO()
+        with patch.dict(split.__globals__, files_way=prepare), redirect_stdout(output):
+            with self.assertRaises(PermissionError) as error:
+                split(self.shared, self.root, [("add", "left"), ("add", "right")])
+        self.assertIs(error.exception, primary)
+        self.assertIn("FileNotFoundError: files — right setup", output.getvalue())
+        self.assertIn("combined failure", output.getvalue())
+        if hasattr(BaseException, "add_note"):
+            self.assertIn("FileNotFoundError: right setup", "\n".join(primary.__notes__))

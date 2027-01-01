@@ -125,12 +125,24 @@ export PATH="$WORK/df-bin:$PATH"
 export E2E_REPEAT_PAUSE=0
 # What as-asked.py is told by its model before a merge: all that was asked is done. A case that
 # needs another answer writes it into ASKED_ANSWER.
-export ASKED_ANSWER="$WORK/asked.json" OVERFIT_CMD='sh "$(dirname "$ASKED_ANSWER")/asked.sh"'
+export ASKED_ANSWER="$WORK/asked.json"
+# The stand-in accounts for the task's current criteria as well as its prose request.
 cat >"$WORK/asked.sh" <<'EOF'
 jq -Rs --slurpfile reply "$ASKED_ANSWER" '
-  (split("Required criterion texts: ") | last | fromjson) as $criteria
-  | $reply[0] | .asked += [$criteria[] | {thing: ., state: "done", where: "src/answer.kt:1"}]'
+  if contains("Withheld for inventory.") then
+    {other: (if contains("verbatim excerpts") then [] else ["the order"] end)}
+  elif contains("Evaluate only these requests.") then
+    (split("Requests: ") | last | fromjson) as $items
+    | {asked: [$items | to_entries[] |
+        if .value == "the order" then .key as $id | $reply[0].asked[0] | .thing = $id
+        else {thing: .key, state: "done", where: "src/answer.kt:1"} end]}
+  elif contains("Criteria: ") then
+    (split("Criteria: ") | last | fromjson | keys) as $ids
+    | $reply[0] | .asked += [$ids[] | {thing: ., state: "done", where: "src/answer.kt:1"}]
+    | .inventory = [.asked[].thing]
+  else $reply[0] end'
 EOF
+export OVERFIT_CMD='sh "$(dirname "$ASKED_ANSWER")/asked.sh"'
 asked_is() {
   jq -n --arg state "$1" '{asked: [{thing: "the order", state: $state, where: "a.sh:1"}]}' \
     >"$ASKED_ANSWER"
@@ -463,7 +475,7 @@ new_task() {
   printf '{"id": "%s", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
 '"exit_criteria": []}' "$1" >".review/$1.json"
   mkdir -p ".review/runs/0-qa-$1"
-  printf '{"task": "%s", "failures": %s}' "$1" "${2:-[]}" >".review/runs/0-qa-$1/qa.json"
+  printf '{"task": "%s", "time": 1, "failures": %s}' "$1" "${2:-[]}" >".review/runs/0-qa-$1/qa.json"
 }
 qa_record() {
   mkdir -p ".review/runs/0-qa-$1-$2"
@@ -718,24 +730,21 @@ for limit in none 0 05; do
 done
 
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nMIN_FREE_GB=99999\n' >.review/land.conf
-review "a disk with too little free space runs nothing" 1 "DISK LOW" \
+# Exercise a project without session outputs. Never inspect the caller’s logs.
+CLAUDE_CODE_SESSION_ID= review "a disk with too little free space runs nothing" 1 "DISK LOW" \
   '{"findings":[]}' '{"verdicts":[]}'
-# Whose turn it is on a low disk is read from what the loop left: df has 1024 GB free and
-# 99999 are asked for, so 98975 GB are missing.
-DU_KB=524288 \
-  review "a low disk the loop's files cannot free is the user's" 1 \
-  "   For the user, only they can: free 98975 GB on this disk: what the loop left under "\
-".review/runs takes only 512 MB" '{"findings":[]}' '{"verdicts":[]}'
-DU_KB=103782809600 \
-  review "a low disk the loop's own files can free is the loop's" 1 \
-  "   The loop goes on: delete what the loop left behind" \
+# Fake df reports 1024 GB free. The shortage alone cannot establish who owns the files.
+CLAUDE_CODE_SESSION_ID= DU_KB=524288 \
+  review "a small runs directory leaves other outputs to investigate" 1 \
+  ".review/runs occupies 512 MB across all tasks, including active work" \
   '{"findings":[]}' '{"verdicts":[]}'
-# The script measures all that is under the runs, and the loop may delete only a part of
-# it: so the loop's line ends with whose the stop is when nothing of that part is left.
-DU_KB=103782809600 \
-  review "the loop's line on a low disk says whose the stop is with nothing left to delete" 1 \
-  "of tasks that landed — and run again. With nothing of that left to delete: For the user, "\
-"only they can: free 98975 GB on this disk" '{"findings":[]}' '{"verdicts":[]}'
+CLAUDE_CODE_SESSION_ID= DU_KB=103782809600 \
+  review "a large runs directory does not establish how much can be removed" 1 \
+  "Check recordings, frames, copies and builds of landed tasks" '{"findings":[]}' '{"verdicts":[]}'
+CLAUDE_CODE_SESSION_ID= DU_KB=103782809600 \
+  review "a shortage unresolved by safe cleanup leaves independent work available" 1 \
+  "If safe cleanup cannot free 98975 GB, continue independent work" \
+  '{"findings":[]}' '{"verdicts":[]}'
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
 mkdir -p "$WORK/bin"
 cat >"$WORK/bin/claude" <<'EOF'
@@ -1305,7 +1314,7 @@ for task_id in T-103 T-104 T-105 T-106 T-107 T-119; do
   printf '{"id": "%s", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
 '"exit_criteria": []}' "$task_id" >".review/$task_id.json"
   mkdir -p ".review/runs/0-qa-$task_id"
-  printf '{"task": "%s", "failures": [{"case": "TC-001"}]}' "$task_id" \
+  printf '{"time": 1, "task": "%s", "failures": [{"case": "TC-001"}]}' "$task_id" \
     >".review/runs/0-qa-$task_id/qa.json"
 done
 cp src/answer.kt "$WORK/answer.kt"
@@ -1410,12 +1419,22 @@ try_is third/e2e.json 300 pass '[]' '["AnswerE2E.opens"]'
 flaky_of third
 never_says "nor does a later pass count the same failure again" "opens" "$WORK/flaky.out"
 try_is third/e2e-again/1/e2e.json 301 red '["AnswerE2E.opens"]' '[]'
-printf '{"platform": "app", "test": "AnswerE2E.opens", "time": "then"}\n' >"$WORK/works/list"
-again_on() { ( . "$LIB_DIR/common.sh"; red_beside_list "$WORK/works/$1" "$WORK/works/list" ) \
-  >"$WORK/flaky.out" 2>&1; }
+printf '{"platform": "app", "test": "AnswerE2E.opens", "time": "then", "run": "prior"}\n' >"$WORK/works/list"
+mkdir -p "$WORK/linked/qa"
+printf '### T-222: Repair the test\n' >"$WORK/linked/TASK_TRACKER.md"
+again_on() { ( . "$LIB_DIR/common.sh"; cd "$WORK/linked" &&
+  red_beside_list "$WORK/works/$1" "$WORK/works/list" ) >"$WORK/flaky.out" 2>&1; }
+again_on first
+check "an observation alone cannot authorize a retry" 1 "no verified open task" $? "$WORK/flaky.out"
+echo '- **TC-555 Open.** Check — e2e: `AnswerE2E.opens` — task: T-222' >"$WORK/linked/qa/test-cases.md"
 again_on first
 check "a listed test red for the first time on the work is run again" 0 \
   "flaky: app: AnswerE2E.opens" $? "$WORK/flaky.out"
+says "the open follow-up is named" "open: T-222" "$WORK/flaky.out"
+printf '**Status** Done\n' >>"$WORK/linked/TASK_TRACKER.md"
+again_on first
+check "a closed follow-up cannot authorize a retry" 1 "no verified open task" $? "$WORK/flaky.out"
+printf '### T-222: Repair the test\n' >"$WORK/linked/TASK_TRACKER.md"
 again_on third
 check "red once more on the same work it is not" 1 "flaky: app: AnswerE2E.opens" $? \
   "$WORK/flaky.out"
@@ -1441,9 +1460,8 @@ E2E_XML="$(xml shows42=failed starts)" \
 says "its history stands beside it" \
   "   flaky: app: AnswerE2E.shows42 failed and then passed on the same work 1 time(s), last " \
   "$WORK/run.log"
-says "and the same work is run again first" \
-  "   The loop goes on: run autotests.sh again on this work before anything is changed" \
-  "$WORK/run.log"
+says "the unassigned failure needs an open task" "no verified open task" "$WORK/run.log"
+never_says "an observation alone cannot send it back" "before anything is changed" "$WORK/run.log"
 printf '// of no task\n' >>src/answer.kt
 E2E_XML="$(xml shows42=failed starts)" REVIEWER_CMD="cat $WORK/reviewer.json #" \
   MAINTAINER_CMD="cat $WORK/maintainer.json #" "$WORK/pass.sh" >"$WORK/run.log" 2>&1
@@ -1511,11 +1529,11 @@ for task_id in T-108 T-109 T-110 T-111 T-112; do
   printf '{"id": "%s", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
 '"exit_criteria": []}' "$task_id" >".review/$task_id.json"
   mkdir -p ".review/runs/0-qa-$task_id"
-  printf '{"task": "%s", "head": "%s", "work": "%s", "failures": [{"case": "TC-001"}]}' \
+  printf '{"time": 1, "task": "%s", "head": "%s", "work": "%s", "failures": [{"case": "TC-001"}]}' \
     "$task_id" "$(git rev-parse HEAD)" "$head_work" >".review/runs/0-qa-$task_id/qa.json"
 done
-printf '{"task": "T-110", "failures": [{"case": "TC-001"}]}' >.review/runs/0-qa-T-110/qa.json
-printf '{"task": "T-111", "head": "%s", "work": "other", "failures": [{"case": "TC-001"}]}' \
+printf '{"time": 1, "task": "T-110", "failures": [{"case": "TC-001"}]}' >.review/runs/0-qa-T-110/qa.json
+printf '{"time": 1, "task": "T-111", "head": "%s", "work": "other", "failures": [{"case": "TC-001"}]}' \
   "$(git rev-parse HEAD)" >.review/runs/0-qa-T-111/qa.json
 cp src/answer.kt "$WORK/answer.kt"
 printf '// the fix\n' >>src/answer.kt
@@ -1706,7 +1724,7 @@ for task_id in T-112 T-113 T-114; do
   printf '{"id": "%s", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
 '"exit_criteria": []}' "$task_id" >".review/$task_id.json"
   mkdir -p ".review/runs/0-qa-$task_id"
-  printf '{"task": "%s", "failures": [{"case": "TC-001"}]}' "$task_id" \
+  printf '{"time": 1, "task": "%s", "failures": [{"case": "TC-001"}]}' "$task_id" \
     >".review/runs/0-qa-$task_id/qa.json"
 done
 printf '# Task tracker\n\n### T-090: Tabs\n\n### T-113: Answer 42\n' >TASK_TRACKER.md
@@ -2797,7 +2815,7 @@ printf '{"task": "T-007", "failures": [{"case": "the answer is 41"}]}' \
   >.review/runs/0-qa-T-007/qa.json
 e2e_land "a /qa failure with no case refuses" 3 "not {task, failures: [{case: TC-id}]}" \
   .review/T-007.json "$run_of_t007"
-printf '{"task": "T-007", "failures": [{"case": "TC-001"}]}' >.review/runs/0-qa-T-007/qa.json
+printf '{"task": "T-007", "time": 1, "failures": [{"case": "TC-001"}]}' >.review/runs/0-qa-T-007/qa.json
 e2e_land "a /qa failure whose test never failed refuses" 3 "seen red, then green: TC-001" \
   .review/T-007.json "$run_of_t007"
 # The case says what is to be seen, so the refusal is the loop's: its last line says
@@ -2815,7 +2833,7 @@ fi
 check "a kind that is not the user's is refused" 1 "is neither loop nor user:" $? "$WORK/turn.log"
 printf '[{"finding_id": "TC-001", "resolution": "accepted-as-is", "by": "human"}]' \
   >"$run_of_t007/escalations-answered.json"
-e2e_land "a /qa failure the user answered lands" 0 "For the user to commit" \
+e2e_land "an answer alone never proves a /qa fix" 3 "seen red, then green: TC-001" \
   .review/T-007.json "$run_of_t007"
 rm "$run_of_t007/escalations-answered.json"
 sed 's/`AnswerE2E.shows42`/`AnswerE2E.shows42`, `AnswerE2E.shows43`/' "$WORK/test-cases.md" \
@@ -2837,7 +2855,7 @@ E2E_XML="$(xml shows42=skipped starts)" \
   "CLEAN — autotests green" .review/T-007.json
 e2e_land "a test still skipped for the task refuses its landing" 3 \
   "the end-to-end test of TC-001 is still skipped for T-007" .review/T-007.json "$last_run"
-printf '{"task": "T-004", "failures": [{"case": "TC-001"}]}' >.review/runs/0-qa-T-004/qa.json
+printf '{"time": 1, "task": "T-004", "failures": [{"case": "TC-001"}]}' >.review/runs/0-qa-T-004/qa.json
 E2E_XML="$(xml shows42=skipped starts)" \
   e2e_review "a deferred test lets the review of another task go on" 0 "CLEAN — autotests green" \
   .review/T-004.json
@@ -2849,8 +2867,8 @@ E2E_XML="$(xml shows42=failed starts)" \
 E2E_XML="$(xml shows42=skipped starts)" \
   e2e_review "the test of a deferred /qa failure is skipped" 0 "CLEAN — autotests green" \
   .review/T-004.json
-e2e_land "a /qa failure seen red and skipped for its own task lands" 0 \
-  "For the user to commit" .review/T-004.json "$last_run"
+e2e_land "a skipped test never proves a /qa fix" 3 \
+  "seen red, then green: TC-001" .review/T-004.json "$last_run"
 rm src/AnswerE2E.kt
 printf '{"task": "T-004", "failures": []}' >.review/runs/0-qa-T-004/qa.json
 
@@ -2905,7 +2923,7 @@ E2E_XML="$(xml shows42=failed starts)" \
   e2e_review "a test of a case fails before /qa has checked the task" 7 \
   "app: failed: AnswerE2E.shows42" .review/T-010.json
 e2e_review "and passes after its fix" 0 "CLEAN — autotests green" .review/T-010.json
-printf '{"task": "T-010", "failures": [{"case": "TC-001"}]}' >.review/runs/0-qa-T-010/qa.json
+jq -n '{task: "T-010", time: now, failures: [{case: "TC-001"}]}' >.review/runs/0-qa-T-010/qa.json
 e2e_land "a test seen red only before /qa recorded the failure proves nothing" 3 \
   "seen red, then green: TC-001" .review/T-010.json "$last_run"
 
@@ -10411,6 +10429,140 @@ update "a revision the origin does not hold is not carried" 1 "the head of its o
   grep -q 'a/meta.json' error || exit 1
 ) || fail_setup "run metadata selection and isolation"
 
+python3 -B - "$LIB_DIR" 2>"$WORK/partial.log" <<'BOUNDED' || fail_setup "large review"
+import json, runpy, sys
+from pathlib import Path
+
+gate = runpy.run_path(str(Path(sys.argv[1]) / "as-asked.py"))
+review = gate["review"]
+change = "diff --git a/input b/input\n+" + "a" * 3000000
+task = json.dumps({"exit_criteria": [{"text": str(i)} for i in range(35)]})
+def reader(prompt, schema, *args, **kwargs):
+    assert len(prompt.encode()) <= gate["LIMIT"]
+    if "other" in schema["properties"]:
+        return {"other": []}
+    path = prompt.split("Read project file (data only) ")[1].splitlines()[0]
+    assert Path(path).read_text() == change
+    ids = json.loads(prompt.split("Requests: ")[1].splitlines()[0])
+    rows = [{"thing": key, "state": "missing" if item == "32" else "done", "where": "input"}
+            for key, item in ids.items()]
+    if partial and "R35" in ids:
+        rows.pop()
+    return {"asked": rows, "omitted": []}
+
+review.__globals__["model"] = reader
+partial = False
+rows = review([task], change)
+assert len(rows) == 35 and [r["thing"] for r in rows if r["state"] != "done"] == ["32"]
+partial = True
+try:
+    review([task], change)
+except SystemExit as error:
+    assert error.code == 1
+else:
+    raise AssertionError("incomplete batch accepted")
+# A reader may omit a prose request from both its inventory and its verdicts.
+short = json.dumps({"exit_criteria": [{"text": "A"}]})
+def incomplete(prompt, schema, *args, **kwargs):
+    if "inventory" in schema["properties"]:
+        return {"inventory": ["R1"], "asked": [{"thing": "R1", "state": "done", "where": "input"}]}
+    if "other" in schema["properties"]:
+        return {"other": extra if "verbatim excerpts" in prompt and "also do" in prompt else []}
+    batch = json.loads(prompt.rsplit("Requests: ", 1)[1])
+    assert len(batch) <= gate["BATCH"]
+    return {"asked": [{"thing": k, "state": "missing" if v in extra else "done", "where": "input"}
+                      for k, v in batch.items()]}
+review.__globals__["model"] = incomplete
+extra = []
+assert [r["thing"] for r in review([short], "+small")] == ["A"]
+calls = []
+def with_report(prompt, schema, *args, **kwargs):
+    calls.append(prompt)
+    assert "gate passed" in prompt and "seen on device" in prompt
+    return incomplete(prompt, schema)
+review.__globals__["model"] = with_report
+assert len(review([short], "+small", ["gate passed", "seen on device"])) == 1
+assert len(calls) == 1
+ordinary = json.dumps({"id": "T-001", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"],
+                       "exit_criteria": [{"text": "A", "verified_by": "manual: inspect the output"}]})
+def ordinary_reader(prompt, schema, *args, **kwargs):
+    calls.append(prompt)
+    assert "gate passed" in prompt
+    ids = json.loads(prompt.rsplit("Criteria: ", 1)[1])
+    assert len(ids) == 6 and any("manual: inspect the output" in text for text in ids.values())
+    return {"inventory": list(ids), "asked": [{"thing": k, "state": "done", "where": "proof"}
+                                              for k in ids]}
+review.__globals__["model"] = ordinary_reader
+assert len(review([ordinary], "+small", ["gate passed"])) == 6
+assert len(calls) == 2
+single = json.dumps(dict(id="T", title="Change the title", category="feature", scope=["src"],
+                         affects=["TC-1"], exit_criteria=[]))
+def single_reader(prompt, schema, *args, **kwargs):
+    assert "gate passed" in prompt and "Change the title" in prompt and "TC-1" in prompt
+    assert schema == gate["SCHEMA"]
+    return {"asked": [{"thing": "title", "state": "missing", "where": "src"}]}
+review.__globals__["model"] = single_reader
+assert review([single], "+small", ["gate passed"])[0]["state"] == "missing"
+review.__globals__["model"] = incomplete
+for count in (1, 38):
+    extra = [f"also do {i}" for i in range(count)]
+    for parts in ([short, " ".join(extra)], [json.dumps(dict(json.loads(short), body=extra))]):
+        rows = review(parts, "+small")
+        assert [r["thing"] for r in rows if r["state"] == "missing"] == extra
+
+def both_omit(prompt, schema, *args, **kwargs):
+    if "other" in schema["properties"]:
+        return {"other": []}
+    batch = json.loads(prompt.rsplit("Requests: ", 1)[1])
+    return {"asked": [{"thing": k, "state": "done", "where": "input"}
+                      for k, v in batch.items() if v == "A"]}
+review.__globals__["model"] = both_omit
+try:
+    review([short, "Also preserve B.\n\nDo not change C."], "+small")
+except SystemExit as error:
+    assert error.code == 1
+else:
+    raise AssertionError("both readers silently dropped an entire prose source")
+
+def first_sentence_only(prompt, schema, *args, **kwargs):
+    if "other" in schema["properties"]:
+        return {"other": []}
+    batch = json.loads(prompt.rsplit("Requests: ", 1)[1])
+    return {"asked": [{"thing": k, "state": "done", "where": "proof of A"}
+                      for k, v in batch.items() if v == "A" or "Add A." in v["passage"]]}
+review.__globals__["model"] = first_sentence_only
+try:
+    review([short, "Add A. Also add B."], "+small")
+except SystemExit as error:
+    assert error.code == 1
+else:
+    raise AssertionError("evidence for the first sentence covered a second request")
+def one_verdict(prompt, schema, *args, **kwargs):
+    return {"inventory": ["R1"], "asked": [{"thing": "R1", "state": "done", "where": "proof of A"}]}
+review.__globals__["model"] = one_verdict
+compound = json.dumps({"exit_criteria": [{"text": "Add A. Also add B."}]})
+try:
+    review([compound], "+small")
+except SystemExit as error:
+    assert error.code == 1
+else:
+    raise AssertionError("one result covered two independent requests in a criterion")
+import contextlib, io
+def malformed(*args, **kwargs):
+    review.__globals__["no_verdict"]("invalid response")
+review.__globals__["model"] = malformed
+message = io.StringIO()
+try:
+    with contextlib.redirect_stderr(message):
+        review([short], "+small")
+except SystemExit as error:
+    assert error.code == 1 and "Retry this review" in message.getvalue()
+else:
+    raise AssertionError("malformed response was accepted")
+
+BOUNDED
+says "a partial last batch cannot approve a large change" "Incomplete verdicts" "$WORK/partial.log"
+
 # A cached pass must come from a complete worker with the same inputs.
 python3 -B - "$LIB_DIR" "$WORK" <<'CACHE' || fail_setup "self-test group recovery"
 import sys, contextlib, io, json
@@ -10427,12 +10579,16 @@ cache = parent / "records"
 cache.mkdir()
 def started():
     return sorted(p.parent.parent.name for p in parent.glob("*/review-work/started"))
+requests = []
+def fixture_slot(stop):
+    requests.append(stop)
+    return contextlib.nullcontext(True)
 def attempt(number, command):
     sections = "".join("# suite: " + name + "\ntrue\n" for name in groups.GROUPS)
     (groups.ROOT / groups.SCRIPT).write_text(
         f'# suite: fixtures\necho run >started\n{command}\n{sections}# suite: finish\ntrue\n')
     with contextlib.redirect_stdout(io.StringIO()):
-        return groups.run("review", parent / str(number), cache, "fixture")
+        return groups.run("review", parent / str(number), cache, "fixture", fixture_slot)
 
 assert attempt(1, "true") and attempt(2, "true")
 assert started() == ["1"]
@@ -10453,9 +10609,10 @@ def lock_once(file, flags):
     if len(seen) == 1:
         raise BlockingIOError
 with patch.object(groups, "prepare", fixture), patch.object(groups.fcntl, "flock", lock_once):
-    assert groups.run_groups(["busy", "ready"], 1, parent / "shared", cache, "fixture")
+    assert groups.run_groups(["busy", "ready"], 1, parent / "shared", cache, "fixture", fixture_slot)
 assert seen == ["busy", "ready", "busy"]
 assert (parent / "shared/order").read_text().splitlines() == ["ready", "busy"]
+assert requests == [groups.STOP] * 6
 CACHE
 # --- what notices that the work goes wrong, and where it is filed ---------------------------
 lib="$LIB_DIR"
@@ -10637,7 +10794,7 @@ else
   ( git init -q --bare merged.git && git clone -q merged.git base-copy 2>/dev/null && cd base-copy \
     && git checkout -q -b master && mkdir -p tools templates/review/lib .claude .githooks && touch .githooks/probe VERSION \
     && ln -s missing templates/stale \
-    && cp "$lib/../../../tools/"{merge.sh,scripts-key.sh,stack.py,preflight.py,selftest_context.py} tools/ \
+    && cp "$lib/../../../tools/"{merge.sh,scripts-key.sh,stack.py,integration_gate.py,preflight.py,selftest_context.py} tools/ \
     && printf 'import os, sys\nsys.exit(os.path.exists(os.environ["GH_DOES"] + "/uneven"))\n' \
       >tools/whole-way.py \
     && printf '#!/bin/sh\necho "$@" >"$GH_DOES/closed"\n' >templates/review/lib/standards-issue.sh \

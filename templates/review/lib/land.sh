@@ -703,7 +703,7 @@ if [ -n "$RUN_DIR" ]; then
 fi
 if [ -n "$RUN_DIR" ] && jq -e "$JQ_CRITERION"'
   any(.exit_criteria[]; criterion == "claim" or criterion == "deferred")' <<<"$LOCAL_TASK" >/dev/null; then
-  LOCAL_RECORDS=(/dev/stdin "$GATES_FILE")
+  LOCAL_RECORDS=(/dev/stdin --evidence "$GATES_FILE")
   if [ -n "$QA_REPORT" ] && [ -s "$QA_REPORT/report.md" ]; then
     LOCAL_RECORDS+=("$QA_REPORT/report.md")
   fi
