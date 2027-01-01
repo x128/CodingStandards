@@ -19,27 +19,27 @@ hooks:
 # Next Skill
 
 One task per agent. Build, run fast tests, test new behaviour end to end and review once. Retest
-only the fix. Merge ready tasks separately. Run full regression and `/qa` together once after the
-last merge, even for one task. File defects. Send standards faults and pending reports from
-`CodingStandards/create-issue --resume` to `/reflect` and keep working. Edit or delegate changes to
-standards only on request.
+only the fix. Merge ready tasks separately. After the last merge run full regression and `/qa`
+together once, even for one task. File defects. Send standards faults and pending reports from
+`CodingStandards/create-issue --resume` to `/reflect` and keep working. Edit standards or delegate
+edits only on request.
 
 ## Instructions
 
 ### Setup: `--init`
 
-In Codex export `EVAL_PROVIDER=codex` for setup and the loop unless another client was chosen. Run
-`CodingStandards/templates/review/lib/setup-check.sh` first. Finish printed steps including any
-required GitHub repository before work. Reuse project answers including Git permissions. Consumer
-setup grants no CodingStandards rights.
+In Codex export `EVAL_PROVIDER=codex` for setup and the loop unless another client was chosen.
+Run `CodingStandards/templates/review/lib/setup-check.sh`. Complete its steps before work,
+including any required GitHub repo. Reuse project answers and Git permissions. Consumer setup
+grants no CodingStandards rights.
 
 ### The loop
 
-Handle questions, typos, renames and explicit "skip the review" requests directly without reoffering
-the loop. Commit finished work on request per "Who writes to git" without a task. Run every other
-task, tracked or stated, through the loop. Run independent tasks concurrently in separate copies.
-Share builds only for identical inputs, without creating dependencies. Keep each task’s checks and
-review.
+Handle questions, typos, renames and explicit "skip the review" requests directly. Never reoffer
+the loop for them. On request commit finished work per "Who writes to git" without a task.
+Run all other tasks through the loop, tracked or stated. Run independent tasks in parallel in
+separate copies. Share builds only for identical inputs. Keep checks and review per task and
+avoid new dependencies.
 
 For queues refresh tasks, comments, PRs and reviews before dispatch, during waits and before
 finishing. Check authors and dates. Follow the owner's latest explicit priorities. Rank suggestions
@@ -235,13 +235,12 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
   never commit or push to base. Never force push or rewrite published history.
 - Route user objections at task boundaries to `/policy`. Revert merged work or change it by new
   task. Never reopen it.
-- Set up a missing loop or report it. Never imitate it manually.
-- Finish within the chosen Git level. Resume after reports and questions. Use waits for independent
-  assigned work. Stay for results unless completion resumes this session automatically.
+- Set up or report a missing loop. Never imitate it.
+- Respect the Git level. Resume after reports and questions. Do independent assigned work during
+  waits. Stay for results unless completion auto-resumes this session.
 
 ## Allowed Prompts
-- Read the requirements, the plan, the tracker, the diff, source files, `.review/**` and the
-  standards
+- Read requirements, plan, tracker, diff, sources, `.review/**` and standards
 - Run `batch.sh`, `setup-check.sh`, `gates.sh`, `autotests.sh`, `review.sh`, `land.sh`,
   `publish.sh`, `pr-post.sh`, `device.sh`, `stop.sh`, `update.sh`, tests and linters
 - Own delivery. Assign `reviewer` only review and `maintainer` only triage, even if their templates
