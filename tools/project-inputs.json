@@ -3,21 +3,31 @@
     "tools/test-flaky-owner.sh": [
       "common.sh",
       "predecessor.py",
-      "times.sh"
+      "times.sh",
+      "batch_decisions.py"
     ],
     "tools/test-qa-proof.sh": [
       "common.sh",
-      "predecessor.py"
+      "predecessor.py",
+      "batch_decisions.py"
     ],
     "tools/test-transfer-current.sh": [
       "common.sh",
       "predecessor.py",
       "e2e-gate.sh",
-      "export-version.sh"
+      "export-version.sh",
+      "batch_decisions.py"
     ],
     "tools/test-transfer-identity.sh": [
       "common.sh",
-      "predecessor.py"
+      "predecessor.py",
+      "batch_decisions.py"
+    ],
+    "tools/test-joint-decisions.sh": [
+      "common.sh",
+      "predecessor.py",
+      "batch.sh",
+      "batch_decisions.py"
     ]
   },
   "reference_only": {
@@ -65,7 +75,7 @@
     "standstill.sh": [],
     "predecessor.py": []
   },
-  "readers": "f6d141a3aebc89f9d6e6ab3e9b70b0537af14990afba5c6e1351d13fe1f9dfd5",
+  "readers": "8ebe81d3f267a6980a63cb512e6f6fe6910eecb7cab63d12e95537956b104967",
   "fixed_paths": {
     "tools/test_issue_recovery.py": "8c5e0f899e324b2d5601011e3f6bcb374239150523e038c2bd6ef4d3e90ee3dc",
     "tools/test_command_inputs.py": "d8cf3387ba213c829a6de874d05d793d832b1457c5134a7953e26d18676410f9",
@@ -116,7 +126,7 @@
     "templates/review/lib/autotests.sh": "9e19a0ac2830da5df60cdf449ee9cd4e147d07eed94a6ce174f8b241cbcebb54",
     "templates/review/lib/batch_decisions.py": "f1c91ee7a0d4f6e34009f131ceaf87685ff8143715b355ce2a1f0380bd60aaba"
   },
-  "independent_data": "f6d141a3aebc89f9d6e6ab3e9b70b0537af14990afba5c6e1351d13fe1f9dfd5",
+  "independent_data": "8ebe81d3f267a6980a63cb512e6f6fe6910eecb7cab63d12e95537956b104967",
   "shell_readers": {
     "tools/acts.sh": "4955baf79c0cf9b1aa0e00dbb916174809763afde1a907f9b21af8f61baa28bc",
     "tools/promised.sh": "d31ddda4a9e3e238f8b877474ccd2bb4ef32d3087a5d6753dae562b7e65c338e",
@@ -138,6 +148,7 @@
     "tools/test-transfer-current.sh": "594df35a03528fe8c8bf6549641d9de40da9a7035da3770967f523e5f185c7fa",
     "tools/test-transfer-identity.sh": "a387717d4621f22203357b6885ba511c0938e80ccde1d1d82172a3fde4d53499",
     "tools/test-flaky-owner.sh": "165d18d4e97ce96a0310696d59a1d113042e75ec8bc06c9bfc64dcd4f20fc27b",
-    "tools/test-qa-proof.sh": "47c5dcdba6bd8a6f2b0640364bad1e74e95e1f61fa164a5c374d6eef12a61949"
+    "tools/test-qa-proof.sh": "47c5dcdba6bd8a6f2b0640364bad1e74e95e1f61fa164a5c374d6eef12a61949",
+    "tools/test-joint-decisions.sh": "9ff126819519aea669ac47c0a7e78ba6e82c633fc2b486ec9df91bb49ea4222c"
   }
 }
