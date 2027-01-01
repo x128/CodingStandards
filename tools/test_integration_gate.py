@@ -10,6 +10,302 @@ import tempfile
 import unittest
 
 
+class SourcedAssertions(unittest.TestCase):
+    def observe(self, library, argument="one", filename="shared.sh", padding=20):
+        import integration_gate as gate
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            worker = root / "copy"
+            worker.mkdir()
+            program = worker / "run-group"
+            program.write_text('set -uo pipefail\nholds() {\n  :\n}\n'
+                               'printf \'hello\\n\' >"$WORK/value"\n'
+                               '. "$WORK/copy/outer.sh"\nrun "$1"\n')
+            (worker / "outer.sh").write_text('. "$WORK/copy/$FILE"\n')
+            (worker / filename).write_text("\n" * padding + 'run() { ' + library + '; }\n')
+            sites, trace = root / "sites", root / "assertions"
+            lines = gate.record_assertions(program)
+            env = dict(os.environ, WORK=str(root), FILE=filename, SITE_LOG=str(sites),
+                       ASSERTION_LOG=str(trace))
+            subprocess.run(["bash", program, argument], env=env, check=True)
+            return (gate.replay_commands(sites, lines, verified=5),
+                    gate.revision_trace(lines, trace, root, ["ok"])[1],
+                    gate.executed_sites(sites, lines, lines, True))
+
+    def test_nested_source_preserves_commands_and_arguments_across_workers(self):
+        import integration_gate as gate
+        body = 'true; holds "label" "$1"; true'
+        commands, calls, path = self.observe(body)
+        self.assertEqual((commands, calls, path), self.observe(body))
+        self.assertNotEqual(calls, self.observe(body, "two")[1])
+        shifted = self.observe(body, padding=21)
+        self.assertEqual((commands, calls), shifted[:2])
+        other = self.observe(body, filename="other.sh")
+        self.assertNotEqual(commands, other[0])
+        self.assertNotEqual(calls, other[1])
+        fewer = self.observe('true; holds "label" "$1"')
+        self.assertFalse(gate.preserved(commands, fewer[0]))
+        self.assertNotEqual(path, fewer[2])
+
+    def test_command_variable_after_environment_assignments(self):
+        self.observe('tool=/bin/sh; ONE=1 TWO="${SET-o/private}" "$tool" -c true; holds done')
+        with self.assertRaises(ValueError):
+            self.observe('tool=source; ONE=1 TWO=x "$tool" /dev/null; holds done')
+
+    def test_assignment_cannot_hide_a_quoted_or_escaped_loader(self):
+        for word in ("'source'", r"\source", 's"our"ce', "'.'"):
+            with self.subTest(word=word), self.assertRaises(ValueError):
+                self.observe(f'ONE=1 TWO=x {word} /dev/null; holds done')
+
+    def test_hash_in_shell_expansion_is_not_a_trace_comment(self):
+        self.observe('value="$(if [ "$1" = "${#1}" ]; then\n true\nfi)"; holds done')
+
+    def test_assignment_does_not_dispatch_its_quoted_message(self):
+        import integration_gate as gate
+        self.assertEqual(gate.assignment_command(b'X=$(echo "$(echo two)")tail Y=2 echo arg'), "echo")
+        self.assertEqual(gate.assignment_command(b'X=$(echo ")") Y=3 source ./lib.sh'), "source")
+        self.assertIsNone(gate.assignment_command(b'X=$((1 + (2 * 3)))'))
+        with self.assertRaises(ValueError):
+            gate.assignment_command(b'X=$(echo one')
+        self.observe('value="$(for entry in one; do echo "   $entry is unreadable"; done)"; holds done')
+        for line in ('value="$(echo one)" source /dev/null "$(echo two)"',
+                     'value="$(source /dev/null)"'):
+            with self.assertRaises(ValueError):
+                self.observe(line + '; holds done')
+
+    def test_command_array_uses_its_first_executable(self):
+        self.observe('args=(/bin/sh); "${args[0]}" -c true; holds done')
+        self.observe('tool="$WORK/tool with spaces"; ln -s /usr/bin/true "$tool"; "$tool"; holds done')
+        self.observe('args=(/bin/sh -c true); "${args[@]}"; holds done')
+        self.observe('args=(python3 -c pass); data="$("${args[@]}")"; holds done')
+        for declaration in ('args=(source /dev/null)', 'args=([1]=source [2]=/dev/null)'):
+            with self.assertRaises(ValueError):
+                self.observe(declaration + '; "${args[@]}"; holds done')
+
+    def test_relative_source_within_the_worker_is_not_the_driver(self):
+        import integration_gate as gate
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            program = root / "copy/run-group"
+            lib = program.parent / "lib"
+            lib.mkdir(parents=True)
+            program.write_text('set -uo pipefail\nholds() {\n :\n}\n'
+                               'root=/bin\nVAR=x "$root/sh" -c true || exit 1\n'
+                               'file="shared lib.sh"\ncd lib/sub && . "../$file" arg && cd ../.. && run\n')
+            (lib / "sub").mkdir()
+            (lib / "shared lib.sh").write_text('run() { holds from_copy; }\n')
+            sites, trace = root / "sites", root / "assertions"
+            lines = gate.record_assertions(program)
+            env = dict(os.environ, SITE_LOG=str(sites), ASSERTION_LOG=str(trace))
+            subprocess.run(["bash", program], cwd=program.parent, env=env, check=True)
+            self.assertIn(("lib/shared lib.sh", b"holds from_copy"), gate.replay_commands(sites, lines))
+            self.assertEqual(gate.operations(trace, lines, root, False, [])[0][3], [b"from_copy"])
+            gate.check_full_replay(lines, lines, trace, root, "ok    from_copy")
+            with self.assertRaises(ValueError):
+                gate.check_full_replay(lines, lines + ["false"], trace, root, "ok    from_copy")
+
+    def test_library_relative_to_the_caller_and_non_loader_words(self):
+        import integration_gate as gate
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            program = root / "copy/run-group"
+            program.parent.mkdir()
+            (program.parent / "lib.sh").write_text("run() { holds from_library; }\n")
+            program.write_text('set -eu\nholds() {\n :\n}\n'
+                               '. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"\n'
+                               'BIN_DIR=/usr/bin\n"${BIN_DIR}/true"\n'
+                               'unset executable\n"${executable:-true}"\nrun\n')
+            sites, trace = root / "sites", root / "assertions"
+            lines = gate.record_assertions(program)
+            env = dict(os.environ, SITE_LOG=str(sites), ASSERTION_LOG=str(trace))
+            subprocess.run(["bash", program], cwd=root, env=env, check=True)
+            self.assertIn(("lib.sh", b"holds from_library"), gate.replay_commands(sites, lines))
+            self.assertEqual(gate.operations(trace, lines, root, False, [])[0][3], [b"from_library"])
+
+    def test_relative_source_removed_by_project_retains_its_events(self):
+        import integration_gate as gate
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            work = root / "work"
+            work.mkdir()
+            program = root / "copy/run-group"
+            program.parent.mkdir()
+            program.write_text('set -uo pipefail\nholds() {\n :\n}\n'
+                               '[[ abc =~ (abc) ]]\n(. ./library.sh && cd sub && run)\n: "${BASH_REMATCH[1]}"\nrm library.sh\n')
+            (work / "sub").mkdir()
+            (work / "library.sh").write_text('run() { true; holds example; }\n')
+            sites, trace = root / "sites", root / "assertions"
+            lines = gate.record_assertions(program)
+            env = dict(os.environ, SITE_LOG=str(sites), ASSERTION_LOG=str(trace))
+            subprocess.run(["bash", program], cwd=work, env=env, check=True)
+            self.assertFalse((work / "library.sh").exists())
+            self.assertIn((("work", "library.sh"), b"true"), gate.replay_commands(sites, lines))
+            self.assertEqual(gate.operations(trace, lines, root, False, [])[0][3], [b"example"])
+
+    def test_variable_points_to_a_generated_library_removed_before_replay(self):
+        import integration_gate as gate
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            work = root / "work"
+            work.mkdir()
+            program = root / "copy/run-group"
+            program.parent.mkdir()
+            program.write_text('set -uo pipefail\nholds() {\n :\n}\n'
+                               'file="$PWD/my library.sh"\n. "$file"\nrun\nrm "$file"\n')
+            (work / "my library.sh").write_text("\n" * 50 + 'run() { holds generated; }\n')
+            sites, trace = root / "sites", root / "assertions"
+            lines = gate.record_assertions(program)
+            env = dict(os.environ, SITE_LOG=str(sites), ASSERTION_LOG=str(trace))
+            subprocess.run(["bash", program], cwd=work, env=env, check=True)
+            self.assertFalse((work / "my library.sh").exists())
+            self.assertIn((("work", "my library.sh"), b"holds generated"),
+                          gate.replay_commands(sites, lines))
+            self.assertEqual(gate.operations(trace, lines, root, False, [])[0][3], [b"generated"])
+
+    def test_computed_loads_with_a_shared_name(self):
+        self.relative_loads('. "./${missing_name_158:-lib}.sh"', 'source "./${file%.txt}.sh"')
+
+    def test_two_relative_loads_with_the_same_name_keep_distinct_origins(self):
+        self.relative_loads('. ./lib.sh', '. ./lib.sh')
+
+    def relative_loads(self, first, second):
+        import integration_gate as gate
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            program = root / "copy/run-group"
+            program.parent.mkdir()
+            for name in ("left", "right"):
+                lib = program.parent / name
+                lib.mkdir()
+                (lib / "lib.sh").write_text(name + "() { holds check; }\n")
+            program.write_text('set -uo pipefail\nholds() {\n :\n}\n'
+                               'unset missing_name_158\nfile=lib.txt\n'
+                               f'cd left && {first}\ncd ../right && {second}\n'
+                               'cd .. && left && right\n')
+            sites, trace = root / "sites", root / "assertions"
+            lines = gate.record_assertions(program)
+            env = dict(os.environ, SITE_LOG=str(sites), ASSERTION_LOG=str(trace))
+            subprocess.run(["bash", program], cwd=program.parent, env=env, check=True)
+            calls = gate.operations(trace, lines, root, False, [])
+            self.assertEqual([line[0] for _, _, line, _ in calls], ["left/lib.sh", "right/lib.sh"])
+            commands = gate.replay_commands(sites, lines)
+            self.assertIn(("left/lib.sh", b"holds check"), commands)
+            self.assertIn(("right/lib.sh", b"holds check"), commands)
+
+    def test_missing_or_ambiguous_source_cannot_borrow_the_other_file(self):
+        import integration_gate as gate
+        for other, load in (
+                ("function run { holds check; }", '. "$f"'),
+                ("run()\n{ holds check; }", '. "$f"'),
+                (None, '. "$f"'),
+                (None, 'VAR=x . ./lib.sh'),
+                (None, 'VAR=$(echo one) source ./lib.sh'),
+                (None, "VAR=$(echo one) 'source' ./lib.sh"),
+                (None, 'part=our\nVAR=1 s${part}ce ./lib.sh'),
+                (None, 'A=$(echo x)tail B=y . ./lib.sh'),
+                (None, 'A=$((1 + 2)) B=y builtin source ./lib.sh'),
+                (None, 'holds test . ./lib.sh'),
+                (None, "'source' ./lib.sh"),
+                (None, 's"our"ce ./lib.sh'),
+                (None, '`echo source` ./lib.sh'),
+                (None, '{source,./lib.sh}'),
+                (None, 's`printf our`ce ./lib.sh'),
+                (None, 'X=1 {source,./lib.sh}'),
+                (None, r's\ource ./lib.sh'),
+                (None, "s'our'ce ./lib.sh"),
+                (None, 'part=our\ns${part}ce ./lib.sh'),
+                (None, 's"our"ce ./lib.sh a=b c'),
+                (None, "'.' ./lib.sh"),
+                (None, 'args=(command . ./lib.sh)\n"${args[@]}"'),
+                (None, 'args=(source)\n"${args[0]}" ./lib.sh'),
+                (None, '"${loader:-source}" ./lib.sh'),
+                (None, 'VAR+=x . ./lib.sh'),
+                (None, r'\source ./lib.sh'),
+                (None, r'\. ./lib.sh'),
+                (None, 'loader=source\n"$loader" ./lib.sh'),
+                (None, 'args=(source ./lib.sh)\n"${args[@]}"'),
+                (None, 'command -p . ./lib.sh'),
+                (None, 'command builtin . ./lib.sh'),
+                (None, 'step() { command "$@"; }\nstep . ./lib.sh'),
+                (None, 'step() { builtin "$@"; }\nstep . ./lib.sh'),
+                (None, 'step() { VAR=x "$@"; }\nstep . ./lib.sh'),
+                (None, 'step() { "$1" "$2"; }\nstep . ./lib.sh'),
+                (None, 'holds test command . ./lib.sh'),
+                (None, 'holds test builtin source ./lib.sh'),
+                (None, 'step() { "$@" >/dev/null 2>&1; }\nstep . ./lib.sh'),
+                (None, 'step() { "${@:2}"; }\nstep name source ./lib.sh'),
+                (None, 'command . ./lib.sh'),
+                (None, 'builtin . ./lib.sh'),
+                (None, 'builtin source ./lib.sh'),
+                (None, '. ./"lib.sh"\n. ./empty.sh')):
+            with self.subTest(other=other, load=load), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder).resolve()
+                program = root / "copy/run-group"
+                for name in ("left", "right"):
+                    lib = program.parent / name
+                    lib.mkdir(parents=True)
+                    body = other if name == "right" and other else "run() { holds check; }"
+                    (lib / "lib.sh").write_text(body + "\n")
+                (program.parent / "right/empty.sh").write_text("# empty\n")
+                cleanup = "" if other else "rm ../left/lib.sh\n"
+                program.write_text('set -uo pipefail\nholds() {\n shift; "$@"\n}\n'
+                                   'f=./lib.sh\ncd left && . "$f"\ncd ../right && ' + load + '\n'
+                                   + cleanup + 'run\n')
+                sites, trace = root / "sites", root / "assertions"
+                lines = gate.record_assertions(program)
+                env = dict(os.environ, SITE_LOG=str(sites), ASSERTION_LOG=str(trace))
+                result = subprocess.run(["bash", program], cwd=program.parent, env=env)
+                self.assertEqual(result.returncode, 0)
+                with self.assertRaises(ValueError):
+                    gate.replay_commands(sites, lines)
+
+    def test_mixed_load_directories_and_rewritten_copy(self):
+        import integration_gate as gate
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            program = root / "copy/run-group"
+            sub = program.parent / "sub"
+            sub.mkdir(parents=True)
+            (program.parent / "first.sh").write_text("first() { holds original; }\n")
+            (sub / "next.sh").write_text("second() { holds another; }\n")
+            program.write_text('set -uo pipefail\nholds() {\n :\n}\n'
+                               '. "$PWD/first.sh"\nfirst\ncd sub && . ./next.sh\nsecond\n'
+                               'echo replaced >../first.sh\n')
+            sites, trace = root / "sites", root / "assertions"
+            lines = gate.record_assertions(program)
+            env = dict(os.environ, SITE_LOG=str(sites), ASSERTION_LOG=str(trace))
+            subprocess.run(["bash", program], cwd=program.parent, env=env, check=True)
+            calls = gate.operations(trace, lines, root, False, [])
+            self.assertEqual([line[0] for _, _, line, _ in calls], ["first.sh", "sub/next.sh"])
+            self.assertIn("holds original", calls[0][2][1])
+            self.assertIn(("first.sh", b"holds original"), gate.replay_commands(sites, lines))
+
+    def test_bad_positions_and_incomplete_records_fail_closed(self):
+        import integration_gate as gate
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            program = root / "copy/run-group"
+            sites = root / "sites"
+            for source, number in [(program, 0), (program, 2), (root / "other", 1),
+                                   (root / "copy/missing", 1)]:
+                sites.write_bytes(b"\0".join([os.fsencode(source), b"", str(number).encode(), b":", b""]))
+                with self.assertRaises(ValueError):
+                    gate.executed_sites(sites, [":"], [":"], False)
+            sites.write_bytes(b"\0".join([b"holds", os.fsencode(program), b"", b"1", b"1", b"2", b""]))
+            with self.assertRaises(ValueError):
+                gate.operations(sites, [":"], root, False, [])
+            sites.write_bytes(b"missing terminator")
+            with self.assertRaises(ValueError):
+                gate.operations(sites, [":"], root, False, [])
+
+    def test_library_command_cannot_inherit_write_or_verified_exemptions(self):
+        for padding in (3, 4):
+            with self.subTest(padding=padding):
+                first = self.observe('true; holds a', padding=padding)
+                second = self.observe('false; holds a', padding=padding)
+                self.assertNotEqual(first[0], second[0])
+
+
 class RetryScope(unittest.TestCase):
     def test_scoped_marker_follows_only_a_fix_of_the_same_pull(self):
         import runpy
@@ -3237,6 +3533,47 @@ if __name__ == "__main__":
 
 
 class CommandInputs(unittest.TestCase):
+    def test_shell_unit_audit_is_invalid_after_a_reader_edit(self):
+        import stack
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lib = root / "templates/review/lib"
+            lib.mkdir(parents=True)
+            reader = lib / "device.sh"
+            shutil.copyfile(Path(__file__).resolve().parents[1] /
+                            "templates/review/lib/device.sh", reader)
+            tools = root / "tools"
+            tools.mkdir()
+            test = tools / "test_observer.py"
+            test.write_text('name = "device.sh"\n')
+            module = tools / "test_independent.py"
+            module.write_text("answer = 42\n")
+            def selected():
+                return "tools/test_observer.py" in stack.command_checks(root, module)
+            self.assertFalse(selected())
+            with reader.open("a") as out:
+                out.write('python3 "$unit"\n')
+            self.assertTrue(selected())
+
+    def test_unrelated_unit_does_not_schedule_the_entire_checker(self):
+        import stack
+        root = Path(__file__).resolve().parents[1]
+        candidate = root / "tools/test_independent_example.py"
+        checks = set(stack.command_checks(root, candidate))
+        self.assertNotIn("tools/test_integration_gate.py", checks)
+        self.assertNotIn("tools/test_check_reach.py", checks)
+        # A known input continues to select its actual reader.
+        source = root / "templates/review/lib/session_outputs.py"
+        self.assertIn("tools/test_disk_outputs.py", stack.command_checks(root, source))
+
+    def test_checked_in_reader_inventory_supports_shared_project_checks(self):
+        import integration_gate as gate
+        # A fixture that writes its own inventory cannot detect a stale
+        # checkout after a merge. Use the actual scripts and committed inputs.
+        root = Path(__file__).resolve().parents[1]
+        self.assertIsNotNone(gate.audited_commands(root),
+                             "Review reader changes with tools/preflight.py --review-inputs")
+
     def test_suite_body_changes_keep_reader_audit_but_not_test_results(self):
         import integration_gate as gate
         import runpy

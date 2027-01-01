@@ -1289,11 +1289,16 @@ def command_checks(root, command, consumers=None):
     # loader is a potential reader of every command until reviewed.
     try:
         audit = json.loads(Path(__file__).with_name("project-inputs.json").read_text())
-        reviewed = audit.get("fixed_paths", {}) if isinstance(audit, dict) else {}
-        if not isinstance(reviewed, dict):
-            reviewed = {}
     except (OSError, ValueError):
+        audit = {}
+    reviewed = audit.get("fixed_paths", {}) if isinstance(audit, dict) else {}
+    if not isinstance(reviewed, dict):
         reviewed = {}
+    # These shell scripts have been reviewed only for whether they load
+    # unit modules dynamically. They still consume their normal commands.
+    unit_readers = audit.get("unit_readers", {}) if isinstance(audit, dict) else {}
+    if not isinstance(unit_readers, dict):
+        unit_readers = {}
     # A shell loop can generate both filenames without naming either.
     # Run shell tests on each transition and treat them as shared readers.
     for path, data in helpers.items():
@@ -1328,7 +1333,9 @@ def command_checks(root, command, consumers=None):
             if (not literal and path.suffix == ".sh" and source.suffix in {".sh", ".py"}
                     and path != source and not path.match("test-*.sh")
                     and reviewed.get(relative) != hashlib.sha256(data).hexdigest()):
-                literal = variable_shell_target(data) or shell_imports(data, source)
+                known = (source.parent == tools and source.match("test_*.py")
+                         and unit_readers.get(relative) == hashlib.sha256(data).hexdigest())
+                literal = shell_imports(data, source) or (not known and variable_shell_target(data))
             if (literal and source.match("test_*.py") and path.suffix == ".py"
                     and (not computed_import(data, local, root)
                          or (path.parent == tools and path.match("test_*.py")

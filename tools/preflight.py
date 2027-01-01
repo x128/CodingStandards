@@ -18,14 +18,16 @@ def review_inputs(root, reviewed=None):
         raise ValueError("linked inventory")
     spec = json.loads(path.read_text())
     fixed = spec["fixed_paths"]
-    for name in sorted(fixed):
+    units = spec.get("unit_readers", {})
+    for name in sorted(fixed.keys() | units.keys()):
         source = root / name
         if not source.resolve().is_relative_to(root.resolve()) or source.is_symlink():
             raise ValueError("invalid reader path")
         digest = hashlib.sha256(source.read_bytes()).hexdigest()
-        if fixed[name] != digest:
-            print("Review changed loader:", name)
-            fixed[name] = digest
+        for records, label in ((fixed, "loader"), (units, "shell access to unit tests")):
+            if name in records and records[name] != digest:
+                print("Review changed", label + ":", name)
+                records[name] = digest
     commands = gate.command_inputs(root, reviewed=fixed)
     signature = gate.scenario_signature(root, commands, reviewed=fixed)
     if not signature:

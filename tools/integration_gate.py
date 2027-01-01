@@ -199,19 +199,300 @@ def record_assertions(program):
     # Trace functions and subshells too. The six assertion helpers have
     # their own argument trace. A line number alone cannot distinguish
     # the branches of a one-line conditional.
-    source = r"""set -T; trap 'case "${FUNCNAME[0]:-}" in holds|check|says|never_says|record_holds|run_records) ;; *) builtin printf "%s\0%s\0" "$LINENO" "$BASH_COMMAND" >>"$SITE_LOG" || exit 1 ;; esac' DEBUG; """ + program.read_text()
+    # Bash reports the resolved file at its first command. For definitions only,
+    # the next DEBUG event carries the last argument of the completed load in $_.
+    # Only use that fallback for a single operand. Never evaluate command text.
+    snapshot = r"""
+        _record_dispatch() {
+            local _dispatch_word="$1" _dispatch_name _dispatch_default="";
+            shift;
+            while :; do
+                case "${_dispatch_word%% *}" in
+                    command|builtin|-p|--|[a-zA-Z_]*=*)
+                        [[ "$_dispatch_word" == *" "* ]] || return 0;
+                        _dispatch_word="${_dispatch_word#* }" ;;
+                    *) break ;;
+                esac;
+            done;
+            _dispatch_word="${_dispatch_word%% *}";
+            case "$_dispatch_word" in
+                \"*/*\")
+                    case "$_dispatch_word" in
+                        \"\$\{*\}/*\")
+                            _dispatch_name="${_dispatch_word%%\}/*}";
+                            _dispatch_name="${_dispatch_name:3}";
+                            case "$_dispatch_name" in ""|[0-9]*|*[!a-zA-Z0-9_]*) return 1 ;; esac;
+                            return 0 ;;
+                        *\{*|*\(* ) return 1 ;;
+                        *) return 0 ;;
+                    esac ;;
+                "\"\$@\""|"\$@"|"\"\${@}\""|"\${@}")
+                    case "${1-}" in .|source|command|builtin) return 1 ;; *) return 0 ;; esac ;;
+                "\"\$"*\"|"\$"*)
+                    _dispatch_name="${_dispatch_word#\"}";
+                    _dispatch_name="${_dispatch_name%\"}";
+                    _dispatch_name="${_dispatch_name#?}";
+                    _dispatch_name="${_dispatch_name#\{}";
+                    _dispatch_name="${_dispatch_name%\}}";
+                    case "$_dispatch_name" in
+                        *\[@\]|*\[0\])
+                            _dispatch_name="${_dispatch_name%\[?\]}";
+                            case "$_dispatch_name" in
+                                ""|[0-9]*|*[!a-zA-Z0-9_]*) return 1 ;;
+                            esac;
+                            case "$(builtin declare -p "$_dispatch_name" 2>/dev/null)" in
+                                "declare -a "*) ;; *) return 1 ;;
+                            esac ;;
+                    esac;
+                    case "$_dispatch_name" in
+                        *:-*) _dispatch_default="${_dispatch_name#*:-}";
+                              _dispatch_name="${_dispatch_name%%:-*}" ;;
+                    esac;
+                    case "$_dispatch_name" in
+                        ""|*[!a-zA-Z0-9_]*) return 1 ;;
+                    esac;
+                    set -- "${!_dispatch_name:-$_dispatch_default}";
+                    case "$_dispatch_word" in
+                        \"*\") case "$1" in /*) return 0 ;; esac ;;
+                    esac ;;
+                *) set -- "$_dispatch_word" ;;
+            esac;
+            case "${1-}" in
+                ""|.|source|command|builtin|*[!a-zA-Z0-9_./+-]*) return 1 ;;
+            esac;
+        };
+        _assigned_path() {
+            local _ap_rest="$1" _ap_word _ap_name _ap_value;
+            while [[ "$_ap_rest" == *" "* ]]; do
+                _ap_word="${_ap_rest%% *}";
+                [[ "$_ap_word" == *=* ]] || break;
+                _ap_name="${_ap_word%%=*}";
+                case "$_ap_name" in ""|[0-9]*|*[!a-zA-Z0-9_]*) return 1 ;; esac;
+                _ap_value="${_ap_word#*=}";
+                case "$_ap_value" in
+                    \"*\") _ap_value="${_ap_value#\"}"; _ap_value="${_ap_value%\"}" ;;
+                esac;
+                case "$_ap_value" in *[!a-zA-Z0-9_./+=\$\{\}-]*) return 1 ;; esac;
+                _ap_rest="${_ap_rest#* }";
+            done;
+            _ap_word="${_ap_rest%% *}";
+            case "$_ap_word" in "\"\$"*\" ) ;; *) return 1 ;; esac;
+            _ap_name="${_ap_word:2:${#_ap_word}-3}";
+            case "$_ap_name" in ""|[0-9]*|_ap_*|*[!a-zA-Z0-9_]*) return 1 ;; esac;
+            [[ "${!_ap_name-}" == */* ]];
+        };
+        _record_shell_source() {
+            local _src_word="${1#builtin }" _src_path="" _src_name _src_dir=. _src_tail;
+            _src_word="${_src_word#* }";
+            case "$_src_word" in
+                \"*\")
+                    _src_tail="${_src_word:1:${#_src_word}-2}";
+                    case "$_src_tail" in
+                        *\"*|*@*|*\\*|*\`*|*\(* ) ;;
+                        *) if [[ "$3" == 1 ]]; then _pending_load="$BASH_SUBSHELL"; return 0; fi ;;
+                    esac ;;
+            esac;
+            local _src_relative="\"\$(dirname \"\${BASH_SOURCE[0]}\")/";
+            case "$_src_word" in
+                "$_src_relative"*)
+                    _src_path="${2%/*}/";
+                    _src_word="\"${_src_word#"$_src_relative"}" ;;
+            esac;
+            case "$_src_word" in
+                \"*) _src_tail="${_src_word#?}";
+                     _src_word="${_src_tail%%\"*}";
+                     case "${_src_tail#"$_src_word"}" in \"|\"\ *) ;; *) return 1 ;; esac ;;
+                *) _src_word="${_src_word%% *}";
+                   case "$_src_word" in *[!a-zA-Z0-9_./-]*) return 1 ;; esac ;;
+            esac;
+            case "$_src_word" in *[\\\`]*) return 1 ;; esac;
+            while [[ "$_src_word" == *\$* ]]; do
+                _src_path+="${_src_word%%\$*}"; _src_word="${_src_word#*\$}";
+                case "$_src_word" in
+                    \{*) _src_name="${_src_word#?}"; _src_name="${_src_name%%\}*}";
+                         _src_word="${_src_word#*\}}";;
+                    *) _src_tail="${_src_word#"${_src_word%%[!a-zA-Z0-9_]*}"}";
+                       _src_name="${_src_word%"$_src_tail"}"; _src_word="$_src_tail" ;;
+                esac;
+                case "$_src_name" in ""|[0-9]*|_src_*|*[!a-zA-Z0-9_]*) return 1 ;; esac;
+                _src_path+="${!_src_name-}";
+            done;
+            _src_path+="$_src_word";
+            _snapshot_file "$_src_path";
+        };
+        _snapshot_file() {
+            local _src_path="$1" _src_dir=.;
+            [[ -f "$_src_path" && ! -L "$_src_path" ]] || return 1;
+            case "$_src_path" in */*) _src_dir="${_src_path%/*}" ;; esac;
+            _src_dir="$(cd -P -- "$_src_dir" && pwd -P)" || return 1;
+            case "$_src_dir/" in "${SITE_LOG%/*}"/copy/*|"${SITE_LOG%/*}"/work/*) ;; *) return 1 ;; esac;
+            builtin printf "%s\0" "$_src_path" "$PWD" "$(<"$_src_path")" >>"$SITE_LOG.sources";
+        };
+    """
+    observer = r"""
+        unset _pending_load;
+        set -T; trap '_loaded_arg="${_-}";
+        if [[ "${_pending_load-}" == "$BASH_SUBSHELL" ]]; then
+            unset _pending_load;
+            if (( ${#BASH_SOURCE[@]} > 1 )); then _loaded_arg="$BASH_SOURCE"; fi;
+            _snapshot_file "$_loaded_arg" || builtin printf "\0\0\0" >>"$SITE_LOG.sources";
+        fi;
+        case "$BASH_COMMAND" in
+            ". "*|"source "*|"builtin . "*|"builtin source "*|"command . "*|"command source "*)
+                _record_shell_source "${BASH_COMMAND#command }" "$BASH_SOURCE" "${#BASH_SOURCE[@]}" || builtin printf "\0\0\0" >>"$SITE_LOG.sources" ;;
+            *) case "${BASH_COMMAND%% *}" in
+                [a-zA-Z_]*=*)
+                    case "$BASH_COMMAND" in *" "*)
+                        _assigned_path "$BASH_COMMAND" ||
+                            builtin printf "%s\0" "$BASH_COMMAND" >>"$SITE_LOG.assignments" || exit 1 ;; esac ;;
+                ":"|"["|"[["|"(("*|"!") ;;
+                command|builtin|*[!a-zA-Z0-9_./+-]*)
+                    _record_dispatch "$BASH_COMMAND" "$@" || builtin printf "\0\0\0" >>"$SITE_LOG.sources" ;;
+            esac ;;
+        esac;
+        case "${FUNCNAME[0]:-}" in
+            holds|check|says|never_says|record_holds|run_records) ;;
+            *)
+               builtin printf "%s\0" "$BASH_SOURCE" "${FUNCNAME[0]:-}" "$LINENO" "$BASH_COMMAND" >>"$SITE_LOG" || exit 1 ;;
+        esac' DEBUG;
+    """
+    source = " ".join(line.strip() for line in (snapshot + observer).splitlines()) + " " + program.read_text()
     helper = r'^(holds|check|says|never_says|record_holds|run_records)\(\) \{$'
     def record(match):
-        return match[0] + r""" builtin printf '%s\0' "${FUNCNAME[0]}" "${BASH_LINENO[0]}" "$#" "$@" >>"$ASSERTION_LOG" || exit 1"""
+        return match[0] + r""" builtin printf '%s\0' "${FUNCNAME[0]}" "${BASH_SOURCE[1]}" "${FUNCNAME[1]:-}" "${BASH_LINENO[0]}" "${BASH_LINENO[${#BASH_LINENO[@]}-2]}" "$#" "$@" >>"$ASSERTION_LOG" || exit 1"""
     program.write_text(re.sub(helper, record, source, flags=re.M))
     return source.split("\n")
 
 
+def assignment_command(record):
+    """Read past complete assignment words, not just the first token of a value."""
+    text = record.decode()
+    while prefix := re.match(r"[A-Za-z_][A-Za-z0-9_]*\+?=", text):
+        i = prefix.end()
+        closing = []
+        while i < len(text):
+            char = text[i]
+            last = closing[-1] if closing else None
+            if char.isspace() and not closing:
+                break
+            if char == last:
+                closing.pop()
+            elif last == "'":
+                pass
+            elif char == "\\":
+                i += 1
+            elif char == "`":
+                raise ValueError("ambiguous command substitution")
+            elif text.startswith("$(", i):
+                closing.append(")")
+                i += 1
+            elif last != '"':
+                if char in ("'", '"'):
+                    closing.append(char)
+                elif char == "(":
+                    closing.append(")")
+                elif char == ")":
+                    raise ValueError("unbalanced assignment")
+            i += 1
+        if closing or i > len(text):
+            raise ValueError("incomplete assignment")
+        text = text[i:].lstrip()
+    if not text:
+        return None
+    words = command_words(text, traced=True)
+    if not words:
+        raise ValueError("unresolved command after assignment")
+    return words[0]
+
+
+def source_locations(target, program):
+    """Only run-group positions can witness edits or receive line-specific exemptions."""
+    worker = target / "copy"
+    sources = {"run-group": program}
+
+    # A quoted assignment can itself contain shell-looking text (e.g. jq filters).
+    assignments = target / "sites.assignments"
+    if assignments.exists():
+        records = assignments.read_bytes().split(b"\0")
+        if records[-1]:
+            raise ValueError("incomplete assignment trace")
+        for record in records[:-1]:
+            word = assignment_command(record)
+            if word is None:
+                continue
+            if re.fullmatch(r"\$[a-zA-Z_][a-zA-Z0-9_]*/[a-zA-Z0-9_./+-]+", word):
+                continue
+            if word in (".", "source", "builtin", "command") or not re.fullmatch(
+                    r"[a-zA-Z0-9_./+-]+", word):
+                raise ValueError("unverified load after an assignment")
+    snapshotted = {}
+    snapshots = target / "sites.sources"
+    if snapshots.exists():
+        fields = snapshots.read_bytes().split(b"\0")
+        if fields[-1] or len(fields) % 3 != 1:
+            raise ValueError("incomplete source snapshot")
+        for raw, cwd, body in zip(fields[::3], fields[1::3], fields[2::3]):
+            if not raw:
+                raise ValueError("unresolved shell source")
+            path = Path(os.fsdecode(raw))
+            origin = (Path(os.fsdecode(cwd)) / path).resolve().relative_to(target)
+            if len(origin.parts) < 2 or origin.parts[0] not in ("copy", "work"):
+                raise ValueError("unverified source root")
+            name = (str(origin.relative_to("copy")) if origin.parts[0] == "copy"
+                    else ("work", str(origin.relative_to("work"))))
+            if name == "run-group":
+                raise ValueError("cannot source the instrumented driver")
+            lines = body.decode().splitlines()
+            snapshotted.setdefault(path, set()).add(name)
+            if sources.setdefault(name, lines) != lines:
+                raise ValueError("ambiguous shell source")
+
+    def locate(source, function, raw):
+        number = int(raw)
+        path = Path(os.fsdecode(source))
+        if path in snapshotted:
+            choices = snapshotted[path]
+            if len(choices) > 1:
+                # A line number or the current working directory alone cannot
+                # distinguish two sourced files. Require a unique declaration.
+                # Any mention elsewhere is inconclusive, including alternate
+                # function syntax, comments or dynamically constructed code.
+                symbol = function.decode()
+                choices = {key for key in choices if symbol and
+                           any(symbol in line for line in sources[key])}
+                if len(choices) == 1:
+                    declaration = re.compile(r"^\s*(?:function\s+)?" + re.escape(symbol)
+                                             + r"\s*\(\s*\)\s*\{")
+                    if not any(declaration.match(line) for line in sources[next(iter(choices))][:number]):
+                        raise ValueError("unverified function declaration")
+            if len(choices) != 1:
+                raise ValueError("ambiguous shell source")
+            name, = choices
+        elif path == worker / "run-group":
+            name = "run-group"
+        else:
+            raise ValueError("unrecorded shell source")
+        lines = sources[name]
+        if not 1 <= number <= len(lines):
+            raise ValueError("invalid shell position")
+        line = lines[number - 1].strip()
+        if name == "run-group":
+            return number, line
+        # A harmless insertion can shift the library too. Retain the source
+        # and its exact invocation; repeated calls stay ordered in the trace.
+        site = (name, line)
+        return site, site
+
+    return locate
+
+
 def executed_sites(log, program, original, added):
     entries = log.read_bytes().split(b"\0")
-    if len(entries) < 3 or len(entries) % 2 != 1 or entries[-1]:
+    if len(entries) < 5 or len(entries) % 4 != 1 or entries[-1]:
         raise ValueError("incomplete command trace")
-    events = [(int(n), command) for n, command in zip(entries[::2], entries[1::2])]
+    locate = source_locations(log.parent, program)
+    events = [(locate(source, function, n)[0], command)
+              for source, function, n, command in zip(*(entries[i::4] for i in range(4)))]
     if not added:
         active = {n for n, _ in events}
         if len(program) != len(original) or any(
@@ -226,17 +507,38 @@ def executed_sites(log, program, original, added):
             mapping[n] = len(mapping) + 1
     if len(mapping) != len(original):
         raise ValueError("old command lost")
-    return [(mapping[n], cmd) for n, cmd in events if n in mapping]
+    return [(mapping.get(n, n), cmd) for n, cmd in events if n in mapping or isinstance(n, tuple)]
 
 
-def operations(trace, program, target, added, names, *, exits=None):
+def operations(trace, program, target, added, names, *, exits=None, callers=None):
     # Compare only within this ephemeral pair. Never store arguments in a receipt.
-    fields = iter(trace.read_bytes().replace(os.fsencode(target), b"<worker>").split(b"\0"))
+    locate = source_locations(target, program)
+    entries = trace.read_bytes().split(b"\0")
+    if entries[-1]:
+        raise ValueError("incomplete assertion trace")
+    fields = iter(entries)
+
+    def take():
+        try:
+            return next(fields)
+        except StopIteration:
+            raise ValueError("incomplete assertion record") from None
+
     calls, exercised = [], []
-    while helper := next(fields):
-        number, count = int(next(fields)), int(next(fields))
-        args = [next(fields) for _ in range(count)]
-        line = program[number - 1].strip()
+    while helper := take():
+        number, line = locate(take(), take(), take())
+        driver = int(take())
+        if not 1 <= driver <= len(program):
+            raise ValueError("invalid driver caller")
+        count = int(take())
+        if count < 0:
+            raise ValueError("invalid argument count")
+        args = [take().replace(os.fsencode(target), b"<worker>") for _ in range(count)]
+        if isinstance(number, tuple):
+            if callers is not None:
+                callers.add(driver)
+            calls.append((helper, number, line, args))
+            continue
         if helper in {b"check", b"says", b"never_says"} and args and args[0].decode() in names:
             spec = expectation(line)
             if not spec or spec[:2] != (helper.decode(), args[0].decode()):
@@ -266,6 +568,8 @@ def operations(trace, program, target, added, names, *, exits=None):
         # revise an existing expectation.
         site = None if added else number
         calls.append((helper, site, line, args))
+    if any(True for _ in fields):
+        raise ValueError("trailing assertion data")
     if sorted(exercised) != sorted(names):
         raise ValueError("missing or duplicate assertion")
     return calls
@@ -496,11 +800,14 @@ def inserted_observations(old, new):
     return tuple(names)
 
 
-def command_words(command):
+def command_words(command, *, traced=False):
     """Allow shell formatting changes in the DEBUG trace, including redirects."""
     import shlex
     lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
+    if traced:
+        # Bash already removed comments. A # in ${#array[@]} is part of the expansion.
+        lexer.commenters = ""
     return tuple(lexer)
 
 
@@ -607,7 +914,8 @@ def verify_command(program, sites, trace, target, revision, candidate):
         raise ValueError("the revised command needs a unique observation")
     number, args = checks[0]
     command = commands[int(candidate)]
-    if len(args) != 5 or args[1] != args[3] or program[number - 2].strip() != command:
+    if (not isinstance(number, int) or number < 2 or len(args) != 5 or args[1] != args[3]
+            or program[number - 2].strip() != command):
         raise ValueError("the observed status does not belong to the revised command")
     actual = [cmd for n, cmd in executed_sites(sites, program, program, False) if n == number - 1]
     if len(actual) != 1 or command_words(actual[0].decode()) != command_words(command):
@@ -622,8 +930,13 @@ def replay_commands(sites, program, verified=None, replacements=()):
         for marked, original_body in replacements:
             command = command.replace(marked, original_body)
         return command
-    return [None if number == verified else normalized(command) for number, command in events
-            if not DATA_WRITE.fullmatch(program[number - 1])]
+    commands = []
+    for number, command in events:
+        if isinstance(number, tuple):
+            commands.append((number[0], command))
+        elif not DATA_WRITE.fullmatch(program[number - 1]):
+            commands.append(None if number == verified else normalized(command))
+    return commands
 
 
 
@@ -832,10 +1145,14 @@ def mark_embedded(worker, plan, candidate):
 def check_full_replay(original, program, trace, target, output):
     """Check individual observation sites after replay, never by label alone."""
     from difflib import SequenceMatcher
-    active = {number for _, number, _, _ in operations(trace, program, target, False, [])}
-    if not active or any(line.startswith("FAIL  ") for line in output.splitlines()):
+    # A library call can mark the last observation, but cannot prove a
+    # changed assertion at the same line in the driver.
+    callers = set()
+    calls = operations(trace, program, target, False, [], callers=callers)
+    active = {number for _, number, _, _ in calls if isinstance(number, int)}
+    if not calls or any(line.startswith("FAIL  ") for line in output.splitlines()):
         raise ValueError("no complete record of checks")
-    last = max(active)
+    last = max(active | callers)
     while last < len(program) and program[last - 1].endswith("\\"):
         last += 1
     # Require evidence for each changed shell assertion, including new ones
@@ -1024,7 +1341,8 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
                             return False
                     # Changing one fixture can disable other checks behind a
                     # conditional. Preserve their order and multiplicity as well.
-                    rows = [row for row in run.stdout.splitlines() if row.startswith("ok    ")]
+                    rows = [row.replace(str(target), "<worker>") for row in run.stdout.splitlines()
+                            if row.startswith("ok    ")]
                     if edits:
                         crossed = " on " in version
                         candidate = version.startswith("candidate")
@@ -1083,7 +1401,8 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
                     # revised_groups accepted only single literal edits.
                     # Every unchanged line must execute the same commands.
                     changed_path = len(path) != len(before_path) or any(
-                        n != old or (cmd != prior and (added or program[n-1] == originals[group][n-1]))
+                        n != old or (cmd != prior and (added or isinstance(n, tuple) or
+                                                      program[n-1] == originals[group][n-1]))
                         for (n, cmd), (old, prior) in zip(path, before_path))
                     if changed_path or rows != before_rows or calls != before_calls:
                         failures.append(f"{version} {group}: executed checks differ")
