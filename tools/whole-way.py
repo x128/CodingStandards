@@ -1198,6 +1198,39 @@ def red_test(world):
     before_review(world, "a red end-to-end test:")
 
 
+def joint_decisions(world):
+    red_test(world)
+    records = list(Path(world.project, ".review/runs").glob("*/e2e.json"))
+    if len(records) != 1:
+        raise Broken("expected one recorded end-to-end failure")
+    result = subprocess.run(
+        ["bash", os.path.join(HERE, "test-joint-decisions.sh"), world.lib, world.root,
+         records[0].parent], cwd=world.project, env=world.env, capture_output=True,
+        text=True, timeout=120)
+    if result.returncode:
+        raise Broken("joint decisions failed: " + (result.stdout + result.stderr)[-600:])
+    # A nested Python command cannot be identified by observing only the
+    # parent shell process. Verify the actual wrong decision, not just an exit.
+    fault = load(os.path.join(HERE, "faults.py"), "joint_fault").JOINT_FAULT
+    with tempfile.TemporaryDirectory() as tmp:
+        damaged = broken(str(Path(world.lib).parents[2]), tmp, fault)
+        if not damaged:
+            raise Broken("cannot inject the critical routing error")
+        report = Path(world.root, "joint/report")
+        for action, lib in (("repair", Path(world.lib)), ("review", Path(damaged, "templates/review/lib"))):
+            project = Path(tmp, action)
+            subprocess.run(["git", "init", "-q", project], env=world.env, check=True, timeout=15)
+            trial = subprocess.run([lib / "batch.sh", "decide", report], cwd=project, env=world.env,
+                                   capture_output=True, text=True, timeout=30)
+            if trial.returncode:
+                raise Broken("decision command did not run: " + trial.stderr[-400:])
+            output = json.loads(trial.stdout)
+            actions = {key: value["action"] for key, value in output["decisions"].items()}
+            if (output["failures"] != json.loads(report.read_text())["failures"]
+                    or actions != dict(A=action, B="review", C="review", X="hold")):
+                raise Broken(f"expected {action} for the critical failure, got {actions}")
+
+
 def no_review(world):
     world.put("src/app.txt", "two\n")
     goes("the landing", world.land())
@@ -1239,6 +1272,7 @@ WAYS = {
     "stops: another task's file": outside_scope, "stops: a setting by hand": setting_by_hand,
     "stops: past the loop": past_the_loop, "stops: a red check": red_gate,
     "stops: a red test": red_test, "stops: no review": no_review,
+    "stops: joint failures": joint_decisions,
     "stops: failed /qa": failed_qa, "stops: not what was asked": other_work,
 }
 
@@ -2236,7 +2270,9 @@ def main():
         sys.exit(0)
     if options.prove:
         faults = load(os.path.join(standards, "tools/faults.py"), "faults").FAULTS
-        sys.exit(1 if prove(standards, faults) else 0)
+        joint = try_all(standards, ["stops: joint failures"], SimpleNamespace(quick=False, full=True))
+        report_failures(joint, True)
+        sys.exit(1 if prove(standards, faults) or joint else 0)
     if options.gate:
         result = ""
         if options.result:

@@ -764,6 +764,30 @@ OTHER_TASKS="$(other_tasks_on "refs/remotes/$REMOTE/$BASE" "$TASK_ID" "$VERIFIED
 "start from the updated base. For an approved dependency, declare the predecessor PR and head, "\
 "integrate $BASE after it lands, then republish and recheck."
 
+check_test_transfers() {
+  local body joint
+  joint="$(joint_result "$TASK_ID")" || waiting "cannot read joint test decisions"
+  if [ "$joint" != null ]; then
+    jq -e --arg task "$TASK_ID" --arg head "$HEAD_COMMIT" \
+      '.task==$task and .head==$head and .action=="review"' <<<"$joint" >/dev/null ||
+      waiting "joint checks require repair or updated evidence for $TASK_ID"
+    if jq -e '.failures|length>0' <<<"$joint" >/dev/null; then
+      body="$(gh pr view "$PR_URL" --repo "$REPOSITORY" --json body --jq .body)" ||
+        waiting "cannot read joint follow-ups"
+      joint_followups "$REPOSITORY" "$joint" "$body" ||
+        waiting "missing open joint follow-up or PR reference"
+    fi
+  fi
+  if json_holds '.status=="red"' "$(run_e2e_record "$RUN")"; then
+    if [ "$(latest_checked_run "$TASK_ID" "$FINGERPRINT" "$MERGE_BASE")" != "$RUN" ]; then
+      waiting "a later check superseded the reviewed test transfers"
+    fi
+    body="$(gh pr view "$PR_URL" --repo "$REPOSITORY" --json body --jq .body)" ||
+      waiting "could not verify the follow-up in the pull request"
+    e2e_transfers "$RUN" "$body" >/dev/null || waiting "missing follow-up for a failed test"
+  fi
+}
+check_test_transfers
 PR_VIEW="$(gh pr view "$PR_URL" --repo "$REPOSITORY" --json headRefOid,reviewDecision)" || \
   github_waits || fail "gh could not read the review decision of $PR_URL"
 PR_HEAD="$(printf '%s' "$PR_VIEW" | jq -r '.headRefOid')" || \
@@ -802,7 +826,7 @@ trap 'CODE=$?; rm -f "$CHECKS_ERROR"; say_next_step "$CODE"' EXIT
 read_checks() {
   local rollup
   LOOP_CHECKS='[]'
-  CHECKS_OUTPUT="$(gh pr checks "$PR_URL" --repo "$REPOSITORY" --json name,bucket,description \
+  CHECKS_OUTPUT="$(gh pr checks "$PR_URL" --repo "$REPOSITORY" --json name,bucket,description,completedAt,startedAt \
     2>"$CHECKS_ERROR")"
   if [ "$(printf '%s' "$CHECKS_OUTPUT" | jq -r 'type' 2>/dev/null)" = "array" ]; then
     if LOOP_CHECKS="$(printf '%s' "$CHECKS_OUTPUT" \
@@ -858,7 +882,14 @@ esac
 # The merge does not take its own word for them: what the people saw is what merges.
 LOOP_WANTED="$( { jq -r 'to_entries[] | select(.value.blocking != false) | "loop/\(.key)"' \
                     "$RUN/gates.json"
-                  platforms | sed 's|^|loop/e2e-|'
+                  for platform in $(platforms); do
+                    if jq -e --arg p "$platform" '.status=="red" and .results[$p].outcome=="red"' \
+                        "$(run_e2e_record "$RUN")" >/dev/null; then
+                      echo "loop/transfer-$platform"
+                    else
+                      echo "loop/e2e-$platform"
+                    fi
+                  done
                   printf 'loop/review\n'
                   [ "$BATCH" = yes ] || printf 'loop/qa\n'; } | jq -R . | jq -sc .)"
 if [ "$REPAIRED" = yes ]; then
@@ -867,11 +898,7 @@ if [ "$REPAIRED" = yes ]; then
   LOOP_WANTED='["loop/repair"]'
   [ "$BATCH" = yes ] || LOOP_WANTED='["loop/repair","loop/qa"]'
 fi
-NOT_GREEN="$(jq -nr --argjson wanted "$LOOP_WANTED" --argjson seen "$LOOP_CHECKS" '
-  [$wanted[] as $name | ([$seen[] | select(.name == $name)] | last) as $status
-   | if $status == null then "\($name) is not posted"
-     elif $status.bucket != "pass" then "\($name): \($status.description // $status.bucket)"
-     else empty end] | first // empty')"
+NOT_GREEN="$(pending_loop_status "$LOOP_WANTED" "$LOOP_CHECKS")" || fail "cannot read loop statuses"
 [ -z "$NOT_GREEN" ] || \
   waiting "a status of the loop at $HEAD_COMMIT is not green on $PR_URL — $NOT_GREEN; "\
 "pr-post.sh statuses posts them again"
@@ -955,6 +982,7 @@ if [ "$REPAIRED" = yes ]; then
 else
   run_has_no_findings "$RUN"
 fi
+check_test_transfers
 if [ "$TRACKER_AT_REVIEW" != "$(git hash-object TASK_TRACKER.md 2>/dev/null || echo missing)" ]; then
   qa_left_nothing_open "$TASK_ID" "refs/remotes/$REMOTE/$BASE"
 fi

@@ -1,9 +1,9 @@
 ---
 name: next
 description: >-
-  Take the next task, or the one the user names by its number or in words, through the task loop —
-  work, review, focused repairs, landing and regression on the merged batch. Set up with --init.
-  Use for "next task", "do T-014", "continue" or full-cycle work. Set up first where needed.
+  Take the next or named task through the loop —
+  work, review, focused repairs, landing and regression on the merged batch.
+  Use for "next task", "do T-014", "continue" or full-cycle work. Set up with --init.
 argument-hint: "[T-014 | what to do first]"
 hooks:
   UserPromptSubmit:
@@ -94,7 +94,9 @@ Use scripts in `CodingStandards/templates/review/lib/`.
    the number. Each member runs `autotests.sh --shared-stack <number> <group-worktree>`. Pass task
    files to both runs. Recheck changed heads and bases. On failure
    `batch.sh route <case-id-or-path>`, test suspects alone and together, fix at source and rebuild.
-5. **Review once** with `review.sh --task-file .review/current-task.json` after green tests.
+   Follow `batch.sh decide --help` for joint checks and known noncritical fixes. Return only
+   critical failures to their tasks. Merge independent checked tasks.
+5. Run `review.sh --task-file .review/current-task.json` once after checks and transfers.
 6. **Resolve findings.** Relay the handoff verbatim. Reproduce accepted defects with a focused test,
    fix and retest. For a faulty test, test that test independently. Name extra files with `--also`.
    For each accepted batch finding run
