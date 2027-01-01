@@ -1063,21 +1063,40 @@ def check_workflow(root, checks, start, ways):
 
 
 def workflow_batches(batches, changes, scopes, linked):
-    """Fold a proven prefix into the next intact batch, never across a collision."""
+    """Keep local checks and the command's scenarios on every intermediate tree."""
     result = []
-    for batch in reversed(batches):
-        if len(batch) == 1 and batch.start in scopes and result:
-            following = result[-1]
-            paths = set().union(*(changes[i][0] for i in following))
-            if (not any(linked[batch.start:following.stop+1])
-                    and paths.isdisjoint(changes[batch.start][0])
-                    and all(changes[i][3] for i in following)
-                    and all(path.startswith("templates/review/lib/") or path.endswith(".md")
-                            for path in paths) and SELFTEST not in paths):
-                result[-1] = range(batch.start, following.stop)
+    carry = None
+    touched = set()
+    readers = set()
+    for batch in batches:
+        paths = set().union(*(changes[i][0] for i in batch))
+        if carry and not any(linked[batch.start:batch.stop+1]) and paths.isdisjoint(touched):
+            shared = set().union(*(changes[i][3] for i in batch)) - {"unaudited reader"}
+            # A changed workflow suspended the general audit. Its reviewed
+            # scenario set is replayed below for each intermediate checkout.
+            # Do not extend that exception to installed text or other drivers.
+            local = readers.isdisjoint(shared) and all(
+                files and files <= modules | docs and effects and "integration data" not in effects
+                and all(p.endswith(".md") for p in docs)
+                and not any(p.startswith(("templates/", ".agents/", ".claude/")) for p in docs)
+                for files, modules, docs, effects in changes[batch.start:batch.stop])
+            command = (all(changes[i][3] for i in batch) and SELFTEST not in paths
+                       and all(p.startswith("templates/review/lib/") and p.endswith(".sh") for p in paths))
+            if local or command:
+                result[-1] = range(result[-1].start, batch.stop)
+                touched.update(paths)
+                if local:
+                    readers.update(shared)
+                    for i in batch:
+                        scopes[i] = carry
+                else:
+                    carry = None
                 continue
         result.append(batch)
-    return list(reversed(result))
+        carry = scopes.get(batch.start) if len(batch) == 1 else None
+        touched = set(paths)
+        readers.clear()
+    return result
 
 
 def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed_readers=()):

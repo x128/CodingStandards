@@ -984,7 +984,7 @@ esac
         local = [row[6:] for row in self.log.read_text().splitlines() if row.startswith("local ")]
         self.assertEqual(local, [])
 
-    def assert_jobs(self, count, *, compare_shell=False, compare_all=False):
+    def assert_jobs(self, count, *, compare_shell=False, compare_all=False, compare_nontext=False):
         import runpy
         lines = self.log.read_text().splitlines()
         checks = runpy.run_path(self.env["REAL_CHECK"])
@@ -992,7 +992,8 @@ esac
                               ["files", *checks["WAYS"]] * count)
         inventory = runpy.run_path(str(Path(__file__).with_name("faults.py")))["FAULTS"]
         extra = [key for key, fault in inventory.items()
-                 if compare_all or (compare_shell and fault[0] in checks["SHELL_PROBES"])]
+                 if compare_all or (compare_shell and fault[0] in checks["SHELL_PROBES"])
+                 or (compare_nontext and fault[0] not in checks["TEXT_PROBES"])]
         self.assertCountEqual([row[9:] for row in lines if row.startswith("mutation ")],
                               list(inventory) * count + extra)
 
@@ -1872,6 +1873,56 @@ if __name__ != "__main__":
         heads.append(self.git("rev-parse", "HEAD"))
         self.git("checkout", "-q", "main")
         return heads
+
+    def workflow_with_local_steps(self, names):
+        first = self.scoped_workflows()[0]
+        self.git("checkout", "-qb", "local-steps", first)
+        heads = [first]
+        for name in names:
+            with (self.repo / name).open("a") as out:
+                out.write("\n# Clarification.\n")
+            self.commit(name)
+            heads.append(self.git("rev-parse", "HEAD"))
+        self.git("checkout", "-q", "main")
+        return heads
+
+    def test_scope_stops_before_a_second_reader_or_installed_text(self):
+        import stack
+        for path, effect in (("second.md", "shared"), ("templates/review/lib/guide.md", "other"),
+                             ("tools/foo.md", "integration data"), ("first.md", "other")):
+            changes = [({"workflow"}, set(), set(), {"project"}),
+                       ({"first.md"}, set(), {"first.md"}, {"shared", "unaudited reader"}),
+                       ({path}, set(), {path}, {effect, "unaudited reader"})]
+            plan = stack.workflow_batches([range(i, i+1) for i in range(3)], changes,
+                                          {0: {"scenario"}}, [False]*4)
+            self.assertEqual(plan, [range(2), range(2, 3)], path)
+
+    def test_scoped_command_with_two_unit_steps(self):
+        heads = self.workflow_with_local_steps(["tools/test_item0.py", "tools/test_item1.py"])
+        self.land_chain(True, heads)
+        rows = self.log.read_text().splitlines()
+        self.assertEqual(rows.count("gate"), 1)
+        self.assertEqual(rows.count("intermediate stops: joint failures"), 2)
+        # As for one combined change, unchanged text inputs need one probe.
+        self.assert_jobs(1, compare_nontext=True)
+
+    def test_scoped_command_with_two_guides(self):
+        import stack
+        from unittest.mock import patch
+        heads = self.workflow_with_local_steps(["README.md", "AGENTS.md"])
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
+            plan = stack.integration_ranges(self.git("rev-parse", "HEAD"), heads, [self.result]*3)
+        self.assertEqual(plan, [range(3)])
+        self.assertEqual(self.log.read_text().splitlines().count("intermediate stops: joint failures"), 2)
+
+    def test_scoped_command_cannot_skip_a_broken_middle_step(self):
+        import stack
+        from unittest.mock import patch
+        heads = self.workflow_with_local_steps(["README.md", "tools/test_item0.py"])
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env), patch.object(
+                stack, "check_workflow", side_effect=[None, SystemExit("middle failure")]):
+            with self.assertRaisesRegex(SystemExit, "middle failure"):
+                stack.integration_ranges(self.git("rev-parse", "HEAD"), heads, [self.result]*3)
 
     def test_scoped_workflow_shares_the_full_tip(self):
         heads = self.scoped_workflows()
