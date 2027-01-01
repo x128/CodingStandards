@@ -701,12 +701,8 @@ check_test_transfers() {
     if jq -e '.failures|length>0' <<<"$joint" >/dev/null; then
       body="$(gh pr view "$PR_URL" --repo "$REPOSITORY" --json body --jq .body)" ||
         waiting "cannot read joint follow-ups"
-      jq -e --arg body "$body" --argjson receipts "$(tracker_tasks receipts)" '
-        all(.failures[]; . as $row |
-          $row.critical==false and
-          ($receipts|index($row.followup+" - Acceptance: "+$row.test))!=null and
-          ($body|split("\n")|index("- Follow-up: "+$row.followup+" "+$row.test))!=null)
-        ' <<<"$joint" >/dev/null || waiting "missing open joint follow-up or PR reference"
+      joint_followups "$REPOSITORY" "$joint" "$body" ||
+        waiting "missing open joint follow-up or PR reference"
     fi
   fi
   if json_holds '.status=="red"' "$(run_e2e_record "$RUN")"; then

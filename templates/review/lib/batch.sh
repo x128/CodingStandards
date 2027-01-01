@@ -24,7 +24,8 @@ Review still requires current evidence for that task. Record the
 agreed severity and reason. Return only the task with a critical failure for repair. For a
 confirmed noncritical failure with a known fix, open a small follow-up before merging. Include
 the failing test in its acceptance criteria and link the issue from the PR. Related fixes may
-share one issue. Verify the open issue and links again at merge. Never report a failure as green.
+share one issue. Use the tracker task ID or #number for a GitHub issue in this repository.
+Verify the open issue and links again at merge. Never report a failure as green.
 Keep missing checks, stale evidence, unresolved decisions or dependencies pending only where
 affected. Recheck affected work after removing a task. Merge independent verified work promptly.
 For a completed end-to-end run in a PR project with a file tracker, record each transferred

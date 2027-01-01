@@ -3633,6 +3633,31 @@ joint_links() {
     | "- Follow-up: \(.followup) \(.test)"' <<<"$1"
 }
 
+# Read each linked GitHub issue once per publication check. A local task id
+# still requires its tracker receipt, even if an issue has the same number.
+joint_followups() {
+  local repository="$1" report="$2" body="$3" receipts number issue numbers
+  receipts='[]'
+  if [ -f TASK_TRACKER.md ]; then
+    receipts="$(tracker_tasks receipts | jq -ce 'map(select(startswith("#")|not))')" || return 1
+  fi
+  numbers="$(jq -er '[.failures[].followup | select(test("^#[1-9][0-9]*$"))
+    | ltrimstr("#")] | unique | join(" ")' <<<"$report")" || return 1
+  for number in $numbers; do
+    issue="$(gh_repo_api "$repository" "issues/$number")" || return 1
+    receipts="$(jq -ce --argjson old "$receipts" --arg n "$number" '
+      select(.state=="open" and (.number|tostring)==$n and (has("pull_request")|not))
+      | $old + [(.body | split("\n")[] | rtrimstr("\r"))
+        | select(startswith("- Acceptance: ")) | "#"+$n+" "+.]' <<<"$issue")" || return 1
+  done
+  jq -e --arg body "$body" --argjson receipts "$receipts" '
+    all(.failures[]; . as $row |
+      $row.critical==false and
+      ($receipts|index($row.followup+" - Acceptance: "+$row.test))!=null and
+      ($body|split("\n")|index("- Follow-up: "+$row.followup+" "+$row.test))!=null)
+    ' <<<"$report" >/dev/null
+}
+
 # Verify each failed test separately. This does not change the recorded result.
 # A caller checking publication supplies the actual PR body as the second argument.
 e2e_transfers() {

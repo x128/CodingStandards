@@ -4,6 +4,35 @@ set -euo pipefail
 LIB_DIR="$1"
 WORK="$2"
 last_run="$3"
+# A GitHub issue can cover two failures without a local tracker.
+(
+  mkdir "$WORK/links" && cd "$WORK/links" || exit 1
+  source "$LIB_DIR/common.sh"
+  gh_repo_api() {
+    [ "$1/$2" = owner/project/issues/12 ] || return 1
+    echo read >>calls
+    [ -n "$answer" ] && printf '%s\n' "$answer"
+  }
+  report='{"failures":[{"followup":"#12","critical":false,"test":"two"},
+                       {"followup":"#12","critical":false,"test":"three"}]}'
+  body="$(joint_links "$report")"
+  valid='{"number":12,"state":"open","body":"- Acceptance: two\n- Acceptance: three"}'
+  answer="$valid"
+  joint_followups owner/project "$report" "$body" || exit 1
+  [ "$(wc -l <calls)" -eq 1 ] || exit 1
+  if joint_followups owner/project "$report" ""; then exit 1; fi
+  printf '%s\n' '### #12: local' '- Acceptance: two' '- Acceptance: three' >TASK_TRACKER.md
+  for change in '.state="closed"' '.pull_request={}' '.number=13' '.body="- Acceptance: two"' empty; do
+    answer="$(jq -c "$change" <<<"$valid")"
+    if joint_followups owner/project "$report" "$body"; then exit 1; fi
+  done
+  report="$(jq '.failures[].followup="T-12"' <<<"$report")"
+  body="$(joint_links "$report")"
+  printf '%s\n' '### T-12: repair' '- Acceptance: two' '- Acceptance: three' >TASK_TRACKER.md
+  joint_followups owner/project "$report" "$body" || exit 1
+  echo '- **Status**: done' >>TASK_TRACKER.md
+  if joint_followups owner/project "$report" "$body"; then exit 1; fi
+)
 # Route each failure without making a joint result a merge authorization.
 (
   source "$LIB_DIR/common.sh"
