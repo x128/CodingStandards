@@ -1,9 +1,9 @@
 ---
 name: next
 description: >-
-  Take the next task, or the one the user names by its number or in words, through the task loop —
-  work, review, focused repairs, landing and regression on the merged batch. Set up with --init.
-  Use for "next task", "do T-014", "continue" or full-cycle work. Set up first where needed.
+  Take the next or named task through the loop —
+  work, review, focused repairs, landing and regression on the merged batch.
+  Use for "next task", "do T-014", "continue" or full-cycle work. Set up with --init.
 argument-hint: "[T-014 | what to do first]"
 hooks:
   UserPromptSubmit:
@@ -85,10 +85,11 @@ finish on INT.
    `Decided by: agent`. Record affected uses, shared state and visible risks for the batch.
 3. **Commit and publish** with `land.sh --task-file .review/current-task.json`. It checks scope,
    runs the build and fast gates, commits on `task/<id>`, pushes and opens the PR.
-4. **Autotests** via `autotests.sh --task-file .review/current-task.json`. Run end-to-end tests for
-   the changed behaviour on each affected platform. Restore or replace missing devices. Fix failures
-   and prove the fix. Check possible data loss independently before delivery.
-5. **Review once** with `review.sh --task-file .review/current-task.json` after green tests.
+4. Run `autotests.sh --task-file .review/current-task.json` on all affected platforms. Restore or
+   replace missing devices. Check data loss independently. Fix and retest failures. For joint
+   checks or known noncritical fixes follow `batch.sh decide --help` first. Only critical failures
+   return their task. Merge independent checked tasks.
+5. Run `review.sh --task-file .review/current-task.json` once after checks and transfers.
 6. **Resolve findings.** Relay the handoff verbatim. Reproduce accepted defects with a focused test,
    fix and retest. For a faulty test, test that test independently. Name extra files with `--also`.
    For each accepted batch finding run
