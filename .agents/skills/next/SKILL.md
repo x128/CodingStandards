@@ -1,9 +1,9 @@
 ---
 name: next
 description: >-
-  Take the next or named task through the loop —
-  work, review, focused repairs, landing and regression on the merged batch.
-  Use for "next task", "do T-014", "continue" or full-cycle work. Set up with --init.
+  Deliver the next or named task through work, review, focused repairs, landing and batch
+  regression. Run --init if needed.
+  For "next task", "do T-014", "continue" or full cycles.
 argument-hint: "[T-014 | what to do first]"
 hooks:
   UserPromptSubmit:
@@ -19,39 +19,44 @@ hooks:
 # Next Skill
 
 One task per agent. Build, run fast tests, test new behaviour end to end and review once. Retest
-only the fix. Merge ready tasks separately. After the last merge run full regression and `/qa`
-together once, even for one task. File defects. Send standards faults and pending reports from
-`CodingStandards/create-issue --resume` to `/reflect` and keep working. Change standards or delegate
-changes only on request.
+only the fix. Merge ready tasks separately. Run full regression and `/qa` together once after the
+last merge, even for one task. File defects. Send standards faults and pending reports from
+`CodingStandards/create-issue --resume` to `/reflect` and keep working. Edit or delegate changes to
+standards only on request.
 
 ## Instructions
 
 ### Setup: `--init`
 
-In Codex, unless a client was chosen, export `EVAL_PROVIDER=codex` for setup and the loop. Run
-`CodingStandards/templates/review/lib/setup-check.sh` before work. Complete printed steps, including
-any required GitHub repository, then run the task. Reuse project answers including Git permissions.
-Consumer setup grants no CodingStandards rights.
+In Codex export `EVAL_PROVIDER=codex` for setup and the loop unless another client was chosen. Run
+`CodingStandards/templates/review/lib/setup-check.sh` first. Finish printed steps including any
+required GitHub repository before work. Reuse project answers including Git permissions. Consumer
+setup grants no CodingStandards rights.
 
 ### The loop
 
-Answer questions and do typo fixes, renames and explicit "skip the review" requests directly without
-offering the loop again. Commit work already done at the user's request under "Who writes to git"
-without creating a task. Run every other task, tracked or stated, through the loop. Run independent
-tasks concurrently in separate working copies. Share builds only for identical build inputs. A
-common build never makes one task depend on another. Keep each task's checks and review.
+Handle questions, typos, renames and explicit "skip the review" requests directly without reoffering
+the loop. Commit finished work on request per "Who writes to git" without a task. Run every other
+task, tracked or stated, through the loop. Run independent tasks concurrently in separate copies.
+Share builds only for identical inputs, without creating dependencies. Keep each task’s checks and
+review.
+
+For queues refresh tasks, comments, PRs and reviews before dispatch, during waits and before
+finishing. Check authors and dates. Follow the owner's latest explicit priorities. Rank suggestions
+by impact, including unlabelled blockers. Retry gaps alongside independent work. Keep single tasks
+scoped.
 
 #### Who does what
 
-Give each role the full requirements chain (requirements.md). For `EVAL_PROVIDER` use the role in
+Give roles the full requirements chain (requirements.md). For `EVAL_PROVIDER` use the role in
 `.claude/agents.conf` (Claude by default) or `CODEX_<role>` (Codex, CLI default if absent). Only on
 confirmed quota exhaustion, retry the unfinished step in a fresh authorized `EVAL_FALLBACK` session.
-Without a reserve save progress and name an authorized client for `EVAL_PROVIDER`. Record each
-step's client. Orchestrate agents and scripts, decide the rest. Develop or delegate to `EXECUTOR`.
-The developer reads the stack checklists and changes requirements, code and tests in scope. Use
-separate sessions for review and `/qa`. The reviewer reads the stack standards and code for defects,
-changes and runs nothing. `review.sh` starts review and triage. Only accepted findings reach the
-developer. QA reads the cases and checks the built product as a user.
+Without a reserve save progress and name an authorized `EVAL_PROVIDER`. Record clients per step.
+Direct agents and scripts, decide the rest. Develop or delegate to `EXECUTOR`. The developer reads
+the stack checklists and changes requirements, code and tests in scope. Use separate sessions for
+review and `/qa`. The reviewer reads the stack standards and code for defects, changes and runs
+nothing. `review.sh` starts review and triage. Only accepted findings reach the developer. QA reads
+the cases and checks the built product as a user.
 
 #### The steps
 
@@ -152,12 +157,12 @@ integration. At `on` commit on the current unprotected branch, at `push` on `tas
 | | 5 | checks pending | retry later |
 | | 75 | GitHub unavailable | continue locally, retry only `publish.sh` |
 
-**On refusal**, fix defects. A script’s advice to wait for a standards fix applies only if no
-equivalent route exists. If only the procedure blocks delivery, use the cheapest equivalent route
-within both `LANDING` and project permissions. Prove every applicable landing and merge condition on
-the exact head against the current base, including scope, review, any QA due, human feedback and
-`as-asked.py`. Preserve branch protections, evidence and follow-up checks. Record how and why. Name
-missing proof, authority or decisions and who can supply them. Continue independent work.
+**On refusal**, fix defects. Wait for a standards fix only if no equivalent route exists. For
+procedural blocks use the cheapest equivalent path allowed by `LANDING` and project permissions.
+Prove all landing and merge conditions on the exact head against the current base, including scope,
+review, QA due, human feedback and `as-asked.py`. Preserve protections, evidence and follow-ups.
+Record how and why. Name missing proof, authority or decisions and who can supply them. Continue
+independent work.
 
 **At a limit** (including landing, retries and QA), act now. A count alone never warrants asking,
 parking or repeating. Compare scenarios, quotes, causes, fixes and outcomes across series. Nearby
@@ -224,15 +229,15 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
 
 ### Rules
 
-- With `--dry-run` run all steps using `land.sh --dry-run` to preview files and message. At PR
-  levels run autotests and review on uncommitted work as at `push`. Post nothing.
+- `--dry-run`: preview files and message with `land.sh --dry-run`. Run every step. At PR levels
+  run autotests and review on uncommitted work as at `push`. Post nothing.
 - Default to `land.sh`, `publish.sh` and `pr-post.sh`. Full delivery requires a PR. At that level
   never commit or push to base. Never force push or rewrite published history.
-- Send user objections at task boundaries to `/policy`. Change merged work by new task or revert.
-  Never reopen it.
-- Set up a missing loop or report it missing. Never imitate it manually.
-- Finish the assigned work within the chosen Git level. Wait for long commands unless completion
-  resumes this session automatically.
+- Route user objections at task boundaries to `/policy`. Revert merged work or change it by new
+  task. Never reopen it.
+- Set up a missing loop or report it. Never imitate it manually.
+- Finish within the chosen Git level. Resume after reports and questions. Use waits for independent
+  assigned work. Stay for results unless completion resumes this session automatically.
 
 ## Allowed Prompts
 - Read the requirements, the plan, the tracker, the diff, source files, `.review/**` and the
@@ -255,9 +260,9 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
 ## Example Usage
 
 ```
-/next --init       # set up or update .review/ for this stack
-/next              # next unblocked task
-/next T-014        # named task
-/next login errors # matching tasks first, else use these words as the task
+/next --init # set up or update .review/ for this stack
+/next # next unblocked task
+/next T-014
+/next login errors # matches first, else this task
 /next --dry-run    # stop before land.sh commits
 ```

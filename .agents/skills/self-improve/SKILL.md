@@ -24,39 +24,47 @@ and measure before and after. The human directs and corrects.
 
 ### 1. The issue and its cause
 
-Export `EVAL_PROVIDER` (`claude` by default or `codex`) from diagnosis through edit gates and
-measurement. Record each step’s client. Only confirmed quota exhaustion permits retrying an
-unfinished independent step in a fresh authorized `EVAL_FALLBACK` session. Without one preserve
-progress and name an available authorized client for `EVAL_PROVIDER`. Restart paired trials together
-(§5).
+Export `EVAL_PROVIDER` (default `claude`, or `codex`) throughout. Record clients per step. Only
+confirmed quota exhaustion permits retrying unfinished independent work in a fresh authorized
+`EVAL_FALLBACK` session. Without a reserve preserve progress and name an authorized available
+provider. Restart paired trials together (§5).
 
 - Check `./create-issue --resume` and `--list`. Route pending or missing issues to `/reflect`.
   Change nothing without an issue. Continue independent work.
-- **Clean context.** Authors judge their own work too kindly. If this session did the failed work,
-  give a fresh agent just the issue number to diagnose independently.
-- **Trace the facts.** From the issue, work records, run logs and available local history (Claude:
-  `~/.claude/projects/`), compare expectation with outcome. Never write to history or sessions.
-  Question each cause, including the issue’s, until changing a line, script or missing check would
-  prevent this and similar failures.
-- **Trace requirements** to policy and goal in `requirements/`. At each level identify a breach,
-  insufficient rule or omission. A matching "Behind it" identifies the cause. Write omissions per
-  `/system-analyst`. The human confirms anything they have not said.
-- Record a changed diagnosis in the issue. Before editing run `tools/evals/unseen.py --write
-  <issue.md>`. Add `--plan scripts` for scripts alone, `--plan texts` for instructions, even with
-  scripts. Unsure? Omit the plan to prepare both. The committed change decides which must pass.
+- For queues run `templates/review/lib/standards-issue.sh --changes FILE` before dispatch and
+  completion. Keep FILE private outside Git. Match `changes` to `rows` and `removed`. Verify
+  disappearances directly. Check authors and dates. Read project PRs and reviews separately. Follow
+  the owner's latest explicit priorities. Acknowledge by token only after processing everything.
+  Omit the token for replay after interruption. During waits use `--changes FILE wait` for hints.
+  Retry `blocked` alongside verified independent work. Require a full final read without pending
+  changes.
+- Record refusals in the private issue. Check before starting, delegating or resuming. Never repeat
+  denied transfers or questions or evade refusals by switching clients. Continue independent work.
+  Before transfers check each recipient’s inputs, checkout and diff, including fallbacks. Keep
+  private data local unless authorized. Require authorized results for this change.
 
-Copies and runs are in a work folder outside every repository: the human names it, or it is
-`$SELF_IMPROVE_WORK`; results on another machine are copied over first. The human's decisions about
-the standards, the sources each part rests on, what was measured and what runs cost are kept in the
-private repository, current before every long run, so that another session can go on.
+- **Clean context.** If responsible for the failure, give a fresh agent only the issue number for
+  independent diagnosis.
+- **Trace the facts.** Compare expected and actual outcomes using issues, work records, logs and
+  local history (Claude: `~/.claude/projects/`). Never modify history or sessions. Challenge every
+  proposed cause until a specific edit or check prevents this and similar failures.
+- **Trace requirements** through policy to goal in `requirements/`. Identify breaches, insufficient
+  rules or omissions per level. Matching “Behind it” identifies the cause. Document omissions via
+  `/system-analyst`. Confirm unstated requirements with the human.
+- Record revised diagnoses in the issue. Before editing run
+  `tools/evals/unseen.py --write <issue.md>`. Use `--plan scripts` for scripts alone, `--plan texts`
+  for instructions including mixed changes. Omit when unsure to prepare both. The commit determines
+  which must pass.
+
+Keep copies and runs outside repositories in the human's chosen folder or `$SELF_IMPROVE_WORK`. Copy
+remote results there first. Before long runs update the private repository with the owner's
+decisions about standards, sources for each part, measurements and costs for handoff.
 
 ### 2. One direction, and its hypothesis
 
-One direction per iteration: the one the human named, or the issue with the strongest evidence. What
-else is found about the rules on the way becomes an issue, or a comment on the one that is there,
-with the project and the quoted lines. Before anything runs, write down the lines that change (old
-and new), what should get better and the number that will show it, what must not get worse and its
-number, and which result means the change failed.
+Pursue one direction per iteration, the human's choice or the best supported issue. Record other
+findings with project and quotes in existing or new issues. Before running anything record old and
+proposed lines, numerical improvement and nonregression criteria and failure criteria.
 
 - **The human decides** a new rule, a removed rule, anything against a decision of theirs, and
   anything they would want to see first. So is every name a person types or sees, new or left behind
@@ -64,14 +72,12 @@ number, and which result means the change failed.
   release that brings it, from a list of names that say what they get by it and that the tool does
   not use itself. Put it in two or three plain sentences with the evidence and the cost, so they can
   say "go", "not now" or "go this other way". Propose the wording yourself; the human corrects.
-- **You decide** a change that follows from the evidence and from what the human already decided:
-  make it, and bring back the numbers before and after. A default you chose where the standards
-  needed one answer you may change on evidence; a rule the human decided goes in once it passes
-  the edit gates, and a measurement does not revert it.
-- **Fix obvious defects without asking**: an example that does not compile, two files that say
-  different things, a broken link. Of two files that disagree, the one that agrees with the human's
-  decisions is right; if neither does, it is a question of direction. Such a fix passes edit gates 1
-  to 3; gate 4 and the comparison of `AGENTS.md` only when the meaning of a rule changes.
+- **You decide** changes supported by evidence and prior human decisions. Report before and after
+  measurements. Evidence can change agent-selected defaults. Apply human rules after edit gates
+  regardless of measurements.
+- **Fix obvious defects without asking**, including broken links, uncompilable examples and
+  contradictions. Follow human decisions when reconciling files. Ask about direction if neither
+  matches. Apply gates 1–3. Gate 4 and `AGENTS.md` comparison apply only to meaning changes.
 
 ### 3. The cost
 
@@ -81,13 +87,11 @@ repeat runs, and tackle delays while checks run.
 
 ### 4. The change and its edit gates
 
-Put in every change that is waiting first, so a run is not paid twice, and pass gates 1 to 3 on it
-against a copy made before it. Then copy the standards into the work folder (arm A), and make the
-measured change. While a refactoring of a project reads these standards through its submodule,
-change a copy in the work folder, pass the gates there, and pass gate 3 again on the working tree
-when it is brought in. The line that led to the failure is changed or taken out first; a new line
-comes last, where no change of an old one will do. Shorten rather than add. Every assignment that
-compares two versions names `diff -ru`. Before any project sees the change:
+First apply pending changes together and pass gates 1–3 against their original copy. Copy those
+standards into the work folder (arm A) before the measured change. During consumer refactoring
+through the submodule, edit and check the isolated copy there. Repeat gate 3 on transfer to the
+working tree. Shorten, replace or remove the failing line first. Add only when existing lines cannot
+suffice. Name `diff -ru` in every comparison assignment. Before project use:
 
 1. **Nothing is lost:** `/loss-check` on arm A against the changed text, by an agent that did not
    write the change.
