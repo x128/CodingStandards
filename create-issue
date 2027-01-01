@@ -162,8 +162,15 @@ def deliver(path, draft, retry, locks, markers):
 
 def pending_steps(path, draft):
     print("Local only. Losing this checkout loses the draft. Resume here before disposal.")
-    if not draft.get("repo"):
-        print("Not filed. Missing standards.issues. Verify the private destination before retrying.")
+    target = subprocess.run(["git", "config", "--get", "standards.issues"],
+                            capture_output=True, text=True, timeout=10)
+    if target.returncode or not target.stdout.strip():
+        print("Not filed. Missing standards.issues. Check trusted project settings first.")
+        print("If no destination is recorded, ask only which private tracker to use. Never guess.")
+        return
+    if draft.get("repo") and draft["repo"] != target.stdout.strip():
+        print("Not filed. Destination changed. Verify the original private tracker before retrying.")
+        return
     if "number" in draft:
         print("Agent: reread with --view", draft["number"], "before --retry", path.stem)
     else:

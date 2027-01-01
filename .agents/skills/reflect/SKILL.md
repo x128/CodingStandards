@@ -41,15 +41,13 @@ to go on with.
    are and what would prove it wrong, what measuring it would cost, and whether it needs the human
    (a new or removed rule, anything against one of their decisions, anything they would want to
    see first) or can be tried next and brought back with its result.
-4. **The issue**: the problem, the cause and what is not sure about it, what to do, done when, and
-   the cases, a line each with where the facts are. No quotes of the human: their meaning is the
-   problem. Use `./create-issue` here or `CodingStandards/create-issue` in projects. Run `--resume`
-   first. Save new reports with `--draft "title" report.md`. Follow its steps, combining cases of
-   the same cause. On rejection read the log and revisit step 2. Check uncertain delivery before
-   retrying. Verify the case at the returned private link. If blocked, report the reason privately,
-   keep the local draft, continue work and resume here when access returns. Never ask the owner to
-   relay a file or run a command. A cause in the project itself goes into
-   its requirements or, on how its code is made, into its `AGENTS.md`.
+4. **The issue**: describe the problem without quoting the owner, cause, uncertainties, fix,
+   acceptance and evidence per case. Use `./create-issue` here or `CodingStandards/create-issue`
+   in projects. Run `--resume`, then `--draft "title" report.md`. Follow its instructions. Combine
+   matching causes. On rejection read the log and revisit step 2. Reconcile uncertain delivery
+   before retrying. Verify the case at its private link. If blocked, report why privately, retain
+   the draft, continue work and resume here. Never delegate delivery to the owner. Project issues
+   belong in requirements or, for coding practices, `AGENTS.md`.
 5. **The report**, short: expected and happened; causes; lost or contradicted; keep; the issue.
 
 ## Allowed Prompts
