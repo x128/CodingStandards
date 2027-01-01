@@ -1140,6 +1140,14 @@ esac
         with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
             self.assertEqual(stack.integration_ranges(base, heads, [self.result]*2), [range(2)])
 
+    def test_audited_reference_checks_preserve_independent_document_paths(self):
+        import stack
+        root = Path(__file__).resolve().parents[1]
+        self.assertFalse(stack.shared_data_reader(root, {"templates/example/README.md"}))
+        self.assertFalse(stack.shared_data_reader(root, {"AGENTS.md"}))
+        self.assertTrue(stack.shared_data_reader(root, {"tools/README.md"}))
+        self.assertTrue(stack.shared_data_reader(root, {"AGENTS.md", "PLAN.md"}))
+
     def test_only_audited_root_readme_can_share_with_language_notes(self):
         import stack
         from unittest.mock import patch

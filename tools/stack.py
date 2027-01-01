@@ -812,6 +812,16 @@ def sample_data(root, name):
         return False
 
 
+def distinct_document(root, source, paths):
+    """A reviewed path must be distinct even after resolving aliases."""
+    if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+        return False
+    try:
+        return all((root / p).resolve() != source.resolve() for p in paths)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def shared_data_reader(root, inputs):
     """Only an independently reviewed reader inventory can exempt data edits.
 
@@ -835,16 +845,27 @@ def shared_data_reader(root, inputs):
             data = reader.read_bytes()
             if hashlib.sha256(data).hexdigest() != review["fixed_paths"]["tools/" + name]:
                 return True
-            # Both audited drivers check the root README inventory
-            # while excluding its contents from the project comparison.
-            # A different driver or a nested README has no such proof.
+            # Keep the checker's own directory conservative. Elsewhere,
+            # match audited paths just as command_checks does. References
+            # are checked on each intermediate revision by check_references.
             local = Path(__file__).with_name(name)
-            shape_only = name in {"integration_gate.py", "whole-way.py"} and data == local.read_bytes()
-            if any(Path(item).name.encode() in data for item in inputs
-                   if not (shape_only and item == "README.md")):
-                return True
+            driver = "tools/" + name
+            for item in inputs:
+                basename = Path(item).name
+                if basename.encode() not in data:
+                    continue
+                if data != local.read_bytes() or item.startswith("tools/"):
+                    return True
+                if item == "README.md" and name in {"integration_gate.py", "whole-way.py"}:
+                    continue
+                references = review.get("reference_only", {}).get(driver, [])
+                if isinstance(references, list) and item in references:
+                    continue
+                paths = review.get("document_paths", {}).get(basename, {}).get(driver)
+                if not distinct_document(root, root / item, paths):
+                    return True
         return False
-    except (OSError, KeyError, TypeError, ValueError):
+    except (AttributeError, OSError, KeyError, TypeError, ValueError):
         return True
 
 
@@ -1487,10 +1508,8 @@ def command_checks(root, command, consumers=None, *, standalone=()):
                 readers = documents.get(source.name, {})
                 paths = readers.get(relative) if isinstance(readers, dict) else None
                 digest = reviewed.get(relative) or shell_readers.get(relative)
-                if (isinstance(paths, list) and all(isinstance(p, str) for p in paths)
-                        and digest == hashlib.sha256(data).hexdigest()
-                        and source.relative_to(root).as_posix() not in paths
-                        and all((root / p).resolve() != source.resolve() for p in paths)):
+                if (paths is not None and digest == hashlib.sha256(data).hexdigest()
+                        and distinct_document(root, source, paths)):
                     continue
             if (source.relative_to(root).as_posix() in non_inputs.get(relative, {})
                     and reviewed.get(relative) == hashlib.sha256(data).hexdigest()):
