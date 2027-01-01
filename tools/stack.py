@@ -1011,40 +1011,59 @@ def workflow_scope(start, parent, child, paths, checks, compare):
             ways.update(selected)
         if not ways <= checks["WAYS"].keys() - checks["SOURCE_PROBES"]:
             return None
+        return ways if reviewed_workflow_inputs(start, parent, child, paths, compare) else None
+    except (OSError, KeyError, TypeError, ValueError, AttributeError):
+        return None
+
+
+def reviewed_workflow_inputs(start, parent, child, paths, compare):
+    """Reuse the original reader policy after checking each changed executable."""
+    manifest = "tools/project-inputs.json"
+    commands = paths - {manifest}
+    if (manifest not in paths or not commands or not all(
+            re.fullmatch(r"templates/review/lib/[\w-]+[.]sh|tools/stand-ins/[\w.-]+", name)
+            for name in commands)):
+        return False
+    try:
+        baseline = json.loads((start / manifest).read_text())
         # The new command can change its own behaviour. It cannot broaden
         # the reviewed scope, replace a runner or change test discovery.
         old = json.loads((parent / manifest).read_text())
         new = json.loads((child / manifest).read_text())
-        if old != baseline or new.get("workflow_scenarios") != scope:
-            return None
+        if old != baseline or "standalone" in old:
+            return False
         for name in commands | {manifest}:
             left, right = parent / name, child / name
             if (left.is_symlink() or right.is_symlink() or not left.is_file()
                     or not right.is_file() or left.stat().st_mode != right.stat().st_mode):
-                return None
+                return False
             if name == manifest:
                 continue
             for spec, path in ((old, left), (new, right)):
                 digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                if name == SELFTEST or name.startswith("tools/stand-ins/"):
+                    # The complete inventory binds stand-ins. The launcher
+                    # binds the suite header and the isolated gate checks its body.
+                    continue
                 if spec["shell_readers"].pop(name) != digest:
-                    return None
+                    return False
                 if name in spec["fixed_paths"] and spec["fixed_paths"].pop(name) != digest:
-                    return None
+                    return False
         for spec in (old, new):
             if spec.pop("independent_data") != spec.pop("readers"):
-                return None
+                return False
         if old != new:
-            return None
+            return False
         audit = compare["audited_commands"]
         original = audit(start)
         if original is None or (parent != start and audit(parent) != original) or audit(child) != original:
-            return None
+            return False
         linked = compare["project_test_inputs"]
         if linked(parent) != linked(child):
-            return None
-        return ways
+            return False
+        return True
     except (OSError, KeyError, TypeError, ValueError, AttributeError):
-        return None
+        return False
 
 
 def check_workflow(root, checks, start, ways):
@@ -1395,7 +1414,11 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed
                                   and all(re.fullmatch(r"tools/[\w-]+[.]py", p) for p in readers)
                                   and local_check_suffix(head, heads[offset:])
                                   and refreshed_readers(parent, child, audit_reader, readers=readers))
-                        if not (per_step or replan) and any(changes_gate(name, parent, child, audit_reader)
+                        # The changed command and its double keep their own full
+                        # gate. Only the remaining members use the new checkout.
+                        workflow = (not linked[index] and not linked[index+1]
+                                    and reviewed_workflow_inputs(start, parent, child, paths, compare))
+                        if not (per_step or replan or workflow) and any(changes_gate(name, parent, child, audit_reader)
                                                 for name in scripts if name.startswith("tools/")):
                             separate_remaining = True
                             base, parent = head, child

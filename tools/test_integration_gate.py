@@ -1983,6 +1983,56 @@ if __name__ != "__main__":
     def test_repeated_workflow_keeps_both_checks(self):
         self.assert_scoped_steps_separate(repeat=True)
 
+    def assert_fixture_suffix(self, *, stale=False, policy=False, repeated=False):
+        import integration_gate as gate
+        import stack
+        from unittest.mock import patch
+        independent = self.integration_heads(2)
+        base = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-qb", "fixture-change")
+        manifest = self.repo / "tools/project-inputs.json"
+        spec = json.loads(manifest.read_text())
+        script = "templates/review/lib/publish.sh"
+        for name in (script, "tools/stand-ins/gh"):
+            with (self.repo / name).open("a") as out:
+                out.write("# response handling\n")
+        spec["shell_readers"][script] = hashlib.sha256((self.repo / script).read_bytes()).hexdigest()
+        if policy:
+            spec["non_inputs"]["new.py"] = {"untrusted": "not reviewed"}
+        if not stale:
+            commands = gate.command_inputs(self.repo, reviewed=spec["fixed_paths"])
+            signature = gate.scenario_signature(self.repo, commands, reviewed=spec["fixed_paths"])
+            self.assertTrue(signature)
+            spec.update(readers=signature, independent_data=signature)
+        manifest.write_text(json.dumps(spec))
+        self.commit("change the command and its test double")
+        heads = [self.git("rev-parse", "HEAD")]
+        for i, step in enumerate(independent):
+            if repeated and i:
+                with (self.repo / "tools/test_item0.py").open("a") as out:
+                    out.write("# same reader again\n")
+                self.commit("edit the same module again")
+            else:
+                self.git("cherry-pick", step)
+            heads.append(self.git("rev-parse", "HEAD"))
+        self.git("checkout", "-q", "--detach", base)
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
+            plan = stack.integration_ranges(base, heads, [self.result]*3)
+        expected = [range(i, i+1) for i in range(3)] if stale or policy or repeated else [range(1), range(1, 3)]
+        self.assertEqual(plan, expected)
+
+    def test_reviewed_fixture_keeps_local_suffix(self):
+        self.assert_fixture_suffix()
+
+    def test_stale_fixture_keeps_boundaries(self):
+        self.assert_fixture_suffix(stale=True)
+
+    def test_changed_fixture_policy_keeps_boundaries(self):
+        self.assert_fixture_suffix(policy=True)
+
+    def test_repeated_module_after_fixture_keeps_boundaries(self):
+        self.assert_fixture_suffix(repeated=True)
+
     def test_inventory_refresh_keeps_independent_suffix(self):
         import integration_gate as gate
         import json
