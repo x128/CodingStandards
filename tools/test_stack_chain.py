@@ -8,6 +8,40 @@ from unittest.mock import patch
 import stack
 
 
+class MemberReviews(unittest.TestCase):
+    def test_comment_cannot_clear_a_reviewers_request_across_pages(self):
+        def review(login, state):
+            return dict(user=dict(login=login), state=state)
+
+        pages = [[review("a", "CHANGES_REQUESTED")],
+                 [review("b", "APPROVED"), review("a", "COMMENTED")]]
+        info = dict(reviewDecision="", latestReviews=[dict(state="COMMENTED")])
+        with patch.object(stack, "output", return_value=stack.json.dumps(pages)) as read:
+            with self.assertRaisesRegex(SystemExit, "PR 7: changes requested"):
+                stack.check_reviews("7", info)
+            self.assertIn("--paginate", read.call_args.args)
+        for state in ("APPROVED", "DISMISSED"):
+            history = pages + [[review("a", state)]]
+            with patch.object(stack, "output", return_value=stack.json.dumps(history)):
+                stack.check_reviews("7", info)
+
+    def test_optional_review_is_not_an_approval_requirement(self):
+        for decision in ("", "APPROVED"):
+            stack.check_reviews("7", dict(reviewDecision=decision, latestReviews=[]))
+        with patch.object(stack, "output", return_value='[[{"state":"COMMENTED"}]]'):
+            stack.check_reviews("7", dict(reviewDecision="", latestReviews=[dict(state="COMMENTED")]))
+
+    def test_an_unreadable_or_blocking_review_cannot_authorize_landing(self):
+        for row in ({}, dict(reviewDecision="", latestReviews=None),
+                    dict(reviewDecision="", latestReviews=[{}]),
+                    dict(reviewDecision="CHANGES_REQUESTED", latestReviews=[]),
+                    dict(reviewDecision="REVIEW_REQUIRED", latestReviews=[]),
+                    dict(reviewDecision="APPROVED", latestReviews=[
+                        dict(state="CHANGES_REQUESTED"), dict(state="APPROVED")])):
+            with self.subTest(row=row), self.assertRaisesRegex(SystemExit, "PR 7:"):
+                stack.check_reviews("7", row)
+
+
 class ModuleCheck(unittest.TestCase):
     def test_test_module_follows_a_library_change_to_the_tip(self):
         import runpy

@@ -1696,15 +1696,54 @@ def gate(head, result, expected=None, *member, pull_number=None, batch=None):
         shutil.rmtree(progress, ignore_errors=True)
 
 
+def check_review_history(number):
+    """A later comment can hide a request in GitHub's latest review summary."""
+    pages = json.loads(output("gh", "api", f"repos/{{owner}}/{{repo}}/pulls/{number}/reviews",
+                              "--paginate", "--slurp"))
+    error = f"PR {number}: cannot confirm review history"
+    require(isinstance(pages, list) and pages and all(isinstance(p, list) for p in pages)
+            and any(pages), error)
+    decisions = {}
+    for page in pages:
+        for review in page:
+            require(isinstance(review, dict), error)
+            state = review.get("state")
+            if state == "COMMENTED":
+                continue
+            user = review.get("user")
+            require(isinstance(user, dict) and user.get("login") and
+                    state in ("APPROVED", "DISMISSED", "CHANGES_REQUESTED"), error)
+            decisions[user["login"]] = state
+    require("CHANGES_REQUESTED" not in decisions.values(), f"PR {number}: changes requested")
+
+
+def check_reviews(number, info):
+    """Branch rules and reviewers can both stop a member, even on a green tip."""
+    decision = info.get("reviewDecision")
+    reviews = info.get("latestReviews")
+    require(isinstance(reviews, list) and all(isinstance(item, dict) for item in reviews),
+            f"PR {number}: cannot read reviews")
+    states = [item.get("state") for item in reviews]
+    require("CHANGES_REQUESTED" not in states and decision != "CHANGES_REQUESTED",
+            f"PR {number}: changes requested")
+    require(decision != "REVIEW_REQUIRED", f"PR {number}: approval required")
+    require(decision in ("", "APPROVED") and all(
+        state in ("APPROVED", "COMMENTED", "DISMISSED") for state in states),
+        f"PR {number}: cannot confirm review status")
+    if reviews:
+        check_review_history(number)
+
+
 def pull(number, head, branch, previous=None, expected_checks=False):
     fields = "headRefName,headRefOid,baseRefName,isCrossRepository,isDraft,state"
-    fields += ",statusCheckRollup"
+    fields += ",statusCheckRollup,reviewDecision,latestReviews"
     for attempt in range(61):
         info = json.loads(output("gh", "pr", "view", number, "--json", fields))
         if previous and info["headRefOid"] == previous:
             time.sleep(2)
             continue
         require(info["headRefOid"] == head, f"PR {number} moved")
+        check_reviews(number, info)
         checks = info["statusCheckRollup"]
         states = [item.get("conclusion") or item.get("state") or item.get("status") for item in checks]
         pending = set(states) - {"SUCCESS", "NEUTRAL", "SKIPPED"}

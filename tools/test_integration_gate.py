@@ -777,6 +777,14 @@ esac
     def test_long_chain_creates_stack_before_merge(self):
         self.land_chain(linked=False)
 
+    def test_middle_review_stops_before_shared_checks(self):
+        self.land_chain(True, self.integration_heads(3), rejected=True,
+                        review="CHANGES_REQUESTED", error="PR 2: changes requested")
+
+    def test_resume_rechecks_review_without_repeating_shared_checks(self):
+        self.land_chain(True, self.integration_heads(3), review_on_resume=True)
+        self.assert_jobs(1)
+
     def test_land_across_restored_launcher(self):
         self.land_chain(linked=True, heads=self.changed_launcher_chain())
 
@@ -2660,7 +2668,7 @@ def check_transition(parent, child, report, problems, *args):
         self.assertEqual(self.log.read_text().splitlines().count("gate"), 3)
 
     def land_chain(self, linked, heads=None, *, rejected=False, forget=False, reports=None, error=None,
-                   completed_reports=None, missing_proof=None):
+                   completed_reports=None, missing_proof=None, review="", review_on_resume=False):
         heads = heads or self.tip_fixture([(i, f"true # change {i}") for i in range(4)], warm=True)
         self.git("config", "standards.issues", "fixture/issues")
         home = self.repo.parent
@@ -2677,7 +2685,8 @@ def check_transition(parent, child, report, problems, *args):
             command.extend([str(i), head, str(i), str(report)])
             base = head
         state = home / "state.json"
-        state.write_text(json.dumps(dict(heads=heads, linked=linked, merged=[], base=self.git("rev-parse", "HEAD"))))
+        state.write_text(json.dumps(dict(heads=heads, linked=linked, merged=[],
+                                         review=review, base=self.git("rev-parse", "HEAD"))))
         (home / "gh").write_text(r"""#!/usr/bin/env python3
 import json, os, subprocess, sys
 from pathlib import Path
@@ -2715,7 +2724,9 @@ elif args[0]=="pr":
         print(json.dumps(dict(state="MERGED" if i<start else "OPEN", headRefOid=heads[i],
               baseRefName="main" if i<=start else row["base"]["ref"], headRefName=row["head"]["ref"],
               mergeCommit=dict(oid=merged[i]) if i<start else None, isDraft=False,
-              isCrossRepository=False, statusCheckRollup=[])))
+              isCrossRepository=False, statusCheckRollup=[],
+              reviewDecision=data.get("decision","") if i==1 else "",
+              latestReviews=[dict(state=data["review"])] if i==1 and data["review"] else [])))
 elif args[1].endswith("/stacks"):
     assert not data["linked"] and not merged and args[2:4]==["--method","POST"]
     assert args[4:]==[arg for n in range(1,len(heads)+1) for arg in ("-F",f"pull_requests[]={n}")]
@@ -2771,6 +2782,14 @@ else:
         self.assertTrue(interrupted["linked"], diagnostic)
         self.assertTrue(interrupted.get("interrupted"), diagnostic)
         self.assertEqual(interrupted["merged"], [])
+        if review_on_resume:
+            interrupted["decision"] = "REVIEW_REQUIRED"
+            state.write_text(json.dumps(interrupted))
+            blocked = self.invoke(*command, succeeds=False)
+            self.assertIn("PR 2: approval required", blocked)
+            self.assertEqual(json.loads(state.read_text())["merged"], [])
+            interrupted["decision"] = "APPROVED"
+            state.write_text(json.dumps(interrupted))
         self.invoke(*command)
         self.invoke(*command)
         merged = json.loads(state.read_text())["merged"]
@@ -2819,7 +2838,8 @@ else:
                                        mergeCommit=dict(oid=landed[i])))
             return json.dumps(dict(state="OPEN", headRefOid=updated[i], headRefName=f"branch{i}",
                                    baseRefName="main" if i == len(landed) else f"branch{i-1}",
-                                   isDraft=False, isCrossRepository=False, statusCheckRollup=[]))
+                                   isDraft=False, isCrossRepository=False, statusCheckRollup=[],
+                                   reviewDecision="", latestReviews=[]))
 
         def publish(root, parent, head, branch, name, step, upper, chain):
             nonlocal current
@@ -3534,7 +3554,7 @@ case "$*" in
   *" --json headRefOid,headRefName,"*) echo "$head $branch main";;
   *" --json mergeCommit "*) echo "$base";;
   *" --json state,"*) echo '{"state":"MERGED","headRefOid":"'"$head"'","baseRefName":"main","mergeCommit":{"oid":"'"$base"'"}}';;
-  *" --json headRefName,"*) echo '{"state":"OPEN","headRefOid":"'"$head"'","headRefName":"'"$branch"'","baseRefName":"main","isDraft":false,"isCrossRepository":false,"statusCheckRollup":[]}';;
+  *" --json headRefName,"*) echo '{"state":"OPEN","headRefOid":"'"$head"'","headRefName":"'"$branch"'","baseRefName":"main","isDraft":false,"isCrossRepository":false,"statusCheckRollup":[],"reviewDecision":"","latestReviews":[]}';;
   "api "*) echo '{"number":'"$n"',"head":{"sha":"'"$head"'"},"base":{"ref":"main","sha":"'"$base"'"},"state":"open","draft":false,"merged":false}';;
   "pr merge "*)
     echo "publish $n" >>"$LOG"
