@@ -1021,7 +1021,7 @@ def reviewed_workflow_inputs(start, parent, child, paths, compare):
     manifest = "tools/project-inputs.json"
     commands = paths - {manifest}
     if (manifest not in paths or not commands or not all(
-            re.fullmatch(r"templates/review/lib/[\w-]+[.]sh|tools/stand-ins/[\w.-]+", name)
+            re.fullmatch(r"templates/review/lib/[\w-]+[.](?:sh|py)|tools/stand-ins/[\w.-]+", name)
             for name in commands)):
         return False
     try:
@@ -1039,16 +1039,17 @@ def reviewed_workflow_inputs(start, parent, child, paths, compare):
                 return False
             if name == manifest:
                 continue
+            if name == SELFTEST or name.startswith("tools/stand-ins/"):
+                # The inventory binds stand-ins and the isolated gate checks the suite.
+                continue
+            pins = [group for group in ("shell_readers", "fixed_paths") if name in old[group]]
             for spec, path in ((old, left), (new, right)):
                 digest = hashlib.sha256(path.read_bytes()).hexdigest()
-                if name == SELFTEST or name.startswith("tools/stand-ins/"):
-                    # The complete inventory binds stand-ins. The launcher
-                    # binds the suite header and the isolated gate checks its body.
-                    continue
-                if spec["shell_readers"].pop(name) != digest:
+                if not pins or any(spec[group].get(name) != digest for group in pins):
                     return False
-                if name in spec["fixed_paths"] and spec["fixed_paths"].pop(name) != digest:
-                    return False
+            for group in pins:
+                old[group].pop(name)
+                new[group].pop(name)
         for spec in (old, new):
             if spec.pop("independent_data") != spec.pop("readers"):
                 return False
@@ -1137,6 +1138,16 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed
     if (not required.issubset(checks) or "integration_batches" not in compare
             or "check_transition" not in compare):
         return separate
+    # Discover edits across the entire chain before a checker change can
+    # split it. A later test rewrite must not hide an earlier failure.
+    transitions = []
+    previous = base
+    for head in heads:
+        paths = set(output("git", "diff", "--no-renames", "--name-only", previous, head).splitlines())
+        modules = {p for p in paths if re.fullmatch(
+            r"tools/(test_[a-zA-Z0-9_]+[.]py|test-[a-zA-Z0-9_-]+[.]sh)", p)}
+        transitions.append((paths, modules))
+        previous = head
     suffix = []
     changes = []
     commands = compare.get("standalone_commands")
@@ -1171,10 +1182,8 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed
                 eligible, independent_modules, independent_docs = prior_permissions
                 suspended = False
                 separate_remaining = False
-            paths = set(output("git", "diff", "--no-renames", "--name-only", base, head).splitlines())
-            modules = {p for p in paths if re.fullmatch(r"tools/test_[a-zA-Z0-9_]+[.]py", p)}
-            shell_tests = {p for p in paths if re.fullmatch(r"tools/test-[a-zA-Z0-9_-]+[.]sh", p)}
-            modules.update(shell_tests)
+            paths, modules = transitions[index]
+            shell_tests = {p for p in modules if p.endswith(".sh")}
             # Every document still goes through reference and local reader
             # checks. Installed templates can additionally change project behaviour.
             docs = {p for p in paths if p.endswith(".md")}
@@ -1473,7 +1482,7 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed
             # earlier test, and a later step can hide that failure again.
             # A later test edit can mask a failure even if its call target
             # is computed dynamically. Exercise the version still in force.
-            future = set().union(*(row[1] for row in changes[index + 1:]))
+            future = set().union(*(row[1] for row in transitions[index + 1:]))
             existing = {p for p in future if (root / p).is_file() and not (root / p).is_symlink()}
             # Carry changed tests forward. A pre-existing reader selected
             # for one command is selected again by command_checks whenever

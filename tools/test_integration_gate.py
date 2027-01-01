@@ -653,6 +653,9 @@ else:
         # Keep the fixed file hashes of the scripts copied unchanged.
         inventory = json.loads(Path(__file__).with_name("project-inputs.json").read_text())
         fixed = inventory["fixed_paths"]
+        probe = tools / "test_hidden_target.py"
+        if probe.exists():
+            fixed["tools/test_hidden_target.py"] = hashlib.sha256(probe.read_bytes()).hexdigest()
         # The local key and issue stand-ins only examine the supplied
         # input and log. Bind this audit to those two exact replacements.
         for key in ("tools/scripts-key.sh", "templates/review/lib/standards-issue.sh"):
@@ -1983,20 +1986,29 @@ if __name__ != "__main__":
     def test_repeated_workflow_keeps_both_checks(self):
         self.assert_scoped_steps_separate(repeat=True)
 
-    def assert_fixture_suffix(self, *, stale=False, policy=False, repeated=False):
+    def assert_fixture_suffix(self, *, stale=False, policy=False, repeated=False,
+                              script='templates/review/lib/publish.sh', dynamic=False):
         import integration_gate as gate
         import stack
         from unittest.mock import patch
+        probe = self.repo / "tools/test_hidden_target.py"
+        if dynamic:
+            probe.write_text(
+                "from pathlib import Path\nimport unittest\nclass Check(unittest.TestCase):\n"
+                "    def test_command(self):\n"
+                "        script = next(Path('../templates/review/lib').glob('pub*sh'))\n"
+                "        self.assertNotIn('# response handling', script.read_text())\n")
         independent = self.integration_heads(2)
         base = self.git("rev-parse", "HEAD")
         self.git("checkout", "-qb", "fixture-change")
         manifest = self.repo / "tools/project-inputs.json"
         spec = json.loads(manifest.read_text())
-        script = "templates/review/lib/publish.sh"
         for name in (script, "tools/stand-ins/gh"):
             with (self.repo / name).open("a") as out:
                 out.write("# response handling\n")
-        spec["shell_readers"][script] = hashlib.sha256((self.repo / script).read_bytes()).hexdigest()
+        for group in ("shell_readers", "fixed_paths"):
+            if script in spec[group]:
+                spec[group][script] = hashlib.sha256((self.repo / script).read_bytes()).hexdigest()
         if policy:
             spec["non_inputs"]["new.py"] = {"untrusted": "not reviewed"}
         if not stale:
@@ -2008,7 +2020,10 @@ if __name__ != "__main__":
         self.commit("change the command and its test double")
         heads = [self.git("rev-parse", "HEAD")]
         for i, step in enumerate(independent):
-            if repeated and i:
+            if dynamic and not i:
+                probe.write_text("# removed assertion\n")
+                self.commit("mask a transient failure")
+            elif repeated and i:
                 with (self.repo / "tools/test_item0.py").open("a") as out:
                     out.write("# same reader again\n")
                 self.commit("edit the same module again")
@@ -2020,6 +2035,17 @@ if __name__ != "__main__":
             plan = stack.integration_ranges(base, heads, [self.result]*3)
         expected = [range(i, i+1) for i in range(3)] if stale or policy or repeated else [range(1), range(1, 3)]
         self.assertEqual(plan, expected)
+
+    def test_replan_preserves_earlier_dynamic_test(self):
+        with self.assertRaises(subprocess.CalledProcessError) as failure:
+            self.assert_fixture_suffix(dynamic=True)
+        self.assertIn("test_hidden_target", failure.exception.cmd)
+
+    def test_replan_after_pinned_shell(self):
+        self.assert_fixture_suffix(script="templates/review/lib/device.sh")
+
+    def test_replan_after_pinned_python(self):
+        self.assert_fixture_suffix(script="templates/review/lib/triage.py")
 
     def test_reviewed_fixture_keeps_local_suffix(self):
         self.assert_fixture_suffix()
