@@ -596,7 +596,7 @@ post_qa_status() {
 # ---------------------------------------------------------------------------
 
 write_body() {
-  local runs qa_records qa_asks later waiting times stale=false
+  local runs qa_records qa_asks later waiting times stale=false reviewed=false
   runs="$( { if [ -n "$PR_URL" ]; then review_runs_on "$TASK_ID" "$PR_URL"
              else review_runs_of "$TASK_ID"; fi; } | while IFS= read -r run; do
       jq -c --arg run "$(basename "$run")" --arg result "$(run_result "$run")" \
@@ -633,14 +633,16 @@ write_body() {
     later="$(qa_after_merge_items "$TASK_ID")" || return 1
     waiting="$(qa_regression_items "$TASK_ID")" || return 1
     squash_trailers "$TASK_FILE" "$PR_URL" reported >"$SCRATCH/trailers" || return 1
-    if ! checked_trailer >>"$SCRATCH/trailers"; then
+    if checked_trailer >>"$SCRATCH/trailers"; then
+      reviewed=true
+    else
       [ -z "${CHECKED_KEY:-}" ] || fail "the checked pull request or task changed; run --check again"
     fi
     task_for_review "$TASK_FILE" >"$SCRATCH/criteria.json" || return 1
   fi
   jq -nr --slurpfile task "$SCRATCH/criteria.json" --argjson runs "$runs" --argjson qa "$qa_records" \
          --argjson asks "$qa_asks" --arg asked "$(turn_words user:what-should-be)" \
-         --arg times "$times" --argjson stale "$stale" \
+         --arg times "$times" --argjson stale "$stale" --argjson reviewed "$reviewed" \
          --argjson later "$later" --argjson waiting "$waiting" \
          --rawfile trailers "$SCRATCH/trailers" "$JQ_CRITERION"'
     def short: if . == "" then "—" else "`\(.[0:7])`" end;
@@ -649,6 +651,13 @@ write_body() {
       "## \($task.id): \($task.title // "")",
       "",
       (if $stale then "Pending /qa for this work. Previous results do not apply.", "" else empty end),
+      (if $reviewed and any($task.exit_criteria[]?; criterion == "deferred") then
+         "### Independent review of external checks",
+         ($task.exit_criteria[] | select(criterion == "deferred") | .deferred
+          | "- Independent review accepted deferral of \(.id) because \(.reason). "
+            + "Still due in \(.task) when \(.when) — \(.check)." | gsub("\\s+"; " ")),
+         ""
+       else empty end),
       "### Exit criteria",
       (if ($task.exit_criteria // []) == [] then "None."
        else ($task.exit_criteria[] | criterion as $kind

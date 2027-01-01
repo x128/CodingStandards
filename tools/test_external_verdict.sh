@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Render the real description and validate the saved approval against changed inputs.
+set -eo pipefail
+LIB_DIR="$(cd "$(dirname "$0")/../templates/review/lib" && pwd)"
+. "$LIB_DIR/common.sh"
+SCRATCH="$(mktemp -d)"
+trap 'rm -rf "$SCRATCH"' EXIT
+cd "$SCRATCH"
+sed -n '/^write_body() {$/,/^}$/p' "$LIB_DIR/pr-post.sh" >render.sh
+. ./render.sh
+review_runs_on() { :; }
+qa_records_of() { echo '[]'; }
+task_landed_at() { echo 0; }
+stage_times() { :; }
+times_table() { :; }
+qa_questions() { echo '[]'; }
+qa_after_merge_items() { echo '[]'; }
+qa_regression_items() { echo '[]'; }
+tracker_tasks() { echo '["T-002"]'; }
+squash_trailers() { echo "Task-Id: T-001"; }
+turn_words() { :; }
+qa_input() { echo "$evidence"; }
+TASK_ID=T-001 TASK_FILE=task PR_URL=https://example.test/pull/1
+HEAD_COMMIT=abc OPEN='{"headRefOid":"abc"}' evidence=first
+echo '{"id":"T-001","exit_criteria":[{"text":"scan","deferred":{"id":"D1",
+ "reason":"reader offline","check":"scan card","when":"reader attached","task":"T-002"}}]}' >task
+assert_body() {
+  write_body >body
+  grep -Fq "$1" body
+  test "$(grep -c 'Independent review accepted deferral' body)" = "$2"
+}
+assert_body "reader offline" 0
+mkdir -p .review/runs/merge-checks
+file=".review/runs/merge-checks/$(printf '%s\n' "$PR_URL" "$HEAD_COMMIT" | sha256_stdin).json"
+jq -n --arg url "$PR_URL" --arg hash "$(sha256_stdin <task)" \
+  --argjson items "$(merge_checks task T-001)" \
+  '{url:$url,head:"abc",task:"T-001",task_digest:$hash,items:$items}' >"$file"
+echo "$(sha256_stdin <"$file") $(qa_input | sha256_stdin)" >"$file.checked"
+assert_body "Merge-Checks:" 1
+grep -Fq 'Independent review accepted deferral of D1 because reader offline.' body
+grep -Fq 'Still due in T-002 when reader attached — scan card.' body
+read -r digest qa <"$file.checked"
+mv "$file.checked" saved
+CHECKED_KEY="$(basename "$file" .json)" CHECKED_DIGEST="$digest" CHECKED_QA="$qa" assert_body "Merge-Checks:" 1
+mv saved "$file.checked"
+OPEN='{"headRefOid":"def"}' assert_body "reader offline" 0
+evidence=changed assert_body "reader offline" 0
+echo ' ' >>task
+assert_body "reader offline" 0
+echo '{"id":"T-001","exit_criteria":[]}' >task
+assert_body "None." 0
