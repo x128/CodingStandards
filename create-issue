@@ -1,0 +1,296 @@
+#!/usr/bin/env python3
+"""File a private standards issue, or reconcile interrupted requests in this checkout."""
+from contextlib import ExitStack
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+HELPER = Path(__file__).resolve().parent / "templates/review/lib/standards-issue.sh"
+
+
+def read(*cmd):
+    return subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL).strip()
+
+
+def save(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as out:
+        json.dump(data, out)
+    os.replace(out.name, path)
+
+
+def verify(repo, markers):
+    pages = read("gh", "api", f"repos/{repo}/issues?state=all&per_page=100",
+                 "--paginate", "--slurp")
+    for page in json.loads(pages):
+        for issue in page:
+            if "pull_request" not in issue and any(m in (issue.get("body") or "") for m in markers):
+                return issue["html_url"]
+    return ""
+
+
+def acquire(lock, resume):
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if resume else 0))
+        return True
+    except BlockingIOError:
+        print("In progress. Agent: check again on the next pass.")
+        return False
+
+
+def submit(path, draft, retry, locks, resume=False):
+    if draft.get("url"):
+        return deliver(path, draft, retry, locks, set())
+    # Serialize both the original and the corrected submission across checkouts.
+    identity = {k: draft[k] for k in ("title", "number", "body") if k in draft}
+    keys = {path.stem, hashlib.sha256(json.dumps(identity).encode()).hexdigest()}
+    with ExitStack() as stack:
+        for key in sorted(keys):
+            lock = stack.enter_context((locks / key).open("a"))
+            if not acquire(lock, resume):
+                return False
+        return deliver(path, draft, retry, locks, {f"<!-- standards-report {k} -->" for k in keys})
+
+
+def deliver(path, draft, retry, locks, markers):
+    if draft.get("url"):
+        if read("git", "config", "--get", "standards.issues") != draft["repo"]:
+            raise ValueError("destination changed")
+        print("Already filed:", draft["url"], flush=True)
+        if draft.pop("show_receipt", False):
+            save(path, draft)
+        return True
+    repo = read("git", "config", "--get", "standards.issues")
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo) or repo != draft.get("repo", repo):
+        raise ValueError("check the original private destination")
+    if "repo" not in draft:
+        draft["repo"] = repo
+        save(path, draft)
+    if read("gh", "repo", "view", repo, "--json", "visibility", "-q", ".visibility") != "PRIVATE":
+        raise ValueError("destination is not private")
+    marker = f"<!-- standards-report {path.stem} -->"
+    pattern = r"https://github\.com/" + re.escape(repo) + r"/issues/([1-9]\d*)"
+    # The correction may already exist under its own marker elsewhere. Remember
+    # only a hash association locally, and confirm the marker on GitHub every time.
+    alias = locks / (hashlib.sha256((repo.lower() + path.stem).encode()).hexdigest() + ".alias")
+    lookup = markers.copy()
+    if alias.exists():
+        lookup.add(json.loads(alias.read_text()))
+    number = draft.get("number")
+    # While this draft was offline another checkout may have filed it elsewhere
+    # in the same tracker. Check before replacing the selected issue's body.
+    url = verify(repo, lookup) if not number or draft.get("transferred") else ""
+    if number and not url:
+        issue = json.loads(read("gh", "api", f"repos/{repo}/issues/{number}"))
+        if "pull_request" in issue:
+            raise ValueError("expected an issue, not a pull request")
+        url = issue["html_url"] if any(m in (issue.get("body") or "") for m in lookup) else ""
+        previous = hashlib.sha256((issue.get("body") or "").encode()).hexdigest()
+        if not url and draft.get("previous", previous) != previous:
+            draft["conflict"] = previous
+            save(path, draft)
+            print("Issue changed. Agent: reread and reconcile with --revise", path.stem, "merged.md")
+            return False
+        draft["previous"] = previous
+    if url and len(markers) > 1:
+        save(alias, next(iter(markers - {marker})))
+    if not url and draft.get("sending") and not retry:
+        print("Delivery uncertain. Agent: confirm non-delivery before --retry", path.stem)
+        return False
+    if not url:
+        body = path.with_suffix(".md")
+        if number:
+            markers.update(re.findall(r"<!-- standards-report [a-f0-9]{64} -->",
+                                      issue.get("body") or ""))
+        extra = sorted(item for item in markers if item not in draft["body"])
+        body.write_text(draft["body"] + "\n\n" + "\n".join(extra) + "\n")
+        draft.update(repo=repo, sending=True)
+        save(path, draft)
+        try:
+            command = ["--to", number] if number else [draft["title"]]
+            result = subprocess.run([HELPER, *command, body], text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    env=dict(os.environ, STANDARDS_REPORT_TARGET=repo))
+        finally:
+            body.unlink(missing_ok=True)
+        output = result.stdout
+        url = output.strip().split("\n")[-1] if result.returncode == 0 else ""
+        match = re.fullmatch(pattern, url, re.I)
+        if match and number and number != match[1]:
+            url = ""
+        elif match:
+            issue = json.loads(read("gh", "api", f"repos/{repo}/issues/{match[1]}"))
+            if ("pull_request" in issue or marker not in (issue.get("body") or "")
+                    or issue.get("html_url") != url):
+                url = ""
+        if result.returncode == 1 and "SUBMITTING REPORT" not in output:
+            draft["sending"] = False
+            reason = next((line for line in reversed(output.splitlines())
+                           if line.startswith("NOT FILED — ")), "")
+            draft["rejected"] = reason.startswith("NOT FILED — it answers one case:")
+            save(path, draft)
+            log = path.with_suffix(".log")
+            log.write_text(output)
+            if draft["rejected"]:
+                print("Not filed. The proposed fix covers only one case.", file=sys.stderr)
+                print("Agent: revisit the cause, then use --revise", path.stem, "corrected.md",
+                      file=sys.stderr)
+                print("Draft saved:", path, file=sys.stderr)
+            elif reason.endswith("gave no verdict"):
+                print("Not filed. The check gave no verdict. Agent: run --resume when available.",
+                      file=sys.stderr)
+            else:
+                print("Not filed. Agent: check the log before retrying.", file=sys.stderr)
+            print("Details:", log, file=sys.stderr)
+            return False
+    if not re.fullmatch(pattern, url, re.I):
+        print("Delivery uncertain. Agent: verify in the private tracker before retrying.", file=sys.stderr)
+        return False
+    path.with_suffix(".log").unlink(missing_ok=True)
+    # A broken pipe or an interruption must leave the verified link recoverable.
+    receipt = {"repo": repo, "url": url}
+    save(path, dict(receipt, show_receipt=True))
+    print("Filed:", url, flush=True)
+    save(path, receipt)
+    return True
+
+
+def pending_steps(path, draft):
+    print("Local only. Losing this checkout loses the draft. Resume here before disposal.")
+    target = subprocess.run(["git", "config", "--get", "standards.issues"],
+                            capture_output=True, text=True, timeout=10)
+    if target.returncode or not target.stdout.strip():
+        print("Not filed. Missing standards.issues. Check trusted project settings first.")
+        print("If no destination is recorded, ask only which private tracker to use. Never guess.")
+        return
+    if draft.get("repo") and draft["repo"] != target.stdout.strip():
+        print("Not filed. Destination changed. Verify the original private tracker before retrying.")
+        return
+    if "number" in draft:
+        print("Agent: reread with --view", draft["number"], "before --retry", path.stem)
+    else:
+        print("Agent: check --list and --view NUMBER for the same cause.")
+        print("For a match combine both reports with --to NUMBER combined.md --from", path.stem)
+        print("Otherwise use --retry", path.stem)
+
+
+def main(args):
+    os.umask(0o077)
+    if args == ["--list"]:
+        return subprocess.call([HELPER])
+    if len(args) == 2 and args[0] == "--view" and re.fullmatch(r"[1-9]\d*", args[1]):
+        return subprocess.call([HELPER, args[1]])
+    save_only = len(args) == 3 and args[0] == "--draft"
+    if save_only:
+        args = args[1:]
+    directory = Path(read("git", "rev-parse", "--git-common-dir")) / "standards-reports"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    # Share locks and hashes across checkouts, never the report contents.
+    locks = Path.home() / ".cache" / "coding-standards" / "report-locks"
+    locks.mkdir(mode=0o700, parents=True, exist_ok=True)
+    initial = None
+    transfer = (len(args) == 5 and args[0] == "--to" and args[3] == "--from"
+                and re.fullmatch(r"[1-9]\d*", args[1]))
+    revise = len(args) == 3 and args[0] == "--revise"
+    if args == ["--resume"]:
+        paths = sorted(directory.glob("*.json"))
+    elif transfer or revise or (len(args) == 2 and args[0] == "--retry"):
+        key = args[4] if transfer else args[1]
+        if not re.fullmatch("[a-f0-9]{64}", key):
+            raise ValueError("invalid draft ID")
+        paths = [directory / (key + ".json")]
+    elif ((len(args) == 2 and args[0].strip() and not args[0].startswith("-"))
+          or (len(args) == 3 and args[0] == "--to" and re.fullmatch(r"[1-9]\d*", args[1]))):
+        body = Path(args[-1]).read_text().strip()
+        if not body:
+            raise ValueError("empty report")
+        draft = dict(number=args[1], body=body) if args[0] == "--to" else dict(title=args[0], body=body)
+        key = hashlib.sha256(json.dumps(draft).encode()).hexdigest()
+        path = directory / (key + ".json")
+        initial = draft
+        paths = [path]
+    else:
+        raise ValueError('usage: create-issue [--draft] "title" file.md | --list | --view NUMBER | --to NUMBER file.md [--from ID] | --resume | --retry ID | --revise ID file.md')
+    failed = 0
+    for path in paths:
+        with path.with_suffix(".lock").open("a") as lock:
+            if not acquire(lock, args == ["--resume"]):
+                failed += 1
+                continue
+            if initial is not None and not path.exists():
+                # Bind to the configured destination even while GitHub is offline.
+                try:
+                    initial["repo"] = read("git", "config", "--get", "standards.issues")
+                except subprocess.CalledProcessError as error:
+                    if error.returncode != 1:
+                        raise
+                save(path, initial)
+            draft = json.loads(path.read_text())
+            if save_only:
+                if draft.get("url"):
+                    submit(path, draft, False, locks)
+                elif draft.get("sending") or draft.get("rejected"):
+                    raise ValueError("existing report needs reconciliation: use --resume")
+                else:
+                    print("Saved locally. Not filed. Draft", path.stem)
+                    pending_steps(path, draft)
+                continue
+            if transfer or revise:
+                merging = revise and "conflict" in draft
+                if draft.get("url") or (draft.get("sending") and not merging):
+                    raise ValueError("verify the earlier delivery before replacing a draft")
+                if transfer and "number" in draft:
+                    raise ValueError("expected an unsent new report")
+                if revise and not merging and not draft.get("rejected"):
+                    raise ValueError("expected a rejected draft")
+                repo = read("git", "config", "--get", "standards.issues")
+                if repo != draft.get("repo", repo):
+                    raise ValueError("destination changed")
+                body = Path(args[2]).read_text().strip()
+                if not body or (revise and body == draft["body"]):
+                    raise ValueError("provide a corrected report")
+                if transfer:
+                    draft.pop("title")
+                    draft.update(number=args[1], transferred=True)
+                if merging:
+                    # Recheck the version the agent reconciled before replacing it.
+                    draft["previous"] = draft.pop("conflict")
+                    draft["sending"] = False
+                draft.update(body=body, repo=repo, rejected=False)
+                save(path, draft)
+            if draft.get("rejected"):
+                print("Rejected:", path, "Review:", path.with_suffix(".log"))
+                print("Agent: reconsider the cause, then use --revise", path.stem, "corrected.md")
+                failed += 1
+                continue
+            if args == ["--resume"] and draft.get("url"):
+                if draft.get("show_receipt"):
+                    submit(path, draft, False, locks)
+                continue
+            if args == ["--resume"] and not draft.get("sending"):
+                print("Unsent:", path)
+                pending_steps(path, draft)
+                failed += 1
+                continue
+            try:
+                if submit(path, draft, args[0] == "--retry", locks, args == ["--resume"]):
+                    continue
+            except (OSError, ValueError, subprocess.CalledProcessError) as error:
+                state = "Delivery uncertain." if draft.get("sending") else "Not submitted."
+                print(state, "Check tracker access and configuration:", error, file=sys.stderr)
+            failed += 1
+            if not draft.get("rejected"):
+                print("Pending locally:", path, file=sys.stderr)
+    return int(bool(failed))
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        sys.exit(f"Could not process report: {error}")

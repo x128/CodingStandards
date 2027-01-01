@@ -18,11 +18,11 @@ hooks:
 
 # Next Skill
 
-Deliver one task per agent. Build, run fast tests, test new behaviour end to end and review once.
-Check a review fix with its own test only. Merge ready tasks separately. Run full regression and
-`/qa` together once after the last merge, even for one task. File defects as new work. A fault in
-the standards goes to `/reflect` while product work continues. Change shared standards or delegate
-that work only when asked.
+One task per agent. Build, run fast tests, test new behaviour end to end and review once. Retest
+only the fix. Merge ready tasks separately. After the last merge run full regression and `/qa`
+together once, even for one task. File defects. Send standards faults and pending reports from
+`CodingStandards/create-issue --resume` to `/reflect` and keep working. Change standards or delegate
+changes only on request.
 
 ## Instructions
 
