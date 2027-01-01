@@ -779,15 +779,15 @@ def refreshed_readers(parent, child, audit, *, transition=False, readers=()):
     return policies[0] == policies[1] and (not transition or drivers[0] == drivers[1])
 
 
-def independent_unit_suffix(base, heads):
-    """Only existing unit modules may cross a changed scenario boundary.
+def local_check_suffix(base, heads):
+    """Replan existing guides and unit modules under the updated checker.
 
     Check every intermediate tree against its parent. The new driver then
-    selects its own inputs and each affected module still runs locally.
+    selects its own inputs and reassesses each local reader.
     """
     for head in heads:
         rows = output("git", "diff", "--no-renames", "--name-status", base, head).splitlines()
-        if not rows or not all(re.fullmatch(r"M\ttools/test_[a-zA-Z0-9_]+[.]py", row)
+        if not rows or not all(re.fullmatch(r"M\t(?:tools/test_[a-zA-Z0-9_]+[.]py|[^\t]+[.]md)", row)
                                for row in rows):
             return False
         base = head
@@ -840,12 +840,62 @@ def distinct_document(root, source, paths):
         return False
 
 
-def shared_data_reader(root, inputs):
+def reader_program(source):
+    """Ignore positive scheduling constants only. Retain all calls, paths and conditions."""
+    tree = ast.parse(source)
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call):
+            continue
+        target = ast.unparse(call.func)
+        for option in call.keywords:
+            value = option.value
+            if target == "dict" and option.arg == "capacity" and isinstance(value, ast.Lambda):
+                value = value.body
+            elif option.arg != "timeout" or target not in {
+                    "subprocess.run", "subprocess.check_call", "subprocess.check_output"}:
+                continue
+            if isinstance(value, ast.Constant) and type(value.value) is int and value.value > 0:
+                value.value = 1
+    return tree
+
+
+def same_reader(before, after, name):
+    """Allow extra literal mutations of scripts without authorizing new reader code."""
+    old, new = reader_program(before), reader_program(after)
+    if name != "faults.py":
+        return ast.dump(old) == ast.dump(new)
+
+    def table(tree):
+        entries = [node.value for node in tree.body if isinstance(node, ast.Assign)
+                   and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                   and node.targets[0].id == "FAULTS" and isinstance(node.value, ast.Dict)]
+        return entries[0] if len(entries) == 1 else None
+    original, edited = table(old), table(new)
+    if original is None or edited is None:
+        return False
+    known = {key.value for key in original.keys if isinstance(key, ast.Constant)}
+    if len(known) != len(original.keys):
+        return False
+    for i in reversed(range(len(edited.keys))):
+        key = edited.keys[i]
+        if not isinstance(key, ast.Constant) or not isinstance(key.value, str):
+            return False
+        if key.value in known:
+            continue
+        row = ast.literal_eval(edited.values[i])
+        if not (isinstance(row, tuple) and len(row) == 4 and all(isinstance(v, str) for v in row)
+                and re.fullmatch(r"[a-zA-Z0-9_-]+[.]sh", row[1])):
+            return False
+        del edited.keys[i], edited.values[i]
+    return ast.dump(old) == ast.dump(new)
+
+
+def shared_data_reader(root, inputs, changed_readers=()):
     """Only an independently reviewed reader inventory can exempt data edits.
 
     The command inventory alone says nothing about document comparisons.
-    Pin that separate conclusion to the same executable snapshot. Changing
-    any reader invalidates it even if the command inventory is refreshed.
+    Pin that separate conclusion to the same executable snapshot. Keep reader
+    changes isolated even after a refresh unless only scheduling or literal faults changed.
     """
     try:
         manifest = ROOT / "tools/project-inputs.json"
@@ -856,13 +906,23 @@ def shared_data_reader(root, inputs):
             return True
         # The base signature has already been checked by audited_commands.
         # Check the active drivers too after an isolated change in this stack.
-        for name in ("whole-way.py", "integration_gate.py", "faults.py"):
+        drivers = {"whole-way.py", "integration_gate.py", "faults.py"}
+        for path in changed_readers:
+            if Path(path).parent != Path("tools"):
+                return True
+            drivers.add(Path(path).name)
+        for name in sorted(drivers):
             reader = root / "tools" / name
             if reader.is_symlink():
                 return True
             data = reader.read_bytes()
-            if hashlib.sha256(data).hexdigest() != review["fixed_paths"]["tools/" + name]:
-                return True
+            expected = review["fixed_paths"]["tools/" + name]
+            if hashlib.sha256(data).hexdigest() != expected:
+                if not all(item.endswith(".md") for item in inputs):
+                    return True
+                original = (ROOT / "tools" / name).read_bytes()
+                if hashlib.sha256(original).hexdigest() != expected or not same_reader(original, data, name):
+                    return True
             # Keep the checker's own directory conservative. Elsewhere,
             # match audited paths just as command_checks does. References
             # are checked on each intermediate revision by check_references.
@@ -883,7 +943,7 @@ def shared_data_reader(root, inputs):
                 if not distinct_document(root, root / item, paths):
                     return True
         return False
-    except (AttributeError, OSError, KeyError, TypeError, ValueError):
+    except (AttributeError, OSError, KeyError, TypeError, ValueError, SyntaxError, RecursionError):
         return True
 
 
@@ -927,7 +987,7 @@ def section_batches(batches, sections):
     return result
 
 
-def integration_ranges(base, heads, snapshots, start=None, inherited=()):
+def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed_readers=()):
     """Use the base's own fixture reader. A shared file or unknown input stays separate."""
     separate = [range(i, i+1) for i in range(len(heads))]
     start = start or ROOT
@@ -1115,7 +1175,7 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=()):
             # never change. Select its existing version before a later edit
             # can repair the first one and conceal the disagreement.
             data_paths = docs - eligible
-            if data_paths and shared_data_reader(parent, data_paths):
+            if data_paths and shared_data_reader(parent, data_paths, changed_readers):
                 effects.add("integration data")
             for name in data_paths:
                 for root in (parent, child):
@@ -1214,7 +1274,7 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=()):
                         readers = paths - {manifest}
                         replan = (manifest in paths and readers and audit_reader
                                   and all(re.fullmatch(r"tools/[\w-]+[.]py", p) for p in readers)
-                                  and independent_unit_suffix(head, heads[offset:])
+                                  and local_check_suffix(head, heads[offset:])
                                   and refreshed_readers(parent, child, audit_reader, readers=readers))
                         if not (per_step or replan) and any(changes_gate(name, parent, child, audit_reader)
                                                 for name in scripts if name.startswith("tools/")):
@@ -1223,7 +1283,11 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=()):
                             continue
                         else:
                             active = set(inherited).union(*(row[1] for row in changes))
-                            rest = integration_ranges(head, heads[offset:], snapshots[offset:], child, active)
+                            # Carry every changed helper across boundaries. A refreshed
+                            # inventory alone cannot exclude new document dependencies.
+                            updated = set(changed_readers).union(readers)
+                            rest = integration_ranges(head, heads[offset:], snapshots[offset:],
+                                                      child, active, updated)
                         suffix = [range(offset + batch.start, offset + batch.stop) for batch in rest]
                     break
                 base, parent = head, child

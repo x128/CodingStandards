@@ -2289,11 +2289,29 @@ def check_transition(parent, child, report, problems, *args):
     def test_reviewed_runner_reading_a_unit_keeps_that_step_separate(self):
         self.assert_driver_suffix(3, True, ("faults.py",))
 
-    def assert_driver_suffix(self, count, reads_unit, runners=("whole-way.py",)):
+    def test_refreshed_runner_keeps_guides_and_units_together(self):
+        self.assert_driver_suffix(4, False, ("stack.py",), guides=("docs/a.md", "docs/b.md"))
+
+    def test_scheduling_changes_preserve_independent_guides(self):
+        self.assert_driver_suffix(2, False, ("whole-way.py",), guides=("docs/a.md", "docs/b.md"))
+
+    def test_timeout_changes_preserve_independent_guides(self):
+        self.assert_driver_suffix(2, False, ("integration_gate.py",), guides=("docs/a.md", "docs/b.md"))
+
+    def test_added_fault_keeps_independent_guides_together(self):
+        self.assert_driver_suffix(3, False, ("faults.py",), guides=("a.md", "b.md", "c.md"))
+
+    def test_worker_helper_cannot_join_dependent_guides(self):
+        self.assert_driver_suffix(2, True, ("check_workers.py",), guides=("a.md", "b.md"))
+
+    def test_new_reader_cannot_join_guides(self):
+        self.assert_driver_suffix(2, True, ("faults.py",), guides=("a.md", "b.md"))
+
+    def assert_driver_suffix(self, count, reads_unit, runners=("whole-way.py",), guides=()):
         import integration_gate as gate
         import stack
         from unittest.mock import patch
-        independent = self.integration_heads(count)
+        independent = self.integration_heads(count, documents=guides)
         base = self.git("rev-parse", "HEAD")
         self.git("checkout", "-qb", "capacity")
         manifest = self.repo / "tools/project-inputs.json"
@@ -2302,9 +2320,19 @@ def check_transition(parent, child, report, problems, *args):
         for name in runners:
             driver = self.repo / "tools" / name
             script = driver.read_text().replace("capacity=lambda: 3", "capacity=lambda: 2")
-            if name != "whole-way.py":
+            if guides and name == "stack.py":
+                script = script.replace("timeout=180)", "timeout=175)")
+            elif guides and name == "check_workers.py":
+                script += "\nfrom pathlib import Path\nassert Path('a.md').read_text() == Path('b.md').read_text()\n"
+            elif guides and name == "integration_gate.py":
+                script = script.replace("timeout=600,", "timeout=550,")
+            elif guides and name == "faults.py":
+                script = script.replace("FAULTS = {", "FAULTS = {\n    'extra': ('check', 'common.sh', 'old', 'new'),")
+                if reads_unit:
+                    script += "\nassert Path('a.md').read_text() == Path('b.md').read_text()\n"
+            elif name != "whole-way.py":
                 script += '\nimport sys; print("completed", file=sys.stderr)\n'
-            if reads_unit:
+            if reads_unit and not guides:
                 script += '\nif __name__ == "__main__":\n    assert Path(sys.argv[2], "tools/test_item0.py").read_text()\n'
             driver.write_text(script)
             fixed["tools/" + name] = hashlib.sha256(driver.read_bytes()).hexdigest()
