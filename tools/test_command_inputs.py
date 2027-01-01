@@ -539,6 +539,17 @@ class CommandInputs(unittest.TestCase):
         for changed in (reader, "tools/test_other.py"):
             self.assertEqual(batches(first, independent, ({changed}, {changed})),
                              [range(2), range(2, 3)])
+        guide = ({"guide.md"}, {"guide.md"})
+        self.assertEqual(batches(first, second, guide), [range(3)])
+        self.assertEqual(batches(first, guide, first), [range(2), range(2, 3)])
+        # A later group can replace the reader without touching the suite.
+        document = ({"notes.md"}, {reader})
+        replacement = ({reader}, {"different"})
+        self.assertEqual(batches(first, document, replacement), [range(1), range(1, 3)])
+        self.assertEqual(batches(first, independent, second, guide), [range(2), range(2, 4)])
+        self.assertEqual(list(gate.integration_batches(
+            [first, independent, project], [{suite}, set(), set()])),
+            [range(1), range(1, 2), range(2, 3)])
         self.assertEqual(batches(first, skills), [range(2)])
         self.assertEqual(batches(project, first), [range(1), range(1, 2)])
         self.assertEqual(batches(first, first, project), [range(1), range(1, 3)])

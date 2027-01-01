@@ -1822,6 +1822,7 @@ def integration_batches(changes, checked_locally=()):
     suite = "templates/review/lib/selftest.sh"
     pending = None
     programs, readers = set(), set()
+
     def replayed(index):
         files, effects = changes[index]
         if (files == {suite} and checked_locally and suite in checked_locally[index]
@@ -1829,30 +1830,22 @@ def integration_batches(changes, checked_locally=()):
             return {key for key in effects if key.startswith("worker:")}
         return set()
 
-    def candidates():
-        for group in project_batches(changes, checked_locally):
-            # Disjoint readers may already have grouped several workers.
-            # Apply the same collision checks at every worker boundary,
-            # without splitting a group that also contains project edits.
-            if len(group) > 1 and all(replayed(i) for i in group):
-                for i in group:
-                    yield range(i, i + 1)
-            else:
-                yield group
+    def compatible(index, jobs):
+        files, effects = changes[index]
+        return (files and effects and not readers.intersection(files)
+                and not any(p.startswith("tools/") and not Path(p).name.startswith(
+                    ("test_", "test-")) for p in files)
+                and "templates/review/lib/selftest_groups.py" not in files
+                and "unaudited reader" not in effects
+                and (suite not in files or (jobs and programs.isdisjoint(jobs))))
 
-    for batch in candidates():
-        files, effects = changes[batch.start]
-        jobs = replayed(batch.start) if len(batch) == 1 else set()
-        prefix = bool(jobs)
+    for batch in project_batches(changes, checked_locally):
+        # Keep each project group intact. A later member can replace a
+        # reader or repeat a program even when the first member is safe.
+        workers = {i: replayed(i) for i in batch}
+        prefix = all(workers.values())
         if pending is not None:
-            # Never cross a checker edit, a missing proof, a replacement
-            # of an earlier reader or a second edit to the same worker.
-            attach = (len(batch) == 1 and effects and files and not readers.intersection(files)
-                      and not any(p.startswith("tools/") and not Path(p).name.startswith(
-                          ("test_", "test-")) for p in files)
-                      and "templates/review/lib/selftest_groups.py" not in files
-                      and "unaudited reader" not in effects
-                      and (suite not in files or (prefix and programs.isdisjoint(jobs))))
+            attach = all(compatible(i, jobs) for i, jobs in workers.items())
             if attach:
                 batch = range(pending.start, batch.stop)
             else:
@@ -1863,8 +1856,9 @@ def integration_batches(changes, checked_locally=()):
                 pending = None
         if prefix:
             pending = batch
-            programs.update(jobs)
-            readers.update(effects - jobs)
+            for i, jobs in workers.items():
+                programs.update(jobs)
+                readers.update(changes[i][1] - jobs)
         else:
             yield batch
     if pending is not None:
