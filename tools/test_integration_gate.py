@@ -1969,6 +1969,29 @@ if __name__ != "__main__":
     def test_runner_rule_change_preserves_independent_suffix_and_checks_middle_step(self):
         self.assert_transition_boundary(True)
 
+    def insert_rule(self, source, name, extra):
+        import ast
+        matches = [node for node in ast.parse(source).body
+                   if isinstance(node, ast.FunctionDef) and node.name == name]
+        self.assertEqual(len(matches), 1, f"Expected one top-level function {name}")
+        function = matches[0]
+        first = function.body[0]
+        line = first.end_lineno if ast.get_docstring(function) is not None else first.lineno - 1
+        lines = source.splitlines(keepends=True)
+        lines.insert(line, extra + "\n")
+        changed = "".join(lines)
+        compile(changed, name, "exec")
+        return changed
+
+    def test_insert_rule_targets_one_function(self):
+        for doc in ("", '    """New wording."""\n'):
+            source = "def check(x):\n" + doc + "    return x\n"
+            changed = self.insert_rule(source, "check", "    x += 1")
+            self.assertEqual(changed, source.replace("    return", "    x += 1\n    return"))
+        for invalid in ("", source * 2):
+            with self.assertRaisesRegex(AssertionError, "one top-level function check"):
+                self.insert_rule(invalid, "check", "    x += 1")
+
     def assert_transition_boundary(self, runner):
         import integration_gate as gate
         import stack
@@ -1977,13 +2000,12 @@ if __name__ != "__main__":
         base = self.git("rev-parse", "HEAD")
         self.git("checkout", "-qb", "reports")
         driver = self.repo / "tools/integration_gate.py"
-        marker = '    """Check one member against its immediate parent and its own report."""'
+        name = "verify_runner" if runner else "check_transition"
         extra = '    if result == "missing": diagnostics.append("missing evidence")'
         if runner:
-            marker = '    """Compare both launchers on the same candidate shell source."""'
             extra = ('    if os.getenv("CHECK_MIDDLE") == Path(candidate).name:\n'
                      '        raise ValueError("missing evidence")')
-        driver.write_text(driver.read_text().replace(marker, marker + '\n' + extra))
+        driver.write_text(self.insert_rule(driver.read_text(), name, extra))
         manifest = self.repo / "tools/project-inputs.json"
         spec = json.loads(manifest.read_text())
         spec["fixed_paths"]["tools/integration_gate.py"] = hashlib.sha256(driver.read_bytes()).hexdigest()
