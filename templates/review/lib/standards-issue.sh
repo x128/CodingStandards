@@ -37,7 +37,8 @@ if ! repository="$(git config --get standards.issues)" || [ -z "$repository" ]; 
       "keep the result and retry --close after verifying the original standards.issues setting"
   fi
   stop "no repository is set for the issues about the standards" loop \
-    "keep the draft private. Check the trusted standards.issues setting. Never guess a target. "\
+    "keep the draft private. Agent: inspect git config --global standards.issues and the local "\
+"setting. Report the missing setting. Never guess a target. "\
 "Use create-issue --resume here when access returns and continue other work"
 fi
 if [ -n "${STACK_ISSUES:-}" ] && [ "$repository" != "$STACK_ISSUES" ]; then

@@ -32,6 +32,10 @@ class IssueRecovery(unittest.TestCase):
         return result.stdout
 
     def test_missing_target_distinguishes_submission_and_closure(self):
+        missing = self.command(HELPER, "Example", "draft.md", code=1)
+        self.assertIn("git config --global standards.issues", missing)
+        self.assertIn("create-issue --resume", missing)
+        self.assertNotIn("For the user", missing)
         saved = self.command(CLI, "--draft", "Example", "draft.md")
         self.assertIn("Missing standards.issues", saved)
         self.assertIn("Local only", saved)
