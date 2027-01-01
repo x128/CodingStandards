@@ -22,26 +22,36 @@ def qa_gate(root):
     header = source.split("\n---\n", 1)
     if len(header) != 2 or not source.startswith("---\n"):
         raise ValueError("missing QA skill header")
-    # Only the PreToolUse list in the header controls tool calls.
+    # Accept only the block form we ship. Never silently skip an extra matcher.
+    lines = [line.rstrip() for line in header[0].splitlines()
+             if line.strip() and not line.lstrip().startswith("#")]
+    roots = [i for i, line in enumerate(lines) if re.fullmatch(r"hooks:\s*(?:#.*)?", line)]
+    if len(roots) != 1:
+        raise ValueError("missing or duplicate QA hooks")
+    block = []
+    for line in lines[roots[0] + 1:]:
+        if not line.startswith(" "):
+            break
+        block.append(line)
+    if not block or not re.fullmatch(r" +PreToolUse:\s*(?:#.*)?", block[0]):
+        raise ValueError("missing QA PreToolUse")
+    depth = len(block[0]) - len(block[0].lstrip())
     patterns = []
-    indent = current = None
-    for line in header[0].splitlines():
-        item = line.lstrip()
-        if not item or item.startswith("#"):
-            continue
-        depth = len(line) - len(item)
-        if indent is not None and depth <= indent:
-            indent = current = None
-        if re.match(r"PreToolUse:\s*(#.*)?$", item):
-            indent = depth
-        elif indent is not None and re.match(r"-\s+matcher:", item):
-            value = re.fullmatch(r"""-\s+matcher:\s*(["'])(.*?)\1\s*(?:#.*)?""", item)
-            if not value:
-                raise ValueError("unreadable QA PreToolUse matcher")
-            current = re.compile(value[2])
-        elif current is not None and re.match(r"(?:-\s+)?command:", item):
-            if re.search(r"""(?:^|/)e2e-gate\.sh["']?\s+check(?:["']?\s*(?:#.*)?)$""", item):
-                patterns.append(current)
+    row = re.compile(
+        r"""(?P<indent> +)- matcher: +(["'])(?P<matcher>.*?)\2 *(?:#.*)?\n"""
+        r"(?P=indent)  hooks: *(?:#.*)?\n"
+        r"(?P=indent)  (?P<extra> +)- type: +command *(?:#.*)?\n"
+        r"(?P=indent)  (?P=extra)  command: +(?P<command>.+)"
+    )
+    for index in range(1, len(block), 4):
+        match = row.fullmatch("\n".join(block[index:index + 4]))
+        if not match or len(match["indent"]) <= depth or match["indent"] != block[1].split("-")[0]:
+            raise ValueError("unsupported QA PreToolUse entry")
+        command = re.split(r" +#", match["command"], 1)[0].rstrip()
+        if command == """'"$CLAUDE_PROJECT_DIR"/CodingStandards/templates/review/lib/e2e-gate.sh check'""":
+            patterns.append(re.compile(match["matcher"]))
+        elif "e2e-gate" in command:
+            raise ValueError("unsupported QA gate command")
     for name in ("Workflow", "Agent", "Task", "mcp__Claude_Code_iOS_Simulator__control"):
         if not any(pattern.search(name) for pattern in patterns):
             raise ValueError(f"QA gate missed {name}")
