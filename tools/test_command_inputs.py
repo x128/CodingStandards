@@ -12,6 +12,76 @@ from test_integration_gate import IntegrationFixture
 
 
 class ProjectCommands(IntegrationFixture):
+    def test_command_changes_with_tests_share_until_a_worker_repeats(self):
+        import integration_gate as gate
+        import stack
+        from unittest.mock import patch
+        self.integration_heads(2)
+        lib = self.repo / "templates/review/lib"
+        shutil.copy2(Path(__file__).with_name("scripts-key.sh"), self.repo / "tools/scripts-key.sh")
+        suite = lib / "selftest.sh"
+        source = Path(__file__).resolve().parents[1] / "templates/review"
+        shutil.copy2(source / "selftest-inputs.json", lib.parent)
+        shutil.copy2(source / "lib/standards-issue.sh", lib)
+        names = ("sample_a", "sample_b", "sample_c")
+        for name in names:
+            (lib / (name + ".sh")).write_text('#!/bin/bash\n. "$LIB_DIR/common.sh"\nnames_next_step\n')
+        helper = (source / "lib/selftest.sh").read_text().split("\nsays() {\n")[1].split("\n}")[0]
+        body = "#!/bin/bash\nexit 0\n\n# suite: fixtures\nFAILURES=0\nsays() {\n" + helper
+        body += "\n}\n# suite: review\n"
+        for part in ("first", "second"):
+            body += f'# part: {part}\nsays "{part}" "#" "$LIB_DIR/device.sh"\n'
+        for name in ("publish", "setup", "update", "tools"):
+            body += f"# suite: {name}\ntrue\n"
+        body += '# suite: finish\n[ "$FAILURES" -eq 0 ] || { echo "$FAILURES case(s) failed"; exit 1; }\n'
+        suite.write_text(body)
+        manifest = self.repo / "tools/project-inputs.json"
+        spec = json.loads(manifest.read_text())
+        # Both real scripts replaced the fixture stubs above.
+        original = json.loads(Path(__file__).with_name("project-inputs.json").read_text())
+        for key in ("tools/scripts-key.sh", "templates/review/lib/standards-issue.sh"):
+            spec["shell_readers"][key] = original["shell_readers"][key]
+        commands = gate.command_inputs(self.repo)
+        spec["readers"] = gate.scenario_signature(self.repo, commands)
+        manifest.write_text(json.dumps(spec))
+        self.commit("separate programs")
+        base = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-qb", "commands-with-tests")
+        heads, reports = [], []
+        for name, part in zip(names, ("first", "second", "first")):
+            path = lib / (name + ".sh")
+            self.assertIn(path.relative_to(self.repo).as_posix(), commands)
+            with path.open("a") as out:
+                out.write(f"\necho {name}\n")
+            marker = f"# part: {part}\n"
+            end = body.index("\n#", body.index(marker) + len(marker))
+            body = body[:end] + f'\nsays "{name}" "echo {name}" "$LIB_DIR/{name}.sh"' + body[end:]
+            report = self.result.with_name(name)
+            report.write_text(f"revise review-{part} — verify additional output from {name}")
+            reports.append(report)
+            suite.write_text(body)
+            self.commit(name)
+            heads.append(self.git("rev-parse", "HEAD"))
+        self.git("checkout", "-q", "--detach", base)
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
+            self.assertEqual(stack.integration_ranges(base, heads, reports),
+                             [range(2), range(2, 3)])
+            import runpy
+            checks = runpy.run_path(self.env["REAL_CHECK"])
+            with tempfile.TemporaryDirectory() as tmp, stack.checkout(Path(tmp), "tip", heads[1]) as tip:
+                def problems(report):
+                    diagnostics = []
+                    gate.check_transition(self.repo, tip, report.read_text(), diagnostics,
+                                          checks["USER_ASKS"], checks["asks_of_user"], checks["cases_of"],
+                                          checks["lost_cases"], checks["says_why"], checks["load"],
+                                          checks["check_workers"])
+                    return diagnostics
+
+                self.assertTrue(problems(reports[1]))
+                with stack.integration_report(reports[:2]) as combined:
+                    self.assertEqual(problems(combined), [])
+                self.assertNotIn("review-first", reports[1].read_text())
+
     def test_permission_names_do_not_join_unrelated_shell_commands(self):
         import integration_gate as gate
         import stack

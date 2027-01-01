@@ -1765,7 +1765,7 @@ def integration_batches(changes, checked_locally=()):
     sides of a collision observable even when a later change restores a file.
     """
     paths, effects = set(), set()
-    has_workflow = has_document = has_module = False
+    has_workflow = has_document = has_module = has_workers = False
     start = 0
     for index, (files, behaviours) in enumerate(changes):
         local = checked_locally[index] if checked_locally else ()
@@ -1778,6 +1778,12 @@ def integration_batches(changes, checked_locally=()):
         # even if both versions contain valid command references.
         documents = {path for path in local if path.endswith(".md")
                      and not path.startswith(("templates/", ".agents/skills/", ".claude/skills/"))}
+        # Local replay distinguishes disjoint programs in the same suite.
+        # Preserve their individual effects and all other file collisions.
+        suite = "templates/review/lib/selftest.sh"
+        workers = suite in local and any(key.startswith("worker:") for key in behaviours)
+        if workers:
+            files = files - {suite}
         # A workflow can read an ordinary document at runtime. Reference
         # checks alone cannot prove that the earlier checkout worked.
         workflow = any(p not in local and p.startswith("templates/review/lib/") and not p.endswith(".md")
@@ -1785,19 +1791,20 @@ def integration_batches(changes, checked_locally=()):
         document = any(p.endswith(".md") for p in files)
         module = any(p.startswith(("tools/test_", "tools/test-")) for p in files)
         if (alone or (workflow and has_workflow) or paths.intersection(files) or effects.intersection(behaviours)
-                or (workflow and (has_document or has_module))
-                or ((document or module) and has_workflow)):
+                or (workflow and (has_document or has_module or has_workers))
+                or ((document or module or workers) and has_workflow)):
             if start < index:
                 yield range(start, index)
             paths.clear()
             effects.clear()
-            has_workflow = has_document = has_module = False
+            has_workflow = has_document = has_module = has_workers = False
             start = index
         if alone:
             yield range(index, index + 1)
             start += 1
         else:
             has_workflow |= workflow
+            has_workers |= workers
             has_document |= document
             has_module |= module
             paths.update(files.difference(documents))

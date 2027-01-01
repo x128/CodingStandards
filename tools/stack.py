@@ -543,6 +543,20 @@ def checkout_stamp(root):
     return files
 
 
+@contextlib.contextmanager
+def integration_report(reports):
+    """Forward replay reasons only after each member passed its own transition."""
+    earlier = [line for path in reports[:-1] for line in Path(path).read_text().splitlines()
+               if re.search(r"\brevise [\w-]+\s*[—:-]", line)]
+    if not earlier:
+        yield reports[-1]
+        return
+    with tempfile.TemporaryDirectory() as folder:
+        combined = Path(folder, "integration.md")
+        combined.write_text(Path(reports[-1]).read_text() + "\n\n" + "\n".join(earlier) + "\n")
+        yield combined
+
+
 def batch_identity(steps, reports):
     if len(steps) != len(reports):
         raise ValueError("one report is required for each stack member")
@@ -966,6 +980,16 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=()):
                            or (parent / name).is_symlink()
                            or (name not in addition and not (parent / name).is_file())}
             unknown = (paths - modules - docs - eligible) | unavailable
+            # A command often ships with its tests. The base worker assembles
+            # the actual programs including their shared setup. Only their
+            # bodies may vary without invalidating the project reader audit.
+            programs = set()
+            if (unknown == {SELFTEST} and not suspended and inventory is not None
+                    and not unavailable and not inherited and not linked[index]
+                    and not linked[index+1] and audit(child) == inventory):
+                programs = changed_sections(parent, child)
+                if programs:
+                    unknown.clear()
             # A separate transition outside the project readers need not
             # revoke the audit for every later step. The transition still
             # runs alone. Reuse only the original, unchanged inventory.
@@ -1163,7 +1187,13 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=()):
             # its own explanation even when later reports say nothing.
             if "self-test" in effects:
                 cases = checks["cases_of"]
-                if any(checks["lost_cases"](cases(parent), cases(child))):
+                if programs:
+                    # check_transition has already required every changed
+                    # assertion to be retained or verified by replay.
+                    docs.add(SELFTEST)
+                    effects.remove("self-test")
+                    effects.update("worker:" + key for key in programs)
+                elif any(checks["lost_cases"](cases(parent), cases(child))):
                     effects.clear()
                 elif (paths == {SELFTEST} and not linked[index] and not linked[index+1]
                       and not inherited):
@@ -2294,13 +2324,14 @@ def long_stack(base, args):
                 index = batch[-1]
                 identity = batch_identity([(steps[i][0], heads[i]) for i in batch],
                                           [snapshots[i].read_bytes() for i in batch]) if len(batch) > 1 else None
-                if not batch.start:
-                    gate(heads[index], snapshots[index], base, pull_number=steps[index][0], batch=identity)
-                else:
-                    with tempfile.TemporaryDirectory() as tmp, checkout(Path(tmp), "parent", heads[batch.start-1]) as root:
-                        subprocess.run([sys.executable, "-B", root / "tools/stack.py", "--gate",
-                                        heads[index], snapshots[index]], cwd=root, check=True,
-                                        env=dict(os.environ, STACK_RETRY_PR=steps[index][0], STACK_GATE_BATCH=identity or ""))
+                with integration_report([snapshots[i] for i in batch]) as report:
+                    if not batch.start:
+                        gate(heads[index], report, base, pull_number=steps[index][0], batch=identity)
+                    else:
+                        with tempfile.TemporaryDirectory() as tmp, checkout(Path(tmp), "parent", heads[batch.start-1]) as root:
+                            subprocess.run([sys.executable, "-B", root / "tools/stack.py", "--gate",
+                                            heads[index], report], cwd=root, check=True,
+                                            env=dict(os.environ, STACK_RETRY_PR=steps[index][0], STACK_GATE_BATCH=identity or ""))
                 if shared:
                     require(environment == integration_runtime(), "Integration environment changed")
             check_reports()
@@ -2555,7 +2586,8 @@ def ordered(base, p, a, i, f, q, b, j, g):
     if shared:
         environment = integration_runtime()
         reports = [Path(f).read_bytes(), Path(g).read_bytes()]
-        gate(b, g, base, pull_number=q, batch=batch_identity([(p, a), (q, b)], reports))
+        with integration_report([f, g]) as report:
+            gate(b, report, base, pull_number=q, batch=batch_identity([(p, a), (q, b)], reports))
         require(environment == integration_runtime() and
                 reports == [Path(f).read_bytes(), Path(g).read_bytes()], "Pair inputs changed")
     else:
