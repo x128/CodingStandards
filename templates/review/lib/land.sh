@@ -155,9 +155,14 @@ say_after_merge_unsettled "$CONFIG"
 #    there is no run yet: the review runs on the pull request this commit updates.
 # ---------------------------------------------------------------------------
 
+unreadable_qa() {
+  refuse 7 "a qa.json is unreadable or not {task, failures: [{case: TC-id}]}, or its items "\
+"do not hold; the line before this one says what"
+}
+
 CURRENT_FINGERPRINT="$(tree_fingerprint)"
 if [ -n "$RUN_DIR" ]; then
-  QA_AT_CHECK="$(qa_input | sha256_stdin)" || refuse 7 "cannot read /qa"
+  QA_AT_CHECK="$(qa_input | sha256_stdin)" || unreadable_qa
   run_is_complete "$RUN_DIR"
   if batch_repair "$RUN_DIR" "$TASK_FILE" "$CURRENT_FINGERPRINT" "$(git rev-parse HEAD)"; then
     REVIEWED=$(jq -er .tree_fingerprint "$RUN_DIR/meta.json") || exit 1
@@ -247,7 +252,7 @@ TASK_AT_CHECK="$(sha256_stdin <"$TASK_FILE")" || refuse 7 "cannot read task"
 if [ -n "$RUN_DIR" ]; then
   criteria_verified "$TASK_FILE" "$CURRENT_FINGERPRINT"
   qa_failures_proven "$RUN_DIR" "$TASK_ID"
-  records="$(qa_records_of "$TASK_ID")" || refuse 7 "cannot read /qa"
+  records="$(qa_records_of "$TASK_ID")" || unreadable_qa
   QA_REPORT=""
   if [ "$records" != '[]' ]; then
     qa_left_nothing_open "$TASK_ID" --worktree
@@ -801,7 +806,7 @@ check_landing_inputs() {
   local current
   [ "$TASK_AT_CHECK" = "$(sha256_stdin <"$TASK_FILE")" ] || refuse 7 "task changed during landing"
   [ -n "$RUN_DIR" ] || return 0
-  current="$(qa_input | sha256_stdin)" || refuse 7 "cannot read /qa"
+  current="$(qa_input | sha256_stdin)" || unreadable_qa
   [ "$current" = "$QA_AT_CHECK" ] || refuse 7 "/qa changed during landing"
 }
 

@@ -3033,6 +3033,12 @@ qa_record T-020 items "{\"counts\": {\"pass\": 2, \"not_checked\": 1}, \"failure
     \"reason\": \"the simulator did not boot\"}],
   \"behaviour_without_requirement\": [{\"what\": \"a double tap on a shelf opens it twice\",
     \"where\": \"Shelves\"}]}"
+e2e_land "an unrelated observation cannot excuse an unchecked test" 3 \
+  "TC-001 on iOS (the simulator did not boot)" .review/T-020.json "$last_run"
+qa_record T-020 items "{\"counts\": {\"pass\": 3}, \"failures\": [],
+  \"items\": [$two_passes, {\"id\": \"TC-001 on iOS\", \"verdict\": \"pass\"}],
+  \"behaviour_without_requirement\": [{\"what\": \"a double tap on a shelf opens it twice\",
+    \"where\": \"Shelves\"}]}"
 e2e_land "what nothing written describes, recorded apart, holds no landing" 0 \
   "For the user to commit" .review/T-020.json "$last_run"
 rm -rf .review/runs/0-qa-T-020-items
