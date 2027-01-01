@@ -779,15 +779,15 @@ def refreshed_readers(parent, child, audit, *, transition=False, readers=()):
     return policies[0] == policies[1] and (not transition or drivers[0] == drivers[1])
 
 
-def independent_unit_suffix(base, heads):
-    """Only existing unit modules may cross a changed scenario boundary.
+def local_check_suffix(base, heads):
+    """Replan existing guides and unit modules under the updated checker.
 
     Check every intermediate tree against its parent. The new driver then
-    selects its own inputs and each affected module still runs locally.
+    selects its own inputs and reassesses each local reader.
     """
     for head in heads:
         rows = output("git", "diff", "--no-renames", "--name-status", base, head).splitlines()
-        if not rows or not all(re.fullmatch(r"M\ttools/test_[a-zA-Z0-9_]+[.]py", row)
+        if not rows or not all(re.fullmatch(r"M\t(?:tools/test_[a-zA-Z0-9_]+[.]py|[^\t]+[.]md)", row)
                                for row in rows):
             return False
         base = head
@@ -840,6 +840,34 @@ def distinct_document(root, source, paths):
         return False
 
 
+def added_script_faults(before, after):
+    """Allow extra literal mutations of scripts without authorizing new reader code."""
+    old, new = ast.parse(before), ast.parse(after)
+    def table(tree):
+        entries = [node.value for node in tree.body if isinstance(node, ast.Assign)
+                   and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                   and node.targets[0].id == "FAULTS" and isinstance(node.value, ast.Dict)]
+        return entries[0] if len(entries) == 1 else None
+    original, edited = table(old), table(new)
+    if original is None or edited is None:
+        return False
+    known = {key.value for key in original.keys if isinstance(key, ast.Constant)}
+    if len(known) != len(original.keys):
+        return False
+    for i in reversed(range(len(edited.keys))):
+        key = edited.keys[i]
+        if not isinstance(key, ast.Constant) or not isinstance(key.value, str):
+            return False
+        if key.value in known:
+            continue
+        row = ast.literal_eval(edited.values[i])
+        if not (isinstance(row, tuple) and len(row) == 4 and all(isinstance(v, str) for v in row)
+                and re.fullmatch(r"[a-zA-Z0-9_-]+[.]sh", row[1])):
+            return False
+        del edited.keys[i], edited.values[i]
+    return ast.dump(old) == ast.dump(new)
+
+
 def shared_data_reader(root, inputs):
     """Only an independently reviewed reader inventory can exempt data edits.
 
@@ -861,8 +889,13 @@ def shared_data_reader(root, inputs):
             if reader.is_symlink():
                 return True
             data = reader.read_bytes()
-            if hashlib.sha256(data).hexdigest() != review["fixed_paths"]["tools/" + name]:
-                return True
+            expected = review["fixed_paths"]["tools/" + name]
+            if hashlib.sha256(data).hexdigest() != expected:
+                if name != "faults.py" or not all(item.endswith(".md") for item in inputs):
+                    return True
+                original = (ROOT / "tools" / name).read_bytes()
+                if hashlib.sha256(original).hexdigest() != expected or not added_script_faults(original, data):
+                    return True
             # Keep the checker's own directory conservative. Elsewhere,
             # match audited paths just as command_checks does. References
             # are checked on each intermediate revision by check_references.
@@ -883,7 +916,7 @@ def shared_data_reader(root, inputs):
                 if not distinct_document(root, root / item, paths):
                     return True
         return False
-    except (AttributeError, OSError, KeyError, TypeError, ValueError):
+    except (AttributeError, OSError, KeyError, TypeError, ValueError, SyntaxError, RecursionError):
         return True
 
 
@@ -1214,7 +1247,7 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=()):
                         readers = paths - {manifest}
                         replan = (manifest in paths and readers and audit_reader
                                   and all(re.fullmatch(r"tools/[\w-]+[.]py", p) for p in readers)
-                                  and independent_unit_suffix(head, heads[offset:])
+                                  and local_check_suffix(head, heads[offset:])
                                   and refreshed_readers(parent, child, audit_reader, readers=readers))
                         if not (per_step or replan) and any(changes_gate(name, parent, child, audit_reader)
                                                 for name in scripts if name.startswith("tools/")):
