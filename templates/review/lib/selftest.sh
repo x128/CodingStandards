@@ -1772,6 +1772,62 @@ rm -f TASK_TRACKER.md "$WORK/reviewer-ran"
 
 # part: devices
 git checkout -q -b feature || fail_setup "feature branch"
+# Measurements use a fake clock and captured output, including on hosts without macOS.
+LIB_DIR="$LIB_DIR" python3 -B - >"$WORK/mac-load.log" 2>&1 <<'PYTHON'
+import io
+import contextlib
+import os
+import runpy
+import subprocess
+import unittest
+from unittest.mock import patch
+
+path = os.path.join(os.environ["LIB_DIR"], "mac-load.py")
+load = runpy.run_path(path)
+frame = """CPU usage: 90% user, 10% sys, 0% idle
+VM: 7T vsize, 500(40) swapins, 0(0) swapouts.
+CPU usage: 2% user, 1% sys, 97% idle
+VM: 7T vsize, 503(3) swapins, 0(0) swapouts.
+PID COMMAND %CPU
+34 compiler 65
+"""
+
+
+class Load(unittest.TestCase):
+    def test_interval(self):
+        self.assertEqual(load["parse"](frame), (97, 3, "34 compiler 65"))
+
+    def test_incomplete(self):
+        for text in ("", frame.split("PID")[0].replace("swapins", "pageins"), frame[10:]):
+            with self.assertRaises(ValueError):
+                load["parse"](text)
+
+    def test_probe(self):
+        for idle, swap, code in ((90, 0, 0), (10, 0, 1), (90, 5, 1)):
+            self.assertEqual(load["check"](50, None, lambda _: (idle, swap, "")), code)
+
+    @patch("subprocess.run", side_effect=OSError)
+    def test_deadline(self, _):
+        for samples, code in (([5, 5], 75), ([5, 70], 0)):
+            times = iter((0, 0, 2, 2, 4))
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                result = load["check"](50, 3.5 if code else 5,
+                                       lambda _: (samples.pop(0), 0, "34 compiler 65"),
+                                       lambda: next(times))
+            self.assertEqual(result, code)
+            if code:
+                self.assertIn("compiler", err.getvalue())
+
+    def test_invalid_wait(self):
+        for args in (["--wait", "3"], ["--idle", "20", "--wait", "inf"],
+                     ["--idle", "-1"], ["--idle", "20", "--wait", "0"]):
+            self.assertEqual(subprocess.run([path, *args], capture_output=True).returncode, 2)
+
+
+unittest.main()
+PYTHON
+check "Mac load uses interval measurements and a bounded wait" 0 "OK" $? "$WORK/mac-load.log"
+
 # The hold on a platform. One run of the end-to-end tests uses android or ios at a time, in
 # every copy of every project on the machine: e2e-gate.sh holds the platform with a folder in
 # DEVICE_LOCK_DIR ($WORK/devices here) while it runs the harness, waits while another holds
