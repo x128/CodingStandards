@@ -907,13 +907,17 @@ esac
         (tip / "tools/whole-way.py").write_text("import send")
         self.assertFalse(same(self.repo, tip, key))
 
+    def issue_with_error_handler(self, lib):
+        issue = lib / "standards-issue.sh"
+        issue.write_text(f'#!/bin/bash\nLIB_DIR="{lib}"\n. "$LIB_DIR/common.sh"\nnames_next_step\n'
+                         + issue.read_text())
+        return issue
+
     def command_chain(self, settings=(), *, count=9):
         import integration_gate
         self.integration_heads(2)
         lib = self.repo / "templates/review/lib"
-        issue = lib / "standards-issue.sh"
-        issue.write_text(f'#!/bin/bash\nLIB_DIR="{lib}"\n. "$LIB_DIR/common.sh"\nnames_next_step\n'
-                         + issue.read_text())
+        issue = self.issue_with_error_handler(lib)
         paths = []
         for number in range(count):
             if number % 2:
@@ -980,7 +984,7 @@ esac
         local = [row[6:] for row in self.log.read_text().splitlines() if row.startswith("local ")]
         self.assertEqual(local, [])
 
-    def assert_jobs(self, count, *, compare_shell=False):
+    def assert_jobs(self, count, *, compare_shell=False, compare_all=False):
         import runpy
         lines = self.log.read_text().splitlines()
         checks = runpy.run_path(self.env["REAL_CHECK"])
@@ -988,7 +992,7 @@ esac
                               ["files", *checks["WAYS"]] * count)
         inventory = runpy.run_path(str(Path(__file__).with_name("faults.py")))["FAULTS"]
         extra = [key for key, fault in inventory.items()
-                 if compare_shell and fault[0] in checks["SHELL_PROBES"]]
+                 if compare_all or (compare_shell and fault[0] in checks["SHELL_PROBES"])]
         self.assertCountEqual([row[9:] for row in lines if row.startswith("mutation ")],
                               list(inventory) * count + extra)
 
@@ -1807,6 +1811,107 @@ esac
             with self.assertRaises(subprocess.CalledProcessError) as failure:
                 stack.integration_ranges(base, heads, [self.result]*3)
             self.assertIn("test_send", failure.exception.cmd)
+
+    def scoped_workflows(self, *, change_scope=False, repeat=False, stale=False, broken=False):
+        import hashlib
+        import integration_gate as gate
+        self.integration_heads(2)
+        tools = self.repo / "tools"
+        script = "templates/review/lib/batch.sh"
+        driver = tools / "whole-way.py"
+        with driver.open("a") as out:
+            out.write("""
+if __name__ != "__main__":
+    def try_way(root, folder, name):
+        if name != "stops: joint failures":
+            return real["try_way"](root, folder, name)
+        with open(os.environ["LOG"], "a") as stream:
+            print("intermediate", name, file=stream)
+        return ["broken routing"] if "broken routing" in (Path(root)/"templates/review/lib/batch.sh").read_text() else []
+""")
+        manifest = tools / "project-inputs.json"
+        spec = json.loads(manifest.read_text())
+        spec["fixed_paths"]["tools/whole-way.py"] = hashlib.sha256(driver.read_bytes()).hexdigest()
+
+        issue = self.issue_with_error_handler(self.repo / "templates/review/lib")
+        spec["shell_readers"][issue.relative_to(self.repo).as_posix()] = (
+            hashlib.sha256(issue.read_bytes()).hexdigest())
+
+        def refresh():
+            spec["shell_readers"][script] = hashlib.sha256((self.repo / script).read_bytes()).hexdigest()
+            commands = gate.command_inputs(self.repo, reviewed=spec["fixed_paths"])
+            signature = gate.scenario_signature(self.repo, commands, reviewed=spec["fixed_paths"])
+            spec.update(readers=signature, independent_data=signature)
+
+        refresh()
+        spec["workflow_scenarios"] = dict(readers=spec["readers"], commands={script: ["stops: joint failures"]})
+        manifest.write_text(json.dumps(spec))
+        self.commit("audit the scenario that exercises routing")
+        self.git("checkout", "-qb", "routing")
+        with (self.repo / script).open("a") as out:
+            out.write("# broken routing\n" if broken else "# routing revision\n")
+        if not stale:
+            refresh()
+        if change_scope:
+            spec["workflow_scenarios"]["commands"][script] = ["the base moves"]
+        manifest.write_text(json.dumps(spec))
+        self.commit("change routing")
+        heads = [self.git("rev-parse", "HEAD")]
+        with (self.repo / (script if repeat else "templates/review/lib/publish.sh")).open("a") as out:
+            out.write("# publication revision\n")
+        self.commit("next change")
+        heads.append(self.git("rev-parse", "HEAD"))
+        self.git("checkout", "-q", "main")
+        return heads
+
+    def test_scoped_workflow_shares_the_full_tip(self):
+        heads = self.scoped_workflows()
+        self.land_chain(True, heads)
+        rows = self.log.read_text().splitlines()
+        self.assertEqual(rows.count("gate"), 1)
+        self.assertEqual(rows.count("intermediate stops: joint failures"), 1)
+        # Changing the installed project changes the fixture for every
+        # fault. Compare both trees once, just as a single combined PR does.
+        self.assert_jobs(1, compare_all=True)
+
+    def test_intermediate_faults_follow_their_scenarios(self):
+        import stack
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from contextlib import nullcontext
+        affected = ("changed", "script", "before", "after")
+        other = ("other", "script", "before", "after")
+        checks = dict(load=lambda *_: SimpleNamespace(FAULTS={"a": affected, "b": other}),
+                      check_workers=lambda: {"worker": lambda: nullcontext(True)},
+                      try_way=Mock(return_value=[]), prove=Mock(return_value=["a"]))
+        with self.assertRaisesRegex(SystemExit, "broken intermediate"):
+            stack.check_workflow(self.repo, checks, self.repo, {"changed"})
+        checks["prove"].assert_called_once_with(str(self.repo), {"a": affected}, clean_ways={"changed"})
+
+    def test_scoped_workflow_catches_a_failure_before_the_tip(self):
+        import stack
+        from unittest.mock import patch
+        heads = self.scoped_workflows(broken=True)
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
+            with self.assertRaisesRegex(SystemExit, "broken routing"):
+                stack.integration_ranges(self.git("rev-parse", "HEAD"), heads, [self.result]*2)
+
+    def assert_scoped_steps_separate(self, **kwargs):
+        import stack
+        from unittest.mock import patch
+        heads = self.scoped_workflows(**kwargs)
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
+            plan = stack.integration_ranges(self.git("rev-parse", "HEAD"), heads, [self.result]*2)
+        self.assertEqual(plan, [range(1), range(1, 2)])
+
+    def test_changed_scope_cannot_authorize_itself(self):
+        self.assert_scoped_steps_separate(change_scope=True)
+
+    def test_stale_scope_keeps_both_checks(self):
+        self.assert_scoped_steps_separate(stale=True)
+
+    def test_repeated_workflow_keeps_both_checks(self):
+        self.assert_scoped_steps_separate(repeat=True)
 
     def test_inventory_refresh_keeps_independent_suffix(self):
         import integration_gate as gate

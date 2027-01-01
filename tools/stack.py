@@ -987,6 +987,96 @@ def section_batches(batches, sections):
     return result
 
 
+def workflow_scope(start, parent, child, paths, checks, compare):
+    """Only the original checker can say which project scenarios run a command."""
+    manifest = "tools/project-inputs.json"
+    commands = paths - {manifest}
+    if (start != ROOT or manifest not in paths or not commands
+            or not all(re.fullmatch(r"templates/review/lib/[\w-]+[.]sh", name)
+                       and name != SELFTEST for name in commands)):
+        return None
+    try:
+        baseline = json.loads((start / manifest).read_text())
+        scope = baseline["workflow_scenarios"]
+        if scope["readers"] != baseline["readers"]:
+            return None
+        ways = set()
+        for name in commands:
+            selected = scope["commands"][name]
+            if not isinstance(selected, list) or not selected:
+                return None
+            ways.update(selected)
+        if not ways <= checks["WAYS"].keys() - checks["SOURCE_PROBES"]:
+            return None
+        # The new command can change its own behaviour. It cannot broaden
+        # the reviewed scope, replace a runner or change test discovery.
+        old = json.loads((parent / manifest).read_text())
+        new = json.loads((child / manifest).read_text())
+        if old != baseline or new.get("workflow_scenarios") != scope:
+            return None
+        for name in commands | {manifest}:
+            left, right = parent / name, child / name
+            if (left.is_symlink() or right.is_symlink() or not left.is_file()
+                    or not right.is_file() or left.stat().st_mode != right.stat().st_mode):
+                return None
+            if name == manifest:
+                continue
+            for spec, path in ((old, left), (new, right)):
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                if spec["shell_readers"].pop(name) != digest:
+                    return None
+                if name in spec["fixed_paths"] and spec["fixed_paths"].pop(name) != digest:
+                    return None
+        for spec in (old, new):
+            if spec.pop("independent_data") != spec.pop("readers"):
+                return None
+        if old != new:
+            return None
+        audit = compare["audited_commands"]
+        original = audit(start)
+        if original is None or (parent != start and audit(parent) != original) or audit(child) != original:
+            return None
+        linked = compare["project_test_inputs"]
+        if linked(parent) != linked(child):
+            return None
+        return ways
+    except (OSError, KeyError, TypeError, ValueError, AttributeError):
+        return None
+
+
+def check_workflow(root, checks, start, ways):
+    """Prove the prefix before a later edit can hide a failure."""
+    faults = checks["load"](str(start / "tools/faults.py"), "workflow_faults").FAULTS
+    affected = {key: fault for key, fault in faults.items() if fault[0] in ways}
+    with tempfile.TemporaryDirectory() as work:
+        for name in sorted(ways):
+            with checks["check_workers"]()["worker"]() as acquired:
+                require(acquired is not None, "No worker for the intermediate workflow")
+                problems = checks["try_way"](str(root), work, name)
+                require(not problems, f"Intermediate workflow failed in {name}: {problems}")
+    if affected:
+        require(not checks["prove"](str(root), affected, clean_ways=ways),
+                "Missed a broken intermediate workflow")
+
+
+def workflow_batches(batches, changes, scopes, linked):
+    """Fold a proven prefix into the next intact batch, never across a collision."""
+    result = []
+    for batch in reversed(batches):
+        if len(batch) == 1 and batch.start in scopes and result:
+            following = result[-1]
+            paths = set().union(*(changes[i][0] for i in following))
+            if (not any(linked[batch.start:following.stop+1])
+                    and paths.isdisjoint(changes[batch.start][0])
+                    and all(changes[i][3] for i in following)
+                    and all(path.startswith("templates/review/lib/") or path.endswith(".md")
+                            for path in paths) and SELFTEST not in paths):
+                result[-1] = range(batch.start, following.stop)
+                continue
+        result.append(batch)
+    return list(reversed(result))
+
+
 def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed_readers=()):
     """Use the base's own fixture reader. A shared file or unknown input stays separate."""
     separate = [range(i, i+1) for i in range(len(heads))]
@@ -1017,6 +1107,7 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed
     independent_docs = independent_modules
     command_tests = {}
     sections = {}
+    scopes = {}
     separate_remaining = False
     # Remember the last trusted parent. An isolated transition need not
     # disable batching forever when its changes have been fully undone.
@@ -1246,6 +1337,12 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed
                 else:
                     isolate = snapshot([parent], ignore_content=ignored) != snapshot(
                         [child], ignore_content=ignored)
+            if (isolate and not separate_remaining and index + 1 < len(heads)
+                    and not linked[index] and not linked[index+1]):
+                selected = workflow_scope(start, parent, child, paths, checks, compare)
+                if selected:
+                    scopes[index] = selected
+                    isolate = False
             if isolate or separate_remaining:
                 # The changed checker owns each subsequent report. Continue
                 # collecting modules here so the local checks below still run
@@ -1322,6 +1419,7 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed
             [(paths, set() if linked[i] or linked[i+1] else effects)
              for i, (paths, _, _, effects) in enumerate(changes)], checked_locally=local)
         batches = section_batches(batches, sections)
+        batches = workflow_batches(batches, changes, scopes, linked)
         earlier = set(inherited)
         for index, (files, modules, docs, effects) in enumerate(changes):
             root = Path(tmp, str(index))
@@ -1347,6 +1445,8 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed
             if needed:
                 check_modules(root, needed)
             tip = next((batch[-1] for batch in batches if index in batch[:-1]), None)
+            if index in scopes and tip is not None:
+                check_workflow(root, checks, start, scopes[index])
             if (docs or "project" in effects) and tip is not None:
                 previous = Path(tmp, str(index-1)) if index else start
                 check_references(previous, root, checks, start, audited, Path(tmp, str(tip)))
