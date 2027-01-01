@@ -6,6 +6,7 @@ LIB_DIR="$(cd "$(dirname "$0")/../templates/review/lib" && pwd)"
 SCRATCH="$(mktemp -d)"
 trap 'rm -rf "$SCRATCH"' EXIT
 cd "$SCRATCH"
+git init -q
 sed -n '/^write_body() {$/,/^}$/p' "$LIB_DIR/pr-post.sh" >render.sh
 . ./render.sh
 review_runs_on() { :; }
@@ -62,6 +63,15 @@ echo "$(sha256_stdin <"$file") $(qa_input | sha256_stdin)" >"$file.checked"
 assert_body "Merge-Checks:" 1
 grep -Fq 'Independent review accepted deferral of D1 because reader offline.' body
 grep -Fq 'Still due in T-002 when reader attached — scan card.' body
+cat >joint.json <<'JSON'
+{"tasks":{"T-001":{"checked":true,"head":"abc","tested":"abc","links":["#12"]}},
+"failures":[{"task":"T-001","head":"abc","test":"badge","critical":false,"reason":"supplied",
+"fix":"correct badge","followup":"#12"}],"followups":{"#12":{"open":true,"acceptance":["badge"]}}}
+JSON
+python3 "$LIB_DIR/batch_decisions.py" decide .git/joint-results joint.json >decision
+jq -e '.decisions["T-001"].action=="review"' decision
+assert_body 'Still due in T-002 when reader attached' 1
+grep -Fxq -- '- Follow-up: #12 badge' body
 read -r digest qa <"$file.checked"
 mv "$file.checked" saved
 CHECKED_KEY="$(basename "$file" .json)" CHECKED_DIGEST="$digest" CHECKED_QA="$qa" assert_body "Merge-Checks:" 1

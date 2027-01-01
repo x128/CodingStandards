@@ -445,12 +445,7 @@ post_statuses() {
        [ "$(jq -r '.merge_base // ""' "$run/meta.json")" != "$merge_base" ]; }; then
     run=""
   fi
-  checked="$(grep -lF -- "$fingerprint" .review/runs/*/meta.json 2>/dev/null \
-    | while IFS= read -r meta; do
-        jq -c --arg id "$TASK_ID" --arg work "$fingerprint" --arg base "$merge_base" \
-          --arg run "${meta%/meta.json}" 'select(.task == $id and .tree_fingerprint == $work
-            and .merge_base == $base) | {time: (.time // 0), run: $run}' "$meta" 2>/dev/null
-      done | jq -sr 'sort_by(.time) | last | .run // empty')"
+  checked="$(latest_checked_run "$TASK_ID" "$fingerprint" "$merge_base")"
 
   # A failed gate that does not block is no failure of the change.
   if [ -n "$checked" ] && [ -f "$checked/gates.json" ]; then
@@ -481,6 +476,13 @@ post_statuses() {
         "$(run_e2e_record "$checked")" \
         >/dev/null 2>&1; then
       reason="the paths the tests depend on have changed since — run the autotests again"
+    fi
+    local moved="" body=""
+    if [ -z "$reason" ] && [ -f "$checked/e2e-transfers.json" ] &&
+       [ -n "$run" ] && [ "$run" = "$checked" ] &&
+       [ -z "$(why_not run_e2e_passed "$checked" "$fingerprint")" ]; then
+      body="$(gh pr view "$PR_URL" --repo "$REPOSITORY" --json body --jq .body)" || return 1
+      moved="$(e2e_transfers "$checked" "$body" | jq -er 'join(", ")')" || moved=""
     fi
     for platform in $(platforms); do
       result="$(jq -r --arg platform "$platform" --arg stale "$reason" '
@@ -513,6 +515,12 @@ post_statuses() {
                  elif $kept then " — only documents have changed since"
                  elif .chosen == true then ", the area of this work"
                  else "" end) end end' "$(run_e2e_record "$checked")")" || return 1
+      if [ -n "$moved" ] && jq -e --arg p "$platform" '.results[$p].outcome=="red"' \
+          "$(run_e2e_record "$checked")" >/dev/null; then
+        post_status "$HEAD_COMMIT" "loop/transfer-$platform" success \
+          "Failed tests tracked in $moved" || return 1
+        continue
+      fi
       post_status "$HEAD_COMMIT" "loop/e2e-$platform" "${result%%$'\t'*}" "${result#*$'\t'}" \
         || return 1
     done
@@ -596,7 +604,16 @@ post_qa_status() {
 # ---------------------------------------------------------------------------
 
 write_body() {
-  local runs qa_records qa_asks later waiting times stale=false reviewed=false
+  local stale=false reviewed=false
+  local joint links runs qa_records qa_asks later waiting times run moves='[]'
+  joint="$(joint_result "$TASK_ID")" || return 1
+  links="$(joint_links "$joint")" || return 1
+  if [ -n "$PR_URL" ]; then
+    run="$(review_runs_on "$TASK_ID" "$PR_URL" | tail -1)"
+    if [ -n "$run" ] && e2e_transfers "$run" >/dev/null; then
+      moves="$(cat "$run/e2e-transfers.json")" || return 1
+    fi
+  fi
   runs="$( { if [ -n "$PR_URL" ]; then review_runs_on "$TASK_ID" "$PR_URL"
              else review_runs_of "$TASK_ID"; fi; } | while IFS= read -r run; do
       jq -c --arg run "$(basename "$run")" --arg result "$(run_result "$run")" \
@@ -625,6 +642,7 @@ write_body() {
   times="$(stage_times "$TASK_ID" "$(task_landed_at "$TASK_ID")")" || return 1
   times="$(times_table "$times")" || return 1
   if [ "$stale" = true ]; then
+    links='' moves='[]'
     qa_asks='[]' later='[]' waiting='[]'
     printf 'Task-Id: %s\n' "$TASK_ID" >"$SCRATCH/trailers" || return 1
     cp "$TASK_FILE" "$SCRATCH/criteria.json" || return 1
@@ -640,7 +658,8 @@ write_body() {
     fi
     task_for_review "$TASK_FILE" >"$SCRATCH/criteria.json" || return 1
   fi
-  jq -nr --slurpfile task "$SCRATCH/criteria.json" --argjson runs "$runs" --argjson qa "$qa_records" \
+  jq -nr --slurpfile task "$SCRATCH/criteria.json" --arg links "$links" --argjson moves "$moves" \
+         --argjson runs "$runs" --argjson qa "$qa_records" \
          --argjson asks "$qa_asks" --arg asked "$(turn_words user:what-should-be)" \
          --arg times "$times" --argjson stale "$stale" --argjson reviewed "$reviewed" \
          --argjson later "$later" --argjson waiting "$waiting" \
@@ -677,6 +696,8 @@ write_body() {
       "### Scope",
       ([$task.scope[]? | "`\(.)`"] | join(", ")),
       "",
+      (if $links!="" then $links else empty end),
+      ($moves[] | "- Follow-up: \(.followup) \(.platform) \(.test)"),
       "### Review runs",
       (if $runs == [] then "None yet."
        else "| Run | Head | Result | Verified | Accepted | Escalated | Rejected |",
