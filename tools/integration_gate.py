@@ -1156,9 +1156,10 @@ def mark_embedded(worker, plan, candidate):
 
 
 def ambiguous_tail(line):
-    # wc reads redirected data. Its byte-count option does not introduce
-    # shell code. Inspect the remaining operands and nested commands too.
-    return "[[" in line or " -c " in line.replace("$(wc -c <", "$(wc <")
+    # These count bytes or matching lines. Keep nested operands and any
+    # subsequent shell commands visible to the command-string check.
+    remaining = line.replace("$(wc -c <", "$(wc <").replace("$(grep -c . ", "$(grep . ")
+    return "[[" in line or " -c " in remaining
 
 
 def check_full_replay(original, program, trace, target, output):

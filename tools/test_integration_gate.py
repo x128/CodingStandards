@@ -24,6 +24,14 @@ class SourcedAssertions(unittest.TestCase):
                      'echo "$(wc -c <file)"; sh -c true', 'echo "$(wc -c <$(sh -c true))"'):
             self.assertTrue(gate.ambiguous_tail(line), line)
 
+    def test_counting_lines_retains_other_command_checks(self):
+        import integration_gate as gate
+        count = '$(grep -c . "$WORK/calls")'
+        self.assertFalse(gate.ambiguous_tail(f'if [ "{count}" -eq 2 ]; then'))
+        self.assertTrue(gate.ambiguous_tail(count + '; bash -c true'))
+        self.assertTrue(gate.ambiguous_tail('$(grep -c . "$(sh -c true)")'))
+        self.assertTrue(gate.ambiguous_tail('$(grep -c . file) && [[ -f file ]]'))
+
     def observe(self, library, argument="one", filename="shared.sh", padding=20):
         import integration_gate as gate
         with tempfile.TemporaryDirectory() as folder:
