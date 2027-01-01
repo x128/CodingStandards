@@ -721,14 +721,27 @@ def refreshed_readers(parent, child, audit, *, transition=False):
                 if path.is_symlink() or not path.is_file():
                     return False
                 source = path.read_bytes()
+                reviewed = dict(spec["fixed_paths"])
                 if spec["fixed_paths"].pop(name) != hashlib.sha256(source).hexdigest():
                     return False
                 tree = ast.parse(source)
-                rule, = [node for node in tree.body if isinstance(node, ast.FunctionDef)
-                         and node.name == "check_transition"]
-                rule.body = []
+                # Only discard bodies called on each member. If another
+                # consumer starts using a helper, keep its body in the
+                # comparison so its behaviour cannot cross this boundary.
+                for name in ("check_transition", "verify_runner", "verified_revision",
+                             "check_full_replay"):
+                    if name != "check_transition" and any(
+                            isinstance(node, ast.Name) and node.id == name
+                            for node in ast.walk(tree)):
+                        continue
+                    rule, = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+                             and node.name == name]
+                    rule.body = []
                 drivers.append(ast.dump(tree))
-            commands = audit(root)
+            # Use the original reader on both inventories. A refreshed
+            # fingerprint is accepted only if both policies, command sets
+            # and all code outside the transition rules match below.
+            commands = audit(root, reviewed=reviewed) if transition else audit(root)
             if commands is None:
                 return False
             policies.append((spec, commands))
@@ -809,6 +822,44 @@ def shared_data_reader(root, inputs):
         return True
 
 
+SELFTEST = "templates/review/lib/selftest.sh"
+
+
+def changed_sections(parent, child):
+    """Compare programs assembled by the base runner, not diff line numbers."""
+    try:
+        groups = group_runner([parent, child])
+        if groups is None:
+            return set()
+        programs = []
+        for root in (parent, child):
+            groups.ROOT = root
+            prefix, parts = groups.pieces()
+            jobs = groups.sections(parts)
+            programs.append(((prefix, parts["fixtures"], parts["finish"], tuple(jobs)), jobs))
+        (before, left), (after, right) = programs
+        if before == after:
+            return {key for key in left if left[key] != right[key]}
+    except (OSError, ValueError, KeyError, AttributeError):
+        pass
+    return set()
+
+
+def section_batches(batches, sections):
+    """Join only consecutive single-suite steps with disjoint worker programs."""
+    result = []
+    used = set()
+    for batch in batches:
+        changed = sections.get(batch.start) if len(batch) == 1 else None
+        if changed and used and used.isdisjoint(changed):
+            result[-1] = range(result[-1].start, batch.stop)
+            used.update(changed)
+        else:
+            result.append(batch)
+            used = set(changed or ())
+    return result
+
+
 def integration_ranges(base, heads, snapshots, start=None, inherited=()):
     """Use the base's own fixture reader. A shared file or unknown input stays separate."""
     separate = [range(i, i+1) for i in range(len(heads))]
@@ -838,6 +889,7 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=()):
     independent_modules = bool(audited) or ("audited_commands" in compare and inventory is not None)
     independent_docs = independent_modules
     command_tests = {}
+    sections = {}
     separate_remaining = False
     # Remember the last trusted parent. An isolated transition need not
     # disable batching forever when its changes have been fully undone.
@@ -1091,6 +1143,9 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=()):
                 cases = checks["cases_of"]
                 if any(checks["lost_cases"](cases(parent), cases(child))):
                     effects.clear()
+                elif (paths == {SELFTEST} and not linked[index] and not linked[index+1]
+                      and not inherited):
+                    sections[index] = changed_sections(parent, child)
             changes.append((paths, modules, docs, effects))
             base, parent = head, child
         # Documents outside the installed project have their own transition
@@ -1099,7 +1154,7 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=()):
         batches = compare["integration_batches"](
             [(paths, set() if linked[i] or linked[i+1] else effects)
              for i, (paths, _, _, effects) in enumerate(changes)], checked_locally=local)
-        batches = list(batches)
+        batches = section_batches(batches, sections)
         earlier = set(inherited)
         for index, (files, modules, docs, effects) in enumerate(changes):
             root = Path(tmp, str(index))
@@ -1383,12 +1438,17 @@ def command_checks(root, command, consumers=None, *, standalone=()):
                     and source.name not in LIBRARY_READS[path.name]):
                 continue
             literal = source.name.encode() in data
+            if (literal and relative == "templates/review/lib/autotests.sh"
+                    and reviewed.get(relative) == hashlib.sha256(data).hexdigest()):
+                from integration_gate import executable_lines
+                literal = source.name in executable_lines(data.decode())
             if not literal and path.suffix == ".py":
                 literal = source.name in literal_filenames(data)
             if (not literal and path.suffix == ".sh" and source.suffix in {".sh", ".py"}
                     and path != source and not path.match("test-*.sh")
                     and reviewed.get(relative) != hashlib.sha256(data).hexdigest()):
-                known = ((source.parent == tools and source.match("test_*.py")
+                known = ((source.parent == tools and (source.match("test_*.py")
+                                                       or source.match("test-*.sh"))
                           or source.relative_to(root).as_posix() in standalone)
                          and shell_readers.get(relative) == hashlib.sha256(data).hexdigest())
                 literal = shell_imports(data, source) or (not known and variable_shell_target(data))

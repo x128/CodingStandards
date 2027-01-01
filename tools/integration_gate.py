@@ -1142,6 +1142,12 @@ def mark_embedded(worker, plan, candidate):
     return marks, replacements
 
 
+def ambiguous_tail(line):
+    # wc reads redirected data. Its byte-count option does not introduce
+    # shell code. Inspect the remaining operands and nested commands too.
+    return "[[" in line or " -c " in line.replace("$(wc -c <", "$(wc <")
+
+
 def check_full_replay(original, program, trace, target, output):
     """Check individual observation sites after replay, never by label alone."""
     from difflib import SequenceMatcher
@@ -1171,7 +1177,7 @@ def check_full_replay(original, program, trace, target, output):
                 raise ValueError("unobserved changed assertion")
         # A shell command event cannot prove which inner operands ran.
         # Reject ambiguous tail effects even if the group happened to pass.
-        if any("[[" in line or " -c " in line for line in original[end:]
+        if any(ambiguous_tail(line) for line in original[end:]
                if not line.startswith("echo passed ")):
             raise ValueError("unverified conditional after setup")
 
@@ -1498,6 +1504,13 @@ def imported_names(source, *, audited=False):
     return names
 
 
+def executable_lines(source):
+    """Only for reviewed scripts. A diagnostic may mention another command."""
+    return "\n".join(line for line in source.split("\n")
+                     if not line.lstrip().startswith("#") and not re.fullmatch(
+                         r'\s*(?:\|\|\s*)?echo "(?!.*\$\()[^"\\`]*" >&2', line))
+
+
 def command_inputs(root, *, dependencies=None, reviewed=None):
     """Trace commands from the integration driver and the installed project.
 
@@ -1552,7 +1565,10 @@ def command_inputs(root, *, dependencies=None, reviewed=None):
         imports = imported_names(source, audited=audited) if key.endswith(".py") else set()
         # A permission entry describes a command the user may run. It does
         # not execute it. A changed generator loses this reviewed distinction.
-        permissions = audited and key == "templates/review/lib/permissions.py"
+        # A Python key like "batch" does not import a shell script. These
+        # exact readers use full filenames for shell commands.
+        literal_shell = audited and key in {
+            "templates/review/lib/permissions.py", "tools/integration_gate.py"}
         if key == "templates/review/project/settings.example.json":
             settings = json.loads(source)
             # Hooks can execute commands. Only the permission patterns are inert.
@@ -1561,14 +1577,15 @@ def command_inputs(root, *, dependencies=None, reviewed=None):
                 source = json.dumps(settings)
         # Settings comments and the reviewed shell library's explanatory
         # lines are not command reads. Keep every line in the fingerprint.
-        if key == "templates/review/project/land.conf" or (
-                audited and key == "templates/review/lib/common.sh"):
+        if key == "templates/review/project/land.conf":
             source = "\n".join(line for line in source.split("\n") if not line.lstrip().startswith("#"))
+        if audited and key in {"templates/review/lib/common.sh", "templates/review/lib/autotests.sh"}:
+            source = executable_lines(source)
         for name, child in names.items():
             if child in active:
                 continue
             imported = imports is None or (Path(name).stem in imports and not (
-                permissions and name.endswith(".sh")))
+                literal_shell and name.endswith(".sh")))
             if imported or name in source or (name.endswith(".py") and
                                   re.search(r"\b(?:from|import)\s+" + re.escape(name[:-3]) + r"\b", source)):
                 active.add(child)
@@ -1677,14 +1694,14 @@ def scenario_signature(root, commands, *, reviewed=None):
     return digest.hexdigest()
 
 
-def audited_commands(root):
+def audited_commands(root, *, reviewed=None):
     """An old audit cannot authorize a different workflow, even for an indirect read."""
     try:
         manifest = root / "tools/project-inputs.json"
         if not manifest.is_file() or manifest.is_symlink():
             return None
         spec = json.loads(manifest.read_text())
-        commands = (set(spec["standalone"]) if "standalone" in spec else command_inputs(root))
+        commands = (set(spec["standalone"]) if "standalone" in spec else command_inputs(root, reviewed=reviewed))
         signature = scenario_signature(root, commands)
         if signature and signature == spec["readers"]:
             return commands

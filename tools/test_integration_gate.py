@@ -11,6 +11,13 @@ import unittest
 
 
 class SourcedAssertions(unittest.TestCase):
+    def test_byte_count_is_not_a_command_string(self):
+        import integration_gate as gate
+        self.assertFalse(gate.ambiguous_tail('echo "size $(wc -c <"$file") bytes"'))
+        for line in ('sh -c "$script"', 'python3 -c "print(0)"', '[[ -f file ]]',
+                     'echo "$(wc -c <file)"; sh -c true', 'echo "$(wc -c <$(sh -c true))"'):
+            self.assertTrue(gate.ambiguous_tail(line), line)
+
     def observe(self, library, argument="one", filename="shared.sh", padding=20):
         import integration_gate as gate
         with tempfile.TemporaryDirectory() as folder:
@@ -800,6 +807,41 @@ else:
         self.assertTrue(gate.same_project_readers(self.repo, tip, key))
         test.rename(tip / "tools/added.sh")
         self.assertFalse(gate.same_project_readers(self.repo, tip, key))
+
+    def test_distinct_selftest_parts_share_only_until_a_collision(self):
+        import stack
+        from unittest.mock import patch
+        self.integration_heads(2)
+        script = self.repo / "templates/review/lib/selftest.sh"
+        source = Path(__file__).resolve().parents[1]
+        shutil.copy2(source / "tools/scripts-key.sh", self.repo / "tools/scripts-key.sh")
+        body = "#!/bin/bash\nexit 0\n\n# suite: fixtures\ntrue\n# suite: review\n"
+        for n in range(9):
+            body += f'# part: p{n}\ncheck "label{n}" 0 "ok" 0 result\n'
+        for name in ("publish", "setup", "update", "tools", "finish"):
+            body += f"# suite: {name}\ntrue\n"
+        script.write_text(body)
+        self.commit("separate programs")
+        base = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-qb", "parts")
+        heads, reports = [], []
+        for index, n in enumerate([*range(9), 2]):
+            label = f"revision-{index}"
+            body = body.replace(f'check "label{n}"', f'# {label}\ncheck "label{n}"')
+            script.write_text(body)
+            self.commit("document check")
+            heads.append(self.git("rev-parse", "HEAD"))
+            report = self.result.with_name(label)
+            report.write_text(f"Document assertion {label}")
+            reports.append(report)
+        script.write_text(body.replace("# suite: fixtures\n", "# suite: fixtures\n# shared change\n"))
+        self.commit("shared setup")
+        heads.append(self.git("rev-parse", "HEAD"))
+        reports.append(self.result)
+        self.git("checkout", "-q", "--detach", base)
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
+            ranges = stack.integration_ranges(base, heads, reports)
+        self.assertEqual(ranges, [range(9), range(9, 10), range(10, 11)])
 
     def test_workflow_and_selftest_cannot_mask_one_another(self):
         import integration_gate as gate
@@ -1729,6 +1771,12 @@ else:
                              [range(1), range(1, 3)])
 
     def test_audited_transition_rule_checks_every_report_before_sharing(self):
+        self.assert_transition_boundary(False)
+
+    def test_runner_rule_change_preserves_independent_suffix_and_checks_middle_step(self):
+        self.assert_transition_boundary(True)
+
+    def assert_transition_boundary(self, runner):
         import integration_gate as gate
         import stack
         from unittest.mock import patch
@@ -1737,12 +1785,17 @@ else:
         self.git("checkout", "-qb", "reports")
         driver = self.repo / "tools/integration_gate.py"
         marker = '    """Check one member against its immediate parent and its own report."""'
-        driver.write_text(driver.read_text().replace(marker, marker + '\n'
-                          '    if result == "missing": diagnostics.append("missing evidence")'))
+        extra = '    if result == "missing": diagnostics.append("missing evidence")'
+        if runner:
+            marker = '    """Compare both launchers on the same candidate shell source."""'
+            extra = ('    if os.getenv("CHECK_MIDDLE") == Path(candidate).name:\n'
+                     '        raise ValueError("missing evidence")')
+        driver.write_text(driver.read_text().replace(marker, marker + '\n' + extra))
         manifest = self.repo / "tools/project-inputs.json"
         spec = json.loads(manifest.read_text())
         spec["fixed_paths"]["tools/integration_gate.py"] = hashlib.sha256(driver.read_bytes()).hexdigest()
-        signature = gate.scenario_signature(self.repo, gate.command_inputs(self.repo))
+        commands = gate.command_inputs(self.repo, reviewed=spec["fixed_paths"])
+        signature = gate.scenario_signature(self.repo, commands)
         spec.update(readers=signature, independent_data=signature)
         manifest.write_text(json.dumps(spec))
         self.commit("check each report")
@@ -1757,6 +1810,8 @@ else:
             reports = [self.result] * len(heads)
             self.assertEqual(stack.integration_ranges(base, heads, reports),
                              [range(1), range(1, 7)])
+            if runner:
+                os.environ["CHECK_MIDDLE"] = "0"
             reports[1] = missing
             with self.assertRaisesRegex(SystemExit, "missing evidence"):
                 stack.integration_ranges(base, heads[:3], reports[:3])
@@ -2275,7 +2330,7 @@ def check_transition(parent, child, report, problems, *args):
         from unittest.mock import patch
         self.integration_heads(2)
         lib = self.repo / "templates/review/lib"
-        commands = [lib / name for name in ("setup-check.sh", "device.sh")]
+        commands = [lib / name for name in ("setup-check.sh", "device.sh", "batch.sh", "times.sh")]
         header = '#!/bin/bash\n. "$LIB_DIR/common.sh"\nnames_next_step\n'
         issue = lib / "standards-issue.sh"
         issue.write_text(header + issue.read_text())
@@ -2297,7 +2352,7 @@ def check_transition(parent, child, report, problems, *args):
             heads.append(self.git("rev-parse", "HEAD"))
         self.git("checkout", "-q", "--detach", base)
         with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
-            self.assertEqual(stack.integration_ranges(base, heads, [self.result]*2), [range(2)])
+            self.assertEqual(stack.integration_ranges(base, heads, [self.result]*4), [range(4)])
 
     def test_shell_command_dependencies_are_seen_in_either_order(self):
         import stack
@@ -3648,6 +3703,22 @@ if __name__ == "__main__":
 
 
 class CommandInputs(unittest.TestCase):
+    def test_diagnostics_and_real_command_reads_are_distinct(self):
+        import integration_gate as gate
+        import stack
+        root = Path(__file__).resolve().parents[1]
+        commands = gate.audited_commands(root)
+        lib = Path("templates/review/lib")
+        timing, batch = (str(lib / name) for name in ("times.sh", "batch.sh"))
+        self.assertTrue({timing, batch} <= commands)
+        readers = set()
+        tests = set(stack.command_checks(root, root / timing, readers, standalone=commands))
+        self.assertIn("tools/test-flaky-owner.sh", tests)
+        self.assertNotIn(batch, readers)
+        self.assertNotIn(str(lib / "autotests.sh"), readers)
+        for line in ('echo "$(bash target.sh)" >&2', 'echo "`target.sh`" >&2', 'bash target.sh'):
+            self.assertIn("target.sh", gate.executable_lines(line))
+
     def test_permissions_are_not_hooks_or_dynamic_loaders(self):
         import integration_gate as gate
         source = Path(__file__).resolve().parents[1]
