@@ -1812,7 +1812,7 @@ esac
                 stack.integration_ranges(base, heads, [self.result]*3)
             self.assertIn("test_send", failure.exception.cmd)
 
-    def scoped_workflows(self, *, change_scope=False, repeat=False, stale=False, broken=False):
+    def scoped_workflows(self, *, prior=False, caller=False, change_scope=False, repeat=False, stale=False, broken=False):
         import hashlib
         import integration_gate as gate
         self.integration_heads(2)
@@ -1844,7 +1844,16 @@ if __name__ != "__main__":
             spec.update(readers=signature, independent_data=signature)
 
         refresh()
-        spec["workflow_scenarios"] = dict(readers=spec["readers"], commands={script: ["stops: joint failures"]})
+        spec["workflow_scenarios"] = {
+            script: dict(callers=gate.scenario_signature(self.repo, {script}), ways=["stops: joint failures"])}
+        if prior or caller:
+            manifest.write_text(json.dumps(spec))
+            self.commit("first reviewed inventory")
+            key = "templates/review/lib/publish.sh" if caller else script
+            with (self.repo / key).open("a") as out:
+                out.write("# previous stack landed\n")
+            spec["shell_readers"][key] = hashlib.sha256((self.repo / key).read_bytes()).hexdigest()
+            refresh()
         manifest.write_text(json.dumps(spec))
         self.commit("audit the scenario that exercises routing")
         self.git("checkout", "-qb", "routing")
@@ -1853,7 +1862,7 @@ if __name__ != "__main__":
         if not stale:
             refresh()
         if change_scope:
-            spec["workflow_scenarios"]["commands"][script] = ["the base moves"]
+            spec["workflow_scenarios"][script]["ways"] = ["the base moves"]
         manifest.write_text(json.dumps(spec))
         self.commit("change routing")
         heads = [self.git("rev-parse", "HEAD")]
@@ -1873,6 +1882,16 @@ if __name__ != "__main__":
         # Changing the installed project changes the fixture for every
         # fault. Compare both trees once, just as a single combined PR does.
         self.assert_jobs(1, compare_all=True)
+
+    def test_later_stack_keeps_scope_after_command_refresh(self):
+        heads = self.scoped_workflows(prior=True)
+        self.land_chain(True, heads)
+        rows = self.log.read_text().splitlines()
+        self.assertEqual(rows.count("intermediate stops: joint failures"), 1)
+        self.assert_jobs(1, compare_all=True)
+
+    def test_later_stack_rechecks_scope_after_caller_change(self):
+        self.assert_scoped_steps_separate(caller=True)
 
     def test_intermediate_faults_follow_their_scenarios(self):
         import stack

@@ -998,11 +998,14 @@ def workflow_scope(start, parent, child, paths, checks, compare):
     try:
         baseline = json.loads((start / manifest).read_text())
         scope = baseline["workflow_scenarios"]
-        if scope["readers"] != baseline["readers"]:
-            return None
         ways = set()
         for name in commands:
-            selected = scope["commands"][name]
+            # The command itself is verified below against both inventories.
+            # Only changes to potential callers invalidate its scenario map.
+            callers = compare["scenario_signature"](start, {name})
+            if not callers or scope[name]["callers"] != callers:
+                return None
+            selected = scope[name]["ways"]
             if not isinstance(selected, list) or not selected:
                 return None
             ways.update(selected)
