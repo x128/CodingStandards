@@ -1,8 +1,9 @@
 ---
 name: next
 description: >-
-  Deliver the next or named task through review, repair, merge and batch regression. Use for
-  "next task", "do T-014", "continue" or full-cycle work. Set up first with --init if needed.
+  Take the next task, or the one the user names by its number or in words, through the task loop —
+  work, review, focused repairs, landing and regression on the merged batch. Set up with --init.
+  Use for "next task", "do T-014", "continue" or full-cycle work. Set up first where needed.
 argument-hint: "[T-014 | what to do first]"
 hooks:
   UserPromptSubmit:
@@ -18,10 +19,10 @@ hooks:
 # Next Skill
 
 One task per agent. Build, run fast tests, test new behaviour end to end and review once. Retest
-each review fix alone. Merge ready tasks separately. Run full regression and `/qa` together once
-after the last merge, even for one task. File defects. Route standards faults to `/reflect` while
-work continues. Change standards or delegate changes only on request. On resumption route pending
-`CodingStandards/create-issue --resume` reports to `/reflect`.
+only the fix. Merge ready tasks separately. After the last merge run full regression and `/qa`
+together once, even for one task. File defects. Send standards faults and pending reports from
+`CodingStandards/create-issue --resume` to `/reflect` and keep working. Change standards or delegate
+changes only on request.
 
 ## Instructions
 

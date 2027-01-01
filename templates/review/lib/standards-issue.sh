@@ -31,10 +31,15 @@ stop() {
 "cannot be now, the report gives the text of the issue, and the work goes on}"
 }
 
-repository="$(git config --get standards.issues)" || \
+if ! repository="$(git config --get standards.issues)" || [ -z "$repository" ]; then
+  if [ "${1:-}" = --close ]; then
+    stop "no repository is set for the issues about the standards" loop \
+      "keep the result and retry --close after verifying the original standards.issues setting"
+  fi
   stop "no repository is set for the issues about the standards" loop \
     "keep the draft private. Check the trusted standards.issues setting. Never guess a target. "\
 "Use create-issue --resume here when access returns and continue other work"
+fi
 if [ -n "${STACK_ISSUES:-}" ] && [ "$repository" != "$STACK_ISSUES" ]; then
   stop "the issue repository changed during the stack merge"
 fi

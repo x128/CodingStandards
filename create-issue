@@ -160,6 +160,18 @@ def deliver(path, draft, retry, locks, markers):
     return True
 
 
+def pending_steps(path, draft):
+    print("Local only. Losing this checkout loses the draft. Resume here before disposal.")
+    if not draft.get("repo"):
+        print("Not filed. Missing standards.issues. Verify the private destination before retrying.")
+    if "number" in draft:
+        print("Agent: reread with --view", draft["number"], "before --retry", path.stem)
+    else:
+        print("Agent: check --list and --view NUMBER for the same cause.")
+        print("For a match combine both reports with --to NUMBER combined.md --from", path.stem)
+        print("Otherwise use --retry", path.stem)
+
+
 def main(args):
     os.umask(0o077)
     if args == ["--list"]:
@@ -219,6 +231,7 @@ def main(args):
                     raise ValueError("existing report needs reconciliation: use --resume")
                 else:
                     print("Saved locally. Not filed. Draft", path.stem)
+                    pending_steps(path, draft)
                 continue
             if transfer or revise:
                 merging = revise and "conflict" in draft
@@ -254,9 +267,7 @@ def main(args):
                 continue
             if args == ["--resume"] and not draft.get("sending"):
                 print("Unsent:", path)
-                if "number" not in draft:
-                    print("When updating an existing issue, append --from", path.stem)
-                print("Agent: check for an existing issue before --retry", path.stem)
+                pending_steps(path, draft)
                 failed += 1
                 continue
             try:
