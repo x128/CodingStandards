@@ -1302,9 +1302,13 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
         trials.insert(1, (change, "original on candidate"))
     if contrasts:
         trials.append((here, "candidate on original"))
-    for root, version in trials:
+    candidates_run = set()
+    for root, trial in trials:
         groups.ROOT = Path(root).resolve()
         for group, names in revised.items():
+            version = trial
+            if version == "candidate" and group in candidates_run:
+                continue
             if group in embedded and version == "original on candidate":
                 continue
             if group in fresh and version != "candidate":
@@ -1346,7 +1350,11 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
                         if version == "original":
                             original_inputs[group] = key
                         elif key and not failures and group in observed and original_inputs.get(group) == key:
-                            continue
+                            # No command has run in this candidate copy. Restore its
+                            # own program and use this grant for its required run.
+                            groups.write_program(worker, new, current[group])
+                            version = "candidate"
+                            candidates_run.add(group)
                     program = record_assertions(worker / "run-group")
                     sites = target / "sites"
                     sites.touch(mode=0o600)
