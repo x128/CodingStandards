@@ -1822,12 +1822,28 @@ def integration_batches(changes, checked_locally=()):
     suite = "templates/review/lib/selftest.sh"
     pending = None
     programs, readers = set(), set()
-    for batch in project_batches(changes, checked_locally):
-        local = checked_locally[batch.start] if checked_locally else ()
+    def replayed(index):
+        files, effects = changes[index]
+        if (files == {suite} and checked_locally and suite in checked_locally[index]
+                and effects and not effects.intersection({"project", "integration data", "unaudited reader"})):
+            return {key for key in effects if key.startswith("worker:")}
+        return set()
+
+    def candidates():
+        for group in project_batches(changes, checked_locally):
+            # Disjoint readers may already have grouped several workers.
+            # Apply the same collision checks at every worker boundary,
+            # without splitting a group that also contains project edits.
+            if len(group) > 1 and all(replayed(i) for i in group):
+                for i in group:
+                    yield range(i, i + 1)
+            else:
+                yield group
+
+    for batch in candidates():
         files, effects = changes[batch.start]
-        jobs = {key for key in (effects or ()) if key.startswith("worker:")}
-        prefix = (len(batch) == 1 and files == {suite} and suite in local and jobs
-                  and not effects.intersection({"project", "integration data", "unaudited reader"}))
+        jobs = replayed(batch.start) if len(batch) == 1 else set()
+        prefix = bool(jobs)
         if pending is not None:
             # Never cross a checker edit, a missing proof, a replacement
             # of an earlier reader or a second edit to the same worker.

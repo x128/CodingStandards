@@ -83,10 +83,10 @@
     "standstill.sh": [],
     "predecessor.py": []
   },
-  "readers": "3a21ae60b5fc332d907f51406a68c65fa5370bbc94597dd6e953cc1be7e5ffb2",
+  "readers": "253cb15ad694cede69a99b43b5c4795f822d68621ea27776f88539275af3d368",
   "fixed_paths": {
     "tools/test_issue_recovery.py": "8c5e0f899e324b2d5601011e3f6bcb374239150523e038c2bd6ef4d3e90ee3dc",
-    "tools/test_command_inputs.py": "9532c153970cb8f0a82dbe35f785abb2c4a45b811ea7a82df1499ce6c1373c74",
+    "tools/test_command_inputs.py": "33bbb70b370542b283fc972fc375bc96d672043e4f5c1d83275465848bf2c20d",
     "templates/review/lib/task-run.sh": "11a842c74ebce37c97724e6850327dfc63bf2e603e32e4dff95c1aad06b6a3b5",
     "templates/review/lib/as-asked.py": "e86d72e1992ae6d03af428d833c5ffbfad72e1fa63ef01c396a0bc53545e3495",
     "templates/review/lib/codex_eval.py": "9d0528f2496ae8ddaf4f8093c87ce2cfdb042c246b8d18bf60201833603ab896",
@@ -106,7 +106,7 @@
     "tools/check_reach.py": "d63d5c76535b41862e33d8e5506dda092be3f0ad9567b211d2c85526d2153f15",
     "tools/check_workers.py": "9f7aaf3d94db44f6fadc6e7df0368defdd2d96c665af5401fa58a82da645280f",
     "tools/faults.py": "66e627cc2ade49a58d32565acacf4d3bbcce341ff7d8912fae432bcdd1ad2bb9",
-    "tools/integration_gate.py": "f7cad3d4db874cd9a5ff5dd99329b2a080022cefc54467f35023c15068d08194",
+    "tools/integration_gate.py": "0ccd0c66ef62492a6798082e30f47def1588186f3aaa2df04c9881160ceacaf5",
     "tools/mdwrap.py": "cdb2713f587b85ab19a0a0023e13224abe8545d44a5d9bbb84e63cd13d20a3b0",
     "tools/observe_checks.py": "18720c54f1137d6852dcfc6d9aa9982ddc8b88a7c59b10bf462a6971ab9d8330",
     "tools/preflight.py": "143f6cad8cb96fbd8433aee5c60e781d935e19cf0cc3324143034530f40b4804",
@@ -135,7 +135,7 @@
     "templates/review/lib/autotests.sh": "9e19a0ac2830da5df60cdf449ee9cd4e147d07eed94a6ce174f8b241cbcebb54",
     "templates/review/lib/batch_decisions.py": "f1c91ee7a0d4f6e34009f131ceaf87685ff8143715b355ce2a1f0380bd60aaba"
   },
-  "independent_data": "3a21ae60b5fc332d907f51406a68c65fa5370bbc94597dd6e953cc1be7e5ffb2",
+  "independent_data": "253cb15ad694cede69a99b43b5c4795f822d68621ea27776f88539275af3d368",
   "shell_readers": {
     "tools/acts.sh": "4955baf79c0cf9b1aa0e00dbb916174809763afde1a907f9b21af8f61baa28bc",
     "tools/promised.sh": "d31ddda4a9e3e238f8b877474ccd2bb4ef32d3087a5d6753dae562b7e65c338e",
