@@ -14,13 +14,14 @@
     "standstill.sh": [],
     "predecessor.py": []
   },
-  "readers": "8e83d1569010ab409291bb37447650900d8b38928e2a0d2c37c125bc63c3938c",
+  "readers": "1ca0f70c5a48c6e92cea32fbb5442baa3d6acc9f721551975578d5e13fbbaeb1",
   "fixed_paths": {
+    "tools/test_issue_recovery.py": "8c5e0f899e324b2d5601011e3f6bcb374239150523e038c2bd6ef4d3e90ee3dc",
     "tools/test_command_inputs.py": "03aaea6a2a6ec968d616d579b581e7c94612e802937120ae82b517a892bb75fb",
     "templates/review/lib/task-run.sh": "11a842c74ebce37c97724e6850327dfc63bf2e603e32e4dff95c1aad06b6a3b5",
     "templates/review/lib/as-asked.py": "e86d72e1992ae6d03af428d833c5ffbfad72e1fa63ef01c396a0bc53545e3495",
     "templates/review/lib/codex_eval.py": "9d0528f2496ae8ddaf4f8093c87ce2cfdb042c246b8d18bf60201833603ab896",
-    "templates/review/lib/common.sh": "b1e67c10dd354e30e0b2d22489dd9d588ad98af2b35fffd047df0448732fe926",
+    "templates/review/lib/common.sh": "cb0dae796fa3a5958ddea2cfc9d2c15a9144a12167c24b8e11521d3a083ca5a6",
     "templates/review/lib/device.sh": "198ca470000cc49379dc562766635c4bad4e2efede92cba1ea1028b1b287d055",
     "templates/review/lib/overfit.py": "0c65e7dcfbd0c7b61bc1bb323cc163721218a0cb0c013e46af99301e3e840630",
     "templates/review/lib/permissions.py": "af87d415ef4ee6f3986c593d042d53d919e58de528289fc45fbc767186a27cb6",
@@ -63,7 +64,7 @@
     "tools/whole-way.py": "51dda88d55f621bb09e74ad9957a0f529ace3f08bbf681b62c04454831f5bfb0",
     "templates/review/lib/autotests.sh": "9e19a0ac2830da5df60cdf449ee9cd4e147d07eed94a6ce174f8b241cbcebb54"
   },
-  "independent_data": "8e83d1569010ab409291bb37447650900d8b38928e2a0d2c37c125bc63c3938c",
+  "independent_data": "1ca0f70c5a48c6e92cea32fbb5442baa3d6acc9f721551975578d5e13fbbaeb1",
   "shell_readers": {
     "tools/acts.sh": "4955baf79c0cf9b1aa0e00dbb916174809763afde1a907f9b21af8f61baa28bc",
     "tools/promised.sh": "d31ddda4a9e3e238f8b877474ccd2bb4ef32d3087a5d6753dae562b7e65c338e",
@@ -77,7 +78,7 @@
     "templates/review/lib/pr-post.sh": "91797770b488573ca8d380797abe12a392b7a72cc30f76c18c9ff15a32c30b11",
     "templates/review/lib/publish.sh": "3973e0c31f25265edb89ccc5571bf5418556b1eb655347d8bcd1c4950cc68f37",
     "templates/review/lib/review.sh": "d28a52941160b3aaba55906b038fc18414945a6306dc1bdcb391549b37b2924c",
-    "templates/review/lib/standards-issue.sh": "d82b86625ccc2a48c0ddb61355867d1415ca8e6390bc590cb37abcf2d4c9083d",
+    "templates/review/lib/standards-issue.sh": "3c06b273e981463cd8efa08fdad79c7063d1077f6d4fb9b8ce7f94a649d6ad47",
     "templates/review/lib/stop.sh": "a7aac93766ba69eb5712693c245c0b2874e4db1d250678ce5538413890a3bc35",
     "templates/review/lib/task-run.sh": "11a842c74ebce37c97724e6850327dfc63bf2e603e32e4dff95c1aad06b6a3b5",
     "templates/review/lib/times.sh": "84934c4dae3b118b5739c31e787a7bc83c539e87c6740321581ef8818acece3e",
