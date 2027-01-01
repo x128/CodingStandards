@@ -1817,7 +1817,7 @@ def integration_batches(changes, checked_locally=()):
     for batch in project_batches(changes, checked_locally):
         local = checked_locally[batch.start] if checked_locally else ()
         files, effects = changes[batch.start]
-        jobs = {key for key in effects if key.startswith("worker:")}
+        jobs = {key for key in (effects or ()) if key.startswith("worker:")}
         prefix = (len(batch) == 1 and files == {suite} and suite in local and jobs
                   and not effects.intersection({"project", "integration data", "unaudited reader"}))
         if pending is not None:
@@ -1859,6 +1859,7 @@ def project_batches(changes, checked_locally):
     start = 0
     for index, (files, behaviours) in enumerate(changes):
         local = checked_locally[index] if checked_locally else ()
+        behaviours = behaviours or set()
         uncertain = {"unaudited reader", "integration data"}.intersection(behaviours)
         alone = (not files or not behaviours or uncertain or any(p.startswith("tools/") and p not in local
                  and not Path(p).name.startswith(("test_", "test-")) for p in files))
@@ -1904,9 +1905,10 @@ def project_batches(changes, checked_locally):
 
 
 def check_transition(here, change, result, diagnostics, USER_ASKS, asks_of_user, cases_of,
-                     lost_cases, says_why, load=None, check_workers=None):
-    """Check one member against its immediate parent and its own report."""
+                     lost_cases, says_why, load=None, check_workers=None, *, include_replay=False):
+    """Distinguish a missing replay from a failed attempt to read the inventory."""
     inventory_unknown = False
+    missing_replay = False
     try:
         verify_runner(here, change)
         before, after = cases_of(here), cases_of(change)
@@ -1923,6 +1925,7 @@ def check_transition(here, change, result, diagnostics, USER_ASKS, asks_of_user,
                 silent = []
         if "multiline shell source" in silent:
             inventory_unknown = True
+            missing_replay = True
         if silent:
             diagnostics.append("restore missing self-test checks or explain a verified revision "
                                "(<case> — <why> for a rename, revise <group> — <why> for replay): "
@@ -1936,7 +1939,7 @@ def check_transition(here, change, result, diagnostics, USER_ASKS, asks_of_user,
     if asks > USER_ASKS:
         diagnostics.append(f"the scripts turn to the user in {asks} places, and may in {USER_ASKS}: a "
                        "new stop is the loop's own, and says what the loop does next")
-    return inventory_unknown
+    return (inventory_unknown, missing_replay) if include_replay else inventory_unknown
 
 
 def isolated_runner(root):
@@ -2002,8 +2005,13 @@ def run_gate(change, result, progress, fault_cache, full, history, failures, dia
         shell_inputs, snapshot_key, trusted_probe_tools, try_all, verified_faults,
 ):
     here = os.path.dirname(HERE)
-    inventory_unknown = check_transition(here, change, result, diagnostics, USER_ASKS,
-                                          asks_of_user, cases_of, lost_cases, says_why, load, check_workers)
+    inventory_unknown, missing_replay = check_transition(
+        here, change, result, diagnostics, USER_ASKS, asks_of_user, cases_of,
+        lost_cases, says_why, load, check_workers, include_replay=True)
+    # A rejected test inventory cannot earn a receipt. Keep independent
+    # scenario diagnostics available through the explicit full run.
+    if missing_replay and diagnostics and not full:
+        return diagnostics + against
     if inventory_unknown:
         progress = fault_cache = None
     # Only the explanation above depends on the report. The outer decision

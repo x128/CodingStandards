@@ -314,7 +314,9 @@ class StackIntegration(unittest.TestCase):
             self.assertFalse(problems(before, tip, ""))
             self.assertTrue(problems(before, middle, ""))
             self.assertFalse(problems(middle, tip, "original — superseded by another case"))
-            self.assertFalse(problems(before, middle, "original — superseded by another case"))
+            self.assertTrue(problems(before, middle, "original — superseded by another case"))
+            renamed = fixture("renamed", text.replace("original", "replacement"))
+            self.assertFalse(problems(before, renamed, "original — renamed for clarity"))
 
 
 class SiblingResults(unittest.TestCase):
@@ -1949,6 +1951,23 @@ if __name__ == "__main__": main()
         self.assertIn("no snapshot", failures[0])
         self.assertEqual(seen, [(None, None, None), ("base faults", None, None),
                                 ("candidate faults", None, None)])
+
+    def test_unverified_coverage_stops_before_project_work(self):
+        from unittest.mock import Mock
+        gate = ways["gate"]
+        root = str(CHECK.parents[1])
+        run = Mock(side_effect=RuntimeError("project scenarios requested"))
+        with tempfile.TemporaryDirectory() as work, patch.dict(
+                gate.__globals__, try_all=run, lost_cases=lambda *_: ["multiline shell source"],
+                prove=lambda *_: self.fail("no probes for a rejected change")):
+            reasons = gate(root, progress=work, fault_cache=work)
+            self.assertTrue(any("multiline shell source" in reason for reason in reasons))
+            run.assert_not_called()
+            self.assertEqual(list(Path(work).iterdir()), [])
+            # An explicit full diagnostic must still collect independent failures.
+            with self.assertRaisesRegex(RuntimeError, "project scenarios requested"):
+                gate(root, full=True)
+            run.assert_called_once()
 
     def test_gate_reports_diagnostics_when_a_worker_raises(self):
         import io
