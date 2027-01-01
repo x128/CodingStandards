@@ -915,6 +915,12 @@ ASKED_TASK="$TASK_AT_REVIEW"
 ASKED_KEY="$( { echo criteria-v4 "$QA_AT_REVIEW"; printf '%s\n' "$FINGERPRINT" "$MERGE_BASE"; cat "$LIB_DIR/as-asked.py" "${WHAT_WAS_ASKED[@]}"; } \
   | sha256_stdin)"
 ASKED_PASSED=".review/runs/as-asked/$ASKED_KEY"
+# An unavailable prerequisite can become available without a code or task edit.
+# Review that decision again and withdraw any stale approval before the attempt.
+if jq -e 'any(.exit_criteria[]?; has("deferred"))' "$REVIEW_INPUT/task" >/dev/null; then
+  PREVIOUS_CHECKS="$(checks_snapshot)" || fail "cannot identify the previous review"
+  rm -f "$PREVIOUS_CHECKS.checked" "$ASKED_PASSED" || fail "cannot invalidate old review"
+fi
 if [ ! -f "$ASKED_PASSED" ]; then
   # Repair records contain mandatory review instructions. Keep them in scope.
   if [ "$REPAIRED" = yes ]; then

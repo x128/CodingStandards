@@ -8,6 +8,28 @@ trap 'rm -rf "$SCRATCH"' EXIT
 cd "$SCRATCH"
 git init -q
 (
+  REVIEW_INPUT=. ASKED_PASSED=approval
+  checks_snapshot() { echo snapshot; }
+  sed -n '/^# An unavailable prerequisite/,/^fi$/p' "$LIB_DIR/publish.sh" >expiry.sh
+  touch approval snapshot.checked
+  echo '{"exit_criteria":[{"text":"Scan","verified_by":"scan.log"}]}' >task
+  . ./expiry.sh
+  test -f approval && test -f snapshot.checked || exit 1
+  echo '{"exit_criteria":[{"text":"Scan","deferred":{"reason":"offline"}}]}' >task
+  . ./expiry.sh
+  test ! -e approval && test ! -e snapshot.checked || exit 1
+)
+(
+  REVIEW_DIR=. TASK_FILE=task.json
+  sed -n '/^LANDING=/,/^PR_URL=/p' "$LIB_DIR/task-run.sh" >first-step.sh
+  for level in on pr merge; do
+    echo "LANDING=$level" >land.conf
+    echo '{"id":"T-001","exit_criteria":[{"text":"Scan card"}]}' >task.json
+    . ./first-step.sh 2>warning
+    grep -Fq 'Scan card' warning
+  done
+)
+(
   task_for_review() { cat "$1"; }
   task_landed_at() { echo 0; }
   refuse() { echo "$2" >&2; exit 7; }
