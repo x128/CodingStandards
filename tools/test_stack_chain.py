@@ -138,6 +138,9 @@ class Inventory(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work, ExitStack() as context:
             context.enter_context(patch.dict(os.environ, SELFTEST_COPY=str(groups.ROOT),
                                              SELFTEST_PASS="", SELFTEST_STACK=""))
+            workers = Path(work, "tools/check_workers.py")
+            workers.parent.mkdir()
+            workers.write_bytes((groups.ROOT / "tools/check_workers.py").read_bytes())
             context.enter_context(patch.object(groups, "ROOT", Path(work)))
             os.environ["SELFTEST_COPY"] = work
             context.enter_context(patch.object(sys, "argv", ["test", work]))
@@ -147,13 +150,27 @@ class Inventory(unittest.TestCase):
             context.enter_context(patch.object(groups, "schedule", return_value=["a", "b"]))
             preview = context.enter_context(patch.object(groups, "outstanding", return_value=[]))
             pool = context.enter_context(patch.object(groups, "run_groups", return_value=True))
+            def finish(order, *args, **kwargs):
+                kwargs.get("completed", set()).update(order)
+                return True
+            pool.side_effect = finish
             self.assertEqual(groups.main(), 0)
             preview.assert_not_called()
-            self.assertEqual(pool.call_args.args[0], ["a", "b"])
+            self.assertEqual(list(pool.call_args.args[0]), ["a", "b"])
             os.environ["SELFTEST_STACK"] = "1"
+            target = Path(work, "evidence")
+            os.environ["SELFTEST_PASS"] = str(target)
+            # A planner losing an arbitrary subset cannot publish a pass.
+            preview.return_value = ["b"]
+            self.assertNotEqual(groups.main(), 0)
+            self.assertFalse(target.exists())
+            preview.return_value = []
+            self.assertNotEqual(groups.main(), 0)
+            self.assertFalse(target.exists())
+            preview.side_effect = lambda order, *a, **k: k["completed"].update(order) or []
             self.assertEqual(groups.main(), 0)
-            preview.assert_called_once()
-            pool.assert_called_once()
+            self.assertTrue(target.exists())
+            self.assertEqual(pool.call_count, 2)
 
     def test_inventory_stops_before_another_copy(self):
         groups = stack.group_runner([stack.ROOT])
@@ -589,3 +606,85 @@ class Submission(unittest.TestCase):
                     stack.submit("1", "a", "base", "r", "main", record)
                 self.assertEqual(record.read_text(), "a\nbase\nmain\nother-ticket\n")
                 send.assert_not_called()
+
+
+class AutomaticPath(unittest.TestCase):
+    def test_bad_repository_response_stops_before_selftest(self):
+        with patch.object(stack, "output", return_value="example/project"), \
+                patch.object(stack, "verify") as verify:
+            with self.assertRaisesRegex(SystemExit, r"selftest\.sh.*--check-pr 2"):
+                stack.check_pr("a" * 40, 2)
+            verify.assert_not_called()
+
+    @staticmethod
+    def pr(number, parent, branch):
+        return dict(number=number, headRefOid=f"{number:040x}", baseRefName=parent,
+                    headRefName=branch, isCrossRepository=False)
+
+    def setUp(self):
+        self.rows = [self.pr(1, "main", "a"), self.pr(2, "a", "b"), self.pr(3, "b", "c")]
+
+    def test_middle_uses_complete_chain_in_any_order(self):
+        self.assertEqual(stack.select_chain(self.rows[::-1], 2, "main"), self.rows)
+
+    def test_unrelated_branch_and_fork(self):
+        rows = self.rows + [self.pr(4, "a", "d"), self.pr(5, "main", "e")]
+        self.assertEqual(stack.select_chain(rows, 5, "main"), rows[-1:])
+        self.assertEqual(stack.select_chain(rows, 1, "main"), rows[:1])
+        self.assertEqual(stack.select_chain(rows, 4, "main"), [rows[0], rows[3]])
+
+    def test_missing_parent_duplicate_and_cycle_fail_closed(self):
+        for rows in [self.rows[1:], self.rows * 2, self.rows + [self.pr(4, "c", "main2"),
+                     self.pr(5, "main2", "main3")]]:
+            if len(rows) == 5:
+                rows[0] = self.pr(1, "main3", "a")
+            with self.assertRaises(SystemExit):
+                stack.select_chain(rows, 2, "main")
+
+    def test_one_shared_verification_and_no_second_launch(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(stack, "rev", return_value="base"), \
+                patch.object(stack, "output", return_value=tmp), \
+                patch.object(stack, "open_chain", return_value=self.rows), \
+                patch.object(stack, "verify") as verify:
+            def concurrent(*args, **kwargs):
+                with self.assertRaisesRegex(SystemExit, "in progress"):
+                    stack.check_pr("base", 2)
+            verify.side_effect = concurrent
+            stack.check_pr("base", 2)
+            verify.assert_called_once_with("base", [r["headRefOid"] for r in self.rows], False, required=2)
+
+    def test_stale_selection_and_changed_graph_cannot_land(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(stack, "rev", return_value="base"), \
+                patch.object(stack, "output", return_value=tmp), patch.object(stack, "verify") as verify, \
+                patch.object(stack, "open_chain", side_effect=[self.rows, self.rows, self.rows[:2]]):
+            with self.assertRaisesRegex(SystemExit, "moved"):
+                stack.check_pr("base", 2, "stale")
+            verify.assert_not_called()
+            with self.assertRaisesRegex(SystemExit, "changed"):
+                stack.check_pr("base", 2)
+
+    def test_predecessor_refusal_only_trims_optional_tail(self):
+        from contextlib import nullcontext
+        from subprocess import CalledProcessError
+        from unittest.mock import Mock
+        heads = ["a"*40, "b"*40, "c"*40]
+
+        def transition(pair):
+            if pair[-1].name == heads[-1]:
+                raise CalledProcessError(1, ["preflight"])
+
+        with tempfile.TemporaryDirectory() as work:
+            for needed in (2, 3):
+                ranges = Mock(return_value=[])
+                with patch.multiple(stack, output=lambda *args: work, tree=str, rev=str,
+                                    checkout=lambda folder, name, head: nullcontext(Path(work)/head),
+                                    early=lambda root: True, check_successors=transition,
+                                    source_checks=lambda *args: None, check_ranges=ranges), \
+                        patch.object(stack.subprocess, "run"):
+                    if needed == 3:
+                        with self.assertRaises(CalledProcessError):
+                            stack.verify("0"*40, heads, False, required=needed)
+                        ranges.assert_not_called()
+                    else:
+                        stack.verify("0"*40, heads, False, required=needed)
+                        ranges.assert_called_once_with([Path(work)/h for h in heads[:2]])
