@@ -1856,6 +1856,11 @@ def submit(number, head, base, repo, target, record):
                     "The issue tracker changed")
             require(stack == expected["id"] or (stack is None and len(expected["steps"]) == 1),
                     "The checked stack changed")
+        # A missing receipt can force a long check inside merge.sh after the
+        # stack was inspected. Refresh readiness before either submission path.
+        if os.environ.get("STACK_HEAD"):
+            name, _ = pull(number, head, pr["base"]["ref"])
+            require(name == pr["head"]["ref"], f"PR {number}: branch changed")
         if stack is None:
             subprocess.run(["gh", "pr", "merge", number, "--repo", repo, "--squash",
                             "--match-head-commit", head], cwd=ROOT, check=True, stdout=sys.stderr)

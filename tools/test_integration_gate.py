@@ -2667,8 +2667,12 @@ def check_transition(parent, child, report, problems, *args):
         self.land_chain(True, self.integration_heads(2), forget=True)
         self.assertEqual(self.log.read_text().splitlines().count("gate"), 3)
 
+    def test_request_during_recovery_gate_stops_submission(self):
+        self.land_chain(True, self.integration_heads(2), forget=True, late_review=True)
+
     def land_chain(self, linked, heads=None, *, rejected=False, forget=False, reports=None, error=None,
-                   completed_reports=None, missing_proof=None, review="", review_on_resume=False):
+                   completed_reports=None, missing_proof=None, review="", review_on_resume=False,
+                   late_review=False):
         heads = heads or self.tip_fixture([(i, f"true # change {i}") for i in range(4)], warm=True)
         self.git("config", "standards.issues", "fixture/issues")
         home = self.repo.parent
@@ -2686,7 +2690,8 @@ def check_transition(parent, child, report, problems, *args):
             base = head
         state = home / "state.json"
         state.write_text(json.dumps(dict(heads=heads, linked=linked, merged=[],
-                                         review=review, base=self.git("rev-parse", "HEAD"))))
+                                         review=review, late_log=str(self.log) if late_review else "",
+                                         base=self.git("rev-parse", "HEAD"))))
         (home / "gh").write_text(r"""#!/usr/bin/env python3
 import json, os, subprocess, sys
 from pathlib import Path
@@ -2721,11 +2726,13 @@ elif args[0]=="pr":
     elif fields=="headRefOid,headRefName,baseRefName":
         print(heads[i], f"branch{i}", "main")
     else:
+        log = Path(data["late_log"])
+        late = i == 0 and log.is_file() and log.read_text().splitlines().count("gate") >= 2
         print(json.dumps(dict(state="MERGED" if i<start else "OPEN", headRefOid=heads[i],
               baseRefName="main" if i<=start else row["base"]["ref"], headRefName=row["head"]["ref"],
               mergeCommit=dict(oid=merged[i]) if i<start else None, isDraft=False,
               isCrossRepository=False, statusCheckRollup=[],
-              reviewDecision=data.get("decision","") if i==1 else "",
+              reviewDecision="CHANGES_REQUESTED" if late else data.get("decision","") if i==1 else "",
               latestReviews=[dict(state=data["review"])] if i==1 and data["review"] else [])))
 elif args[1].endswith("/stacks"):
     assert not data["linked"] and not merged and args[2:4]==["--method","POST"]
@@ -2782,6 +2789,11 @@ else:
         self.assertTrue(interrupted["linked"], diagnostic)
         self.assertTrue(interrupted.get("interrupted"), diagnostic)
         self.assertEqual(interrupted["merged"], [])
+        if late_review:
+            blocked = self.invoke(*command, succeeds=False)
+            self.assertIn("PR 1: changes requested", blocked)
+            self.assertEqual(json.loads(state.read_text())["merged"], [])
+            return
         if review_on_resume:
             interrupted["decision"] = "REVIEW_REQUIRED"
             state.write_text(json.dumps(interrupted))
