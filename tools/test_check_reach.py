@@ -3465,6 +3465,62 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
             self.assertFalse(verify(probe.replace("$LIB_DIR", "$WORK")))
             self.assertFalse(verify("probe() { :; }\n"))
 
+    def test_worker_requests_match_replay_executions(self):
+        import contextlib
+        import integration_gate as gate
+        import shutil
+        import subprocess
+        with tempfile.TemporaryDirectory() as folder:
+            a, b = (Path(folder) / name for name in ('original', 'candidate'))
+            shutil.copytree(CHECK.parents[1], a, symlinks=True,
+                            ignore=shutil.ignore_patterns('.git', '__pycache__'))
+            shutil.copytree(a, b, symlinks=True)
+            script = Path('templates/review/lib/selftest.sh')
+            source = (a / script).read_text()
+            prefix = source.partition('# suite: tools\n')[0] + '# suite: tools\n'
+            finish = '# suite: finish\n' + source.partition('# suite: finish\n')[2]
+            before = 'echo yes >"$WORK/value"\nholds "initial" test -s "$WORK/value"\n'
+            after = 'holds "result" grep -q yes "$WORK/value"\n'
+            def suite(body, paired):
+                if paired:
+                    body = '# part: first\n' + body + '# part: second\n' + body
+                return prefix + body + finish
+            run = subprocess.run
+
+            def trial(value='yes', grant=True, paired=False):
+                events = []
+                extra = f'peer={value}\nholds "extra" test "$peer" = yes\n'
+                (a / script).write_text(suite(before + after, paired))
+                (b / script).write_text(suite(before + extra + after, paired))
+
+                @contextlib.contextmanager
+                def worker():
+                    events.append('request')
+                    try:
+                        yield grant
+                    finally:
+                        events.append('release')
+
+                def observe(args, **kwargs):
+                    if args[0] == 'bash' and Path(args[1]).name == 'run-group':
+                        events.append('run')
+                    return run(args, **kwargs)
+
+                with patch.object(subprocess, 'run', observe):
+                    result = gate.verified_revision(a, b, ways['load'], lambda: {'worker': worker},
+                                                    requested=lambda k: k.split('-')[0] == 'tools',
+                                                    require_replay=True)
+                return result, events
+
+            execution = ['request', 'run', 'release']
+            self.assertEqual(trial(), (True, execution * 2))
+            self.assertEqual(trial(paired=True), (True, execution * 4))
+            self.assertEqual(trial('wrong'), (False, execution * 2))
+            self.assertEqual(trial(grant=False), (False, ['request', 'release']))
+            with (b / 'templates/review/lib/common.sh').open('a') as out:
+                out.write('\n# changed input\n')
+            self.assertEqual(trial(), (True, execution * 3))
+
     def test_replay_keeps_the_original_check_on_the_candidate(self):
         import shutil
         import integration_gate as gate
