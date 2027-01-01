@@ -699,7 +699,7 @@ def standalone_addition(paths, parent, child, readers):
     return True
 
 
-def refreshed_readers(parent, child, audit, *, transition=False, scenario=False):
+def refreshed_readers(parent, child, audit, *, transition=False, readers=()):
     """Keep the original policy and command set across a reviewed reader refresh."""
     policies = []
     drivers = []
@@ -713,13 +713,12 @@ def refreshed_readers(parent, child, audit, *, transition=False, scenario=False)
                 return False
             if spec.pop("readers") != spec.pop("independent_data"):
                 return False
-            if transition or scenario:
-                name = "tools/whole-way.py" if scenario else "tools/integration_gate.py"
+            reviewed = dict(spec["fixed_paths"])
+            for name in (("tools/integration_gate.py",) if transition else readers):
                 path = root / name
                 if path.is_symlink() or not path.is_file():
                     return False
                 source = path.read_bytes()
-                reviewed = dict(spec["fixed_paths"])
                 if spec["fixed_paths"].pop(name) != hashlib.sha256(source).hexdigest():
                     return False
             if transition:
@@ -739,7 +738,7 @@ def refreshed_readers(parent, child, audit, *, transition=False, scenario=False)
                 drivers.append(ast.dump(tree))
             # Use the original reader on both inventories. A refreshed
             # fingerprint still requires identical policies and command sets.
-            commands = audit(root, reviewed=reviewed) if transition or scenario else audit(root)
+            commands = audit(root, reviewed=reviewed) if transition or readers else audit(root)
             if commands is None:
                 return False
             policies.append((spec, commands))
@@ -1132,9 +1131,16 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=()):
                         per_step = (scripts == {"tools/integration_gate.py", "tools/project-inputs.json"}
                                     and audit_reader and refreshed_readers(
                                         parent, child, audit_reader, transition=True))
-                        replan = (paths == {"tools/whole-way.py", "tools/project-inputs.json"}
-                                  and audit_reader and independent_unit_suffix(head, heads[offset:])
-                                  and refreshed_readers(parent, child, audit_reader, scenario=True))
+                        # Replan only beyond an isolated, reviewed change. The
+                        # original audit must recognize every changed reader
+                        # on both sides. The new reader determines which tests
+                        # are inputs, so those cannot share a local-only batch.
+                        manifest = "tools/project-inputs.json"
+                        readers = paths - {manifest}
+                        replan = (manifest in paths and readers and audit_reader
+                                  and all(re.fullmatch(r"tools/[\w-]+[.]py", p) for p in readers)
+                                  and independent_unit_suffix(head, heads[offset:])
+                                  and refreshed_readers(parent, child, audit_reader, readers=readers))
                         if not (per_step or replan) and any(changes_gate(name, parent, child, audit_reader)
                                                 for name in scripts if name.startswith("tools/")):
                             separate_remaining = True

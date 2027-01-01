@@ -2227,22 +2227,31 @@ def check_transition(parent, child, report, problems, *args):
     def test_revised_scenario_reading_a_unit_keeps_that_step_separate(self):
         self.assert_driver_suffix(3, True)
 
-    def assert_driver_suffix(self, count, reads_unit):
+    def test_reviewed_runner_changes_replan_independent_modules(self):
+        self.assert_driver_suffix(3, False, ("stack.py", "faults.py"))
+
+    def test_reviewed_runner_reading_a_unit_keeps_that_step_separate(self):
+        self.assert_driver_suffix(3, True, ("faults.py",))
+
+    def assert_driver_suffix(self, count, reads_unit, runners=("whole-way.py",)):
         import integration_gate as gate
         import stack
         from unittest.mock import patch
         independent = self.integration_heads(count)
         base = self.git("rev-parse", "HEAD")
         self.git("checkout", "-qb", "capacity")
-        driver = self.repo / "tools/whole-way.py"
-        script = driver.read_text().replace("capacity=lambda: 3", "capacity=lambda: 2")
-        if reads_unit:
-            script += '\nif __name__ == "__main__":\n    assert Path(sys.argv[2], "tools/test_item0.py").read_text()\n'
-        driver.write_text(script)
         manifest = self.repo / "tools/project-inputs.json"
         spec = json.loads(manifest.read_text())
         fixed = spec["fixed_paths"]
-        fixed["tools/whole-way.py"] = hashlib.sha256(driver.read_bytes()).hexdigest()
+        for name in runners:
+            driver = self.repo / "tools" / name
+            script = driver.read_text().replace("capacity=lambda: 3", "capacity=lambda: 2")
+            if name != "whole-way.py":
+                script += '\nimport sys; print("completed", file=sys.stderr)\n'
+            if reads_unit:
+                script += '\nif __name__ == "__main__":\n    assert Path(sys.argv[2], "tools/test_item0.py").read_text()\n'
+            driver.write_text(script)
+            fixed["tools/" + name] = hashlib.sha256(driver.read_bytes()).hexdigest()
         commands = gate.command_inputs(self.repo, reviewed=fixed)
         signature = gate.scenario_signature(self.repo, commands, reviewed=fixed)
         spec.update(readers=signature, independent_data=signature)
