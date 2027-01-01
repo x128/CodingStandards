@@ -359,6 +359,7 @@ run_chosen() {
       "$CHOSEN_DIR/e2e.json" >"$RUN_DIR/e2e.json" || exit 1
   fi
 }
+EXTENT="${E2E_EXTENT:-null}"
 if [ "$MODE" = chosen ] || [ "$MODE" = area ]; then
   FROM="${4:-}"
   [ -n "$TASK_ID" ] && [ -n "$FROM" ] || {
@@ -603,7 +604,6 @@ call_harness() {
   HARNESS_PID=""
   return 0
 }
-EXTENT="${E2E_EXTENT:-null}"
 GROUP=false
 if [ "${E2E_CHOSEN:-false}" = false ] && [[ "$EXTENT" == *'"required":'* ]]; then
   GROUP=true
