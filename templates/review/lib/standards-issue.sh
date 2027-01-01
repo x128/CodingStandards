@@ -35,6 +35,9 @@ repository="$(git config --get standards.issues)" || \
   stop "no repository is set for the issues about the standards" loop \
     "keep the draft private. Check the trusted standards.issues setting. Never guess a target. "\
 "Use create-issue --resume here when access returns and continue other work"
+if [ -n "${STACK_ISSUES:-}" ] && [ "$repository" != "$STACK_ISSUES" ]; then
+  stop "the issue repository changed during the stack merge"
+fi
 seen="$(gh repo view "$repository" --json visibility -q .visibility 2>/dev/null)" \
   || stop "GitHub does not show $repository: is the name right, is gh signed in?"
 [ "$seen" != PUBLIC ] || stop "$repository is public, and an issue tells of the owner's projects"
