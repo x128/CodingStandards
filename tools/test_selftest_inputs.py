@@ -91,6 +91,22 @@ class Inputs(unittest.TestCase):
                 result[suite] = groups.fingerprint(root, launcher, environment)
             return result
 
+    def test_tracker_and_standstill_scope(self):
+        table = json.loads(self.inputs.read_text())
+        for suite in table:
+            table[suite]["exclude"] = groups.inputs(suite)[1]
+        self.inputs.write_text(json.dumps(table))
+        for name in ("standards-issue.sh", "standstill.sh", "common.sh", "overfit.py"):
+            with self.subTest(name=name):
+                script = self.tree / groups.LIB / name
+                script.write_text("original")
+                before = self.keys()
+                script.write_text("changed")
+                changed = {k for k, v in self.keys().items() if before[k] != v}
+                # as-asked imports overfit, so both shared files must invalidate every suite.
+                expected = set(table) if name in ("common.sh", "overfit.py") else {"setup", "update", "tools"}
+                self.assertEqual(changed, expected)
+
     def test_runner_is_always_shared(self):
         table = json.loads(self.inputs.read_text())
         table["review"]["exclude"] = [self.runner.name]
@@ -164,6 +180,10 @@ class Inputs(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.keys()
 
+    @staticmethod
+    def slot(stop):
+        return contextlib.nullcontext(True)
+
     def test_shell_startup_is_private(self):
         self.addCleanup(os.umask, os.umask(0o077))
         startup = self.folder / "startup"
@@ -178,9 +198,29 @@ class Inputs(unittest.TestCase):
         with patch.object(groups, "ROOT", self.tree), contextlib.redirect_stdout(io.StringIO()), \
                 patch.dict(os.environ, BASH_ENV=str(startup), GIT_INDEX_FILE="external",
                            PYTHONPATH="external", UNKEYED="outside"):
-            self.assertTrue(groups.run("tools", self.folder / "first", cache, "same"))
+            self.assertTrue(groups.run("tools", self.folder / "first", cache, "same", self.slot))
             startup.write_text("exit 8\n")
-            self.assertTrue(groups.run("tools", self.folder / "fresh", cache, "different"))
+            self.assertTrue(groups.run("tools", self.folder / "fresh", cache, "different", self.slot))
+
+    def test_private_home_reuses_pass(self):
+        cache = self.folder / "cache"
+        cache.mkdir()
+        with patch.object(groups, "ROOT", self.tree), contextlib.redirect_stdout(io.StringIO()), \
+                patch.dict(os.environ, EVAL_PROVIDER="codex"):
+            for name in ("first", "second", "changed"):
+                caller = self.folder / name
+                caller.mkdir()
+                os.environ.update(HOME=str(caller), CLAUDE_CONFIG_DIR=str(caller / "config"))
+                if name == "changed":
+                    os.environ["EVAL_PROVIDER"] = "claude"
+                slot = self.fail if name == "second" else self.slot
+                outer, worker = groups.selftest_context.contexts()
+                if name == "first":
+                    original = outer
+                else:
+                    self.assertNotEqual(original, outer)
+                self.assertTrue(groups.run("tools", caller, cache, worker, slot))
+        self.assertEqual(len([f for f in cache.glob("tools-*") if not f.suffix]), 2)
 
     def test_worker_home(self):
         caller = self.folder / "caller"
@@ -201,7 +241,7 @@ git init -q -b main && git -c user.email=test@example.com -c user.name=test comm
         cache.mkdir()
         with patch.object(groups, "ROOT", self.tree), contextlib.redirect_stdout(io.StringIO()), \
                 patch.dict(os.environ, HOME=str(caller), CLAUDE_CONFIG_DIR=str(external)):
-            self.assertTrue(groups.run("tools", self.folder / "probe", cache, "same"))
+            self.assertTrue(groups.run("tools", self.folder / "probe", cache, "same", self.slot))
         self.assertEqual(config.read_text(), settings)
         self.assertFalse((external / "used").exists())
 
@@ -229,13 +269,18 @@ git init -q -b main && git -c user.email=test@example.com -c user.name=test comm
         def check(expected, environment="first"):
             with tempfile.TemporaryDirectory() as work, patch.object(groups, "ROOT", self.tree), \
                     contextlib.redirect_stdout(io.StringIO()):
+                slots = []
+                def acquire(stop):
+                    slots.append(suite)
+                    return self.slot(stop)
                 for suite in groups.GROUPS:
-                    self.assertTrue(groups.run(suite, Path(work), cache, environment))
+                    self.assertTrue(groups.run(suite, Path(work), cache, environment, acquire))
                     log = Path(work) / (suite + "-work") / "started"
                     if suite in expected:
                         self.assertEqual(log.read_text().splitlines(), ["fixtures", suite, "finish"])
                     else:
                         self.assertFalse(log.exists())
+                self.assertEqual(slots, list(expected))
         check(groups.GROUPS)
         check([])
         source.write_text("revised")

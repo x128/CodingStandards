@@ -13,10 +13,16 @@ class References(unittest.TestCase):
         self.root = Path(tmp.name) / "CodingStandards"
         self.root.mkdir()
         self.guide = self.root / "AGENTS.md"
-        self.world = SimpleNamespace(project=tmp.name)
+        self.world = SimpleNamespace(project=tmp.name, lib=str(self.root / "templates/review/lib"))
         checker = runpy.run_path(str(Path(__file__).with_name("whole-way.py")))
         self.check = checker["texts_name_what_is_there"]
         self.broken = checker["Broken"]
+
+    def test_bare_reference_still_reads_script(self):
+        self.guide.write_text("Run `sample.sh`.")
+        (self.root / "sample.sh").write_bytes(b"\xff")
+        with self.assertRaises(UnicodeDecodeError):
+            self.check(self.world)
 
     def test_other_argument_count_does_not_confirm_a_command(self):
         script = self.root / "allocate.sh"
