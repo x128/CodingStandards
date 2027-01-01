@@ -437,7 +437,17 @@ if __name__ == '__main__':
 if test -n "$EXPECT_INPUT" && test "$1" != "${1%/change}"; then test -f "$1/input" || exit 1; fi
 echo same
 """)
-        script(repo / "templates/review/lib/standards-issue.sh", 'test ! -f "$LOG.reject" || exit 1; cat "$3" >"$LOG.closed"; echo closed >>"$LOG"')
+        script(repo / "templates/review/lib/standards-issue.sh", r"""
+set -eu
+test ! -f "$LOG.reject" || exit 1
+if [ -n "${FIXTURE_TRACKER:-}" ]; then
+  test "$1" = --close && test "$STACK_ISSUES" = fixture/issues || exit 1
+  gh issue close "$2" --repo "$STACK_ISSUES" --body-file "$3"
+fi
+cat "$3" >"$LOG.closed"
+echo closed >>"$LOG"
+if [ "$2" = "${STOP_AFTER_CLOSE:-}" ]; then exit 1; fi
+""")
         script(home / "gh", r"""
 case "$*" in
   "repo view --json url"*) echo "$URL";;
@@ -2746,12 +2756,35 @@ def check_transition(parent, child, report, problems, *args):
     def test_request_during_recovery_gate_stops_submission(self):
         self.land_chain(True, self.integration_heads(2), forget=True, late_review=True)
 
+    def test_recover_after_middle_squash_before_issue_closure(self):
+        self.land_chain(True, self.integration_heads(3), stop_before_close=2)
+        self.assert_jobs(1)
+        self.assertEqual(self.log.read_text().splitlines().count("gate"), 1)
+
+    def test_resume_when_close_succeeded_but_confirmation_was_lost(self):
+        self.land_chain(True, self.integration_heads(3), stop_after_close=3)
+        self.assert_jobs(1)
+        self.assertEqual(self.log.read_text().splitlines().count("gate"), 1)
+
     def land_chain(self, linked, heads=None, *, rejected=False, forget=False, reports=None, error=None,
                    completed_reports=None, missing_proof=None, review="", review_on_resume=False,
-                   late_review=False):
+                   late_review=False, stop_before_close=None, stop_after_close=None):
         heads = heads or self.tip_fixture([(i, f"true # change {i}") for i in range(4)], warm=True)
         self.git("config", "standards.issues", "fixture/issues")
         home = self.repo.parent
+        self.env["FIXTURE_TRACKER"] = "fixture/issues"
+        issues = [str(100 + i * 7) for i in range(len(heads))]
+        expected = {}
+
+        def check_closed(count):
+            tracker = json.loads(state.read_text())
+            self.assertEqual(tracker["closures"], issues[:count])
+            for i, issue in enumerate(issues):
+                self.assertEqual(tracker["issues"][issue],
+                                 expected[issue] if i < count else None)
+            self.assertEqual(self.log.read_text().splitlines().count("closed")
+                             if self.log.exists() else 0, count)
+
         remote = home / "remote.git"
         self.git("clone", "--bare", "-q", ".", str(remote))
         self.env["URL"] = str(remote)
@@ -2762,10 +2795,12 @@ def check_transition(parent, child, report, problems, *args):
             report.write_text(reports[i-1] if reports else f"task {i}")
             if i != missing_proof:
                 self.record_comparison(base, head, report)
-            command.extend([str(i), head, str(i), str(report)])
+            expected[issues[i-1]] = report.read_bytes().hex()
+            command.extend([str(i), head, issues[i-1], str(report)])
             base = head
         state = home / "state.json"
-        state.write_text(json.dumps(dict(heads=heads, linked=linked, merged=[],
+        state.write_text(json.dumps(dict(heads=heads, linked=linked, merged=[], closures=[],
+                                         issues=dict.fromkeys(issues),
                                          review=review, late_log=str(self.log) if late_review else "",
                                          base=self.git("rev-parse", "HEAD"))))
         (home / "gh").write_text(r"""#!/usr/bin/env python3
@@ -2788,7 +2823,18 @@ def pr(i):
 if args[0]=="repo":
     print(url if args[3]=="url" else "fixture/repo")
 elif args[0]=="issue":
-    print("CLOSED")
+    issue = args[2]
+    assert issue in data["issues"] and args[3:5]==["--repo", "fixture/issues"]
+    if args[1]=="view":
+        print("OPEN" if data["issues"][issue] is None else "CLOSED")
+    else:
+        assert args[1]=="close" and args[5]=="--body-file"
+        assert list(data["issues"]).index(issue) < len(merged)
+        if os.getenv("STOP_BEFORE_CLOSE")==issue:
+            sys.exit(1)
+        data["closures"].append(issue)
+        data["issues"][issue] = Path(args[6]).read_bytes().hex()
+        state.write_text(json.dumps(data))
 elif args[0]=="pr":
     i = int(args[2])-1
     row = pr(i)
@@ -2852,6 +2898,7 @@ else:
         if error:
             self.assertIn(error, diagnostic)
         interrupted = json.loads(state.read_text())
+        check_closed(0)
         if rejected:
             self.assertFalse(interrupted["merged"])
             self.assertFalse(interrupted.get("interrupted"))
@@ -2871,6 +2918,7 @@ else:
             blocked = self.invoke(*command, succeeds=False)
             self.assertIn("PR 1: changes requested", blocked)
             self.assertEqual(json.loads(state.read_text())["merged"], [])
+            check_closed(0)
             return
         if review_on_resume:
             interrupted["decision"] = "REVIEW_REQUIRED"
@@ -2878,10 +2926,23 @@ else:
             blocked = self.invoke(*command, succeeds=False)
             self.assertIn("PR 2: approval required", blocked)
             self.assertEqual(json.loads(state.read_text())["merged"], [])
+            check_closed(0)
             interrupted["decision"] = "APPROVED"
             state.write_text(json.dumps(interrupted))
+        stop = stop_before_close or stop_after_close
+        if stop:
+            point = "STOP_BEFORE_CLOSE" if stop_before_close else "STOP_AFTER_CLOSE"
+            self.env[point] = issues[stop-1]
+            diagnostic = self.invoke(*command, succeeds=False)
+            del self.env[point]
+            self.assertIn("MERGED, closure unconfirmed", diagnostic)
+            partial = json.loads(state.read_text())["merged"]
+            self.assertEqual(len(partial), stop)
+            check_closed(stop-1 if stop_before_close else stop)
         self.invoke(*command)
+        check_closed(len(heads))
         self.invoke(*command)
+        check_closed(len(heads))
         merged = json.loads(state.read_text())["merged"]
         self.assertEqual(len(merged), len(heads))
         self.assertEqual(self.log.read_text().splitlines().count("closed"), len(heads))
