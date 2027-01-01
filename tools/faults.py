@@ -23,6 +23,9 @@ def renamed_task():
 
 
 FAULTS = {
+    "a critical failure goes to review without repair": (
+        "stops: joint failures", "batch_decisions.py",
+        'action="repair" if key in repair', 'action="review" if key in repair'),
     "the merge refuses a setting an update carried": (
         "an update of the standards", "common.sh",
         '          [ -n "$commit" ] && grep -qxF', '          false && grep -qxF'),

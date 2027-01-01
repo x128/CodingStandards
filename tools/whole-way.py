@@ -1198,6 +1198,19 @@ def red_test(world):
     before_review(world, "a red end-to-end test:")
 
 
+def joint_decisions(world):
+    red_test(world)
+    records = list(Path(world.project, ".review/runs").glob("*/e2e.json"))
+    if len(records) != 1:
+        raise Broken("expected one recorded end-to-end failure")
+    result = subprocess.run(
+        ["bash", os.path.join(HERE, "test-joint-decisions.sh"), world.lib, world.root,
+         records[0].parent], cwd=world.project, env=world.env, capture_output=True,
+        text=True, timeout=120)
+    if result.returncode:
+        raise Broken("joint decisions failed: " + (result.stdout + result.stderr)[-600:])
+
+
 def no_review(world):
     world.put("src/app.txt", "two\n")
     goes("the landing", world.land())
@@ -1239,6 +1252,7 @@ WAYS = {
     "stops: another task's file": outside_scope, "stops: a setting by hand": setting_by_hand,
     "stops: past the loop": past_the_loop, "stops: a red check": red_gate,
     "stops: a red test": red_test, "stops: no review": no_review,
+    "stops: joint failures": joint_decisions,
     "stops: failed /qa": failed_qa, "stops: not what was asked": other_work,
 }
 
