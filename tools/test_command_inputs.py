@@ -18,7 +18,10 @@ class ProjectCommands(IntegrationFixture):
     def test_new_command_with_existing_script_and_tests_keeps_independent_workers(self):
         self.check_worker_batches(add_command=True)
 
-    def check_worker_batches(self, *, add_command):
+    def test_new_part_shares_with_an_independent_worker_only(self):
+        self.check_worker_batches(add_command=False, new_part=True)
+
+    def check_worker_batches(self, *, add_command, new_part=False):
         import integration_gate as gate
         import stack
         from unittest.mock import patch
@@ -35,7 +38,11 @@ class ProjectCommands(IntegrationFixture):
         helper = (source / "lib/selftest.sh").read_text().split("\nsays() {\n")[1].split("\n}")[0]
         body = "#!/bin/bash\nexit 0\n\n# suite: fixtures\nFAILURES=0\nsays() {\n" + helper
         body += "\n}\n# suite: review\n"
+        if new_part:
+            body += 'echo ready\n'
         for part in ("first", "second"):
+            if new_part and part == "first":
+                continue
             body += f'# part: {part}\nsays "{part}" "#" "$LIB_DIR/device.sh"\n'
         for name in ("publish", "setup", "update", "tools"):
             body += f"# suite: {name}\ntrue\n"
@@ -62,8 +69,12 @@ class ProjectCommands(IntegrationFixture):
             with path.open("a") as out:
                 out.write(f"\necho {name}\n")
             marker = f"# part: {part}\n"
-            end = body.index("\n#", body.index(marker) + len(marker))
-            body = body[:end] + f'\nsays "{name}" "echo {name}" "$LIB_DIR/{name}.sh"' + body[end:]
+            check = f'says "{name}" "echo {name}" "$LIB_DIR/{name}.sh"'
+            if marker not in body:
+                body = body.replace("# suite: publish", marker + check + "\n# suite: publish")
+            else:
+                end = body.index("\n#", body.index(marker) + len(marker))
+                body = body[:end] + "\n" + check + body[end:]
             report = self.result.with_name(name)
             report.write_text(f"revise review-{part} — verify additional output from {name}")
             reports.append(report)

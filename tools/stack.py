@@ -901,10 +901,12 @@ def changed_sections(parent, child):
             groups.ROOT = root
             prefix, parts = groups.pieces()
             jobs = groups.sections(parts)
-            programs.append(((prefix, parts["fixtures"], parts["finish"], tuple(jobs)), jobs))
+            programs.append(((prefix, parts["fixtures"], parts["finish"]), jobs))
         (before, left), (after, right) = programs
-        if before == after:
-            return {key for key in left if left[key] != right[key]}
+        # A new part has its own program. Existing workers must remain
+        # in order, and check_transition still verifies the new assertions.
+        if before == after and list(left) == [key for key in right if key in left]:
+            return {key for key in right if key not in left or left[key] != right[key]}
     except (OSError, ValueError, KeyError, AttributeError):
         pass
     return set()
