@@ -9,6 +9,7 @@
 # by-self-improve.sh lets no other copy of this file merge.
 #
 # Usage: <checkout of the base branch>/tools/merge.sh <pull request> <issue> <result.md>
+# tools/merge.sh --check-pr NUMBER discovers and checks the current path through that PR.
 # tools/merge.sh --check-stack SHA [SHA ...] checks an ordered chain, oldest first.
 # Compatible steps share one self-test at the tip. Earlier inputs hidden by later edits
 # get targeted checks. Changes to executing launcher commands or runner code can reject
@@ -28,7 +29,7 @@ set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 stop() { echo "$1" >&2; exit 1; }
 case "${1:-}" in
-  --check-merge|--link-stack|--stack|--check-stack) exec python3 -B "$here/tools/stack.py" "$@" ;;
+  --check-pr|--check-merge|--link-stack|--stack|--check-stack) exec python3 -B "$here/tools/stack.py" "$@" ;;
 esac
 [ $# -eq 3 ] && [ -s "$3" ] || stop "usage: tools/merge.sh <pull request> <issue> <result.md>"
 report="$(cd "$(dirname "$3")" && pwd)/$(basename "$3")"
@@ -65,6 +66,10 @@ check_step() {
     stop "NOT MERGED — step $1 changed. Check the remaining work against the current base."
 }
 check_step "$1"
+if [ -z "${STACK_HEAD:-}" ] && [ "$(git rev-parse HEAD)" != "$base" ]; then
+  python3 -B tools/stack.py --check-pr "$1" "$head" || exit 1
+  stop "NOT MERGED — compare the requested PR with its current base"
+fi
 git diff --quiet "$base" -- tools .claude \
   || stop "NOT MERGED — the checks of this checkout, $here, are not those of the base branch: "\
 "bring it there, then run this again"
@@ -94,14 +99,18 @@ elif ! original="$(tools/scripts-key.sh "$work/base")" || [ "$key" != "$original
   pass="$(cd "$(git rev-parse --git-common-dir)" && pwd)/selftest/$key" || exit 1
   expected="$(python3 -B tools/selftest_context.py "$key")" && [ -n "$expected" ] \
     && grep -Fqx "$expected" "$pass" 2>/dev/null \
-    || stop "NOT MERGED — run templates/review/lib/selftest.sh in this environment"
+    || {
+      [ -z "${STACK_HEAD:-}" ] || stop "NOT MERGED — resume the stack check from its base"
+      python3 -B tools/stack.py --check-pr "$1" "$head" || exit 1
+      grep -Fqx "$expected" "$pass" 2>/dev/null || stop "NOT MERGED — missing self-test result"
+    }
 fi
 # What a release would refuse is refused here, while the change is still open.
 last="$(git fetch -q --tags "$url" 2>/dev/null; git tag --sort=-v:refname --list 'v*' | head -n 1)"
 [ -z "$last" ] || tools/promised.sh "$last" "$head" "$(cat "$work/change/VERSION")" \
   || stop "NOT MERGED — add to tools/acts.sh the promise this change brings, or leave VERSION"
 [ "$(git rev-parse HEAD)" = "$base" ] || stop "Run the check from the current base"
-python3 -B tools/stack.py --gate "$head" "$result" "$base" \
+STACK_RETRY_PR="$1" python3 -B tools/stack.py --gate "$head" "$result" "$base" \
   || stop "NOT MERGED — tools/whole-way.py says above what does not hold"
 
 [ "$(git rev-parse HEAD)" = "$base" ] && cmp -s "$report" "$result" \
