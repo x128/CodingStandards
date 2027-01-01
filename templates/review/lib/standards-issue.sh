@@ -31,10 +31,16 @@ stop() {
 "cannot be now, the report gives the text of the issue, and the work goes on}"
 }
 
-repository="$(git config --get standards.issues)" || \
-  stop "no repository is set for the issues about the standards" user:only-theirs \
-    "which private repository the issues about the standards go to: "\
-"git config --global standards.issues <owner>/<repository>"
+if ! repository="$(git config --get standards.issues)" || [ -z "$repository" ]; then
+  if [ "${1:-}" = --close ]; then
+    stop "no repository is set for the issues about the standards" loop \
+      "keep the result and retry --close after verifying the original standards.issues setting"
+  fi
+  stop "no repository is set for the issues about the standards" loop \
+    "keep the draft private. Agent: inspect git config --global standards.issues and the local "\
+"setting. Report the missing setting. Never guess a target. "\
+"Use create-issue --resume here when access returns and continue other work"
+fi
 if [ -n "${STACK_ISSUES:-}" ] && [ "$repository" != "$STACK_ISSUES" ]; then
   stop "the issue repository changed during the stack merge"
 fi
@@ -57,7 +63,12 @@ esac
 [ -s "$3" ] || stop "$3 is empty or not there"
 body="$(cat "$3"; printf '\nThe standards: %s (%s)' "$(cat "$standards/VERSION")" \
   "$(git -C "$standards" rev-parse --short HEAD 2>/dev/null)")"
+check_private() {
+  [ "$(gh repo view "$repository" --json visibility -q .visibility 2>/dev/null)" = PRIVATE ] ||
+    stop "could not confirm a private destination before sending"
+}
 if [ "$1" = --close ]; then
+  check_private
   gh issue close "$2" -R "$repository" --comment "$body" || stop "GitHub did not take it"
   exit
 fi
@@ -67,6 +78,12 @@ case $? in
   3) stop "it answers one case: look for the cause again, from what the gate says above" ;;
   *) stop "the gate against a change that fits one case gave no verdict" ;;
 esac
+check_private
+if [ -n "${STANDARDS_REPORT_TARGET:-}" ]; then
+  [ "$repository" = "$STANDARDS_REPORT_TARGET" ] && [ "$seen" = PRIVATE ] ||
+    stop "private destination changed"
+  echo "SUBMITTING REPORT" >&2
+fi
 if [ "$1" = --to ]; then
   gh issue edit "$2" -R "$repository" --body "$body" || stop "GitHub did not take it"
 else

@@ -12,6 +12,7 @@ import os
 import platform
 import re
 import shutil
+import stat
 import time
 from pathlib import Path
 import subprocess
@@ -307,7 +308,11 @@ def supplement(groups, root, missing, cache, env):
     print("Additional checks", root.parent.name, *missing, flush=True)
     with tempfile.TemporaryDirectory() as tmp:
         jobs = groups.sections(groups.pieces()[1])
-        order = groups.schedule({n: jobs[n] for n in missing}, cache)
+        selected = {n: jobs[n] for n in missing}
+        if hasattr(groups, "retry_prefix"):
+            order = groups.schedule(selected, cache, environment=env)
+        else:
+            order = groups.schedule(selected, cache)
         if hasattr(groups.selftest_context, "contexts"):
             workers = groups.runpy.run_path(str(ROOT / "tools/check_workers.py"))
             capacity, options = workers["capacity"](), (workers["worker"],)
@@ -410,18 +415,51 @@ def stack_groups(roots, common, *, origin, run, failed="", markers=()):
     return True
 
 
-def verify(base, heads, land):
+def verify(base, heads, land, *, required=None):
+    # Only automatic self-tests may drop successors beyond the requested PR.
+    if required is None or land:
+        required = len(heads)
+    require(0 < required <= len(heads), "Missing requested revision")
     common = (ROOT / output("git", "rev-parse", "--git-common-dir")).resolve()
     steps = [base, *heads]
-    for previous, head in zip(steps, heads):
-        require(tree(previous) != tree(head) and rev(head) == head, f"Empty or unpinned step {head}")
-        subprocess.run(["git", "merge-base", "--is-ancestor", previous, head], cwd=ROOT, check=True)
+    for i, (previous, head) in enumerate(zip(steps, heads)):
+        require(rev(head) == head, f"Unpinned step {head}")
+        try:
+            subprocess.run(["git", "--no-replace-objects", "merge-base", "--is-ancestor",
+                            previous, head], cwd=ROOT, check=True)
+        except subprocess.CalledProcessError as error:
+            if error.returncode != 1 or i < required:
+                raise
+            print("Stopping before stale successor", head, flush=True)
+            heads = heads[:i]
+            break
+        if tree(previous) == tree(head):
+            require(i >= required, f"Empty required step {head}")
+            print("Stopping before empty successor", head, flush=True)
+            heads = heads[:i]
+            break
     if land:
         chain_receipts(common, base, heads)
     with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
-        copies = [stack.enter_context(checkout(Path(tmp), str(i+1), h)) for i, h in enumerate(heads)]
-        require(all([early(root) for root in copies]), "Repair the named step before integration")
-        check_successors(copies)
+        copies = []
+        for i, h in enumerate(heads):
+            root = stack.enter_context(checkout(Path(tmp), str(i+1), h))
+            if not early(root):
+                require(i >= required, "Repair the named step before integration")
+                print("Stopping before successor that failed preflight", h, flush=True)
+                heads = heads[:i]
+                break
+            if copies:
+                try:
+                    check_successors([copies[-1], root])
+                except subprocess.CalledProcessError:
+                    if i < required:
+                        raise
+                    print("Predecessor rejected optional successor", h, flush=True)
+                    heads = heads[:i]
+                    break
+            copies.append(root)
+        steps = [base, *heads]
         # A launcher change can split this chain today and disappear after a squash.
         # Source rules see the entire tree, including files outside the suite key.
         if len(copies) > 1:
@@ -429,7 +467,10 @@ def verify(base, heads, land):
         # Each runner checks the actual group contents and environment, even on a warm run.
         retries = common / "stack-retries"
         retries.mkdir(exist_ok=True)
-        markers = [retries / head for head in heads]
+        # Appending a step cannot change the failing prefix. A new base
+        # or a different predecessor can, even if the last head is identical.
+        markers = [retries / hashlib.sha256(json.dumps(steps[:end]).encode()).hexdigest()
+                   for end in range(2, len(steps) + 1)]
 
 
         def unchanged(index):
@@ -481,7 +522,94 @@ def verify(base, heads, land):
                     check(index)
 
 
-def gate(head, result, expected=None):
+def checkout_stamp(root):
+    """Notice writes to the disposable checkout even when the child is killed."""
+    def failed(error):
+        raise error
+
+    files = {}
+    for parent, directories, names in os.walk(root, onerror=failed):
+        directories[:] = [name for name in directories if name != "__pycache__"]
+        for name in directories + names:
+            path = Path(parent, name)
+            info = path.lstat()
+            # Cache creation can change directory timestamps. File replacement,
+            # edits, link changes and mode changes must invalidate partial work.
+            files[path] = (info.st_ino, info.st_mode, None if stat.S_ISDIR(info.st_mode)
+                           else info.st_ctime_ns)
+    return files
+
+
+def retry_history(folder, execution, inputs, pull_number, change_root=None):
+    """Order failing checks first across fixes. Never share completion records."""
+    if pull_number:
+        change = ["pull", pull_number]
+    else:
+        # Only a matching comparison identifies a local task across revisions.
+        path = folder.parent / "unseen" / "steps" / inputs[2]
+        try:
+            step = json.loads(path.read_text())
+        except (OSError, ValueError, RecursionError):
+            step = None
+        task = step.get("task") if isinstance(step, dict) else None
+        if not (isinstance(task, str) and len(task) == 64
+                and all(c in "0123456789abcdef" for c in task)
+                and step.get("base") == inputs[1] and step.get("tree") == inputs[2]):
+            return folder / (execution + ".partial") / "retries"
+        change = ["task", task]
+    key = hashlib.sha256(json.dumps([*inputs[:2], change, *inputs[4:]]).encode()).hexdigest()
+    history = folder / (execution + ".partial") / "retries" / key
+    latest = folder / ("retry-" + key + ".latest")
+    try:
+        previous = latest.read_text() if latest.is_file() else ""
+        if previous != execution:
+            if len(previous) == 64 and all(c in "0123456789abcdef" for c in previous):
+                pending = folder / (previous + ".partial") / "retries" / key
+                # Standalone checks qualify even an explicit shared history by the
+                # actual inputs. Only the same task may carry hints to a new pair.
+                def markers(path):
+                    return [p.name for p in path.glob("retry-*")
+                            if re.fullmatch(r"retry-[0-9a-f]{64}", p.name)
+                            and not p.is_symlink() and p.is_file()]
+
+                def snapshots(path):
+                    return [p for p in path.glob("*") if re.fullmatch("[0-9a-f]{64}", p.name)
+                            and not p.is_symlink() and p.is_dir()]
+
+                if any(p.is_symlink() for root in (history, pending)
+                       for p in (root, root.parent, root.parent.parent)):
+                    return history
+                scopes = snapshots(pending)
+                target = history
+                names = markers(pending) if not scopes else []
+                if len(scopes) == 1 and change_root is not None:
+                    names = markers(scopes[0])
+                    if names:
+                        import runpy
+                        key_of = runpy.run_path(str(ROOT / "tools/whole-way.py"))["snapshot_key"]
+                        target = history / key_of([ROOT, change_root])
+                # A return to a previous revision must replace, not combine,
+                # the priorities from two visits. Leave completion records alone.
+                if target.is_symlink():
+                    return history
+                for scope in [history, *snapshots(history)]:
+                    for name in markers(scope):
+                        if scope != target or name not in names:
+                            (scope / name).unlink(missing_ok=True)
+                if names:
+                    target.mkdir(parents=True, exist_ok=True)
+                    for name in names:
+                        if not os.path.lexists(target / name):
+                            (target / name).touch(exist_ok=False)
+            with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out:
+                out.write(execution.encode())
+            os.replace(out.name, latest)
+    except (OSError, UnicodeError, subprocess.CalledProcessError):
+        pass  # An unavailable hint never changes the verdict.
+    return history
+
+
+def gate(head, result, expected=None, pull_number=None):
     """Reuse only a complete base-owned full gate for these two trees and this result."""
     base, head = rev("HEAD"), rev(head + "^{commit}")
     require(expected is None or base == expected, "The checked base changed")
@@ -497,29 +625,71 @@ def gate(head, result, expected=None):
     folder = ROOT / output("git", "rev-parse", "--git-common-dir") / "stack-gates"
     folder.mkdir(exist_ok=True)
     record = folder / digest
-    def unchanged():
-        require(rev("HEAD") == base and not output("git", "status", "--porcelain")
-                and result.read_bytes() == report, "The base or result changed during integration")
+    def clean_base():
+        require(rev("HEAD") == base and not output("git", "status", "--porcelain"),
+                "The base changed during integration")
+
+    def current_report():
+        require(result.read_bytes() == report, "The result changed during integration")
 
     # A retry can arrive while another session is checking the same inputs.
-    with record.with_suffix(".lock").open("a") as guard:
+    # Different reports for the same trees share execution, never publication.
+    execution = hashlib.sha256(json.dumps(inputs[:3] + inputs[4:]).encode()).hexdigest()
+    with (folder / (execution + ".lock")).open("a") as guard:
         fcntl.flock(guard, fcntl.LOCK_EX)
-        unchanged()
-        if record.is_file() and record.read_bytes() == digest.encode():
-            print(f"{head}: identical integration passed earlier")
-            return
+        clean_base()
+        current_report()
         with tempfile.TemporaryDirectory() as tmp:
             change = Path(tmp) / "change"
             change.mkdir()
             unpack(head, change)
+            import runpy
+            has_link = runpy.run_path(str(Path(__file__).with_name("integration_gate.py")))["has_link"]
+            linked = has_link(ROOT) or has_link(change)
+            if not linked and record.is_file() and record.read_bytes() == digest.encode():
+                print(f"{head}: identical integration passed earlier")
+                return
+            original = checkout_stamp(change)
             snapshot = Path(tmp) / "result.md"
             snapshot.write_bytes(report)
-            subprocess.run([sys.executable, "tools/whole-way.py", "--gate", change, "--result", snapshot],
-                           cwd=ROOT, check=True)
-            unchanged()
+            progress = folder / (execution + ".partial")
+            # Scope reusable fault results to the same runtime as the full gate.
+            runtime = hashlib.sha256(json.dumps([inputs[0], *inputs[4:]]).encode()).hexdigest()
+            cache = folder / ("faults-" + runtime)
+            history = retry_history(folder, execution, inputs, pull_number, change)
+            receipts = [(progress / "base-faults", ""), (progress / "candidate-faults", ""),
+                        (progress / "verified-inputs", "inputs-")]
+            for staged, _ in receipts:
+                staged.unlink(missing_ok=True)
+            try:
+                subprocess.run([sys.executable, "tools/whole-way.py", "--gate", change,
+                                "--result", snapshot, "--progress", progress,
+                                "--fault-cache", cache, "--retry-history", history], cwd=ROOT, check=True)
+            finally:
+                try:
+                    clean_base()
+                    require(checkout_stamp(change) == original, "The candidate changed during integration")
+                except BaseException:
+                    if progress.exists():
+                        shutil.rmtree(progress)
+                    raise
+                # A changed report invalidates publication only. The checker
+                # used its own snapshot and the same two clean trees.
+                current_report()
+            if linked:
+                return
+            for staged, prefix in receipts:
+                if not staged.is_file():
+                    continue
+                key = staged.read_text()
+                require(len(key) == 64 and all(c in "0123456789abcdef" for c in key),
+                        "Invalid integration receipt")
+                cache.mkdir(exist_ok=True)
+                os.replace(staged, cache / (prefix + key))
         with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out:
             out.write(digest.encode())
         os.replace(out.name, record)
+        shutil.rmtree(progress, ignore_errors=True)
 
 
 def pull(number, head, branch, previous=None, expected_checks=False):
@@ -1083,16 +1253,112 @@ def long_stack(base, args):
         cleanup()
 
 
+def select_chain(rows, number, base):
+    """Walk both ways from one PR. Never choose between competing children."""
+    by_number = {row["number"]: row for row in rows}
+    require(len(by_number) == len(rows) and number in by_number,
+            "Incomplete PR list or requested PR no longer open")
+    by_head = {}
+    children = {}
+    for row in rows:
+        by_head.setdefault(row["headRefName"], []).append(row)
+        children.setdefault(row["baseRefName"], []).append(row)
+    chain = [by_number[number]]
+    seen = {number}
+
+    def include(row):
+        require(row["number"] not in seen, "Cycle in open PRs")
+        seen.add(row["number"])
+
+    while chain[0]["baseRefName"] != base:
+        parents = by_head.get(chain[0]["baseRefName"], [])
+        require(len(parents) == 1, "Missing or ambiguous predecessor, refresh the branch chain")
+        include(parents[0])
+        chain.insert(0, parents[0])
+    while True:
+        candidates = children.get(chain[-1]["headRefName"], [])
+        if len(candidates) != 1:
+            for parent in chain:
+                paths = children.get(parent["headRefName"], [])
+                if len(paths) > 1:
+                    print("Fork after PR", parent["number"], "— check each path through PRs",
+                          *(child["number"] for child in paths))
+            return chain
+        include(candidates[0])
+        chain.append(candidates[0])
+
+
+def open_chain(number, base=None):
+    repo = json.loads(output("gh", "repo", "view", "--json", "nameWithOwner,defaultBranchRef"))
+    fields = "number,headRefName,headRefOid,baseRefName,isCrossRepository"
+    rows = json.loads(output("gh", "pr", "list", "--repo", repo["nameWithOwner"],
+                             "--state", "open", "--limit", "1001", "--json", fields))
+    require(len(rows) < 1001, "Incomplete PR list, cannot determine the stack")
+    default = repo["defaultBranchRef"]["name"]
+    chain = select_chain([row for row in rows if row["isCrossRepository"] is False],
+                         number, default)
+    if base:
+        url = output("gh", "repo", "view", "--json", "url", "-q", ".url")
+        require(tip(url, default) == base, "Refresh the default branch before checking the stack")
+        for row in chain:
+            sha = row["headRefOid"]
+            require(re.fullmatch("[0-9a-f]{40}", sha), "Invalid PR revision")
+            if subprocess.run(["git", "cat-file", "-e", sha + "^{commit}"], cwd=ROOT,
+                              env=git_environment(), stderr=subprocess.DEVNULL).returncode:
+                output("git", "fetch", "--no-tags", "--no-write-fetch-head", url, sha)
+    return chain
+
+
+def check_pr(base, number, expected=None):
+    """Run only self-tests. Never turn one PR's merge authority into another's."""
+    try:
+        chain = open_chain(number, base)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+        raise SystemExit(
+            f"Cannot select a selftest.sh run for PR {number}. "
+            f"Check GitHub access and retry tools/merge.sh --check-pr {number}. "
+            f"Stack discovery failed: {error}"
+        ) from error
+    heads = [row["headRefOid"] for row in chain]
+    require(all(re.fullmatch("[0-9a-f]{40}", h) for h in heads), "Invalid PR revision")
+    require(len(set(heads)) == len(heads), "Duplicate branch revision")
+    if expected:
+        require(any(row["number"] == number and row["headRefOid"] == expected for row in chain),
+                "Requested PR moved")
+    if len(chain) == 1:
+        print("No unique continuation from this PR on the default branch")
+    print("Self-test path:", " -> ".join(str(row["number"]) for row in chain), flush=True)
+    common = (ROOT / output("git", "rev-parse", "--git-common-dir")).resolve()
+    locks = common / "stack-checks"
+    locks.mkdir(exist_ok=True)
+    with contextlib.ExitStack() as stack:
+        for head in sorted(set(heads)):
+            handle = stack.enter_context((locks / head).open("a"))
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise SystemExit("Overlapping stack check in progress. Follow it before resuming.")
+        require(rev("HEAD") == base, "Base changed before self-test")
+        requested = next(i for i, row in enumerate(chain, 1) if row["number"] == number)
+        verify(base, heads, False, required=requested)
+        require(rev("HEAD") == base and open_chain(number, base) == chain,
+                "PR path changed during checks. Refresh the stack.")
+    if expected and len(chain) > 1:
+        raise SystemExit("Shared self-test complete. Use --stack with separate reports for landing.")
+
+
 def main(mode, *args):
     if mode == "--check-lower" and len(args) == 4:
         return check_lower(*args[:3], Path(args[3]))
     if mode == "--link-stack":
         return link(args)
     base = rev("HEAD")
-    if mode == "--gate" and len(args) == 3:
-        return gate(*args)
-    if mode in ("--gate", "--check-merge") and len(args) == 2:
-        return gate(*args)
+    if mode == "--check-pr" and len(args) in (1, 2):
+        return check_pr(base, int(args[0]), *args[1:])
+    if mode == "--gate" and len(args) in (2, 3):
+        return gate(*args, pull_number=os.getenv("STACK_RETRY_PR"))
+    if mode == "--check-merge" and len(args) == 2:
+        return gate(*args, pull_number=os.getenv("STACK_RETRY_PR"))
     if mode == "--check-stack" and args:
         verify(base, [rev(arg + "^{commit}") for arg in args], False)
         return
@@ -1166,10 +1432,10 @@ def ordered(base, p, a, i, f, q, b, j, g):
     second, checks = pull(q, b, target, expected_checks=checks)
     require(first != second, "Expected distinct branches")
     verify(base, [a, b], True)
-    gate(a, f, base)
+    gate(a, f, base, p)
     with tempfile.TemporaryDirectory() as tmp, checkout(Path(tmp), "first", a) as root:
         subprocess.run([sys.executable, "-B", root / "tools/stack.py", "--gate", b, Path(g).resolve()],
-                       cwd=root, check=True)
+                       cwd=root, check=True, env=dict(os.environ, STACK_RETRY_PR=q))
     name, seen = pull(q, b, target, expected_checks=checks)
     require(pull(p, a, branch)[0] == first and name == second, "Branches changed")
     checks = checks or seen
