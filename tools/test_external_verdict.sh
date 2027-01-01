@@ -30,6 +30,29 @@ assert_body() {
   test "$(grep -c 'Independent review accepted deferral' body)" = "$2"
 }
 assert_body "reader offline" 0
+# Exercise the direct merge path before any standalone check has written a receipt.
+(
+  sed -n '/^checks_snapshot() {$/,/^}$/p; /^save_checks() {$/,/^}$/p;
+    /^save_checks ||/,/^fi$/p' "$LIB_DIR/publish.sh" >direct.sh
+  LIB_DIR="$SCRATCH"
+  cat >pr-post.sh <<'POST'
+#!/usr/bin/env bash
+test "$1" = body && test "$3" = task || exit 1
+printf '%s %s %s\n' "$CHECKED_KEY" "$CHECKED_DIGEST" "$CHECKED_QA" >posted
+POST
+  chmod +x pr-post.sh
+  review_still_current() { echo current >reviewed; }
+  HEAD_COMMIT=direct OPEN='{"headRefOid":"direct"}'
+  MODE=merge PR_HEAD="$HEAD_COMMIT" PR_NUMBER=1 BASE=main
+  ASKED_TASK="$(sha256_stdin <task)"
+  QA_AT_REVIEW="$(qa_input | sha256_stdin)"
+  AFTER_MERGE="$(merge_checks task T-001)"
+  . ./direct.sh
+  read -r CHECKED_KEY CHECKED_DIGEST CHECKED_QA <posted
+  test -s reviewed
+  assert_body 'Merge-Checks:' 1
+  grep -Fq "Merge-Checks: $CHECKED_KEY $CHECKED_DIGEST" <<<"$MERGE_BODY"
+)
 mkdir -p .review/runs/merge-checks
 file=".review/runs/merge-checks/$(printf '%s\n' "$PR_URL" "$HEAD_COMMIT" | sha256_stdin).json"
 jq -n --arg url "$PR_URL" --arg hash "$(sha256_stdin <task)" \

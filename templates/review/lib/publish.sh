@@ -926,7 +926,8 @@ if [ "$AFTER_MERGE" != '[]' ]; then
   FILE="$(checks_snapshot)" || fail "cannot locate saved checks"
   DIGEST="$(sha256_stdin <"$FILE")" || fail "cannot hash saved checks"
   KEY="${FILE##*/}"
-  if [ "$MODE" = check ]; then
+  # Direct merges have no preceding --check to publish the independent verdict.
+  if [ "$MODE" = check ] || jq -e 'any(.[]; has("when"))' <<<"$AFTER_MERGE" >/dev/null; then
     CHECKED_KEY="${KEY%.json}" CHECKED_DIGEST="$DIGEST" CHECKED_QA="$QA_AT_REVIEW" "$LIB_DIR/pr-post.sh" body --task-file "$TASK_FILE"
     case $? in
       0) ;;
