@@ -1,4 +1,25 @@
 {
+  "isolated_shell_tests": {
+    "tools/test-flaky-owner.sh": [
+      "common.sh",
+      "predecessor.py",
+      "times.sh"
+    ],
+    "tools/test-qa-proof.sh": [
+      "common.sh",
+      "predecessor.py"
+    ],
+    "tools/test-transfer-current.sh": [
+      "common.sh",
+      "predecessor.py",
+      "e2e-gate.sh",
+      "export-version.sh"
+    ],
+    "tools/test-transfer-identity.sh": [
+      "common.sh",
+      "predecessor.py"
+    ]
+  },
   "reference_only": {
     "tools/whole-way.py": [
       "AGENTS.md"
@@ -43,10 +64,10 @@
     "standstill.sh": [],
     "predecessor.py": []
   },
-  "readers": "9bad6b5a1a432d990dc71877a4c64233c74cc5743cc8c7a9a21f6991af65023b",
+  "readers": "2dcee73efe4a063f1457707d68871c9dbd710e8d41deca6c6c1fbf60e7b0d9f4",
   "fixed_paths": {
     "tools/test_issue_recovery.py": "8c5e0f899e324b2d5601011e3f6bcb374239150523e038c2bd6ef4d3e90ee3dc",
-    "tools/test_command_inputs.py": "df330a08f452e5d808f885772711d6d02270bc1ac72963b1668345e2ad02d16f",
+    "tools/test_command_inputs.py": "67d495aea139691eeca10d26be94efdfbc6dbf1e24e5c62225491fcdb9c7b2ae",
     "templates/review/lib/task-run.sh": "11a842c74ebce37c97724e6850327dfc63bf2e603e32e4dff95c1aad06b6a3b5",
     "templates/review/lib/as-asked.py": "e86d72e1992ae6d03af428d833c5ffbfad72e1fa63ef01c396a0bc53545e3495",
     "templates/review/lib/codex_eval.py": "9d0528f2496ae8ddaf4f8093c87ce2cfdb042c246b8d18bf60201833603ab896",
@@ -72,7 +93,7 @@
     "tools/preflight.py": "c01861c8cf57a8bb480de15891431561da540a430b2c7f145244bd27d4097d97",
     "tools/requirements-page.py": "548680c43048dc90775ba3a7c8494bca1e2ef534a5bf89a80e640306dc5315ad",
     "tools/selftest_context.py": "0a85911149ab0f6f809ae7bc28700fd82db1bf1290df5cf9c2e68c351de80e24",
-    "tools/stack.py": "244b0958202fea9a2cb5b006e1b7c7904c38d5e4fbbb712101862aecc3230d30",
+    "tools/stack.py": "e8f86d4068b2bbe328de8ef21b6ffd8d6dfdd3ad17888e33a1e2b5295c50d9f2",
     "tools/test_alternate_settings.py": "1b517c1483eff04f528bc917e2adf002e75ae35cc81b170fefd38bd3f38bc9f8",
     "tools/test_check_reach.py": "5eeb4f4fc598738704e99d86ae20ef31af88c3042ac6c35dc9b48cc2abd8c664",
     "tools/test_command_references.py": "98e8883ab7e5c93b114b1baf647820afafc669080647378a617084464c884581",
@@ -93,7 +114,7 @@
     "tools/whole-way.py": "51dda88d55f621bb09e74ad9957a0f529ace3f08bbf681b62c04454831f5bfb0",
     "templates/review/lib/autotests.sh": "9e19a0ac2830da5df60cdf449ee9cd4e147d07eed94a6ce174f8b241cbcebb54"
   },
-  "independent_data": "9bad6b5a1a432d990dc71877a4c64233c74cc5743cc8c7a9a21f6991af65023b",
+  "independent_data": "2dcee73efe4a063f1457707d68871c9dbd710e8d41deca6c6c1fbf60e7b0d9f4",
   "shell_readers": {
     "tools/acts.sh": "4955baf79c0cf9b1aa0e00dbb916174809763afde1a907f9b21af8f61baa28bc",
     "tools/promised.sh": "d31ddda4a9e3e238f8b877474ccd2bb4ef32d3087a5d6753dae562b7e65c338e",

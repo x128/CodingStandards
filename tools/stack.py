@@ -1475,6 +1475,29 @@ def command_checks(root, command, consumers=None, *, standalone=()):
     documents = audit.get("document_paths", {}) if isinstance(audit, dict) else {}
     if not isinstance(shell_readers, dict):
         shell_readers = {}
+    # These tests create their own projects. Use the base's reviewed list of
+    # library inputs only while the entire chain still matches that review.
+    # An edited or missing dependency can introduce a new indirect read.
+    def unchanged(item):
+        relative = item.relative_to(root)
+        if item not in helpers or item.resolve() != root.resolve() / relative:
+            return False
+        original = ROOT / relative
+        if not original.is_file() or original.is_symlink() or item.stat().st_mode != original.stat().st_mode:
+            return False
+        digest = hashlib.sha256(helpers[item]).hexdigest()
+        return digest in (reviewed.get(str(relative)), shell_readers.get(str(relative)))
+
+    isolated = audit.get("isolated_shell_tests", {}) if isinstance(audit, dict) else {}
+    if command.suffix in {".md", ".sh"} and isinstance(isolated, dict):
+        for test, names in isolated.items():
+            path = root / test
+            if (path.parent != tools or not path.match("test-*.sh") or not names
+                    or not isinstance(names, list) or not all(isinstance(n, str) for n in names)):
+                continue
+            inputs = [path, *(root / "templates/review/lib" / n for n in names)]
+            if command not in inputs and all(map(unchanged, inputs)):
+                del helpers[path]
     # A shell loop can generate both filenames without naming either.
     # Unreviewed shell tests stay on every transition. For known scripts
     # follow literal calls transitively below, including calls to helpers.

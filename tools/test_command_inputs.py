@@ -124,6 +124,37 @@ class ProjectCommands(IntegrationFixture):
 
 
 class CommandInputs(unittest.TestCase):
+    def test_isolated_shell_tests_follow_their_actual_libraries(self):
+        import stack
+        source = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "copy"
+            shutil.copytree(source, root, symlinks=True, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            lib = root / "templates/review/lib"
+            tests = {str(p.relative_to(root)) for p in (root / "tools").glob("test-*.sh")}
+            def chosen(path):
+                return tests.intersection(stack.command_checks(root, path))
+            guide = root / "guide.md"
+            guide.write_text("A guide.\n")
+            self.assertEqual(chosen(guide), set())
+            self.assertEqual(chosen(lib / "common.sh"), tests)
+            self.assertEqual(chosen(lib / "times.sh"), {"tools/test-flaky-owner.sh"})
+            self.assertEqual(chosen(lib / "e2e-gate.sh"), {"tools/test-transfer-current.sh"})
+            self.assertFalse(chosen(lib / "selftest.sh"))
+            test = "tools/test-qa-proof.sh"
+            with (root / test).open("a") as out:
+                out.write('cat "$guide"\n')
+            self.assertIn(test, chosen(guide))
+            helper = lib / "common.sh"
+            helper.rename(lib / "saved.sh")
+            helper.symlink_to("saved.sh")
+            self.assertEqual(chosen(guide), tests)
+            helper.unlink()
+            (lib / "saved.sh").rename(helper)
+            with helper.open("a") as out:
+                out.write('cat "$guide"\n')
+            self.assertEqual(chosen(guide), tests)
+
     def test_equal_document_names_keep_their_own_readers(self):
         import stack
         root = Path(__file__).resolve().parents[1]
