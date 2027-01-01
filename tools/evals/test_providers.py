@@ -315,7 +315,9 @@ class Evaluations(unittest.TestCase):
             with self.subTest(public=public):
                 issue = self.root / ("demo.public.json" if public else "demo.md")
                 issue.write_text(json.dumps(dict(cause="a", behaviour="b", criteria="c")))
-                folder = unseen.scope(self.root / "public" if public else self.root, issue, "base", False)
+                with patch.object(unseen, "git", return_value="base"):
+                    root = self.root / "public" if public else self.root
+                    folder = unseen.scope(root, issue, "base", False)
                 folder.mkdir(parents=True)
                 cases = folder / (issue.stem + ".01.json")
                 (folder / "base.current").write_text(cases.name)
