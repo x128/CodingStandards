@@ -3,6 +3,7 @@
 Reusable coding standards and agent skills for consistent, clean code across projects.
 
 - Every reply to the user in the chat is written with `/write`.
+- File standards issues yourself through `/reflect`. Recover drafts with `./create-issue --resume`.
 
 ## Structure
 
