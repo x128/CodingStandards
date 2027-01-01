@@ -7,6 +7,38 @@ LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 . "$LIB_DIR/common.sh"
 names_next_step
 
+# batch.sh decide <joint-report.json> routes work only. Every PR keeps its own checks.
+if [ "${1:-}" = decide ]; then
+  if [ "${2:-}" = --help ]; then
+    cat <<'GUIDE'
+For joint checks run `batch.sh decide <joint-report.json>`. Keep every observed failure.
+Supply `tasks` by ID with head, tested commit, checked flag, dependencies (`depends`) and PR
+links (`links`, task IDs). Supply `failures` with task, head, test, critical, reason, fix and
+followup. For unknown ownership list possible tasks in `candidates`. Supply `followups` by ID
+with open flag and acceptance test IDs. Use the result to route work to individual PRs.
+For a partial rerun list only tests actually checked again in each task’s `rechecked` array.
+Use full commit IDs. The decision follows each task across worktrees. After a repair or changed
+evidence rerun the decision for affected tasks. For each shared failure record the test ID as
+`- Acceptance: <test>` in the open follow-up. Publication checks it and the PR reference.
+Review still requires current evidence for that task. Record the
+agreed severity and reason. Return only the task with a critical failure for repair. For a
+confirmed noncritical failure with a known fix, open a small follow-up before merging. Include
+the failing test in its acceptance criteria and link the issue from the PR. Related fixes may
+share one issue. Use the tracker task ID or #number for a GitHub issue in this repository.
+Verify the open issue and links again at merge. Never report a failure as green.
+Keep missing checks, stale evidence, unresolved decisions or dependencies pending only where
+affected. Recheck affected work after removing a task. Merge independent verified work promptly.
+For a completed end-to-end run in a PR project with a file tracker, record each transferred
+failure in the run's `e2e-transfers.json` array. Use the run's `task`, `fingerprint`, `platform`
+and failed `test`, the confirmed `"critical": false`, its `reason`, known `fix` and open task ID
+in `followup`. Record `- Acceptance: <platform> <test>` there. The PR lists those transfers.
+GUIDE
+    exit 0
+  fi
+  exec python3 "$LIB_DIR/batch_decisions.py" decide \
+    "$(git rev-parse --git-common-dir)/joint-results" "${2:?provide the joint report}"
+fi
+
 config=.review/land.conf
 head=$(git rev-parse HEAD)
 die() { halt 1 "$1" loop "$2"; }
