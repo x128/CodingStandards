@@ -3913,7 +3913,7 @@ warn_criteria() {
 }
 
 criteria_verified() {
-  local unverified later put_off waiting unnamed reason view
+  local unverified later waiting unnamed reason view
   view="$(task_for_review "$1" "${2:-}")" || refuse 7 "cannot resolve /qa references"
   unverified="$(jq -er "$JQ_CRITERION"'
     [.exit_criteria[] | select(criterion == "invalid") | (.text | if present then . else "?" end)] | join(", ")' <<<"$view")" ||
@@ -3927,18 +3927,18 @@ criteria_verified() {
   later="$(jq -c "$JQ_CRITERION"'[.exit_criteria[] | select(criterion == "after" or criterion == "regression")]' <<<"$view")" ||
     refuse 7 "cannot read QA references"
   [ "$later" != "[]" ] || return 0
-  put_off="$(qa_after_merge_items "$(jq -r '.id' "$1")")" \
-    && waiting="$(qa_items_with current "$(jq -r '.id' "$1")" "${2:-}" |
-      jq -ce '[.[] | select(.current and .verdict == "regression"
+  waiting="$(qa_items_with current "$(jq -r '.id' "$1")" "${2:-}" |
+      jq -ce '[.[] | select(.current
         and ([.reason,.check] | all(.[]; type == "string" and test("\\S"))))]')" || \
     refuse 7 "a qa.json is unreadable or not {task, failures: [{case: TC-id}]}, or its items "\
 "do not hold — refusing to read what /qa put off; the line before this one says what"
-  unnamed="$(jq -rn --argjson later "$later" --argjson put_off "$put_off" \
+  unnamed="$(jq -rn --argjson later "$later" \
     --argjson waiting "$waiting" '
     [$later[]
      | (.verified_by | startswith("regression:")) as $waits
      | (.verified_by | sub("^(after the merge|regression):\\s*"; "") | sub("\\s+$"; "")) as $id
-     | select(any((if $waits then $waiting else $put_off end)[]; .id == $id) | not)
+     | (if $waits then "regression" else "after_merge" end) as $verdict
+     | select(any($waiting[]; .id == $id and .verdict == $verdict) | not)
      | "\(.text // "with no text")\t\($waits)"]
     | first // empty')"
   [ -n "$unnamed" ] || return 0
@@ -4547,6 +4547,29 @@ checked_trailer() {
   merge_check_trailers "$file" "$key" "$digest"
 }
 
+# Local commits have no PR or merge receipt. Only the open tracker task can
+# keep a reminder alive. History never supplies a successful result.
+local_check_trailer() {
+  jq -r '[.[] | select(has("when") and has("task")) | {id,task,check,when}]
+    | select(length > 0) | "Local-Checks: " + tojson' <<<"$1"
+}
+
+local_pending_checks() {
+  local rows open
+  git rev-parse --verify -q HEAD >/dev/null || return 0
+  rows="$(git log --fixed-strings --grep='Local-Checks: ' \
+    --format='%(trailers:key=Task-Id,valueonly,separator=%x2C)%x09%(trailers:key=Local-Checks,valueonly,separator=%x2C)' HEAD)" || return 1
+  [ -n "$rows" ] || return 0
+  open="$(tracker_tasks open)" || return 1
+  jq -Rsc --argjson open "$open" '
+    [split("\n")[] | split("\t") | select(length==2)
+      | .[0] as $owner | (.[1] | fromjson? | arrays | .[] | objects)
+      | select([$owner,.task,.id,.when,.check] | all(.[]; type=="string" and test("\\S")))
+      | select(.task as $t | $t != $owner and ($open | index($t)) != null)
+      | {task:$owner,id,followup:.task,check,due:.when}]
+    | unique[]' <<<"$rows"
+}
+
 # Carry only the public external obligations. Local QA records and verdicts stay local.
 merge_check_trailers() {
   jq -cr '{task,url,number,base,head,items:[.items[] | select(has("when") and has("task"))
@@ -4833,6 +4856,9 @@ owe_merged_unlisted() {
 # list first (owe_merged_unlisted): say_after_merge_unsettled <land.conf>.
 say_after_merge_unsettled() {
   local unsettled
+  local_pending_checks | jq -r '
+    "OWED — \(.task): \(.id) in \(.followup) (\(.due)) — \(.check)"' >&2 ||
+    echo "WARNING — cannot read pending local checks" >&2
   recover_merge_checks || echo "WARNING — cannot restore the checks of a merged task" >&2
   owe_merged_unlisted "$1"
   unsettled="$(after_merge_unsettled)"

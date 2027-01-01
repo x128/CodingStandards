@@ -40,6 +40,22 @@ echo '**Status**: Done' >>TASK_TRACKER.md
 recover_merge_checks
 test ! -e "$list"
 cd ../source
+local_checks="$(local_check_trailer "$(jq -c .items "$file")")"
+[[ "$local_checks" != *"unpublished QA log"* ]]
+git -c user.name=Tester -c user.email=test@example.invalid commit -q --allow-empty -m 'local delivery' -m "Task-Id: T-003
+$local_checks"
+cd ..
+git clone -q --no-local source local-copy
+cd local-copy
+local_pending_checks | jq -se 'length == 1 and .[0].task=="T-003" and
+  .[0].followup=="T-002" and .[0].due=="reader attached" and .[0].check=="scan card"'
+say_after_merge_unsettled .review/land.conf 2>reminders
+grep -Fq 'T-003: D1 in T-002 (reader attached) — scan card' reminders
+echo '**Status**: Done' >>TASK_TRACKER.md
+test -z "$(local_pending_checks)"
+say_after_merge_unsettled .review/land.conf 2>reminders
+if grep -Fq 'T-003: D1' reminders; then exit 1; fi
+cd ../source
 git -c user.name=Tester -c user.email=test@example.invalid commit -q --allow-empty -m 'wrong head' -m "Task-Id: T-001
 ${trailers/0000000000000000000000000000000000000001/0000000000000000000000000000000000000002}"
 cd ..

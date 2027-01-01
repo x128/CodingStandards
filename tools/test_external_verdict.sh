@@ -7,6 +7,25 @@ SCRATCH="$(mktemp -d)"
 trap 'rm -rf "$SCRATCH"' EXIT
 cd "$SCRATCH"
 git init -q
+(
+  task_for_review() { cat "$1"; }
+  task_landed_at() { echo 0; }
+  refuse() { echo "$2" >&2; exit 7; }
+  qa_records_of() {
+    jq -nc --arg work "$work" --arg verdict "$verdict" '[{run:"qa",time:1,work:$work,
+      items:[{id:"build",verdict:$verdict,reason:"needs main",check:"build main"}]}]'
+  }
+  for verdict in after_merge regression; do
+    label='after the merge'
+    if [ "$verdict" = regression ]; then label=regression; fi
+    jq -n --arg ref "$label: build" '{id:"T-001",exit_criteria:[{text:"Build",verified_by:$ref}]}' >ref
+    work=current
+    criteria_verified ref current
+    work=old
+    if (criteria_verified ref current) 2>error; then exit 1; fi
+    grep -q 'names no item' error
+  done
+)
 sed -n '/^write_body() {$/,/^}$/p' "$LIB_DIR/pr-post.sh" >render.sh
 . ./render.sh
 review_runs_on() { :; }

@@ -765,13 +765,17 @@ else
 '%s\nReview-Run: %s (local)\n' \
     "$TASK_ID" "$GATES_TRAILER" "$FINDING_COUNT" "$REJECTED_COUNT" "$THRESHOLD" \
     "$(criteria_summary "$TASK_FILE")" "$(basename "$RUN_DIR")")"
-  PENDING="$(merge_checks "$TASK_FILE" "$TASK_ID" | jq -r '
+  CHECK_ITEMS="$(merge_checks "$TASK_FILE" "$TASK_ID")" || refuse 7 "cannot list pending checks"
+  PENDING="$(jq -r '
     .[] | "Pending-Check: \(.id) — \(.check) — \(.reason) — \(.when // "after merge")"
-      + (if .task then " — " + .task else "" end) | gsub("\\s+"; " ")')" ||
+      + (if .task then " — " + .task else "" end) | gsub("\\s+"; " ")' <<<"$CHECK_ITEMS")" ||
     refuse 7 "cannot list pending checks"
   if [ -n "$PENDING" ]; then
     COMMIT_BODY="$COMMIT_BODY
 $PENDING"
+    LOCAL_CHECKS="$(local_check_trailer "$CHECK_ITEMS")" || refuse 7 "cannot record local checks"
+    [ -z "$LOCAL_CHECKS" ] || COMMIT_BODY="$COMMIT_BODY
+$LOCAL_CHECKS"
   fi
   WAITING="$(qa_regression_items "$TASK_ID")" || refuse 7 "cannot read current /qa results"
   if [ "$WAITING" != '[]' ]; then
