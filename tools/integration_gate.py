@@ -1491,7 +1491,10 @@ def imported_names(source, *, audited=False):
             for alias in node.names:
                 names.update(alias.name.split("."))
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            names.update(Path(node.value).name.split("."))
+            # A reviewed JSON filename is data, not a dotted module path.
+            # Full command filenames are still matched in the source.
+            if not (audited and node.value.endswith(".json")):
+                names.update(Path(node.value).name.split("."))
     return names
 
 
@@ -1547,10 +1550,26 @@ def command_inputs(root, *, dependencies=None, reviewed=None):
                        and all(not line.strip(b" \t") or line.lstrip(b" \t").startswith(b"#")
                                for line in data[len(driver):].replace(b"\r", b"\n").split(b"\n")))
         imports = imported_names(source, audited=audited) if key.endswith(".py") else set()
+        # A permission entry describes a command the user may run. It does
+        # not execute it. A changed generator loses this reviewed distinction.
+        permissions = audited and key == "templates/review/lib/permissions.py"
+        if key == "templates/review/project/settings.example.json":
+            settings = json.loads(source)
+            # Hooks can execute commands. Only the permission patterns are inert.
+            if isinstance(settings, dict):
+                settings.pop("permissions", None)
+                source = json.dumps(settings)
+        # Settings comments and the reviewed shell library's explanatory
+        # lines are not command reads. Keep every line in the fingerprint.
+        if key == "templates/review/project/land.conf" or (
+                audited and key == "templates/review/lib/common.sh"):
+            source = "\n".join(line for line in source.split("\n") if not line.lstrip().startswith("#"))
         for name, child in names.items():
             if child in active:
                 continue
-            if imports is None or name in source or Path(name).stem in imports or (name.endswith(".py") and
+            imported = imports is None or (Path(name).stem in imports and not (
+                permissions and name.endswith(".sh")))
+            if imported or name in source or (name.endswith(".py") and
                                   re.search(r"\b(?:from|import)\s+" + re.escape(name[:-3]) + r"\b", source)):
                 active.add(child)
                 todo.append(child)

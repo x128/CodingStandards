@@ -950,7 +950,7 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=()):
                         # import. Walk the two actual graphs at this transition.
                         for root in (parent, child):
                             command_tests.setdefault(index, set()).update(
-                                command_checks(root, root / name, consumers))
+                                command_checks(root, root / name, consumers, standalone=eligible))
             scripts = paths - modules - docs
             # The self-test body is checked by verify and transition checks.
             # It is not executed by the project scenarios. Any number of
@@ -1322,7 +1322,7 @@ LIBRARY_READS = {
 }
 
 
-def command_checks(root, command, consumers=None):
+def command_checks(root, command, consumers=None, *, standalone=()):
     """Run existing tests before a later PR can weaken their assertions."""
     tools = root / "tools"
     helpers = {path: path.read_bytes() for folder in (tools, root / "templates/review/lib")
@@ -1332,21 +1332,24 @@ def command_checks(root, command, consumers=None):
     # directories. Never trust a candidate declaration. A new or edited
     # loader is a potential reader of every command until reviewed.
     try:
-        audit = json.loads(Path(__file__).with_name("project-inputs.json").read_text())
+        audit = json.loads((ROOT / "tools/project-inputs.json").read_text())
     except (OSError, ValueError):
         audit = {}
     reviewed = audit.get("fixed_paths", {}) if isinstance(audit, dict) else {}
     if not isinstance(reviewed, dict):
         reviewed = {}
-    # These shell scripts have been reviewed only for whether they load
-    # unit modules dynamically. They still consume their normal commands.
-    unit_readers = audit.get("unit_readers", {}) if isinstance(audit, dict) else {}
-    if not isinstance(unit_readers, dict):
-        unit_readers = {}
+    # These exact scripts have no computed reads of the base's standalone
+    # commands or unit modules. Literal dependencies are always followed.
+    shell_readers = audit.get("shell_readers", {}) if isinstance(audit, dict) else {}
+    if not isinstance(shell_readers, dict):
+        shell_readers = {}
     # A shell loop can generate both filenames without naming either.
-    # Run shell tests on each transition and treat them as shared readers.
+    # Unreviewed shell tests stay on every transition. For known scripts
+    # follow literal calls transitively below, including calls to helpers.
     for path, data in helpers.items():
         if (path.parent == tools and path.match("test-*.sh") and
+                not (command.relative_to(root).as_posix() in standalone and
+                     shell_readers.get("tools/" + path.name) == hashlib.sha256(data).hexdigest()) and
                 shell_reads_inputs(data, command, root)):
             yield "tools/" + path.name
     local = {path.stem for path in helpers if path.suffix == ".py"}
@@ -1377,8 +1380,9 @@ def command_checks(root, command, consumers=None):
             if (not literal and path.suffix == ".sh" and source.suffix in {".sh", ".py"}
                     and path != source and not path.match("test-*.sh")
                     and reviewed.get(relative) != hashlib.sha256(data).hexdigest()):
-                known = (source.parent == tools and source.match("test_*.py")
-                         and unit_readers.get(relative) == hashlib.sha256(data).hexdigest())
+                known = ((source.parent == tools and source.match("test_*.py")
+                          or source.relative_to(root).as_posix() in standalone)
+                         and shell_readers.get(relative) == hashlib.sha256(data).hexdigest())
                 literal = shell_imports(data, source) or (not known and variable_shell_target(data))
             if (literal and source.match("test_*.py") and path.suffix == ".py"
                     and (not computed_import(data, local, root)

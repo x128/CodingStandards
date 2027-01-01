@@ -732,11 +732,18 @@ else:
         readers = integration_gate.scenario_signature(self.repo, commands)
         # The copied driver consults its own audit when planning a stack.
         # Keep the fixed file hashes of the scripts copied unchanged.
-        fixed = json.loads(Path(__file__).with_name("project-inputs.json").read_text())["fixed_paths"]
+        inventory = json.loads(Path(__file__).with_name("project-inputs.json").read_text())
+        fixed = inventory["fixed_paths"]
+        # The local key and issue stand-ins only examine the supplied
+        # input and log. Bind this audit to those two exact replacements.
+        for key in ("tools/scripts-key.sh", "templates/review/lib/standards-issue.sh"):
+            inventory["shell_readers"][key] = hashlib.sha256((self.repo / key).read_bytes()).hexdigest()
         # The synthetic driver only records calls and reads its external report.
         # Its data audit must stay bound to this exact driver after later edits.
         fixed["tools/whole-way.py"] = hashlib.sha256((tools / "whole-way.py").read_bytes()).hexdigest()
-        (tools / "project-inputs.json").write_text(json.dumps(dict(readers=readers, independent_data=readers, fixed_paths=fixed)))
+        (tools / "project-inputs.json").write_text(json.dumps(dict(
+            readers=readers, independent_data=readers, fixed_paths=fixed,
+            shell_readers=inventory["shell_readers"])))
         if no_commands:
             readers = integration_gate.scenario_signature(self.repo, set())
             (tools / "project-inputs.json").write_text(json.dumps(dict(readers=readers, independent_data=readers, standalone=[], fixed_paths=fixed)))
@@ -840,14 +847,14 @@ else:
             paths.append(path)
         commands = integration_gate.command_inputs(self.repo)
         readers = integration_gate.scenario_signature(self.repo, commands)
-        # The fixture replaces whole-way with a recorder that loads only
-        # REAL_CHECK. Keep the production audit of the unchanged helpers.
-        manifest = Path(__file__).with_name("project-inputs.json")
-        fixed = json.loads(manifest.read_text())["fixed_paths"]
-        fixed["tools/whole-way.py"] = hashlib.sha256(
-            (self.repo / "tools/whole-way.py").read_bytes()).hexdigest()
-        (self.repo / "tools/project-inputs.json").write_text(
-            json.dumps(dict(readers=readers, independent_data=readers, fixed_paths=fixed)))
+        # Keep the driver and shell audit from integration_heads. Only
+        # the issue stand-in acquired the common error handler above.
+        manifest = self.repo / "tools/project-inputs.json"
+        inventory = json.loads(manifest.read_text())
+        inventory.update(readers=readers, independent_data=readers)
+        inventory["shell_readers"][issue.relative_to(self.repo).as_posix()] = (
+            hashlib.sha256(issue.read_bytes()).hexdigest())
+        manifest.write_text(json.dumps(inventory))
         self.commit("audit")
         self.git("checkout", "-qb", "commands")
         heads = []
@@ -2255,6 +2262,36 @@ def check_transition(parent, child, report, problems, *args):
                                          for call in local.call_args_list), 2)
                 self.assertEqual(batches, expected)
 
+    def test_permission_names_do_not_join_unrelated_shell_commands(self):
+        import integration_gate as gate
+        import stack
+        from unittest.mock import patch
+        self.integration_heads(2)
+        lib = self.repo / "templates/review/lib"
+        commands = [lib / name for name in ("setup-check.sh", "device.sh")]
+        header = '#!/bin/bash\n. "$LIB_DIR/common.sh"\nnames_next_step\n'
+        issue = lib / "standards-issue.sh"
+        issue.write_text(header + issue.read_text())
+        for path in commands:
+            path.write_text(header + "echo old\n")
+        manifest = self.repo / "tools/project-inputs.json"
+        spec = json.loads(manifest.read_text())
+        readers = gate.command_inputs(self.repo)
+        self.assertTrue(all(path.relative_to(self.repo).as_posix() in readers for path in commands))
+        spec["readers"] = gate.scenario_signature(self.repo, readers)
+        manifest.write_text(json.dumps(spec))
+        self.commit("separate entry points")
+        base = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-qb", "entries")
+        heads = []
+        for path in commands:
+            path.write_text(header + "echo revised\n")
+            self.commit(path.name)
+            heads.append(self.git("rev-parse", "HEAD"))
+        self.git("checkout", "-q", "--detach", base)
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
+            self.assertEqual(stack.integration_ranges(base, heads, [self.result]*2), [range(2)])
+
     def test_shell_command_dependencies_are_seen_in_either_order(self):
         import stack
         with tempfile.TemporaryDirectory() as folder:
@@ -3597,6 +3634,28 @@ if __name__ == "__main__":
 
 
 class CommandInputs(unittest.TestCase):
+    def test_permissions_are_not_hooks_or_dynamic_loaders(self):
+        import integration_gate as gate
+        source = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "copy"
+            shutil.copytree(source, root, symlinks=True, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            commands = gate.audited_commands(root)
+            name = "templates/review/lib/device.sh"
+            self.assertIn(name, commands)
+            self.assertNotIn("templates/review/lib/review.sh", commands)
+            self.assertNotIn("templates/review/lib/publish.sh", commands)
+            settings = root / "templates/review/project/settings.example.json"
+            contents = settings.read_bytes()
+            settings.write_text(json.dumps({"hooks": {"command": name}}))
+            self.assertNotIn(name, gate.command_inputs(root))
+            settings.write_bytes(contents)
+            reader = root / "templates/review/lib/permissions.py"
+            with reader.open("a") as out:
+                out.write('\nsubprocess.run(["bash", "device.sh"])\n')
+            self.assertNotIn(name, gate.command_inputs(root))
+            self.assertIsNone(gate.audited_commands(root))
+
     def test_shell_unit_audit_is_invalid_after_a_reader_edit(self):
         import stack
         with tempfile.TemporaryDirectory() as tmp:

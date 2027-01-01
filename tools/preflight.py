@@ -18,13 +18,13 @@ def review_inputs(root, reviewed=None):
         raise ValueError("linked inventory")
     spec = json.loads(path.read_text())
     fixed = spec["fixed_paths"]
-    units = spec.get("unit_readers", {})
-    for name in sorted(fixed.keys() | units.keys()):
+    shells = spec.get("shell_readers", {})
+    for name in sorted(fixed.keys() | shells.keys()):
         source = root / name
         if not source.resolve().is_relative_to(root.resolve()) or source.is_symlink():
             raise ValueError("invalid reader path")
         digest = hashlib.sha256(source.read_bytes()).hexdigest()
-        for records, label in ((fixed, "loader"), (units, "shell access to unit tests")):
+        for records, label in ((fixed, "loader"), (shells, "shell access to unit tests and standalone commands")):
             if name in records and records[name] != digest:
                 print("Review changed", label + ":", name)
                 records[name] = digest
