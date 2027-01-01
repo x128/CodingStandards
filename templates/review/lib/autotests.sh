@@ -99,7 +99,7 @@ say_flaky() {
     echo "   the flaky tests of $1 could not be written into or read from $list" >&2
   [ -n "$flaky" ] || return 0
   echo "── flaky: failed, then passed on the same work — written into $list:"
-  printf '%s\n' "$flaky" | jq -r '"   \(.platform): \(.test) — \(.times) in all"'
+  printf '%s\n' "$flaky" | jq -r "$JQ_FLAKY_TASK"'"   \(.platform): \(.test) — \(.times) in all — \(ownership)"'
 }
 # The last words of a run whose end is red end-to-end tests: what the list says of them, and,
 # where each fails at times by itself, that this work is run once more before anybody changes

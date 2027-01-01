@@ -24,12 +24,19 @@ def worker_environment():
     return env
 
 
-def context():
+def contexts():
     env = dict(worker_environment(), TMPDIR=tempfile.gettempdir())
     versions = [subprocess.check_output([tool, "--version"], text=True, env=env).splitlines()[0]
                 for tool in ("git", "bash", "jq")]
-    return repr((platform.platform(), sys.version, versions, "CODEX_THREAD_ID" in env,
-                 [(key, env.get(key)) for key in SETTINGS]))
+    common = platform.platform(), sys.version, versions, "CODEX_THREAD_ID" in env
+    settings = [(key, env.get(key)) for key in SETTINGS]
+    # Keep the base checkout's receipt format. Only group workers replace both paths.
+    inherited = [pair for pair in settings if pair[0] not in ("HOME", "CLAUDE_CONFIG_DIR")]
+    return repr((*common, settings)), repr((*common, inherited))
+
+
+def context():
+    return contexts()[0]
 
 
 def receipt(key, environment):
