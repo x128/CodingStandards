@@ -13,6 +13,12 @@ from test_integration_gate import IntegrationFixture
 
 class ProjectCommands(IntegrationFixture):
     def test_command_changes_with_tests_share_until_a_worker_repeats(self):
+        self.check_worker_batches(add_command=False)
+
+    def test_new_command_with_existing_script_and_tests_keeps_independent_workers(self):
+        self.check_worker_batches(add_command=True)
+
+    def check_worker_batches(self, *, add_command):
         import integration_gate as gate
         import stack
         from unittest.mock import patch
@@ -51,6 +57,8 @@ class ProjectCommands(IntegrationFixture):
         for name, part in zip(names, ("first", "second", "first")):
             path = lib / (name + ".sh")
             self.assertIn(path.relative_to(self.repo).as_posix(), commands)
+            if add_command and name == names[0]:
+                (self.repo / "tools/example_helper.py").write_text("print('ready')\n")
             with path.open("a") as out:
                 out.write(f"\necho {name}\n")
             marker = f"# part: {part}\n"

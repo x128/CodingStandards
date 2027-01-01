@@ -967,9 +967,10 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=()):
             # original driver still checks the entire child inventory, and
             # every changed test runs locally on this and later checkouts.
             # Data files have their own reader and overlap checks below.
-            # Only command paths belong in the executable inventory.
-            proposed = paths - modules - docs
-            if (eligible and proposed and proposed.isdisjoint(eligible)
+            # Existing commands and worker edits have separate checks below.
+            # Check every remaining path together for additions and shadowing.
+            proposed = paths - modules - docs - eligible - {SELFTEST}
+            if (eligible and proposed
                     and standalone_addition(proposed, parent, child, commands)):
                 addition = proposed
                 eligible = eligible | addition
@@ -986,7 +987,7 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=()):
             programs = set()
             if (unknown == {SELFTEST} and not suspended and inventory is not None
                     and not unavailable and not inherited and not linked[index]
-                    and not linked[index+1] and audit(child) == inventory):
+                    and not linked[index+1] and audit(child) == eligible):
                 programs = changed_sections(parent, child)
                 if programs:
                     unknown.clear()
