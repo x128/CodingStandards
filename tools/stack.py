@@ -1696,13 +1696,13 @@ def gate(head, result, expected=None, *member, pull_number=None, batch=None):
         shutil.rmtree(progress, ignore_errors=True)
 
 
-def check_review_history(number):
+def check_review_history(number, *, expect_reviews):
     """A later comment can hide a request in GitHub's latest review summary."""
     pages = json.loads(output("gh", "api", f"repos/{{owner}}/{{repo}}/pulls/{number}/reviews",
                               "--paginate", "--slurp"))
     error = f"PR {number}: cannot confirm review history"
     require(isinstance(pages, list) and pages and all(isinstance(p, list) for p in pages)
-            and any(pages), error)
+            and (any(pages) or not expect_reviews), error)
     decisions = {}
     for page in pages:
         for review in page:
@@ -1730,8 +1730,7 @@ def check_reviews(number, info):
     require(decision in ("", "APPROVED") and all(
         state in ("APPROVED", "COMMENTED", "DISMISSED") for state in states),
         f"PR {number}: cannot confirm review status")
-    if reviews:
-        check_review_history(number)
+    check_review_history(number, expect_reviews=bool(reviews))
 
 
 def pull(number, head, branch, previous=None, expected_checks=False):

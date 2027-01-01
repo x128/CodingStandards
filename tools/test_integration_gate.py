@@ -2734,6 +2734,8 @@ elif args[0]=="pr":
               isCrossRepository=False, statusCheckRollup=[],
               reviewDecision="CHANGES_REQUESTED" if late else data.get("decision","") if i==1 else "",
               latestReviews=[dict(state=data["review"])] if i==1 and data["review"] else [])))
+elif args[1].endswith("/reviews"):
+    print("[[]]")
 elif args[1].endswith("/stacks"):
     assert not data["linked"] and not merged and args[2:4]==["--method","POST"]
     assert args[4:]==[arg for n in range(1,len(heads)+1) for arg in ("-F",f"pull_requests[]={n}")]
@@ -2832,6 +2834,8 @@ else:
             if words[0] == "repo":
                 return str(self.repo) if words[3] == "url" else "fixture/repo"
             if words[0] == "api":
+                if words[1].endswith("/reviews"):
+                    return "[[]]"
                 if "?" in words[1]:
                     return '[{"number":7,"open":true}]'
                 parent, name, rows = current, "main", []
@@ -3550,6 +3554,7 @@ case "$*" in
   "repo view --json url"*) echo "$URL"; exit;;
   "repo view --json nameWithOwner"*) echo fixture/repo; exit;;
   "api repos/fixture/repo/stacks"*) echo '[]'; exit;;
+  "api "*/reviews*) echo '[[]]'; exit;;
   "api "*) n=${2##*/};;
   *) n=$3;;
 esac
@@ -3567,7 +3572,7 @@ case "$*" in
   *" --json mergeCommit "*) echo "$base";;
   *" --json state,"*) echo '{"state":"MERGED","headRefOid":"'"$head"'","baseRefName":"main","mergeCommit":{"oid":"'"$base"'"}}';;
   *" --json headRefName,"*) echo '{"state":"OPEN","headRefOid":"'"$head"'","headRefName":"'"$branch"'","baseRefName":"main","isDraft":false,"isCrossRepository":false,"statusCheckRollup":[],"reviewDecision":"","latestReviews":[]}';;
-  "api "*) echo '{"number":'"$n"',"head":{"sha":"'"$head"'"},"base":{"ref":"main","sha":"'"$base"'"},"state":"open","draft":false,"merged":false}';;
+  "api "*) echo '{"number":'"$n"',"head":{"sha":"'"$head"'","ref":"'"$branch"'"},"base":{"ref":"main","sha":"'"$base"'"},"state":"open","draft":false,"merged":false}';;
   "pr merge "*)
     echo "publish $n" >>"$LOG"
     if test -f "$LOG.pause"; then

@@ -9,6 +9,12 @@ import stack
 
 
 class MemberReviews(unittest.TestCase):
+    def test_empty_summary_cannot_clear_a_request(self):
+        history = '[[{"user":{"login":"a"},"state":"CHANGES_REQUESTED"}]]'
+        with patch.object(stack, "output", return_value=history):
+            with self.assertRaisesRegex(SystemExit, "PR 7: changes requested"):
+                stack.check_reviews("7", dict(reviewDecision="", latestReviews=[]))
+
     def test_comment_cannot_clear_a_reviewers_request_across_pages(self):
         def review(login, state):
             return dict(user=dict(login=login), state=state)
@@ -26,8 +32,8 @@ class MemberReviews(unittest.TestCase):
                 stack.check_reviews("7", info)
 
     def test_optional_review_is_not_an_approval_requirement(self):
-        for decision in ("", "APPROVED"):
-            stack.check_reviews("7", dict(reviewDecision=decision, latestReviews=[]))
+        with patch.object(stack, "output", return_value="[[]]"):
+            stack.check_reviews("7", dict(reviewDecision="", latestReviews=[]))
         with patch.object(stack, "output", return_value='[[{"state":"COMMENTED"}]]'):
             stack.check_reviews("7", dict(reviewDecision="", latestReviews=[dict(state="COMMENTED")]))
 
