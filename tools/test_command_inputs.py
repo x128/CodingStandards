@@ -96,7 +96,7 @@ class ProjectCommands(IntegrationFixture):
         from unittest.mock import patch
         self.integration_heads(2)
         lib = self.repo / "templates/review/lib"
-        commands = [lib / name for name in ("setup-check.sh", "device.sh", "batch.sh", "times.sh")]
+        commands = [lib / name for name in ("setup-check.sh", "device.sh", "stop.sh", "times.sh")]
         header = '#!/bin/bash\n. "$LIB_DIR/common.sh"\nnames_next_step\n'
         issue = lib / "standards-issue.sh"
         issue.write_text(header + issue.read_text())
@@ -204,7 +204,11 @@ class CommandInputs(unittest.TestCase):
         commands = gate.audited_commands(root)
         lib = Path("templates/review/lib")
         timing, batch = (str(lib / name) for name in ("times.sh", "batch.sh"))
-        self.assertTrue({timing, batch} <= commands)
+        self.assertIn(timing, commands)
+        # Joint decisions now run during integration. Neither their entry point
+        # nor their report reader is a standalone command.
+        self.assertNotIn(batch, commands)
+        self.assertNotIn(str(lib / "batch_decisions.py"), commands)
         readers = set()
         tests = set(stack.command_checks(root, root / timing, readers, standalone=commands))
         self.assertIn("tools/test-flaky-owner.sh", tests)
