@@ -938,7 +938,8 @@ if [ "$AFTER_MERGE" != '[]' ]; then
     printf '%s %s\n' "$DIGEST" "$QA_AT_REVIEW" >"$FILE.checked.new" && mv "$FILE.checked.new" "$FILE.checked" ||
       fail "cannot retain checked trailers for $PR_URL; run --check again"
   fi
-  MERGE_BODY+=$'\n'"Merge-Checks: ${KEY%.json} $DIGEST"
+  CHECK_TRAILERS="$(merge_check_trailers "$FILE" "${KEY%.json}" "$DIGEST")" || fail "cannot record pending checks"
+  MERGE_BODY+=$'\n'"$CHECK_TRAILERS"
 fi
 if [ "$MODE" = check ]; then
   if [ "$AFTER_MERGE" = '[]' ]; then review_still_current; fi

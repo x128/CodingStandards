@@ -4430,7 +4430,15 @@ checked_trailer() {
     and .items == $items and (.items | length > 0)' "$file" >/dev/null || return 1
   current_qa="$(qa_input | sha256_stdin)" || return 1
   [ -n "$checked_qa" ] && [ "$current_qa" = "$checked_qa" ] || return 1
-  printf 'Merge-Checks: %s %s\n' "$key" "$digest"
+  merge_check_trailers "$file" "$key" "$digest"
+}
+
+# Carry only the public external obligations. Local QA records and verdicts stay local.
+merge_check_trailers() {
+  jq -cr '{task,url,number,base,head,items:[.items[] | select(has("when") and has("task"))
+      | {id,task,check,reason,when,from}]} | select(.items != [])
+      | "External-Checks: " + tojson' "$1" || return 1
+  printf 'Merge-Checks: %s %s\n' "$2" "$3"
 }
 
 criteria_summary() {
@@ -4618,21 +4626,35 @@ after_merge_unsettled() {
 }
 
 # A merge may switch to base and delete the source branch before the
-# publisher writes owed.json. Recover only locally saved checks whose
-# exact contents the squash confirms. A failed merge leaves no such trailer.
+# publisher writes owed.json. Prefer the exact local snapshot. In a new
+# checkout only restore obligations with a still-open follow-up, never results.
 recover_merge_checks() {
-  local ref="${1:-HEAD}" rows owner key digest file task url number base items
-  [ -d .review/runs/merge-checks ] || return 0
+  local ref="${1:-HEAD}" rows owner key digest file task url number base items record open=""
+  if [ "$ref" = HEAD ] && ! git rev-parse --verify -q HEAD >/dev/null; then return 0; fi
   rows="$(git log --fixed-strings --grep='Merge-Checks: ' \
-    --format='%(trailers:key=Task-Id,valueonly,separator=%x2C)%x09%(trailers:key=Merge-Checks,valueonly,separator=%x2C)' "$ref")" || return 1
-  while read -r owner key digest; do
+    --format='%(trailers:key=Task-Id,valueonly,separator=%x2C)%x09%(trailers:key=Merge-Checks,valueonly,separator=%x2C)%x09%(trailers:key=External-Checks,valueonly,separator=%x2C)' "$ref")" || return 1
+  while read -r owner key digest record; do
     [[ "$key" =~ ^[0-9a-f]{64}$ && "$digest" =~ ^[0-9a-f]{64}$ ]] || continue
     file=".review/runs/merge-checks/$key.json"
-    [ -f "$file" ] || continue
-    [ "$(sha256_stdin <"$file")" = "$digest" ] || return 1
-    task="$(jq -er .task "$file")" && [ "$task" = "$owner" ] && task_id_names_branch "$task" || return 1
-    url="$(jq -er .url "$file")" && number="$(jq -er '.number | tostring | select(test("^[0-9]+$"))' "$file")" &&
-      base="$(jq -er .base "$file")" && items="$(jq -ce '.items | arrays' "$file")" || return 1
+    if [ -f "$file" ]; then
+      [ "$(sha256_stdin <"$file")" = "$digest" ] || return 1
+      record="$(cat "$file")" || return 1
+    else
+      [ -n "$record" ] || continue
+      [ -n "$open" ] || open="$(tracker_tasks open)" || return 1
+      record="$(jq -ce --argjson open "$open" '
+        select((.url | test("^https://[^[:space:]]+/pull/[0-9]+$")) and
+          (.url | split("/") | last) == (.number | tostring) and
+          (.head | test("^[0-9a-f]{40,64}$")))
+        | .items |= map(select(.task as $t | ($open | index($t)) != null)
+          | select([.id,.check,.reason,.when,.from] | all(.[]; type=="string" and length>0))
+          | {id,task,check,reason,when,from})' <<<"$record")" || return 1
+      jq -e '.items != []' <<<"$record" >/dev/null || continue
+      [ "$(jq -r '.url,.head' <<<"$record" | sha256_stdin)" = "$key" ] || return 1
+    fi
+    task="$(jq -er .task <<<"$record")" && [ "$task" = "$owner" ] && task_id_names_branch "$task" || return 1
+    url="$(jq -er .url <<<"$record")" && number="$(jq -er '.number | tostring | select(test("^[0-9]+$"))' <<<"$record")" &&
+      base="$(jq -er .base <<<"$record")" && items="$(jq -ce '.items | arrays' <<<"$record")" || return 1
     # Leave an unreadable list in place for the ordinary M10 repair message.
     local saved=".review/runs/after-merge-$task-pr$number/owed.json"
     if [ -f "$saved" ] && ! jq -es 'length == 1' "$saved" >/dev/null 2>&1; then
