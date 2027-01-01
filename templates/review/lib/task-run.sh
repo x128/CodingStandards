@@ -468,17 +468,14 @@ fi
 if [ "$FREE_GB" -lt "$MIN_FREE_GB" ]; then
   echo "DISK LOW — $FREE_GB GB free, $MIN_FREE_GB needed (MIN_FREE_GB); nothing ran." >&2
   MISSING_GB=$((MIN_FREE_GB - FREE_GB))
-  LEFT_KB="$(du -sk "$REVIEW_DIR/runs" 2>/dev/null | awk 'NR == 1 { print $1 }')"
-  case "$LEFT_KB" in ''|*[!0-9]*) LEFT_KB=0 ;; esac
-  if [ "$LEFT_KB" -ge $((MISSING_GB * 1048576)) ]; then
-    turn loop "delete what the loop left behind — recordings, frames, "\
-"copies of the code and builds under $REVIEW_DIR/runs of tasks that landed — and run again. "\
-"With nothing of that left to delete: $(turn_words user:only-theirs): free $MISSING_GB GB on "\
-"this disk"
-  else
-    turn user:only-theirs "free $MISSING_GB GB on this disk: what the loop left under "\
-"$REVIEW_DIR/runs takes only $((LEFT_KB / 1024)) MB"
-  fi
+  python3 -I -B "$LIB_DIR/session_outputs.py" "$REVIEW_DIR/runs" >&2 || echo "Session inventory incomplete." >&2
+  turn loop "review space used by completed tasks under $REVIEW_DIR/runs. "\
+"Check recordings, frames, copies and builds of landed tasks before cleanup. "\
+"Identify large session outputs by task ID, never by newest log. "\
+"Never read a running command’s own output to diagnose its growth. "\
+"Compare allocated sizes from metadata and confirm which command owns it before acting. "\
+"Preserve active work and evidence. If safe cleanup cannot free $MISSING_GB GB, continue "\
+"independent work and report what remains."
   exit 1
 fi
 

@@ -6,7 +6,9 @@
       "setup-check.sh",
       "setup.md",
       "pre-push",
-      "permissions.py"
+      "permissions.py",
+      "standards-issue.sh",
+      "standstill.sh"
     ]
   },
   "publish": {
@@ -18,7 +20,9 @@
       "setup-check.sh",
       "setup.md",
       "pre-push",
-      "permissions.py"
+      "permissions.py",
+      "standards-issue.sh",
+      "standstill.sh"
     ]
   },
   "setup": {
@@ -44,6 +48,7 @@
       "tools/evals",
       "tools/merge.sh",
       "tools/stack.py",
+      "tools/integration_gate.py",
       "tools/preflight.py",
       "tools/scripts-key.sh",
       "tools/selftest_context.py",
