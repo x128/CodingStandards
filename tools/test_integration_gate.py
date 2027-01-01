@@ -3620,7 +3620,10 @@ class CommandInputs(unittest.TestCase):
                 preflight.review_inputs(root, first)
             self.assertEqual(json.loads(manifest.read_text()), original)
             current = preflight.review_inputs(root)
-            preflight.review_inputs(root, current)
+            for mode in (0o644, 0o640, 0o600):
+                manifest.chmod(mode)
+                preflight.review_inputs(root, current)
+                self.assertEqual(manifest.stat().st_mode & 0o777, mode)
             self.assertIsNotNone(gate.audited_commands(root))
             reader.write_text("cat tools/test_*.py")
             self.assertIsNone(gate.audited_commands(root))

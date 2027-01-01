@@ -41,7 +41,14 @@ def review_inputs(root, reviewed=None):
             raise ValueError("reader inputs changed during review")
         with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as out:
             out.write(data)
-        Path(out.name).replace(path)
+        # A temporary file starts at 0600. Changing the mode would split
+        # the first step from the rest of an otherwise identical stack.
+        replacement = Path(out.name)
+        try:
+            replacement.chmod(path.stat().st_mode & 0o777)
+            replacement.replace(path)
+        finally:
+            replacement.unlink(missing_ok=True)
     return key
 
 
