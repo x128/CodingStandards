@@ -664,10 +664,13 @@ run_reviewed_this_tree "$RUN" "$TASK_FILE" "$REVIEWED"
 jq -e --arg url "$PR_URL" '.pr_url == $url' "$RUN/pr-review.json" >/dev/null 2>&1 || \
   refuse M1 "$(basename "$RUN") is not posted on $PR_URL — publish.sh alone sends it, with "\
 "everything owed, in order"
-run_e2e_passed "$RUN" "$REVIEWED"
-if [ "$MODE" = merge ] && jq -e '.status=="shared"' "$(run_e2e_record "$RUN")" >/dev/null; then
+if [ "$STACK_PROOF" = no ] && jq -e '.status=="shared"' "$(run_e2e_record "$RUN")" >/dev/null; then
+  if [ "$LANDING" = pr ]; then
+    refuse M1 "the shared run covers the whole stack. Test this PR on its own before merging it separately."
+  fi
   refuse M1 "use batch.sh merge-stack from the shared build with --through <last-PR> <tested-copy> for a shorter stack"
 fi
+run_e2e_passed "$RUN" "$REVIEWED"
 TRACKER_AT_REVIEW="$(git hash-object TASK_TRACKER.md 2>/dev/null || echo missing)"
 if [ "$REPAIRED" = yes ]; then
   transfers_still_open "$RUN" || refuse M3 "an earlier transfer changed"
@@ -999,8 +1002,10 @@ if [ "$MODE" = check ]; then
           and .start == $start and .heads[.index] == $sha and (.numbers[.index]|tostring) == $number)
         | .delivery = {task:$task,url:$url,base:$target,items:$owed,wanted:$wanted}
     ' "$(run_e2e_record "$RUN")" >&3 || refuse M1 "no shared proof for this PR"
+    echo "stack member checked: $PR_URL — merge only through the verified stack"
+  else
+    echo "ready to merge: $PR_URL — with squash; its description ends with the trailers"
   fi
-  echo "ready to merge: $PR_URL — with squash; its description ends with the trailers"
   printf '%s' "$AFTER_MERGE" | jq -r 'select(length > 0)
     | "   after the merge /qa owes \(length) check(s): \(map(.id) | join("; "))"'
   qa_asks "$TASK_ID"

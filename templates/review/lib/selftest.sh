@@ -6032,6 +6032,11 @@ asked_is "done"
 publish "--check at pr says ready" 0 "ready to merge: https://example.test/pull/1" --check
 says "and lists what was asked as done" "done       the order" "$WORK/publish.log"
 holds "--check merges nothing" not gh_called "pr merge"
+cp "$run/e2e.json" "$WORK/individual.json" || fail_setup "keep individual result"
+jq '.status="shared" | .shared_build={index:0,numbers:[1,2]}' "$WORK/individual.json" \
+  >"$run/e2e.json" || fail_setup "shared result for a bottom PR"
+publish "a shared run cannot authorise the bottom PR alone" 3 "the shared run covers the whole stack" --check
+mv "$WORK/individual.json" "$run/e2e.json" || fail_setup "restore individual result"
 printf '# Tracker\n\n- T-001 done\n' >TASK_TRACKER.md
 pr_land "the loop's files alone land on the open pull request" 0 \
   "landed T-001 on task/T-001: 1 file(s)"
