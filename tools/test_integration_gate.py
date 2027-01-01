@@ -653,7 +653,7 @@ else:
         (tools / "project-inputs.json").write_text(json.dumps(dict(
             readers=readers, independent_data=readers, fixed_paths=fixed,
             shell_readers=inventory["shell_readers"], non_inputs=inventory["non_inputs"],
-            library_reads=inventory["library_reads"])))
+            library_reads=inventory["library_reads"], after_merge=inventory["after_merge"])))
         if no_commands:
             readers = integration_gate.scenario_signature(self.repo, set())
             (tools / "project-inputs.json").write_text(json.dumps(dict(readers=readers, independent_data=readers, standalone=[], fixed_paths=fixed)))

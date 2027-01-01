@@ -1805,6 +1805,49 @@ def same_project_readers(base, candidate, snapshot_key):
 
 
 def integration_batches(changes, checked_locally=()):
+    """Attach an already checked test-only prefix to the next project run.
+
+    The base runner compared the assembled programs, checked each report
+    and selected local tests on every checkout. Those tests can read both
+    steps without the project itself ever executing the suite body.
+    """
+    suite = "templates/review/lib/selftest.sh"
+    pending = None
+    programs, readers = set(), set()
+    for batch in project_batches(changes, checked_locally):
+        local = checked_locally[batch.start] if checked_locally else ()
+        files, effects = changes[batch.start]
+        jobs = {key for key in effects if key.startswith("worker:")}
+        prefix = (len(batch) == 1 and files == {suite} and suite in local and jobs
+                  and not effects.intersection({"project", "integration data", "unaudited reader"}))
+        if pending is not None:
+            # Never cross a checker edit, a missing proof, a replacement
+            # of an earlier reader or a second edit to the same worker.
+            attach = (len(batch) == 1 and effects and files and not readers.intersection(files)
+                      and not any(p.startswith("tools/") and not Path(p).name.startswith(
+                          ("test_", "test-")) for p in files)
+                      and "templates/review/lib/selftest_groups.py" not in files
+                      and "unaudited reader" not in effects
+                      and (suite not in files or (prefix and programs.isdisjoint(jobs))))
+            if attach:
+                batch = range(pending.start, batch.stop)
+            else:
+                yield pending
+            if not attach or not prefix:
+                programs.clear()
+                readers.clear()
+                pending = None
+        if prefix:
+            pending = batch
+            programs.update(jobs)
+            readers.update(effects - jobs)
+        else:
+            yield batch
+    if pending is not None:
+        yield pending
+
+
+def project_batches(changes, checked_locally):
     """Use a shared tip only within a contiguous run of independent changes.
 
     Each entry holds touched paths and affected behaviours determined by the
