@@ -19,6 +19,10 @@ def attempt(root, provider, failure, *options):
     import unseen
 
     def git(command, *args):
+        if command == "rev-list":
+            return "head"
+        if command == "rev-parse" and args[0] == "--git-path":
+            return "history"
         if command == "rev-parse":
             return {"--git-common-dir": ".", "HEAD": "head", "HEAD^{tree}": "tree"}[args[0]]
         return {"status": "", "merge-base": "base", "diff": "AGENTS.md", "log": "10",
@@ -278,7 +282,15 @@ class Evaluations(unittest.TestCase):
             prepare(other, "--plan", "scripts")
             raise InterruptedError
 
-        with patch.object(unseen, "ROOT", self.root), patch.object(unseen, "git", return_value="."), \
+        (self.root / "history").write_text("initial\n")
+        def git(command, *args):
+            if command == "status":
+                return ""
+            if command == "rev-parse" and args[0] == "--git-path":
+                return "history"
+            return "."
+
+        with patch.object(unseen, "ROOT", self.root), patch.object(unseen, "git", side_effect=git), \
                 patch.object(unseen, "unseen_folder", return_value=self.root), \
                 patch.object(fcntl, "flock", lambda fd, op: lock(fd, op | fcntl.LOCK_NB)), \
                 patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")), \
@@ -297,11 +309,17 @@ class Evaluations(unittest.TestCase):
         import unseen
         brief = self.root / "sample.public.json"
         brief.write_text(json.dumps(dict(cause="a", behaviour="b", criteria="c")))
-        location = unseen.scope(self.root / "claude/public", brief, "base", False)
-        location.mkdir(parents=True)
-        cases = location / "sample.public.0.json"
-        cases.write_text("[]")
-        os.utime(cases, (1, 1))
+        history = (self.root / "history").resolve()
+        history.write_text("initial\n")
+        with patch.object(unseen, "head_history", return_value=history), \
+                patch.object(unseen, "git", side_effect=lambda command, *_: "base" if command == "rev-parse" else ""):
+            location = unseen.scope(self.root / "claude/public", brief, "base", False)
+            location.mkdir(parents=True)
+            cases = location / "sample.public.0.json"
+            cases.write_text("[]")
+            unseen.record_preparation(cases, "base", brief, unseen.preparation_state("base"))
+        with history.open("a") as out:
+            out.write("base head\tcommit: change\n")
 
         import concurrent.futures
         import multiprocessing
