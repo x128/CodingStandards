@@ -110,6 +110,7 @@
     "tools/mdwrap.py": "cdb2713f587b85ab19a0a0023e13224abe8545d44a5d9bbb84e63cd13d20a3b0",
     "tools/observe_checks.py": "ba8dbc8150c663b0cba2d6733a042c4c97ba6334e718350febc0abc0d8b5f3ba",
     "tools/preflight.py": "c01861c8cf57a8bb480de15891431561da540a430b2c7f145244bd27d4097d97",
+    "tools/public.py": "5cd4cc2dff7dd5f5bcd582560b2372eed625d5276e1d1a176901c70051ef4699",
     "tools/requirements-page.py": "548680c43048dc90775ba3a7c8494bca1e2ef534a5bf89a80e640306dc5315ad",
     "tools/selftest_context.py": "0a85911149ab0f6f809ae7bc28700fd82db1bf1290df5cf9c2e68c351de80e24",
     "tools/stack.py": "be9992edc6a6669c2b6893e00bf097007db84d97dfbfc854d548a8affaec75c3",
