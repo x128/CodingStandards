@@ -87,7 +87,7 @@
     "standstill.sh": [],
     "predecessor.py": []
   },
-  "readers": "c2762c6ef3a86949dbe135d43d05d229017851cc107f336d91b64c08d131f0f0",
+  "readers": "2b685f90a1daf1f678e7885df89e1d0e759d0c4f2dacb0239bd8a0c5256f765b",
   "fixed_paths": {
     "tools/test_issue_recovery.py": "8c5e0f899e324b2d5601011e3f6bcb374239150523e038c2bd6ef4d3e90ee3dc",
     "tools/test_command_inputs.py": "c4ea5ac3be5d20bb67710bcdd4d9cc4f6bcfa35b93160b0b9791cf9546a519bf",
@@ -95,7 +95,7 @@
     "templates/review/lib/as-asked.py": "e86d72e1992ae6d03af428d833c5ffbfad72e1fa63ef01c396a0bc53545e3495",
     "templates/review/lib/codex_eval.py": "9d0528f2496ae8ddaf4f8093c87ce2cfdb042c246b8d18bf60201833603ab896",
     "templates/review/lib/common.sh": "fc83c3966e81acddd9b11edea9edf3cd4261e5e0b04eedfb431dad252ff38437",
-    "templates/review/lib/device.sh": "50d53988a565733050c80d225f914eb38df0b04d9c8c879a841187dc36f9cb75",
+    "templates/review/lib/device.sh": "7fece65b60f483e37243340794b9b5e301bcef6db877299ddda0788e6787481e",
     "templates/review/lib/overfit.py": "0c65e7dcfbd0c7b61bc1bb323cc163721218a0cb0c013e46af99301e3e840630",
     "templates/review/lib/permissions.py": "db064f3051c089e3614fdd2adf09e89ed7c542d9a61da6320860bec3772b2004",
     "templates/review/lib/predecessor.py": "e6ecb48adba336c61f215d363b602d1a7bdbf900d4b34d142c33d3b796360081",
@@ -137,12 +137,12 @@
     "tools/whole-way.py": "39e188544e1fda3f8fe67088a325b82758e8647bdeeb737ff91ddb8abf60ae4d",
     "templates/review/lib/autotests.sh": "9e19a0ac2830da5df60cdf449ee9cd4e147d07eed94a6ce174f8b241cbcebb54",
     "templates/review/lib/batch_decisions.py": "f1c91ee7a0d4f6e34009f131ceaf87685ff8143715b355ce2a1f0380bd60aaba",
-    "tools/test_simulator_ownership.py": "c1ab183824d30ceeff57a842b54a64f799f113ca86ff4b35b23d0de514a64fa3",
-    "templates/review/lib/simulators.py": "76658b55e8f8470a5fd6074a385d7440ff6a31e83b91504efb991787a447d2ef",
+    "tools/test_simulator_ownership.py": "1cb1dac0c4fdd55d10c17f6df4d3ed830b6cb8db145d50d155dc8b808c06686f",
+    "templates/review/lib/simulators.py": "502d6b221d719223f021e8f5faa8cc5f7fa37c1126e6c66efeb1b78d6885e10f",
     "templates/review/lib/simulator_cache.py": "6a0160734da15e2031489bf0f3acc994478d3e513fb8f1b5776ef8caa1db13bc",
     "templates/review/lib/copies.py": "1dc2179b8330df8b6f85ac61d342b34a28ed8da9c52e4c89d6bcf23b1f2c7b97"
   },
-  "independent_data": "c2762c6ef3a86949dbe135d43d05d229017851cc107f336d91b64c08d131f0f0",
+  "independent_data": "2b685f90a1daf1f678e7885df89e1d0e759d0c4f2dacb0239bd8a0c5256f765b",
   "shell_readers": {
     "tools/acts.sh": "4955baf79c0cf9b1aa0e00dbb916174809763afde1a907f9b21af8f61baa28bc",
     "tools/promised.sh": "d31ddda4a9e3e238f8b877474ccd2bb4ef32d3087a5d6753dae562b7e65c338e",
@@ -169,13 +169,13 @@
   },
   "workflow_scenarios": {
     "templates/review/lib/batch.sh": {
-      "callers": "dbe18ba77ea878f900f16c58d94d0a50edbe38849441d5925da59214ae1e9aad",
+      "callers": "8ca8c34d19a033904148a449722900b526b441860b381f85fa7cfe53fa643046",
       "ways": [
         "stops: joint failures"
       ]
     }
   },
   "launch_reviews": {
-    "templates/review/lib/batch.sh": "184cd723221ca6367a6f2104091c27b49ed8d641119b0ccc69d8f1949250e1c7"
+    "templates/review/lib/batch.sh": "77d0e5f8150182f692b4e6cc856cfd12ded7449239253f2b3377fcd7f6874b54"
   }
 }

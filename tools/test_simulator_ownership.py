@@ -338,6 +338,35 @@ class SimulatorOwnership(unittest.TestCase):
         self.addCleanup(self.watcher.close)
         fcntl.flock(self.watcher, fcntl.LOCK_EX)
 
+    def test_status_distinguishes_invalid_and_replaced_gate(self):
+        entry = json.loads(self.registry.read_text())[DEVICE]
+        self.registry.write_text(json.dumps({DEVICE: dict(entry, owner="other", gate_token="one")}))
+        gate = self.home / "ios.lock"
+        gate.mkdir()
+        for token, expected in ((None, "reservation data incomplete"), ("one", "1 reserved"),
+                                ("two", "0 reserved")):
+            (gate / "holder").write_text(json.dumps(dict(kind="simulators", token=token)))
+            result = sp.run([sys.executable, "-B", SCRIPT, self.home, "status"], cwd=self.root,
+                            env=self.env, capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(expected, result.stdout)
+
+    def test_incomplete_registry_never_reports_spare_capacity(self):
+        entry = json.loads(self.registry.read_text())[DEVICE]
+        for bad in (None, {}, dict(entry, until="bad"), dict(entry, until=10**100),
+                    dict(entry, owner=[], gate_token="token"), dict(entry, until=True),
+                    dict(entry, owner="other"), dict(entry, gate_token="token")):
+            with self.subTest(bad=bad):
+                source = json.dumps({DEVICE: bad})
+                self.registry.write_text(source)
+                proc = sp.run([sys.executable, '-B', SCRIPT, self.home, 'status'],
+                              cwd=self.root, env=self.env, capture_output=True, text=True, timeout=5)
+                out, err = proc.stdout, proc.stderr
+                self.assertEqual(proc.returncode, 0, err)
+                self.assertIn("reservation data incomplete", out)
+                self.assertNotIn("occupied, limit", out)
+                self.assertEqual(self.registry.read_text(), source)
+
     def test_auto_requires_a_verified_driver_and_honours_exclusive_mode(self):
         conf = self.root / "land.conf"
         driver = self.root / "e2e.sh"
