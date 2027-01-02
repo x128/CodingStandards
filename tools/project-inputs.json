@@ -83,16 +83,16 @@
     "standstill.sh": [],
     "predecessor.py": []
   },
-  "readers": "452e7257e026103333b4ac5ae5cc543acae461237a93b146d4e309e661354fea",
+  "readers": "53a8327bbca53e7ccd91b4e16411066425786390ce5b9a41caa87401ea2d505e",
   "fixed_paths": {
     "tools/test_issue_recovery.py": "8c5e0f899e324b2d5601011e3f6bcb374239150523e038c2bd6ef4d3e90ee3dc",
     "tools/test_command_inputs.py": "c6c52c739826e904f2b79849db23984ee0476b905e823f0e48b385ba9bd4f332",
     "templates/review/lib/task-run.sh": "1a991edc44dc846e790f0c1aeba9de249ab22f51f89907d57b5a1bee3b844799",
     "templates/review/lib/as-asked.py": "e86d72e1992ae6d03af428d833c5ffbfad72e1fa63ef01c396a0bc53545e3495",
-    "templates/review/lib/codex_eval.py": "9d0528f2496ae8ddaf4f8093c87ce2cfdb042c246b8d18bf60201833603ab896",
+    "templates/review/lib/codex_eval.py": "1fe23499f9826f711fcedde278062e35b34e4b7087f4a089f4faacea6134ba1b",
     "templates/review/lib/common.sh": "5c04b93fb280de9b587ce265b6c4f4b17ba74b832a4cd5098336251ece98933c",
     "templates/review/lib/device.sh": "198ca470000cc49379dc562766635c4bad4e2efede92cba1ea1028b1b287d055",
-    "templates/review/lib/overfit.py": "49bda94e302a8a52b0c11722f245399032eea53fc3aaf64dcb6c77e91cef446e",
+    "templates/review/lib/overfit.py": "50deb46f872795986d9fd5f3c0ba19e06ed023086ce8f5ce44a4ed9a3c454a65",
     "templates/review/lib/permissions.py": "af87d415ef4ee6f3986c593d042d53d919e58de528289fc45fbc767186a27cb6",
     "templates/review/lib/predecessor.py": "e6ecb48adba336c61f215d363b602d1a7bdbf900d4b34d142c33d3b796360081",
     "templates/review/lib/providers.py": "ca4e4e1a75fb4f659396a1eeb03ca08cbae12c90b7238b9792f9231a80e81270",
@@ -134,7 +134,7 @@
     "templates/review/lib/autotests.sh": "9e19a0ac2830da5df60cdf449ee9cd4e147d07eed94a6ce174f8b241cbcebb54",
     "templates/review/lib/batch_decisions.py": "f1c91ee7a0d4f6e34009f131ceaf87685ff8143715b355ce2a1f0380bd60aaba"
   },
-  "independent_data": "452e7257e026103333b4ac5ae5cc543acae461237a93b146d4e309e661354fea",
+  "independent_data": "53a8327bbca53e7ccd91b4e16411066425786390ce5b9a41caa87401ea2d505e",
   "shell_readers": {
     "tools/acts.sh": "38f88f2ae0f3201628888feafc6c053a79982bf716d9fa380d1292c314a65fb7",
     "tools/promised.sh": "d31ddda4a9e3e238f8b877474ccd2bb4ef32d3087a5d6753dae562b7e65c338e",
@@ -161,13 +161,13 @@
   },
   "workflow_scenarios": {
     "templates/review/lib/batch.sh": {
-      "callers": "db81eaebabb40b0249035a1000e1b5a935c1713d37739dc25b0b733634c414ca",
+      "callers": "1fcd8173a6d45b39b3d270306e845c7c8925815ecb18570c6e09b133f496fa7d",
       "ways": [
         "stops: joint failures"
       ]
     }
   },
   "launch_reviews": {
-    "templates/review/lib/batch.sh": "376d3d60f35b300056acce0de35b3079c50668f40463760dc4ee9bad888405f0"
+    "templates/review/lib/batch.sh": "b30b68926524c165f3290ed4eeba7e04ea446254eb7fc449478a2a0bb795facb"
   }
 }

@@ -98,8 +98,8 @@ def run(prompt, folder, model=None, schema=None, tools=True, isolated=False, eff
     return items, events[-1].get("usage", {})
 
 
-def answer(prompt, schema, tools, folder):
-    items, _ = run(prompt, folder or os.getcwd(), schema=schema, tools=bool(tools))
+def answer(prompt, schema, tools, folder, *, model=None):
+    items, _ = run(prompt, folder or os.getcwd(), model=model, schema=schema, tools=bool(tools))
     last = next(i for i in reversed(items) if i["type"] == "agent_message")
     try:
         result = json.loads(last["text"])
