@@ -83,11 +83,11 @@
     "standstill.sh": [],
     "predecessor.py": []
   },
-  "readers": "eed7d953ce2b49156ea3ac2d840a913b793389323ca4fe78bbba6e4f27d615ad",
+  "readers": "d972b9a371ff6efefabb23fb1e42c3688bec66f537c59cdadadf6ec305714b74",
   "fixed_paths": {
     "tools/test_issue_recovery.py": "8c5e0f899e324b2d5601011e3f6bcb374239150523e038c2bd6ef4d3e90ee3dc",
     "tools/test_command_inputs.py": "c6c52c739826e904f2b79849db23984ee0476b905e823f0e48b385ba9bd4f332",
-    "templates/review/lib/task-run.sh": "11a842c74ebce37c97724e6850327dfc63bf2e603e32e4dff95c1aad06b6a3b5",
+    "templates/review/lib/task-run.sh": "1a991edc44dc846e790f0c1aeba9de249ab22f51f89907d57b5a1bee3b844799",
     "templates/review/lib/as-asked.py": "e86d72e1992ae6d03af428d833c5ffbfad72e1fa63ef01c396a0bc53545e3495",
     "templates/review/lib/codex_eval.py": "9d0528f2496ae8ddaf4f8093c87ce2cfdb042c246b8d18bf60201833603ab896",
     "templates/review/lib/common.sh": "5c04b93fb280de9b587ce265b6c4f4b17ba74b832a4cd5098336251ece98933c",
@@ -134,11 +134,11 @@
     "templates/review/lib/autotests.sh": "9e19a0ac2830da5df60cdf449ee9cd4e147d07eed94a6ce174f8b241cbcebb54",
     "templates/review/lib/batch_decisions.py": "f1c91ee7a0d4f6e34009f131ceaf87685ff8143715b355ce2a1f0380bd60aaba"
   },
-  "independent_data": "eed7d953ce2b49156ea3ac2d840a913b793389323ca4fe78bbba6e4f27d615ad",
+  "independent_data": "d972b9a371ff6efefabb23fb1e42c3688bec66f537c59cdadadf6ec305714b74",
   "shell_readers": {
     "tools/acts.sh": "38f88f2ae0f3201628888feafc6c053a79982bf716d9fa380d1292c314a65fb7",
     "tools/promised.sh": "d31ddda4a9e3e238f8b877474ccd2bb4ef32d3087a5d6753dae562b7e65c338e",
-    "tools/release.sh": "3233a17fc2bc48098dcb7302c7884c89c9916ce6163488f17f6867834de3cc02",
+    "tools/release.sh": "423d28dd31a028931248317c844bde06d3b86e8e8efa267c4b6cfd6bf3bbdc5c",
     "tools/scripts-key.sh": "340981c83c153a3555686dc03f89719b4bf2a18b1840fcbdeede20d3f5a1d17e",
     "templates/review/lib/batch.sh": "216d3a530558e2a34178d6370cff64b4f3783fd4561dc17230f599145381773e",
     "templates/review/lib/e2e-gate.sh": "ad4c0d4e75b48df8a843341c6bf97fc0752696b1e9556fd571d9841f32741b0a",
@@ -150,7 +150,7 @@
     "templates/review/lib/review.sh": "9c0245b4251b75018d50ef1ef7280f11ba953f3ba4adcc26df995627f4ed0d69",
     "templates/review/lib/standards-issue.sh": "3c06b273e981463cd8efa08fdad79c7063d1077f6d4fb9b8ce7f94a649d6ad47",
     "templates/review/lib/stop.sh": "a7aac93766ba69eb5712693c245c0b2874e4db1d250678ce5538413890a3bc35",
-    "templates/review/lib/task-run.sh": "11a842c74ebce37c97724e6850327dfc63bf2e603e32e4dff95c1aad06b6a3b5",
+    "templates/review/lib/task-run.sh": "1a991edc44dc846e790f0c1aeba9de249ab22f51f89907d57b5a1bee3b844799",
     "templates/review/lib/times.sh": "84934c4dae3b118b5739c31e787a7bc83c539e87c6740321581ef8818acece3e",
     "templates/review/lib/update.sh": "007e6896eb435bae3c8d26090e666d5de09f37169d89b35bdbf8b922c17e10d0",
     "tools/test-transfer-current.sh": "594df35a03528fe8c8bf6549641d9de40da9a7035da3770967f523e5f185c7fa",
@@ -161,13 +161,13 @@
   },
   "workflow_scenarios": {
     "templates/review/lib/batch.sh": {
-      "callers": "277a548c9d5fac9ffa28cc429d9b3bfd7255984420dde0b7046951522ca7fa40",
+      "callers": "37020f83e1b2ee460f038c7122e55cbd5d5d36490470bac718f81024a3476f68",
       "ways": [
         "stops: joint failures"
       ]
     }
   },
   "launch_reviews": {
-    "templates/review/lib/batch.sh": "0367b8a0140376087e8a50a4c46e212d18671fd569d551d2f21fb9faa49837e1"
+    "templates/review/lib/batch.sh": "9885b6ed2c509e34967ead1d406245685285cad32a7ecdac2b5eaf3ec17cefbc"
   }
 }
