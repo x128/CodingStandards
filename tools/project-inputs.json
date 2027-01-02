@@ -73,6 +73,10 @@
     },
     "tools/whole-way.py": {
       "templates/review/lib/standstill.sh": "Excluded from stop checks. The independent shell source probe still reads its text."
+    },
+    "templates/review/lib/simulators.py": {
+      "tools/release.sh": "The literal release is a simulator operation, never a release script invocation.",
+      "templates/review/lib/stop.sh": "Only a comment describes the separate cleanup command."
     }
   },
   "library_reads": {
@@ -83,7 +87,7 @@
     "standstill.sh": [],
     "predecessor.py": []
   },
-  "readers": "b0c0990e02ac36f16f1f2e7e1f60cf796e121caca45707f73f0f762ced10e348",
+  "readers": "d3fd4d2b203ab5e4ec0380c63846245e3d511beba18195869a05af8619243904",
   "fixed_paths": {
     "tools/test_issue_recovery.py": "8c5e0f899e324b2d5601011e3f6bcb374239150523e038c2bd6ef4d3e90ee3dc",
     "tools/test_command_inputs.py": "0368a2f6dab932bdc73cabc42c9f221debaaf48c57ece57f2460670b7e8a5bd8",
@@ -132,9 +136,13 @@
     "tools/test_worker_turns.py": "2f42123596f003d6ed75d3c665572efbfb1555099d8b634478f247c2eea1ce08",
     "tools/whole-way.py": "39e188544e1fda3f8fe67088a325b82758e8647bdeeb737ff91ddb8abf60ae4d",
     "templates/review/lib/autotests.sh": "9e19a0ac2830da5df60cdf449ee9cd4e147d07eed94a6ce174f8b241cbcebb54",
-    "templates/review/lib/batch_decisions.py": "f1c91ee7a0d4f6e34009f131ceaf87685ff8143715b355ce2a1f0380bd60aaba"
+    "templates/review/lib/batch_decisions.py": "f1c91ee7a0d4f6e34009f131ceaf87685ff8143715b355ce2a1f0380bd60aaba",
+    "tools/test_simulator_ownership.py": "c7cfd2a8a654a5fe3e3c07c9a1df27209b581f1e6ddcc83d93d30f2225a44f14",
+    "templates/review/lib/simulators.py": "b5b1e9048f992601002b864204e3f0c514ffd9a593d57fc0d27d48ec9bbe1d61",
+    "templates/review/lib/simulator_cache.py": "6a0160734da15e2031489bf0f3acc994478d3e513fb8f1b5776ef8caa1db13bc",
+    "templates/review/lib/copies.py": "1dc2179b8330df8b6f85ac61d342b34a28ed8da9c52e4c89d6bcf23b1f2c7b97"
   },
-  "independent_data": "b0c0990e02ac36f16f1f2e7e1f60cf796e121caca45707f73f0f762ced10e348",
+  "independent_data": "d3fd4d2b203ab5e4ec0380c63846245e3d511beba18195869a05af8619243904",
   "shell_readers": {
     "tools/acts.sh": "4955baf79c0cf9b1aa0e00dbb916174809763afde1a907f9b21af8f61baa28bc",
     "tools/promised.sh": "d31ddda4a9e3e238f8b877474ccd2bb4ef32d3087a5d6753dae562b7e65c338e",
