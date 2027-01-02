@@ -2384,6 +2384,38 @@ def native_stack(repo, number):
     return current[0] if current else None
 
 
+def matches_parent(repo, pr, branch, revision, previous=None):
+    """Only an upper member may report an old commit on its parent's branch."""
+    if pr["base"]["ref"] != branch:
+        return False
+    old = pr["base"]["sha"]
+    if old == revision:
+        return True
+    child = pr["head"]
+    if (previous is None or child["ref"] == branch
+            or not all(isinstance(sha, str) and re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", sha)
+                       for sha in (previous, old, revision, child["sha"]))):
+        return False
+    # The stack endpoint can omit repository identities. Bind the
+    # individual open PR to the two refs before consulting branch tips.
+    current = json.loads(output("gh", "api", f"repos/{repo}/pulls/{pr['number']}"))
+    if (current["number"] != pr["number"] or current["state"] != "open"
+            or current["base"]["ref"] != branch or current["base"]["sha"] not in (old, revision)
+            or (current["head"]["repo"] or {}).get("full_name") != repo
+            or current["head"]["ref"] != child["ref"] or current["head"]["sha"] != child["sha"]):
+        return False
+    # The stale commit must belong to this step, not the shared history.
+    # Require both exact refs from one live snapshot. No cached evidence
+    # can authorize a different parent or a child rewritten after review.
+    refs = {"refs/heads/" + branch: revision, "refs/heads/" + child["ref"]: child["sha"]}
+    url = output("gh", "repo", "view", repo, "--json", "url", "-q", ".url")
+    lines = output("git", "ls-remote", "--refs", "--exit-code", url, *refs).splitlines()
+    return (len(lines) == 2 and set(lines) == {sha + "\t" + ref for ref, sha in refs.items()}
+            and output("git", "merge-base", old, revision) == old
+            and output("git", "merge-base", old, previous) != old
+            and output("git", "merge-base", revision, child["sha"]) == revision)
+
+
 def native_pair(repo, branch, base, lower, upper):
     """Both reviewed steps must be the first two open members, in that order."""
     stack = native_stack(repo, lower[0])
@@ -2395,10 +2427,12 @@ def native_pair(repo, branch, base, lower, upper):
     numbers = [str(p["number"]) for p in opened]
     require(chain["number"] == stack and chain["open"] and chain["base"]["ref"] == branch
             and len(opened) >= 2 and len(numbers) == len(set(numbers)), "Stack changed")
+    previous = None
     for pr, expected in zip(opened, (lower, upper)):
         require((str(pr["number"]), pr["head"]["ref"], pr["head"]["sha"]) == expected
-                and (pr["base"]["ref"], pr["base"]["sha"]) == (branch, base),
+                and matches_parent(repo, pr, branch, base, previous),
                 "Reviewed PRs no longer match the bottom of the stack")
+        previous = base
         _, branch, base = expected
     return stack
 
@@ -2480,9 +2514,9 @@ def submit(number, head, base, repo, target, record):
         if expected:
             prefix = opened[:len(expected["steps"])]
             require([[str(row["number"]), row["head"]["sha"]] for row in prefix] == expected["steps"]
-                    and all((child["base"]["sha"], child["base"]["ref"]) ==
-                            (parent["head"]["sha"], parent["head"]["ref"])
-                            for parent, child in zip(prefix, prefix[1:])), "The checked chain changed")
+                    and all(matches_parent(repo, child, parent["head"]["ref"], parent["head"]["sha"],
+                                           base if i == 0 else prefix[i-1]["head"]["sha"])
+                            for i, (parent, child) in enumerate(zip(prefix, prefix[1:]))), "The checked chain changed")
         latest = api(path)
         require(latest["base"]["ref"] == pr["base"]["ref"] and latest["base"]["sha"] == base
                 and latest["head"]["sha"] == head and not latest["draft"]
@@ -2589,11 +2623,12 @@ def link(numbers, *, checked=None):
     if checked is not None:
         project, parent, revision, members = checked
         require(repo == project and len(members) == len(pulls), "Stack destination changed")
+        previous = None
         for pr, (name, _, head) in zip(pulls, members):
-            require(not pr["draft"] and (pr["base"]["ref"], pr["base"]["sha"]) == (parent, revision)
+            require(not pr["draft"] and matches_parent(repo, pr, parent, revision, previous)
                     and (pr["head"]["ref"], pr["head"]["sha"]) == (name, head),
                     "Checked stack changed before linking")
-            parent, revision = name, head
+            previous, parent, revision = revision, name, head
     branches = [expected[0][1], *(p[2] for p in expected)]
     require(len(set(branches)) == len(branches) and branches[:-1] == [p[1] for p in expected],
             "Each PR must target its predecessor's branch")
@@ -2772,10 +2807,11 @@ def native_members(repo, url, stack, branch, base, steps, previous):
         require(info["number"] == stack and info["open"] and info["base"]["ref"] == branch
                 and len(opened) >= len(steps), "Stack changed or still updating")
     members = []
+    prior = None
     for pr, (number, old, _, _), seen in zip(opened, steps, previous):
         name, head = pr["head"]["ref"], pr["head"]["sha"]
-        require(str(pr["number"]) == number and (pr["base"]["ref"], pr["base"]["sha"])
-                == (branch, base), "Stack order or parent changed")
+        require(str(pr["number"]) == number and matches_parent(repo, pr, branch, base, prior),
+                "Stack order or parent changed")
         if seen:
             require(name == seen[0], "Reviewed branch changed")
         else:
@@ -2788,7 +2824,7 @@ def native_members(repo, url, stack, branch, base, steps, previous):
         actual, checks = pull(number, head, branch, expected_checks=bool(seen and seen[1]))
         require(actual == name, "Branch changed")
         members.append([name, checks, head])
-        branch, base = name, head
+        prior, branch, base = base, name, head
     require(len(members) == len(steps) == len({row[0] for row in members}), "Repeated branch")
     return members
 

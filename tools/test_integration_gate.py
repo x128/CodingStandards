@@ -808,6 +808,32 @@ esac
     def test_long_chain_creates_stack_before_merge(self):
         self.land_chain(linked=False)
 
+    def stale_parent_chain(self, *, moved=None, unrelated=False, review=""):
+        heads = self.integration_heads(4)
+        self.env["OLD_PARENT"] = self.git("rev-parse", "HEAD") if unrelated else heads[0]
+        for i, head in enumerate(heads[1:]):
+            self.git("branch", f"branch{i}", heads[0] if moved == i else head)
+        blocked = moved is not None or unrelated or bool(review)
+        self.land_chain(True, heads[1:], rejected=blocked, review=review,
+                        error=("PR 2: changes requested" if review else
+                               "Stack order or parent changed" if blocked else None))
+
+    def test_live_stack_survives_old_parent_metadata(self):
+        self.stale_parent_chain()
+        self.assert_jobs(1)
+
+    def test_old_parent_cannot_hide_moved_parent(self):
+        self.stale_parent_chain(moved=0)
+
+    def test_old_parent_cannot_hide_moved_child(self):
+        self.stale_parent_chain(moved=1)
+
+    def test_old_parent_cannot_use_common_base(self):
+        self.stale_parent_chain(unrelated=True)
+
+    def test_old_parent_still_checks_review(self):
+        self.stale_parent_chain(review="CHANGES_REQUESTED")
+
     def test_middle_review_stops_before_shared_checks(self):
         self.land_chain(True, self.integration_heads(3), rejected=True,
                         review="CHANGES_REQUESTED", error="PR 2: changes requested")
@@ -3485,9 +3511,10 @@ def pr(i):
     return dict(number=i+1, state="open", merged=False, draft=False,
                 head=dict(ref=f"branch{i}", sha=heads[i], repo=dict(full_name="fixture/repo")),
                 base=dict(ref="main" if i==start else f"branch{i-1}",
-                          sha=base if i==start else heads[i-1]))
+                          sha=base if i==start else os.getenv("OLD_PARENT", heads[i-1])
+                          if not merged and i==1 else heads[i-1]))
 if args[0]=="repo":
-    print(url if args[3]=="url" else "fixture/repo")
+    print(url if "url" in args else "fixture/repo")
 elif args[0]=="issue":
     issue = args[2]
     assert issue in data["issues"] and args[3:5]==["--repo", "fixture/issues"]
@@ -3535,8 +3562,11 @@ elif "stacks?" in args[1] and not data["linked"]:
 elif "stacks?" in args[1]:
     print('[{"number":7,"open":true}]')
 elif args[1].endswith("stacks/7"):
-    print(json.dumps(dict(number=7, open=True, base=dict(ref="main"),
-                          pull_requests=[pr(i) for i in range(start,len(heads))])))
+    rows = [pr(i) for i in range(start,len(heads))]
+    if os.getenv("OLD_PARENT"):
+        for member in rows:
+            member["head"].pop("repo")
+    print(json.dumps(dict(number=7, open=True, base=dict(ref="main"), pull_requests=rows)))
 elif args[1].endswith("/merge-async"):
     assert int(args[1].split("/")[-2])==start+1 and "sha="+heads[start] in args
     assert os.environ["STACK_UPPER"]==",".join(heads[start+1:])
