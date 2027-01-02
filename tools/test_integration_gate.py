@@ -2031,6 +2031,38 @@ if __name__ != "__main__":
                     self.assertNotEqual(digest, stack.launch_inventory(
                         self.repo, "target.sh", ["direct"], vars(gate)))
 
+    def test_root_launcher_survives_reader_refresh_as_a_boundary(self):
+        self.assert_scoped_steps_separate(dispatch=("create-issue",
+            "import subprocess, sys\nsubprocess.run([sys.argv[1]])\n"))
+
+    def test_hidden_and_nested_launch_inputs(self):
+        import stack
+        import integration_gate as gate
+        self.integration_heads(2)
+        def digest():
+            return stack.launch_inventory(self.repo, "templates/review/lib/batch.sh",
+                                          ["stops: joint failures"], vars(gate))
+        before = digest()
+        for name in (".claude/hooks/new", "other/subdir/settings.json", "launcher"):
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("first")
+            added = digest()
+            self.assertNotEqual(before, added)
+            path.write_text("second")
+            self.assertNotEqual(added, digest())
+            path.unlink()
+            self.assertEqual(before, digest())
+        link = self.repo / ".claude/skills/example"
+        link.parent.mkdir(parents=True, exist_ok=True)
+        (self.repo / ".agents/skills/example").mkdir(parents=True)
+        link.symlink_to("../../.agents/skills/example")
+        self.assertNotEqual(before, digest())
+        link.unlink()
+        link.symlink_to("../../tools")
+        with self.assertRaisesRegex(ValueError, "unverified launch source"):
+            digest()
+
     def test_new_python_dispatcher_requires_a_launch_review(self):
         self.assert_scoped_steps_separate(dispatch=("templates/review/lib/new.py",
             "import subprocess, sys\nsubprocess.run([sys.argv[1]])\n"))

@@ -1105,15 +1105,27 @@ def launch_inventory(root, command, ways, compare):
     """
     linked = compare["project_test_inputs"](root)
     records = {}
-    for folder in ("tools", "templates", ".githooks", "update.sh"):
-        top = root / folder
-        if not top.exists() and not top.is_symlink():
-            continue
-        paths = top.rglob("*") if top.is_dir() else [top]
-        for path in paths:
+    def fail(error):
+        raise error
+
+    # A launcher can be extensionless, or read its command from data.
+    # Only the checkout's own Git metadata is outside the project.
+    for folder, dirs, files in os.walk(root, onerror=fail):
+        directory = Path(folder)
+        for part in dirs + files:
+            path = directory / part
             key = path.relative_to(root).as_posix()
-            if path.is_symlink() or top.is_symlink():
-                raise ValueError("unverified launch source")
+            if key == ".git":
+                if part in dirs:
+                    dirs.remove(part)
+                continue
+            if path.is_symlink():
+                target = os.readlink(path)
+                if (directory != root / ".claude/skills" or target != "../../.agents/skills/" + part
+                        or not (root / ".agents/skills" / part).is_dir()):
+                    raise ValueError("unverified launch source")
+                records[key] = ["skill", target]
+                continue
             if path.is_dir() or key in {command, "tools/project-inputs.json"}:
                 continue
             if (path.parent == root / "tools" and compare["local_test"](path)
