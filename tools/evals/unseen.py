@@ -37,6 +37,7 @@ kept in the git folder for this tree, where the hook by-self-improve.sh looks be
 import argparse
 import concurrent.futures
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -254,7 +255,7 @@ def fit_cases(issue, revision, need, beside=(), pending=None):
                     lacks[i] = job.result()
             if None in lacks:
                 if pending:
-                    pending.write_text(json.dumps(dict(kept=kept, cases=cases, lacks=lacks,
+                    save(pending, json.dumps(dict(kept=kept, cases=cases, lacks=lacks,
                                                        attempt=attempt, asked=asked)))
                 raise next(job.exception() for job in jobs if job.exception())
             saved = {}
@@ -266,7 +267,7 @@ def fit_cases(issue, revision, need, beside=(), pending=None):
             asked = first + ASK_AGAIN.format(lacks="\n".join(
                 f"- {case['say'][:200]} — {lack}" for case, lack in zip(cases, lacks) if lack))
             if pending:
-                pending.write_text(json.dumps(dict(kept=kept, asked=asked, attempt=attempt + 1)))
+                save(pending, json.dumps(dict(kept=kept, asked=asked, attempt=attempt + 1)))
     if pending:
         pending.unlink(missing_ok=True)
     overfit.no_verdict("the model wrote no cases that the place can show")
@@ -294,6 +295,10 @@ def unseen_situations(issue, _revision):
     return cases
 
 
+def preparation_key(base, issue):
+    return reader_key(base, issue.stem, issue.read_text())
+
+
 def scope(folder, issue, base, scripts):
     """Keep preparation and retries separate even when two tasks have the same file name."""
     key = reader_key(base, issue.stem, issue.read_text(), str(head_history()))
@@ -319,6 +324,14 @@ def reader_key(*inputs):
     """Do not combine independent answers from different model generations."""
     data = json.dumps([overfit.providers.claude_model(), *inputs])
     return hashlib.sha256(data.encode()).hexdigest()
+
+
+def save(path, text):
+    """Readers see the last complete record even when a writer stops mid-save."""
+    with tempfile.TemporaryDirectory(dir=path.parent) as folder:
+        staged = pathlib.Path(folder) / "record"
+        staged.write_text(text)
+        os.replace(staged, path)
 
 
 def head_history():
@@ -539,7 +552,7 @@ def shown_on(kept, task_text, base):
         waiting = [as_tried(others[name.split("-")[0]].pop(), name) for name in away]
         print(f"another case in the place of {', '.join(away)}: neither side could show it")
         cases = [case for case in cases if case["id"] not in away] + waiting
-        kept.write_text(json.dumps(cases, ensure_ascii=False, indent=1) + "\n")
+        save(kept, json.dumps(cases, ensure_ascii=False, indent=1) + "\n")
         for name in away:
             del old[name]
     overfit.no_verdict("three cases in one place could not be shown")
@@ -572,7 +585,7 @@ def why_wrong(folder, issue, resume=False):
         ran = [case for case in ran if case.with_suffix(".diagnoses").exists()] or ran
     pending = ran[-1].with_suffix(".diagnoses")
     done = json.loads(pending.read_text()) if pending.exists() else {}
-    pending.write_text(json.dumps(done))
+    save(pending, json.dumps(done))
     for case in json.loads(ran[-1].read_text()):
         records = sorted(ran[-1].with_suffix(".records").glob(f"{case['id']}.HEAD.*.jsonl"))
         wrong = [record for record in records
@@ -587,7 +600,7 @@ def why_wrong(folder, issue, resume=False):
                 client, answer = overfit.model(question, WHY, role=f"diagnosis {case['id']}",
                                                identify=True)
                 done[key] = [client, answer["why"]]
-                pending.write_text(json.dumps(done))
+                save(pending, json.dumps(done))
             else:
                 print(f"Resuming after diagnosis {case['id']} by {done[key][0]}", file=sys.stderr)
             print(f"{case['id']}: {done[key][1]}")
@@ -625,7 +638,7 @@ def public_inputs(options, asked):
             or not brief.is_file() or brief.stat().st_nlink != 1):
         options.error(message)
     try:
-        text = brief.read_text()
+        text = brief.read_bytes().decode()
         pairs = json.loads(text, object_pairs_hook=list)
         fields = dict(pairs)
         if (not text.lstrip().startswith("{") or len(pairs) != 3
@@ -759,6 +772,21 @@ def evaluate(asked, issue, original):
     if not asked.write and git("status", "--porcelain"):
         overfit.no_verdict("commit the change first: what is judged is what is merged")
     base = git("merge-base", asked.base, "HEAD")
+    # Explicit plans, default preparation and the gate's replacement sets overlap.
+    # Worktrees share this lock even when switching providers or changing the commit.
+    common = ROOT / git("rev-parse", "--git-common-dir")
+    with tempfile.TemporaryDirectory() as folder:
+        snapshot = pathlib.Path(folder) / issue.name
+        snapshot.write_bytes(issue.read_bytes())
+        key = preparation_key(base, snapshot)
+        with (common / f"preparation-{key}.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if snapshot.read_bytes() != original.read_bytes():
+                overfit.no_verdict("the assignment changed while waiting; restart preparation")
+            evaluate_locked(asked, provider, snapshot, base, original, case_root)
+
+
+def evaluate_locked(asked, provider, issue, base, original, case_root):
     # Resume independent checks only for the identical committed change and evidence.
     inputs = [asked.write, base, git("rev-parse", "HEAD"), str(original), issue.read_text(),
               [(name, pathlib.Path(name).read_text()) for name in asked.evidence]]
@@ -777,7 +805,7 @@ def evaluate(asked, issue, original):
                 print(done.stderr, end="", file=sys.stderr)
                 sys.exit(done.returncode)
             reports[script.name] = (done.stdout, done.stderr)
-            pending.write_text(json.dumps(reports))
+            save(pending, json.dumps(reports))
         else:
             print(f"Resuming after {script.name}")
         output, diagnostics = reports[script.name]
@@ -802,7 +830,10 @@ def evaluate(asked, issue, original):
                 record_preparation(kept, base, issue, start)
         if issue.read_text() != inputs[4] or preparation_state(base) != start:
             overfit.no_verdict("inputs changed during preparation")
-        pending.unlink()
+        # Another plan or reserve client can still need this exact input check.
+        # It contains no trial or approval and is keyed separately from comparisons.
+        if issue.read_bytes() != original.read_bytes():
+            overfit.no_verdict("the assignment changed during preparation; prepare the new version")
         print("WRITTEN — they are not to be read")
         return
     changed = git("diff", "--no-renames", "--name-only", "-z", base, "HEAD").split("\0")
@@ -883,6 +914,7 @@ def evaluate(asked, issue, original):
     tree = git("rev-parse", inputs[2] + "^{tree}")
     if git("rev-parse", "HEAD") != inputs[2] or git("status", "--porcelain"):
         overfit.no_verdict("the checkout moved during comparison")
+    check_task(original, inputs[4])
     check_task(issue, inputs[4])
     receipt = f"{original}\nprovider={provider}\n"
     (passed / provider).mkdir(exist_ok=True)

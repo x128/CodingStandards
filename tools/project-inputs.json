@@ -83,7 +83,7 @@
     "standstill.sh": [],
     "predecessor.py": []
   },
-  "readers": "ecd84f2a6e3beb895534230a553c58c4681d2706f21c2bcbfbb70c13cd727dab",
+  "readers": "452e7257e026103333b4ac5ae5cc543acae461237a93b146d4e309e661354fea",
   "fixed_paths": {
     "tools/test_issue_recovery.py": "8c5e0f899e324b2d5601011e3f6bcb374239150523e038c2bd6ef4d3e90ee3dc",
     "tools/test_command_inputs.py": "c6c52c739826e904f2b79849db23984ee0476b905e823f0e48b385ba9bd4f332",
@@ -134,7 +134,7 @@
     "templates/review/lib/autotests.sh": "9e19a0ac2830da5df60cdf449ee9cd4e147d07eed94a6ce174f8b241cbcebb54",
     "templates/review/lib/batch_decisions.py": "f1c91ee7a0d4f6e34009f131ceaf87685ff8143715b355ce2a1f0380bd60aaba"
   },
-  "independent_data": "ecd84f2a6e3beb895534230a553c58c4681d2706f21c2bcbfbb70c13cd727dab",
+  "independent_data": "452e7257e026103333b4ac5ae5cc543acae461237a93b146d4e309e661354fea",
   "shell_readers": {
     "tools/acts.sh": "38f88f2ae0f3201628888feafc6c053a79982bf716d9fa380d1292c314a65fb7",
     "tools/promised.sh": "d31ddda4a9e3e238f8b877474ccd2bb4ef32d3087a5d6753dae562b7e65c338e",
@@ -161,13 +161,13 @@
   },
   "workflow_scenarios": {
     "templates/review/lib/batch.sh": {
-      "callers": "1ceb6e62c671f850bf13706092648ca05170b6ff907e481db94febd860944105",
+      "callers": "db81eaebabb40b0249035a1000e1b5a935c1713d37739dc25b0b733634c414ca",
       "ways": [
         "stops: joint failures"
       ]
     }
   },
   "launch_reviews": {
-    "templates/review/lib/batch.sh": "63e860fd7d6b876d2e54b756be56daa95a8670dcf1e4d9a5a933303fdcefb7ed"
+    "templates/review/lib/batch.sh": "376d3d60f35b300056acce0de35b3079c50668f40463760dc4ee9bad888405f0"
   }
 }
