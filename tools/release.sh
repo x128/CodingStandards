@@ -14,6 +14,22 @@ set -uo pipefail
 export GH_PROMPT_DISABLED=1 GIT_TERMINAL_PROMPT=0
 stop() { echo "NOT RELEASED — $1" >&2; exit 1; }
 
+if [ "${1:-}" = --guide ]; then
+  cat <<'GUIDE'
+Write these three sections for projects upgrading from the previous release.
+- ## What changes for your project
+  Describe practical effects and who benefits.
+- ## How to update
+  From the project root, fetch and check out the published tag in the submodule unless
+  already recorded. Run CodingStandards/update.sh. Where supported, full delivery can
+  preview with CodingStandards/update.sh --check-release and install only the reviewed
+  selection with CodingStandards/update.sh --release <shown-selection>.
+- ## To do after the update
+  Identify affected projects, settings, restarts and checks. Explain each follow-up
+  found by project verification. If none are needed, say so explicitly.
+GUIDE
+  exit
+fi
 [ -s "${1:-}" ] || stop "usage: tools/release.sh <notes.md> [--hotfix]"
 notes="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
@@ -43,8 +59,8 @@ python3 -B tools/regression.py verify "$revision" || stop "complete the pending 
 shown=$(mktemp) || exit 1
 trap 'rm -f "$shown"' EXIT
 log="$(git rev-parse --git-common-dir)/regression/$revision/updates.log"
-[ -s "$log" ] && cat "$notes" >"$shown" && echo >>"$shown" && tail -n 1 "$log" >>"$shown" ||
-  stop "restore the verified project update summary"
+python3 -B templates/review/lib/release_notes.py publish "$notes" "$log" >"$shown" ||
+  stop "complete the release guidance before tagging"
 notes="$shown"
 if git show-ref --verify --quiet "refs/tags/$tag"; then
   [ "$(git rev-parse "$tag^{commit}")" = "$revision" ] || stop "$tag points elsewhere"

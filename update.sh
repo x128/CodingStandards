@@ -3,7 +3,7 @@
 # update.sh — moves the project's copy of the standards to the head of their origin and
 # carries what changed in the templates into the files the project copied out of them.
 #
-# Run from the project's root, by the user or by the agent when the user said to update:
+# Run from the project's root, manually or as a separate task at full delivery:
 #   CodingStandards/update.sh
 #
 # The standards move first, unless they were moved already and the move is not committed.
@@ -47,7 +47,7 @@
 # common.sh): one that had changes of its own, not committed, stays the user's to commit,
 # and the script names it.
 #
-# Usage: update.sh
+# Usage: update.sh [--check-release | --release <selection>]
 # Exit:  0 — carried, or nothing to update; 1 — it could not, and says why
 #
 # Requires: git, jq >= 1.6
@@ -61,7 +61,10 @@ names_next_step
 
 die() { halt 1 "update.sh: $1"; }
 
-[ $# -eq 0 ] || die "usage: update.sh"
+case "$#:${1:-}" in
+  0:|1:--check-release|2:--release) ;;
+  *) die "usage: update.sh [--check-release | --release <selection>]" ;;
+esac
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not inside a git repository"
 cd "$ROOT" || exit 1
 HERE="$(standards_here)" || die "the standards are not a repository inside this project"
@@ -70,8 +73,21 @@ OLD="$(git rev-parse -q --verify "HEAD:$HERE" 2>/dev/null)" \
   || die "the project's HEAD records no revision of $HERE/ — it is no submodule there, so "\
 "there is nothing to compare the templates with"
 NEW="$(git -C "$HERE" rev-parse -q --verify HEAD)" || die "$HERE/ has no commit checked out"
+if [ "$#" -gt 0 ]; then
+  if [ "$1" = --check-release ]; then
+    python3 -B "$LIB_DIR/release_notes.py" check "$HERE" || echo "Continue other work."
+    exit 0
+  fi
+  state=$(git status --porcelain --ignore-submodules=none) || die "cannot verify project state"
+  git config --get standards.pin >/dev/null
+  [ "$?" = 1 ] && [ "$OLD" = "$NEW" ] && [ -n "$2" ] &&
+    [ "$(landing_level .review/land.conf)" = merge ] &&
+    git ls-files --error-unmatch .review/land.conf >/dev/null &&
+    [ -z "$state" ] ||
+    die "automatic update needs a clean, unpinned full-delivery project"
+fi
 # From here on the commit of the standards moved by hand carries the templates too.
-if [ -x "$HERE/.githooks/post-checkout" ] \
+if [ "$#" -eq 0 ] && [ -x "$HERE/.githooks/post-checkout" ] \
    && [ -z "$(git -C "$HERE" config --local core.hooksPath 2>/dev/null)" ] \
    && [ -z "$(ls "$(git -C "$HERE" rev-parse --absolute-git-dir 2>/dev/null)/hooks" \
                 2>/dev/null | grep -v '\.sample$')" ] \
@@ -117,6 +133,10 @@ if [ "$NEW" = "$OLD" ]; then
   GIT_TERMINAL_PROMPT=0 git -C "$HERE" remote set-head origin -a >/dev/null 2>&1
   NEW="$(git -C "$HERE" rev-parse -q --verify origin/HEAD)" \
     || die "the origin of $HERE/ names no head"
+  if [ "${1:-}" = --release ]; then
+    NEW=$(python3 -B "$LIB_DIR/release_notes.py" check "$HERE" "$2") ||
+      die "release unavailable or changed; keep working on other tasks"
+  fi
   if [ "$NEW" = "$OLD" ]; then
     link_skills "$HERE" || die "could not link skills"
     check_delivery_permissions
