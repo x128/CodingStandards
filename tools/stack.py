@@ -1016,6 +1016,39 @@ def workflow_scope(start, parent, child, paths, checks, compare):
         return None
 
 
+def fixture_change(parent, child, name):
+    """Recognize versioned test inputs covered by the original scenario signature."""
+    path = Path(name)
+    if path.parts[0] != "tools" or any(part.startswith(".") or part == "__pycache__" for part in path.parts):
+        return False
+    command = path.parent == Path("tools/stand-ins") and path.suffix != ".md"
+    data = (any(part in {"fixtures", "testdata", "responses"} for part in path.parts[1:-1])
+            and path.suffix in {".json", ".txt", ".csv", ".xml"})
+    if not (command or data):
+        return False
+    # The full gate still runs on this revision. Missing on one side covers
+    # additions and removals, including the two halves of a rename.
+    modes = set()
+    for root in (parent, child):
+        source = root / path
+        if source.is_symlink():
+            return False
+        if not source.exists():
+            continue
+        if not source.is_file():
+            return False
+        modes.add(source.stat().st_mode)
+        if data:
+            if source.stat().st_mode & 0o111:
+                return False
+            text = source.read_text(encoding="utf-8")
+            if "\0" in text:
+                return False
+            if path.suffix == ".json":
+                json.loads(text)
+    return len(modes) == 1
+
+
 def reviewed_workflow_inputs(start, parent, child, paths, compare, modules=()):
     """Reuse the original reader policy after checking each changed executable."""
     manifest = "tools/project-inputs.json"
@@ -1024,9 +1057,7 @@ def reviewed_workflow_inputs(start, parent, child, paths, compare, modules=()):
     # them out of the project and the original checker recognizes them.
     local = set(modules)
     commands = paths - {manifest} - local
-    if (manifest not in paths or not commands or not all(
-            re.fullmatch(r"templates/review/lib/[\w-]+[.](?:sh|py)|tools/stand-ins/[\w.-]+", name)
-            for name in commands)):
+    if manifest not in paths or not commands:
         return False
     try:
         baseline = json.loads((start / manifest).read_text())
@@ -1043,14 +1074,18 @@ def reviewed_workflow_inputs(start, parent, child, paths, compare, modules=()):
                         or before.stat().st_mode != after.stat().st_mode))):
                 return False
         for name in commands | {manifest}:
+            if name != manifest and name.startswith("tools/"):
+                if not fixture_change(parent, child, name):
+                    return False
+                continue
+            if name != manifest and not re.fullmatch(r"templates/review/lib/[\w-]+[.](?:sh|py)", name):
+                return False
             left, right = parent / name, child / name
             if (left.is_symlink() or right.is_symlink() or not left.is_file()
                     or not right.is_file() or left.stat().st_mode != right.stat().st_mode):
                 return False
-            if name == manifest:
-                continue
-            if name == SELFTEST or name.startswith("tools/stand-ins/"):
-                # The inventory binds stand-ins and the isolated gate checks the suite.
+            if name == manifest or name == SELFTEST:
+                # The inventory binds the launcher. The isolated gate checks the suite.
                 continue
             pins = [group for group in ("shell_readers", "fixed_paths") if name in old[group]]
             for spec, path in ((old, left), (new, right)):
@@ -1074,7 +1109,7 @@ def reviewed_workflow_inputs(start, parent, child, paths, compare, modules=()):
         if original_tests & local or original_tests != linked(child):
             return False
         return True
-    except (OSError, KeyError, TypeError, ValueError, AttributeError):
+    except (OSError, KeyError, TypeError, ValueError, AttributeError, RecursionError):
         return False
 
 

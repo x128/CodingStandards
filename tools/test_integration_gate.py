@@ -1987,7 +1987,8 @@ if __name__ != "__main__":
         self.assert_scoped_steps_separate(repeat=True)
 
     def assert_fixture_suffix(self, *, stale=False, policy=False, repeated=False,
-                              script='templates/review/lib/publish.sh', dynamic=False, companion=None, through_merge=False):
+                              script='templates/review/lib/publish.sh', dynamic=False,
+                              companion=None, through_merge=False, change=None):
         import integration_gate as gate
         import stack
         from unittest.mock import patch
@@ -2002,12 +2003,31 @@ if __name__ != "__main__":
             companion_path = self.repo / "tools/test_response.py"
             if companion != "added":
                 companion_path.write_text("import unittest\n")
+        sample = self.repo / "tools/fixtures/responses/checks.json"
+        if change in ("response", "rename", "removed", "mode", "invalid"):
+            sample.parent.mkdir(parents=True)
+            sample.write_text('{"checks": []}')
         independent = self.integration_heads(2)
         base = self.git("rev-parse", "HEAD")
         self.git("checkout", "-qb", "fixture-change")
         manifest = self.repo / "tools/project-inputs.json"
         spec = json.loads(manifest.read_text())
-        for name in (script, "tools/stand-ins/gh"):
+        if change == "standin":
+            new_command = self.repo / "tools/stand-ins/provider"
+            new_command.write_text("#!/bin/sh\nexit 0\n")
+            new_command.chmod(0o755)
+        elif change == "rename":
+            sample.rename(sample.with_name("pending.json"))
+        elif change == "removed":
+            sample.unlink()
+        elif change == "mode":
+            sample.chmod(0o755)
+            sample.write_text('{"other": true}')
+        elif change == "invalid":
+            sample.write_text("{")
+        elif change == "response":
+            sample.write_text('{"checks": ["pending"]}')
+        for name in (() if change else (script, "tools/stand-ins/gh")):
             with (self.repo / name).open("a") as out:
                 out.write("# response handling\n")
         if companion:
@@ -2050,8 +2070,30 @@ if __name__ != "__main__":
             return
         with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
             plan = stack.integration_ranges(base, heads, [self.result]*3)
-        expected = [range(i, i+1) for i in range(3)] if stale or policy or repeated or companion == "removed" else [range(1), range(1, 3)]
+        separate = stale or policy or repeated or companion == "removed" or change in ("mode", "invalid")
+        expected = [range(i, i+1) for i in range(3)] if separate else [range(1), range(1, 3)]
         self.assertEqual(plan, expected)
+
+    def test_new_standin_with_test_through_merge(self):
+        self.assert_fixture_suffix(change="standin", companion="added", through_merge=True)
+
+    def test_recorded_response_through_merge(self):
+        self.assert_fixture_suffix(change="response", through_merge=True)
+
+    def test_renamed_response_replans_suffix(self):
+        self.assert_fixture_suffix(change="rename")
+
+    def test_deleted_response_replans_suffix(self):
+        self.assert_fixture_suffix(change="removed")
+
+    def test_edited_response_rejects_mode_change(self):
+        self.assert_fixture_suffix(change="mode")
+
+    def test_malformed_response_keeps_boundaries(self):
+        self.assert_fixture_suffix(change="invalid")
+
+    def test_stale_response_inventory_keeps_boundaries(self):
+        self.assert_fixture_suffix(change="response", stale=True)
 
     def test_fixture_with_own_test_through_merge(self):
         self.assert_fixture_suffix(companion="edited", through_merge=True)
