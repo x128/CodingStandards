@@ -999,6 +999,8 @@ def scenario_commands(entry):
         seen.add(id(value))
         if isinstance(value, types.FunctionType):
             visit(value.__code__)
+            visit(value.__defaults__)
+            visit(value.__kwdefaults__)
             for cell in value.__closure__ or ():
                 visit(cell.cell_contents)
         elif isinstance(value, types.CodeType):
@@ -1006,28 +1008,61 @@ def scenario_commands(entry):
                 visit(item)
             for name in value.co_names:
                 visit(namespace.get(name))
-                visit(methods.get(name))
+                for methods in classes:
+                    visit(methods.get(name))
+        elif isinstance(value, (staticmethod, classmethod)):
+            visit(value.__func__)
         elif isinstance(value, str):
-            found.update(re.findall(r"[\w-]+[.]sh\b", value))
-        elif isinstance(value, tuple):
+            found.update(re.findall(r"[\w-]+[.](?:sh|py)\b", value))
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                visit(key)
+                visit(item)
+        elif isinstance(value, (tuple, list, set, frozenset)):
             for item in value:
                 visit(item)
 
     namespace = entry.__globals__
-    methods = vars(namespace.get("World", object))
+    classes = [vars(cls) for cls in namespace.values()
+               if isinstance(cls, type) and cls.__module__ == entry.__module__]
     visit(entry)
     return found
+
+
+def library_callers(root, command):
+    """Trace back through the pinned library, retaining every possible literal edge."""
+    lib = root / "templates/review/lib"
+    scripts = {path.name: path for path in lib.iterdir()
+               if path.suffix in (".sh", ".py") and path.name != "selftest.sh"}
+    scripts["update.sh"] = root / "update.sh"
+    callers = {command}
+    edges = {}
+    for key, path in scripts.items():
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("unverified library reader")
+        source = path.read_text()
+        if re.search(r"\$[\w{}]+\.sh\b|(?:^|[;&|])\s*(?:exec\s+)?[\"']?\$\{?LIB_DIR\}?/\$", source, re.M):
+            raise ValueError("computed library command")
+        edges[key] = {name for name in scripts if name in source or (
+            name.endswith(".py") and path.suffix == ".py"
+            and re.search(r"\b" + re.escape(name[:-3]) + r"\b", source))}
+    while True:
+        more = {key for key, names in edges.items() if names & callers} - callers
+        if not more:
+            return callers
+        callers.update(more)
 
 
 def command_scenarios(checks, name):
     """Add evidence to a reviewed scope. Absence of a literal never grants sharing."""
     command = Path(name).name
+    callers = library_callers(ROOT, command)
     scenarios = {key for key, entry in checks["WAYS"].items()
-                 if key not in checks["SOURCE_PROBES"] and command in scenario_commands(entry)}
+                 if key not in checks["SOURCE_PROBES"] and callers & scenario_commands(entry)}
     if not scenarios:
         return set()
     faults = checks["load"](str(ROOT / "tools/faults.py"), "workflow_faults").FAULTS
-    scenarios.update(item[0] for item in faults.values() if item[1] == command
+    scenarios.update(item[0] for item in faults.values() if item[1] in callers
                      and item[0] not in checks["SOURCE_PROBES"])
     return scenarios
 
@@ -1061,7 +1096,7 @@ def workflow_scope(start, parent, child, paths, checks, compare):
         if not ways <= checks["WAYS"].keys() - checks["SOURCE_PROBES"]:
             return None
         return ways if reviewed_workflow_inputs(start, parent, child, paths, compare) else None
-    except (OSError, KeyError, TypeError, ValueError, AttributeError):
+    except (OSError, KeyError, TypeError, ValueError, AttributeError, RecursionError):
         return None
 
 

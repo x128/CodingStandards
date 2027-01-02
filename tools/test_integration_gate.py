@@ -1986,6 +1986,33 @@ if __name__ != "__main__":
             with self.assertRaisesRegex(SystemExit, "indirect routing failure"):
                 stack.integration_ranges(self.git("rev-parse", "HEAD"), heads, [self.result]*2)
 
+    def test_indirect_library_caller_and_registry(self):
+        import stack
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        lib = self.repo / "templates/review/lib"
+        lib.mkdir(parents=True, exist_ok=True)
+        (self.repo / "update.sh").write_text("# update")
+        (lib / "first.sh").write_text("bash second.sh")
+        (lib / "second.sh").write_text("bash first.sh; bash target.sh")
+        (lib / "target.sh").write_text("exit 0")
+        registry = {"commands": ["first.sh"]}
+        def direct(world):
+            world.step("target.sh")
+        def indirect(world):
+            world.step(registry["commands"][0])
+        def unrelated(world):
+            world.step("other.sh")
+        probes = {"fault": ("fault check", "second.sh", "before", "after")}
+        checks = dict(WAYS=dict(direct=direct, indirect=indirect, unrelated=unrelated),
+                      SOURCE_PROBES=set(), load=lambda *_: SimpleNamespace(FAULTS=probes))
+        with patch.object(stack, "ROOT", self.repo):
+            self.assertEqual(stack.command_scenarios(checks, "target.sh"),
+                             {"direct", "indirect", "fault check"})
+            (lib / "second.sh").write_text('bash "$name.sh"')
+            with self.assertRaisesRegex(ValueError, "computed library"):
+                stack.command_scenarios(checks, "target.sh")
+
     def test_no_known_call_cannot_authorize_sharing(self):
         import stack
         def dynamic(world):
