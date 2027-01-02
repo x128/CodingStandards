@@ -7759,6 +7759,50 @@ publish "a rerun there says the same" 0 "checked out in another worktree" --merg
 holds "that rerun pushes nothing back" not remote_has task/T-001
 holds "that rerun merges nothing twice" gh_count_is "pr merge" 1
 
+# part: checks
+ready_pr origin merge CHECKS_WAIT=0
+printf 'duplicate\n' >"$GH_STATE/checks"
+publish "two lists cannot establish the state of CI" 1 "gh could not read the checks" --merge
+holds "a second list cannot be discarded by consulting the fallback" not gh_called "statusCheckRollup"
+holds "contradictory replies cannot authorize a merge" not gh_called "pr merge"
+
+ready_pr origin merge CHECKS_WAIT=0
+printf 'slow-empty\npending\n' >"$GH_STATE/checks"
+publish "explicit zero wait uses the first valid answer" 0 "merged T-001" --merge
+holds "zero wait does not poll after a delayed answer" gh_count_is "pr checks" 1
+
+# A response received after the deadline can describe an earlier state.
+ready_pr origin merge
+printf 'pr checks' >"$GH_STATE/checks-fail"
+touch "$GH_STATE/broken-rollup"
+publish "a damaged reply after an empty rollup is unreadable" 1 "gh could not read the checks of https://example.test/pull/1" --merge
+holds "a partial reply cannot authorize a merge" not gh_called "pr merge"
+rm "$GH_STATE/broken-rollup"
+rm "$GH_STATE/checks-fail"
+
+published_project origin
+printf 'slow-empty\npending\n' >"$GH_STATE/checks"
+merged_change "an empty snapshot taken before the deadline needs confirmation" 5 "checks are pending" CHECKS_WAIT=1
+holds "a late empty answer cannot authorize a merge" not gh_called "pr merge"
+
+# Start the second lookup one second before expiry, independent of the first call's cost.
+published_project origin
+printf 'none\nslow-empty\npending\n' >"$GH_STATE/checks"
+reviewed_pull_request merge CHECKS_WAIT=300
+printf '%s\n' 'unset BASH_ENV' 'sleep() { [ "$1" = 1 ] || exit 99; SECONDS=$((CHECKS_DEADLINE - 1)); }' >"$WORK/late-poll"
+BASH_ENV="$WORK/late-poll" publish "a delayed second empty answer needs confirmation" 5 "checks are pending" --merge
+holds "the pending check following the second answer prevents merge" not gh_called "pr merge"
+holds "one fresh lookup follows the second answer" gh_count_is "pr checks" 3
+
+published_project origin
+printf 'unread\npending\n' >"$GH_STATE/checks"
+reviewed_pull_request merge CHECKS_WAIT=3
+touch "$GH_STATE/slow-rollup"
+publish "a late empty fallback needs confirmation" 5 "checks are pending" --merge
+holds "the delayed fallback was read" test -e "$GH_STATE/rollup-read"
+holds "one fresh check follows the late fallback" gh_count_is "pr checks" 2
+holds "pending after the fallback stops the merge" not gh_called "pr merge"
+
 # part: remote
 path_without_gh="$(path_without gh)"
 [ -n "$path_without_gh" ] || fail_setup "a PATH without gh"
