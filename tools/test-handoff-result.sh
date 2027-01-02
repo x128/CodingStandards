@@ -28,13 +28,13 @@ case "$2" in
       state=Shutdown
       if [ -e "$DEVICE_LOCK_DIR/up" ]; then state=Booted; fi
       jq -n --arg state "$state" --arg key "$UDID" --arg name "$(cat "$DEVICE_LOCK_DIR/name")" \
-        '{devices:{"com.apple.CoreSimulator.SimRuntime.iOS-18":[{udid:$key,name:$name,deviceTypeIdentifier:"com.apple.CoreSimulator.SimDeviceType.test",state:$state,lastBootedAt:"fixture",isAvailable:true}]}}'
+        '{devices:{"com.apple.CoreSimulator.SimRuntime.iOS-18":[{udid:$key,name:$name,deviceTypeIdentifier:"com.apple.CoreSimulator.SimDeviceType.test",state:$state,lastBootedAt:"2025-03-01T10:00:00Z",isAvailable:true}]}}'
       exit 0
     fi
     state=Shutdown
     if [ -e "$DEVICE_LOCK_DIR/up" ]; then state=Booted; fi
-    stamp=fixture
-    if [ "$FAILURE" = replaced ] && [ -e "$DEVICE_LOCK_DIR/tried" ]; then stamp=rebooted; fi
+    stamp=2025-03-01T10:00:00Z
+    if [ "$FAILURE" = replaced ] && [ -e "$DEVICE_LOCK_DIR/tried" ]; then stamp=2025-03-01T10:00:01Z; fi
     jq -n --arg stamp "$stamp" --arg key "$UDID" --arg state "$state" \
       '{devices:{ios:[{udid:$key,name:"Phone",deviceTypeIdentifier:"Model",state:$state,lastBootedAt:$stamp,isAvailable:true}]}}' ;;
   boot) echo "${SIMCTL_CHILD_REVIEW_BOOT_ID:?}" >"$DEVICE_LOCK_DIR/tag-$3" && touch "$DEVICE_LOCK_DIR/up" ;;

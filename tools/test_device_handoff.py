@@ -1,6 +1,7 @@
 """Simulate lease transfer during a watch. Never start a device."""
 import importlib.util
 import io
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,6 +10,12 @@ import unittest
 from unittest.mock import patch, Mock
 
 LIB = Path(__file__).resolve().parents[1] / "templates/review/lib"
+
+
+def reservation_functions():
+    """Load the real helpers together so a missing dependency cannot mimic a refusal."""
+    import shlex
+    return 'source ' + shlex.quote(str(LIB / 'common.sh')) + ' || exit 99\n'
 
 
 def fake_driver():
@@ -24,6 +31,10 @@ class Handoff(unittest.TestCase):
         with patch.object(sys, "argv", ["test", tmp.name]):
             with patch.object(sys, "path", [str(LIB), *sys.path]):
                 spec.loader.exec_module(s)
+        # Importing the CLI as a module must never use the caller's checkout for locks.
+        s.home = Path(tmp.name).resolve()
+        s.gate = s.home / "ios.lock"
+        s.registry = s.home / 'simulators.json'
         self.holder = s.home / "android.lock/holder"
         self.holder.parent.mkdir()
         self.record = s.home / "android.booted.test"
@@ -117,9 +128,7 @@ stop_held_group "$record" && hold_group android 456 &&
         subprocess.run(["bash", "-c", script], cwd=self.s.home, check=True)
 
     def test_missing_holder_does_not_remove_a_working_group(self):
-        source = (LIB / "common.sh").read_text()
-        start = source.index("hold_take_over() {")
-        script = source[start:source.index("\n}", start)+2] + """
+        script = reservation_functions() + """
 mkdir ios.lock
 touch ios.lock/group
 hold_holder() { return 1; }
@@ -148,6 +157,47 @@ hold_take_over ios ios.lock "" && test ! -d ios.lock
                     s.sp, "check_output", return_value="start"):
                 self.assertEqual(s.register_worker(), 75)
             self.assertFalse(list(s.home.glob("*.worker.*")))
+
+    def test_worker_registers_itself_only_from_original_checkout_with_inherited_lock(self):
+        s = self.s
+        project = s.home / "project"
+        project.mkdir()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        subprocess.run(["git", "init", "-q"], cwd=project, env=env, check=True)
+        record = s.home / "ios.run.test.group"
+        s.save(record, dict(group=42, attempt=True))
+        env.update(E2E_ATTEMPT=record.name, DEVICE_LOCK_DIR=str(s.home),
+                   E2E_REGISTER_WORKER=str(LIB / "device.sh"), PROJECT=str(project))
+        directory = project / ".git"
+        info = directory.stat()
+        s.save(s.registry, {"target": dict(run="ios.run.test", owner=str(project),
+                                           checkout=[str(directory), info.st_dev, info.st_ino],
+                                           descriptor=s.hashlib.sha256(b"42").hexdigest())})
+        # The worker owns fd 9. A helper can set the lock on that open description.
+        script = r"""
+set -eu
+exec 9<>"$E2E_ATTEMPT"
+python3 -c 'import fcntl, os; fcntl.flock(9, fcntl.LOCK_EX); os.lseek(9, 42, 0)'
+refused() {
+    if "$E2E_REGISTER_WORKER" register-worker; then exit 2; else test "$?" = "$1"; fi
+    test ! -e "$DEVICE_LOCK_DIR/$E2E_ATTEMPT.worker.$$"
+}
+refused 1
+git init -q other
+cd other
+refused 75
+cd "$PROJECT"
+refused 1 9>&-
+"$E2E_REGISTER_WORKER" register-worker
+echo "$$"
+"""
+        worker = subprocess.run(["bash", "-c", script], cwd=s.home, env=env,
+                                text=True, capture_output=True, timeout=30)
+        self.assertEqual(worker.returncode, 0, worker.stderr)
+        pid = int(worker.stdout.strip())
+        entry, = s.home.glob("*.worker.*")
+        self.assertEqual(entry.name, f"{record.name}.worker.{pid}")
+        self.assertEqual(s.json.loads(entry.read_text())["pid"], pid)
 
     def test_detached_worker_needs_inherited_lock_and_original_pid(self):
         s = self.s
@@ -636,7 +686,7 @@ exit "$1"
         key, run = "test", "ios.run.test"
         s.gate.mkdir()
         s.save(s.gate / "holder", dict(kind="simulators", token="test", until=20))
-        device = ("runtime", dict(udid=key, name="test", state="Booted", lastBootedAt="now"))
+        device = ("runtime", dict(udid=key, name="test", state="Booted", lastBootedAt="2025-03-01T10:00:00Z"))
         s.boot_tag = Mock(return_value="original")
         s.inventory = Mock(return_value={key: device})
         s.owns_run = Mock(return_value=True)
@@ -680,13 +730,22 @@ exit "$1"
     def test_watcher_rechecks_boot_after_failed_tag_command(self):
         self.targeted_retry(True, watcher="restarted")
 
+    def test_restarted_without_a_readable_tag_frees_the_old_reservation(self):
+        self.targeted_retry(True, watcher="untagged")
+
+    def test_invalid_timestamp_cannot_retire_a_reservation(self):
+        self.targeted_retry(True, watcher="invalid")
+
+    def test_uncertain_timestamp_preserves_retry_without_a_readable_tag(self):
+        self.targeted_retry(True, watcher="uncertain")
+
     def targeted_retry(self, automated, replace=False, watcher=None):
         s = self.s
         key = "00000000-0000-0000-0000-000000000001"
         s.gate.mkdir()
         s.save(s.gate / "holder", dict(kind="simulators", token="test", until=20))
         s.boot_tag = lambda device: "fixture" if device == key else None
-        device = ("runtime", dict(udid=key, name="test", state="Booted", lastBootedAt="now",
+        device = ("runtime", dict(udid=key, name="test", state="Booted", lastBootedAt="2025-03-01T10:00:00Z",
                                   deviceTypeIdentifier="model"))
         s.inventory = Mock(return_value={key: device})
         s.owns_run = Mock(return_value=True)
@@ -728,20 +787,40 @@ exit "$1"
                         self.assertEqual(s.step(action, []), 0)
                         self.assertEqual(s.sp.check_output.call_count, 1)
                         return
-                    if watcher in ("retry", "restarted"):
+                    if watcher in ("retry", "restarted", "invalid", "uncertain"):
+                        if watcher == "invalid":
+                            device[1]["lastBootedAt"] = 1
+                        if watcher == "uncertain":
+                            device[1]["lastBootedAt"] = "2025-03-01T11:00:00.000+01:00"
                         s.sp.CalledProcessError = subprocess.CalledProcessError
-                        tag = "fixture" if watcher == "retry" else "new owner"
-                        s.boot_tag = Mock(side_effect=[subprocess.CalledProcessError(1, "getenv"), tag])
+                        tag = "new owner" if watcher == "restarted" else "fixture"
+                        s.boot_tag = (Mock(return_value=tag) if watcher == "invalid" else
+                                      Mock(side_effect=[subprocess.CalledProcessError(1, "getenv"), tag]))
                         self.assertEqual(s.step("watch", []), 0)
                         pending = s.json.loads(s.registry.read_text())[key]
                         self.assertEqual(pending["boot"], entry["boot"])
                         self.assertEqual(s.step("watch", []), 0)
-                        s.boot_tag.assert_called_once_with(key)
+                        if watcher == "invalid":
+                            s.boot_tag.assert_not_called()
+                        else:
+                            s.boot_tag.assert_called_once_with(key)
                         s.sp.check_output.assert_not_called()
                         self.now = pending["retry"] + 1
-                        watcher = "success" if watcher == "retry" else "restarted"
+                        if watcher == "invalid":
+                            device[1]["lastBootedAt"] = entry["boot"][-1]
+                        watcher = "restarted" if watcher == "restarted" else "success"
+                    if watcher == "untagged":
+                        device[1]["lastBootedAt"] = "2025-03-01T09:00:01-01:00"
+                        s.boot_tag = Mock(side_effect=subprocess.CalledProcessError(1, "getenv"))
+                        result = s.step("watch", [])
+                        retired = s.json.loads(s.registry.read_text())[key]
+                        self.assertNotIn("owner", retired)
+                        self.assertEqual(retired["unresolved"]["boot"], entry["boot"])
+                        self.assertEqual(result, 3)
+                        s.sp.check_output.assert_not_called()
+                        return
                     if watcher == "changed":
-                        device[1]["lastBootedAt"] = "later"
+                        device[1]["lastBootedAt"] = "2025-03-01T09:00:01-01:00"
                     self.assertEqual(s.step("watch", []), 3)
                     self.assertEqual(s.step(action, []), 0 if watcher == "success" else 3)
                     self.assertEqual(s.sp.check_output.call_count, int(watcher == "success"))
@@ -808,12 +887,7 @@ release_platform || release_platform || exit 1
         subprocess.run(["bash", "-c", script], cwd=self.s.home, check=True)
 
     def test_release_checks_snapshot_and_preserves_a_replacement(self):
-        source = (LIB / "common.sh").read_text()
-        def function(name):
-            start = source.index(name + "() {")
-            return source[start:source.index("\n}", start)+2]
-        script = "\n".join(function(name) for name in (
-            "json_holds", "hold_holder", "hold_is_mine", "holder_is_mine", "held_group_done", "hold_release"))
+        script = reservation_functions()
         script += """
 HOLD_PROCESS_START=known HOLD_PLACE="$PWD" LIB_DIR=unused
 mkdir ios.lock
@@ -822,14 +896,17 @@ jq() {
     case "$*" in *inherited*) return 2 ;; esac
     command jq "$@"
 }
-python3() { return 1; }
+python3() {
+    if [ "$1" = unused/simulators.py ]; then release_driver "$@"; else command python3 "$@"; fi
+}
+release_driver() { return 1; }
 if hold_release ios || [ ! -f ios.lock/holder ]; then exit 1; fi
 unset -f jq
-python3() { echo '{"pid":-1}' >ios.lock/holder; }
+release_driver() { echo '{"pid":-1}' >ios.lock/holder; }
 if hold_release ios || [ ! -f ios.lock/holder ]; then exit 2; fi
 jq -e '.pid == -1' ios.lock/holder || exit 3
 jq -n --argjson pid "$$" '{pid:$pid,pid_started:"known"}' >ios.lock/holder
-python3() { exit 4; }
+release_driver() { exit 4; }
 hold_release ios && [ ! -e ios.lock ] && [ ! -e ios.lock.taking ]
 """
         subprocess.run(["bash", "-c", script], cwd=self.s.home, check=True)
@@ -873,28 +950,25 @@ hold_is_this_copys_check() { return 0; }
 json_holds() { jq -e "$1" >/dev/null; }
 record="android.booted.$(printf '%s' "$(pwd)" | cksum | cut -d ' ' -f 1)"
 jq -n --argjson left "$1" '{pid:42,pid_started:"then",since:1,session:"one",kind:"agent",until:(now+$left),
-    root:"fixture",checkout:[1],watched:{device:"boot"}}' >android.lock/holder
+    root:"fixture",checkout:["fixture/.git",1,2],watched:{device:"boot"}}' >android.lock/holder
 jq '.until' android.lock/holder >expected
 jq '{root,checkout,lease:{pid,pid_started,since,session},devices:["device"],proof:.watched}' android.lock/holder >"$record"
 hold_take android tests run 120 0
 jq -e --slurpfile deadline expected '.inherited.session == "one" and .shutdown_until == $deadline[0] and .until == .since+120 and .launches == {device:"boot"}' android.lock/holder
 """
-            source = (LIB / "common.sh").read_text()
-            start = source.index("hold_take() {")
-            subprocess.run(["bash", "-c", source[start:source.index("\n}", start)+2] + "\n" + script,
+            subprocess.run(["bash", "-c", reservation_functions() + "\n" + script,
                             "transfer", str(remaining)], cwd=self.s.home, check=True)
 
     def test_late_launch_prevents_empty_takeover(self):
-        source = (LIB / "common.sh").read_text()
-        start = source.index("hold_take_over() {")
         script = """
 hold_holder() { echo '{}'; }
 stop_held_group() { return 0; }
+hold_create() { mkdir "$@"; }
 mkdir() { command mkdir "$@" && echo '{"lease":{"pid":42}}' >record; }
 hold_take_over android android.lock '{}' own record && exit 1
-test -f android.lock/holder && test ! -d android.lock.taking
+test -f record && test -f android.lock/holder && test ! -d android.lock.taking
 """
-        subprocess.run(["bash", "-c", source[start:source.index("\n}", start)+2] + "\n" + script],
+        subprocess.run(["bash", "-c", reservation_functions() + "\n" + script],
                        cwd=self.s.home, check=True)
 
     def test_inherited_lease_cannot_authorize_successor_session(self):
@@ -1700,7 +1774,7 @@ test -f android.lock/holder && test ! -d android.lock.taking
             tag = data["proof"][key]["pending"]
             self.assertEqual(tag, s.sp.run.call_args.kwargs["env"]["SIMCTL_CHILD_REVIEW_BOOT_ID"])
             s.inventory.return_value[key][1].update(state="Booted", udid=key, name="Phone",
-                                                    deviceTypeIdentifier="Model", lastBootedAt="stamp")
+                                                    deviceTypeIdentifier="Model", lastBootedAt="2025-03-01T10:00:00Z")
             s.boot_tag = Mock(return_value=tag)
             s.shutdown = self.shutdown
             s.sp.run.reset_mock(side_effect=True)
@@ -2042,7 +2116,7 @@ test -f android.lock/holder && test ! -d android.lock.taking
         record = s.home / "ios.booted.test"
         a, b = [str(uuid.UUID(int=i)) for i in (1, 2)]
         s.boot_tag = lambda device: "tag-" + device
-        inventory = {k: ("runtime", dict(udid=k, name=k, state="Booted", lastBootedAt="stamp"))
+        inventory = {k: ("runtime", dict(udid=k, name=k, state="Booted", lastBootedAt="2025-03-01T10:00:00Z"))
                      for k in (a, b)}
         data = s.json.loads(self.record.read_text())
         data.update(devices=[a, b], proof={k: s.ios_identity(v) for k, v in inventory.items()})
@@ -2051,7 +2125,8 @@ test -f android.lock/holder && test ! -d android.lock.taking
         taking = s.home / "ios.lock.taking"
         calls = []
 
-        def devices():
+        def devices(all_devices=False):
+            self.assertFalse(all_devices)
             if not calls:
                 os.utime(taking, (11, 11))
                 self.now += 43
@@ -2372,9 +2447,7 @@ test -f android.lock/holder && test ! -d android.lock.taking
         self.s.shutdown.assert_not_called()
 
     def test_first_waiter_after_late_exit_allows_watcher_to_wake(self):
-        source = (LIB / "common.sh").read_text()
-        start = source.index("hold_take_over() {")
-        fragment = source[start:source.index("\n}", start)+2]
+        fragment = reservation_functions()
         script = fragment + """
 HOLD_PLACE=$PWD
 holder='{"root":"/old","kind":"run","until":1,"inherited":{"pid":2}}'

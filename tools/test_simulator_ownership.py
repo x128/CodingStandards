@@ -85,13 +85,13 @@ elif sys.argv[2] == 'getenv':
         sys.exit(1)
     print(data['tag'])
 elif sys.argv[2] == 'create':
-    data.update(name=sys.argv[3], state='Booted', tag='peer', lastBootedAt='peer')
+    data.update(name=sys.argv[3], state='Booted', tag='peer', lastBootedAt='2025-03-01T10:00:01Z')
     p.write_text(json.dumps(data))
     print(data['udid'])
 elif sys.argv[2] == 'boot':
     assert data['state'] == 'Shutdown'
     state = 'Booting' if Path('slow').exists() else 'Booted'
-    data.update(state=state, lastBootedAt='ours', tag=os.getenv('SIMCTL_CHILD_REVIEW_BOOT_ID', ''))
+    data.update(state=state, lastBootedAt='2025-03-01T10:00:00Z', tag=os.getenv('SIMCTL_CHILD_REVIEW_BOOT_ID', ''))
     p.write_text(json.dumps(data))
     Path('started').touch()
     if Path('replace-on-start').exists():
@@ -448,7 +448,7 @@ class SimulatorOwnership(unittest.TestCase):
     def test_two_worktrees_run_ios_gates_together(self):
         self.run_pair(automatic=False)
 
-    def run_pair(self, automatic):
+    def paired_worktrees(self, automatic=False):
         env = dict(self.env, HOME=str(self.root), DEVICE_LOCK_DIR=str(self.home),
                    REVIEW_IOS_SLOTS='2', E2E_AGAIN='true', E2E_REPEAT_PAUSE='0', GIT_CONFIG_NOSYSTEM='1')
         review = self.root / '.review'
@@ -491,6 +491,32 @@ exit 1
         (other / 'state').write_text(json.dumps(dict(device, udid=second, name='Second')))
         (other / 'peer').symlink_to(self.root / 'state')
         (self.root / 'peer').symlink_to(other / 'state')
+        return env, other, second
+
+    def test_release_while_peer_keeps_its_slot(self):
+        env, other, second = self.paired_worktrees()
+
+        def device(folder, *args):
+            result = sp.run([SCRIPT.with_name('device.sh'), *args], cwd=folder, timeout=10,
+                            env=dict(env, CODEX_THREAD_ID=folder.name), capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.strip()
+
+        for folder, key in ((self.root, DEVICE), (other, second)):
+            (folder / 'continue').touch()
+            self.assertEqual(device(folder, 'take', 'ios', '--simulator', MODEL, RUNTIME), key)
+        peer = json.loads(self.registry.read_text())[second]
+        device(self.root, 'release', 'ios')
+        self.assertTrue((self.root / 'stopped').exists())
+        self.assertFalse((other / 'stopped').exists())
+        entries = json.loads(self.registry.read_text())
+        self.assertNotIn('owner', entries[DEVICE])
+        self.assertEqual(entries[second], peer)
+        device(other, 'release', 'ios')
+        self.assertTrue((other / 'stopped').exists())
+
+    def run_pair(self, automatic):
+        env, other, second = self.paired_worktrees(automatic)
         processes = []
         try:
             for root, key in ((self.root, DEVICE), (other, second)):
@@ -523,7 +549,7 @@ exit 1
                 process.wait(timeout=40)
         for root, process in zip((self.root, other), processes):
             self.assertEqual(process.returncode, 0, (root / 'gate.log').read_text()[-800:])
-            self.assertEqual((root / 'stopped').read_text(), 'ours')
+            self.assertEqual((root / 'stopped').read_text(), '2025-03-01T10:00:00Z')
 
     def invoke(self, *args):
         return sp.Popen([sys.executable, '-B', SCRIPT, self.home, *args], cwd=self.root, env=self.env,
@@ -595,19 +621,19 @@ exit 1
         entry = self.take(signal.SIGKILL, wrapper=True)
         self.assertEqual(entry['until'], 0)
         self.reclaim()
-        self.assertEqual((self.root / 'stopped').read_text(), 'ours')
+        self.assertEqual((self.root / 'stopped').read_text(), '2025-03-01T10:00:00Z')
 
     def test_interruption(self):
         entry = self.take(signal.SIGKILL)
         self.assertEqual(entry['starting'], json.loads((self.root / 'state').read_text())['tag'])
         self.assertLessEqual(entry['until'], time.time())
         self.reclaim()
-        self.assertEqual((self.root / 'stopped').read_text(), 'ours')
+        self.assertEqual((self.root / 'stopped').read_text(), '2025-03-01T10:00:00Z')
 
     def test_replacement(self):
         self.take(signal.SIGTERM)
         path = self.root / 'state'
-        path.write_text(json.dumps(dict(json.loads(path.read_text()), lastBootedAt='peer')))
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), lastBootedAt='2025-03-01T10:00:01Z')))
         self.reclaim()
         self.assertFalse((self.root / 'stopped').exists())
 
@@ -657,7 +683,7 @@ exit 1
         proc = self.invoke('release')
         _, err = proc.communicate(timeout=10)
         self.assertEqual(proc.returncode, 0, err)
-        self.assertEqual((self.root / 'stopped').read_text(), 'ours')
+        self.assertEqual((self.root / 'stopped').read_text(), '2025-03-01T10:00:00Z')
 
     def test_transient_tag_read_does_not_forget_launch(self):
         self.take(None)
@@ -665,7 +691,7 @@ exit 1
         proc = self.invoke("release")
         _, err = proc.communicate(timeout=10)
         self.assertEqual(proc.returncode, 0, err)
-        self.assertEqual((self.root / "stopped").read_text(), "ours")
+        self.assertEqual((self.root / "stopped").read_text(), "2025-03-01T10:00:00Z")
 
     def test_replaced_reservation_during_renewal(self):
         self.take(None)
@@ -739,7 +765,7 @@ exit 1
         _, err = proc.communicate(timeout=10)
         self.assertEqual(proc.returncode, 0, err)
         self.assertNotIn("owner", json.loads(self.registry.read_text())[DEVICE])
-        self.assertEqual((self.root / "stopped").read_text(), "ours")
+        self.assertEqual((self.root / "stopped").read_text(), "2025-03-01T10:00:00Z")
 
     def test_unmarked_restart(self):
         self.take(None)
@@ -760,7 +786,7 @@ exit 1
         _, err = proc.communicate(timeout=10)
         self.assertNotEqual(proc.returncode, 0, err)
         self.reclaim()
-        self.assertEqual((self.root / 'stopped').read_text(), 'ours')
+        self.assertEqual((self.root / 'stopped').read_text(), '2025-03-01T10:00:00Z')
 
     def test_boot_error_after_start(self):
         self.failed_launch('boot-fault')
@@ -792,7 +818,7 @@ exit 1
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn('getenv', err)
         self.reclaim()
-        self.assertEqual((self.root / 'stopped').read_text(), 'ours')
+        self.assertEqual((self.root / 'stopped').read_text(), '2025-03-01T10:00:00Z')
 
     def dispatch_twice(self, action, expected):
         (self.root / 'continue').touch()
@@ -872,7 +898,7 @@ exit 1
                 worker.wait(timeout=4)
                 _, err = watcher.communicate(timeout=10)
             self.assertEqual(watcher.returncode, 3, err)
-            self.assertEqual((self.root / 'stopped').read_text(), 'ours')
+            self.assertEqual((self.root / 'stopped').read_text(), '2025-03-01T10:00:00Z')
         finally:
             (self.root / 'finish').touch()
             worker.wait(timeout=4)
@@ -917,7 +943,7 @@ stop_gate 143
         entry = self.take(None)
         self.assertTrue((self.root / 'observed').exists())
         self.assertFalse((self.root / 'premature').exists())
-        self.assertEqual(entry['boot'][-1], 'ours')
+        self.assertEqual(entry['boot'][-1], '2025-03-01T10:00:00Z')
 
     def test_waiting_helper_loses_caller(self):
         self.take(None)
@@ -1185,7 +1211,7 @@ stop_gate 143
         proc = self.invoke('manual', 'boot', 'ios', str(record), DEVICE, '', 'off')
         proc.communicate(timeout=10)
         self.assertNotEqual(proc.returncode, 0)
-        self.assertEqual((self.root / 'stopped').read_text(), 'ours')
+        self.assertEqual((self.root / 'stopped').read_text(), '2025-03-01T10:00:00Z')
         self.assertFalse(record.exists())
 
     def test_competing_claim_during_android_startup_prevents_termination(self):
@@ -1353,22 +1379,23 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
         (lock / 'holder').write_text(json.dumps(holder))
         path = self.root / 'state'
         path.write_text(json.dumps(dict(json.loads(path.read_text()), state='Booted',
-                                        tag='original', lastBootedAt='ours')))
+                                        tag='original', lastBootedAt='2025-03-01T10:00:00Z')))
         record = self.home / 'ios.booted.test'
-        proof = [RUNTIME, 'QA', MODEL, 'original', 'ours']
+        proof = [RUNTIME, 'QA', MODEL, 'original', '2025-03-01T10:00:00Z']
         record.write_text(json.dumps(dict(**owner, lease=lease, devices=[DEVICE], proof={DEVICE: proof})))
         return lock, path, record, session, holder
 
     def test_exclusive_missing_tag_requires_proof_of_restart(self):
         _, path, record, _, _ = self.manual_iphone("off")
         state = dict(json.loads(path.read_text()), tag="")
-        for stamp in ("ours", "", "restarted"):
+        restarted = "2025-03-01T10:00:01Z"
+        for stamp in (state["lastBootedAt"], "2025-03-01T12:00:00+02:00", "", "invalid", restarted):
             path.write_text(json.dumps(dict(state, lastBootedAt=stamp)))
             proc = self.invoke("exclusive", "ios", str(record), "now")
             _, err = proc.communicate(timeout=10)
             self.assertFalse((self.root / "stopped").exists(), err)
-            self.assertEqual(proc.returncode == 0, stamp == "restarted", err)
-            self.assertEqual(record.exists(), stamp != "restarted", err)
+            self.assertEqual(proc.returncode == 0, stamp == restarted, err)
+            self.assertEqual(record.exists(), stamp != restarted, err)
 
     def test_exclusive_unavailable_iphone_can_be_retried(self):
         _, path, record, _, _ = self.manual_iphone("off")
@@ -1386,7 +1413,7 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
         code, error = release()
         self.assertEqual(code, 0, error)
         self.assertFalse(record.exists())
-        self.assertEqual((self.root / "stopped").read_text(), "ours")
+        self.assertEqual((self.root / "stopped").read_text(), state["lastBootedAt"])
 
     def check_transfer(self, action, before=False):
         lock, path, record, session, holder = self.manual_iphone(action)
@@ -1920,7 +1947,7 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
         _, error = retry.communicate(timeout=10)
         self.assertEqual(retry.returncode, 0, error)
         self.assertNotIn("owner", json.loads(self.registry.read_text())[DEVICE])
-        self.assertEqual((self.root / "stopped").read_text(), "ours")
+        self.assertEqual((self.root / "stopped").read_text(), before["lastBootedAt"])
 
     def test_targeted_manual_off_refuses_competing_record(self):
         self.env.pop("REVIEW_RUN_LEASE", None)
@@ -1991,6 +2018,27 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
         self.assertFalse((self.root / 'started').exists())
         self.assertNotIn('owner', json.loads(self.registry.read_text())[DEVICE])
 
+    def test_empty_run_marker_keeps_manual_session_across_commands(self):
+        self.take(None)
+        review = self.root / '.review'
+        review.mkdir()
+        (review / 'land.conf').write_text('E2E_LOCK=platform\n')
+        env = dict(self.env, HOME=str(self.root), DEVICE_LOCK_DIR=str(self.home), REVIEW_RUN_LEASE='')
+
+        def device(*args, **changes):
+            return sp.run([SCRIPT.with_name('device.sh'), *args], cwd=self.root, timeout=10,
+                          env=dict(env, **changes), capture_output=True, text=True)
+
+        refused = device('off', 'ios', DEVICE, CODEX_THREAD_ID='another')
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertFalse((self.root / 'stopped').exists())
+        for args in [('booted', 'ios', 'ios', DEVICE), ('off', 'ios'), ('off', 'ios', DEVICE),
+                     ('release', 'ios')]:
+            result = device(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((self.root / 'stopped').exists(), args[0] != 'booted', args)
+        self.assertNotIn('owner', json.loads(self.registry.read_text())[DEVICE])
+
     def test_targeted_confirmation_rechecks_gate_after_discovery(self):
         self.env.pop('REVIEW_RUN_LEASE', None)
         self.take(None)
@@ -2008,7 +2056,7 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
 
     def test_success(self):
         entry = self.take(None)
-        self.assertEqual(entry['boot'][-1], 'ours')
+        self.assertEqual(entry['boot'][-1], '2025-03-01T10:00:00Z')
         self.assertGreater(entry['until'], time.time())
 
 
