@@ -101,12 +101,7 @@ class Handoff(unittest.TestCase):
         s.shutdown.assert_called_once()
 
     def test_termination_request_does_not_transfer_a_busy_slot(self):
-        source = (LIB / "common.sh").read_text()
-        def function(name):
-            start = source.index(name + "() {")
-            return source[start:source.index("\n}", start)+2]
-        script = "\n".join(function(name) for name in (
-            "held_group_done", "stop_held_group", "hold_group", "hold_release"))
+        script = reservation_functions()
         script += """
 HOLD_PLACE="$PWD"
 record=android.lock/group
@@ -115,7 +110,9 @@ process_started() { echo first; }
 hold_is_mine() { return 0; }
 holder_is_mine() { return 0; }
 hold_holder() { echo '{}'; }
-python3() { [ "$3" = group-done ] && [ -f finished ]; }
+python3() {
+    if [ "$3" = group-done ]; then [ -f finished ]; else command python3 "$@"; fi
+}
 kill() { [ "$*" = "-TERM -- -123" ] || exit 10; touch requested; }
 if stop_held_group "$record"; then exit 1; fi
 [ -f requested ] || exit 2

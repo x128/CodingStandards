@@ -126,11 +126,12 @@ taken_by_request() {
 
 # Gives <platform> back when a check of this copy holds it; 1 when another holds it.
 give_back() {
+  local platform="$1"
   local lock holder result=1
   lock="$(lock_of "$1")"
   [ -d "$lock" ] || { echo "── $1: was not held"; return 0; }
   # A launch holds this same lock until its record is visible.
-  mkdir "$lock.taking" 2>/dev/null || { echo "$1 is busy, retry release" >&2; return 1; }
+  hold_guard "$lock.taking" || { echo "$1 is busy, retry release" >&2; return 1; }
   holder="$(hold_holder "$lock")"
   if [ "${2:-}" = request ] && ! taken_by_request "$holder"; then
     result=0
@@ -152,7 +153,7 @@ give_back() {
   fi
   rmdir "$lock.taking" || return 1
   return "$result"
-}
+} 8</dev/null
 
 # What this copy alone wrote beside the holds, by the name of its folder: the devices it booted
 # on <platform> (`booted`), and the take of process <pid> that waits for it (`waiting`). Each
