@@ -1862,6 +1862,8 @@ if __name__ != "__main__":
             print("intermediate", name, file=stream)
         return ["broken routing"] if "broken routing" in (Path(root)/"templates/review/lib/batch.sh").read_text() else []
 """)
+            if companion == "linked":
+                out.write('def project_reader(): return Path(__file__).with_name("test_item0.py").read_text()\n')
             if indirect:
                 out.write("""
 if __name__ != "__main__":
@@ -1931,8 +1933,10 @@ if __name__ != "__main__":
         with (self.repo / script).open("a") as out:
             out.write("# broken routing\n" if broken else "# routing revision\n")
         if companion:
-            with (tools / "test_item0.py").open("a") as out:
-                out.write("# local test revision\n")
+            test = tools / ("test_new.py" if companion == "new" else "test_item0.py")
+            with test.open("a") as out:
+                out.write("import unittest\nclass Companion(unittest.TestCase):\n"
+                          f"    def test_command(self): self.assertTrue({companion != 'broken'})\n")
         if not stale:
             refresh()
         if change_scope:
@@ -1956,6 +1960,8 @@ if __name__ != "__main__":
             if second == "stale":
                 spec["shell_readers"][name] = "0"*64
             manifest.write_text(json.dumps(spec))
+        if companion == "broken":
+            test.write_text(test.read_text().replace("self.assertTrue(False)", "self.assertTrue(True)"))
         self.commit("next change")
         heads.append(self.git("rev-parse", "HEAD"))
         if third:
@@ -2034,6 +2040,39 @@ if __name__ != "__main__":
         self.assertEqual(rows.count("intermediate stops: joint failures"), 1)
         self.assertTrue((nested / "launcher").is_file())
         self.assert_jobs(1, compare_all=True)
+
+    def test_command_with_local_test_shares_gate(self):
+        heads = self.scoped_workflows(second="valid", companion=True)
+        self.land_chain(True, heads)
+        rows = self.log.read_text().splitlines()
+        self.assertEqual(rows.count("gate"), 1)
+        self.assertEqual(rows.count("intermediate stops: joint failures"), 1)
+        self.assert_jobs(1, compare_all=True)
+
+    def test_project_reader_keeps_companion_separate(self):
+        import integration_gate
+        self.assert_scoped_steps_separate(second="valid", companion="linked")
+        self.assertIn("tools/test_item0.py", integration_gate.project_test_inputs(self.repo))
+
+    def test_new_companion_runs_on_each_step(self):
+        import stack
+        from unittest.mock import patch
+        heads = self.scoped_workflows(second="valid", companion="new")
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env), \
+                patch.object(stack, "check_modules", wraps=stack.check_modules) as modules:
+            plan = stack.integration_ranges(self.git("rev-parse", "HEAD"), heads, [self.result]*2)
+        self.assertEqual(plan, [range(2)])
+        self.assertEqual([call.args[0].name for call in modules.call_args_list
+                          if "tools/test_new.py" in call.args[1]], ["0", "1"])
+
+    def test_tip_cannot_repair_broken_companion(self):
+        import stack
+        from unittest.mock import patch
+        heads = self.scoped_workflows(second="valid", companion="broken")
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                stack.integration_ranges(self.git("rev-parse", "HEAD"), heads, [self.result]*2)
+        self.assertIn("test_item0", failure.exception.cmd)
 
     def test_covered_command_after_suffix_replan(self):
         import stack

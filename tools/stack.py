@@ -1159,10 +1159,10 @@ def command_scenarios(checks, name, root=None):
     return scenarios
 
 
-def workflow_scope(start, parent, child, paths, checks, compare, *, trusted):
+def workflow_scope(start, parent, child, paths, modules, checks, compare, *, trusted):
     """Only the original checker can say which project scenarios run a command."""
     manifest = "tools/project-inputs.json"
-    commands = paths - {manifest}
+    commands = paths - {manifest} - modules
     if (manifest not in paths or not commands
             or not all(re.fullmatch(r"templates/review/lib/[\w-]+[.](?:sh|py)", name)
                        and name not in {SELFTEST, "templates/review/lib/selftest_groups.py"} for name in commands)):
@@ -1201,9 +1201,9 @@ def workflow_scope(start, parent, child, paths, checks, compare, *, trusted):
             return None
         # The same command may have changed earlier. Its digest can move,
         # but the reviewed policy and every potential caller must survive.
-        if parent != trusted and not reviewed_workflow_inputs(trusted, trusted, parent, paths, compare):
+        if parent != trusted and not reviewed_workflow_inputs(trusted, trusted, parent, commands | {manifest}, compare):
             return None
-        return ways if reviewed_workflow_inputs(parent, parent, child, paths, compare) else None
+        return ways if reviewed_workflow_inputs(parent, parent, child, paths, compare, modules) else None
     except (OSError, KeyError, TypeError, ValueError, AttributeError, RecursionError):
         return None
 
@@ -1638,9 +1638,13 @@ def plan_ranges(base, heads, snapshots, start, inherited=(), changed_readers=(),
                 else:
                     isolate = snapshot([parent], ignore_content=ignored) != snapshot(
                         [child], ignore_content=ignored)
+            # A repeated command must finish its own gate. Replan from
+            # that checkout instead of extending coverage across the overlap.
+            workflow_files = paths - modules - {"tools/project-inputs.json"}
             if (isolate and not separate_remaining and index + 1 < len(heads)
-                    and not linked[index] and not linked[index+1]):
-                selected = workflow_scope(start, parent, child, paths, checks, compare, trusted=trusted)
+                    and not linked[index] and not linked[index+1]
+                    and workflow_files.isdisjoint(transitions[index+1][0])):
+                selected = workflow_scope(start, parent, child, paths, modules, checks, compare, trusted=trusted)
                 if selected:
                     scopes[index] = selected
                     isolate = False
@@ -1651,9 +1655,8 @@ def plan_ranges(base, heads, snapshots, start, inherited=(), changed_readers=(),
                     and not linked[index] and not linked[index+1]
                     and "tools/project-inputs.json" in paths
                     and SELFTEST not in paths and "templates/review/lib/selftest_groups.py" not in paths
-                    and all(p.startswith("templates/review/lib/")
-                            for p in paths - {"tools/project-inputs.json"})
-                    and reviewed_workflow_inputs(parent, parent, child, paths, compare)):
+                    and all(p.startswith("templates/review/lib/") for p in workflow_files)
+                    and reviewed_workflow_inputs(parent, parent, child, paths, compare, modules)):
                 refreshed.add(index)
             if (not isolate and not separate_remaining) or index in refreshed:
                 problems = []
