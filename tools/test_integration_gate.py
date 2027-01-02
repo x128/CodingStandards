@@ -1844,7 +1844,7 @@ esac
                 stack.integration_ranges(base, heads, [self.result]*3)
             self.assertIn("test_send", failure.exception.cmd)
 
-    def scoped_workflows(self, *, second=None, indirect=False, dispatch=None, prior=False, caller=False, change_scope=False, repeat=False, stale=False, broken=False):
+    def scoped_workflows(self, *, second=None, target="publish.sh", third=None, indirect=False, dispatch=None, prior=False, caller=False, change_scope=False, repeat=False, stale=False, broken=False):
         import hashlib
         import integration_gate as gate
         self.integration_heads(2)
@@ -1927,11 +1927,16 @@ if __name__ != "__main__":
         manifest.write_text(json.dumps(spec))
         self.commit("change routing")
         heads = [self.git("rev-parse", "HEAD")]
-        with (self.repo / (script if repeat else "templates/review/lib/publish.sh")).open("a") as out:
-            out.write("# publication revision\n")
+        def change(name):
+            with (self.repo / name).open("a") as out:
+                out.write("# command revision\n")
+            for group in ("shell_readers", "fixed_paths"):
+                if name in spec[group]:
+                    spec[group][name] = hashlib.sha256((self.repo / name).read_bytes()).hexdigest()
+
+        name = script if repeat else "templates/review/lib/" + target
+        change(name)
         if second:
-            name = script if repeat else "templates/review/lib/publish.sh"
-            spec["shell_readers"][name] = hashlib.sha256((self.repo / name).read_bytes()).hexdigest()
             refresh()
             if second == "policy":
                 spec["workflow_scenarios"][script]["ways"] = ["the base moves"]
@@ -1940,6 +1945,12 @@ if __name__ != "__main__":
             manifest.write_text(json.dumps(spec))
         self.commit("next change")
         heads.append(self.git("rev-parse", "HEAD"))
+        if third:
+            change("templates/review/lib/" + third)
+            refresh()
+            manifest.write_text(json.dumps(spec))
+            self.commit("third command")
+            heads.append(self.git("rev-parse", "HEAD"))
         self.git("checkout", "-q", "main")
         return heads
 
@@ -2010,6 +2021,24 @@ if __name__ != "__main__":
         self.assertEqual(rows.count("intermediate stops: joint failures"), 1)
         self.assertTrue((nested / "launcher").is_file())
         self.assert_jobs(1, compare_all=True)
+
+    def test_middle_refresh_finishes_covered_batch(self):
+        heads = self.scoped_workflows(second="valid", third="review.sh")
+        self.land_chain(True, heads)
+        rows = self.log.read_text().splitlines()
+        self.assertEqual(rows.count("gate"), 2)
+        self.assertEqual(rows.count("intermediate stops: joint failures"), 1)
+
+    def test_python_refresh_shares_tip(self):
+        heads = self.scoped_workflows(second="valid", target="batch_decisions.py")
+        self.land_chain(True, heads)
+        self.assertEqual(self.log.read_text().splitlines().count("gate"), 1)
+        # Neither command changed an option source read by the text probes.
+        self.assertEqual(self.log.read_text().splitlines().count("intermediate stops: joint failures"), 1)
+        self.assert_jobs(1, compare_nontext=True)
+
+    def test_checker_refresh_is_not_a_command(self):
+        self.assert_scoped_steps_separate(second="valid", target="selftest_groups.py")
 
     def test_refreshed_command_shares_tip(self):
         heads = self.scoped_workflows(second="valid")

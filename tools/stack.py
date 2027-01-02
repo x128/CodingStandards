@@ -1310,7 +1310,7 @@ def check_workflow(root, checks, start, ways):
                 "Missed a broken intermediate workflow")
 
 
-def workflow_batches(batches, changes, scopes, linked):
+def workflow_batches(batches, changes, scopes, linked, refreshed=()):
     """Keep local checks and the command's scenarios on every intermediate tree."""
     result = []
     carry = None
@@ -1318,6 +1318,11 @@ def workflow_batches(batches, changes, scopes, linked):
     readers = set()
     for batch in batches:
         paths = set().union(*(changes[i][0] for i in batch))
+        # Only the grouping comparison discounts a verified derived file.
+        # This member still ends the batch unless it has its own coverage.
+        derived = len(batch) == 1 and batch.start in refreshed
+        if derived:
+            paths.discard("tools/project-inputs.json")
         if carry and not any(linked[batch.start:batch.stop+1]) and paths.isdisjoint(touched):
             shared = set().union(*(changes[i][3] for i in batch)) - {"unaudited reader"}
             # A changed workflow suspended the general audit. Its reviewed
@@ -1328,7 +1333,7 @@ def workflow_batches(batches, changes, scopes, linked):
                 and all(p.endswith(".md") for p in docs)
                 and not any(p.startswith(("templates/", ".agents/", ".claude/")) for p in docs)
                 for files, modules, docs, effects in changes[batch.start:batch.stop])
-            command = (all(changes[i][3] for i in batch) and SELFTEST not in paths
+            command = derived or (all(changes[i][3] for i in batch) and SELFTEST not in paths
                        and all(p.startswith("templates/review/lib/") and p.endswith(".sh") for p in paths))
             if local or command:
                 result[-1] = range(result[-1].start, batch.stop)
@@ -1395,6 +1400,7 @@ def plan_ranges(base, heads, snapshots, start, inherited=(), changed_readers=(),
     command_tests = {}
     sections = {}
     scopes = {}
+    refreshed = set()
     separate_remaining = False
     # Remember the last trusted parent. An isolated transition need not
     # disable batching forever when its changes have been fully undone.
@@ -1628,18 +1634,24 @@ def plan_ranges(base, heads, snapshots, start, inherited=(), changed_readers=(),
                 if selected:
                     scopes[index] = selected
                     isolate = False
-            # A tip command refreshes the same inventory as its predecessor.
-            # Compare both committed versions before discounting that path
-            # for grouping only. Never grant coverage from the tip itself.
-            manifest = "tools/project-inputs.json"
-            if (isolate and not separate_remaining and index - 1 in scopes
-                    and index + 1 == len(heads) and not linked[index+1]
-                    and manifest in paths and SELFTEST not in paths
-                    and all(re.fullmatch(r"templates/review/lib/[\w-]+[.]sh", name)
-                            for name in paths - {manifest})
+            # Validate the refresh with the original checker. It can follow
+            # a covered command, but never authorizes sharing with a successor.
+            # Keep the original isolation and suffix planning below.
+            if (isolate and scopes and not separate_remaining
+                    and not linked[index] and not linked[index+1]
+                    and "tools/project-inputs.json" in paths
+                    and SELFTEST not in paths and "templates/review/lib/selftest_groups.py" not in paths
+                    and all(p.startswith("templates/review/lib/")
+                            for p in paths - {"tools/project-inputs.json"})
                     and reviewed_workflow_inputs(parent, parent, child, paths, compare)):
-                paths = paths - {manifest}
-                isolate = False
+                refreshed.add(index)
+            if (not isolate and not separate_remaining) or index in refreshed:
+                problems = []
+                workers = (checks["load"], checks["check_workers"]) if "verified_revision" in compare else ()
+                compare["check_transition"](parent, child, report.read_text(), problems,
+                    checks["USER_ASKS"], checks["asks_of_user"], checks["cases_of"],
+                    checks["lost_cases"], checks["says_why"], *workers)
+                require(not problems, f"Step {index+1}: " + "\n".join(problems))
             if isolate or separate_remaining:
                 # The changed checker owns each subsequent report. Continue
                 # collecting modules here so the local checks below still run
@@ -1690,12 +1702,6 @@ def plan_ranges(base, heads, snapshots, start, inherited=(), changed_readers=(),
                     break
                 base, parent = head, child
                 continue
-            problems = []
-            workers = (checks["load"], checks["check_workers"]) if "verified_revision" in compare else ()
-            compare["check_transition"](parent, child, report.read_text(), problems,
-                checks["USER_ASKS"], checks["asks_of_user"], checks["cases_of"],
-                checks["lost_cases"], checks["says_why"], *workers)
-            require(not problems, f"Step {index+1}: " + "\n".join(problems))
             # A combined gate reads the last report. A removal must keep
             # its own explanation even when later reports say nothing.
             if "self-test" in effects:
@@ -1720,7 +1726,7 @@ def plan_ranges(base, heads, snapshots, start, inherited=(), changed_readers=(),
             [(paths, set() if linked[i] or linked[i+1] else effects)
              for i, (paths, _, _, effects) in enumerate(changes)], checked_locally=local)
         batches = section_batches(batches, sections)
-        batches = workflow_batches(batches, changes, scopes, linked)
+        batches = workflow_batches(batches, changes, scopes, linked, refreshed)
         earlier = set(inherited)
         for index, (files, modules, docs, effects) in enumerate(changes):
             root = Path(tmp, str(index))
