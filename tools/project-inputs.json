@@ -61,7 +61,7 @@
   },
   "after_merge": {
     "tools/stack.py": {
-      "sha256": "8c2d6dc6da0798a8dc85918b3fd6d89d412c3337f7f80f1ef812a03a4652cedd",
+      "sha256": "b0bfaa8724d2a361d5e9827b4e5123a0ae985148d7bd6918038abbb6a4d308bd",
       "commands": {
         "templates/review/lib/standards-issue.sh": "Only close_late invokes it on the merged checkout."
       }
@@ -83,7 +83,7 @@
     "standstill.sh": [],
     "predecessor.py": []
   },
-  "readers": "0e1749dc3ca6a8fb4f611947ac2a8e53fdb31202852e3cb60e79a52c68999913",
+  "readers": "48df4824a8a92b05ba2ecd8cdaf6bfa44070a72d4d44565a1244faba21655c73",
   "fixed_paths": {
     "tools/test_issue_recovery.py": "8c5e0f899e324b2d5601011e3f6bcb374239150523e038c2bd6ef4d3e90ee3dc",
     "tools/test_command_inputs.py": "c6c52c739826e904f2b79849db23984ee0476b905e823f0e48b385ba9bd4f332",
@@ -112,7 +112,7 @@
     "tools/preflight.py": "143f6cad8cb96fbd8433aee5c60e781d935e19cf0cc3324143034530f40b4804",
     "tools/requirements-page.py": "548680c43048dc90775ba3a7c8494bca1e2ef534a5bf89a80e640306dc5315ad",
     "tools/selftest_context.py": "0a85911149ab0f6f809ae7bc28700fd82db1bf1290df5cf9c2e68c351de80e24",
-    "tools/stack.py": "8c2d6dc6da0798a8dc85918b3fd6d89d412c3337f7f80f1ef812a03a4652cedd",
+    "tools/stack.py": "b0bfaa8724d2a361d5e9827b4e5123a0ae985148d7bd6918038abbb6a4d308bd",
     "tools/test_alternate_settings.py": "1b517c1483eff04f528bc917e2adf002e75ae35cc81b170fefd38bd3f38bc9f8",
     "tools/test_check_reach.py": "5bffa62989a14664c3110a334796b57aa8e9e5755aecc8b697d7272aaa14e8de",
     "tools/test_command_references.py": "98e8883ab7e5c93b114b1baf647820afafc669080647378a617084464c884581",
@@ -120,7 +120,7 @@
     "tools/test_extent.py": "04f1efc410ca52bf2e0d9a0f3c8fa466ba9749def74e2343eac772ef468aa11a",
     "tools/test_fault_progress.py": "85f03d9b4551f4153cc2c87696357f1ae17f9213b744ce98c55e4e2f8e232301",
     "tools/test_history.py": "f0572f7e81437b98c8f7faab2c68ab49df9837c2fef69c3b6299c5fba2621428",
-    "tools/test_integration_gate.py": "26592d7de1af44bc0bad2ec4b24bd69c7db6193c8ff01261fa38cdd43c2111b4",
+    "tools/test_integration_gate.py": "edfe1d8a9e7e98d8f8016d922b4a025d372f380d08062d86e207a3b66b819ecd",
     "tools/test_observe_scope.py": "83ccae598915634d009667ed885b23c31630051763e4972a6285e788cebf4820",
     "tools/test_predecessor.py": "b280b5fce05712eafb208cab973707f198888edac900304f745934f870991dc4",
     "tools/test_ready_tasks.py": "d83f4254d7e970d87a2b125d4a727426080e7133d02b04b2094424cef0c59b1e",
@@ -134,7 +134,7 @@
     "templates/review/lib/autotests.sh": "9e19a0ac2830da5df60cdf449ee9cd4e147d07eed94a6ce174f8b241cbcebb54",
     "templates/review/lib/batch_decisions.py": "f1c91ee7a0d4f6e34009f131ceaf87685ff8143715b355ce2a1f0380bd60aaba"
   },
-  "independent_data": "0e1749dc3ca6a8fb4f611947ac2a8e53fdb31202852e3cb60e79a52c68999913",
+  "independent_data": "48df4824a8a92b05ba2ecd8cdaf6bfa44070a72d4d44565a1244faba21655c73",
   "shell_readers": {
     "tools/acts.sh": "4955baf79c0cf9b1aa0e00dbb916174809763afde1a907f9b21af8f61baa28bc",
     "tools/promised.sh": "d31ddda4a9e3e238f8b877474ccd2bb4ef32d3087a5d6753dae562b7e65c338e",
@@ -161,7 +161,7 @@
   },
   "workflow_scenarios": {
     "templates/review/lib/batch.sh": {
-      "callers": "aad5b7624506bcda6c876632534f03ce693451091ddcdf31ebc5771e991f4971",
+      "callers": "7cbe2ed31b0e28f5a1770a2d9a62f5631a2d48f80e507e02f383f053c4b968ea",
       "ways": [
         "stops: joint failures"
       ]

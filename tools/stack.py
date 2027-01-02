@@ -988,22 +988,67 @@ def section_batches(batches, sections):
     return result
 
 
+def resolved_steps(code, namespace, closure):
+    """Check all step operands, including those next to a known command."""
+    import inspect
+    import textwrap
+    try:
+        tree = ast.parse(textwrap.dedent(inspect.getsource(code)))
+    except (OSError, SyntaxError, TypeError):
+        return False
+    nodes = list(ast.walk(tree))
+    calls = [node for node in nodes if isinstance(node, ast.Call)
+             and isinstance(node.func, ast.Attribute) and node.func.attr == "step"]
+    if not calls or sum(isinstance(n, ast.Attribute) and n.attr == "step" for n in nodes) != len(calls):
+        return False
+
+    def literal(node):
+        if isinstance(node, ast.Constant):
+            return node.value
+        if isinstance(node, ast.Name):
+            if node.id in code.co_varnames:
+                writes = [n for n in nodes if isinstance(n, ast.Name) and n.id == node.id
+                          and isinstance(n.ctx, ast.Store)]
+                if len(writes) == 1:
+                    for assignment in tree.body[0].body:
+                        if (isinstance(assignment, ast.Assign) and assignment.targets == writes
+                                and assignment.lineno < node.lineno and isinstance(assignment.value, ast.Constant)):
+                            return assignment.value.value
+                return None
+            return closure.get(node.id, namespace.get(node.id))
+        if isinstance(node, ast.Subscript):
+            table = literal(node.value)
+            key = literal(node.slice)
+            if type(table) in (dict, list, tuple) and type(key) in (int, str):
+                try:
+                    return table[key]
+                except (KeyError, TypeError, IndexError):
+                    return None
+        return None
+
+    return all(call.args and type(literal(call.args[0])) is str for call in calls)
+
+
 def scenario_commands(entry):
     """Follow literals through the reviewed driver's helpers without running them."""
     found = set()
     seen = set()
 
-    def visit(value):
+    def visit(value, closure=None):
         if id(value) in seen:
             return
         seen.add(id(value))
         if isinstance(value, types.FunctionType):
-            visit(value.__code__)
+            captures = dict(zip(value.__code__.co_freevars,
+                                (cell.cell_contents for cell in value.__closure__ or ())))
+            visit(value.__code__, captures)
             visit(value.__defaults__)
             visit(value.__kwdefaults__)
             for cell in value.__closure__ or ():
                 visit(cell.cell_contents)
         elif isinstance(value, types.CodeType):
+            if "step" in value.co_names and not resolved_steps(value, namespace, closure or {}):
+                raise ValueError("unresolved driver step")
             for item in value.co_consts:
                 visit(item)
             for name in value.co_names:
@@ -1041,8 +1086,11 @@ def library_callers(root, command):
         if path.is_symlink() or not path.is_file():
             raise ValueError("unverified library reader")
         source = path.read_text()
-        if re.search(r"\$[\w{}]+\.sh\b|(?:^|[;&|])\s*(?:exec\s+)?[\"']?\$\{?LIB_DIR\}?/\$", source, re.M):
-            raise ValueError("computed library command")
+        for line in source.splitlines():
+            if re.fullmatch(r"""printf ['"]%s['"] "\$LIB_DIR/\$\w+["]""", line.strip()):
+                continue
+            if re.search(r"""\$(?:\w+|\{[^}]*\})["']?\.sh\b|\$\{?LIB_DIR\}?/["']?\$""", line):
+                raise ValueError("computed library command")
         edges[key] = {name for name in scripts if name in source or (
             name.endswith(".py") and path.suffix == ".py"
             and re.search(r"\b" + re.escape(name[:-3]) + r"\b", source))}
@@ -1057,8 +1105,11 @@ def command_scenarios(checks, name):
     """Add evidence to a reviewed scope. Absence of a literal never grants sharing."""
     command = Path(name).name
     callers = library_callers(ROOT, command)
-    scenarios = {key for key, entry in checks["WAYS"].items()
-                 if key not in checks["SOURCE_PROBES"] and callers & scenario_commands(entry)}
+    try:
+        scenarios = {key for key, entry in checks["WAYS"].items()
+                     if key not in checks["SOURCE_PROBES"] and callers & scenario_commands(entry)}
+    except ValueError:
+        return set()
     if not scenarios:
         return set()
     faults = checks["load"](str(ROOT / "tools/faults.py"), "workflow_faults").FAULTS

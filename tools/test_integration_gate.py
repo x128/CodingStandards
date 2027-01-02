@@ -2009,9 +2009,12 @@ if __name__ != "__main__":
         with patch.object(stack, "ROOT", self.repo):
             self.assertEqual(stack.command_scenarios(checks, "target.sh"),
                              {"direct", "indirect", "fault check"})
-            (lib / "second.sh").write_text('bash "$name.sh"')
-            with self.assertRaisesRegex(ValueError, "computed library"):
-                stack.command_scenarios(checks, "target.sh")
+            for line in ('bash "$name.sh"', 'source "$LIB_DIR/$cmd"', 'if "$LIB_DIR/$cmd"',
+                         'bash "$LIB_DIR/$cmd"', 'python3 "$LIB_DIR/$cmd"', 'bash "$name".sh',
+                         '. "$LIB_DIR/$cmd"', 'exec "${name:-x}.sh"'):
+                with self.subTest(line=line), self.assertRaisesRegex(ValueError, "computed library"):
+                    (lib / "second.sh").write_text(line)
+                    stack.command_scenarios(checks, "target.sh")
 
     def test_no_known_call_cannot_authorize_sharing(self):
         import stack
@@ -2019,6 +2022,17 @@ if __name__ != "__main__":
             world.step(world.selected)
         checks = dict(WAYS={"unknown": dynamic}, SOURCE_PROBES=set())
         self.assertFalse(stack.command_scenarios(checks, "unknown.sh"))
+
+    def test_dynamic_step_alongside_known_step_stays_separate(self):
+        import stack
+        def direct(world):
+            world.step("batch.sh")
+        def helper(world):
+            world.step(world.selected)
+        def other(world):
+            helper(world)
+        checks = dict(WAYS={"direct": direct, "unknown": other}, SOURCE_PROBES=set())
+        self.assertFalse(stack.command_scenarios(checks, "batch.sh"))
 
     def test_scoped_workflow_catches_a_failure_before_the_tip(self):
         import stack
