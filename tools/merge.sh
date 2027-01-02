@@ -106,8 +106,10 @@ elif ! original="$(tools/scripts-key.sh "$work/base")" || [ "$key" != "$original
     }
 fi
 # What a release would refuse is refused here, while the change is still open.
-last="$(git fetch -q --tags "$url" 2>/dev/null; git tag --sort=-v:refname --list 'v*' | head -n 1)"
-[ -z "$last" ] || tools/promised.sh "$last" "$head" "$(cat "$work/change/VERSION")" \
+git fetch -q --tags "$url" || stop "Cannot check release tags"
+last="$(python3 "$here/tools/release-version.py" "$url" "$(cat "$work/change/VERSION")" \
+  "$(git show "$base:VERSION")")" || stop "Check the pending version"
+tools/promised.sh "$last" "$head" "$(cat "$work/change/VERSION")" \
   || stop "NOT MERGED — add to tools/acts.sh the promise this change brings, or leave VERSION"
 [ "$(git rev-parse HEAD)" = "$base" ] || stop "Run the check from the current base"
 gate=(python3 -B tools/stack.py --gate "$head" "$result" "$base")
@@ -133,12 +135,17 @@ merged="$(gh pr view "$1" --json mergeCommit -q .mergeCommit.oid)" \
     [ "$(git rev-parse "$merged^{tree}")" = "$(git rev-parse "$head^{tree}")" ]
   }; } \
   && git worktree add -q --detach "$work/merged" "$merged" \
+  || stop "MERGED: check the resulting commit before queuing regression or closing the issue"
+retry=""
+python3 -B "$work/merged/tools/regression.py" queue "$merged" ||
+  retry="python3 -B tools/regression.py queue $merged && "
+[ -z "$retry" ] \
   && "$work/merged/templates/review/lib/standards-issue.sh" --close "$2" "$result" \
   || {
     folder="$(git rev-parse --path-format=absolute --git-common-dir)" &&
       saved="$(mktemp "$folder/result-$2.XXXXXXXX")" &&
       cp "$result" "$saved" ||
       stop "MERGED, closure unconfirmed. Could not retain the checked report for issue $2"
-    stop "MERGED, closure unconfirmed. On the merged commit run:"$'\n'"$(printf \
+    stop "MERGED, closure unconfirmed. On the merged commit run:"$'\n'"${retry}$(printf \
       'templates/review/lib/standards-issue.sh --close %q %q' "$2" "$saved")"
   }

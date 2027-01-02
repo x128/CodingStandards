@@ -2675,10 +2675,12 @@ def close_late(merged, tracker, issue, result):
     require(output("git", "config", "--get", "standards.issues") == tracker,
             "The issue tracker changed")
     state = output("gh", "issue", "view", issue, "--repo", tracker, "--json", "state", "-q", ".state")
-    if state == "CLOSED":
-        return
-    require(state == "OPEN", "Issue state not confirmed")
+    require(state in ("OPEN", "CLOSED"), "Issue state not confirmed")
     with tempfile.TemporaryDirectory() as tmp, checkout(Path(tmp), "landed", merged) as root:
+        subprocess.run([sys.executable, "-B", root / "tools/regression.py", "queue", merged],
+                       cwd=root, check=True)
+        if state == "CLOSED":
+            return
         subprocess.run([root / "templates/review/lib/standards-issue.sh", "--close", issue,
                         Path(result).resolve()], cwd=root, check=True, env=dict(os.environ, STACK_ISSUES=tracker))
 
@@ -2736,6 +2738,22 @@ def recovery_parent(local, current, original, saved):
         require(joined.is_file() and json.loads(joined.read_text())[0] == local,
                 "Unexpected local base")
     return original
+
+
+@contextlib.contextmanager
+def landing(common):
+    """Only workers spawned by this stack wait for its last successful merge."""
+    with tempfile.NamedTemporaryFile(dir=common, prefix="landing-") as batch:
+        fcntl.flock(batch, fcntl.LOCK_EX)
+        previous = os.environ.get("STANDARDS_LANDING")
+        os.environ["STANDARDS_LANDING"] = Path(batch.name).name
+        try:
+            yield
+        finally:
+            if previous is None:
+                del os.environ["STANDARDS_LANDING"]
+            else:
+                os.environ["STANDARDS_LANDING"] = previous
 
 
 def check_lower(base, head, upper, work):
@@ -3114,7 +3132,8 @@ def main(mode, *args):
         verify(base, [rev(arg + "^{commit}") for arg in args], False)
         return
     if mode == "--stack" and len(args) >= 8 and len(args) % 4 == 0:
-        return long_stack(base, args)
+        with landing(ROOT / output("git", "rev-parse", "--git-common-dir")):
+            return long_stack(base, args)
     raise SystemExit(
             "usage: merge.sh --check-stack rev [rev ...] | --stack PR SHA ISSUE RESULT PR SHA ISSUE RESULT [...] (longer chains link checked predecessor branches into a GitHub Stack)")
 

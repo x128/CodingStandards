@@ -395,8 +395,25 @@ class IntegrationFixture(unittest.TestCase):
         self.env = dict(os.environ, HOME=str(home), STACK_RETRY_PR="", PATH=str(home) + os.pathsep + os.environ["PATH"],
                         LOG=str(self.log), URL=str(repo), GIT_CONFIG_GLOBAL=os.devnull,
                         CHECKER=str(Path(__file__).resolve().with_name("whole-way.py")))
-        for file in ("merge.sh", "stack.py", "preflight.py", "integration_gate.py"):
+        for file in ("merge.sh", "stack.py", "preflight.py", "integration_gate.py", "promised.sh", "release-version.py"):
             shutil.copy2(Path(__file__).with_name(file), tools)
+        (repo / "VERSION").write_text("1.0.0\n")
+        (tools / "regression.py").write_text("""
+import fcntl, os, subprocess, sys
+from pathlib import Path
+if os.environ.get("STACK_HEAD"):
+    common = subprocess.check_output(["git", "rev-parse", "--git-common-dir"], text=True).strip()
+    with (Path(common) / os.environ["STANDARDS_LANDING"]).open("rb") as batch:
+        try:
+            fcntl.flock(batch, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pass
+        else:
+            sys.exit("Stack released its batch before queueing")
+log = Path(os.environ["LOG"])
+log.with_suffix(".queued").write_text(" ".join(sys.argv[1:]))
+sys.exit(int(log.with_suffix(".busy").exists()))
+""")
         (tools / "whole-way.py").write_text("""
 if __name__ == '__main__':
     import os, sys, time
@@ -450,6 +467,7 @@ if [ "$2" = "${STOP_AFTER_CLOSE:-}" ]; then exit 1; fi
 """)
         script(home / "gh", r"""
 case "$*" in
+  "release view"*) echo v1.0.0; exit;;
   "repo view --json url"*) echo "$URL";;
   "repo view --json nameWithOwner"*) echo fixture/repo;;
   "pr view 1 --json headRefOid"*) printf '%s\tmain\n' "$HEAD_ID";;
@@ -3515,6 +3533,8 @@ def pr(i):
                           if not merged and i==1 else heads[i-1]))
 if args[0]=="repo":
     print(url if "url" in args else "fixture/repo")
+elif args[:2]==["release", "view"]:
+    print("v1.0.0")
 elif args[0]=="issue":
     issue = args[2]
     assert issue in data["issues"] and args[3:5]==["--repo", "fixture/issues"]
@@ -4384,6 +4404,7 @@ set -eu
 remote() { git --git-dir="$URL" "$@"; }
 case "$*" in
   "issue view 1 --repo fixture/issues --json state -q .state") echo OPEN; exit;;
+  "release view"*) echo v1.0.0; exit;;
   "repo view --json url"*) echo "$URL"; exit;;
   "repo view --json nameWithOwner"*) echo fixture/repo; exit;;
   "api repos/fixture/repo/stacks"*) echo '[]'; exit;;
@@ -4486,6 +4507,15 @@ esac
         self.invoke(*self.merge)
         self.assertEqual(self.result.read_text().strip(), "changed")
         self.assertEqual(self.log.with_suffix(".closed").read_text(), "first")
+
+    def test_queue_failure_keeps_the_checked_report(self):
+        self.log.with_suffix(".busy").touch()
+        self.env["CHANGE_REPORT"] = str(self.result)
+        self.invoke(*self.merge, succeeds=False)
+        self.assertEqual(self.log.with_suffix(".queued").read_text(), "queue " + self.env["HEAD_ID"])
+        self.assertFalse(self.log.with_suffix(".closed").exists())
+        saved, = (self.repo / ".git").glob("result-1.*")
+        self.assertEqual(saved.read_text(), "first")
 
     def test_closure_failure_keeps_the_checked_report(self):
         self.log.with_suffix(".reject").touch()

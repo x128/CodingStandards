@@ -51,6 +51,8 @@
       "tools/integration_gate.py",
       "tools/preflight.py",
       "tools/scripts-key.sh",
+      "tools/promised.sh",
+      "tools/release-version.py",
       "tools/selftest_context.py",
       ".claude/hooks",
       "VERSION"

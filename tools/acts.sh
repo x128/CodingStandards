@@ -17,6 +17,15 @@
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 main="$(cd "$(git rev-parse --git-common-dir)/.." && pwd)" || exit 1
+inputs=""
+if [ "${1:-}" = --inputs ]; then
+  inputs=only
+  shift
+elif [ "${1:-}" = --record-inputs ]; then
+  inputs="$2"
+  shift 2
+  : >"$inputs" || exit 1
+fi
 revision="$(git rev-parse --verify "${1:-HEAD}^{commit}")" || exit 1
 work="$(mktemp -d)" || exit 1
 trap 'rm -rf "$work"' EXIT
@@ -153,9 +162,11 @@ try_ends() (
     && grep -q 'stop\.sh' .claude/skills/next/SKILL.md
 )
 
-git clone -q --bare --shared "$main" "$work/standards.git" \
+if [ "$inputs" != only ]; then
+  git clone -q --bare --shared "$main" "$work/standards.git" \
   && git -C "$work/standards.git" update-ref refs/heads/released "$revision" \
   && git -C "$work/standards.git" symbolic-ref HEAD refs/heads/released || exit 1
+fi
 at_once=0 after_task=0 silent=0 projects=0
 for project in "$main"/../*/; do
   base="$(git -C "$project" for-each-ref --sort=-committerdate --count=1 \
@@ -163,6 +174,12 @@ for project in "$main"/../*/; do
     'refs/remotes/*/master' 2>/dev/null)"
   [ -n "$base" ] && git -C "$project" cat-file -e "$base:.review/e2e.sh" 2>/dev/null \
     && before="$(git -C "$project" rev-parse -q --verify "$base:CodingStandards")" || continue
+  if [ "$inputs" = only ]; then
+    printf '%s\0%s\0' "$project" "$base" || exit 1
+    continue
+  elif [ -n "$inputs" ]; then
+    printf '%s\0%s\0' "$project" "$base" >>"$inputs" || exit 1
+  fi
   copy="$work/copy"
   rm -rf "$copy" && git clone -q --shared --no-checkout "$project" "$copy" 2>/dev/null \
     && cd "$copy" && git checkout -q --detach "$base" && rm -rf CodingStandards \
@@ -191,6 +208,7 @@ for project in "$main"/../*/; do
     fi
   done
 done
+[ "$inputs" != only ] || exit 0
 echo "Tried on copies of $projects project(s): $at_once promise(s) act at once, $after_task after"\
 " the task the update names, $silent silent."
 [ "$projects" -gt 0 ] && [ "$silent" -eq 0 ]

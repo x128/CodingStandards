@@ -10618,15 +10618,17 @@ else
   # merge.sh in a checkout of the base branch, with a GitHub that knows one pull request.
   base_copy="$PWD/base-copy"
   ( git init -q --bare merged.git && git clone -q merged.git base-copy 2>/dev/null && cd base-copy \
-    && git checkout -q -b master && mkdir -p tools templates/review/lib .claude .githooks && touch .githooks/probe VERSION \
+    && git checkout -q -b master && mkdir -p tools templates/review/lib .claude .githooks && touch .githooks/probe && echo 1.0.0 >VERSION \
     && ln -s missing templates/stale \
-    && cp "$lib/../../../tools/"{merge.sh,scripts-key.sh,stack.py,integration_gate.py,preflight.py,selftest_context.py} tools/ \
+    && cp "$lib/../../../tools/"{merge.sh,scripts-key.sh,stack.py,integration_gate.py,preflight.py,selftest_context.py,promised.sh,release-version.py} tools/ \
     && printf 'import os, sys\nsys.exit(os.path.exists(os.environ["GH_DOES"] + "/uneven"))\n' \
       >tools/whole-way.py \
     && printf '#!/bin/sh\necho "$@" >"$GH_DOES/closed"\n' >templates/review/lib/standards-issue.sh \
     && chmod +x templates/review/lib/standards-issue.sh && touch update.sh .claude/x && git add -A \
     && git -c user.name=t -c user.email=t@t commit -qm base && git push -q origin master \
-    && git checkout -q -b change && unlink templates/stale && echo 1 >templates/new && git add -A \
+    && git checkout -q -b change && unlink templates/stale && echo 1 >templates/new \
+    && echo 'import os, sys; open(os.environ["GH_DOES"]+"/queued","w").write(" ".join(sys.argv[1:]))' \
+      >tools/regression.py && git add -A \
     && git -c user.name=t -c user.email=t@t commit -qm change && git push -q origin change \
     && git checkout -q master ) >/dev/null 2>&1 || fail_setup "base-copy"
   mkdir -p gh-does gh-merge; echo done >result.md
@@ -10638,6 +10640,7 @@ case "$*" in
     echo "$(git remote get-url origin)/pull/5" ;;
   *nameWithOwner*) echo example/project ;;
   "repo view"*) git remote get-url origin ;;
+  "release view"*) echo v1.0.0 ;;
   "api repos/example/project/pulls/5")
     printf '{"number":5,"head":{"sha":"%s"},"base":{"ref":"master","sha":"%s"},"state":"open","draft":false,"merged":false}\n' \
       "$(git rev-parse origin/change)" "$(git rev-parse origin/master)" ;;
@@ -10647,7 +10650,9 @@ case "$*" in
     # An unrelated commit reached the base while this standalone PR was merging.
     commit() { git --git-dir=../merged.git -c user.name=t -c user.email=t@t commit-tree "$@"; }
     parent="$(commit 'master^{tree}' -p master -m intervening)" || exit 1
-    commit 'change^{tree}' -p "$parent" -m merged ;;
+    merged=$(commit 'change^{tree}' -p "$parent" -m merged) || exit 1
+    echo "$merged" >"$GH_DOES/merge-commit" || exit 1
+    echo "$merged" ;;
 
 esac
 EOF
@@ -10702,6 +10707,10 @@ EOF
   holds "and none of them was merged" [ ! -e gh-does/merged ]
   merges
   holds "once they did, it is" [ -e gh-does/merged ]
+  merged=$(cat gh-does/merge-commit) || fail_setup "missing merge commit"
+  [ -n "$merged" ] && [ "$merged" != "$(git -C "$base_copy" rev-parse change)" ] ||
+    fail_setup "expected a distinct merge commit"
+  says "regression runs from the merged commit" "queue $merged" gh-does/queued
   says "and its issue is closed" "--close 7" gh-does/closed
   ( cd "$base_copy" && git checkout -q change && echo 2 >templates/new \
     && git -c user.name=t -c user.email=t@t commit -qam more && git push -q origin change \
