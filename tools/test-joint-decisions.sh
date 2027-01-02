@@ -1,6 +1,23 @@
 #!/usr/bin/env bash
 # Run in the disposable project after whole-way's failed end-to-end run.
 set -euo pipefail
+# The stack also runs shell tests directly. Use a disposable project there.
+# The integration run supplies the actual record produced by the failed test.
+if [ "$#" -eq 0 ]; then
+  LIB_DIR="$(cd "$(dirname "$0")/../templates/review/lib" && pwd -P)"
+  WORK="$(mktemp -d)"
+  trap 'rm -rf "$WORK"' EXIT
+  cd "$WORK"
+  git init -q
+  mkdir run
+  echo '{"task":"A","gates":{"passed":true}}' >run/meta.json
+  cat >run/e2e.json <<'RECORD'
+{"task":"A","fingerprint":"sample","status":"red","chosen":false,"platforms":["app"],
+ "environment":[],"unmade":[],"reasons":["app: failed: A.closes"],
+ "results":{"app":{"failed":["A.closes"],"passed":[],"skipped":[],"outcome":"red","exit":1}}}
+RECORD
+  set -- "$LIB_DIR" "$WORK" "$WORK/run"
+fi
 LIB_DIR="$1"
 WORK="$2"
 last_run="$3"
@@ -93,7 +110,7 @@ joint_result C | jq -e '.action=="review"'
 decide '.tasks={A:.tasks.A} | .failures=[] | .tasks.A.head="new" | .tasks.A.tested="new"' 'review'
 joint_result X | jq -e '.action=="hold"'
 )
-# Exercise the transfer decision on a real failed test record without altering the project.
+# Exercise the transfer decision on a failed test record without altering the project.
 (
   record="$(cd "$last_run" && pwd)"
   mkdir -p "$WORK/transfer/.review" && cd "$WORK/transfer" || exit 1

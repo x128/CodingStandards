@@ -110,7 +110,12 @@ last="$(git fetch -q --tags "$url" 2>/dev/null; git tag --sort=-v:refname --list
 [ -z "$last" ] || tools/promised.sh "$last" "$head" "$(cat "$work/change/VERSION")" \
   || stop "NOT MERGED — add to tools/acts.sh the promise this change brings, or leave VERSION"
 [ "$(git rev-parse HEAD)" = "$base" ] || stop "Run the check from the current base"
-STACK_RETRY_PR="$1" python3 -B tools/stack.py --gate "$head" "$result" "$base" \
+gate=(python3 -B tools/stack.py --gate "$head" "$result" "$base")
+if [ -n "${STACK_CHAIN:-}" ]; then
+  project="$(gh repo view --json nameWithOwner -q .nameWithOwner)" || stop "Cannot identify stack repository"
+  gate+=("$1" "$2" "$target" "$project")
+fi
+STACK_RETRY_PR="$1" "${gate[@]}" \
   || stop "NOT MERGED — tools/whole-way.py says above what does not hold"
 
 [ "$(git rev-parse HEAD)" = "$base" ] && cmp -s "$report" "$result" \

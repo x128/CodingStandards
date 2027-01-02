@@ -1,11 +1,65 @@
 """Check source references and fault targets before any long integration work."""
 from pathlib import Path
+import hashlib
+import json
 import runpy
 import sys
 import tempfile
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def review_inputs(root, reviewed=None):
+    """Prepare a reader inventory. Only record a review of this exact proposal."""
+    import integration_gate as gate
+    path = root / "tools/project-inputs.json"
+    if path.is_symlink() or path.parent.is_symlink():
+        raise ValueError("linked inventory")
+    spec = json.loads(path.read_text())
+    fixed = spec["fixed_paths"]
+    shells = spec.get("shell_readers", {})
+    for name in sorted(fixed.keys() | shells.keys()):
+        source = root / name
+        if not source.resolve().is_relative_to(root.resolve()) or source.is_symlink():
+            raise ValueError("invalid reader path")
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        for records, label in ((fixed, "loader"), (shells, "shell access to unit tests and standalone commands")):
+            if name in records and records[name] != digest:
+                print("Review changed", label + ":", name)
+                records[name] = digest
+    # The normal refresh reviews input discovery. Only a separate inspection
+    # can establish that a command still runs exclusively after landing.
+    stale = []
+    for name, review in sorted(spec.get("after_merge", {}).items()):
+        if name not in fixed or review.get("sha256") != fixed[name]:
+            stale.append(f"{name} ({', '.join(sorted(review.get('commands', {})))})")
+    if stale:
+        raise ValueError("Stale after_merge review for " + ", ".join(stale)
+                         + ". Inspect each caller. Remove obsolete exclusions or renew the"
+                         " separate sha256 in tools/project-inputs.json after review.")
+    commands = gate.command_inputs(root, reviewed=fixed)
+    signature = gate.scenario_signature(root, commands, reviewed=fixed)
+    if not signature:
+        raise ValueError("cannot identify all project readers")
+    print("Check that project scenarios cannot read:", *sorted(commands))
+    spec.update(readers=signature, independent_data=signature)
+    data = json.dumps(spec, indent=2) + "\n"
+    key = hashlib.sha256(data.encode()).hexdigest()
+    if reviewed is not None:
+        if key != reviewed:
+            raise ValueError("reader inputs changed during review")
+        with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as out:
+            out.write(data)
+        # A temporary file starts at 0600. Changing the mode would split
+        # the first step from the rest of an otherwise identical stack.
+        replacement = Path(out.name)
+        try:
+            replacement.chmod(path.stat().st_mode & 0o777)
+            replacement.replace(path)
+        finally:
+            replacement.unlink(missing_ok=True)
+    return key
 
 
 def early(root):
@@ -16,6 +70,12 @@ def early(root):
 
 
 def check(root, lib, world):
+    if (root / "tools/project-inputs.json").is_file():
+        gate = runpy.run_path(str(ROOT / "tools/integration_gate.py"))
+        if gate["audited_commands"](root) is None:
+            print("Project checks will run separately. Review changed readers before landing "
+                  "with python3 tools/preflight.py --review-inputs in the changed checkout.",
+                  file=sys.stderr)
     ways = runpy.run_path(str(ROOT / "tools/whole-way.py"))
     faults = runpy.run_path(str(root / "tools/faults.py"))["FAULTS"]
     errors = []
@@ -35,4 +95,15 @@ def check(root, lib, world):
 
 
 if __name__ == "__main__":
+    try:
+        if sys.argv[1:] == ["--review-inputs"]:
+            key = review_inputs(ROOT)
+            print("Review dynamic file access and document dependencies before recording with",
+                  "python3 tools/preflight.py --record-inputs", key)
+            sys.exit(0)
+        if len(sys.argv) == 3 and sys.argv[1] == "--record-inputs":
+            review_inputs(ROOT, sys.argv[2])
+            sys.exit(0)
+    except ValueError as error:
+        sys.exit(str(error))
     sys.exit(0 if early(Path(sys.argv[1]).resolve()) else 1)
