@@ -1816,7 +1816,7 @@ esac
                 stack.integration_ranges(base, heads, [self.result]*3)
             self.assertIn("test_send", failure.exception.cmd)
 
-    def scoped_workflows(self, *, indirect=False, prior=False, caller=False, change_scope=False, repeat=False, stale=False, broken=False):
+    def scoped_workflows(self, *, indirect=False, dispatch=None, prior=False, caller=False, change_scope=False, repeat=False, stale=False, broken=False):
         import hashlib
         import integration_gate as gate
         self.integration_heads(2)
@@ -1867,6 +1867,18 @@ if __name__ != "__main__":
         refresh()
         spec["workflow_scenarios"] = {
             script: dict(callers=gate.scenario_signature(self.repo, {script}), ways=["stops: joint failures"])}
+        import stack
+        spec["launch_reviews"] = {script: stack.launch_inventory(
+            self.repo, script, spec["workflow_scenarios"][script]["ways"], vars(gate))}
+        if dispatch:
+            path, body = dispatch
+            with (self.repo / path).open("a") as out:
+                out.write(body)
+            for section in ("fixed_paths", "shell_readers"):
+                if path in spec[section]:
+                    spec[section][path] = hashlib.sha256((self.repo / path).read_bytes()).hexdigest()
+            refresh()
+            spec["workflow_scenarios"][script]["callers"] = gate.scenario_signature(self.repo, {script})
         if prior or caller:
             manifest.write_text(json.dumps(spec))
             self.commit("first reviewed inventory")
@@ -2009,12 +2021,37 @@ if __name__ != "__main__":
         with patch.object(stack, "ROOT", self.repo):
             self.assertEqual(stack.command_scenarios(checks, "target.sh"),
                              {"direct", "indirect", "fault check"})
+            import integration_gate as gate
+            digest = stack.launch_inventory(self.repo, "target.sh", ["direct"], vars(gate))
             for line in ('bash "$name.sh"', 'source "$LIB_DIR/$cmd"', 'if "$LIB_DIR/$cmd"',
                          'bash "$LIB_DIR/$cmd"', 'python3 "$LIB_DIR/$cmd"', 'bash "$name".sh',
                          '. "$LIB_DIR/$cmd"', 'exec "${name:-x}.sh"'):
-                with self.subTest(line=line), self.assertRaisesRegex(ValueError, "computed library"):
+                with self.subTest(line=line):
                     (lib / "second.sh").write_text(line)
-                    stack.command_scenarios(checks, "target.sh")
+                    self.assertNotEqual(digest, stack.launch_inventory(
+                        self.repo, "target.sh", ["direct"], vars(gate)))
+
+    def test_new_python_dispatcher_requires_a_launch_review(self):
+        self.assert_scoped_steps_separate(dispatch=("templates/review/lib/new.py",
+            "import subprocess, sys\nsubprocess.run([sys.argv[1]])\n"))
+
+    def test_shell_alias_survives_reader_refresh_as_a_boundary(self):
+        self.assert_scoped_steps_separate(dispatch=("templates/review/lib/publish.sh",
+            '\nhere=$(dirname "$0")\nbash "$here/$cmd"\n'))
+
+    def test_launch_review_tracks_coverage_and_source_membership(self):
+        import stack
+        import integration_gate as gate
+        self.scoped_workflows()
+        def digest(ways):
+            return stack.launch_inventory(self.repo, "templates/review/lib/batch.sh", ways, vars(gate))
+        ways = ["stops: joint failures"]
+        before = digest(ways)
+        self.assertNotEqual(before, digest(["the base moves"]))
+        (self.repo / "tools/test_local.py").write_text("assert True")
+        self.assertEqual(before, digest(ways))
+        (self.repo / "templates/review/lib/common.sh").unlink()
+        self.assertNotEqual(before, digest(ways))
 
     def test_no_known_call_cannot_authorize_sharing(self):
         import stack

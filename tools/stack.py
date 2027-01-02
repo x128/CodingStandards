@@ -1086,11 +1086,6 @@ def library_callers(root, command):
         if path.is_symlink() or not path.is_file():
             raise ValueError("unverified library reader")
         source = path.read_text()
-        for line in source.splitlines():
-            if re.fullmatch(r"""printf ['"]%s['"] "\$LIB_DIR/\$\w+["]""", line.strip()):
-                continue
-            if re.search(r"""\$(?:\w+|\{[^}]*\})["']?\.sh\b|\$\{?LIB_DIR\}?/["']?\$""", line):
-                raise ValueError("computed library command")
         edges[key] = {name for name in scripts if name in source or (
             name.endswith(".py") and path.suffix == ".py"
             and re.search(r"\b" + re.escape(name[:-3]) + r"\b", source))}
@@ -1099,6 +1094,37 @@ def library_callers(root, command):
         if not more:
             return callers
         callers.update(more)
+
+
+def launch_inventory(root, command, ways, compare):
+    """Bind the coverage review to all possible callers, including dynamic ones.
+
+    Review this independently of preflight's reader refresh. A script need not
+    mention the command by name to dispatch it. Only the command under review
+    and separately checked local test programs are outside the caller set.
+    """
+    linked = compare["project_test_inputs"](root)
+    records = {}
+    for folder in ("tools", "templates", ".githooks", "update.sh"):
+        top = root / folder
+        if not top.exists() and not top.is_symlink():
+            continue
+        paths = top.rglob("*") if top.is_dir() else [top]
+        for path in paths:
+            key = path.relative_to(root).as_posix()
+            if path.is_symlink() or top.is_symlink():
+                raise ValueError("unverified launch source")
+            if path.is_dir() or key in {command, "tools/project-inputs.json"}:
+                continue
+            if (path.parent == root / "tools" and compare["local_test"](path)
+                    and key not in linked):
+                continue
+            if not path.is_file():
+                raise ValueError("unreadable launch source")
+            records[key] = [stat.S_IMODE(path.stat().st_mode) & 0o111,
+                            hashlib.sha256(path.read_bytes()).hexdigest()]
+    payload = json.dumps([command, sorted(ways), records], sort_keys=True)
+    return hashlib.sha256(payload.encode()).hexdigest()
 
 
 def command_scenarios(checks, name):
@@ -1138,6 +1164,12 @@ def workflow_scope(start, parent, child, paths, checks, compare):
                 return None
             selected = scope[name]["ways"]
             if not isinstance(selected, list) or not selected:
+                return None
+            # Neither a partial literal match nor refreshing ordinary hashes
+            # certifies that a new dispatcher cannot reach the command.
+            review = baseline["launch_reviews"][name]
+            if any(launch_inventory(root, name, selected, compare) != review
+                   for root in (start, parent, child)):
                 return None
             observed = command_scenarios(checks, name)
             if not observed:
