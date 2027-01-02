@@ -1628,6 +1628,18 @@ def plan_ranges(base, heads, snapshots, start, inherited=(), changed_readers=(),
                 if selected:
                     scopes[index] = selected
                     isolate = False
+            # A tip command refreshes the same inventory as its predecessor.
+            # Compare both committed versions before discounting that path
+            # for grouping only. Never grant coverage from the tip itself.
+            manifest = "tools/project-inputs.json"
+            if (isolate and not separate_remaining and index - 1 in scopes
+                    and index + 1 == len(heads) and not linked[index+1]
+                    and manifest in paths and SELFTEST not in paths
+                    and all(re.fullmatch(r"templates/review/lib/[\w-]+[.]sh", name)
+                            for name in paths - {manifest})
+                    and reviewed_workflow_inputs(parent, parent, child, paths, compare)):
+                paths = paths - {manifest}
+                isolate = False
             if isolate or separate_remaining:
                 # The changed checker owns each subsequent report. Continue
                 # collecting modules here so the local checks below still run

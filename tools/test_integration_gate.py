@@ -1844,7 +1844,7 @@ esac
                 stack.integration_ranges(base, heads, [self.result]*3)
             self.assertIn("test_send", failure.exception.cmd)
 
-    def scoped_workflows(self, *, indirect=False, dispatch=None, prior=False, caller=False, change_scope=False, repeat=False, stale=False, broken=False):
+    def scoped_workflows(self, *, second=None, indirect=False, dispatch=None, prior=False, caller=False, change_scope=False, repeat=False, stale=False, broken=False):
         import hashlib
         import integration_gate as gate
         self.integration_heads(2)
@@ -1929,6 +1929,15 @@ if __name__ != "__main__":
         heads = [self.git("rev-parse", "HEAD")]
         with (self.repo / (script if repeat else "templates/review/lib/publish.sh")).open("a") as out:
             out.write("# publication revision\n")
+        if second:
+            name = script if repeat else "templates/review/lib/publish.sh"
+            spec["shell_readers"][name] = hashlib.sha256((self.repo / name).read_bytes()).hexdigest()
+            refresh()
+            if second == "policy":
+                spec["workflow_scenarios"][script]["ways"] = ["the base moves"]
+            if second == "stale":
+                spec["shell_readers"][name] = "0"*64
+            manifest.write_text(json.dumps(spec))
         self.commit("next change")
         heads.append(self.git("rev-parse", "HEAD"))
         self.git("checkout", "-q", "main")
@@ -2001,6 +2010,23 @@ if __name__ != "__main__":
         self.assertEqual(rows.count("intermediate stops: joint failures"), 1)
         self.assertTrue((nested / "launcher").is_file())
         self.assert_jobs(1, compare_all=True)
+
+    def test_refreshed_command_shares_tip(self):
+        heads = self.scoped_workflows(second="valid")
+        self.land_chain(True, heads)
+        rows = self.log.read_text().splitlines()
+        self.assertEqual(rows.count("gate"), 1)
+        self.assertEqual(rows.count("intermediate stops: joint failures"), 1)
+        self.assert_jobs(1, compare_all=True)
+
+    def test_refreshed_command_keeps_policy_boundary(self):
+        self.assert_scoped_steps_separate(second="policy")
+
+    def test_refreshed_command_keeps_stale_boundary(self):
+        self.assert_scoped_steps_separate(second="stale")
+
+    def test_refreshed_command_keeps_overlap_boundary(self):
+        self.assert_scoped_steps_separate(second="valid", repeat=True)
 
     def test_scoped_workflow_shares_the_full_tip(self):
         heads = self.scoped_workflows()
