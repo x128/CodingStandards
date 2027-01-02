@@ -981,6 +981,30 @@ esac
             self.assertEqual(stack.integration_ranges(base, heads, [self.result]*len(heads)),
                              [range(i, i+1) for i in range(len(heads))])
 
+    def test_hidden_working_manifest_cannot_select_command_checks(self):
+        import stack
+        from unittest.mock import patch
+        heads = self.command_chain()
+        base = self.git("rev-parse", "HEAD")
+        manifest = "tools/project-inputs.json"
+        original = (self.repo / manifest).read_bytes()
+        self.git("update-index", "--assume-unchanged", manifest)
+        (self.repo / manifest).write_text("{}")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        selected = []
+        original_checks = stack.command_checks
+        def inspect(*args, **kwargs):
+            trusted = kwargs["trusted"]
+            self.assertNotEqual(trusted, self.repo)
+            self.assertEqual((trusted / manifest).read_bytes(), original)
+            selected.append(args[1])
+            return original_checks(*args, **kwargs)
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env), patch.object(
+                stack, "command_checks", inspect):
+            self.assertEqual(stack.integration_ranges(base, heads, [self.result]*len(heads)),
+                             [range(len(heads))])
+        self.assertTrue(selected)
+
     def test_nine_commands_share_a_gate_through_merge_command(self):
         heads = self.command_chain()
         self.land_chain(True, heads)

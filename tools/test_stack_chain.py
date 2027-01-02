@@ -160,7 +160,7 @@ class IntegrationScope(unittest.TestCase):
                 return str(root) if "--git-common-dir" in args else ""
             for name, value in dict(ROOT=root, output=output, rev=lambda x: x, tree=lambda x: x,
                                     integration_runtime=lambda: [True, "test"],
-                                    checkout=lambda folder, name, revision: nullcontext(folder),
+                                    checkout=lambda folder, name, revision: nullcontext(Path(stack.__file__).resolve().parents[1]),
                                     checkout_stamp=lambda path: (), unpack=lambda *_: None).items():
                 context.enter_context(patch.object(stack, name, value))
             run = context.enter_context(patch.object(stack.subprocess, "run"))
