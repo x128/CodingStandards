@@ -19,6 +19,10 @@ class Release(unittest.TestCase):
         with patch.object(sys, "argv", ["test", tmp.name]):
             with patch.object(sys, "path", [str(path.parent), *sys.path]):
                 spec.loader.exec_module(s)
+        # Importing the CLI as a module must never use the caller's checkout for locks.
+        s.home = Path(tmp.name).resolve()
+        s.gate = s.home / "ios.lock"
+        s.registry = s.home / 'simulators.json'
         s.sp = Mock(TimeoutExpired=subprocess.TimeoutExpired)
         s.sp.SubprocessError = subprocess.SubprocessError
         s.sp.CalledProcessError = subprocess.CalledProcessError
@@ -126,6 +130,66 @@ class Release(unittest.TestCase):
         self.assertFalse(record.exists())
         self.assertEqual(s.sp.run.call_args.args[0], ["adb","-s",a,"emu","kill"])
 
+    def test_manual_release_matches_instant_and_boot_tag(self):
+        s = self.s
+        key = "00000000-0000-0000-0000-000000000001"
+        record = str(s.home / "ios.booted.test")
+        proof = ["ios", "A", "M", "tag", "2025-03-01T10:00:00Z"]
+        entry = dict(owner=s.root, checkout=s.checkout_identity(), run=None, session="mine",
+                     gate_token="same", until=20, boot=proof, runtime="ios", name="A", model="M")
+        s.save(s.registry, {key: entry})
+        s.gate.mkdir()
+        s.save(s.gate / "holder", dict(token="same", kind="simulators", until=900))
+        device = dict(udid=key, state="Booted", name="A", deviceTypeIdentifier="M",
+                      lastBootedAt="2025-03-01T12:00:00.000+02:00")
+        s.inventory = Mock(return_value={key: ("ios", device)})
+        s.sim = Mock()
+        s.boot_tag = Mock(return_value="tag")
+        def request(action):
+            s.manual(action, "ios", record, key, "", "platform")
+        with patch.object(s, "boot_tag", return_value="other"), self.assertRaises(ValueError):
+            request("off")
+        with patch.dict(device, lastBootedAt="2025-03-01T12:00:01+02:00"), self.assertRaises(ValueError):
+            request("off")
+        s.sim.assert_not_called()
+        self.assertEqual(json.loads(s.registry.read_text())[key], entry)
+        request("booted")
+        request("off")
+        s.sim.assert_called_once_with("shutdown", key, until=20, run=None)
+
+    def test_targeted_off_already_shutdown(self):
+        s = self.s
+        key = "00000000-0000-0000-0000-000000000001"
+        record = str(s.home / "ios.booted.test")
+        entry = dict(owner=s.root, checkout=s.checkout_identity(), run=None, session="mine",
+                     gate_token="same", until=20, boot="previous", runtime="ios", name="A", model="M")
+        s.save(s.registry, {key: entry})
+        s.gate.mkdir()
+        s.save(s.gate / "holder", dict(token="same", kind="simulators", until=900))
+        device = dict(state="Shutdown", name="A", deviceTypeIdentifier="M")
+        s.inventory = Mock(return_value={key: ("ios", device)})
+        s.sim = Mock()
+
+        def request(action="off", target=key, locking="platform"):
+            s.manual(action, "ios", record, target, "", locking)
+
+        with self.assertRaises(ValueError):
+            request("booted")
+        with patch.object(s, "manual_session", return_value="other"), self.assertRaises(ValueError):
+            request()
+        with patch.dict(device, name="other"), self.assertRaises(ValueError):
+            request()
+        self.assertEqual(json.loads(s.registry.read_text())[key], entry)
+        request(target="")
+        request(target="")
+        request(locking="off")
+        self.assertEqual(json.loads(s.registry.read_text())[key],
+                         {k: v for k, v in entry.items() if k != "boot"})
+        with patch.dict(device, state="Booted"), self.assertRaises(ValueError):
+            request()
+        s.sim.assert_not_called()
+        s.sp.run.assert_not_called()
+
     def test_targeted_and_manual(self):
         self.check_both_launches(False)
 
@@ -138,17 +202,18 @@ class Release(unittest.TestCase):
     def check_both_launches(self, restarted, releasing=False):
         s = self.s
         a, b = (f"00000000-0000-0000-0000-{x:012d}" for x in (1, 2))
+        first, second = "2025-03-01T10:00:00Z", "2025-03-01T10:00:01Z"
         manual = s.home / "ios.booted.test"
         owner = dict(root=s.root, checkout=s.checkout_identity())
         lease = dict(checkout=s.checkout_identity(), run=None, session="mine")
-        s.save(manual, dict(**owner, lease=lease, devices=[a], proof={a:"first"}))
-        s.save(s.registry, {b:dict(owner=s.root, **lease, gate_token="same", until=20, boot="second")})
+        s.save(manual, dict(**owner, lease=lease, devices=[a], proof={a:first}))
+        s.save(s.registry, {b:dict(owner=s.root, **lease, gate_token="same", until=20, boot=second)})
         s.gate.mkdir()
         s.save(s.gate / "holder", dict(token="same", kind="simulators", until=900))
-        s.inventory = Mock(return_value={a:("ios", {"state":"Booted", "lastBootedAt":"first"}),
-                                         b:("ios", {"state":"Booted", "lastBootedAt":"second"})})
+        s.inventory = Mock(return_value={a:("ios", {"state":"Booted", "lastBootedAt":first}),
+                                         b:("ios", {"state":"Booted", "lastBootedAt":second})})
         s.matches = Mock(return_value=True)
-        s.ios_identity = lambda item: item[1]["lastBootedAt"]
+        s.ios_identity = lambda item, **kwargs: item[1]["lastBootedAt"]
         s.sim = Mock()
         if releasing:
             work = Path.cwd().stat()
@@ -157,16 +222,16 @@ class Release(unittest.TestCase):
             s.targeted_command = Mock(side_effect=AssertionError("duplicate attempt"))
             s.manual("off", "ios", str(manual), "", "", "off")
             s.targeted_command.assert_not_called()
-            self.assertEqual(json.loads(s.registry.read_text())[b]["boot"], "second")
+            self.assertEqual(json.loads(s.registry.read_text())[b]["boot"], second)
             self.assertFalse(manual.exists())
             self.assertEqual(s.sp.run.call_args.args[0], ["xcrun", "simctl", "shutdown", a])
             return
         if restarted:
-            s.inventory.return_value[b][1]["lastBootedAt"] = "new"
+            s.inventory.return_value[b][1]["lastBootedAt"] = "2025-03-01T10:00:02Z"
             with self.assertRaisesRegex(ValueError, "not verified"):
                 s.manual("off", "ios", str(manual), "", "", "off")
             s.sim.assert_not_called()
-            self.assertEqual(json.loads(s.registry.read_text())[b]["boot"], "second")
+            self.assertEqual(json.loads(s.registry.read_text())[b]["boot"], second)
             self.assertFalse(manual.exists())
             self.assertEqual(s.sp.run.call_args.args[0], ["xcrun", "simctl", "shutdown", a])
             return
@@ -216,7 +281,7 @@ class Release(unittest.TestCase):
         s = self.s
         key = "00000000-0000-0000-0000-000000000001"
         entry = dict(owner=s.root, checkout=s.checkout_identity(), gate_token="same",
-                     session="mine", since=1, until=20, boot=["ios","one","model","tag","old"],
+                     session="mine", since=1, until=20, boot=["ios","one","model","tag","2025-03-01T10:00:00Z"],
                      name="one", runtime="ios", model="model")
         s.save(s.registry, {key:entry})
         s.gate.mkdir()
@@ -234,7 +299,7 @@ class Release(unittest.TestCase):
             self.assertEqual(saved["owner"], s.root)
             self.assertIn("error", saved)
         if restarted:
-            item[1]["lastBootedAt"] = "new"
+            item[1]["lastBootedAt"] = "2025-03-01T10:00:01Z"
             self.assertEqual(s.step("release", []), 1)
         else:
             marker = s.home / "ios.run.old"
@@ -242,6 +307,12 @@ class Release(unittest.TestCase):
             saved["run"] = marker.name
             s.save(s.registry, {key:saved})
             s.time.time.return_value = 21
+            # The same tag still identifies a possible cleanup, even after expiry.
+            self.assertEqual(s.step("watch", []), 0)
+            pending = json.loads(s.registry.read_text())[key]
+            self.assertEqual(pending["boot"], entry["boot"])
+            s.inventory.return_value = {}
+            s.time.time.return_value = pending["retry"] + 1
             self.assertEqual(s.step("watch", []), 3)
             self.assertFalse(marker.exists())
         saved = json.loads(s.registry.read_text())[key]
@@ -250,12 +321,92 @@ class Release(unittest.TestCase):
         self.assertFalse(s.gate.exists())
         s.sim.assert_not_called()
 
+    def test_only_a_later_boot_can_replace_an_unreadable_tag(self):
+        s = self.s
+        s.sim = Mock()
+        s.boot_tag = Mock(return_value="")
+        key = "00000000-0000-0000-0000-000000000001"
+        original = "2025-03-01T10:00:00Z"
+        for saved, observed in ((original, "bad"), ("bad", original),
+                                (original, "2025-02-30T12:00:00Z"),
+                                (original, "2025-03-01T12:00:00"),
+                                (original, "2025-03-01T11:00:00+02:00"),
+                                (original, "2025-03-01T10:00:00.000Z")):
+            with self.subTest(saved=saved, observed=observed):
+                entry = dict(name="one", runtime="ios", model="model",
+                             boot=["ios", "one", "model", "tag", saved])
+                item = ("ios", dict(udid=key, name="one", deviceTypeIdentifier="model",
+                                    state="Booted", lastBootedAt=observed))
+                with self.assertRaises(OSError):
+                    s.relinquish(key, entry, {key: item})
+                s.sim.assert_not_called()
+
+    def test_empty_tag_with_process_identity_keeps_the_watchers_retry(self):
+        s = self.s
+        key = "00000000-0000-0000-0000-000000000001"
+        item = ("ios", dict(udid=key, name="one", deviceTypeIdentifier="model",
+                            state="Booted", dataPath="/test"))
+        s.sp.check_output.return_value = (
+            "42 Sat Mar 1 10:00:00 2025 launchd_sim /test/var/run/launchd_bootstrap.plist")
+        s.inventory = Mock(return_value={key: item})
+        s.sim = Mock()
+        s.boot_tag = Mock(side_effect=["", "tag"])
+        proof = s.ios_identity(item, tag="tag")
+        entry = dict(owner=s.root, checkout=s.checkout_identity(), gate_token="same",
+                     session="mine", since=1, until=9, boot=proof,
+                     name="one", runtime="ios", model="model")
+        s.save(s.registry, {key: entry})
+        s.gate.mkdir()
+        s.save(s.gate / "holder", dict(token="same", kind="simulators", until=900))
+        self.assertEqual(s.step("watch", []), 0)
+        pending = json.loads(s.registry.read_text())[key]
+        self.assertEqual(pending["boot"], proof)
+        s.sim.assert_not_called()
+        s.time.time.return_value = pending["retry"] + 1
+        self.assertEqual(s.step("watch", []), 3)
+        s.sim.assert_called_once_with("shutdown", key, until=None, run=None)
+
+    def test_incomparable_boot_proofs_require_a_different_tag_to_retire(self):
+        s = self.s
+        key = "00000000-0000-0000-0000-000000000001"
+        s.sim = Mock()
+        s.sp.check_output.return_value = (
+            "42 Sat Mar 1 10:00:00 2025 launchd_sim /test/var/run/launchd_bootstrap.plist")
+        base = dict(udid=key, name="one", deviceTypeIdentifier="model", state="Booted")
+        dated = dict(base, lastBootedAt="2025-03-01T10:00:00Z")
+        process = dict(base, dataPath="/test")
+        for saved, current in ((dated, process), (process, dated), (dated, base), (process, base)):
+            with self.subTest(saved=saved, current=current):
+                proof = s.ios_identity(("ios", saved), tag="tag")
+                entry = dict(name="one", runtime="ios", model="model", boot=proof)
+                s.boot_tag = Mock(side_effect=["tag", "foreign"])
+                devices = {key: ("ios", current)}
+                with self.assertRaises(OSError):
+                    s.relinquish(key, entry, devices)
+                with self.assertRaises(s.ReplacedLaunch):
+                    s.relinquish(key, entry, devices)
+                s.sim.assert_not_called()
+
+    def test_matching_malformed_timestamps_cannot_authorize_shutdown(self):
+        s = self.s
+        key = "00000000-0000-0000-0000-000000000001"
+        s.sim = Mock()
+        s.verify_launch_owner = Mock()
+        s.boot_tag = Mock(return_value="tag")
+        item = ("ios", dict(udid=key, name="one", deviceTypeIdentifier="model",
+                            state="Booted", lastBootedAt="bad"))
+        entry = dict(name="one", runtime="ios", model="model", owner=s.root, until=20,
+                     boot=["ios", "one", "model", "tag", "bad"])
+        with self.assertRaises(OSError):
+            s.relinquish(key, entry, {key: item})
+        s.sim.assert_not_called()
+
     def test_missing_and_changed_proof(self):
         s = self.s
         data = {"devices":["wanted"], "proof":{"wanted":"old"}}
         record = s.home / "ios.booted.test"
         s.save(record, data)
-        for details in ({"state":"Booted"}, {"udid":"wanted", "state":"Booted", "lastBootedAt":"new"}):
+        for details in ({"state":"Booted"}, {"udid":"wanted", "state":"Booted", "lastBootedAt":"2025-03-01T10:00:01Z"}):
             s.inventory = Mock(return_value={"wanted": ("ios", details)})
             with self.assertRaises(ValueError):
                 s.stop_recorded("ios", record, data, 20, None)

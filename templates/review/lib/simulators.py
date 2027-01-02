@@ -208,9 +208,34 @@ class ReplacedLaunch(ValueError):
     """The recorded launch is gone and the replacement is outside our control."""
 
 
+def boot_instant(stamp):
+    # Require seconds and an explicit offset. fromisoformat alone accepts
+    # arbitrary separators and silently normalizes malformed offset minutes.
+    if not isinstance(stamp, str) or not re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+            r"(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-5][0-9])", stamp):
+        raise OSError("malformed simulator boot timestamp")
+    try:
+        return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError as error:
+        raise OSError("invalid simulator boot timestamp") from error
 
 
-def same_ios_launch(expected, current):
+def same_ios_launch(current, saved):
+    """Only the spelling of an instant may vary. A boot tag remains mandatory."""
+    if not current or not saved:
+        return False
+    if current == saved:
+        return True
+    if not (isinstance(current, list) and isinstance(saved, list)
+            and len(current) == len(saved) == 5 and current[:4] == saved[:4] and current[3]
+            and isinstance(current[4], str) and isinstance(saved[4], str)):
+        return False
+    return boot_instant(current[4]) == boot_instant(saved[4])
+
+
+
+def same_cleanup_launch(expected, current):
     if not current:
         return False
     if not isinstance(expected, list) or len(expected) != 5:
@@ -219,7 +244,7 @@ def same_ios_launch(expected, current):
         # A boot date and the process start fields are different clocks.
         # Neither confirms nor disproves the launch recorded by the other.
         raise OSError("waiting for comparable simulator boot evidence")
-    return expected == current
+    return same_ios_launch(current, expected)
 
 
 def cleanup_identity(device):
@@ -242,6 +267,17 @@ def relinquish(key, entry, devices, until=None, run=None, *, watcher=False):
             expected = ios_identity(devices[key], tag=entry["starting"])
             if not expected:
                 raise OSError("waiting for a verifiable boot identity")
+        # A new boot can lack our tag permanently. Its timestamp alone can
+        # disprove ownership, but can never authorize a shutdown.
+        stamp = devices[key][1].get("lastBootedAt")
+        observed = boot_instant(stamp) if stamp is not None else None
+        if (observed and isinstance(expected, list) and len(expected) == 5
+                and isinstance(expected[-1], str) and stamp != expected[-1]):
+            saved = boot_instant(expected[-1])
+            if observed > saved:
+                raise ReplacedLaunch(f"{key}: simulator was restarted outside this lease")
+            if observed < saved:
+                raise OSError(f"{key}: simulator boot timestamp moved backwards")
         current = None
         if expected:
             try:
@@ -256,7 +292,7 @@ def relinquish(key, entry, devices, until=None, run=None, *, watcher=False):
                 observed = ios_identity(latest, tag=expected[3])
                 if observed is None and latest[1]["state"] != "Shutdown":
                     raise
-                if same_ios_launch(expected, observed):
+                if same_cleanup_launch(expected, observed):
                     if until is None:
                         # A watcher retries outside the scheduler. A manual
                         # release can confirm a transient failure immediately.
@@ -264,7 +300,7 @@ def relinquish(key, entry, devices, until=None, run=None, *, watcher=False):
                     current = cleanup_identity(latest)
         if not current:
             raise ValueError(f"{key}: cannot verify simulator launch")
-        if not same_ios_launch(expected, current):
+        if not same_cleanup_launch(expected, current):
             raise ReplacedLaunch(f"{key}: simulator was restarted outside this lease")
         verify_launch_owner(key, entry, watcher=watcher)
         sim("shutdown", key, until=until, run=run)
@@ -314,7 +350,7 @@ def reserve(entries, model, runtime, minutes, devices, run, ticket, session):
             if not same or not matches(key, entry, devices):
                 raise ValueError("release the current simulator before switching")
             if devices[key][1]["state"] != "Shutdown" and (
-                    not entry.get("boot") or entry["boot"] != ios_identity(devices[key])):
+                    not entry.get("boot") or not same_ios_launch(ios_identity(devices[key]), entry["boot"])):
                 raise ValueError("simulator launch changed, release before taking again")
             free = key
             break
@@ -702,7 +738,7 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
         publish(entries)
 
 
-def ios_identity(device, tag=None):
+def ios_identity(device, tag=None, *, require_tag=False):
     runtime, details = device
     # Some runtimes omit lastBootedAt. A reused UDID must not inherit the previous boot.
     stamp = details.get("lastBootedAt")
@@ -714,11 +750,13 @@ def ios_identity(device, tag=None):
                     and (parts[6] == suffix or parts[6].endswith("/" + suffix))]
         if len(launches) == 1:
             stamp = launches[0]
-    if stamp and details["state"] != "Shutdown":
+    if (stamp or require_tag) and details["state"] != "Shutdown":
         if tag is None:
             # A failed command cannot tell us whether this boot was replaced.
             # Keep the launch proof for the same retry path as a timeout.
             tag = boot_tag(details["udid"])
+        if require_tag and not tag:
+            raise OSError(f"{details['udid']}: cannot read simulator boot tag")
         if tag:
             return [runtime, details.get("name"), details.get("deviceTypeIdentifier"), tag, stamp]
     return None
@@ -746,7 +784,7 @@ def verify_run(key, run):
 
     entry = current()
     device = inventory()[key]
-    if (device[1]["state"] != "Booted" or ios_identity(device) != entry["boot"]
+    if (device[1]["state"] != "Booted" or not same_ios_launch(ios_identity(device), entry["boot"])
             or current() != entry):
         raise LeaseEnded(f"{key}: reserved launch changed, skipping test")
 
@@ -973,9 +1011,9 @@ def shutdown(platform, key, proof, until=None, run=None, verify=None):
         if not isinstance(proof, list) or len(proof) != 5 or not proof[3] or not proof[4]:
             raise OSError("incomplete saved simulator identity")
         observed = ios_identity(item, tag=proof[3])
-        if observed and not same_ios_launch(proof, observed):
+        if observed and not same_cleanup_launch(proof, observed):
             raise ReplacedLaunch("simulator boot changed")
-        if not same_ios_launch(proof, cleanup_identity(item)):
+        if not same_cleanup_launch(proof, cleanup_identity(item)):
             raise ReplacedLaunch("simulator boot changed")
         if verify:
             verify()
@@ -1451,7 +1489,7 @@ def pending_identity(platform, key, nonce):
 def targeted_command(action, key, entries, run):
     entry = entries[key]
     if (not same_checkout(entry) or entry["until"] <= time.time() or entry.get("error")
-            or entry.get("run") != os.environ.get("REVIEW_RUN_LEASE") or action == "boot"
+            or entry.get("run") != run or action == "boot"
             or (not run and entry.get("session") != manual_session())
             or (run and entry.get("descriptor") != descriptor_identity())):
         raise ValueError("simulator belongs to another lease")
@@ -1461,21 +1499,26 @@ def targeted_command(action, key, entries, run):
     if not token or entry.get("gate_token") != token:
         raise ValueError("the platform reservation changed")
     item = inventory().get(key)
-    if (guard().get("kind") != "simulators" or not matches(key, entry, {key: item} if item else {})
-            or not entry.get("boot") or entry["boot"] != ios_identity(item)):
+    if guard().get("kind") != "simulators" or not item or not matches(key, entry, {key: item}):
+        raise ValueError("simulator launch not verified")
+    stopped = action == "off" and item[1].get("state") == "Shutdown"
+    if not stopped and (not entry.get("boot") or not same_ios_launch(ios_identity(item), entry["boot"])):
         raise ValueError("simulator launch not verified")
     verify_launch_owner(key, entry)
     require_current(entry["until"], run)
     if action == "off":
-        sim("shutdown", key, until=entry["until"], run=run)
-        entry.pop("boot")
-        save(registry, entries)
-        print(f"── ios: switched off {key}")
+        if not stopped:
+            sim("shutdown", key, until=entry["until"], run=run)
+        if "boot" in entry:
+            entry.pop("boot")
+            save(registry, entries)
+        print(f"── ios: {'already off' if stopped else 'switched off'} {key}")
 
 
 def manual(action, platform, filename, key, avd, locking, *args, caller=None):
     record = record_path(filename)
-    run = os.environ.get("REVIEW_RUN_LEASE")
+    marker = os.environ.get("REVIEW_RUN_LEASE")
+    run = marker or None
     if run and not owns_run(run):
         raise ValueError("the calling test no longer holds the run lock")
     if platform == "ios" and key and not re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", key):
@@ -1492,9 +1535,13 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
         all_ios = (action == "off" and platform == "ios" and not key
                    and not os.environ.get("REVIEW_RELEASING_COPY"))
         if all_ios and entries:
-            candidates = [udid for udid, item in entries.items()
-                          if item.get("owner") == root and item.get("run") == run and item.get("boot")
-                          and (run or item.get("session") == manual_session())]
+            owned = [udid for udid, item in entries.items()
+                     if item.get("owner") == root and item.get("run") == run
+                     and (run or item.get("session") == manual_session())]
+            candidates = [udid for udid in owned if entries[udid].get("boot")]
+            # A repeated off has no boot proof left. Keep it on the targeted lease.
+            if not candidates and locking == "platform" and not record.is_file():
+                candidates = owned
             if len(candidates) > 1:
                 raise ValueError("specify one leased simulator UDID")
             if candidates:
@@ -1530,7 +1577,8 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
             elif locking == "off":
                 # Even without a platform hold, a launch belongs to one session or run
                 # in this checkout. A replacement at the same path cannot inherit it.
-                lease = dict(checkout=checkout_identity(), run=run)
+                # Preserve the exact marker in standalone receipts written by earlier clients.
+                lease = dict(checkout=checkout_identity(), run=marker)
                 if run:
                     lease["descriptor"] = descriptor_identity()
                 if not run and action in ("boot", "booted", "off"):
@@ -1756,7 +1804,7 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
             if action == "booted":
                 proof = data["proof"].get(key)
                 same_launch = (android_matches(key, proof) if platform == "android"
-                           else ios_identity(inventory()[key]) == proof)
+                           else same_ios_launch(ios_identity(inventory()[key]), proof))
                 if not proof or not same_launch:
                     raise ValueError("device launch changed")
                 verify()
