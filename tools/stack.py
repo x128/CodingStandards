@@ -1139,10 +1139,11 @@ def launch_inventory(root, command, ways, compare):
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
-def command_scenarios(checks, name):
+def command_scenarios(checks, name, root=None):
     """Add evidence to a reviewed scope. Absence of a literal never grants sharing."""
     command = Path(name).name
-    callers = library_callers(ROOT, command)
+    root = root or ROOT
+    callers = library_callers(root, command)
     try:
         scenarios = {key for key, entry in checks["WAYS"].items()
                      if key not in checks["SOURCE_PROBES"] and callers & scenario_commands(entry)}
@@ -1150,7 +1151,7 @@ def command_scenarios(checks, name):
         return set()
     if not scenarios:
         return set()
-    faults = checks["load"](str(ROOT / "tools/faults.py"), "workflow_faults").FAULTS
+    faults = checks["load"](str(root / "tools/faults.py"), "workflow_faults").FAULTS
     scenarios.update(item[0] for item in faults.values() if item[1] in callers
                      and item[0] not in checks["SOURCE_PROBES"])
     return scenarios
@@ -1160,7 +1161,7 @@ def workflow_scope(start, parent, child, paths, checks, compare):
     """Only the original checker can say which project scenarios run a command."""
     manifest = "tools/project-inputs.json"
     commands = paths - {manifest}
-    if (start != ROOT or manifest not in paths or not commands
+    if (manifest not in paths or not commands
             or not all(re.fullmatch(r"templates/review/lib/[\w-]+[.]sh", name)
                        and name != SELFTEST for name in commands)):
         return None
@@ -1183,7 +1184,7 @@ def workflow_scope(start, parent, child, paths, checks, compare):
             if any(launch_inventory(root, name, selected, compare) != review
                    for root in (start, parent, child)):
                 return None
-            observed = command_scenarios(checks, name)
+            observed = command_scenarios(checks, name, start)
             if not observed:
                 return None
             ways.update(observed)
@@ -1344,10 +1345,17 @@ def workflow_batches(batches, changes, scopes, linked):
     return result
 
 
-def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed_readers=()):
+def integration_ranges(base, heads, snapshots):
+    """Plan against the same Git contents that the shared gate will execute."""
+    with tempfile.TemporaryDirectory() as folder:
+        start = Path(folder)
+        unpack(base, start)
+        return plan_ranges(base, heads, snapshots, start, initial=True)
+
+
+def plan_ranges(base, heads, snapshots, start, inherited=(), changed_readers=(), *, initial=False):
     """Use the base's own fixture reader. A shared file or unknown input stays separate."""
     separate = [range(i, i+1) for i in range(len(heads))]
-    start = start or ROOT
     driver = start / "tools/integration_gate.py"
     if not driver.is_file():
         return separate
@@ -1612,7 +1620,7 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed
                 else:
                     isolate = snapshot([parent], ignore_content=ignored) != snapshot(
                         [child], ignore_content=ignored)
-            if (isolate and not separate_remaining and index + 1 < len(heads)
+            if (initial and isolate and not separate_remaining and index + 1 < len(heads)
                     and not linked[index] and not linked[index+1]):
                 selected = workflow_scope(start, parent, child, paths, checks, compare)
                 if selected:
@@ -1662,7 +1670,7 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed
                             # Carry every changed helper across boundaries. A refreshed
                             # inventory alone cannot exclude new document dependencies.
                             updated = set(changed_readers).union(readers)
-                            rest = integration_ranges(head, heads[offset:], snapshots[offset:],
+                            rest = plan_ranges(head, heads[offset:], snapshots[offset:],
                                                       child, active, updated)
                         suffix = [range(offset + batch.start, offset + batch.stop) for batch in rest]
                     break
@@ -2197,13 +2205,17 @@ def gate(head, result, expected=None, *member, pull_number=None, batch=None):
         fcntl.flock(guard, fcntl.LOCK_EX)
         clean_base()
         current_report()
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as contexts:
+            checker = ROOT
+            if batch is not None:
+                checker = contexts.enter_context(checkout(Path(tmp), "base", base))
+                checker_stamp = checkout_stamp(checker)
             change = Path(tmp) / "change"
             change.mkdir()
             unpack(head, change)
             import runpy
             has_link = runpy.run_path(str(Path(__file__).with_name("integration_gate.py")))["has_link"]
-            linked = has_link(ROOT) or has_link(change)
+            linked = has_link(checker) or has_link(change)
             if not linked and member and chain_pass(folder, base, head, report, member, environment):
                 print(f"{head}: covered by the checked stack")
                 return
@@ -2225,10 +2237,12 @@ def gate(head, result, expected=None, *member, pull_number=None, batch=None):
             try:
                 subprocess.run([sys.executable, "tools/whole-way.py", "--gate", change,
                                 "--result", snapshot, "--progress", progress,
-                                "--fault-cache", cache, "--retry-history", history], cwd=ROOT, check=True)
+                                "--fault-cache", cache, "--retry-history", history], cwd=checker, check=True)
             finally:
                 try:
                     clean_base()
+                    if batch is not None:
+                        require(checkout_stamp(checker) == checker_stamp, "The committed checker changed")
                     require(checkout_stamp(change) == original, "The candidate changed during integration")
                 except BaseException:
                     if progress.exists():

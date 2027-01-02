@@ -583,6 +583,10 @@ import os, runpy, sys
 from pathlib import Path
 real = runpy.run_path(REAL_CHECK_PATH)
 if __name__ == "__main__":
+    if os.getenv("EXPECT_COMMITTED_BASE"):
+        assert Path.cwd().resolve() != Path(os.environ["EXPECT_COMMITTED_BASE"]).resolve()
+        assert not Path("local-copy").exists()
+        assert not Path("templates/review/lib/__pycache__/sample.pyc").exists()
     def record(label, names):
         with open(os.environ["LOG"], "a") as out:
             for name in names:
@@ -1955,6 +1959,24 @@ if __name__ != "__main__":
                 stack, "check_workflow", side_effect=[None, SystemExit("middle failure")]):
             with self.assertRaisesRegex(SystemExit, "middle failure"):
                 stack.integration_ranges(self.git("rev-parse", "HEAD"), heads, [self.result]*3)
+
+    def test_ignored_cache_and_nested_checkout_keep_the_shared_gate(self):
+        heads = self.scoped_workflows()
+        with (self.repo / ".git/info/exclude").open("a") as out:
+            out.write("\n__pycache__/\nlocal-copy/\n")
+        cache = self.repo / "templates/review/lib/__pycache__"
+        cache.mkdir(exist_ok=True)
+        (cache / "sample.pyc").write_bytes(b"ignored")
+        nested = self.repo / "local-copy"
+        self.git("init", "-q", str(nested))
+        (nested / "launcher").write_text("exit 1")
+        self.env["EXPECT_COMMITTED_BASE"] = str(self.repo)
+        self.land_chain(True, heads)
+        rows = self.log.read_text().splitlines()
+        self.assertEqual(rows.count("gate"), 1)
+        self.assertEqual(rows.count("intermediate stops: joint failures"), 1)
+        self.assertTrue((nested / "launcher").is_file())
+        self.assert_jobs(1, compare_all=True)
 
     def test_scoped_workflow_shares_the_full_tip(self):
         heads = self.scoped_workflows()
