@@ -2262,6 +2262,7 @@ exec sleep 60
 STUB
 chmod +x "$WORK/device-bin/emulator"
 cat >>"$WORK/device-bin/xcrun" <<'STUB'
+if [ "${STALL_INVENTORY:-}" = yes ] && [ "$2" = list ]; then exec sleep 3; fi
 case "$2" in
   boot) echo "$SIMCTL_CHILD_REVIEW_BOOT_ID" >"$DEVICE_LOG.tag-$3" ;;
   getenv) cat "$DEVICE_LOG.tag-$3" 2>/dev/null || :; exit 0 ;;
@@ -2336,6 +2337,19 @@ device() {
   (cd "$copy" && DEVICE_LOG="$WORK/device.log" PATH="$WORK/device-bin:$PATH" \
     exec "$LIB_DIR/device.sh" "$@") >"$log" 2>&1
 }
+# Timed calls cannot replace the ownership checks in device.sh.
+check_timed_refusal() {
+  local expected="$1" id="$2"
+  shift 2
+  DEVICE_LOG="$WORK/device.log" PATH="$WORK/device-bin:$PATH" \
+    python3 "$LIB_DIR/device_time.py" "$id" "$@" >"$WORK/direct.log" 2>&1
+  check "timed $1 refuses direct control ($expected)" 1 "$expected" "$?" "$WORK/direct.log"
+}
+check_timed_refusal "device.sh off ios DEVICE" D xcrun simctl shutdown all
+check_timed_refusal "device.sh created ios DEVICE" D xcrun simctl delete D
+check_timed_refusal "device.sh off android android DEVICE" emulator-5554 adb -s emulator-5554 emu kill
+check_timed_refusal "one emulator command" emulator-5554 adb -s emulator-5554 emu $'avd name\nkill'
+holds "no direct shutdown or deletion reached a device" test ! -s "$WORK/device.log"
 # A simulator started outside the registry takes a slot without becoming ours.
 printf 'LANDING=off\nE2E_WAIT=0\n' >.review/land.conf
 # A missing process identity is not a request for the owner to change the lock directory.
@@ -2381,6 +2395,54 @@ DEVICE_LOCK_DIR="$WORK/pressure" REVIEW_IOS_SLOTS=1 device "$repository" "$WORK/
   com.apple.CoreSimulator.SimRuntime.iOS-18-0
 check "a full host leaves the simulator request waiting" 75 "busy" $? "$WORK/pressure.log"
 holds "external devices are only listed" test "$(cat "$WORK/device.log")" = "xcrun simctl list devices -j"
+STALL_INVENTORY=yes DEVICE_COMMAND_TIMEOUT=0.5 DEVICE_LOCK_DIR="$WORK/pressure" \
+  device "$repository" "$WORK/stalled.log" take ios --simulator \
+    com.apple.CoreSimulator.SimDeviceType.iPhone-16 com.apple.CoreSimulator.SimRuntime.iOS-18-0
+check "a stalled device command observes the configured limit" 1 "timed out" $? "$WORK/stalled.log"
+holds "inventory timeout leaves no platform hold" test ! -e "$WORK/pressure/ios.lock"
+DEVICE_COMMAND_TIMEOUT=0.5 holds "recovery and release report command timeouts without losing ownership" \
+  python3 -B - "$WORK/pressure" "$LIB_DIR" <<'PY'
+import sys
+from unittest.mock import patch
+
+sys.path.insert(0, sys.argv[2])
+from simulators import stopped_launches
+import subprocess
+import contextlib, io, json, os, tempfile
+import simulators as sim
+from pathlib import Path
+
+with tempfile.TemporaryDirectory() as work, patch.dict(os.environ, CODEX_SESSION_ID="demo"):
+    os.environ.pop("REVIEW_RUN_LEASE", None)
+    sim.home = Path(work)
+    sim.gate = sim.home / "ios.lock"
+    sim.registry = sim.home / "simulators.json"
+    sim.gate.mkdir()
+    sim.save(sim.gate / "holder", dict(kind="simulators", token="demo"))
+    sim.save(sim.registry, {"target": dict(gate_token="demo", owner=sim.root, since=1,
+                                          until=2, session=sim.manual_session(), checkout="copy")})
+    output = io.StringIO()
+    with patch.object(sim, "checkout_identity", return_value="copy"), contextlib.redirect_stderr(output):
+        with patch.object(sim, "inventory", side_effect=subprocess.TimeoutExpired(["xcrun","simctl","list"], 0.5)):
+            assert sim.step("release", []) == 1
+    assert "target: simctl list timed out after 0.5s" in output.getvalue()
+    record = json.loads(sim.registry.read_text())["target"]
+    assert record["owner"] == sim.root and record["retry"] > 0
+
+for platform, operation in (("android", "adb devices"), ("ios", "simctl list devices")):
+    with patch("subprocess.check_output", side_effect=subprocess.TimeoutExpired("list", 0.5)):
+        try:
+            stopped_launches(platform, ["first", "second"])
+        except subprocess.TimeoutExpired as error:
+            assert error.timeout == 0.5 and operation in error.cmd
+            assert "first" in error.cmd and "second" in error.cmd
+        else:
+            raise AssertionError("a timed out discovery cannot prove that a device stopped")
+
+with patch("subprocess.check_output", return_value="List of devices attached\\n") as adb:
+    assert stopped_launches("android", ["emulator-5554"])
+    adb.assert_called_once_with(["adb", "devices"], text=True, timeout=0.5)
+PY
 # Two copies share a host. A failed shutdown keeps the lease until the watcher retries.
 leases="$WORK/leases"
 mkdir -m 700 "$leases" && echo '[]' >"$leases/devices" || fail_setup "simulator inventory"
@@ -2426,6 +2488,11 @@ attachment() {
   printf '{"tool_input":{"action":"%s","device":"%s"}}\n' "$1" "$2" |
     DEVICE_LOCK_DIR="${3:-$leases}" device "$repository" "$WORK/attach.log" check-attach
 }
+STALL_INVENTORY=yes DEVICE_COMMAND_TIMEOUT=0.5 attachment attach "$own"
+check "a stalled lease check blocks attachment and identifies the simulator" 2 \
+  "$own: simctl list devices" $? "$WORK/attach.log"
+says "attachment reports the command timeout" "timed out after 0.5" "$WORK/attach.log"
+never_says "a timeout does not disprove ownership" "No lease" "$WORK/attach.log"
 holds "interactive work keeps its leased device" attachment attach "$own"
 holds "inspection needs no new attachment" attachment inspect "$other"
 for target in "$other" missing; do

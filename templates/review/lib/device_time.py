@@ -1,0 +1,235 @@
+"""Bound device operations and gaps in a device test stream, never the build or the whole suite."""
+from collections import defaultdict
+import math
+import os
+import re
+import selectors
+import signal
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+
+
+def seconds(name, default):
+    value = float(os.environ.get(name, default))
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{name} must be positive")
+    return value
+
+
+class Instrumentation:
+    """AndroidJUnitRunner raw status bundles, one per start or result."""
+    def __init__(self, device):
+        self.fields = {}
+        self.suite = ET.Element("testsuite", hostname=device)
+        self.complete = False
+        self.expected = None
+        self.failed = False
+
+    def event(self, line):
+        line = line.rstrip(b"\r")
+        if line.startswith(b"INSTRUMENTATION_CODE: "):
+            self.complete = line == b"INSTRUMENTATION_CODE: -1"
+        field = re.fullmatch(rb"INSTRUMENTATION_STATUS: (class|test|numtests)=(.+)", line)
+        if field:
+            self.fields[field[1]] = field[2]
+        if not line.startswith(b"INSTRUMENTATION_STATUS_CODE: "):
+            return
+        fields, self.fields = self.fields, {}
+        code = line.split()[-1]
+        if b"numtests" in fields:
+            self.expected = int(fields[b"numtests"])
+        if b"class" not in fields or b"test" not in fields:
+            return
+        name = fields[b"class"], fields[b"test"]
+        if code == b"1":
+            return name, b"started"
+        if code == b"2":  # in progress
+            return
+        case = ET.SubElement(self.suite, "testcase", classname=name[0].decode(errors="replace"),
+                             name=name[1].decode(errors="replace"))
+        if code in (b"-3", b"-4"):
+            ET.SubElement(case, "skipped")
+        elif code != b"0":
+            ET.SubElement(case, "failure")
+            self.failed = True
+        return name, b"finished"
+
+
+def run(device, args):
+    report = None
+    if args[0] == "--junit":
+        report, args = args[1], args[2:]
+    inventory = args == ["adb", "devices"]
+    android = args[0] == "adb" and args[3:6] == ["shell", "am", "instrument"]
+    if report and not android:
+        raise ValueError("--junit requires adb instrumentation")
+    runner = Instrumentation(device) if android else None
+    tests = android or (args[0] == "xcodebuild" and "test-without-building" in args)
+    if not tests and args[0] not in ("adb", "xcrun"):
+        raise ValueError("expected adb, xcrun or xcodebuild test-without-building")
+    if args[0] == "adb" and not inventory and (len(args) < 4 or args[1:3] != ["-s", device]):
+        raise ValueError("use adb -s DEVICE COMMAND on the held device")
+    # A timeout does not establish ownership. Shutdown needs a verified launch.
+    if args[0] == "xcrun":
+        if len(args) < 3 or args[1] != "simctl" or not args[2].isidentifier():
+            raise ValueError("expected xcrun simctl COMMAND")
+        if args[2] == "shutdown":
+            raise ValueError("use device.sh off ios DEVICE to verify ownership")
+        if args[2] == "delete":
+            raise ValueError("device.sh created ios DEVICE checks one simulator. "
+                             "device.sh delete ios covers all temporary simulators recorded by this copy")
+    if args[0] == "adb" and not inventory:
+        if args[3].startswith("-") or args[3] == "kill-server":
+            raise ValueError("expected a command for one Android device")
+        if args[3] == "emu":
+            command = " ".join(args[4:])
+            if "\n" in command or "\r" in command:
+                raise ValueError("expected one emulator command")
+            if command.split()[:1] == ["kill"]:
+                raise ValueError("use device.sh off android android DEVICE to verify ownership")
+    if tests:
+        limit = seconds("DEVICE_IDLE_TIMEOUT", 240)
+        phase = "before first test"
+    else:
+        limit = seconds("DEVICE_COMMAND_TIMEOUT", 120)
+        if inventory or args[0] == "xcrun":
+            phase = " ".join(args[:3])
+        else:
+            phase = "adb " + " ".join(args[3:5] if args[3] in ("shell", "emu") else args[3:4])
+
+    def timeout(reason, seconds):
+        # A stalled log reader must not also block the timeout diagnostic.
+        try:
+            blocking = os.get_blocking(2)
+            os.set_blocking(2, False)
+            try:
+                os.write(2, f"{device}: {reason} after {seconds:g}s\n".encode())
+            finally:
+                os.set_blocking(2, blocking)
+        except OSError:
+            pass
+        return 124
+
+    def finish(result):
+        if runner:
+            if report:
+                ET.ElementTree(runner.suite).write(report, encoding="utf-8")
+            count = len(runner.suite)
+            incomplete = not count or runner.expected not in (None, count) or active
+            if result == 0 and (not runner.complete or incomplete or runner.failed):
+                return 1
+        return result if result >= 0 else 128 - result
+
+    cancelled = 0
+    forwarding = False
+
+    def stop(sig, frame):
+        nonlocal cancelled
+        if sig != signal.SIGALRM:
+            cancelled = sig
+        if forwarding:
+            raise TimeoutError("output interrupted")
+
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGALRM):
+        signal.signal(sig, stop)
+
+    child = subprocess.Popen(args, start_new_session=True,
+                             stdout=subprocess.PIPE if tests else None,
+                             stderr=subprocess.PIPE if tests else None)
+    try:
+        until = time.monotonic() + limit
+        active = defaultdict(list)
+        case_limit = seconds("DEVICE_CASE_TIMEOUT", 1800) if tests else None
+        fragments = defaultdict(bytes)
+        with selectors.DefaultSelector() as stream:
+            if tests:
+                for pipe in (child.stdout, child.stderr):
+                    stream.register(pipe, selectors.EVENT_READ)
+            while not cancelled:
+                if stream.get_map():
+                    ready = stream.select(.1)
+                    if not ready and child.poll() is not None:
+                        return finish(child.returncode)
+                    for key, _ in ready:
+                        data = os.read(key.fd, 65536)
+                        if not data:
+                            stream.unregister(key.fileobj)
+                            if active and key.fileobj is child.stdout:
+                                if android:
+                                    runner.failed = True
+                                phase = "lost test output"
+                                active.clear()
+                                until = time.monotonic() + limit
+                        else:
+                            output = sys.stdout if key.fileobj is child.stdout else sys.stderr
+                            try:
+                                forwarding = True
+                                signal.setitimer(signal.ITIMER_REAL, limit)
+                                pending = memoryview(data)
+                                while pending:
+                                    pending = pending[os.write(output.fileno(), pending):]
+                            except TimeoutError:
+                                if cancelled:
+                                    return 128 + cancelled
+                                return timeout(f"{args[0]} test output stalled", limit)
+                            finally:
+                                signal.setitimer(signal.ITIMER_REAL, 0)
+                                forwarding = False
+                            lines = (fragments[key.fd] + data).split(b"\n")
+                            fragment = lines.pop()[-4096:]
+                            if not android and re.fullmatch(rb"Test Case '.+' (passed|failed|skipped).*\.", fragment):
+                                lines.append(fragment)
+                                fragment = b""
+                            fragments[key.fd] = fragment
+                            for line in lines:
+                                if android:
+                                    event = runner.event(line) if key.fileobj is child.stdout else None
+                                else:
+                                    event = re.search(rb"Test [Cc]ase '(.+)' (started|passed|failed|skipped)\b", line)
+                                if not event:
+                                    continue
+                                name, state = event if android else event.groups()
+                                if state == b"started":
+                                    active[name].append(time.monotonic())
+                                else:
+                                    if name in active:
+                                        active[name].pop(0)
+                                        if not active[name]:
+                                            del active[name]
+                                    until = time.monotonic() + limit
+                                    phase = "between tests or after the last result"
+                else:
+                    try:
+                        result = child.wait(timeout=.1)
+                        return finish(result)
+                    except subprocess.TimeoutExpired:
+                        pass
+                if active and time.monotonic() - min(t[0] for t in active.values()) >= case_limit:
+                    return timeout("missing test result", case_limit)
+                if not active and time.monotonic() >= until:
+                    return timeout(f"{phase} timed out", limit)
+        return 128 + cancelled
+    finally:
+        if child.returncode is None:
+            # Keep the process leader unreaped until escalation so its ID cannot be recycled.
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                try:
+                    os.killpg(child.pid, sig)
+                except ProcessLookupError:
+                    break
+                except PermissionError:
+                    if child.poll() is None:
+                        raise
+                    break
+                if sig == signal.SIGTERM:
+                    time.sleep(.2)
+            child.wait()
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(run(sys.argv[1], sys.argv[2:]))
+    except (OSError, ValueError, IndexError) as error:
+        sys.exit(f"device_time.py DEVICE COMMAND ...: {error}")
