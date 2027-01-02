@@ -742,9 +742,11 @@ exit 1
         path.write_text(json.dumps(dict(json.loads(path.read_text()), tag='', lastBootedAt='restarted')))
         proc = self.invoke('release')
         _, err = proc.communicate(timeout=10)
-        self.assertEqual(proc.returncode, 0, err)
+        self.assertEqual(proc.returncode, 1, err)
         self.assertFalse((self.root / 'stopped').exists())
-        self.assertNotIn('owner', json.loads(self.registry.read_text())[DEVICE])
+        entry = json.loads(self.registry.read_text())[DEVICE]
+        self.assertIn('owner', entry)
+        self.assertIn('error', entry)
 
     def failed_launch(self, fault):
         (self.root / fault).touch()

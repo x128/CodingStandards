@@ -2510,6 +2510,12 @@ CODEX_SESSION_ID=other leased "$repository" "$leases/off" off ios "$own"
 holds "a second session cannot stop this copy's simulator" test "$?" -eq 1
 CODEX_SESSION_ID=other leased "$repository" "$leases/release" release ios
 holds "a second session cannot release this copy's simulator" test "$?" -eq 1
+CODEX_SESSION_ID=other leased "$repository" "$leases/off" off ios
+holds "omitting the UDID cannot borrow another session's launch" test "$?" -ne 0
+holds "both are still running" jq -e 'map(.state)==["Booted","Booted"]' "$leases/devices"
+holds "off ios selects the owner's leased simulator" leased "$repository" "$leases/off" off ios
+holds "only this session stopped" jq -e 'map(.state)==["Shutdown","Booted"]' "$leases/devices"
+holds "the same lease can restart" take_simulator "$repository" 5
 holds "the owner can stop its leased simulator" leased "$repository" "$leases/off" off ios "$own"
 holds "only that device stopped" jq -e 'map(.state)==["Shutdown","Booted"]' "$leases/devices"
 CODEX_SESSION_ID=other take_simulator "$repository" 5

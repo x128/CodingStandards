@@ -152,6 +152,10 @@ def has_capacity(inventory, entries, slots, mine=None):
     return mine in running or len(running | (reserved - {mine})) < slots
 
 
+class ReplacedLaunch(ValueError):
+    """The recorded launch is gone and the replacement is outside our control."""
+
+
 def verify_target(key, entry):
     # A targeted reservation must not overrule another session's launch.
     if disputed_launch("ios", None, key):
@@ -182,7 +186,7 @@ def cleanup_identity(device):
 
 def relinquish(key, entry, devices, until=None, run=None):
     if not matches(key, entry, devices):
-        raise ValueError(f"{key}: identity changed, left untouched")
+        raise ValueError(f"{key}: cannot verify simulator identity")
     if devices[key][1]["state"] != "Shutdown":
         expected = entry.get("boot") or entry.get("expected")
         if not expected and entry.get("starting"):
@@ -207,11 +211,16 @@ def relinquish(key, entry, devices, until=None, run=None):
                     raise
                 if same_ios_launch(expected, observed):
                     current = cleanup_identity(latest)
+        if not current:
+            raise ValueError(f"{key}: cannot verify simulator launch")
+        if not same_ios_launch(expected, current):
+            raise ReplacedLaunch(f"{key}: simulator was restarted outside this lease")
         verify_target(key, entry)
-        if expected and same_ios_launch(expected, current):
-            sim("shutdown", key, until=until, run=run)
-        else:
-            print(f"{key}: launch changed, left untouched", file=sys.stderr)
+        sim("shutdown", key, until=until, run=run)
+    clear_owner(entry)
+
+
+def clear_owner(entry):
     entry.pop("boot", None)
     entry.pop("starting", None)
     entry.pop("expected", None)
@@ -463,25 +472,38 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
                     # A retired checkout cannot explicitly release this lease.
                     # Its watcher still has to verify the expired launch against
                     # the gate token, registry, device identity and live boot.
-                    if not matches(key, e, devices):
-                        print(f"{key}: no longer matches, left untouched", file=sys.stderr)
-                        del entries[key]
+                    if mine and not original_checkout(e["owner"], e.get("checkout")):
+                        raise ValueError(f"{key}: cannot verify original checkout")
+                    # A live automatic run keeps its lease past the startup deadline.
+                    until = e["until"] if mine and not run and not e.get("starting") else None
+                    relinquish(key, e, devices, until, run if mine else None)
+                except ValueError as error:
+                    verify_reservation(key, e)
+                    # Missing evidence must never authorize shutdown. The holder can
+                    # retry until expiry. Keep the last unresolved launch for diagnosis
+                    # without allowing an expired reservation to occupy a slot forever.
+                    print(f"{error}, left untouched", file=sys.stderr)
+                    failed |= mine
+                    if mine and not isinstance(error, ReplacedLaunch):
+                        e["error"] = str(error)
                     else:
-                        # The automatic gate holds the live descriptor through
-                        # release. Its startup deadline must not discard a long
-                        # harness result. Manual leases still expire by time.
-                        until = e["until"] if mine and not run and not e.get("starting") else None
-                        relinquish(key, e, devices, until, run if mine else None)
+                        e["unresolved"] = dict(owner=e["owner"], checkout=e.get("checkout"),
+                                               boot=e.get("boot") or e.get("expected"), error=str(error))
+                        clear_owner(e)
                 except (OSError, sp.SubprocessError) as error:
                     verify_reservation(key, e)
                     failed |= mine
+                    if mine:
+                        print(f"{key}: release incomplete: {error}. Please retry with device.sh release ios",
+                              file=sys.stderr)
                     e["until"] = 0
                     e["failures"] = e.get("failures", 0) + 1
                     e["retry"] = time.time() + min(60, 2 ** min(e["failures"], 6))
                     e["error"] = str(error)
                     save(registry, entries)
                     continue
-                released |= mine
+                else:
+                    released |= mine
                 save(registry, entries)
                 if action == "watch" and marker and re.fullmatch(r"ios\.run\.[A-Za-z0-9]+", marker):
                     (home / marker).unlink(missing_ok=True)
@@ -733,10 +755,6 @@ class UntaggedBoot(OSError):
         self.boot = boot
 
 
-class LaunchReplaced(ValueError):
-    """The recorded boot ended. The current device must be left alone."""
-
-
 def android_launch(key):
     # Both pending and confirmed launches need a complete, stable identity.
     # An inconclusive read must keep the original receipt for a later retry.
@@ -757,7 +775,7 @@ def read_android_launch(key):
     return dict(boot=boot, tag=tag)
 
 
-def launch(platform, key, avd, until, run, prepare, verify):
+def launch(platform, key, avd, until, run, prepare, record_launch=None, verify=None):
     if platform == "ios":
         raw = inventory(all_devices=True)
         item = raw.get(key)
@@ -786,10 +804,18 @@ def launch(platform, key, avd, until, run, prepare, verify):
             raise ValueError("the device on this port is not the emulator just launched")
         if process.poll() is not None:
             raise ValueError("the new emulator exited")
+        require_current(until, run)
+        if record_launch:
+            record_launch(identity)
+            if process.poll() is not None or android_launch(key) != identity:
+                raise ValueError("the emulator changed during recording")
+            verify()
+            require_current(until, run)
         return identity
     except (OSError, ValueError, sp.SubprocessError):
         if process.poll() is None:
-            verify()
+            if verify:
+                verify()
             process.terminate()
         raise
 
@@ -822,7 +848,7 @@ def shutdown(platform, key, proof, until=None, run=None, verify=None):
         if observed and not same_ios_launch(proof, observed):
             raise LaunchReplaced("simulator boot changed")
         if not same_ios_launch(proof, cleanup_identity(item)):
-            raise LaunchReplaced("simulator boot changed")
+            raise ReplacedLaunch("simulator boot changed")
         if verify:
             verify()
         require_current(until, run)
@@ -834,7 +860,7 @@ def shutdown(platform, key, proof, until=None, run=None, verify=None):
             except UntaggedBoot as error:
                 # The boot ID was stable on both sides of the tag read.
                 if isinstance(proof, dict) and proof.get("boot") and proof["boot"] != error.boot:
-                    raise LaunchReplaced("emulator boot changed") from error
+                    raise ReplacedLaunch("emulator boot changed") from error
                 raise
         except (OSError, sp.SubprocessError):
             # A missing emulator is already stopped. An offline device
@@ -843,7 +869,7 @@ def shutdown(platform, key, proof, until=None, run=None, verify=None):
                 return
             raise
         if actual != proof:
-            raise LaunchReplaced("emulator boot changed")
+            raise ReplacedLaunch("emulator boot changed")
         if verify:
             verify()
         require_current(until, run)
@@ -1124,7 +1150,7 @@ def watch_private_launch(platform, filename, key):
             verify()
             try:
                 shutdown(platform, key, data["proof"][key], verify=verify)
-            except LaunchReplaced:
+            except ReplacedLaunch:
                 verify()
                 forget_launch(record, data, key)
                 return 0
@@ -1162,7 +1188,7 @@ def stop_recorded(platform, record, data, until, run, key=None, verify=None, res
                 raise ValueError("device has a separate reservation")
             current = cleanup_guard(platform, record, device, verify)
             shutdown(platform, device, data.get("proof", {}).get(device), until, run, current)
-        except LaunchReplaced as error:
+        except ReplacedLaunch as error:
             current()
             forget_launch(record, data, device)
             print(f"{device}: {error}, removed stale record, left replacement untouched", file=sys.stderr)
@@ -1219,13 +1245,19 @@ def manual_boot(platform, key, avd, until, run, record, data, caller, verify):
                      start_new_session=True, stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
         return nonce
 
-    try:
-        proof = launch(platform, key, avd, until, run, prepare, current)
+    def persist(proof):
         current()
         data["proof"][key] = proof
         save(record, data)
+        current()
         if caller != os.getppid():
             raise LeaseEnded("launch interrupted")
+
+    try:
+        if platform == "android":
+            launch(platform, key, avd, until, run, prepare, persist, current)
+        else:
+            persist(launch(platform, key, avd, until, run, prepare))
     except (KeyError, OSError, ValueError, sp.SubprocessError):
         if key in data["devices"]:
             current()
@@ -1245,6 +1277,31 @@ def pending_identity(platform, key, nonce):
     return current if current["tag"] == nonce else None
 
 
+def targeted_command(action, key, entries, run):
+    entry = entries[key]
+    if (not same_checkout(entry) or entry["until"] <= time.time() or entry.get("error")
+            or entry.get("run") != os.environ.get("REVIEW_RUN_LEASE") or action == "boot"
+            or (not run and entry.get("session") != manual_session())
+            or (run and entry.get("descriptor") != descriptor_identity())):
+        raise ValueError("simulator belongs to another lease")
+    global token
+    holder = json.loads((gate / "holder").read_text())
+    token = holder.get("token")
+    if not token or entry.get("gate_token") != token:
+        raise ValueError("the platform reservation changed")
+    item = inventory().get(key)
+    if (guard().get("kind") != "simulators" or not matches(key, entry, {key: item} if item else {})
+            or not entry.get("boot") or entry["boot"] != ios_identity(item)):
+        raise ValueError("simulator launch not verified")
+    verify_target(key, entry)
+    require_current(entry["until"], run)
+    if action == "off":
+        sim("shutdown", key, until=entry["until"], run=run)
+        entry.pop("boot")
+        save(registry, entries)
+        print(f"── ios: switched off {key}")
+
+
 def manual(action, platform, filename, key, avd, locking, *args, caller=None):
     record = record_path(filename)
     run = os.environ.get("REVIEW_RUN_LEASE")
@@ -1259,30 +1316,36 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
         fcntl.flock(mutex, fcntl.LOCK_EX)
         check_releasing_copy()
         entries = json.loads(registry.read_text()) if platform == "ios" and registry.exists() else {}
-        entry = entries.get(key, {})
-        if entry.get("owner"):
-            if (not same_checkout(entry) or entry["until"] <= time.time() or entry.get("error")
-                    or entry.get("run") != os.environ.get("REVIEW_RUN_LEASE") or action == "boot"
-                    or (not run and entry.get("session") != manual_session())
-                    or (run and entry.get("descriptor") != descriptor_identity())):
-                raise ValueError("simulator belongs to another lease")
-            global token
-            holder = json.loads((gate / "holder").read_text())
-            token = holder.get("token")
-            if not token or entry.get("gate_token") != token:
-                raise ValueError("the platform reservation changed")
-            item = inventory().get(key)
-            if (guard().get("kind") != "simulators" or not matches(key, entry, {key: item} if item else {})
-                    or not entry.get("boot") or entry["boot"] != ios_identity(item)):
-                raise ValueError("simulator launch not verified")
-            verify_target(key, entry)
-            require_current(entry["until"], run)
-            if action == "off":
-                sim("shutdown", key, until=entry["until"], run=run)
-                entry.pop("boot")
-                save(registry, entries)
-                print(f"── ios: switched off {key}")
-            return
+        # release already attempted the reservation under its own lock.
+        # Only the independent manual record remains in this pass.
+        all_ios = (action == "off" and platform == "ios" and not key
+                   and not os.environ.get("REVIEW_RELEASING_COPY"))
+        if all_ios and entries:
+            candidates = [udid for udid, item in entries.items()
+                          if item.get("owner") == root and item.get("run") == run and item.get("boot")
+                          and (run or item.get("session") == manual_session())]
+            if len(candidates) > 1:
+                raise ValueError("specify one leased simulator UDID")
+            if candidates:
+                key = candidates[0]
+            elif not record.is_file() and any(item.get("owner") and item.get("boot")
+                                              for item in entries.values()):
+                raise ValueError("no recorded simulator belongs to this session")
+        targeted_error = None
+        if entries.get(key, {}).get("owner"):
+            combined = all_ios and locking == "off" and record.is_file()
+            try:
+                targeted_command(action, key, entries, run)
+            except LeaseEnded:
+                raise
+            except (OSError, sp.SubprocessError, ValueError) as error:
+                if not combined:
+                    raise
+                targeted_error = error
+            if not combined:
+                return
+            # A separately recorded launch still has its own proof.
+            key = ""
         taking = home / (platform + ".lock.taking")
         taking.mkdir()
         directory = taking.stat()
@@ -1379,6 +1442,8 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
                 return
             stop_recorded(platform, record, data, until, run, key, verify,
                           reserved=foreign | {k for k, item in entries.items() if item.get("owner")})
+            if targeted_error:
+                raise targeted_error
         finally:
             if taking.exists() and os.path.samestat(directory, taking.stat()):
                 taking.rmdir()
@@ -1546,7 +1611,7 @@ def exclusive(platform, record, mode, expected=None, *, retry_driver=False):
         # The takeover lock is considered stale after one minute. Keep
         # transient retries inside that window and recheck the holder,
         # record and launch identity on every attempt.
-        retry_until = time.monotonic() + 10
+        retry_until = time.monotonic() + 10 if mode == "watch" else None
         delay = .25
         while data["devices"]:
             # Visit every launch before retrying unavailable drivers.
@@ -1567,7 +1632,9 @@ def exclusive(platform, record, mode, expected=None, *, retry_driver=False):
                     failure = error
                     continue
                 except ValueError as error:
+                    failure = error
                     print(f"{key}: {error}, left untouched", file=sys.stderr)
+                    continue
                 verify()
                 data["devices"].remove(key)
                 save(record, data)
