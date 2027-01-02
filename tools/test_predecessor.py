@@ -119,11 +119,86 @@ pull_request_of a/b task/B main all
                 resolve.__globals__, run=run, verified_head=lambda p, t: p["head"],
                 ancestor=lambda *_: False):
             for mode in ("review", "run", "qa", "answers", "statuses", "owed", "reply",
-                         "land", "publish", "confirm", "pushed", "check", "merge"):
+                         "land", "publish", "confirm", "pushed", "check", "merge", "stack-proof"):
                 with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "Missing ancestor"):
                     resolve("a/b", "origin", "main", "task/C", "C", "task.json",
                             mode, "", "B 2 " + parent["head"])
 
+
+    def test_stack_proof_needs_live_approval_and_adjacent_open_child(self):
+        import io
+        import json
+        from contextlib import chdir, redirect_stdout
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        resolve = runpy.run_path(str(LIB / "predecessor.py"))["resolve"]
+        repo = {"full_name": "a/b"}
+        pin = dict(task="A", head="a"*40, number=11)
+        parent = dict(number=11, state="open", draft=False, base=dict(ref="main", repo=repo),
+                      head=dict(ref="task/A", sha=pin["head"], repo=repo))
+        child = dict(number=12, state="open", html_url="url", base=dict(ref="task/A", repo=repo),
+                     head=dict(ref="task/B", sha="b"*40, repo=repo))
+        def run(*cmd):
+            if cmd[:2] == ("git", "fetch"):
+                return ""
+            if cmd[:2] == ("git", "rev-parse"):
+                if cmd[-1] == "HEAD":
+                    return "c"*40 if case == "moved" else "b"*40
+                return pin["head"] if cmd[-1].endswith("task/A") else "d"*40
+            if cmd[2].endswith("pulls/11"):
+                return json.dumps(parent)
+            if "/status?" in cmd[2]:
+                state = "pending" if case == "pending" else "success"
+                revision = "f"*40 if case == "stale" else pin["head"]
+                return json.dumps(dict(sha=revision, statuses=[dict(context="loop/review", state=state)]))
+            self.fail(cmd)
+        with TemporaryDirectory() as folder, chdir(folder), patch.dict(
+                resolve.__globals__, run=run, verified_head=lambda *_: pin["head"],
+                ancestor=lambda *_: False, membership_pages=lambda *_: [child],
+                verify_root=lambda *_: None, verify_segments=lambda *_: None,
+                registered_pair=lambda *_: None if case == "separated" else 7):
+            Path("task.json").write_text(json.dumps(dict(id="B", predecessor=pin)))
+            for case in ("ready", "pending", "stale", "moved", "separated"):
+                args = ("a/b", "origin", "main", "task/B", "B", "task.json",
+                        "stack-proof", "url", "A 11 " + pin["head"])
+                with self.subTest(case=case), redirect_stdout(io.StringIO()) as out:
+                    if case == "ready":
+                        resolve(*args)
+                        self.assertEqual(json.loads(out.getvalue())["stack"], 7)
+                    else:
+                        with self.assertRaises(ValueError):
+                            resolve(*args)
+
+    def test_shared_delivery_rechecks_live_parent_and_stack(self):
+        import subprocess
+        source = (LIB / "publish.sh").read_text()
+        start = source.index('if [ "$DEPENDENT" = yes ] && [ "$STACK_PROOF" = yes ] && [ "$BASE" != "$DESTINATION" ]; then')
+        block = source[start:source.index('elif [ "$DEPENDENT"', start)] + "fi"
+        proof = """
+set -eu
+DEPENDENT=yes STACK_PROOF=yes DESTINATION=main BRANCH=task/B PR_URL=url
+BASE=task/A MERGE_BASE=abc HEAD_COMMIT=def PR_NUMBER=12 RUN=test
+dependency_target() {
+  test "$3" = stack-proof || return 1
+  PR_TARGET=$BASE TARGET_TIP=abc CHILD_HEAD=def CHILD_NUMBER=12
+  PREDECESSOR_PIN="A 11 abc" PROOF_STACK=7
+  case "$1" in
+    stale) TARGET_TIP=old ;;
+    other) CHILD_HEAD=other ;;
+    pr) PREDECESSOR_PIN="A 13 abc" ;;
+    stack) PROOF_STACK=8 ;;
+    closed) return 1 ;;
+  esac
+}
+waiting() { exit 75; }
+run_e2e_record() { echo /dev/stdin; }
+DESTINATION=$1
+"""
+        data = '{"shared_build":{"stack":"7","index":1,"target":"task/A","numbers":[11,12],"heads":["abc","def"]}}'
+        for case in ("main", "stale", "other", "pr", "stack", "closed"):
+            result = subprocess.run(["bash", "-c", proof + block, "_", case], input=data,
+                                    text=True, timeout=15)
+            self.assertEqual(result.returncode, 0 if case == "main" else 75, case)
 
     def test_root_cannot_drop_local_dependency(self):
         import json

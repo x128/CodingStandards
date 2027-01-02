@@ -151,9 +151,16 @@ say_after_merge_unsettled "$CONFIG"
 #    there is no run yet: the review runs on the pull request this commit updates.
 # ---------------------------------------------------------------------------
 
+LOCAL_PROOF=""
 CURRENT_FINGERPRINT="$(tree_fingerprint)"
 if [ -n "$RUN_DIR" ]; then
   run_is_complete "$RUN_DIR"
+  DEVICE_RECORD=$(run_e2e_record "$RUN_DIR")
+  if jq -e '.status=="shared"' "$DEVICE_RECORD" >/dev/null; then
+    [ "$LANDING" = push ] && jq -e '.shared_build.stack=="local"' "$DEVICE_RECORD" >/dev/null ||
+      refuse 3 "shared device coverage is for delivery of the complete stack only"
+    LOCAL_PROOF=$(git hash-object --no-filters "$DEVICE_RECORD") || refuse 3 "missing group result"
+  fi
   if batch_repair "$RUN_DIR" "$TASK_FILE" "$CURRENT_FINGERPRINT" "$(git rev-parse HEAD)"; then
     REVIEWED=$(jq -er .tree_fingerprint "$RUN_DIR/meta.json") || exit 1
     run_reviewed_this_tree "$RUN_DIR" "$TASK_FILE" "$REVIEWED"
@@ -723,6 +730,10 @@ else
 'Exit-Criteria: %s verified\nReview-Run: %s (local)\n' \
     "$TASK_ID" "$GATES_TRAILER" "$FINDING_COUNT" "$REJECTED_COUNT" "$THRESHOLD" \
     "$CRITERIA_COUNT" "$(basename "$RUN_DIR")")"
+  if [ -n "$LOCAL_PROOF" ]; then
+    COMMIT_BODY="$COMMIT_BODY
+Shared-Device-Run: $(basename "$RUN_DIR") $LOCAL_PROOF"
+  fi
   [ -z "$(standards_version)" ] || COMMIT_BODY="$COMMIT_BODY
 Standards: $(standards_version)"
 fi
@@ -796,6 +807,7 @@ fi
   refuse 2 "the tree changed while the gates ran — run the autotests and the review again "\
 "before landing"
 if [ -n "$RUN_DIR" ]; then
+  same_selection "$RUN_DIR" "$TASK_FILE" || refuse 2 "the shared task selection changed during checks"
   marks_checked_by_run "$RUN_DIR"
   if [ "$GATES_SCRIPT" = focused-repair ]; then
     batch_repair "$RUN_DIR" "$TASK_FILE" "$CURRENT_FINGERPRINT" "$CHANGE_FROM" &&

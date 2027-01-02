@@ -32,7 +32,7 @@ def ancestor(old, new):
     return subprocess.run(["git", "merge-base", "--is-ancestor", old, new]).returncode == 0
 
 
-def verified_head(parent, task):
+def verified_head(parent, task, child="HEAD"):
     require(isinstance(parent, dict) and type(parent["number"]) is int and parent["number"] > 0
             and re.fullmatch("[0-9a-f]{40}", parent["head"])
             and re.fullmatch("[a-zA-Z0-9._-]+", parent["task"]) and parent["task"] != task,
@@ -40,7 +40,7 @@ def verified_head(parent, task):
     head = parent["head"]
     commit = run("git", "rev-list", "-1", "--no-merges", "--first-parent", head)
     trailer = "--format=%(trailers:key=Task-Id,valueonly)"
-    require(commit and ancestor(head, "HEAD") and
+    require(commit and ancestor(head, child) and
             run("git", "log", "-1", trailer, commit) == parent["task"],
             "Expected the exact predecessor head in this branch")
     if commit != head:
@@ -522,12 +522,18 @@ def resolve(repo, remote, destination, branch, task, file, mode, url="", pinned=
                 require(identity(changed) == (child["number"], target, branch, url, "open"),
                         "Retarget not confirmed")
                 del state["retarget"]
-        if mode in ("confirm", "final"):
+        if mode in ("confirm", "final", "stack-proof"):
             require(child["state"] == "open" and child["head"]["sha"] == run("git", "rev-parse", "HEAD"),
                     "Unconfirmed child head")
     else:
         require("number" not in saved and mode in ("land", "publish", "body"),
                 "No matching child PR. Refresh GitHub state before continuing.")
+    if mode == "stack-proof":
+        require(target != destination and reviewed(api, head),
+                "Verify the open predecessor review on the pinned head")
+        stack = registered_pair(api, first, child)
+        require(stack, "Confirm live stack adjacency before shared delivery")
+        state.update(stack=stack, reviewed_parent=head)
     if mode == "final":
         # A child may be opened and checked while the parent is under review.
         # Its final decision never relies on a stale status saved at publication.

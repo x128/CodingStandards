@@ -70,21 +70,32 @@ Use scripts in `CodingStandards/templates/review/lib/`.
    Screens without an `agreed` look in `requirements/` wait for `/ui-design`. Write
    `.review/current-task.json` with `id`, `title`, `category`, `scope` (allowed code, test and
    `requirements/` paths) and `exit_criteria`. Before review set `"regression": "after-merge"` and
-   list the changed cases in `affects`. Batch ready tasks. Deliver each promptly. At PR levels, only
-   if the task needs an open task's code, start from that task's published head. Set `predecessor`
-   to an object with its `task` ID, PR `number` and full commit ID `head`. If it advances, integrate
-   the new head, update the pin and recheck. Keep one PR per task. Review against the immediate
-   predecessor. Report a GitHub stack only after confirmation. If registration fails, keep the PRs
-   and retry publication.
+   list the changed cases in `affects`. Batch ready tasks. Deliver each promptly. Start independent
+   work together on base even for one device. Finish local work and fast checks separately. At PR
+   levels order ready branches just before shared tests. Keep first on base. Integrate preceding
+   published head into each next branch for delivery only. Integrate and pin code dependencies
+   before work. Pin `predecessor` with `task` ID, PR `number` and full `head`. Integrate advances,
+   repin and recheck. One PR per task. Review against immediate predecessor. Confirm GitHub stack
+   before reporting it. Keep PRs and retry failed registration.
+
 2. **Work** within scope. Read task requirements and stack checklists first. Ask before widening
    scope. Update requirements and tests with the code. Number each point. Mark choices left open
    `Decided by: agent`. Record affected uses, shared state and visible risks for the batch.
 3. **Commit and publish** with `land.sh --task-file .review/current-task.json`. It checks scope,
    runs the build and fast gates, commits on `task/<id>`, pushes and opens the PR.
-4. Run `autotests.sh --task-file .review/current-task.json` on all affected platforms. Restore or
-   replace missing devices. Check data loss independently. Fix and retest failures. For joint
-   checks or known noncritical fixes follow `batch.sh decide --help` first. Only critical failures
-   return their task. Merge independent checked tasks.
+4. **Autotests** via `autotests.sh --task-file .review/current-task.json`. Run end-to-end tests for
+   the changed behaviour on each affected platform. Restore or replace missing devices. Fix failures
+   and prove the fix. Check possible data loss independently before delivery. Each shared task
+   covers all platforms unless `affected_platforms` lists a subset.
+
+   For shared runs with branch authority, from base run `batch.sh copy task/<group-id>`. There
+   `batch.sh combine <worktree> ...` in order, commit and run `autotests.sh --base <base-sha>` once.
+   For PRs run `batch.sh verify-stack <number>`. At `push` combine staged tasks and use `local` for
+   the number. Each member runs `autotests.sh --shared-stack <number> <group-worktree>`. Pass task
+   files to both runs. Recheck changed heads and bases. On failure
+   `batch.sh route <case-id-or-path>`, test suspects alone and together, fix at source and rebuild.
+   Follow `batch.sh decide --help` for joint checks and known noncritical fixes. Return only
+   critical failures to their tasks. Merge independent checked tasks.
 5. Run `review.sh --task-file .review/current-task.json` once after checks and transfers.
 6. **Resolve findings.** Relay the handoff verbatim. Reproduce accepted defects with a focused test,
    fix and retest. For a faulty test, test that test independently. Name extra files with `--also`.
@@ -106,18 +117,22 @@ Use scripts in `CodingStandards/templates/review/lib/`.
 8. **Evidence**. Prove each exit criterion by test, `/qa` observation or manual check. Mark done in
    the tracker. Record findings for later tasks on those tasks. Run `/groom --change` if plan
    assumptions change. Land records (step 3).
-9. **Merge**: `publish.sh --task-file .review/current-task.json --merge`. It merges once everything
-   holds and otherwise names what is missing. With `LANDING=pr` it is `--check`, and the user
-   merges. Merge from the bottom into the project base only. After the predecessor merges, integrate
-   the updated base into the child without rewriting history (at `pr`, the user integrates). Run
-   `publish.sh` on the same PR, then recheck the new diff and changed inputs. Continue independent
-   work while waiting. For `OWED AFTER THE MERGE`, check at once with `/qa --after-merge <task>` and
-   post them with `pr-post.sh after-merge <folder>`. What people wrote on the pull request is read
-   with `pr-post.sh comments`, weighed like a finding and answered with `pr-post.sh reply`. **After
-   the batch merges**, run `batch.sh regression` once on a clean merged base, then `/qa --full` once
-   there for the batch. At `pr` resume after the user merges. Record the base commit, covered tasks
-   and results. File each defect with evidence as a new task for the next batch. Keep merged work
-   closed. Resume interrupted checks from the recorded results.
+9. **Merge** bottom up into project base. Shared at `LANDING=merge` from group run
+   `batch.sh merge-stack <number> <worktree> ...` with all members in order. For ready bottom PRs
+   only, reuse green proof on that exact tree or test them together. Insert
+   `--through <last-PR> <tested-copy>` after number and list only those worktrees.
+
+   Single PR uses `publish.sh --task-file .review/current-task.json --merge`. At `pr` use `--check`,
+   user merges and integrates. After each predecessor merge integrate updated base into child
+   without rewriting history. Republish same PR and recheck diff and changed inputs. Continue
+   independent work. Immediately check `OWED AFTER THE MERGE` with `/qa --after-merge <task>` and
+   post via `pr-post.sh after-merge <folder>`. Treat `pr-post.sh comments` as findings and answer
+   via `pr-post.sh reply`.
+
+   After batch merges (including user merges), run `batch.sh regression` then `/qa --full` once each
+   on clean merged base. Record commit, tasks and results. Resume interruptions from records. File
+   each defect with evidence for next batch. Keep merged work closed.
+
 10. **Report** work, autotests, review, QA («автотесты», «ревью», «проверка»), checks pending and
     why they remain and what needs them, and the version from `review.sh`. Write one line into
     `.review/decisions/tasks.jsonl` (example in `templates/review/project/decisions/`). After
@@ -133,51 +148,35 @@ integration. At `on` commit on the current unprotected branch, at `push` on `tas
 
 #### What the scripts answer
 
-| Script | Exit code | Meaning | Next |
-|---|---|---|---|
-| `autotests.sh` | 0 | green | step 5 |
-| | 2 | red checks | fix, land at PR levels, retry |
-| | 7 | red end-to-end tests | same unless told to retry |
-| | 75 | missing device or tool | restore it and retry, only tests repeat |
-| `review.sh` | 0 | clean | step 8 for batch tasks, otherwise 7 |
-| | 3 | accepted findings | step 6 |
-| | 4 | unresolved questions | answer each, see below |
-| | 5 | unusable review | retry |
-| both | 6 | stopped | see refusal below |
-| | 1 | error or no green autotests | see refusal below |
-| `land.sh` | 0 | landed | |
-| | 3 | refused | see refusal below |
-| | 4 | committed, unpublished | run `publish.sh` alone |
-| `publish.sh` | 0 | done | |
-| | 3 | refused | see refusal below |
-| | 5 | checks pending | retry later |
-| | 75 | GitHub unavailable | continue locally, retry only `publish.sh` |
+- `autotests.sh` 0 → step 5. On 2 (red) fix, land at PR levels and retry. On 7 (E2E) likewise unless
+  told to retry. On 75 restore device/tool and retry tests only.
+- `review.sh` 0 → batch step 8, legacy step 7. On 3 → step 6, 4 answer below, 5 retry.
+- Both 6 (stopped) or 1 (error or missing green tests) and landing/publication 3 mean refusal.
+- `land.sh` 0 landed, 4 committed, run only `publish.sh`. Publication 0 done, 5 checks pending so
+  retry later, 75 GitHub unavailable so continue locally and retry only publication.
 
-**On refusal**, fix defects. A script’s advice to wait for a standards fix applies only if no
-equivalent route exists. If only the procedure blocks delivery, use the cheapest equivalent route
-within both `LANDING` and project permissions. Prove every applicable landing and merge condition on
-the exact head against the current base, including scope, review, any QA due, human feedback and
-`as-asked.py`. Preserve branch protections, evidence and follow-up checks. Record how and why. Name
-missing proof, authority or decisions and who can supply them. Continue independent work.
+**On refusal** fix defects. If only procedure blocks delivery, wait for standards only when no
+equivalent route exists. Use the cheapest permitted by project and `LANDING`. Prove all landing and
+merge conditions on exact head and current base (scope, review, QA due, human feedback,
+`as-asked.py`). Preserve protections, evidence and follow-ups. Record how and why. Name missing
+proof, authority or decisions and who supplies them. Continue independent work.
 
-**At a limit** (including landing, retries and QA), act now. A count alone never warrants asking,
-parking or repeating. Compare scenarios, quotes, causes, fixes and outcomes across series. Nearby
-lines can hide different defects. Distinguish a new example from a regression and a guess from a
-broken promise. If stalled, get an independent `/reflect` from the records. For a ready fix check
-the regression test on the old revision separately and run the fixed version now.
+**At any limit** act now. Counts alone never justify asking, parking or repeating. Compare cases,
+quotes, causes, fixes and outcomes across series. Nearby lines may hide distinct faults. Separate
+new examples from regressions and guesses from broken promises. If stalled get independent
+`/reflect` from records. For each new failure add or tune a regression test per 6. Run it separately
+on the old revision and now on the repair.
 
-- Add and tune a regression check for each new failure as in step 6. Weigh harm (especially data
-  loss), reproducibility and the last gain against time, tokens and cost. Set or raise the next
-  budget yourself. Change approach when a retry teaches nothing. Run the required checks and
-  reassess after each result. Code changes reset only same-work E2E retries. Run normally unless
-  another limit applies. For an active limit use `--past-limit`, adding
-  `--because "<evidence, change and budget>"` where requested.
-- Once the required result is proved, record why any remaining risk fits the requirements. File
-  follow-up where needed, show a usable example for later user testing and finish within Git
-  permissions. Blocking findings, risk of data loss and explicit prohibitions still apply.
-- In `.review/decisions/tasks.jsonl` record the choice, evidence, budget and actual cost (time,
-  tokens and money where known), next result, recurrence and feedback. Use those outcomes to adjust
-  the next check and retry threshold, preserving the original success criteria.
+Set or raise budgets by harm (especially data loss), reproducibility and last gain versus time,
+tokens and cost. Change tack on fruitless retries. Run required checks and reassess each result.
+Code changes reset only same-work E2E retries. Only at active limits use `--past-limit` with
+`--because "<evidence, change and budget>"` if requested.
+
+After proof, justify residual risk against requirements, file needed follow-ups, show a usable
+example for user testing and finish within Git permissions. Respect blockers, data loss risk and
+explicit bans. Log choice, evidence, budget, actual time, tokens and money where known, next result,
+recurrence and feedback in `.review/decisions/tasks.jsonl`. Tune future checks and retry thresholds
+from outcomes without changing success criteria.
 
 **Unresolved review questions** (exit 4). Read the code, run the decisive check and decide. Record
 each answer in `<run>/escalations-answered.json` and a line in
@@ -260,5 +259,5 @@ unrelated restrictions. Report pending repairs and continue other work.
 /next
 /next T-014
 /next login errors # matches first, else use as task
-/next --dry-run
+/next --dry-run    # stop before land.sh commits
 ```

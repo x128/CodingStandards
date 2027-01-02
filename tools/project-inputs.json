@@ -28,6 +28,65 @@
       "predecessor.py",
       "batch.sh",
       "batch_decisions.py"
+    ],
+    "tools/test-member-evidence.sh": [
+      "common.sh",
+      "predecessor.py",
+      "batch_decisions.py",
+      "e2e-gate.sh"
+    ],
+    "tools/test-publication-base.sh": [
+      "common.sh",
+      "predecessor.py",
+      "batch_decisions.py"
+    ],
+    "tools/test-stack-arguments.sh": [
+      "common.sh",
+      "predecessor.py",
+      "batch_decisions.py",
+      "task-run.sh"
+    ],
+    "tools/test-stack-delivery.sh": [
+      "common.sh",
+      "predecessor.py",
+      "batch_decisions.py",
+      "batch.sh"
+    ],
+    "tools/test-published-stack.sh": [
+      "common.sh",
+      "predecessor.py",
+      "batch_decisions.py",
+      "batch.sh",
+      "shared_build.py"
+    ],
+    "tools/test-shared-stack.sh": [
+      "common.sh",
+      "predecessor.py",
+      "batch_decisions.py",
+      "batch.sh",
+      "shared_build.py",
+      "autotests.sh",
+      "e2e-gate.sh",
+      "review.sh",
+      "land.sh",
+      "publish.sh",
+      "task-run.sh",
+      "pr-post.sh",
+      "as-asked.py",
+      "review_role.py",
+      "export-version.sh",
+      "device.sh",
+      "simulators.py",
+      "simulator_cache.py",
+      "session_outputs.py",
+      "permissions.py",
+      "copies.py"
+    ],
+    "tools/test-combine.sh": [
+      "common.sh",
+      "batch.sh",
+      "shared_build.py",
+      "predecessor.py"
     ]
   },
   "reference_only": {
@@ -61,7 +120,7 @@
   },
   "after_merge": {
     "tools/stack.py": {
-      "sha256": "77816dcb6bb0e229ed6f43ed06297fe00d4f2fde95df9aec3885f4462145a55c",
+      "sha256": "e8d5dfd40f9bc3656b66f3506493ac8e7f8809915c929d05d71ca20bb29b4f40",
       "commands": {
         "templates/review/lib/standards-issue.sh": "Only close_late invokes it on the merged checkout."
       }
@@ -87,18 +146,18 @@
     "standstill.sh": [],
     "predecessor.py": []
   },
-  "readers": "d3fd4d2b203ab5e4ec0380c63846245e3d511beba18195869a05af8619243904",
+  "readers": "451fbfeefe6e9ffd2c4b439f435aff57497eb478fca6eb1805dfd14f0df168dd",
   "fixed_paths": {
     "tools/test_issue_recovery.py": "8c5e0f899e324b2d5601011e3f6bcb374239150523e038c2bd6ef4d3e90ee3dc",
-    "tools/test_command_inputs.py": "c4ea5ac3be5d20bb67710bcdd4d9cc4f6bcfa35b93160b0b9791cf9546a519bf",
-    "templates/review/lib/task-run.sh": "f1834456860c790be4758bfda1b2da99c5282c86b37cd546ada93791054367fe",
+    "tools/test_command_inputs.py": "69d6be522bb3fce9453d1674eb7319e4ec51fbc1510715ff223f6415f9be0058",
+    "templates/review/lib/task-run.sh": "433090deda6e33e66e37f13af287db2ea834d43e63f663a26bbe470ae4a1d976",
     "templates/review/lib/as-asked.py": "e86d72e1992ae6d03af428d833c5ffbfad72e1fa63ef01c396a0bc53545e3495",
     "templates/review/lib/codex_eval.py": "9d0528f2496ae8ddaf4f8093c87ce2cfdb042c246b8d18bf60201833603ab896",
-    "templates/review/lib/common.sh": "fc83c3966e81acddd9b11edea9edf3cd4261e5e0b04eedfb431dad252ff38437",
+    "templates/review/lib/common.sh": "7f820f718f0852be1e350016c5a05cf97a588c014e0fed48195e24e82fd456aa",
     "templates/review/lib/device.sh": "e528a0b72a9dab9ca0bb9d9c8edf81d9a4eba5c9fd3458cea4de81dc99d2aec7",
     "templates/review/lib/overfit.py": "0c65e7dcfbd0c7b61bc1bb323cc163721218a0cb0c013e46af99301e3e840630",
     "templates/review/lib/permissions.py": "db064f3051c089e3614fdd2adf09e89ed7c542d9a61da6320860bec3772b2004",
-    "templates/review/lib/predecessor.py": "e6ecb48adba336c61f215d363b602d1a7bdbf900d4b34d142c33d3b796360081",
+    "templates/review/lib/predecessor.py": "9d58aec3066c935d83303b6a17fb02f64271170f0b6c13f0b6460b22e71945c0",
     "templates/review/lib/providers.py": "ca4e4e1a75fb4f659396a1eeb03ca08cbae12c90b7238b9792f9231a80e81270",
     "templates/review/lib/ready_tasks.py": "6c36b74f67da47b9cfd8395094d9ffd1b5e62dd92368eada768a13b2b94c2b7d",
     "templates/review/lib/review_role.py": "913c8bbd3a941a97d333c829332508f21943d0dacf146f46df9e72d546cf6eb5",
@@ -116,7 +175,7 @@
     "tools/preflight.py": "93a32a49c5670305afec00cde8f283c79cd3832598e0577c53638475f0de2f0b",
     "tools/requirements-page.py": "548680c43048dc90775ba3a7c8494bca1e2ef534a5bf89a80e640306dc5315ad",
     "tools/selftest_context.py": "0a85911149ab0f6f809ae7bc28700fd82db1bf1290df5cf9c2e68c351de80e24",
-    "tools/stack.py": "77816dcb6bb0e229ed6f43ed06297fe00d4f2fde95df9aec3885f4462145a55c",
+    "tools/stack.py": "e8d5dfd40f9bc3656b66f3506493ac8e7f8809915c929d05d71ca20bb29b4f40",
     "tools/test_alternate_settings.py": "1b517c1483eff04f528bc917e2adf002e75ae35cc81b170fefd38bd3f38bc9f8",
     "tools/test_check_reach.py": "5bffa62989a14664c3110a334796b57aa8e9e5755aecc8b697d7272aaa14e8de",
     "tools/test_command_references.py": "98e8883ab7e5c93b114b1baf647820afafc669080647378a617084464c884581",
@@ -126,7 +185,7 @@
     "tools/test_history.py": "f0572f7e81437b98c8f7faab2c68ab49df9837c2fef69c3b6299c5fba2621428",
     "tools/test_integration_gate.py": "39468248f3eca538213a67dd169bad4e72e2473aefec0918f733b688039a6af7",
     "tools/test_observe_scope.py": "83ccae598915634d009667ed885b23c31630051763e4972a6285e788cebf4820",
-    "tools/test_predecessor.py": "b280b5fce05712eafb208cab973707f198888edac900304f745934f870991dc4",
+    "tools/test_predecessor.py": "0ad5b354722563bb538b7acae52651e1a96a6f0b0f14fcf6bf73839358fa5c7c",
     "tools/test_ready_tasks.py": "d83f4254d7e970d87a2b125d4a727426080e7133d02b04b2094424cef0c59b1e",
     "tools/test_reference_inputs.py": "76a13dc039544b54104099701aac5048a0f25ffa9f56f4e7f3d28b76b989f253",
     "tools/test_selftest_inputs.py": "b80224b7e2ff88df6e9ad9a1e3d722a0d1bffb82e71c729262c4102b70d1aef5",
@@ -135,47 +194,76 @@
     "tools/test_stack_chain.py": "d09f497f8832328f2e151c968723bf797e17c6b3089e86a6672f1fc808da837f",
     "tools/test_worker_turns.py": "2f42123596f003d6ed75d3c665572efbfb1555099d8b634478f247c2eea1ce08",
     "tools/whole-way.py": "39e188544e1fda3f8fe67088a325b82758e8647bdeeb737ff91ddb8abf60ae4d",
-    "templates/review/lib/autotests.sh": "9e19a0ac2830da5df60cdf449ee9cd4e147d07eed94a6ce174f8b241cbcebb54",
+    "templates/review/lib/autotests.sh": "a04c67736db821dea8348a902c5683d8f0c116d2f684cc56cd27fed9c66448dd",
     "templates/review/lib/batch_decisions.py": "f1c91ee7a0d4f6e34009f131ceaf87685ff8143715b355ce2a1f0380bd60aaba",
     "tools/test_simulator_ownership.py": "c7cfd2a8a654a5fe3e3c07c9a1df27209b581f1e6ddcc83d93d30f2225a44f14",
     "templates/review/lib/simulators.py": "b5b1e9048f992601002b864204e3f0c514ffd9a593d57fc0d27d48ec9bbe1d61",
     "templates/review/lib/simulator_cache.py": "6a0160734da15e2031489bf0f3acc994478d3e513fb8f1b5776ef8caa1db13bc",
-    "templates/review/lib/copies.py": "1dc2179b8330df8b6f85ac61d342b34a28ed8da9c52e4c89d6bcf23b1f2c7b97"
+    "templates/review/lib/copies.py": "1dc2179b8330df8b6f85ac61d342b34a28ed8da9c52e4c89d6bcf23b1f2c7b97",
+    "templates/review/lib/shared_build.py": "0a22300bd2975b3c2d208ca1fadf735f4cf9e2fab3684a522347c9c25155d0ba",
+    "tools/test_shared_publication.py": "db97c91d51104c7e19110cba84b3cc5ad3e5772a7bcb8407939a9c789eccb44b"
   },
-  "independent_data": "d3fd4d2b203ab5e4ec0380c63846245e3d511beba18195869a05af8619243904",
+  "independent_data": "451fbfeefe6e9ffd2c4b439f435aff57497eb478fca6eb1805dfd14f0df168dd",
   "shell_readers": {
     "tools/acts.sh": "4955baf79c0cf9b1aa0e00dbb916174809763afde1a907f9b21af8f61baa28bc",
     "tools/promised.sh": "d31ddda4a9e3e238f8b877474ccd2bb4ef32d3087a5d6753dae562b7e65c338e",
     "tools/release.sh": "3b266e0c915fae0eac71a3d40f1be2e16d5758c1602c7b6cbbba18d248525b1a",
     "tools/scripts-key.sh": "340981c83c153a3555686dc03f89719b4bf2a18b1840fcbdeede20d3f5a1d17e",
-    "templates/review/lib/batch.sh": "4386f9fa13ecd1ac4fe318f0d7475863f1304a5f99d30c74f0b924e4c06f097c",
-    "templates/review/lib/e2e-gate.sh": "de0cc82f14fc28a91c3cea50bdaa72c887d07244d35b4621e75703e33ab6a548",
+    "templates/review/lib/batch.sh": "a2cf3fa089fbc68bcb9b18bfb60998d5cceb8f119213c9e0cdd169fd6823fb84",
+    "templates/review/lib/e2e-gate.sh": "96f186d1886259db4584ac1e3f177aaa9680d6a8007a61b948b1cf1c51b928ab",
     "templates/review/lib/export-version.sh": "cc73075b556fcb3ead3a6b4e911d328707d6063c12ee97d04667d4b4002512e0",
-    "templates/review/lib/land.sh": "2ba2b7ba71927398d1be3987ed480ab8d4fc879e680ac8eda9ae2d62a48a9f59",
+    "templates/review/lib/land.sh": "af3f19cbec59137246e29aee17ac5f25d04afc3608f10a771dcbd0b1815501f0",
     "templates/review/lib/number.sh": "5010bb93168621e80fd64bbb52a12a2f2db6b00783cf22eb5a1a1f6ee523976c",
-    "templates/review/lib/pr-post.sh": "84c04b96de8763118041c7bd4781fee5e8bf034bd5ad543cec1bafee808c57cb",
-    "templates/review/lib/publish.sh": "cc7e12b1bcd83ddc76bee738bea846f2290c50d2c52a53574cbc662678e3f25b",
-    "templates/review/lib/review.sh": "9c0245b4251b75018d50ef1ef7280f11ba953f3ba4adcc26df995627f4ed0d69",
+    "templates/review/lib/pr-post.sh": "42645b4f0701f2cb36c7ad20c0da2adb3ed1f811f342c6f325a4f9eabd0c975c",
+    "templates/review/lib/publish.sh": "df96fa1301d2563636483b6309f3d01f41623c7f0c944d89f5832fb06d221a11",
+    "templates/review/lib/review.sh": "c4fa9b750d096f25ee4109c99c3fac6d6e44777e5b7b7774025e61bca356de26",
     "templates/review/lib/standards-issue.sh": "3c06b273e981463cd8efa08fdad79c7063d1077f6d4fb9b8ce7f94a649d6ad47",
     "templates/review/lib/stop.sh": "1652d2471dd2e608956836b6787cdba9e8ef7ebb4ff042140a84382e99118f4e",
-    "templates/review/lib/task-run.sh": "f1834456860c790be4758bfda1b2da99c5282c86b37cd546ada93791054367fe",
+    "templates/review/lib/task-run.sh": "433090deda6e33e66e37f13af287db2ea834d43e63f663a26bbe470ae4a1d976",
     "templates/review/lib/times.sh": "84934c4dae3b118b5739c31e787a7bc83c539e87c6740321581ef8818acece3e",
     "templates/review/lib/update.sh": "007e6896eb435bae3c8d26090e666d5de09f37169d89b35bdbf8b922c17e10d0",
     "tools/test-transfer-current.sh": "594df35a03528fe8c8bf6549641d9de40da9a7035da3770967f523e5f185c7fa",
     "tools/test-transfer-identity.sh": "a387717d4621f22203357b6885ba511c0938e80ccde1d1d82172a3fde4d53499",
     "tools/test-flaky-owner.sh": "165d18d4e97ce96a0310696d59a1d113042e75ec8bc06c9bfc64dcd4f20fc27b",
     "tools/test-qa-proof.sh": "47c5dcdba6bd8a6f2b0640364bad1e74e95e1f61fa164a5c374d6eef12a61949",
-    "tools/test-joint-decisions.sh": "9ff126819519aea669ac47c0a7e78ba6e82c633fc2b486ec9df91bb49ea4222c"
+    "tools/test-joint-decisions.sh": "9ff126819519aea669ac47c0a7e78ba6e82c633fc2b486ec9df91bb49ea4222c",
+    "tools/test-member-evidence.sh": "4783fb04536f2627ca1356e4400a1f344367f7ae98e7651d05973b277e95dc36",
+    "tools/test-publication-base.sh": "d0116983fd3ba5446b6e4ca8031d2d463022044b30a595bce26a9ff969a16352",
+    "tools/test-stack-arguments.sh": "934eb4cd96d87c4b19b11d0e83dd9c3f2fc688167ddd7272ac1c24f4fd9aa92c",
+    "tools/test-stack-delivery.sh": "2cd7e141fb754cca0e94961dda87d489be6e878a0452cfb2d8675cbdbcad2a4e",
+    "tools/test-published-stack.sh": "bd65efe359462e167baa833117de7e9f4670648e9bbd7b0e3262143771b803ed",
+    "tools/test-shared-stack.sh": "1f0db374577f3e7c88c70089f9d5e1b4f55fa5f87a424467b268618d5e50972c",
+    "tools/test-combine.sh": "00f22af6429c9e5f30bfa285df2f1b3ffcdbf2c184610165d58d9352a5a01d5d"
   },
   "workflow_scenarios": {
     "templates/review/lib/batch.sh": {
-      "callers": "518f06f12473fc97d47f2bf6e65fc9270f34a0bcb1f5dae117bbf87812f2e752",
+      "callers": "a09baef9494bc34b6f53cad6ab91ec330f6d132d9a78538f37f0b0e9ab04671e",
       "ways": [
         "stops: joint failures"
       ]
     }
   },
   "launch_reviews": {
-    "templates/review/lib/batch.sh": "3e54ad3c8626c31edfd9d8a9f7360a511ad25f4ceb17b682dfdf5c161a6311a1"
+    "templates/review/lib/batch.sh": "f6eff7e56699e7694a74457e5e4541b2f8471c598acfec4f53da8d1c6d1d6f03"
+  },
+  "isolated_documents": {
+    "tools/test-flaky-owner.sh": [],
+    "tools/test-qa-proof.sh": [],
+    "tools/test-transfer-current.sh": [],
+    "tools/test-transfer-identity.sh": [],
+    "tools/test-joint-decisions.sh": [],
+    "tools/test-member-evidence.sh": [],
+    "tools/test-publication-base.sh": [],
+    "tools/test-stack-arguments.sh": [
+      ".agents/skills/next/SKILL.md"
+    ],
+    "tools/test-stack-delivery.sh": [],
+    "tools/test-published-stack.sh": [],
+    "tools/test-shared-stack.sh": [
+      "templates/review/project/review-policy.md",
+      "templates/review/lib/prompts/reviewer.md",
+      "templates/review/lib/prompts/maintainer.md"
+    ],
+    "tools/test-combine.sh": []
   }
 }

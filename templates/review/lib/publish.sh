@@ -56,16 +56,21 @@ names_next_step
 
 TASK_FILE=""
 MODE=publish
+STACK_PROOF=no
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --task-file) require_value "--task-file" $#; TASK_FILE="$2"; shift 2 ;;
+    --stack-proof) STACK_PROOF=yes; shift ;;
     --check)     MODE=check; shift ;;
     --merge)     MODE=merge; shift ;;
     *) echo "unknown argument: $1" >&2; exit 1 ;;
   esac
 done
 
+if [ "$STACK_PROOF" = yes ] && [ "$MODE" != check ]; then
+  echo "Use --stack-proof only with --check" >&2; exit 1
+fi
 [ -n "$TASK_FILE" ] || { echo "--task-file is required" >&2; exit 1; }
 [ -f "$TASK_FILE" ] || { echo "no such task file: $TASK_FILE" >&2; exit 1; }
 
@@ -177,12 +182,22 @@ TASK_COMMIT="$(git rev-list -1 --no-merges --first-parent "$HEAD_COMMIT")"
 "takes it in; nothing is moved or forced"
 
 
+if [ "$MODE" = publish ]; then
+  SHARED=$(git log -1 --format='%(trailers:key=Shared-Device-Run,valueonly)' "$TASK_COMMIT") ||
+    refuse "cannot read device evidence"
+  [ -z "$SHARED" ] || [ "$HEAD_COMMIT" = "$TASK_COMMIT" ] ||
+    refuse "commit changed after shared review"
+fi
 DESTINATION="$BASE"
 DEPENDENT=no
 if landing_opens_pull_request "$LANDING"; then
   dependency_target "$DESTINATION" "$BRANCH" "$MODE" || refuse "verify the predecessor PR"
   BASE="$PR_TARGET"
+  if [ "$STACK_PROOF" = yes ]; then
+    BASE=$(member_target "$TASK_ID" "$BASE") || refuse "refresh the shared build and PR order"
+  fi
   [ "$MODE" = publish ] || [ "$BASE" = "$DESTINATION" ] ||
+    { [ "$STACK_PROOF" = yes ] && [ "$LANDING" = merge ]; } ||
     waiting "merge the predecessor first, then integrate $DESTINATION and recheck this child"
 
   # Even after a landing, another task can enter the branch. Refuse before any push.
@@ -416,6 +431,20 @@ if [ "$MODE" = publish ]; then
         git merge-base --is-ancestor "$PR_HEAD" "$HEAD_COMMIT"; }; } ||
       waiting "child PR or head changed. Fetch and check the branch before publishing."
   fi
+  # A retry may be hours after the commit. Rebuild the group from its live members.
+  if [ -n "$SHARED" ]; then
+    [[ "$SHARED" =~ ^([0-9]+T[0-9]+-[0-9]+)[[:blank:]]([a-f0-9]+)$ ]] ||
+      refuse "invalid shared device run"
+    GROUP_RUN=".review/runs/${BASH_REMATCH[1]}"
+    GROUP_KEY=${BASH_REMATCH[2]}
+    RECORD=$(run_e2e_record "$GROUP_RUN")
+    [ "$LANDING" = push ] && [ "$(git hash-object --no-filters "$RECORD")" = "$GROUP_KEY" ] &&
+      jq -e --arg task "$TASK_ID" --arg tree "$(git rev-parse "$HEAD_COMMIT^{tree}")" '
+        .status=="shared" and .task==$task and .shared_build.stack=="local" and
+        .shared_build.member_tree==$tree' \
+        "$RECORD" >/dev/null || refuse "the local shared device result is missing or changed"
+    run_e2e_passed "$GROUP_RUN" "$(git rev-parse "$HEAD_COMMIT^{tree}")"
+  fi
   # Pin the source even if the local branch moves during push negotiation.
   [ "$(git symbolic-ref -q HEAD)" = "refs/heads/$BRANCH" ] &&
     [ "$(git rev-parse HEAD)" = "$HEAD_COMMIT" ] ||
@@ -635,6 +664,12 @@ run_reviewed_this_tree "$RUN" "$TASK_FILE" "$REVIEWED"
 jq -e --arg url "$PR_URL" '.pr_url == $url' "$RUN/pr-review.json" >/dev/null 2>&1 || \
   refuse M1 "$(basename "$RUN") is not posted on $PR_URL — publish.sh alone sends it, with "\
 "everything owed, in order"
+if [ "$STACK_PROOF" = no ] && jq -e '.status=="shared"' "$(run_e2e_record "$RUN")" >/dev/null; then
+  if [ "$LANDING" = pr ]; then
+    refuse M1 "the shared run covers the whole stack. Test this PR on its own before merging it separately."
+  fi
+  refuse M1 "use batch.sh merge-stack from the shared build with --through <last-PR> <tested-copy> for a shorter stack"
+fi
 run_e2e_passed "$RUN" "$REVIEWED"
 TRACKER_AT_REVIEW="$(git hash-object TASK_TRACKER.md 2>/dev/null || echo missing)"
 if [ "$REPAIRED" = yes ]; then
@@ -929,14 +964,48 @@ cat "$ASKED_PASSED"
 AFTER_MERGE="$(qa_after_merge_items "$TASK_ID")" || \
   fail "the /qa records of $TASK_ID could not be read; the line before this one says which"
 
-if [ "$DEPENDENT" = yes ]; then
+if [ "$DEPENDENT" = yes ] && [ "$STACK_PROOF" = yes ] && [ "$BASE" != "$DESTINATION" ]; then
+  dependency_target "$DESTINATION" "$BRANCH" stack-proof "$PR_URL" || waiting "refresh stack reviews"
+  [ "$DEPENDENT" = yes ] && [ "$PR_TARGET" = "$BASE" ] && [ "$TARGET_TIP" = "$MERGE_BASE" ] &&
+    [ "$CHILD_HEAD" = "$HEAD_COMMIT" ] && [ "$CHILD_NUMBER" = "$PR_NUMBER" ] &&
+    jq -e --arg stack "$PROOF_STACK" --arg pin "$PREDECESSOR_PIN" '
+      .shared_build | select(.stack == $stack and .index > 0)
+      | (.index - 1) as $i
+      | ([.target | sub("^task/"; "")] + [.numbers[$i],.heads[$i]] | join(" ")) == $pin
+    ' "$(run_e2e_record "$RUN")" >/dev/null || waiting "refresh the pinned stack proof"
+elif [ "$DEPENDENT" = yes ]; then
   dependency_target "$DESTINATION" "$BRANCH" final "$PR_URL" || waiting "refresh child PR and checks"
   [ "$PR_TARGET" = "$DESTINATION" ] &&
     [ "$(git rev-parse "refs/remotes/$REMOTE/$DESTINATION")" = "$MERGE_BASE" ] ||
     waiting "destination changed. Integrate and recheck the child."
 fi
+if [ "$REPAIRED" = yes ]; then
+  batch_repair "$RUN" "$TASK_FILE" "$FINGERPRINT" "$MERGE_BASE" || refuse M3 "repair proof changed"
+  transfers_still_open "$RUN" || refuse M3 "an earlier transfer changed"
+else
+  run_has_no_findings "$RUN"
+fi
+check_test_transfers
+if [ "$TRACKER_AT_REVIEW" != "$(git hash-object TASK_TRACKER.md 2>/dev/null || echo missing)" ]; then
+  qa_left_nothing_open "$TASK_ID" "refs/remotes/$REMOTE/$BASE"
+fi
+same_selection "$RUN" "$TASK_FILE" || refuse M1 "the shared task selection changed before merge"
+
 if [ "$MODE" = check ]; then
-  echo "ready to merge: $PR_URL — with squash; its description ends with the trailers"
+  if [ "$STACK_PROOF" = yes ]; then
+    [ "$LANDING" = merge ] || refuse M1 "automatic stack delivery requires LANDING=merge"
+    jq -ce --arg number "$PR_NUMBER" --arg repo "$REPOSITORY" --arg task "$TASK_ID" \
+      --arg url "$PR_URL" --argjson owed "$AFTER_MERGE" --argjson wanted "$LOOP_WANTED" \
+      --arg sha "$HEAD_COMMIT" --arg target "$BASE" --arg start "$MERGE_BASE" '
+        select(.status=="shared") | .shared_build
+        | select(.repository == $repo and .task == $task and .target == $target
+          and .start == $start and .heads[.index] == $sha and (.numbers[.index]|tostring) == $number)
+        | .delivery = {task:$task,url:$url,base:$target,items:$owed,wanted:$wanted}
+    ' "$(run_e2e_record "$RUN")" >&3 || refuse M1 "no shared proof for this PR"
+    echo "stack member checked: $PR_URL — merge only through the verified stack"
+  else
+    echo "ready to merge: $PR_URL — with squash; its description ends with the trailers"
+  fi
   printf '%s' "$AFTER_MERGE" | jq -r 'select(length > 0)
     | "   after the merge /qa owes \(length) check(s): \(map(.id) | join("; "))"'
   qa_asks "$TASK_ID"
@@ -954,16 +1023,6 @@ MERGE_ARGUMENTS=(--repo "$REPOSITORY" --squash --match-head-commit "$HEAD_COMMIT
                  --body "$(squash_trailers "$TASK_FILE" "$PR_URL")")
 [ "$BRANCH" != "task/$TASK_ID" ] || MERGE_ARGUMENTS+=(--delete-branch)
 
-if [ "$REPAIRED" = yes ]; then
-  batch_repair "$RUN" "$TASK_FILE" "$FINGERPRINT" "$MERGE_BASE" || refuse M3 "repair proof changed"
-  transfers_still_open "$RUN" || refuse M3 "an earlier transfer changed"
-else
-  run_has_no_findings "$RUN"
-fi
-check_test_transfers
-if [ "$TRACKER_AT_REVIEW" != "$(git hash-object TASK_TRACKER.md 2>/dev/null || echo missing)" ]; then
-  qa_left_nothing_open "$TASK_ID" "refs/remotes/$REMOTE/$BASE"
-fi
 if ! MERGE_OUTPUT="$(gh pr merge "$PR_URL" "${MERGE_ARGUMENTS[@]}" 2>&1)"; then
   # gh tidies up after the merge, and can fail there with the pull request already
   # merged. The question is what happened to it, and, where it is not merged, whether it

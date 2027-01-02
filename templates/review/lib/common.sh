@@ -1982,8 +1982,13 @@ change_reaches_app() {
 " end-to-end tests until it does" >&2
     return 0
   done
-  files="$(changed_names "$2")" || return 0
-  files="$files"$'\n'"$(new_names)" || return 0
+  # A staged group member supplies its own paths on the same base.
+  if [ "$#" = 3 ]; then
+    files="$3"
+  else
+    files="$(changed_names "$2")" || return 0
+    files="$files"$'\n'"$(new_names)" || return 0
+  fi
   while IFS= read -r file; do
     [ -n "$file" ] || continue
     ! is_harness "$file" || return 0
@@ -2226,6 +2231,8 @@ autotests_lack() {
   if [ -z "$lack" ] && ! green_gate_report "$run/gates.json"; then
     lack="$run/gates.json is missing, damaged or not green"
   fi
+  [ -n "$lack" ] || same_selection "$run" "$2" || lack="the shared task selection changed"
+
   if [ -z "$lack" ] && json_holds '.end=="e2e-red"' "$run/meta.json"; then
     e2e_transfers "$run" >/dev/null || lack="$(run_result "$run")"
   fi
@@ -2955,6 +2962,7 @@ dependency_target() {
   TARGET_TIP=""
   RETARGET_FROM=""
   STACK_PENDING=false
+  PROOF_STACK=""
   task_id_names_branch "$TASK_ID" || return 0
   # A fresh checkout has no local receipt. The landing records its dependency,
   # but only a fresh GitHub check can confirm the actual review and stack.
@@ -3023,6 +3031,9 @@ dependency_target() {
       { echo "Predecessor identity or ancestry changed since landing" >&2; return 1; }
   fi
   DEPENDENT=yes
+  if [ "$mode" = stack-proof ]; then
+    PROOF_STACK=$(jq -er '.stack | numbers | select(. > 0 and . == floor)' <<<"$data") || return 1
+  fi
   PARENT_REVIEW="$(jq -r '.parent_review // "unknown"' <<<"$data")" || return 1
   PR_TARGET="$(jq -er .target <<<"$data")" || return 1
   TARGET_TIP="$(jq -er .tip <<<"$data")" || return 1
@@ -3195,9 +3206,11 @@ qa_record_fault() {
 # fails the call for every task: the line names the file, which may be another task's.
 qa_records_of() {
   local record records fault
-  records="$(for record in .review/runs/*/qa.json; do
+  records="$(set -o pipefail
+    for record in .review/runs/*/qa.json; do
       [ -f "$record" ] || continue
-      jq -c --arg run "${record%/qa.json}" '. + {run: $run}' "$record" || {
+      jq -ecs --arg run "${record%/qa.json}" '
+        select(length == 1) | .[0] | objects | . + {run: $run}' "$record" || {
         echo "   $record is not readable — the /qa records of a task are read from these "\
 "files: repair it or remove that folder" >&2
         exit 1
@@ -3590,6 +3603,7 @@ run_reviewed_this_tree() {
   [ -n "$recorded" ] || \
     refuse 2 "this run was made without a task file — its triage never saw a scope"
   [ "$recorded" = "$task_file" ] || refuse 2 "this run reviewed $recorded, not $task_file"
+  same_selection "$run" "$task_file" || refuse 2 "the shared task selection changed after review"
   recorded="$(jq -r '.tree_fingerprint // ""' "$run/meta.json")"
   [ -n "$recorded" ] || refuse 2 "$run/meta.json has no tree fingerprint"
   [ "$recorded" = "$fingerprint" ] || \
@@ -3606,6 +3620,82 @@ run_reviewed_this_tree() {
 #    A change that reached none of E2E_PATHS ran no test (e2e-gate.sh unreached): its record
 #    holds while the tree and E2E_PATHS are as the review found them. So does the record of a
 #    pass that was kept, since only documents had changed after it (`kept`, e2e-gate.sh).
+# Read through the same repository's checked-out helper. Never execute a helper
+# from the path supplied by a test record, or let a group refer to another group.
+# Before there is a shared result, an explicitly named predecessor may be the PR
+# target. It must already be an open PR of this repository, at an ancestor of
+# this work. This never grants permission to merge into the predecessor.
+publication_base() (
+  local task=$1 default=$2 remote=$3 prior head repo
+  prior=$(jq -er 'if has("stack_after") then .stack_after | strings | select(test("^[A-Za-z0-9._-]+$") and (contains("\n")|not))
+                  else "" end' "$task") || return 1
+  if [ -z "$prior" ]; then printf '%s' "$default"; return 0; fi
+  task_id_names_branch "$prior" && [ "$prior" != "$(jq -er .id "$task")" ] || return 1
+  repo=$(remote_repository "$remote") || return 1
+  head=$(gh pr list --repo "$repo" --head "task/$prior" --state open \
+    --json headRefName,headRefOid,isCrossRepository |
+    jq -er --arg branch "task/$prior" '
+      map(select(.isCrossRepository == false and .headRefName == $branch))
+      | select(length==1) | .[0].headRefOid | select(test("^[a-f0-9]{40}([a-f0-9]{24})?$"))') || return 1
+  git merge-base --is-ancestor "$head" HEAD && [ "$(task_id_of "$head")" = "$prior" ] || return 1
+  printf 'task/%s' "$prior"
+)
+
+# A stack order alone need not mean that one task uses another. A
+# declared dependency must still agree with its verified publication pin.
+member_target() (
+  local target
+  target=$(stack_target "$@") || return 1
+  [ "$DEPENDENT" = no ] || [ "$target" = "$PR_TARGET" ] || return 1
+  printf '%s' "$target"
+)
+
+stack_target() (
+  local id=$1 default=$2 root=${3:-} number=${4:-} run record="" proof
+  if [ -z "$number" ]; then
+    run=$(autotests_run_of "$id") || run=""
+    if [ -z "$run" ] || ! jq -e '.status == "shared"' "$(run_e2e_record "$run")" >/dev/null 2>&1; then
+      if [ -f .review/current-task.json ] &&
+         jq -e --arg id "$id" '.id==$id and has("stack_after")' .review/current-task.json >/dev/null; then
+        publication_base .review/current-task.json "$default" "$REMOTE"
+        return $?
+      fi
+      printf '%s' "$default"
+      return 0
+    fi
+    record=$(run_e2e_record "$run")
+    root=$(jq -er .shared_build.group "$record") || return 1
+    number=$(jq -er .shared_build.stack "$record") || return 1
+  fi
+  proof=$(shared_result "$root" "$number" "$(pwd -P)/.review/current-task.json") || return 1
+  if [ -n "${record:-}" ]; then
+    jq -e --argjson now "$proof" '. == $now' "$record" >/dev/null || return 1
+  fi
+  jq -er --arg task "$id" 'select(.task == $task) | .shared_build.target' <<<"$proof"
+)
+shared_result() (
+  local root=$1 number=$2 member task=$3 from=${4:-} proof remote repo
+  [ "$#" = 3 ] || [[ "$from" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || return 1
+  member=$(pwd -P)
+  [ -d "$root" ] && [ "$root" != "$member" ] &&
+    [ "$task" = "$member/.review/current-task.json" ] &&
+    [ "$(git rev-parse --path-format=absolute --git-common-dir)" = \
+      "$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)" ] &&
+    [ -z "${VERIFYING_GROUP:-}" ] || return 1
+  export VERIFYING_GROUP=yes
+  proof=$(cd "$root" && "$LIB_DIR/batch.sh" verify-stack "$number" --member "$member") || return 1
+  if [ "$number" = local ]; then
+    [ "$(landing_level .review/land.conf)" = push ] || return 1
+    repo=$(git rev-parse --path-format=absolute --git-common-dir) || return 1
+  else
+    remote=$(resolve_remote .review/land.conf) || return 1
+    repo=$(remote_repository "$remote") || return 1
+  fi
+  jq -ce --arg from "$from" --arg repo "$repo" --argjson need "$(platforms | jq -R . | jq -sc .)" '
+    select(.shared_build.repository == $repo and ($from == "" or .shared_build.start == $from)
+           and (($need - .platforms) | length == 0))' <<<"$proof"
+)
+
 # Shared across the worktrees of this repository, scoped to one task and tested head.
 pending_loop_status() {
   jq -nr --argjson wanted "$1" --argjson seen "$2" '
@@ -3714,6 +3804,16 @@ e2e_transfers() {
 run_e2e_passed() {
   local run="$1" fingerprint="$2" platforms_now record
   record="$(run_e2e_record "$run")"
+  if jq -e '.status == "shared"' "$record" >/dev/null 2>&1; then
+    local proof
+    proof=$(shared_result "$(jq -er .shared_build.group "$record")" \
+      "$(jq -er .shared_build.stack "$record")" "$(jq -er .task_file "$run/meta.json")" \
+      "$(jq -er .diff_from "$run/meta.json")") &&
+      jq -e --argjson now "$proof" '. == $now' "$record" >/dev/null ||
+      refuse 3 "the shared run or stack changed; check the complete group again"
+    run_e2e_checked_now "$run"
+    return 0
+  fi
   if jq -e '.status == "unreached"' "$record" >/dev/null 2>&1; then
     jq -e --arg fingerprint "$fingerprint" \
       --arg paths "$(read_conf .review/land.conf E2E_PATHS "")" \
@@ -3900,7 +4000,12 @@ qa_failures_proven() {
 
   tags="$(skip_tags)"
   [ $? -le 1 ] || refuse 7 "could not search the tree for skipped end-to-end tests"
-  for task in $(printf '%s' "$task_id" | tr '+' ' '); do
+  local skip_ids="$task_id"
+  if [ -n "${TASK_FILE:-}" ]; then
+    skip_ids="$(jq -er --arg id "$task_id" '[$id, .members[]?.task.id] | join("+")' "$TASK_FILE")" ||
+      refuse 7 "could not read task ids for skipped end-to-end tests"
+  fi
+  for task in $(printf '%s' "$skip_ids" | tr '+' ' '); do
     still="$(printf '%s\n' "$tags" | awk -F'\t' -v task="$task" '
       { split($1, tag, ": "); n = split(tag[1], ids, "+")
         for (i = 1; i <= n; i++)
@@ -5058,9 +5163,68 @@ hold_release() {
 
 # A new task opts into post-merge regression before review. Editing the task later
 # cannot turn a missing review or an existing QA failure into a pass.
+# The task file is outside the tree fingerprint. A shared result covers exactly this group.
+shared_selection() (
+  set -o pipefail
+  if [ -s "${1:-}" ] && jq -e 'has("members")' "$1" >/dev/null; then
+    jq -cS '{id,base,regression,scope,affects,members}' "$1" | git hash-object --stdin | jq -R .
+  else
+    echo null
+  fi
+)
+same_selection() {
+  local selection
+  selection="$(shared_selection "$2")" || return 1
+  jq -e --argjson selection "$selection" '.shared == $selection' "$1/meta.json" >/dev/null || return 1
+  # Older group runs only identified their members in the test extent. Losing the
+  # group in the current task file must not turn such a run into a single-task pass.
+  if [ "$selection" = null ] && jq -e '.batch' "$1/meta.json" >/dev/null; then
+    local record
+    while IFS= read -r record; do
+      jq -e '(.extent // {}) | has("required") | not' "$record" >/dev/null || return 1
+    done < <(run_e2e_tries "$1")
+  fi
+}
+
 batch_task() {
   [ -s "${1:-}" ] && jq -e '.regression == "after-merge"' "$1" >/dev/null
 }
+
+# A fix can reach the app without listing any cases. Check every member by its own paths.
+batch_extent() (
+  set -o pipefail
+  local extent required paths member
+  extent="$(jq -c '
+    def needs: .category == "feature" or ((.affects // []) | length) > 0;
+    {extent:"area",why:"regression after merge",needs_test:needs}
+    + (if .members then
+         # Two members may change the same file or different files with the same name.
+         # Only a case link can credit both for a test named after that file.
+         (.members | map(.files = ([.paths[] | split("/") | last | split(".") | first] | unique)))
+           as $members
+         | ([$members[].files[]] | group_by(.) | map(select(length > 1) | first)) as $shared
+         | {required:[$members[]
+             | {id:.task.id, paths, files:(.files - $shared), affects:.task.affects,
+                platforms:.task.affected_platforms}]}
+       else {} end)' "$1")" || exit 1
+  if [[ "$extent" == *'"required":'* ]]; then
+    if ! harness_takes_tests; then
+      extent="$(jq -c '.extent="whole" | .why="the harness cannot run chosen tests"' \
+        <<<"$extent")" || exit 1
+    fi
+    # A member that would not reach the app on its own owes no device test.
+    required="$(jq -c '.required[]' <<<"$extent" | while IFS= read -r member; do
+      paths="$(jq -r '.paths[]' <<<"$member")" || exit 1
+      if change_reaches_app "$2" "$3" "$paths"; then
+        printf '%s\n' "$member"
+      fi
+    done | jq -sc .)" || exit 1
+    extent="$(jq -c --argjson required "$required" '
+      .required=$required | .needs_test=($required | length > 0)' <<<"$extent")" || exit 1
+  fi
+  printf '%s\n' "$extent"
+)
+
 batch_review() {
   [ -s "$1/meta.json" ] && batch_task "$2" &&
     jq -e --slurpfile task "$2" '.batch and .task == $task[0].id

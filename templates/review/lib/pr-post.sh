@@ -276,6 +276,8 @@ if [ "$COMMAND" != after-merge ]; then
   dependency_target "$BASE" "$BRANCH" "$COMMAND" || refuse "verify the predecessor PR"
   BASE="$PR_TARGET"
   if [ -z "$TO" ] && [ "$COMMAND" != work ] && [ -z "$OFFLINE" ]; then
+    BASE=$(member_target "$TASK_ID" "$BASE") ||
+      refuse "the stack changed; verify its members again"
     if OPEN="$(pull_request_of "$REPOSITORY" "$BRANCH" "$BASE")"; then
       PR_URL="$(printf '%s' "$OPEN" | jq -r '.url // ""')"
       PR_NUMBER="$(printf '%s' "$OPEN" | jq -r '.number // ""')"
@@ -470,7 +472,11 @@ post_statuses() {
   # of its platforms is read by the status of the whole run. A change that reached none of
   # E2E_PATHS ran no test, and holds nothing.
   if [ -n "$checked" ] && [ -f "$(run_e2e_record "$checked")" ]; then
-    reason="$(why_not run_e2e_checked_now "$checked")"
+    if jq -e '.status == "shared"' "$(run_e2e_record "$checked")" >/dev/null 2>&1; then
+      reason="$(why_not run_e2e_passed "$checked" "$fingerprint")"
+    else
+      reason="$(why_not run_e2e_checked_now "$checked")"
+    fi
     if [ -z "$reason" ] && jq -e --arg paths "$(read_conf "$CONFIG" E2E_PATHS "")" \
         '(.status == "unreached" or .kept != null) and (.paths // "") != $paths' \
         "$(run_e2e_record "$checked")" \
@@ -487,7 +493,10 @@ post_statuses() {
     for platform in $(platforms); do
       result="$(jq -r --arg platform "$platform" --arg stale "$reason" '
         .results[$platform] as $tests | (.kept != null) as $kept
-        | if .status == "unreached" then
+        | if .status == "shared" then
+            (if $stale == "" then "success\tpassed on complete stack #\(.shared_build.stack)"
+             else "failure\t" + $stale end)
+          elif .status == "unreached" then
             (if $stale == "" then "success\tnot run: the change does not reach the app"
              else "failure\tnot run — " + $stale end)
           elif .chosen == true and .status == "pass" and $tests == null then
