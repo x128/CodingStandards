@@ -62,6 +62,10 @@ if [ -f "$PROJECT_ROOT/standards/clean-code.md" ] && \
 fi
 
 cd "$PROJECT_ROOT" || exit 1
+if [[ "$PWD" == */review-copy-*/work ]]; then
+  REVIEW_OUTPUTS="$(python3 -B "$LIB_DIR/copies.py" scratch)" || exit 1
+  if [ -n "$REVIEW_OUTPUTS" ]; then export REVIEW_OUTPUTS; else unset REVIEW_OUTPUTS; fi
+fi
 
 # Whether the project's copy of the standards is behind their origin, so that the loop learns it
 # is time for the update (/next, "What goes to the user"; update.sh). Only where
@@ -89,6 +93,11 @@ say_whether_standards_behind() {
   } >&2
 }
 [ "$SCRIPT" != autotests.sh ] || say_whether_standards_behind
+
+if uses_claude_delivery && [ "$(landing_level .review/land.conf)" = merge ]; then
+  python3 "$LIB_DIR/permissions.py" >&2 ||
+    echo "Incomplete Claude delivery update. Reapply it with device.sh allowed and direct shutdown denied." >&2
+fi
 
 REVIEW_DIR=".review"
 
@@ -438,6 +447,11 @@ case "$MIN_FREE_GB" in
     exit 1 ;;
 esac
 FREE_GB=$(( $(df -Pk . | awk 'NR == 2 { print $4 }') / 1048576 ))
+if [ "$FREE_GB" -lt "$MIN_FREE_GB" ] && [ "$DRY_RUN" = false ]; then
+  python3 -B "$LIB_DIR/copies.py" "$(device_lock_dir "$REVIEW_DIR/land.conf")" retry >&2 ||
+    echo "Cleanup incomplete, checking free space again" >&2
+  FREE_GB=$(( $(df -Pk . | awk 'NR == 2 { print $4 }') / 1048576 ))
+fi
 if [ "$FREE_GB" -lt "$MIN_FREE_GB" ]; then
   echo "DISK LOW — $FREE_GB GB free, $MIN_FREE_GB needed (MIN_FREE_GB); nothing ran." >&2
   MISSING_GB=$((MIN_FREE_GB - FREE_GB))
@@ -652,10 +666,19 @@ start_run() {
           stop: (if $past_limit then $stop else null end),
           because: ($because | or_null), cases: $cases} + $more' \
     >"$RUN_DIR/meta.json" || exit 1
-  # While the run goes on, which process it is, of which copy: stop.sh ends that one alone.
+  # Bind the running process to the same checkout and session as its devices.
+  local run_owner
+  # A missing identity must not block device-free work. stop.sh cannot claim this run.
+  run_owner="$(manual_owner)" || run_owner=null
   jq -n --argjson pid "$$" --arg started "$(process_started "$$")" \
     --arg root "$(git rev-parse --show-toplevel)" \
-    '{pid: $pid, pid_started: $started, root: $root}' >"$RUN_DIR/running.json" || exit 1
+    --argjson owner "$run_owner" '{pid: $pid, pid_started: $started, root: $root, owner: $owner}' \
+    >"$RUN_DIR/running.json" || exit 1
+  if [ -f ../retiring ] && [[ "$PWD" == */review-copy-*/work ]]; then
+    rm -f "$RUN_DIR/running.json"
+    echo "This copy is retiring. Use another worktree." >&2
+    exit 1
+  fi
   # A run that is stopped ends by its own way out, as stopped: its end is recorded so.
   trap 'exit 143' TERM
 }

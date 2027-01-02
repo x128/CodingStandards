@@ -73,6 +73,10 @@
     },
     "tools/whole-way.py": {
       "templates/review/lib/standstill.sh": "Excluded from stop checks. The independent shell source probe still reads its text."
+    },
+    "templates/review/lib/simulators.py": {
+      "tools/release.sh": "The literal release is a simulator operation, never a release script invocation.",
+      "templates/review/lib/stop.sh": "Only a comment describes the separate cleanup command."
     }
   },
   "library_reads": {
@@ -83,17 +87,17 @@
     "standstill.sh": [],
     "predecessor.py": []
   },
-  "readers": "0162625a11f5a2cd215fc95540b2d9f56eb998766ba50b2ba9bf1653922835d0",
+  "readers": "d3fd4d2b203ab5e4ec0380c63846245e3d511beba18195869a05af8619243904",
   "fixed_paths": {
     "tools/test_issue_recovery.py": "8c5e0f899e324b2d5601011e3f6bcb374239150523e038c2bd6ef4d3e90ee3dc",
-    "tools/test_command_inputs.py": "c6c52c739826e904f2b79849db23984ee0476b905e823f0e48b385ba9bd4f332",
-    "templates/review/lib/task-run.sh": "11a842c74ebce37c97724e6850327dfc63bf2e603e32e4dff95c1aad06b6a3b5",
+    "tools/test_command_inputs.py": "c4ea5ac3be5d20bb67710bcdd4d9cc4f6bcfa35b93160b0b9791cf9546a519bf",
+    "templates/review/lib/task-run.sh": "f1834456860c790be4758bfda1b2da99c5282c86b37cd546ada93791054367fe",
     "templates/review/lib/as-asked.py": "e86d72e1992ae6d03af428d833c5ffbfad72e1fa63ef01c396a0bc53545e3495",
     "templates/review/lib/codex_eval.py": "9d0528f2496ae8ddaf4f8093c87ce2cfdb042c246b8d18bf60201833603ab896",
-    "templates/review/lib/common.sh": "5c04b93fb280de9b587ce265b6c4f4b17ba74b832a4cd5098336251ece98933c",
-    "templates/review/lib/device.sh": "198ca470000cc49379dc562766635c4bad4e2efede92cba1ea1028b1b287d055",
+    "templates/review/lib/common.sh": "fc83c3966e81acddd9b11edea9edf3cd4261e5e0b04eedfb431dad252ff38437",
+    "templates/review/lib/device.sh": "e528a0b72a9dab9ca0bb9d9c8edf81d9a4eba5c9fd3458cea4de81dc99d2aec7",
     "templates/review/lib/overfit.py": "0c65e7dcfbd0c7b61bc1bb323cc163721218a0cb0c013e46af99301e3e840630",
-    "templates/review/lib/permissions.py": "af87d415ef4ee6f3986c593d042d53d919e58de528289fc45fbc767186a27cb6",
+    "templates/review/lib/permissions.py": "db064f3051c089e3614fdd2adf09e89ed7c542d9a61da6320860bec3772b2004",
     "templates/review/lib/predecessor.py": "e6ecb48adba336c61f215d363b602d1a7bdbf900d4b34d142c33d3b796360081",
     "templates/review/lib/providers.py": "ca4e4e1a75fb4f659396a1eeb03ca08cbae12c90b7238b9792f9231a80e81270",
     "templates/review/lib/ready_tasks.py": "6c36b74f67da47b9cfd8395094d9ffd1b5e62dd92368eada768a13b2b94c2b7d",
@@ -109,7 +113,7 @@
     "tools/integration_gate.py": "59ffbe048b83bbb38e7125524fcde67946ca5add85658bba3f1fa3de5ac307f1",
     "tools/mdwrap.py": "cdb2713f587b85ab19a0a0023e13224abe8545d44a5d9bbb84e63cd13d20a3b0",
     "tools/observe_checks.py": "18720c54f1137d6852dcfc6d9aa9982ddc8b88a7c59b10bf462a6971ab9d8330",
-    "tools/preflight.py": "143f6cad8cb96fbd8433aee5c60e781d935e19cf0cc3324143034530f40b4804",
+    "tools/preflight.py": "93a32a49c5670305afec00cde8f283c79cd3832598e0577c53638475f0de2f0b",
     "tools/requirements-page.py": "548680c43048dc90775ba3a7c8494bca1e2ef534a5bf89a80e640306dc5315ad",
     "tools/selftest_context.py": "0a85911149ab0f6f809ae7bc28700fd82db1bf1290df5cf9c2e68c351de80e24",
     "tools/stack.py": "77816dcb6bb0e229ed6f43ed06297fe00d4f2fde95df9aec3885f4462145a55c",
@@ -120,7 +124,7 @@
     "tools/test_extent.py": "04f1efc410ca52bf2e0d9a0f3c8fa466ba9749def74e2343eac772ef468aa11a",
     "tools/test_fault_progress.py": "85f03d9b4551f4153cc2c87696357f1ae17f9213b744ce98c55e4e2f8e232301",
     "tools/test_history.py": "f0572f7e81437b98c8f7faab2c68ab49df9837c2fef69c3b6299c5fba2621428",
-    "tools/test_integration_gate.py": "e4acb71d89cdfc17a4036b2cf04dcd11cb0daec5a3411abe8e051d4a51fbaa61",
+    "tools/test_integration_gate.py": "39468248f3eca538213a67dd169bad4e72e2473aefec0918f733b688039a6af7",
     "tools/test_observe_scope.py": "83ccae598915634d009667ed885b23c31630051763e4972a6285e788cebf4820",
     "tools/test_predecessor.py": "b280b5fce05712eafb208cab973707f198888edac900304f745934f870991dc4",
     "tools/test_ready_tasks.py": "d83f4254d7e970d87a2b125d4a727426080e7133d02b04b2094424cef0c59b1e",
@@ -132,25 +136,29 @@
     "tools/test_worker_turns.py": "2f42123596f003d6ed75d3c665572efbfb1555099d8b634478f247c2eea1ce08",
     "tools/whole-way.py": "39e188544e1fda3f8fe67088a325b82758e8647bdeeb737ff91ddb8abf60ae4d",
     "templates/review/lib/autotests.sh": "9e19a0ac2830da5df60cdf449ee9cd4e147d07eed94a6ce174f8b241cbcebb54",
-    "templates/review/lib/batch_decisions.py": "f1c91ee7a0d4f6e34009f131ceaf87685ff8143715b355ce2a1f0380bd60aaba"
+    "templates/review/lib/batch_decisions.py": "f1c91ee7a0d4f6e34009f131ceaf87685ff8143715b355ce2a1f0380bd60aaba",
+    "tools/test_simulator_ownership.py": "c7cfd2a8a654a5fe3e3c07c9a1df27209b581f1e6ddcc83d93d30f2225a44f14",
+    "templates/review/lib/simulators.py": "b5b1e9048f992601002b864204e3f0c514ffd9a593d57fc0d27d48ec9bbe1d61",
+    "templates/review/lib/simulator_cache.py": "6a0160734da15e2031489bf0f3acc994478d3e513fb8f1b5776ef8caa1db13bc",
+    "templates/review/lib/copies.py": "1dc2179b8330df8b6f85ac61d342b34a28ed8da9c52e4c89d6bcf23b1f2c7b97"
   },
-  "independent_data": "0162625a11f5a2cd215fc95540b2d9f56eb998766ba50b2ba9bf1653922835d0",
+  "independent_data": "d3fd4d2b203ab5e4ec0380c63846245e3d511beba18195869a05af8619243904",
   "shell_readers": {
     "tools/acts.sh": "4955baf79c0cf9b1aa0e00dbb916174809763afde1a907f9b21af8f61baa28bc",
     "tools/promised.sh": "d31ddda4a9e3e238f8b877474ccd2bb4ef32d3087a5d6753dae562b7e65c338e",
     "tools/release.sh": "3b266e0c915fae0eac71a3d40f1be2e16d5758c1602c7b6cbbba18d248525b1a",
     "tools/scripts-key.sh": "340981c83c153a3555686dc03f89719b4bf2a18b1840fcbdeede20d3f5a1d17e",
-    "templates/review/lib/batch.sh": "216d3a530558e2a34178d6370cff64b4f3783fd4561dc17230f599145381773e",
-    "templates/review/lib/e2e-gate.sh": "ad4c0d4e75b48df8a843341c6bf97fc0752696b1e9556fd571d9841f32741b0a",
+    "templates/review/lib/batch.sh": "4386f9fa13ecd1ac4fe318f0d7475863f1304a5f99d30c74f0b924e4c06f097c",
+    "templates/review/lib/e2e-gate.sh": "de0cc82f14fc28a91c3cea50bdaa72c887d07244d35b4621e75703e33ab6a548",
     "templates/review/lib/export-version.sh": "cc73075b556fcb3ead3a6b4e911d328707d6063c12ee97d04667d4b4002512e0",
     "templates/review/lib/land.sh": "2ba2b7ba71927398d1be3987ed480ab8d4fc879e680ac8eda9ae2d62a48a9f59",
     "templates/review/lib/number.sh": "5010bb93168621e80fd64bbb52a12a2f2db6b00783cf22eb5a1a1f6ee523976c",
     "templates/review/lib/pr-post.sh": "84c04b96de8763118041c7bd4781fee5e8bf034bd5ad543cec1bafee808c57cb",
-    "templates/review/lib/publish.sh": "fd282909175d0e6465f0315dc060750169c2fc32078ba5930289ad067d63e0d8",
+    "templates/review/lib/publish.sh": "cc7e12b1bcd83ddc76bee738bea846f2290c50d2c52a53574cbc662678e3f25b",
     "templates/review/lib/review.sh": "9c0245b4251b75018d50ef1ef7280f11ba953f3ba4adcc26df995627f4ed0d69",
     "templates/review/lib/standards-issue.sh": "3c06b273e981463cd8efa08fdad79c7063d1077f6d4fb9b8ce7f94a649d6ad47",
-    "templates/review/lib/stop.sh": "a7aac93766ba69eb5712693c245c0b2874e4db1d250678ce5538413890a3bc35",
-    "templates/review/lib/task-run.sh": "11a842c74ebce37c97724e6850327dfc63bf2e603e32e4dff95c1aad06b6a3b5",
+    "templates/review/lib/stop.sh": "1652d2471dd2e608956836b6787cdba9e8ef7ebb4ff042140a84382e99118f4e",
+    "templates/review/lib/task-run.sh": "f1834456860c790be4758bfda1b2da99c5282c86b37cd546ada93791054367fe",
     "templates/review/lib/times.sh": "84934c4dae3b118b5739c31e787a7bc83c539e87c6740321581ef8818acece3e",
     "templates/review/lib/update.sh": "007e6896eb435bae3c8d26090e666d5de09f37169d89b35bdbf8b922c17e10d0",
     "tools/test-transfer-current.sh": "594df35a03528fe8c8bf6549641d9de40da9a7035da3770967f523e5f185c7fa",
@@ -161,13 +169,13 @@
   },
   "workflow_scenarios": {
     "templates/review/lib/batch.sh": {
-      "callers": "edfedfa615ef566c65378d4ba37c7d969924a87e0aee9853816cdecf89cb433e",
+      "callers": "518f06f12473fc97d47f2bf6e65fc9270f34a0bcb1f5dae117bbf87812f2e752",
       "ways": [
         "stops: joint failures"
       ]
     }
   },
   "launch_reviews": {
-    "templates/review/lib/batch.sh": "304f95913c41c769db8f5d1cabf797ef371fa0344142fd7ca6b877b25bd58ad7"
+    "templates/review/lib/batch.sh": "3e54ad3c8626c31edfd9d8a9f7360a511ad25f4ceb17b682dfdf5c161a6311a1"
   }
 }

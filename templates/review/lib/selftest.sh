@@ -605,6 +605,9 @@ done
 read -r reviewer_pid <"$WORK/reviewer.pid" && kill -0 "$reviewer_pid" 2>/dev/null ||
   fail_setup "the test reviewer exited before stop.sh"
 stopped_run="$(newest_run)"
+CODEX_THREAD_ID="${CODEX_THREAD_ID:-}-peer" "$LIB_DIR/stop.sh" >"$WORK/peer.log" 2>&1
+check "stop leaves a concurrent review to its own session" 0 "different or unknown owner" $? "$WORK/peer.log"
+holds "the other review is still running" kill -0 "$reviewer_pid"
 sleep 300 &
 other_pid=$!
 sleep 300 &
@@ -653,6 +656,9 @@ check "stop.sh --started records a process a check of this copy started" 0 \
 "$LIB_DIR/stop.sh" --started 99999999 >"$WORK/stop.log" 2>&1
 check "a process that is not there is not recorded" 1 "STOP — no process 99999999 goes on" $? \
   "$WORK/stop.log"
+CODEX_THREAD_ID="${CODEX_THREAD_ID:-}-peer" "$LIB_DIR/stop.sh" >"$WORK/peer.log" 2>&1
+holds "a second session cannot end the first session's process" kill -0 "$recorder_pid"
+holds "the first session keeps its record" test -s ".review/runs/started-$recorder_pid/running.json"
 stop "stop.sh ends the process that was recorded" 0 \
   "── stopped .review/runs/started-$recorder_pid: process $recorder_pid"
 wait "$recorder_pid" 2>/dev/null
@@ -1771,6 +1777,8 @@ cp "$WORK/test-cases.md" qa/test-cases.md
 rm -f TASK_TRACKER.md "$WORK/reviewer-ran"
 
 # part: devices
+# The test driver invokes the same session through different parent processes.
+export CODEX_SESSION_ID=selftest-owner
 git checkout -q -b feature || fail_setup "feature branch"
 # The hold on a platform. One run of the end-to-end tests uses android or ios at a time, in
 # every copy of every project on the machine: e2e-gate.sh holds the platform with a folder in
@@ -1785,6 +1793,28 @@ git checkout -q -b feature || fail_setup "feature branch"
 printf '{"id": "T-102", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
 '"exit_criteria": []}' >.review/T-102.json
 holds="$DEVICE_LOCK_DIR"
+(
+  . "$LIB_DIR/common.sh"
+  HOLD_PLACE="$WORK/renewal"
+  lock="$HOLD_PLACE/android.lock"
+  mkdir -p "$lock"
+  fixture() {
+    jq -n --argjson until "$1" --argjson pid "$2" --arg started "$(process_started "$$")" \
+      '{kind:"run",pid:$pid,pid_started:$started,until:$until,inherited:{pid:2}}' >"$lock/holder"
+  }
+  fixture 1 "$$"
+  cp "$lock/holder" "$lock/old"
+  if hold_renew android 60;then echo FAIL renewed-expired;exit 1;fi
+  cmp "$lock/old" "$lock/holder" || exit 1
+  fixture "$(($(date +%s)+20))" "$$"
+  hold_renew android 120 || exit 1
+  jq -e '.until > now+80 and .inherited.pid==2' "$lock/holder" || exit 1
+  old=$(hold_holder "$lock")
+  fixture "$(($(date +%s)+10))" 1
+  cp "$lock/holder" "$lock/new"
+  if hold_renew android 120 || hold_extend "$lock" 120 "$old";then exit 1;fi
+  cmp "$lock/holder" "$lock/new" || exit 1
+) || fail_setup "renew only the live gate, never its expired or replaced lease"
 copy="$WORK/copy"
 git clone -q "$repository" "$copy" || fail_setup "the second copy"
 cp .review/gates.sh .review/review-policy.md .review/land.conf .review/T-102.json \
@@ -1889,10 +1919,19 @@ says "and running it again later is the loop's" \
 e2e_repeat "a wait for a busy platform is no try with a device that was not there" 75 \
   "── the checks of this work are green" .review/T-102.json
 hold_by_another -5 "$holder_pid"
+# Some clients deny ps. Losing the start time does not mean losing the process.
+expired_without_ps() (
+  . "$LIB_DIR/common.sh" || exit 2
+  ps() { return 126; }
+  hold_ran_out "$holds/android.lock" "$(hold_holder "$holds/android.lock")"
+)
+expired_without_ps
+holds "an unreadable live process keeps its platform" test "$?" -eq 1
 e2e_repeat "a run whose hold ran out while it still lives keeps the platform" 75 \
   "android: busy — held by .review/runs/elsewhere of /elsewhere/project" .review/T-102.json
 kill "$holder_pid" 2>/dev/null
 wait "$holder_pid" 2>/dev/null
+holds "a dead process releases its platform even without ps" expired_without_ps
 e2e_repeat "a hold that ran out is taken over" 0 "── android: the hold of .review/runs/elsewhere "\
 "of /elsewhere/project ran out — taking over" .review/T-102.json
 says "and the repeat it let through ran the tests" "only its end-to-end tests run again" \
@@ -1958,13 +1997,13 @@ exec "%s" "$@"
 rm -f "$WORK/reviewer-ran" "$WORK/recording"
 : >"$WORK/stamps"
 JQ_GROUP="" PATH="$WORK/group-jq:$PATH" HOLD_LEASE=3 HOLD_RENEW=1 E2E_SLEEP=30 \
-  E2E_STAMPS="$WORK/stamps" held_start "$repository" "$WORK/first.log" --again
+  E2E_STAMPS="$WORK/stamps" gate_start "$repository" "$WORK/first.log"
 first_pid="$held_pid"
 arrives "$WORK/recording" || fail_setup "the run to be killed did not record its group"
 gate_pid="$(jq -r '.pid' "$holds/android.lock/holder" 2>/dev/null)"
 case "$gate_pid" in ''|*[!0-9]*) gate_pid="" ;; esac
 [ -z "$gate_pid" ] || kill -9 "$gate_pid"
-HOLD_LEASE=3 HOLD_RENEW=1 E2E_STAMPS="$WORK/stamps" held_review "$copy" "$WORK/second.log" --again
+HOLD_LEASE=3 HOLD_RENEW=1 E2E_STAMPS="$WORK/stamps" gate_wait "$copy" "$WORK/second.log"
 check "a gate killed while it records the group of its harness gives the platform back" 0 \
   "ran out — taking over" $? "$WORK/second.log"
 sleep 1
@@ -1984,7 +2023,7 @@ wait "$first_pid" 2>/dev/null
 rm -f "$WORK/reviewer-ran"
 : >"$WORK/stamps"
 JQ_GROUP=5 PATH="$WORK/group-jq:$PATH" E2E_STAMPS="$WORK/stamps" \
-  held_review "$repository" "$WORK/run.log" --again
+  gate_wait "$repository" "$WORK/run.log"
 check "a harness whose group cannot be recorded with the hold is not started" 75 \
   "android: the hold cannot be made at $holds/android.lock" $? "$WORK/run.log"
 if [ ! -s "$WORK/stamps" ] && [ ! -e "$holds/android.lock" ]; then
@@ -2207,6 +2246,89 @@ for tool in adb xcrun; do
   printf '#!/bin/sh\necho "%s $*" >>"$DEVICE_LOG"\n' "$tool" >"$WORK/device-bin/$tool" \
     && chmod +x "$WORK/device-bin/$tool" || fail_setup "a stand-in $tool"
 done
+cat >>"$WORK/device-bin/adb" <<'STUB'
+case "$*" in
+  devices) printf 'List of devices attached\nemulator-5554\tdevice\n' ;;
+  *emulator-5564*getprop*) echo foreign ;;
+  *getprop*) cat "$DEVICE_LOG.$2" ;;
+  *wait-for-device) for i in 1 2 3 4 5; do [ ! -s "$DEVICE_LOG.$2" ] || break; sleep 1; done ;;
+  *boot_id) echo 00000000-0000-0000-0000-000000000001 ;;
+esac
+STUB
+cat >"$WORK/device-bin/emulator" <<'STUB'
+#!/bin/sh
+echo "${6#qemu.review=}" >"$DEVICE_LOG.emulator-$4"
+exec sleep 60
+STUB
+chmod +x "$WORK/device-bin/emulator"
+cat >>"$WORK/device-bin/xcrun" <<'STUB'
+case "$2" in
+  boot) echo "$SIMCTL_CHILD_REVIEW_BOOT_ID" >"$DEVICE_LOG.tag-$3" ;;
+  getenv) cat "$DEVICE_LOG.tag-$3" 2>/dev/null || :; exit 0 ;;
+esac
+if [ "${DEVICE_LOCK_DIR##*/}" = leases ]; then
+  db="$DEVICE_LOCK_DIR/devices"
+  case "$2" in
+    list)
+      if [ -f "$DEVICE_LOCK_DIR/switch" ]; then
+        mv "$DEVICE_LOCK_DIR/switch" "$DEVICE_LOCK_DIR/project/.git" || exit 1
+      fi
+      jq '{devices:{"com.apple.CoreSimulator.SimRuntime.iOS-18-0":.}}' "$db" ;;
+    create)
+      if [ -f "$DEVICE_LOCK_DIR/cancel" ]; then
+        mv "$DEVICE_LOCK_DIR"/ios.waiting.* "$DEVICE_LOCK_DIR/cancelled" || exit 1
+      fi
+      id="00000000-0000-0000-0000-00000000000$(jq length "$db")"
+      jq --arg id "$id" --arg name "$3" --arg model "$4" '. + [{udid:$id,name:$name,
+        deviceTypeIdentifier:$model,state:"Shutdown",lastBootedAt:"fixture",isAvailable:true}]' "$db" >"$db.new" &&
+        mv "$db.new" "$db" && echo "$id" ;;
+    boot|shutdown)
+      state=Booted
+      if [ "$2" = shutdown ]; then
+        [ ! -e "$DEVICE_LOCK_DIR/busy" ] || exit 1
+        state=Shutdown
+      fi
+      jq --arg id "$3" --arg state "$state" '(.[]|select(.udid==$id).state)=$state' "$db" \
+        >"$db.new" && mv "$db.new" "$db" ;;
+    *) exit 1 ;;
+  esac
+  exit $?
+fi
+if [ "$*" = "simctl list devices -j" ]; then
+  if [ "${DEVICE_LOCK_DIR##*/}" = pressure ]; then
+    echo '{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-18-0":[{"udid":"outside","state":"Booted","isAvailable":true}]}}'
+    exit 0
+  fi
+  state=Shutdown
+  [ ! -e "$DEVICE_LOG.booted" ] || state=Booted
+  jq -n --arg state "$state" --arg first "$(cat "$DEVICE_LOG.created" 2>/dev/null || :)" \
+    --arg second "$(cat "$DEVICE_LOG.second" 2>/dev/null || :)" \
+    '{devices:{ios:([range(3)|{udid:("00000000-0000-0000-0000-00000000000"+tostring),isAvailable:true,
+    lastBootedAt:"fixture",state:(if .==0 then $state else "Booted" end)}] +
+    [[$first,$second]|to_entries[]|select(.value!="")|
+      {udid:("00000000-0000-0000-0000-00000000000"+((.key+3)|tostring)),isAvailable:true,
+       name:.value,deviceTypeIdentifier:"phone",state:"Shutdown"}])}}'
+elif [ "$2" = create ]; then
+  if [ -f "$DEVICE_LOG.created" ]; then
+    echo "$3" >"$DEVICE_LOG.second"
+    echo 00000000-0000-0000-0000-000000000004
+  else
+    echo "$3" >"$DEVICE_LOG.created"
+    echo 00000000-0000-0000-0000-000000000003
+  fi
+elif [ "$2" = delete ]; then
+  [ ! -f "$DEVICE_LOG.fail-delete" ] || exit 1
+  case "$3" in
+    *003) rm -f "$DEVICE_LOG.created" ;;
+    *004) rm -f "$DEVICE_LOG.second" ;;
+    *) exit 1 ;;
+  esac
+elif [ "$2" = boot ]; then
+  touch "$DEVICE_LOG.booted"
+elif [ "$2" = shutdown ]; then
+  rm -f "$DEVICE_LOG.booted"
+fi
+STUB
 : >"$WORK/device.log"
 device() {
   local copy="$1" log="$2"
@@ -2214,6 +2336,206 @@ device() {
   (cd "$copy" && DEVICE_LOG="$WORK/device.log" PATH="$WORK/device-bin:$PATH" \
     exec "$LIB_DIR/device.sh" "$@") >"$log" 2>&1
 }
+# A simulator started outside the registry takes a slot without becoming ours.
+printf 'LANDING=off\nE2E_WAIT=0\n' >.review/land.conf
+# A missing process identity is not a request for the owner to change the lock directory.
+mkdir "$WORK/no-ps" && printf '#!/bin/sh\nexit 126\n' >"$WORK/no-ps/ps" &&
+  chmod +x "$WORK/no-ps/ps" || fail_setup "unavailable process inspection"
+for request in manual targeted gate; do
+  log="$WORK/no-ps/$request.log"
+  (
+    unset CODEX_SESSION_ID CODEX_THREAD_ID CLAUDE_CODE_SESSION_ID
+    export PATH="$WORK/no-ps:$PATH" DEVICE_LOCK_DIR="$WORK/no-ps/holds"
+    case "$request" in
+      manual) device "$repository" "$log" take android ;;
+      targeted) device "$repository" "$log" take ios --simulator model runtime ;;
+      gate) gate_wait "$repository" "$log" ;;
+    esac
+  )
+  check "$request reports missing process identity" 75 "process start time" "$?" "$log"
+  says "$request leaves retry with the loop" "The loop goes on" "$log"
+  never_says "$request needs no owner edit" "For the user" "$log"
+done
+(
+  . "$LIB_DIR/common.sh"
+  HOLD_PLACE="$WORK/intermittent"
+  ticket="$HOLD_PLACE/android.run-waiting.$$"
+  identity=$(python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" request-id) || exit 1
+  ps() { echo known; }
+  ios_ticket "$ticket" false "$identity" || exit 1
+  ps() { return 126; }
+  hold_take android test run 60 0 "$ticket" || exit 1
+  jq -e '.pid_started=="known"' "$HOLD_PLACE/android.lock/holder" || exit 1
+  if holder_is_mine "{\"pid\":$$,\"pid_started\":\"\"}"; then exit 1; fi
+  if hold_renew android 120; then exit 1; fi
+  ps() { echo replacement; }
+  if hold_renew android 120; then exit 1; fi
+  ps() { echo known; }
+  hold_renew android 120 || exit 1
+  ps() { return 126; }
+  hold_release android
+)
+holds "only a verified gate renews and its owner can release after losing ps" test "$?" -eq 0
+DEVICE_LOCK_DIR="$WORK/pressure" REVIEW_IOS_SLOTS=1 device "$repository" "$WORK/pressure.log" \
+  take ios --simulator com.apple.CoreSimulator.SimDeviceType.iPhone-16 \
+  com.apple.CoreSimulator.SimRuntime.iOS-18-0
+check "a full host leaves the simulator request waiting" 75 "busy" $? "$WORK/pressure.log"
+holds "external devices are only listed" test "$(cat "$WORK/device.log")" = "xcrun simctl list devices -j"
+# Two copies share a host. A failed shutdown keeps the lease until the watcher retries.
+leases="$WORK/leases"
+mkdir -m 700 "$leases" && echo '[]' >"$leases/devices" || fail_setup "simulator inventory"
+leased() {
+  DEVICE_LOCK_DIR="$leases" REVIEW_IOS_SLOTS=2 device "$@"
+}
+take_simulator() {
+  leased "$1" "$leases/take" take ios --simulator com.apple.CoreSimulator.SimDeviceType.iPhone-16 \
+    com.apple.CoreSimulator.SimRuntime.iOS-18-0 --minutes "$2"
+}
+# Replace a disposable checkout during discovery. Its old request cannot start a device.
+(
+  leases="$WORK/replaced/leases"
+  mkdir -p "$leases" && chmod 700 "$leases" && echo '[]' >"$leases/devices" &&
+    git init -q --separate-git-dir="$leases/first" "$leases/project" &&
+    git init -q --separate-git-dir="$leases/second" "$leases/other" &&
+    cp "$leases/other/.git" "$leases/switch" && mkdir "$leases/project/.review" &&
+    cp .review/land.conf "$leases/project/.review/" || exit 1
+  take_simulator "$leases/project" 5
+  [ "$?" -eq 143 ] && [ ! -f "$leases/switch" ] &&
+    [ ! -d "$leases/ios.lock" ] && [ "$(cat "$leases/devices")" = '[]' ]
+)
+holds "a replaced checkout cannot create or take a simulator" test "$?" -eq 0
+# Cancel inside the fake create, after admission but before boot, without racing a timer.
+: >"$leases/cancel"
+take_simulator "$repository" 5
+holds "the cancelled request stops" test "$?" -eq 143
+holds "the cancellation ran during creation" test -f "$leases/cancelled"
+holds "the cancelled request leaves no platform hold" test ! -d "$leases/ios.lock"
+holds "the cancelled device stays off" jq -e 'length==1 and .[0].state=="Shutdown"' "$leases/devices"
+rm -f "$leases/cancel"
+holds "the first copy takes a simulator" take_simulator "$repository" 5
+holds "the next request reuses the cancelled creation" test \
+  "$(grep -c 'simctl create' "$WORK/device.log")" = 1
+cp "$copy/.review/land.conf" "$leases/saved" && cp .review/land.conf "$copy/.review/land.conf" ||
+  fail_setup "no wait for the second lease"
+holds "the second copy takes another without waiting for release" take_simulator "$copy" 5
+mv "$leases/saved" "$copy/.review/land.conf" || fail_setup "restore the second copy"
+holds "both simulators are running" jq -e 'length==2 and all(.state=="Booted")' "$leases/devices"
+own="$(jq -r '.[0].udid' "$leases/devices")"
+other="$(jq -r '.[1].udid' "$leases/devices")"
+attachment() {
+  printf '{"tool_input":{"action":"%s","device":"%s"}}\n' "$1" "$2" |
+    DEVICE_LOCK_DIR="${3:-$leases}" device "$repository" "$WORK/attach.log" check-attach
+}
+holds "interactive work keeps its leased device" attachment attach "$own"
+holds "inspection needs no new attachment" attachment inspect "$other"
+for target in "$other" missing; do
+  attachment attach "$target"
+  check "route $target attachment to local tests" 2 "XCUITest" $? "$WORK/attach.log"
+done
+# Snapshot the gap between a test exiting and the watcher releasing its device.
+ended="$WORK/ended/leases"
+mkdir -p "$ended/ios.lock" && cp "$leases/ios.lock/holder" "$ended/ios.lock/" &&
+  cp "$leases/devices" "$ended/" &&
+  jq --arg id "$own" '.[$id].run="ios.run.ended"' "$leases/simulators.json" >"$ended/simulators.json" ||
+  fail_setup "snapshot of ended test"
+touch "$ended/ios.run.ended"
+(leases="$ended"; export REVIEW_RUN_LEASE=ios.run.ended; take_simulator "$repository" 5 9>&-)
+holds "an ended test cannot take again" test "$?" -eq 143
+holds "refusal precedes cleanup" cmp "$leases/devices" "$ended/devices"
+DEVICE_LOCK_DIR="$ended" REVIEW_RUN_LEASE=ios.run.ended device "$repository" "$ended/off" off ios "$own"
+holds "an ended test cannot use an unlocked marker" test "$?" -ne 0
+REVIEW_RUN_LEASE=ios.run.ended python3 "$LIB_DIR/simulators.py" "$ended" release
+holds "an ended test cannot explicitly release the lease" test "$?" -ne 0
+(
+  marker=ios.run.ended
+  exec 9<"$ended/$marker"
+  python3 -c 'import fcntl, hashlib, os
+fcntl.flock(9, fcntl.LOCK_EX)
+os.lseek(9, 123, os.SEEK_SET)
+print(hashlib.sha256(b"123").hexdigest())' >"$ended/identity" || exit 1
+  jq --arg id "$own" --arg digest "$(cat "$ended/identity")" '.[$id].descriptor=$digest' \
+    "$ended/simulators.json" >"$ended/new" && mv "$ended/new" "$ended/simulators.json" || exit 1
+  export REVIEW_RUN_LEASE="$marker" DEVICE_LOCK_DIR="$ended"
+  device "$repository" "$ended/valid" booted ios ios "$own" || exit 1
+  if device "$repository" "$ended/reopened" off ios "$own" 9<"$ended/$marker"; then exit 1; fi
+  if device "$repository" "$ended/no-fd" off ios "$own" 9>&-; then exit 1; fi
+  exec 9>&-
+  exec 9<>"$ended/$marker"
+  python3 -c 'import fcntl; fcntl.flock(9,fcntl.LOCK_EX)' || exit 1
+  if device "$repository" "$ended/relocked" off ios "$own"; then exit 1; fi
+  python3 -c 'import os; os.lseek(9, 456, os.SEEK_SET)' || exit 1
+  if device "$repository" "$ended/foreign" release ios; then exit 1; fi
+  if device "$repository" "$ended/changed" off ios "$own"; then exit 1; fi
+  cmp "$leases/devices" "$ended/devices"
+) || fail_setup "only the gate inherits the locked marker"
+holds "the watcher alone owns cleanup" cmp "$leases/devices" "$ended/devices"
+jq --arg id "$own" '.[$id].until=1' "$leases/simulators.json" >"$ended/simulators.json"
+attachment attach "$own" "$ended"
+check "route expired attachment to local tests" 2 "XCUITest" $? "$WORK/attach.log"
+# Hold the watcher's lock to separate expiry cleanup from the requesting agent.
+(
+  exec 9>"$ended/watcher"
+  python3 -c 'import fcntl; fcntl.flock(9,fcntl.LOCK_EX)' || exit 1
+  leases="$ended"
+  take_simulator "$copy" 10 && cmp "$leases/devices" "$WORK/leases/devices"
+) || fail_setup "renewal must leave another checkout's expired simulator to its watcher"
+# Snapshot the lease and replace its platform gate without changing the boot.
+cp "$leases/simulators.json" "$ended/simulators.json"
+jq '.token="replacement"' "$leases/ios.lock/holder" >"$ended/ios.lock/holder"
+DEVICE_LOCK_DIR="$ended" device "$repository" "$ended/off" off ios "$own"
+holds "a replacement gate cannot stop an earlier launch" test "$?" -ne 0
+holds "the earlier launch is left untouched" cmp "$leases/devices" "$ended/devices"
+attachment attach "$own" "$ended"
+check "a new gate cannot claim a prior attachment" 2 "XCUITest" $? "$WORK/attach.log"
+(leases="$ended"; take_simulator "$repository" 5)
+holds "a replacement gate cannot renew an earlier lease at capacity" test "$?" -eq 75
+holds "replacement leaves both running devices alone" cmp "$leases/devices" "$ended/devices"
+leased "$repository" "$leases/off" booted ios ios "$other"
+holds "the other lease cannot be claimed" test "$?" -ne 0
+leased "$repository" "$leases/off" off ios "$other"
+holds "the other lease cannot be stopped" test "$?" -ne 0
+# A different launch can reuse the same UDID while the lease is still valid.
+jq '.[0].lastBootedAt="replacement"' "$leases/devices" >"$leases/restarted" &&
+  mv "$leases/devices" "$leases/original" && mv "$leases/restarted" "$leases/devices" ||
+  fail_setup "replace simulator launch"
+for action in booted off; do
+  leased "$repository" "$leases/$action" "$action" ios ios "$own"
+  check "$action rejects a different boot of the same simulator" 1 "simulator launch not verified" "$?" "$leases/$action"
+done
+holds "the replacement stays running" jq -e '.[0].state=="Booted"' "$leases/devices"
+mv "$leases/original" "$leases/devices" || fail_setup "restore simulator launch"
+CODEX_SESSION_ID=other take_simulator "$repository" 45
+holds "a second session cannot extend this copy's lease" test "$?" -eq 75
+CODEX_SESSION_ID=other leased "$repository" "$leases/off" off ios "$own"
+holds "a second session cannot stop this copy's simulator" test "$?" -eq 1
+CODEX_SESSION_ID=other leased "$repository" "$leases/release" release ios
+holds "a second session cannot release this copy's simulator" test "$?" -eq 1
+holds "the owner can stop its leased simulator" leased "$repository" "$leases/off" off ios "$own"
+holds "only that device stopped" jq -e 'map(.state)==["Shutdown","Booted"]' "$leases/devices"
+CODEX_SESSION_ID=other take_simulator "$repository" 5
+holds "a second session cannot restart it" test "$?" -eq 75
+holds "renewal restarts the same simulator" take_simulator "$repository" 5
+holds "both are running again" jq -e 'map(.state)==["Booted","Booted"]' "$leases/devices"
+holds "the first copy can renew at capacity" take_simulator "$repository" 15
+holds "a shorter renewal succeeds" take_simulator "$repository" 5
+holds "only its own lease grew" jq -e --arg owner "$repository" 'length==2 and
+  any(.owner==$owner and .until > now+360) and any(.owner!=$owner and .until < now+360)' "$leases/simulators.json"
+holds "the first copy releases its own simulator" leased "$repository" "$leases/release" release ios
+holds "the second simulator is still running" jq -e 'map(.state)==["Shutdown","Booted"]' "$leases/devices"
+: >"$leases/busy"
+leased "$copy" "$leases/release" release ios
+holds "a failed shutdown is reported" test "$?" -eq 1
+holds "the failed shutdown stays with its owner" jq -e --arg owner "$copy" \
+  'any(.owner==$owner and .error)' "$leases/simulators.json"
+rm -f "$leases/busy"
+for ((tick=0; tick<60; tick++)); do
+  [ -d "$leases/ios.lock" ] || break
+  sleep 1
+done
+holds "the watcher retries shutdown" jq -e 'all(.state=="Shutdown")' "$leases/devices"
+holds "the watcher returns the platform" test ! -d "$leases/ios.lock"
+: >"$WORK/device.log"
+# An interactive attachment is checked alongside its live lease above.
 held_until() { jq -r '.until' "$holds/$1.lock/holder" 2>/dev/null; }
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
 rm -f "$WORK/reviewer-ran"
@@ -2265,27 +2587,67 @@ check "its release lets the run go" 0 "── e2e: pass on android" $? "$WORK/ru
 holds "the contender saw the manual holder before release" test "$observed" = yes
 check "device.sh release gives the platform back" 0 "── android: given back" "$release_exit" \
   "$WORK/device-release.log"
+# As on macOS, the directory used to issue commands can alias its physical path.
+ln -s "$holds" "$WORK/lock-alias" || fail_setup "lock alias"
+export DEVICE_LOCK_DIR="$WORK/lock-alias"
 device "$repository" "$WORK/device-take.log" take ios android
 check "device.sh take holds several platforms" 0 "── ios: held for this copy" $? \
   "$WORK/device-take.log"
+mkdir "$holds/android.lock.taking" || fail_setup "simulate a launch in progress"
+device "$repository" "$WORK/release-busy.log" release android
+holds "release during launch is refused" test "$?" -ne 0
+holds "the launch retains the hold" test -s "$holds/android.lock/holder"
+rmdir "$holds/android.lock.taking" || fail_setup "finish the simulated launch"
 # A device is switched off only where this copy recorded that it booted it (device.sh booted):
 # one that another task or another copy booted, or that every task shares, is left as it is.
+device "$repository" "$WORK/device-booted.log" booted android android emulator-5554
+holds "an existing emulator cannot be claimed" test "$?" -ne 0
+device "$repository" "$WORK/device-booted.log" boot android Test 5554
+holds "a running port stays untouched" test "$?" -ne 0
+device "$repository" "$WORK/device-booted.log" boot android Test 5564
+holds "a competing emulator on the port is refused" test "$?" -ne 0
+device "$repository" "$WORK/device-booted.log" boot android Test 5558
 device "$repository" "$WORK/device-booted.log" booted android android emulator-5558
 check "device.sh booted records a device this copy booted" 0 \
   "── android: emulator-5558 is recorded as booted by this copy" $? "$WORK/device-booted.log"
-device "$repository" "$WORK/device-booted.log" booted android android emulator-5556
-device "$repository" "$WORK/device-booted.log" booted android android emulator-5562
-device "$repository" "$WORK/device-booted.log" booted ios ios UDID-1
-device "$copy" "$WORK/device-booted.log" booted android android emulator-5570
+for action in booted off; do
+  CODEX_SESSION_ID=other device "$repository" "$WORK/foreign.log" "$action" android android emulator-5558
+  holds "a second session cannot use $action on this platform hold" test "$?" -ne 0
+done
+CODEX_SESSION_ID=other device "$repository" "$WORK/foreign.log" release android
+holds "a second session cannot release this platform" test "$?" -ne 0
+holds "the first session still has its device" test -s "$WORK/device.log.emulator-5558"
+cp "$WORK/device.log.emulator-5558" "$WORK/first-tag"
+echo 00000000000000000000000000000000 >"$WORK/device.log.emulator-5558"
 device "$repository" "$WORK/device-off.log" off android android emulator-5558
+check "retire only the old launch on a changed tag" 0 "removed stale record, left replacement untouched" $? "$WORK/device-off.log"
+never_says "no kill on a replacement" "adb -s emulator-5558 emu kill" "$WORK/device.log"
+mv "$WORK/first-tag" "$WORK/device.log.emulator-5558"
+device "$repository" "$WORK/device-off.log" off android android emulator-5558
+check "the old tag cannot restore ownership" 1 "not a device this copy recorded" $? "$WORK/device-off.log"
+never_says "no kill after retirement" "adb -s emulator-5558 emu kill" "$WORK/device.log"
+device "$repository" "$WORK/device-booted.log" boot android Test 5566
+device "$repository" "$WORK/device-booted.log" boot android Test 5556
+device "$repository" "$WORK/device-booted.log" boot android Test 5562
+device "$repository" "$WORK/device-booted.log" booted ios ios 00000000-0000-0000-0000-000000000001
+holds "a running simulator cannot be claimed" test "$?" -ne 0
+device "$repository" "$WORK/device-booted.log" boot ios 00000000-0000-0000-0000-000000000000
+device "$copy" "$WORK/device-booted.log" booted android android emulator-5570
+holds "another checkout cannot claim without its own lease" test "$?" -ne 0
+jq -n --arg root "$copy" '{root:$root,devices:["emulator-5570"]}' >"$holds/android.booted.foreign"
+device "$repository" "$WORK/device-booted.log" boot android Test 5570
+holds "an existing record prevents a new launch" test "$?" -ne 0
+device "$repository" "$WORK/device-off.log" off android android emulator-5566
 check "device.sh off switches a device off while this copy holds its platform" 0 \
-  "── android: switched off emulator-5558" $? "$WORK/device-off.log"
-says "with adb" "adb -s emulator-5558 emu kill" "$WORK/device.log"
-device "$repository" "$WORK/device-off.log" off ios ios UDID-1
-check "and a simulator" 0 "── ios: switched off UDID-1" $? "$WORK/device-off.log"
-says "with simctl" "xcrun simctl shutdown UDID-1" "$WORK/device.log"
+  "── android: switched off emulator-5566" $? "$WORK/device-off.log"
+says "with adb" "adb -s emulator-5566 emu kill" "$WORK/device.log"
+device "$repository" "$WORK/device-off.log" off ios ios ""
+check "an empty simulator ID cannot select every device" 1 "needs one simulator UDID" $? "$WORK/device-off.log"
+device "$repository" "$WORK/device-off.log" off ios 00000000-0000-0000-0000-000000000000
+check "and a simulator" 0 "── ios: switched off 00000000-0000-0000-0000-000000000000" $? "$WORK/device-off.log"
+says "with simctl" "xcrun simctl shutdown 00000000-0000-0000-0000-000000000000" "$WORK/device.log"
 cp "$WORK/device.log" "$WORK/device.log.before"
-for foreign in emulator-5554 emulator-5570 emulator-5558; do
+for foreign in emulator-5554 emulator-5570 emulator-5558 emulator-5566; do
   device "$repository" "$WORK/device-off.log" off android android "$foreign"
   check "off refuses $foreign, which this copy did not record or has switched off" 1 \
     "android: $foreign is not a device this copy recorded as booted" $? "$WORK/device-off.log"
@@ -2306,24 +2668,32 @@ check "and once more there is nothing of this copy to switch off" 0 \
   "── android: this copy recorded no device as booted: nothing is switched off" $? \
   "$WORK/device-off.log"
 rm -f "$holds"/android.booted.* "$WORK/device.log.before"
-# A simulator is deleted only where this copy recorded that it created it (device.sh created).
-device "$repository" "$WORK/device-created.log" created ios UDID-MADE
-check "device.sh created records a simulator this copy created" 0 \
-  "── ios: UDID-MADE is recorded as created by this copy" $? "$WORK/device-created.log"
-device "$copy" "$WORK/device-created.log" created ios UDID-OTHER
+device "$repository" "$WORK/device-created.log" created ios all
+check "a group selector never names one simulator" 1 "unknown simulator" $? "$WORK/device-created.log"
+device "$repository" "$WORK/device-created.log" created ios 00000000-0000-0000-0000-000000000002
+holds "an existing simulator cannot be registered for deletion" test "$?" -ne 0
+device "$repository" "$WORK/device-created.log" create ios phone ios
+check "a new temporary simulator has a verified ID" 0 "00000000-0000-0000-0000-000000000003" $? "$WORK/device-created.log"
+device "$repository" "$WORK/device-created.log" created ios 00000000-0000-0000-0000-000000000003
+check "created verifies creation by this copy" 0 "is recorded as created" $? "$WORK/device-created.log"
 device "$copy" "$WORK/device-delete.log" delete ios
 check "delete refuses where this copy does not hold the platform" 1 \
   "nothing is deleted" $? "$WORK/device-delete.log"
+touch "$WORK/device.log.fail-delete"
 device "$repository" "$WORK/device-delete.log" delete ios
-check "device.sh delete deletes the simulators this copy created" 0 "── ios: deleted UDID-MADE" \
+holds "a failed deletion is reported" test "$?" -ne 0
+rm -f "$WORK/device.log.fail-delete"
+device "$repository" "$WORK/device-delete.log" delete ios
+check "device.sh delete deletes the simulators this copy created" 0 "── ios: deleted 00000000-0000-0000-0000-000000000003" \
   $? "$WORK/device-delete.log"
-says "with simctl" "xcrun simctl delete UDID-MADE" "$WORK/device.log"
-never_says "and never the simulator another copy created" "UDID-OTHER" "$WORK/device.log"
+says "with simctl" "xcrun simctl delete 00000000-0000-0000-0000-000000000003" "$WORK/device.log"
+never_says "and never the simulator another copy created" "xcrun simctl delete 00000000-0000-0000-0000-000000000002" "$WORK/device.log"
 device "$repository" "$WORK/device-delete.log" delete ios
 check "and once more there is nothing of this copy to delete" 0 \
   "── ios: this copy recorded no simulator as created: nothing is deleted" $? \
   "$WORK/device-delete.log"
 rm -f "$holds"/ios.created.*
+export DEVICE_LOCK_DIR="$holds"
 held_before="$(held_until android)"
 device "$repository" "$WORK/device-take.log" take android --minutes 90
 held_after="$(held_until android)"
@@ -2408,6 +2778,9 @@ start_take "$copy" "$WORK/device-take-copy.log"
 other_take_pid=$!
 waits_in "$WORK/device-take.log" "$take_pid" && waits_in "$WORK/device-take-copy.log" "$other_take_pid" \
   || fail_setup "the takes that wait for a held platform"
+CODEX_SESSION_ID=other device "$repository" "$WORK/foreign.log" release android
+holds "a second session cannot cancel a queued request" test "$?" -ne 0
+holds "the first session still waits" kill -0 "$take_pid"
 device "$repository" "$WORK/device-release.log" release android
 check "device.sh release ends the take of its copy that still waits" 0 \
   "── android: the take of this copy that waited for it is ended (process " $? \
@@ -2434,7 +2807,10 @@ holds "no record of a waiting take is left" none_waits
 start_take "$repository" "$WORK/device-take.log"
 take_pid=$!
 waits_in "$WORK/device-take.log" "$take_pid" || fail_setup "the take of a second tester that waits"
-jq -n --arg root "$repository" '{pid: 1, pid_started: "", root: $root, who: "a check by hand",
+checkout="$(cd "$repository" && python3 "$LIB_DIR/simulators.py" "$holds" checkout)" || fail_setup "checkout identity"
+session="$(jq -ce '.session' "$holds"/android.waiting.*)" || fail_setup "waiting session"
+jq -n --argjson checkout "$checkout" --argjson session "$session" --arg root "$repository" \
+  '{pid: 1, pid_started: "", root: $root, checkout: $checkout, session: $session, who: "a check by hand",
     kind: "agent", since: (now | floor), until: ((now | floor) + 600)}' \
   >"$holds/android.lock/holder.new" \
   && mv "$holds/android.lock/holder.new" "$holds/android.lock/holder" \
@@ -2495,9 +2871,30 @@ else
   echo "FAIL  and makes no hold: $holds/android.lock is there"
   FAILURES=$((FAILURES + 1))
 fi
-device "$repository" "$WORK/device-booted.log" booted android android emulator-5560
-device "$repository" "$WORK/device-off.log" off android android emulator-5560
-check "and switches a device off with no hold" 0 "── android: switched off emulator-5560" $? \
+CODEX_SESSION_ID=owner device "$repository" "$WORK/creator.log" create ios phone ios
+holds "a session creates its temporary simulator without a platform hold" test "$?" -eq 0
+CODEX_SESSION_ID=other device "$repository" "$WORK/foreign.log" boot ios 00000000-0000-0000-0000-000000000003
+check "a second session cannot boot the temporary device" 1 "belongs to another session" $? "$WORK/foreign.log"
+CODEX_SESSION_ID=other device "$repository" "$WORK/foreign.log" delete ios
+holds "a second session cannot delete that simulator" test "$?" -ne 0
+CODEX_SESSION_ID=other device "$repository" "$WORK/foreign.log" create ios phone ios
+holds "a second session can create its own simulator" test "$?" -eq 0
+CODEX_SESSION_ID=owner device "$repository" "$WORK/creator.log" delete ios
+check "the creating session can still delete it" 0 "── ios: deleted" $? "$WORK/creator.log"
+CODEX_SESSION_ID=other device "$repository" "$WORK/foreign.log" created ios 00000000-0000-0000-0000-000000000004
+holds "the second session retains its creation record" test "$?" -eq 0
+CODEX_SESSION_ID=owner device "$repository" "$WORK/foreign.log" boot ios 00000000-0000-0000-0000-000000000004
+check "deleting one device does not grant access to the other" 1 "belongs to another session" $? "$WORK/foreign.log"
+CODEX_SESSION_ID=other device "$repository" "$WORK/foreign.log" delete ios
+check "the second session deletes its own simulator" 0 "── ios: deleted" $? "$WORK/foreign.log"
+CODEX_SESSION_ID=owner device "$repository" "$WORK/device-booted.log" boot android Test 5560
+CODEX_SESSION_ID=other device "$repository" "$WORK/device-off.log" off android android emulator-5560
+check "another session in this copy cannot switch it off" 1 "stale launch record" $? \
+  "$WORK/device-off.log"
+CODEX_SESSION_ID=other device "$repository" "$WORK/device-off.log" release android
+check "nor can another session release it" 1 "stale launch record" $? "$WORK/device-off.log"
+CODEX_SESSION_ID=owner device "$repository" "$WORK/device-off.log" off android android emulator-5560
+check "and the launching session switches a device off with no hold" 0 "── android: switched off emulator-5560" $? \
   "$WORK/device-off.log"
 rm -f "$WORK/device.log.before" "$WORK/reviewer-ran"
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
@@ -9419,8 +9816,20 @@ says "it names the rest that is missing" "   - .claude/agents/maintainer.md" "$W
 says "the answer on git among it" \
   "   - the answer to \"Who writes to git\" in AGENTS.md" "$WORK/setup-check.log"
 
+device_rules() {
+  jq -e '.permissions |
+    ((.allow | map(select(contains("device.sh"))) | sort) ==
+      (["Bash(CodingStandards/templates/review/lib/device.sh:*)",
+        "Bash(./CodingStandards/templates/review/lib/device.sh:*)"] | sort)) and
+    (.deny | index("Bash(adb emu kill:*)") != null and
+             index("Bash(adb * emu kill*)") != null and
+             index("Bash(xcrun simctl shutdown:*)") != null)' "$1" >/dev/null
+}
 whole="$WORK/setup/whole"
 set_up_project "$whole" merge
+holds "a first installation grants the helper and protects direct shutdown" device_rules "$whole/.claude/settings.json"
+holds "a first installation preserves an unrelated denial" jq -e \
+  '.permissions.deny | index("Bash(adb kill-server:*)") != null' "$whole/.claude/settings.json"
 setup_check "the whole set at merge, with no requirements, plan or tracker, is a set-up loop" 0 \
   "── the loop is set up: the agent merges each finished task into the main branch once its "\
 "checks pass" "$whole"
@@ -9487,7 +9896,65 @@ printf '{"permissions":{"deny":["Bash(gh:*)"]}}\n' >"$whole/.claude/settings.jso
 setup_check "nor on the whole of gh" 3 "deny blocks" "$whole"
 printf '{"permissions":{"deny":["Bash(adb kill-server:*)","Bash(github-backup:*)"]}}\n' \
   >"$whole/.claude/settings.json"
+# Replacing a tracked profile without its grants is a revocation, not a first install.
+(cd "$whole" && python3 "$LIB_DIR/permissions.py" --install) >"$WORK/replaced.log" 2>&1
+check "a replacement profile does not restore unrelated grants" 3 "missing allow" $? "$WORK/replaced.log"
+holds "a replacement protects direct shutdown" device_rules "$whole/.claude/settings.json"
+holds "only device grants return in the replacement profile" jq -e \
+  '(.permissions.allow | length == 2 and all(.[]; contains("device.sh"))) and
+   (.permissions.deny | index("Bash(github-backup:*)") != null)' "$whole/.claude/settings.json"
+# For a repair start with the actual installed permissions and add the project's restriction.
+(git -C "$whole" show HEAD:.claude/settings.json |
+  jq '.permissions.deny += ["Bash(github-backup:*)"]' >"$whole/.claude/settings.json") \
+  || fail_setup "installed profile with an unrelated denial"
 (cd "$whole" && python3 "$LIB_DIR/permissions.py" --install) || fail_setup "permissions"
+holds "repair grants the helper and protects direct shutdown" device_rules "$whole/.claude/settings.json"
+holds "an unrelated denial survives installation" jq -e '.permissions.deny | index("Bash(adb kill-server:*)") != null' "$whole/.claude/settings.json"
+cp "$whole/.claude/settings.json" "$WORK/delivery-first.json"
+(cd "$whole" && python3 "$LIB_DIR/permissions.py" --install) || fail_setup "repeat installation"
+holds "installing permissions twice changes nothing" cmp "$WORK/delivery-first.json" "$whole/.claude/settings.json"
+(cd "$whole" && git add -f .claude/settings.json && mv .claude/settings.json "$WORK/delivery-away.json" &&
+  python3 "$LIB_DIR/permissions.py" --install) || fail_setup "restore staged profile"
+holds "missing settings recover the entire profile" cmp "$WORK/delivery-away.json" "$whole/.claude/settings.json"
+(
+  cd "$whole" || exit 1
+  s=.claude/settings.json
+  jq '.permissions.allow |= map(select(contains("device.sh") or . == "Bash(git push:*)" | not))' \
+    "$WORK/delivery-first.json" >"$s"
+  if python3 "$LIB_DIR/permissions.py" --install; then exit 1; fi
+  device_rules "$s" && jq -e '.permissions.allow | index("Bash(git push:*)") == null' "$s" || exit 1
+  cp "$WORK/delivery-first.json" "$s" || exit 1
+  git commit -qm "Verify the delivery settings" -- "$s" || exit 1
+  jq '.permissions.allow -= ["Bash(git push:*)"]' "$WORK/delivery-first.json" >"$s"
+  cp "$s" "$WORK/revoked.json"
+  if python3 "$LIB_DIR/permissions.py" --refresh; then exit 1; fi
+  cmp "$s" "$WORK/revoked.json" || exit 1
+  git commit -qm "Keep a project-specific revocation" -- "$s" || exit 1
+  jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/revoked.json" >"$s"
+  if python3 "$LIB_DIR/permissions.py" --refresh; then exit 1; fi
+  device_rules "$s" && jq -e '.permissions.allow | index("Bash(git push:*)") == null' "$s" || exit 1
+  cp "$WORK/delivery-first.json" "$s" && git commit -qm "Restore delivery" -- "$s" || exit 1
+  jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/delivery-first.json" >"$s"
+  for operation in --install --refresh; do
+    jq '.permissions.allow |= map(select(contains("device.sh") | not)) |
+        .permissions.deny -= ["Bash(adb emu kill:*)", "Bash(adb * emu kill*)",
+                              "Bash(xcrun simctl shutdown:*)"]' "$WORK/revoked.json" >"$s" || exit 1
+    if python3 "$LIB_DIR/permissions.py" "$operation"; then exit 1; fi
+    device_rules "$s" && jq -e '.permissions.allow | index("Bash(git push:*)") == null' "$s" || exit 1
+  done
+  jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/revoked.json" >"$s"
+  git commit -qm "Remove a delivery grant" -- "$s" || exit 1
+  if python3 "$LIB_DIR/permissions.py" --install; then exit 1; fi
+  device_rules "$s" && jq -e '.permissions.allow | index("Bash(git push:*)") == null' "$s" || exit 1
+  cp "$WORK/delivery-first.json" "$s" && git commit -qm "Restore test profile" -- "$s" || exit 1
+  jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/delivery-first.json" >"$s"
+  git add -f "$s" && cp "$WORK/delivery-first.json" "$s" || exit 1
+  if python3 "$LIB_DIR/permissions.py" --refresh; then exit 1; fi
+  git restore --staged -- "$s" || exit 1
+  jq '.permissions.allow |= map(select(contains("device.sh") | not))' "$WORK/delivery-first.json" >"$s"
+  python3 "$LIB_DIR/permissions.py" --refresh &&
+    device_rules "$s" && jq -e '.permissions.deny | index("Bash(adb kill-server:*)") != null' "$s"
+) || fail_setup "restore device rules only and preserve staged and unrelated choices"
 setup_check "a ban on another command is no ban on git or gh" 0 "── the loop is set up" "$whole"
 
 set_up_project "$whole" merge

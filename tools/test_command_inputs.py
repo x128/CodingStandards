@@ -133,7 +133,14 @@ class ProjectCommands(IntegrationFixture):
         from unittest.mock import patch
         self.integration_heads(2)
         lib = self.repo / "templates/review/lib"
-        commands = [lib / name for name in ("setup-check.sh", "device.sh", "stop.sh", "times.sh")]
+        # device.sh is now run by the gate. Use four permission-only commands.
+        commands = [lib / name for name in ("setup-check.sh", "standstill.sh", "stop.sh", "times.sh")]
+        settings = lib.parent / "project/settings.example.json"
+        settings.parent.mkdir(exist_ok=True)
+        config = json.loads(settings.read_text()) if settings.exists() else {}
+        allow = config.setdefault("permissions", {}).setdefault("allow", [])
+        allow.extend(f"Bash(CodingStandards/templates/review/lib/{path.name}:*)" for path in commands)
+        settings.write_text(json.dumps(config))
         header = '#!/bin/bash\n. "$LIB_DIR/common.sh"\nnames_next_step\n'
         issue = lib / "standards-issue.sh"
         issue.write_text(header + issue.read_text())
@@ -283,18 +290,25 @@ class CommandInputs(unittest.TestCase):
             root = Path(tmp) / "copy"
             shutil.copytree(source, root, symlinks=True, ignore=shutil.ignore_patterns(".git", "__pycache__"))
             commands = gate.audited_commands(root)
-            name = "templates/review/lib/device.sh"
+            # device.sh now runs in the iOS gate and the attachment hook.
+            self.assertNotIn("templates/review/lib/device.sh", commands)
+            name = "templates/review/lib/standstill.sh"
             self.assertIn(name, commands)
             self.assertNotIn("templates/review/lib/review.sh", commands)
             self.assertNotIn("templates/review/lib/publish.sh", commands)
             settings = root / "templates/review/project/settings.example.json"
             contents = settings.read_bytes()
-            settings.write_text(json.dumps({"hooks": {"command": name}}))
+            data = json.loads(contents)
+            data["permissions"]["allow"].append(f"Bash(CodingStandards/{name}:*)")
+            settings.write_text(json.dumps(data))
+            self.assertIn(name, gate.command_inputs(root))
+            data["hooks"] = {"command": name}
+            settings.write_text(json.dumps(data))
             self.assertNotIn(name, gate.command_inputs(root))
             settings.write_bytes(contents)
             reader = root / "templates/review/lib/permissions.py"
             with reader.open("a") as out:
-                out.write('\nsubprocess.run(["bash", "device.sh"])\n')
+                out.write('\nsubprocess.run(["bash", "standstill.sh"])\n')
             self.assertNotIn(name, gate.command_inputs(root))
             self.assertIsNone(gate.audited_commands(root))
 
