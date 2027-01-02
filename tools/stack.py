@@ -2011,6 +2011,13 @@ def command_checks(root, command, consumers=None, *, standalone=(), trusted=None
                 continue
             inputs = [path, *(root / "templates/review/lib" / n for n in names)]
             if command not in inputs and all(map(unchanged, inputs)):
+                # Isolated fixtures create their own project documents. Only use
+                # reviewed checkout paths while every script above is unchanged.
+                if command.suffix == ".md":
+                    documents_read = audit.get("isolated_documents", {})
+                    if not isinstance(documents_read, dict) or not distinct_document(
+                            root, command, documents_read.get(test)):
+                        continue
                 del helpers[path]
     # A shell loop can generate both filenames without naming either.
     # Unreviewed shell tests stay on every transition. For known scripts

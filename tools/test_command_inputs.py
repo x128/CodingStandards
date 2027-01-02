@@ -133,7 +133,14 @@ class ProjectCommands(IntegrationFixture):
         from unittest.mock import patch
         self.integration_heads(2)
         lib = self.repo / "templates/review/lib"
-        commands = [lib / name for name in ("setup-check.sh", "device.sh", "stop.sh", "times.sh")]
+        # device.sh is now run by the gate. Use four permission-only commands.
+        commands = [lib / name for name in ("setup-check.sh", "standstill.sh", "stop.sh", "times.sh")]
+        settings = lib.parent / "project/settings.example.json"
+        settings.parent.mkdir(exist_ok=True)
+        config = json.loads(settings.read_text()) if settings.exists() else {}
+        allow = config.setdefault("permissions", {}).setdefault("allow", [])
+        allow.extend(f"Bash(CodingStandards/templates/review/lib/{path.name}:*)" for path in commands)
+        settings.write_text(json.dumps(config))
         header = '#!/bin/bash\n. "$LIB_DIR/common.sh"\nnames_next_step\n'
         issue = lib / "standards-issue.sh"
         issue.write_text(header + issue.read_text())
@@ -176,7 +183,29 @@ class CommandInputs(unittest.TestCase):
             self.assertEqual(chosen(guide), set())
             self.assertEqual(chosen(lib / "common.sh"), tests)
             self.assertEqual(chosen(lib / "times.sh"), {"tools/test-flaky-owner.sh"})
-            self.assertEqual(chosen(lib / "e2e-gate.sh"), {"tools/test-transfer-current.sh"})
+            self.assertEqual(chosen(lib / "e2e-gate.sh"), {
+                "tools/test-transfer-current.sh", "tools/test-member-evidence.sh",
+                "tools/test-shared-stack.sh"})
+            skill = root / ".agents/skills/next/SKILL.md"
+            self.assertEqual(chosen(skill), {"tools/test-stack-arguments.sh"})
+            self.assertEqual(chosen(root / "templates/review/project/review-policy.md"),
+                             {"tools/test-shared-stack.sh"})
+            # Shared delivery uses the default prompts via review.sh, even
+            # when the reviewer itself is a stand-in.
+            for prompt in ("reviewer.md", "maintainer.md"):
+                source = lib / "prompts" / prompt
+                self.assertEqual(chosen(source), {"tools/test-shared-stack.sh"})
+                self.assertFalse(chosen(root / "unrelated" / prompt))
+                link = root / ("alias-" + prompt)
+                link.symlink_to(source)
+                self.assertIn("tools/test-shared-stack.sh", chosen(link))
+            alias = root / "alias.md"
+            alias.symlink_to(skill)
+            self.assertIn("tools/test-stack-arguments.sh", chosen(alias))
+            self.assertFalse(chosen(root / "unrelated/SKILL.md"))
+            self.assertIn("tools/test-published-stack.sh", chosen(lib / "shared_build.py"))
+            for name in ("batch.sh", "shared_build.py"):
+                self.assertIn("tools/test-combine.sh", chosen(lib / name))
             self.assertFalse(chosen(lib / "selftest.sh"))
             test = "tools/test-qa-proof.sh"
             with (root / test).open("a") as out:
