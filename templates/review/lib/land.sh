@@ -137,6 +137,10 @@ esac
 TASK_ID="$(jq -r '.id' "$TASK_FILE")"
 [ -n "$TASK_ID" ] && [ "$TASK_ID" != "null" ] || { echo "task file has no .id" >&2; exit 1; }
 
+if [ -z "$RUN_DIR" ]; then
+  warn_criteria "$TASK_FILE"
+fi
+
 # What the merges of earlier tasks still owe — checks that /qa put off until after them —
 # is said at every landing and stops none (common.sh).
 say_after_merge_unsettled "$CONFIG"
@@ -151,8 +155,14 @@ say_after_merge_unsettled "$CONFIG"
 #    there is no run yet: the review runs on the pull request this commit updates.
 # ---------------------------------------------------------------------------
 
+unreadable_qa() {
+  refuse 7 "a qa.json is unreadable or not {task, failures: [{case: TC-id}]}, or its items "\
+"do not hold; the line before this one says what"
+}
+
 CURRENT_FINGERPRINT="$(tree_fingerprint)"
 if [ -n "$RUN_DIR" ]; then
+  QA_AT_CHECK="$(qa_input | sha256_stdin)" || unreadable_qa
   run_is_complete "$RUN_DIR"
   if batch_repair "$RUN_DIR" "$TASK_FILE" "$CURRENT_FINGERPRINT" "$(git rev-parse HEAD)"; then
     REVIEWED=$(jq -er .tree_fingerprint "$RUN_DIR/meta.json") || exit 1
@@ -238,10 +248,24 @@ fi
 #    /qa runs on the pull request after this commit, and publish.sh checks both.
 # ---------------------------------------------------------------------------
 
-CRITERIA_COUNT="$(jq '.exit_criteria | length' "$TASK_FILE")"
+TASK_AT_CHECK="$(sha256_stdin <"$TASK_FILE")" || refuse 7 "cannot read task"
 if [ -n "$RUN_DIR" ]; then
-  criteria_verified "$TASK_FILE"
+  criteria_verified "$TASK_FILE" "$CURRENT_FINGERPRINT"
   qa_failures_proven "$RUN_DIR" "$TASK_ID"
+  records="$(qa_records_of "$TASK_ID")" || unreadable_qa
+  QA_REPORT=""
+  if [ "$records" != '[]' ]; then
+    qa_left_nothing_open "$TASK_ID" --worktree
+    if qa_work_matches "$CURRENT_FINGERPRINT" <<<"$records"; then
+      QA_REPORT="$(jq -r 'last.run' <<<"$records")"
+    else
+      pending="$(qa_items_with current "$TASK_ID")" || refuse 7 "cannot resolve /qa checks"
+      if jq -e 'any(.[]; .verdict == "regression" or .verdict == "after_merge")' \
+          <<<"$pending" >/dev/null; then
+        refuse 7 "run /qa on the current work of $TASK_ID before carrying a pending check"
+      fi
+    fi
+  fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -678,6 +702,24 @@ if [ "$GATES_EXIT" -ne 0 ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# The last check before local delivery sees the work being offered, including new files.
+if [ -n "$RUN_DIR" ]; then
+  LOCAL_TASK="$(task_for_review "$TASK_FILE" "$CURRENT_FINGERPRINT")" || refuse 7 "cannot resolve /qa references"
+fi
+if [ -n "$RUN_DIR" ] && jq -e "$JQ_CRITERION"'
+  any(.exit_criteria[]; criterion == "claim" or criterion == "deferred")' <<<"$LOCAL_TASK" >/dev/null; then
+  LOCAL_RECORDS=(/dev/stdin --evidence "$GATES_FILE")
+  if [ -n "$QA_REPORT" ] && [ -s "$QA_REPORT/report.md" ]; then
+    LOCAL_RECORDS+=("$QA_REPORT/report.md")
+  fi
+  python3 "$LIB_DIR/as-asked.py" "${LOCAL_RECORDS[@]}" --worktree "${TO_COMMIT[@]}" <<<"$LOCAL_TASK" ||
+    refuse 7 "criterion not independently confirmed; resolve the reason above" loop \
+      "supply evidence, or for a user-only check name the current /qa item with regression: <id>"
+  [ "$(tree_fingerprint)" = "$CURRENT_FINGERPRINT" ] || refuse 7 "work changed during review"
+  criteria_verified "$TASK_FILE" "$CURRENT_FINGERPRINT"
+fi
+[ "$TASK_AT_CHECK" = "$(sha256_stdin <"$TASK_FILE")" ] || refuse 7 "task changed during landing"
+
 # 9. Landing is explicitly delegated.
 # ---------------------------------------------------------------------------
 
@@ -720,9 +762,27 @@ else
   FINDING_COUNT="$(jq '.verdicts | length' "$RUN_DIR/verdicts.json")"
   COMMIT_BODY="$(printf 'Task-Id: %s\nGates: %s\n'\
 'Findings: %s reviewed, %s rejected, 0 outstanding at %s+\n'\
-'Exit-Criteria: %s verified\nReview-Run: %s (local)\n' \
+'%s\nReview-Run: %s (local)\n' \
     "$TASK_ID" "$GATES_TRAILER" "$FINDING_COUNT" "$REJECTED_COUNT" "$THRESHOLD" \
-    "$CRITERIA_COUNT" "$(basename "$RUN_DIR")")"
+    "$(criteria_summary "$TASK_FILE")" "$(basename "$RUN_DIR")")"
+  CHECK_ITEMS="$(merge_checks "$TASK_FILE" "$TASK_ID")" || refuse 7 "cannot list pending checks"
+  PENDING="$(jq -r '
+    .[] | "Pending-Check: \(.id) — \(.check) — \(.reason) — \(.when // "after merge")"
+      + (if .task then " — " + .task else "" end) | gsub("\\s+"; " ")' <<<"$CHECK_ITEMS")" ||
+    refuse 7 "cannot list pending checks"
+  if [ -n "$PENDING" ]; then
+    COMMIT_BODY="$COMMIT_BODY
+$PENDING"
+    LOCAL_CHECKS="$(local_check_trailer "$CHECK_ITEMS")" || refuse 7 "cannot record local checks"
+    [ -z "$LOCAL_CHECKS" ] || COMMIT_BODY="$COMMIT_BODY
+$LOCAL_CHECKS"
+  fi
+  WAITING="$(qa_regression_items "$TASK_ID")" || refuse 7 "cannot read current /qa results"
+  if [ "$WAITING" != '[]' ]; then
+    REGRESSION="$(regression_trailers "$WAITING")" || refuse 7 "cannot list regression checks"
+    COMMIT_BODY="$COMMIT_BODY
+$REGRESSION"
+  fi
   [ -z "$(standards_version)" ] || COMMIT_BODY="$COMMIT_BODY
 Standards: $(standards_version)"
 fi
@@ -746,7 +806,16 @@ to_add() {
   done
 }
 
+check_landing_inputs() {
+  local current
+  [ "$TASK_AT_CHECK" = "$(sha256_stdin <"$TASK_FILE")" ] || refuse 7 "task changed during landing"
+  [ -n "$RUN_DIR" ] || return 0
+  current="$(qa_input | sha256_stdin)" || unreadable_qa
+  [ "$current" = "$QA_AT_CHECK" ] || refuse 7 "/qa changed during landing"
+}
+
 if [ "$DRY_RUN" -eq 1 ]; then
+  check_landing_inputs
   if [ "$LANDING" = "off" ]; then
     echo "LANDING=off in $CONFIG — not committing. For the user to commit:"
     [ -z "$BRANCH_NOTE" ] || echo "Note: $BRANCH_NOTE."
@@ -804,6 +873,8 @@ if [ -n "$RUN_DIR" ]; then
     run_has_no_findings "$RUN_DIR"
   fi
 fi
+
+check_landing_inputs
 
 # The one branch this script may create. `git switch -c` starts from HEAD and
 # leaves the tree and the index alone, so the uncommitted task moves with it; if

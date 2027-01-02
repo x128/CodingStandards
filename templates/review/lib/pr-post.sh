@@ -580,10 +580,12 @@ post_qa_status() {
       "$TASK_ID")"
     if [ -n "$reason" ]; then
       state=failure; text="$reason"
+    elif ! later="$(qa_after_merge_items "$TASK_ID" | jq 'length')" ||
+         ! waiting="$(qa_regression_items "$TASK_ID" | jq 'length')"; then
+      state=pending
+      text="Refresh /qa for this work before reporting outstanding checks"
     else
       state=success
-      later="$(qa_after_merge_items "$TASK_ID" | jq 'length')"
-      waiting="$(qa_regression_items "$TASK_ID" | jq 'length')"
       text="$(qa_records_of "$TASK_ID" | jq -r --argjson later "${later:-0}" \
         --argjson waiting "${waiting:-0}" "$JQ_NOT_CHECKED"'
         last
@@ -602,6 +604,7 @@ post_qa_status() {
 # ---------------------------------------------------------------------------
 
 write_body() {
+  local stale=false reviewed=false
   local joint links runs qa_records qa_asks later waiting times run moves='[]'
   joint="$(joint_result "$TASK_ID")" || return 1
   links="$(joint_links "$joint")" || return 1
@@ -626,27 +629,69 @@ write_body() {
   qa_records="$(qa_records_of "$TASK_ID")" || \
     fail "a qa.json of $TASK_ID is unreadable or not {task, failures: [{case: TC-id}]}, or its "\
 "items do not hold; the line before this one says what"
-  qa_asks="$(qa_questions "$TASK_ID")" || return 1
-  later="$(qa_after_merge_items "$TASK_ID")" || return 1
-  waiting="$(qa_regression_items "$TASK_ID")" || return 1
+  # Before M5 a new head may still have the previous report. Do not publish
+  # its evidence or approvals for this work.
+  if [ "$qa_records" != '[]' ]; then
+    local work
+    work="$(tree_fingerprint)" || return 1
+    if ! qa_work_matches "$work" <<<"$qa_records"; then
+      [ -z "${CHECKED_KEY:-}" ] || return 1
+      stale=true
+    fi
+  fi
   times="$(stage_times "$TASK_ID" "$(task_landed_at "$TASK_ID")")" || return 1
   times="$(times_table "$times")" || return 1
-  squash_trailers "$TASK_FILE" "$PR_URL" >"$SCRATCH/trailers" || return 1
-  jq -nr --slurpfile task "$TASK_FILE" --arg links "$links" --argjson moves "$moves" \
+  if [ "$stale" = true ]; then
+    links='' moves='[]'
+    qa_asks='[]' later='[]' waiting='[]'
+    printf 'Task-Id: %s\n' "$TASK_ID" >"$SCRATCH/trailers" || return 1
+    cp "$TASK_FILE" "$SCRATCH/criteria.json" || return 1
+  else
+    qa_asks="$(qa_questions "$TASK_ID")" || return 1
+    later="$(qa_after_merge_items "$TASK_ID")" || return 1
+    waiting="$(qa_regression_items "$TASK_ID")" || return 1
+    squash_trailers "$TASK_FILE" "$PR_URL" reported >"$SCRATCH/trailers" || return 1
+    if checked_trailer >>"$SCRATCH/trailers"; then
+      reviewed=true
+    else
+      [ -z "${CHECKED_KEY:-}" ] || fail "the checked pull request or task changed; run --check again"
+    fi
+    task_for_review "$TASK_FILE" >"$SCRATCH/criteria.json" || return 1
+  fi
+  jq -nr --slurpfile task "$SCRATCH/criteria.json" --arg links "$links" --argjson moves "$moves" \
          --argjson runs "$runs" --argjson qa "$qa_records" \
          --argjson asks "$qa_asks" --arg asked "$(turn_words user:what-should-be)" \
-         --arg times "$times" \
+         --arg times "$times" --argjson stale "$stale" --argjson reviewed "$reviewed" \
          --argjson later "$later" --argjson waiting "$waiting" \
-         --rawfile trailers "$SCRATCH/trailers" '
+         --rawfile trailers "$SCRATCH/trailers" "$JQ_CRITERION"'
     def short: if . == "" then "—" else "`\(.[0:7])`" end;
     $task[0] as $task
     | "<!-- loop:body -->",
       "## \($task.id): \($task.title // "")",
       "",
+      (if $stale then "Pending /qa for this work. Previous results do not apply.", "" else empty end),
+      (if $reviewed and any($task.exit_criteria[]?; criterion == "deferred") then
+         "### Independent review of external checks",
+         ($task.exit_criteria[] | select(criterion == "deferred") | .deferred
+          | "- Independent review accepted deferral of \(.id) because \(.reason). "
+            + "Still due in \(.task) when \(.when) — \(.check)." | gsub("\\s+"; " ")),
+         ""
+       else empty end),
       "### Exit criteria",
       (if ($task.exit_criteria // []) == [] then "None."
-       else ($task.exit_criteria[] | if (.verified_by // "") != ""
-             then "- [x] \(.text) — \(.verified_by)" else "- [ ] \(.text)" end) end),
+       else ($task.exit_criteria[] | criterion as $kind
+         | if $stale then "- [ ] \(.text)"
+           elif $kind == "claim" then "- Evidence reported for \(.text) — \(.verified_by)"
+           elif $kind == "deferred" then "- [ ] \(.text) — \(.deferred | .id): "
+             + (.deferred | "\(.reason) — \(.check) — \(.when) — \(.task)")
+           elif $kind == "invalid" then "- [ ] \(.text)"
+           elif $kind == "regression" and (. | regression_id as $id | any($waiting[]; .id == $id and (.earlier | not))) then empty
+           else "- [ ] \(.text) — \(.verified_by)" end | gsub("\\s+"; " ")) end),
+      ($waiting[] | .id as $id
+       | (if .earlier then "- [ ] Still open from earlier work: " else "- Regression testing: " end)
+         + "\(.id) — \(.check)" ,
+         (select(.earlier | not) | $task.exit_criteria[]? | select(criterion == "regression" and regression_id == $id)
+          | "  - \(.text)") | gsub("[\\r\\n]+"; " ")),
       "",
       "### Scope",
       ([$task.scope[]? | "`\(.)`"] | join(", ")),
@@ -666,9 +711,8 @@ write_body() {
             "|---|---|---|---|",
             ($qa[] | "| \(.run | split("/") | last) | \((.head // "") | short) "
                      + "| \(.extent // "—") | \(.failures | length) |") end),
-      (if $later == [] and $asks == [] and $waiting == [] then empty
+      (if $later == [] and $asks == [] then empty
        else "", ($later[] | "- After the merge: \(.id) — \(.check)" | gsub("\\s+"; " ")),
-            ($waiting[] | "- Regression testing: \(.id) — \(.check)" | gsub("\\s+"; " ")),
             ($asks[] | "- \($asked): \(.what) (\(.where))" | gsub("\\s+"; " ")) end),
       "",
       "### Time",
@@ -679,8 +723,15 @@ write_body() {
 
 post_body() {
   write_body >"$SCRATCH/body.md" || fail "the description of $TASK_ID could not be written"
-  jq -Rsr --arg source "pr-post.sh body --to <file>" "$JQ_CUT"'cut($source)' \
-    <"$SCRATCH/body.md" >"$SCRATCH/body.cut.md"
+  # Preserve the complete final trailer block for a manual squash. Reserve its
+  # length before shortening the prose, even when the criteria fill the page.
+  jq -Rsj --rawfile trailers "$SCRATCH/trailers" '
+    if length <= 65000 then .
+    else ("\n\n… Description shortened. Full task and review records are local.\n\n" + $trailers) as $tail
+      | if ($tail | length) > 65000 then error("squash trailers exceed the description limit")
+        else .[:65000 - ($tail | length)] + $tail end
+    end' <"$SCRATCH/body.md" >"$SCRATCH/body.cut.md" ||
+    fail "cannot fit the squash trailers in the description of $TASK_ID"
   if [ -n "$TO" ]; then
     cp "$SCRATCH/body.cut.md" "$TO" || fail "could not write $TO"
     return 0

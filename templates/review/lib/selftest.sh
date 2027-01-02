@@ -3033,6 +3033,14 @@ qa_record T-020 items "{\"counts\": {\"pass\": 2, \"not_checked\": 1}, \"failure
     \"reason\": \"the simulator did not boot\"}],
   \"behaviour_without_requirement\": [{\"what\": \"a double tap on a shelf opens it twice\",
     \"where\": \"Shelves\"}]}"
+e2e_land "an unrelated observation cannot excuse an unchecked test" 3 \
+  "TC-001 on iOS (the simulator did not boot)" .review/T-020.json "$last_run"
+qa_record T-020 items '{"counts": {"pass": 3}, "failures": [],
+  "items": [{"id": "TC-001", "verdict": "pass"},
+            {"id": "the build", "verdict": "pass"},
+            {"id": "TC-001 on iOS", "verdict": "pass"}],
+  "behaviour_without_requirement": [{"what": "a double tap on a shelf opens it twice",
+    "where": "Shelves"}]}'
 e2e_land "what nothing written describes, recorded apart, holds no landing" 0 \
   "For the user to commit" .review/T-020.json "$last_run"
 rm -rf .review/runs/0-qa-T-020-items
@@ -6303,6 +6311,8 @@ says "repairing it is the loop's" \
   "   The loop goes on: repair it — {task, pr_url, pr_number, base, time, items: [{id, reason, check, from}]}, as publish.sh wrote it after the merge" \
   "$WORK/publish.log"
 holds "nothing is merged past a list that cannot be read" gh_count_is "pr merge" 2
+holds "history recovery leaves the unreadable list for repair" \
+  grep -Fxq "not JSON" "$owed-pr2/owed.json"
 
 # A file that is there and empty says nothing: it is no list of this pull request, no
 # acceptance of the user and no record of a report that is posted. jq 1.6 ends -e with 0

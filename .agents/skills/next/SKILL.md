@@ -19,10 +19,10 @@ hooks:
 # Next Skill
 
 One task per agent. Build, run fast tests, test new behaviour end to end and review once. Retest
-only the fix. Merge ready tasks separately. After the last merge run full regression and `/qa`
-together once, even for one task. File defects. Send standards faults and pending reports from
-`CodingStandards/create-issue --resume` to `/reflect` and keep working. Change standards or delegate
-changes only on request.
+only repairs. Merge ready tasks separately. After all ready tasks merge, run regression and full
+`/qa` once per batch, even for one task. File defects. Send standards faults and pending reports
+from `CodingStandards/create-issue --resume` to `/reflect` and continue. Change standards or
+delegate changes only on request.
 
 ## Instructions
 
@@ -35,23 +35,20 @@ Consumer setup grants no CodingStandards rights.
 
 ### The loop
 
-Answer questions and do typo fixes, renames and explicit "skip the review" requests directly without
-offering the loop again. Commit work already done at the user's request under "Who writes to git"
-without creating a task. Run every other task, tracked or stated, through the loop. Run independent
-tasks concurrently in separate working copies. Share builds only for identical build inputs. A
-common build never makes one task depend on another. Keep each task's checks and review.
+Handle questions, typos, renames and explicit review skips directly. Commit existing work on request
+under “Who writes to git” without a task. Otherwise use this loop. Run independent tasks
+concurrently in separate copies. Share builds only for identical inputs. Keep each task’s checks and
+review. A shared build creates no dependency.
 
 #### Who does what
 
-Give each role the full requirements chain (requirements.md). For `EVAL_PROVIDER` use the role in
-`.claude/agents.conf` (Claude by default) or `CODEX_<role>` (Codex, CLI default if absent). Only on
-confirmed quota exhaustion, retry the unfinished step in a fresh authorized `EVAL_FALLBACK` session.
-Without a reserve save progress and name an authorized client for `EVAL_PROVIDER`. Record each
-step's client. Orchestrate agents and scripts, decide the rest. Develop or delegate to `EXECUTOR`.
-The developer reads the stack checklists and changes requirements, code and tests in scope. Use
-separate sessions for review and `/qa`. The reviewer reads the stack standards and code for defects,
-changes and runs nothing. `review.sh` starts review and triage. Only accepted findings reach the
-developer. QA reads the cases and checks the built product as a user.
+Give each role the full requirements chain (requirements.md). Use `.claude/agents.conf` roles for
+Claude (default), `CODEX_<role>` for Codex (CLI default). Log each step’s client. Only on confirmed
+quota exhaustion retry unfinished work in a fresh authorized `EVAL_FALLBACK` session. Without one
+save progress and name an authorized `EVAL_PROVIDER`. Orchestrate scripts and agents. Develop or
+assign `EXECUTOR`. Use separate review and QA sessions. `review.sh` starts review and triage.
+Reviewers read stack standards and code for defects without running or changing anything. Only
+accepted findings reach developers. QA checks the built product against cases as a user.
 
 #### The steps
 
@@ -69,13 +66,14 @@ Use scripts in `CodingStandards/templates/review/lib/`.
    remaining part’s status in the plan through handoffs. Before an epic's first task, `/groom` it.
    Screens without an `agreed` look in `requirements/` wait for `/ui-design`. Write
    `.review/current-task.json` with `id`, `title`, `category`, `scope` (allowed code, test and
-   `requirements/` paths) and `exit_criteria`. Before review set `"regression": "after-merge"` and
-   list the changed cases in `affects`. Batch ready tasks. Deliver each promptly. At PR levels, only
-   if the task needs an open task's code, start from that task's published head. Set `predecessor`
-   to an object with its `task` ID, PR `number` and full commit ID `head`. If it advances, integrate
-   the new head, update the pin and recheck. Keep one PR per task. Review against the immediate
-   predecessor. Report a GitHub stack only after confirmation. If registration fails, keep the PRs
-   and retry publication.
+   `requirements/` paths) and `exit_criteria`. Include each external observation the request needs
+   as a separate criterion with its original `text`. Before review set `"regression": "after-merge"`
+   and list the changed cases in `affects`. Batch ready tasks. Deliver each promptly. At PR levels,
+   only if the task needs an open task's code, start from that task's published head. Set
+   `predecessor` to an object with its `task` ID, PR `number` and full commit ID `head`. If it
+   advances, integrate the new head, update the pin and recheck. Keep one PR per task. Review
+   against the immediate predecessor. Report a GitHub stack only after confirmation. If registration
+   fails, keep the PRs and retry publication.
 2. **Work** within scope. Read task requirements and stack checklists first. Ask before widening
    scope. Update requirements and tests with the code. Number each point. Mark choices left open
    `Decided by: agent`. Record affected uses, shared state and visible risks for the batch.
@@ -103,9 +101,14 @@ Use scripts in `CodingStandards/templates/review/lib/`.
    same optional item open, transfer only unavailable environments or unchanged behaviour. Keep the
    verdict and reason. Add `task` and `cause` (`environment` or `unchanged`) to the second item and
    `- QA <full source task id>: <item id>` to the receiving open task.
-8. **Evidence**. Prove each exit criterion by test, `/qa` observation or manual check. Mark done in
-   the tracker. Record findings for later tasks on those tasks. Run `/groom --change` if plan
-   assumptions change. Land records (step 3).
+8. **Evidence**. In `verified_by` cite the check and result, or a current `/qa` item
+   (`regression: <id>` for owner checks, `after the merge: <id>` for merge-only checks). Fix
+   failures. Only for completed work with no available equivalent check, replace `verified_by` with
+   `deferred` containing unique `id`, `reason` (missing prerequisite), `check` (method and expected
+   result), `when` (trigger) and `task` (open follow-up ID). Require independent review. Show
+   pending checks in PR and handoff. Run when possible and record results before closing follow-ups.
+   Record findings on their tasks. Land records (step 3). Mark delivery after success (PRs after
+   merge). Run `/groom --change` if assumptions change.
 9. **Merge**: `publish.sh --task-file .review/current-task.json --merge`. It merges once everything
    holds and otherwise names what is missing. With `LANDING=pr` it is `--check`, and the user
    merges. Merge from the bottom into the project base only. After the predecessor merges, integrate
@@ -206,10 +209,9 @@ If the first line of `autotests.sh` says standards lag origin, continue. Mention
 report. Only on user request run `CodingStandards/update.sh` and report follow-ups. Describe
 settings by effect alone, e.g. “the agent merges a finished task once its checks pass”.
 
-Ask once. Give two or more concrete actions, then why the user decides (what is unspecified, where
-you looked, cost, repetition), what you did, what waits and what continues. Continue all independent
-steps and tasks. Later mention the pending question in one line. Counts, repeat failures and red
-checks alone never justify asking.
+Ask once with at least two concrete options, uncertainty, sources, cost, repetitions, work done and
+blocked. Continue independent work. Summarize pending questions in one line. Counts and failures
+alone never justify asking.
 
 Never ask about implementation, post-merge cleanup, tool prompts or an agent's miss, even if a
 script names the user. For a miss, another agent must independently confirm that this task's own
@@ -255,9 +257,9 @@ autotests or the review that hangs and each process recorded with `stop.sh --sta
 ## Example Usage
 
 ```
-/next --init       # set up or update .review/ for this stack
-/next              # next unblocked task
-/next T-014        # named task
-/next login errors # matching tasks first, else use these words as the task
+/next --init
+/next
+/next T-014
+/next login errors
 /next --dry-run    # stop before land.sh commits
 ```

@@ -474,6 +474,9 @@ pr_refuse() {
   halt 1 "$REFUSED — $1" "${2:-}" "${3:-}"
 }
 LANDING="$(landing_level "$REVIEW_DIR/land.conf")" || pr_refuse "$LANDING"
+if [ -n "$TASK_FILE" ]; then
+  warn_criteria "$TASK_FILE"
+fi
 PR_URL=""
 MERGE_BASE=""
 OFFLINE=""
