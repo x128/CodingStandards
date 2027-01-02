@@ -2534,6 +2534,12 @@ holds "a failed shutdown is reported" test "$?" -eq 1
 holds "the failed shutdown stays with its owner" jq -e --arg owner "$copy" \
   'any(.owner==$owner and .error)' "$leases/simulators.json"
 rm -f "$leases/busy"
+# An explicit failure preserves the lease. Only expiry permits a watcher retry.
+holds "a failed manual release preserves the deadline" jq -e --arg owner "$copy" \
+  'any(.owner==$owner and .until > now and .retry > 0)' "$leases/simulators.json"
+jq --arg owner "$copy" 'map_values(if .owner==$owner then .until=1 else . end)' \
+  "$leases/simulators.json" >"$leases/expired" && mv "$leases/expired" "$leases/simulators.json" ||
+  fail_setup "expire only the failed lease"
 for ((tick=0; tick<60; tick++)); do
   [ -d "$leases/ios.lock" ] || break
   sleep 1
@@ -2626,7 +2632,7 @@ holds "the first session still has its device" test -s "$WORK/device.log.emulato
 cp "$WORK/device.log.emulator-5558" "$WORK/first-tag"
 echo 00000000000000000000000000000000 >"$WORK/device.log.emulator-5558"
 device "$repository" "$WORK/device-off.log" off android android emulator-5558
-check "retire only the old launch on a changed tag" 0 "removed stale record, left replacement untouched" $? "$WORK/device-off.log"
+check "retire only the old launch on a changed tag" 0 "returning obsolete reservation" $? "$WORK/device-off.log"
 never_says "no kill on a replacement" "adb -s emulator-5558 emu kill" "$WORK/device.log"
 mv "$WORK/first-tag" "$WORK/device.log.emulator-5558"
 device "$repository" "$WORK/device-off.log" off android android emulator-5558

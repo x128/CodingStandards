@@ -4741,7 +4741,7 @@ hold_named() {
 # Whether the hold <lock> with the record <holder> ran out: its lease ended and the run that
 # holds it is gone, or it has no record and was made over a minute ago.
 hold_ran_out() {
-  local lock="$1" holder="$2" until pid started
+  local lock="$1" holder="$2" until
   if [ -z "$holder" ]; then
     [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]
     return
@@ -4749,6 +4749,12 @@ hold_ran_out() {
   until="$(printf '%s' "$holder" | jq -r 'if (.until | type) == "number" then .until | floor
     else 0 end')"
   [ "${until:-0}" -lt "$(date +%s)" ] || return 1
+  hold_runner_gone "$holder"
+}
+
+# A departed test process may leave an inherited launch before the lease ends.
+hold_runner_gone() {
+  local holder="$1" pid started
   pid="$(printf '%s' "$holder" | jq -r 'if .kind == "run" then .pid // "" else "" end')"
   case "$pid" in ''|*[!0-9]*) return 0 ;; esac
   started="$(process_started "$pid")"
@@ -4761,6 +4767,10 @@ hold_ran_out() {
   [ -n "$recorded" ] && [ "$started" != "$recorded" ]
 }
 
+held_group_done() {
+  [ ! -e "$1" ] || python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" group-done "$1"
+}
+
 # Stop only the recorded group while the hold still excludes a new owner. An
 # unreadable live leader keeps the slot; a reused PID belongs to another group.
 stop_held_group() {
@@ -4768,16 +4778,14 @@ stop_held_group() {
   [ -f "$record" ] || return 0
   group="$(jq -r '.group // "" | tostring' "$record")" || return 1
   case "$group" in ''|*[!0-9]*|0|1) return 1 ;; esac
-  kill -0 -- "-$group" 2>/dev/null || return 0
+  held_group_done "$record" && return 0
   expected="$(jq -r '.group_started // ""' "$record")" || return 1
   leader="$(process_started "$group")"
-  if [ -n "$leader" ]; then
-    [ -n "$expected" ] || return 1
-    [ "$leader" = "$expected" ] || return 0
-  else
-    process_gone "$group" || return 1
-  fi
+  # Without the original leader the number alone cannot authorize a signal.
+  [ -n "$leader" ] && [ -n "$expected" ] || return 1
+  [ "$leader" = "$expected" ] || return 0
   kill -TERM -- "-$group" 2>/dev/null || return 1
+  held_group_done "$record" || return 1
   stopped="its tests, process group $group"
 }
 
@@ -4785,47 +4793,79 @@ stop_held_group() {
 # (<why>: is this copy's own): moves it aside, so that one taker alone does it, and stops
 # the process group it recorded — unless another process has the group's number now — then
 # says so on stderr. One taker at a time, while it makes the folder <lock>.taking, and only
-# while the hold is still the one <holder> read; a <lock>.taking over a minute old is of a
-# taker that was killed, and is removed. 1, it did not take the hold over.
+# while the hold is still the one <holder> read; after a minute, retire abandoned attempts
+# unless a cleanup process still holds its lock. 1, it did not take the hold over.
 hold_take_over() {
   local platform="$1" lock="$2" holder="$3" why="${4:-ran out}" aside="$2.taken.$$"
-  local stopped="" whose record=""
+  local stopped="" whose late="" record="" pending=""
   # A waiting taker may reach an expired agent before its watchdog wakes.
   if [ "$why" = "ran out" ] && [ -n "$holder" ] &&
      jq -e '(.kind=="agent" or .inherited) and (.root | type=="string")' <<<"$holder" >/dev/null; then
     local copy
     copy="$(jq -r '.root' <<<"$holder")"
     record="$HOLD_PLACE/$platform.booted.$(printf '%s' "$copy" | cksum | cut -d ' ' -f 1)"
-    if [ -s "$record" ] && jq -e '.lease.pid' "$record" >/dev/null; then
-      # Allow the original watcher one wake-up. A waiter never shuts down its
-      # predecessor's device, even when the watcher disappeared.
-      jq -e '(.until // 0) + 3 > now' <<<"$holder" >/dev/null && return 1
+    # The inherited holder records what the runner owes. Its device file
+    # may be temporarily unavailable when a successor takes the slot.
+    if jq -e '.inherited and (.launches | length > 0) and .shutdowns != {}' <<<"$holder" >/dev/null; then
+      late=yes
+    elif [ -s "$record" ] && jq -e '.lease.pid' "$record" >/dev/null; then
+      # Legacy holders may lack launch proofs. Preserve their existing retry path.
+      if jq -e '.inherited' <<<"$holder" >/dev/null; then
+        late=yes
+      else
+        jq -e '(.until // 0) + 3 > now' <<<"$holder" >/dev/null && return 1
+      fi
     fi
   fi
   if ! mkdir "$lock.taking" 2>/dev/null; then
-    [ -z "$(find "$lock.taking" -maxdepth 0 -mmin +1 2>/dev/null)" ] || rmdir "$lock.taking"
+    [ -z "$(find "$lock.taking" -maxdepth 0 -mmin +1 2>/dev/null)" ] ||
+      python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" retire "$platform"
     return 1
   fi
-  # Preserve only the expired holder's proof. The waiting session never
-  # acts on it. Its original watcher can finish after this slot is free.
-  local pending=""
-  if [ -n "${record:-}" ] && [ -f "$record" ] && [ ! -L "$record" ] &&
-     [ -f "$lock/holder" ] && [ ! -L "$lock/holder" ] &&
+  # A manual boot can publish its record without changing the holder.
+  if [ -n "${5:-}" ] && { [ -e "$5" ] || [ -L "$5" ] ||
+       jq -e '.watched | length > 0' <<<"$holder" >/dev/null; }; then
+    rmdir "$lock.taking"
+    return 1
+  fi
+  # Without a holder we cannot attribute the group or ask it to stop.
+  if [ "$(hold_holder "$lock")" != "$holder" ] ||
+     { [ -z "$holder" ] && { ! hold_ran_out "$lock" "" || ! held_group_done "$lock/group"; }; } ||
+     { [ -n "$holder" ] && ! stop_held_group "$lock/group"; }; then
+    rmdir "$lock.taking"
+    return 1
+  fi
+  # A run can outlive its lease. Give the watcher a wake-up after the
+  # last test exits, without sleeping or restarting the grace.
+  if [ "$late" = yes ]; then
+    if [ ! -f "$lock/expired" ]; then
+      (set -C; date +%s >"$lock/expired") || :
+    fi
+    if [ -f "$lock/expired" ] && [ ! -L "$lock/expired" ] &&
+       jq -e 'type == "number" and . <= now and . + 3 > now' "$lock/expired" >/dev/null; then
+      rmdir "$lock.taking"
+      return 1
+    fi
+    # Free the slot without discarding the launch proofs. Only the original
+    # checkout can retry, and only while its manual authority is still valid.
+  fi
+  # Only publish a new receipt. A prior pending launch still needs its watcher.
+  if [ "$late" = yes ] || {
+     [ -n "$record" ] && [ -f "$record" ] && [ ! -L "$record" ] &&
      jq -e --argjson h "$holder" '.root == $h.root and .checkout == $h.checkout and
        .lease.pid and .lease == ($h.inherited // ($h | {pid,pid_started,since,session}))' \
-       "$record" >/dev/null; then
+       "$record" >/dev/null; }; then
     pending="$HOLD_PLACE/$platform.pending.${record##*.}"
-    if [ -e "$pending" ] || [ -L "$pending" ] || ! ln "$lock/holder" "$pending"; then
+    if [ ! -f "$lock/holder" ] || [ -L "$lock/holder" ] ||
+       [ -e "$pending" ] || [ -L "$pending" ] || ! ln "$lock/holder" "$pending"; then
       rmdir "$lock.taking"
       return 1
     fi
   fi
   if [ "$(hold_holder "$lock")" != "$holder" ] ||
-     { [ -z "$holder" ] && ! hold_ran_out "$lock" ""; } ||
-     { [ -n "$holder" ] && ! stop_held_group "$lock/group"; } ||
      ! mv "$lock" "$aside" 2>/dev/null
   then
-    [ -z "$pending" ] || rm -f "$pending"
+    if [ -n "$pending" ] && [ "$lock/holder" -ef "$pending" ]; then rm -f "$pending"; fi
     rmdir "$lock.taking"
     return 1
   fi
@@ -4957,12 +4997,18 @@ hold_take() {
         fi
         # Keep a recorded boot under continuous ownership when tests take over.
         local record="$HOLD_PLACE/$platform.booted.$(printf '%s' "$(pwd)" | cksum | cut -d ' ' -f 1)"
-        if [ -s "$record" ] && jq -e '.lease.pid' "$record" >/dev/null; then
+        if [ -e "$record" ] || [ -L "$record" ] || jq -e '.watched | length > 0' <<<"$holder" >/dev/null; then
           if mkdir "$lock.taking" 2>/dev/null; then
-            if [ "$(hold_holder "$lock")" = "$holder" ] &&
+            if [ -f "$record" ] && [ ! -L "$record" ] && [ "$(hold_holder "$lock")" = "$holder" ] &&
                jq -e --argjson pid "$$" --arg started "$HOLD_PROCESS_START" --arg who "$who" \
-                 --argjson lease "$lease" 'now as $at | select(.until > $at) |
+                 --slurpfile launch "$record" --argjson lease "$lease" 'now as $at | select(.until > $at) |
                  .inherited = {pid,pid_started,since,session} |
+                 select(($launch | length) == 1 and $launch[0].lease == .inherited
+                   and $launch[0].checkout == .checkout and $launch[0].root == .root
+                   and ($launch[0].proof | type) == "object" and ($launch[0].proof | length) > 0
+                   and ($launch[0].devices | sort) == ($launch[0].proof | keys)
+                   and (.watched == null or .watched == $launch[0].proof)) |
+                 .launches = $launch[0].proof | .shutdown_until = .until |
                  .pid=$pid | .pid_started=$started | .kind="run" | .who=$who |
                  .since=($at|floor) | .until=(.since+$lease)' "$lock/holder" >"$lock/holder.$$" &&
                mv "$lock/holder.$$" "$lock/holder"; then
@@ -4976,7 +5022,7 @@ hold_take() {
           HOLD_SAID="$platform: the recorded device changed during transfer; retry the check"
           return 75
         fi
-        hold_take_over "$platform" "$lock" "$holder" "is this copy's own" && { transfer=yes; continue; }
+        hold_take_over "$platform" "$lock" "$holder" "is this copy's own" "$record" && { transfer=yes; continue; }
         holder="$(hold_holder "$lock")"
       fi
       if hold_ran_out "$lock" "$holder"; then
@@ -5042,18 +5088,31 @@ hold_extend() {
 hold_group() {
   local lock="$HOLD_PLACE/$1.lock"
   hold_is_mine "$lock" || return 1
+  held_group_done "$lock/group" || return 1
   jq -n --argjson group "$2" --arg started "$(process_started "$2")" \
     '{group: $group, group_started: $started}' >"$lock/group.$$" 2>/dev/null \
     && mv "$lock/group.$$" "$lock/group" || { rm -f "$lock/group.$$"; return 1; }
 }
 # hold_release <platform>: gives the platform back, only by its holder.
 hold_release() {
-  hold_is_mine "$HOLD_PLACE/$1.lock" || return 1
-  if jq -e '.inherited' "$HOLD_PLACE/$1.lock/holder" >/dev/null; then
+  local lock="$HOLD_PLACE/$1.lock" holder inherited result=1
+  holder="$(hold_holder "$lock")" && holder_is_mine "$holder" || return 1
+  held_group_done "$lock/group" || return 1
+  inherited="$(jq -r 'has("inherited")' <<<"$holder")" || return 1
+  if [ "$inherited" = true ]; then
     local record="$HOLD_PLACE/$1.booted.$(printf '%s' "$(pwd)" | cksum | cut -d ' ' -f 1)"
     python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" exclusive "$1" "$record" finish || return 1
+    holder="$(jq -c 'del(.inherited, .shutdowns, .launches, .shutdown_until)' <<<"$holder")" || return 1
+  elif [ "$inherited" != false ]; then
+    return 1
   fi
-  rm -rf "$HOLD_PLACE/$1.lock"
+  # The device operation can outlast this hold. Never remove its successor.
+  mkdir "$lock.taking" 2>/dev/null || return 1
+  if [ "$(hold_holder "$lock")" = "$holder" ] && rm -rf "$lock"; then
+    result=0
+  fi
+  rmdir "$lock.taking"
+  return "$result"
 }
 
 # A new task opts into post-merge regression before review. Editing the task later

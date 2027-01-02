@@ -45,6 +45,11 @@
 # 75 is the environment's: its reports are not read, since nothing is known of
 # the code.
 #
+# A targeted iOS worker must stay in the harness group or retain fd 9. Before
+# leaving both, the worker itself runs "$E2E_REGISTER_WORKER" register-worker
+# with fd 9 inherited, waits for success, then detaches without changing PID.
+# Otherwise the gate cannot distinguish its departure from completion.
+#
 # Android and iOS are held while their harness runs: one run of the tests on a
 # platform at a time, in every copy of every project of the user on this machine
 # (E2E_LOCK, E2E_WAIT and E2E_TIMEOUT of land.conf; common.sh, "The hold on a
@@ -412,12 +417,14 @@ HOLD_PLACE="$(device_lock_dir "$CONF")"
 HOLDER="${RUN_DIR#"$PROJECT_ROOT"/}"
 RUN_TICKET=""
 HELD=""
+PENDING_RELEASES=""
+RELEASES_REPORTED=false
 RENEWER=""
 HARNESS_PID=""
 
 IOS_RUN=""
 IOS_UDID=""
-unset E2E_IOS_UDID REVIEW_RUN_LEASE
+unset E2E_IOS_UDID REVIEW_RUN_LEASE E2E_REGISTER_WORKER E2E_ATTEMPT
 take_target() {
   local model="$1" runtime="$2" code target
   if [ -z "$model$runtime" ]; then
@@ -460,26 +467,54 @@ renew_hold() {
   done
 }
 release_platform() {
-  local result
-  if [ -n "$IOS_RUN" ] && [ -n "$HARNESS_PID" ] && kill -0 -- "-$HARNESS_PID" 2>/dev/null; then
-    # The descendants still hold the marker. Only the watcher may retire
-    # the reservation once the last inherited descriptor closes.
+  local result attempt
+  if [ -n "$IOS_RUN" ] && [ -n "${HARNESS_PID:-}" ] && kill -0 -- "-$HARNESS_PID" 2>/dev/null; then
+    # The watcher must wait for the last worker after the gate exits.
     exec 9>&-
     IOS_RUN="" IOS_UDID=""
     echo "ios: waiting for harness cleanup" >&2
   fi
   if [ -n "$IOS_RUN" ]; then
-    REVIEW_RUN_LEASE="${IOS_RUN##*/}" python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" release
-    result=$?
+    # First prove ownership. Close our copy before checking for surviving tests.
+    local action=release
+    for attempt in first retry; do
+      REVIEW_RUN_LEASE="${IOS_RUN##*/}" python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" "$action"
+      result=$?
+      if [ "$result" = 76 ] && [ "$action" = release ]; then
+        exec 9>&-
+        action=finish-run
+        REVIEW_RUN_LEASE="${IOS_RUN##*/}" python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" "$action"
+        result=$?
+      fi
+      case $result in 0|3|75|143) break ;; esac
+    done
     exec 9>&-
-    case $result in 0|3) rm -f "$IOS_RUN" ;; *) echo "ios: release pending" >&2; return 1 ;; esac
+    # An empty registry only confirms cleanup when acquisition never succeeded.
+    if [ "$result" = 3 ] && [ -z "${IOS_UDID:-}" ]; then result=0; fi
+    case $result in
+      0) rm -f "$IOS_RUN" ;;
+      *) IOS_RUN="" IOS_UDID=""; echo "ios: release pending" >&2; return 1 ;;
+    esac
     IOS_RUN="" IOS_UDID=""
   fi
   [ -z "${RUN_TICKET:-}" ] || rm -f "$RUN_TICKET"
   [ -z "$RENEWER" ] || kill "$RENEWER" 2>/dev/null
   RENEWER=""
-  [ -z "$HELD" ] || hold_release "$HELD"
+  if [ -n "$HELD" ] && ! hold_release "$HELD"; then
+    echo "$HELD: device release pending" >&2
+    return 1
+  fi
   HELD=""
+}
+record_release() {
+  if ! release_platform; then
+    CLEANUP="$(jq -c --arg platform "$platform" \
+      '. + {($platform): ($platform + ": device release pending")}' <<<"$CLEANUP")" || exit 1
+    if [ -n "$HELD" ]; then
+      PENDING_RELEASES="$PENDING_RELEASES $HELD"
+      HELD=""
+    fi
+  fi
 }
 # A gate that is stopped stops the harness it runs — the whole process group of it — and
 # leaves a targeted device with the watcher while the harness exits.
@@ -492,7 +527,18 @@ stop_gate() {
 }
 trap 'stop_gate 143' TERM
 trap 'stop_gate 130' INT
-trap 'CODE=$?; release_platform; say_next_step "$CODE"' EXIT
+finish_releases() {
+  local code=$? pending
+  release_platform || { [ "$code" -ne 0 ] || code=75; }
+  for pending in $PENDING_RELEASES; do
+    # After the report the expiry watcher owns any remaining retries.
+    [ "${RELEASES_REPORTED:-false}" = false ] || break
+    hold_release "$pending" || { [ "$code" -ne 0 ] || code=75; }
+  done
+  say_next_step "$code"
+  exit "$code"
+}
+trap finish_releases EXIT
 
 # One call of the harness, in a process group of its own, so that a stop of the gate, the
 # taker of a hold that ran out and E2E_TIMEOUT reach every process it started. Sets
@@ -501,7 +547,8 @@ trap 'CODE=$?; release_platform; say_next_step "$CODE"' EXIT
 # gone: a gate killed at any moment leaves no harness, or one whose group the taker stops.
 # 1, the group could not be recorded, and no harness ran.
 call_harness() {
-  local platform="$1" directory="$2" watcher="" go="$RUN_DIR/e2e/$platform.go"
+  local platform="$1" directory="$2" watcher=""
+  local go="$RUN_DIR/e2e/$platform.go"
   rm -f "$RUN_DIR/e2e/$platform.timed-out" "$go"
   set -m
   (
@@ -518,6 +565,16 @@ call_harness() {
       python3 -B "$LIB_DIR/simulators.py" "$HOLD_PLACE" verify-run "$IOS_UDID" "${IOS_RUN##*/}" || exit 75
       export E2E_IOS_UDID="$IOS_UDID"
     fi
+    if [ -n "$IOS_RUN" ]; then
+      # The coordinator retains the lease. Workers inherit only the attempt lock
+      # on the same descriptor, so retries and cleanup see the same survivors.
+      export E2E_REGISTER_WORKER="$LIB_DIR/device.sh" E2E_ATTEMPT="${IOS_RUN##*/}.group"
+      exec 8<"$IOS_RUN.group" || exit 75
+      python3 -c 'import fcntl, os
+fcntl.flock(8, fcntl.LOCK_EX | fcntl.LOCK_NB)
+os.lseek(8, os.lseek(9, 0, os.SEEK_CUR), os.SEEK_SET)' || exit 75
+      exec 9<&8 8<&- || exit 75
+    fi
     exec "$HARNESS" "$platform" "$directory"
   ) </dev/null >"$RUN_DIR/e2e/$platform.log" 2>&1 &
   HARNESS_PID=$!
@@ -528,6 +585,16 @@ call_harness() {
     HARNESS_PID=""
     exit_code=1
     return 1
+  fi
+  if [ -n "$IOS_RUN" ]; then
+    # Publish the group before the harness is allowed to start.
+    if ! printf '{"group":%s,"attempt":true}\n' "$HARNESS_PID" >"$IOS_RUN.group.tmp" ||
+       ! mv "$IOS_RUN.group.tmp" "$IOS_RUN.group"; then
+      kill -TERM -- "-$HARNESS_PID" 2>/dev/null
+      wait "$HARNESS_PID" 2>/dev/null
+      HARNESS_PID=""
+      return 1
+    fi
   fi
   : >"$go"
   if [ "$E2E_TIMEOUT" -gt 0 ]; then
@@ -717,6 +784,7 @@ fi
 PRESET_REASONS="[]"
 RESULTS="{}"
 ENVIRONMENT="{}"
+CLEANUP="{}"
 BUSY="[]"
 UNMADE="[]"
 TIMED_OUT="{}"
@@ -735,11 +803,12 @@ else
       began=$SECONDS
       take_target "$(read_conf "$CONF" E2E_IOS_MODEL "")" "$(read_conf "$CONF" E2E_IOS_RUNTIME "")"
       held=$?
-      WAITED=$((WAITED + SECONDS - began))
+      HOLD_WAITED=$((SECONDS - began))
+      WAITED=$((WAITED + HOLD_WAITED))
       if [ "$held" != 0 ]; then
         absent="ios: targeted simulator unavailable"
         BUSY="$(add_platform "$BUSY")" || exit 1
-        release_platform || exit 75
+        record_release
       fi
     elif [ "$E2E_LOCK" = platform ] && [ "$platform" != app ]; then
       RUN_TICKET="$HOLD_PLACE/$platform.run-waiting.$$"
@@ -770,9 +839,44 @@ else
     fi
     exit_code=75
     if [ -z "$absent" ]; then
+      group_record=""
+      if [ -n "$HELD" ]; then
+        group_record="$HOLD_PLACE/$HELD.lock/group"
+      elif [ -n "$IOS_RUN" ]; then
+        group_record="$IOS_RUN.group"
+      fi
       for try in first second; do
+        # A retry starts by acquiring the platform again. Keep the first log
+        # and reports intact until it is safe to start the next harness.
+        if [ "$try" = second ] && [ -n "$group_record" ]; then
+          began=$SECONDS
+          # An immediately available device needs no wait budget. Once
+          # blocked, count late wake-ups as well as unsuccessful probes.
+          if ! held_group_done "$group_record"; then
+            ready=false
+            while [ "$SECONDS" -lt "$deadline" ]; do
+              sleep 1
+              if held_group_done "$group_record" && [ "$SECONDS" -le "$deadline" ]; then
+                ready=true
+                break
+              fi
+            done
+            WAITED=$((WAITED + SECONDS - began))
+            if [ "$ready" != true ]; then
+              absent="$platform: retry could not acquire the device before the deadline (exit 75)"
+              BUSY="$(add_platform "$BUSY")" || exit 1
+              break
+            fi
+          fi
+          if [ -n "$HELD" ] && ! hold_is_mine "$HOLD_PLACE/$HELD.lock"; then
+            absent="$platform: hold changed before retry (exit 75)"
+            BUSY="$(add_platform "$BUSY")" || exit 1
+            break
+          fi
+        fi
         rm -rf "$directory" && mkdir -p "$directory" || exit 1
         echo "── e2e $platform" >&2
+        attempt_start=$SECONDS
         call_harness "$platform" "$directory" || {
           absent="$platform: the hold cannot be made at $HOLD_PLACE/$platform.lock"
           UNMADE="$(add_platform "$UNMADE")" || exit 1
@@ -780,11 +884,17 @@ else
         }
         [ "$exit_code" -eq 75 ] && [ "$try" = first ] || break
         echo "   .review/e2e.sh says the device or a tool was not there (exit 75): "\
-"$platform runs once more in $REPEAT_PAUSE s" >&2
+"$platform will retry in $REPEAT_PAUSE s" >&2
+        if [ -n "$group_record" ]; then
+          deadline=$((SECONDS + E2E_WAIT - HOLD_WAITED))
+          if [ "$E2E_TIMEOUT" -gt 0 ] && [ $((attempt_start + E2E_TIMEOUT)) -lt "$deadline" ]; then
+            deadline=$((attempt_start + E2E_TIMEOUT))
+          fi
+        fi
         sleep "$REPEAT_PAUSE"
       done
-      release_platform || absent="ios: simulator release pending"
-      [ "$exit_code" -ne 75 ] || \
+      record_release
+      [ "$exit_code" -ne 75 ] || [ -n "$absent" ] || \
         absent="$platform: .review/e2e.sh says the device or a tool was not there (exit 75), twice"
       if [ -f "$RUN_DIR/e2e/$platform.timed-out" ]; then
         TIMED_OUT="$(jq -c --arg platform "$platform" --arg reason "$platform: .review/e2e.sh "\
@@ -851,6 +961,17 @@ REQUIRED="$(printf '%s\n' "$MARKS" | awk -F'\t' '$2 != ""' \
 # Chosen tests answer for themselves alone: a test a case names may be none of them.
 [ "$E2E_CHOSEN" = false ] || { CASE_COUNT=0; NAMED='[]'; REQUIRED='[]'; }
 
+# Resolve deferred platform releases before writing the final test result.
+unresolved=""
+for pending in $PENDING_RELEASES; do
+  if hold_release "$pending"; then
+    CLEANUP="$(jq -c --arg platform "$pending" 'del(.[$platform])' <<<"$CLEANUP")" || exit 1
+  else
+    unresolved="$unresolved $pending"
+  fi
+done
+PENDING_RELEASES="$unresolved"
+
 # A named test is matched on each platform by itself: a platform that runs it
 # must pass it, and a platform that runs other tests of the class it ran in
 # elsewhere — the same class, package and all, as a shared test is — must run
@@ -862,7 +983,7 @@ jq -n --arg task "$TASK_ID" --arg fingerprint "$FINGERPRINT" --arg harness "$HAR
       --argjson platforms "$(printf '%s\n' "$PLATFORMS" | as_json_array)" \
       --argjson results "$RESULTS" --argjson named "$NAMED" --argjson required "$REQUIRED" \
       --argjson marks "$MARKED" --argjson words "$CASE_DIGESTS" \
-      --argjson preset "$PRESET_REASONS" --argjson unrun "$ENVIRONMENT" --argjson busy "$BUSY" \
+      --argjson cleanup "$CLEANUP" --argjson preset "$PRESET_REASONS" --argjson unrun "$ENVIRONMENT" --argjson busy "$BUSY" \
       --argjson unmade "$UNMADE" --argjson stopped "$TIMED_OUT" --arg tested "$TESTED" \
       --argjson extent "$EXTENT" \
       --argjson chosen "$E2E_CHOSEN" --argjson waited "$WAITED" "$JQ_HIT"'
@@ -884,7 +1005,7 @@ jq -n --arg task "$TASK_ID" --arg fingerprint "$FINGERPRINT" --arg harness "$HAR
   | (if $chosen and any($there[]; .value | ran != [])
      then [$there[] | select((.value | rows) != [] or .value.exit != 0)] else $there end)
     as $all
-  | ([$unrun[]] + [$stopped | to_entries[] | select(.key as $platform | $absent
+  | ([$cleanup[], $unrun[]] + [$stopped | to_entries[] | select(.key as $platform | $absent
                                                      | index($platform)) | .value])
     as $environment
   | ([$preset[] | {kind: "no-harness", reason: .}]
@@ -955,8 +1076,14 @@ jq -n --arg task "$TASK_ID" --arg fingerprint "$FINGERPRINT" --arg harness "$HAR
                                     and (.reason | prefixed($platform))) then "no-harness"
                            elif any($faults[]; .reason | prefixed($platform)) then "no-test"
                            elif any($red[]; prefixed($platform)) then "red"
-                           else "pass" end)))}' >"$RUN_DIR/e2e.json" || exit 1
+                           else "pass" end)
+       | if $cleanup | has($platform) then
+           .value.test_outcome = .value.outcome
+           | .value.cleanup = $cleanup[$platform]
+           | if .value.outcome == "pass" then .value.outcome = "environment" else . end
+         else . end))}' >"$RUN_DIR/e2e.json" || exit 1
 
+RELEASES_REPORTED=true
 STATUS="$(jq -r '.status' "$RUN_DIR/e2e.json")"
 
 show_failures() {

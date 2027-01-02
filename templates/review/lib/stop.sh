@@ -95,6 +95,11 @@ skipped=0
 for record in .review/runs/*/running.json; do
   [ -f "$record" ] && [ ! -L "$record" ] || continue
   json_holds --arg root "$PROJECT_ROOT" '.root == $root' "$record" 2>/dev/null || continue
+  # A failed process lookup cannot authorize removal of a peer's record.
+  if ! json_holds --argjson owner "$run_owner" '.owner == null or .owner == $owner' "$record" 2>/dev/null; then
+    skipped=$((skipped + 1))
+    continue
+  fi
   pid="$(jq -r '.pid // "" | tostring' "$record" 2>/dev/null)"
   started="$(jq -r '.pid_started // ""' "$record" 2>/dev/null)"
   case "$pid" in ''|*[!0-9]*) rm -f "$record"; continue ;; esac
@@ -161,7 +166,7 @@ done
 [ "$left" -eq 0 ] || halt 1 "STOP — $left run(s) of this copy could not be ended" loop \
   "go on: what is left is named above, and the report says so in one line"
 if [ "$skipped" -gt 0 ]; then
-  echo "── left $skipped live record(s) with a different or unknown owner"
+  echo "── left $skipped record(s) with a different or unknown owner"
   [ "$stopped" -gt 0 ] || exit 0
 fi
 if [ "$stopped" -eq 0 ]; then

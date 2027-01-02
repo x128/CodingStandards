@@ -17,8 +17,9 @@ class Release(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("simulators", path)
         self.s = s = importlib.util.module_from_spec(spec)
         with patch.object(sys, "argv", ["test", tmp.name]):
-            spec.loader.exec_module(s)
-        s.sp = Mock()
+            with patch.object(sys, "path", [str(path.parent), *sys.path]):
+                spec.loader.exec_module(s)
+        s.sp = Mock(TimeoutExpired=subprocess.TimeoutExpired)
         s.sp.SubprocessError = subprocess.SubprocessError
         s.sp.CalledProcessError = subprocess.CalledProcessError
         s.sp.DEVNULL = subprocess.DEVNULL
@@ -43,47 +44,53 @@ class Release(unittest.TestCase):
         s.android_launch = identify
         with self.assertRaises(s.LeaseEnded):
             s.launch("android", "emulator-5554", "Test", 20, None, lambda: "a" * 32)
-        child.terminate.assert_called_once()
+        # Only the registered watcher can recover an expired launch.
+        child.terminate.assert_not_called()
         self.assertEqual(len(s.sp.run.call_args_list), 1)
+        self.assertEqual(s.sp.run.call_args.kwargs["timeout"], 10)
+
+    def android_owner(self):
+        s = self.s
+        gate = s.home / "android.lock"
+        gate.mkdir()
+        s.save(gate / "holder", dict(root=s.root, checkout=s.checkout_identity(), kind="agent",
+                                    pid=123, pid_started="then", since=1, session="mine", until=20))
+        s.start_watch = Mock()
+        s.sp.Popen.return_value.poll.return_value = None
+        return gate / "holder"
 
     def test_expiry_during_final_record_does_not_report_success(self):
         s = self.s
+        self.android_owner()
         record = s.home / "android.booted.test"
         key = "emulator-5554"
-        child = s.sp.Popen.return_value
-        child.poll.return_value = None
         s.android_launch = lambda _: {"tag": s.sp.Popen.call_args.args[0][-1].split("=")[1]}
         original = s.save
         def delayed(path, data):
             original(path, data)
-            if "pending" not in data["proof"][key]:
+            if path == record and "pending" not in data["proof"][key]:
                 s.time.time.return_value = 21
         s.save = delayed
-        with self.assertRaises(s.LeaseEnded):
-            s.manual_boot("android", key, "Test", 20, None, record, dict(devices=[], proof={}, lease={"session": "mine"}),
-                          s.os.getppid(), lambda: s.require_current(20, None))
-        child.terminate.assert_not_called()
+        with self.assertRaisesRegex(s.LeaseEnded, "lease ended"):
+            s.manual("boot", "android", str(record), key, "Test", "platform")
+        s.start_watch.assert_called_once()
+        s.sp.Popen.return_value.terminate.assert_not_called()
         self.assertIn("emulator-5554", json.loads(record.read_text())["proof"])
         self.assertNotIn("emu", s.sp.run.call_args.args[0])
 
     def test_holder_changes_during_last_android_identity_read(self):
         s = self.s
+        holder = self.android_owner()
         record = s.home / "android.booted.test"
-        child = s.sp.Popen.return_value
-        child.poll.return_value = None
-        current = True
         def identify(key):
-            nonlocal current
-            current = not record.exists() or "pending" in record.read_text()
+            if record.exists() and "pending" not in record.read_text():
+                s.save(holder, dict(json.loads(holder.read_text()), session="other"))
             return {"tag": s.sp.Popen.call_args.args[0][-1].split("=")[1]}
         s.android_launch = identify
-        def verify():
-            if not current:
-                raise s.LeaseEnded("holder replaced")
-        with self.assertRaisesRegex(s.LeaseEnded, "holder replaced"):
-            s.manual_boot("android", "emulator-5554", "Test", 20, None, record,
-                          dict(devices=[], proof={}, lease={"session": "mine"}), s.os.getppid(), verify)
-        child.terminate.assert_not_called()
+        with self.assertRaisesRegex(s.LeaseEnded, "holder changed"):
+            s.manual("boot", "android", str(record), "emulator-5554", "Test", "platform")
+        s.sp.Popen.return_value.terminate.assert_not_called()
+        s.start_watch.assert_not_called()
         self.assertIn("emulator-5554", json.loads(record.read_text())["proof"])
         self.assertNotIn("emu", s.sp.run.call_args.args[0])
 
