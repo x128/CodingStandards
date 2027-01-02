@@ -236,10 +236,10 @@ if [ "$COMMAND" = check-attach ]; then
   jq -e '.tool_input.action == "attach"' <<<"$input" >/dev/null || exit 0
   id="$(jq -r '.tool_input.device // ""' <<<"$input")"
   if [ -n "$id" ] && [ -z "${REVIEW_RUN_LEASE:-}" ] &&
-     simulators manual booted ios "$(record_of ios booted)" "$id" "" "$E2E_LOCK" >/dev/null 2>&1; then
+     simulators manual booted ios "$(record_of ios booted)" "$id" "" "$E2E_LOCK" >/dev/null; then
     exit 0
   fi
-  echo "No lease for that simulator here. Use CodingStandards/templates/review/lib/device.sh" \
+  echo "Cannot verify a lease for that simulator here. Use CodingStandards/templates/review/lib/device.sh" \
     "take ios --simulator <device-type-id> <runtime-id>. Use the returned UDID locally with" \
     "xcodebuild, XCUITest and simctl. Release with device.sh release ios. Continue other work" \
     "while busy. Do not retry interactive attachment." >&2

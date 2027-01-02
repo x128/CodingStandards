@@ -21,11 +21,11 @@ or a test (`policy.qa-from-outside`, `CodingStandards/requirements/L0-policies.m
 anything: the report goes to whoever does the work. A defect that gets past it is a defect of this
 skill too, and the skill is corrected and replayed on that defect ("When a defect got past").
 
-Read the project's requirements and tracker where available. Without a tracker use the user's
-exit criteria, recorded in the pull request description at PR levels. For each shipping platform
-use a simulator, emulator or device (`device.sh take` and `device.sh release`), `ffmpeg` and
-the platform tools (`xcrun simctl`, `adb`). Report missing evidence as unchecked. For checks possible
-only after merge (base builds, PR closure jobs), say why and what will be checked then.
+Read the project's requirements and tracker where available. Without a tracker use the user's exit
+criteria, recorded in the pull request description at PR levels. For each shipping platform use a
+simulator, emulator or device (`device.sh take` and `device.sh release`), `ffmpeg` and the platform
+tools (`xcrun simctl`, `adb`). Report missing evidence as unchecked. For checks possible only after
+merge (base builds, PR closure jobs), say why and what will be checked then.
 
 ## Instructions
 
@@ -120,12 +120,11 @@ Never shut down directly. Restart your own launch with `device.sh off ios <udid>
 `device.sh off android android <serial>` alone, then repeat take or boot. Unsure whose launch?
 Check `device.sh status` and leave it running.
 
-Register processes in the launching shell (`stop.sh --started $!`). End them with `stop.sh`.
-Save settings before changes (network, permissions, appearance, text size, rotation). Restore them
-on exit, interruption and before handoff.
-After the last check use `device.sh release <platform>` to stop owned devices or cancel this copy’s
-wait. After an outside restart release the stale lease before taking another slot. Leave the new
-launch running.
+Register processes in the launching shell (`stop.sh --started $!`). End them with `stop.sh`. Save
+settings before changes (network, permissions, appearance, text size, rotation). Restore them on
+exit, interruption and before handoff. After the last check use `device.sh release <platform>` to
+stop owned devices or cancel this copy’s wait. After an outside restart release the stale lease
+before taking another slot. Leave the new launch running.
 
 **A device of the user's own**, not one the project keeps for checks, is theirs: installing,
 recording and driving each need their yes, given for a term — this once, this session, today — that
@@ -231,6 +230,9 @@ task — is a defect of this skill as well as of the code.
    broke none of them.
 
 ## Allowed Prompts
+- Bound short device commands with
+  `python3 CodingStandards/templates/review/lib/device_time.py ID xcrun simctl ...` or
+  `... ID adb -s ID ...`. On timeout check the held device and continue independent work.
 - Read code, tests, requirements, tracker and `.review/**`. Keep source, tests and Git read-only.
 - Use `device.sh` to take and release platforms. Build, install, run, record and extract frames on
   held devices. Start testers and the challenge agent.

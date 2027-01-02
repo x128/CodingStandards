@@ -1,4 +1,5 @@
 """One lease per worktree. The platform lock excludes older and untargeted drivers."""
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -11,6 +12,8 @@ import subprocess as sp
 import sys
 import time
 import uuid
+
+from device_time import seconds
 
 home = Path(sys.argv[1]).resolve()
 gate = home / "ios.lock"
@@ -98,19 +101,49 @@ def require_current(until, run):
     return now
 
 
-def sim(*args, timeout=45, until=None, run=None, **options):
+def command_limit(default):
+    return seconds("DEVICE_COMMAND_TIMEOUT", default)
+
+
+def admission_limit(cutoff, limit=None):
+    if not cutoff:
+        return limit
+    remaining = (cutoff - time.monotonic_ns()) / 1e9
+    if remaining <= 0:
+        raise sp.TimeoutExpired("device queue", 0)
+    return min(limit, remaining) if limit is not None else remaining
+
+
+def sim(*args, timeout=None, until=None, run=None, **options):
+    limit = command_limit(120 if args[0] == "boot" else 45)
+    if timeout is not None:
+        limit = min(limit, timeout)
     if args[0] != "list":
         holder = guard()
         holder["until"] = max(holder["until"], int(time.time()) + 240)
         save(gate / "holder", holder)
     require_current(until, run)
-    return sp.check_output(["xcrun", "simctl", *args], text=True, timeout=timeout, **options).strip()
+    return sp.check_output(["xcrun", "simctl", *args], text=True, timeout=limit, **options).strip()
 
 
-def inventory(all_devices=False, timeout=45):
+def inventory(all_devices=False, timeout=None):
     return {d["udid"]: (runtime, d)
             for runtime, devices in json.loads(sim("list", "devices", "-j", timeout=timeout))["devices"].items()
             for d in devices if all_devices or d.get("isAvailable")}
+
+
+@contextmanager
+def inspecting(device, operation):
+    # Discovery commands address the whole host. Keep their intended target in the error.
+    try:
+        yield
+    except sp.TimeoutExpired as error:
+        raise sp.TimeoutExpired(f"{device}: {operation}", error.timeout) from error
+
+
+def device_inventory(key, all_devices=False):
+    with inspecting(key, "simctl list devices"):
+        return inventory(all_devices)
 
 
 def save(path, data):
@@ -171,16 +204,16 @@ def same_ios_launch(expected, current):
     return expected == current
 
 
-def cleanup_identity(device):
+def cleanup_identity(device, cutoff=0):
     # Missing boot metadata is not evidence that the simulator restarted.
     # Preserve the claim until the driver can identify the live process.
-    identity = ios_identity(device)
+    identity = ios_identity(device, cutoff)
     if not identity and device[1]["state"] != "Shutdown":
         raise OSError("waiting for a verifiable simulator identity")
     return identity
 
 
-def relinquish(key, entry, devices, until=None, run=None):
+def relinquish(key, entry, devices, until=None, run=None, cutoff=0):
     if not matches(key, entry, devices):
         raise ValueError(f"{key}: identity changed, left untouched")
     if devices[key][1]["state"] != "Shutdown":
@@ -188,28 +221,28 @@ def relinquish(key, entry, devices, until=None, run=None):
         if not expected and entry.get("starting"):
             # Both inventory reads after boot failed. The saved nonce
             # must still match the running device before stopping it.
-            expected = ios_identity(devices[key], tag=entry["starting"])
+            expected = ios_identity(devices[key], cutoff, tag=entry["starting"])
             if not expected:
                 raise OSError("waiting for a verifiable boot identity")
         current = None
         if expected:
             try:
-                current = cleanup_identity(devices[key])
+                current = cleanup_identity(devices[key], cutoff)
             except sp.CalledProcessError:
                 # A missing tag and a transient driver error share an exit
                 # code. Keep the reservation on uncertainty for a later retry.
                 verify_reservation(key, entry)
-                latest = inventory(timeout=5).get(key)
+                latest = inventory(timeout=admission_limit(cutoff, 5)).get(key)
                 if latest is None:
                     raise
-                observed = ios_identity(latest, tag=expected[3])
+                observed = ios_identity(latest, cutoff, tag=expected[3])
                 if observed is None and latest[1]["state"] != "Shutdown":
                     raise
                 if same_ios_launch(expected, observed):
-                    current = cleanup_identity(latest)
+                    current = cleanup_identity(latest, cutoff)
         verify_target(key, entry)
         if expected and same_ios_launch(expected, current):
-            sim("shutdown", key, until=until, run=run)
+            sim("shutdown", key, timeout=admission_limit(cutoff), until=until, run=run)
         else:
             print(f"{key}: launch changed, left untouched", file=sys.stderr)
     entry.pop("boot", None)
@@ -262,7 +295,7 @@ def reserve(entries, model, runtime, minutes, devices, run, ticket, session):
         name = "QA-" + uuid.uuid4().hex[:12]
         free = sim("create", name, model, runtime, run=run)
         entry = dict(name=name, model=model, runtime=runtime, project=project)
-        devices = inventory()
+        devices = device_inventory(free)
         if not matches(free, entry, devices):
             raise ValueError("new simulator identity could not be verified")
         if devices[free][1]["state"] != "Shutdown":
@@ -300,7 +333,7 @@ def publish(entries):
         retired.rmdir()
 
 
-def caller_alive(request):
+def caller_alive(request, cutoff=0):
     if request.get("session") is None:
         return True
     caller = request.get("caller")
@@ -310,11 +343,11 @@ def caller_alive(request):
     if not isinstance(pid, int) or pid <= 1 or not stamp:
         return False
     result = sp.run(["ps", "-o", "lstart=", "-p", str(pid)], text=True,
-                    env=dict(os.environ, LC_ALL="C"), capture_output=True, timeout=5)
+                    env=dict(os.environ, LC_ALL="C"), capture_output=True, timeout=admission_limit(cutoff, 5))
     return result.returncode == 0 and result.stdout.strip() == stamp
 
 
-def waiting(include_exclusive=False, owners=()):
+def waiting(include_exclusive=False, owners=(), cutoff=0):
     """Order live requests by arrival, ignoring cancelled or reused processes."""
     queue = []
     paths = list(home.glob("ios.waiting.*"))
@@ -331,8 +364,9 @@ def waiting(include_exclusive=False, owners=()):
             if pid <= 0 or path.suffix != f".{pid}":
                 continue
             started = sp.run(["ps", "-o", "lstart=", "-p", str(pid)], text=True,
-                             env=dict(os.environ, LC_ALL="C"), capture_output=True).stdout.strip()
-            if started and started == request["pid_started"] and caller_alive(request):
+                             env=dict(os.environ, LC_ALL="C"), timeout=admission_limit(cutoff, 10),
+                             capture_output=True).stdout.strip()
+            if started and started == request["pid_started"] and caller_alive(request, cutoff):
                 kind = ("targeted" if request.get("simulator") else
                         "run" if path.name.startswith("ios.run-waiting.") else "manual")
                 queue.append((path.stat().st_mtime_ns, pid, request["root"], kind))
@@ -363,6 +397,22 @@ def ensure_watcher():
             fcntl.flock(probe, fcntl.LOCK_UN)
             time.sleep(.05)
         raise CapacityBusy("cleanup watcher did not start")
+
+
+def report_timeout(device, error):
+    command = error.cmd
+    if isinstance(command, str):
+        operation = command
+    elif command[:2] == ["xcrun", "simctl"]:
+        operation = "simctl " + command[2]
+    else:
+        operation = command[0]
+    print(f"ios {device}: {operation} timed out after {error.timeout:g}s", file=sys.stderr)
+
+
+def admission_timeout(device, error):
+    report_timeout(device, error)
+    return 75
 
 
 def step(action, args, cutoff=0, mutex=None, requester=None):
@@ -454,7 +504,7 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
             expiry = 0 if marker else e["until"]
             if mine or max(expiry, e.get("retry", 0)) <= time.time():
                 try:
-                    devices = inventory()
+                    devices = inventory(timeout=admission_limit(cutoff))
                     verify_reservation(key, e)
                     if key not in devices and any(e.get(k) for k in ("boot", "starting", "expected")):
                         # The normal list omits unavailable devices. Absence
@@ -471,9 +521,15 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
                         # release. Its startup deadline must not discard a long
                         # harness result. Manual leases still expire by time.
                         until = e["until"] if mine and not run and not e.get("starting") else None
-                        relinquish(key, e, devices, until, run if mine else None)
+                        relinquish(key, e, devices, until, run if mine else None, cutoff)
                 except (OSError, sp.SubprocessError) as error:
                     verify_reservation(key, e)
+                    if cutoff and time.monotonic_ns() >= cutoff:
+                        if isinstance(error, sp.TimeoutExpired):
+                            return admission_timeout(key, error)
+                        return 75
+                    if mine and isinstance(error, sp.TimeoutExpired):
+                        report_timeout(key, error)
                     failed |= mine
                     e["until"] = 0
                     e["failures"] = e.get("failures", 0) + 1
@@ -508,18 +564,19 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
                 return 75
             # A renewal never queues behind someone waiting for its own slot.
             # Let an older manual exclusive waiter drain the pool before a new take.
-            queue = waiting(include_exclusive=True, owners=owners)
+            try:
+                queue = waiting(include_exclusive=True, owners=owners, cutoff=cutoff)
+            except sp.TimeoutExpired as error:
+                return admission_timeout(model, error)
             if queue and queue[0][1] != requester:
                 return 75
         # Outside leases consume capacity but do not grant any control of a device.
-        remaining = (cutoff - time.monotonic_ns()) / 1e9 if cutoff else 45
-        if remaining <= 0:
-            return 75
         try:
-            raw = inventory(all_devices=True, timeout=min(remaining, 45))
-        except sp.TimeoutExpired:
+            with inspecting(model, "simctl list devices"):
+                raw = inventory(all_devices=True, timeout=admission_limit(cutoff))
+        except sp.TimeoutExpired as error:
             if cutoff and time.monotonic_ns() >= cutoff:
-                return 75
+                return admission_timeout(model, error)
             raise
         if cutoff and time.monotonic_ns() >= cutoff:
             return 75
@@ -527,8 +584,11 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
         mine = next((k for k, e in entries.items() if e.get("owner") == root), None)
         if not has_capacity(raw, entries, slots, mine):
             return 75
-        if ticket and not current_request(ticket):
-            return 143
+        try:
+            if ticket and not current_request(ticket, cutoff):
+                return 143
+        except sp.TimeoutExpired as error:
+            return admission_timeout(model, error)
         if not owners:
             ensure_watcher()
         before = {k: v.copy() for k, v in entries.items()}
@@ -541,7 +601,10 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
 
         try:
             if boot:
-                fresh = inventory(all_devices=True)
+                try:
+                    fresh = inventory(all_devices=True, timeout=admission_limit(cutoff))
+                except sp.TimeoutExpired as error:
+                    return admission_timeout(key, error)
                 if (not matches(key, entries[key], fresh) or not fresh[key][1].get("isAvailable")
                         or fresh[key][1]["state"] != "Shutdown"):
                     raise LeaseEnded("simulator no longer stopped")
@@ -549,6 +612,8 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
                     return 75
             if not pending():
                 return 143
+            if cutoff and time.monotonic_ns() >= cutoff:
+                return 75
             entry = entries[key]
             current = json.loads(registry.read_text()) if registry.exists() else {}
             if current != before:
@@ -580,6 +645,7 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
                 del entry["starting"]
             if not pending():
                 return 143
+            require_current(entry["until"], run)
             save(registry, entries)
         finally:
             # Publication must reflect the durable state after a failed transfer.
@@ -590,29 +656,31 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
         publish(entries)
 
 
-def ios_identity(device, tag=None):
+def ios_identity(device, cutoff=0, tag=None):
     runtime, details = device
     # Some runtimes omit lastBootedAt. A reused UDID must not inherit the previous boot.
     stamp = details.get("lastBootedAt")
     if not stamp and details.get("dataPath"):
         suffix = "launchd_sim " + details["dataPath"] + "/var/run/launchd_bootstrap.plist"
-        rows = sp.check_output(["ps", "-ww", "-axo", "pid,lstart,command"], text=True,
-                               errors="replace", timeout=10).splitlines()
+        with inspecting(details.get("udid", "ios"), "ps launch identity"):
+            rows = sp.check_output(["ps", "-ww", "-axo", "pid,lstart,command"], text=True,
+                                   errors="replace", timeout=admission_limit(cutoff, 10)).splitlines()
         launches = [parts[:6] for row in rows if len(parts := row.split(None, 6)) == 7
                     and (parts[6] == suffix or parts[6].endswith("/" + suffix))]
         if len(launches) == 1:
             stamp = launches[0]
     if stamp and details["state"] != "Shutdown":
         if tag is None:
-            tag = boot_tag(details["udid"])
+            tag = boot_tag(details["udid"], cutoff)
         if tag:
             return [runtime, details.get("name"), details.get("deviceTypeIdentifier"), tag, stamp]
     return None
 
 
-def boot_tag(key):
-    return sp.check_output(["xcrun", "simctl", "getenv", key, "REVIEW_BOOT_ID"],
-                           text=True, timeout=10).strip()
+def boot_tag(key, cutoff=0):
+    with inspecting(key, "simctl getenv"):
+        return sp.check_output(["xcrun", "simctl", "getenv", key, "REVIEW_BOOT_ID"],
+                               text=True, timeout=admission_limit(cutoff, command_limit(10))).strip()
 
 
 def verify_run(key, run):
@@ -631,7 +699,7 @@ def verify_run(key, run):
         return entry
 
     entry = current()
-    device = inventory()[key]
+    device = device_inventory(key)[key]
     if (device[1]["state"] != "Booted" or ios_identity(device) != entry["boot"]
             or current() != entry):
         raise LeaseEnded(f"{key}: reserved launch changed, skipping test")
@@ -672,10 +740,10 @@ def boot_ios(key, until, run, reservation=None, tag=None):
         sim("boot", key, until=until, run=run, env=env)
     else:
         require_current(until, run)
-        sp.run(["xcrun", "simctl", "boot", key], timeout=45, check=True, env=env)
+        sp.run(["xcrun", "simctl", "boot", key], timeout=command_limit(120), check=True, env=env)
     for _ in range(10):
         require_current(until, run)
-        device = inventory()[key]
+        device = device_inventory(key)[key]
         # A boot timestamp can appear before the simulator accepts commands.
         expected = ios_identity(device, tag=tag) if device[1]["state"] == "Booted" else None
         if expected:
@@ -716,14 +784,14 @@ def launch_reserved(key, descriptor, caller, until, ticket):
         if not entry.get("expected"):
             item = inventory(timeout=5).get(key)
             if item and item[1]["state"] != "Shutdown":
-                persist_launch(key, entry, ios_identity(item, entry["starting"]))
+                persist_launch(key, entry, ios_identity(item, tag=entry["starting"]))
         raise
     return 0
 
 
 def android_id(key):
     value = sp.check_output(["adb", "-s", key, "shell", "cat", "/proc/sys/kernel/random/boot_id"],
-                            text=True, timeout=10).strip()
+                            text=True, timeout=command_limit(10)).strip()
     return str(uuid.UUID(value))
 
 
@@ -749,7 +817,7 @@ def android_launch(key):
 def read_android_launch(key):
     boot = android_id(key)
     tag = sp.check_output(["adb", "-s", key, "shell", "getprop", "qemu.review"],
-                          text=True, timeout=10).strip()
+                          text=True, timeout=command_limit(10)).strip()
     if android_id(key) != boot:
         raise ValueError("unstable emulator identity")
     if not re.fullmatch(r"[a-f0-9]{32}", tag):
@@ -759,7 +827,7 @@ def read_android_launch(key):
 
 def launch(platform, key, avd, until, run, prepare, verify):
     if platform == "ios":
-        raw = inventory(all_devices=True)
+        raw = device_inventory(key, all_devices=True)
         item = raw.get(key)
         if not item or not item[1].get("isAvailable") or item[1]["state"] != "Shutdown":
             raise ValueError("simulator must be stopped before this check boots it")
@@ -770,7 +838,8 @@ def launch(platform, key, avd, until, run, prepare, verify):
     port = key.removeprefix("emulator-")
     if not (5554 <= int(port) <= 5682 and int(port) % 2 == 0 and re.fullmatch(r"[\w.-]+", avd)):
         raise ValueError("expected an AVD name and an even emulator port")
-    devices = sp.check_output(["adb", "devices"], text=True, timeout=10).splitlines()
+    with inspecting(key, "adb devices"):
+        devices = sp.check_output(["adb", "devices"], text=True, timeout=command_limit(10)).splitlines()
     if not devices or not devices[0].startswith("List of devices attached") or any(
             row.split() and row.split()[0] == key for row in devices[1:]):
         raise ValueError("emulator port unavailable")
@@ -780,7 +849,7 @@ def launch(platform, key, avd, until, run, prepare, verify):
                        start_new_session=True,
                        stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
     try:
-        sp.run(["adb", "-s", key, "wait-for-device"], timeout=90, check=True)
+        sp.run(["adb", "-s", key, "wait-for-device"], timeout=command_limit(90), check=True)
         identity = android_launch(key)
         if identity["tag"] != nonce:
             raise ValueError("the device on this port is not the emulator just launched")
@@ -795,7 +864,7 @@ def launch(platform, key, avd, until, run, prepare, verify):
 
 
 def available_launch(key):
-    item = inventory().get(key)
+    item = device_inventory(key).get(key)
     if not item:
         # Discovery can omit an unavailable simulator. Keep its ownership
         # evidence until a later inventory confirms what happened.
@@ -826,7 +895,7 @@ def shutdown(platform, key, proof, until=None, run=None, verify=None):
         if verify:
             verify()
         require_current(until, run)
-        sp.run(["xcrun", "simctl", "shutdown", key], timeout=30, check=True)
+        sp.run(["xcrun", "simctl", "shutdown", key], timeout=command_limit(30), check=True)
     elif re.fullmatch(r"emulator-[0-9]+", key) and proof:
         try:
             try:
@@ -847,7 +916,7 @@ def shutdown(platform, key, proof, until=None, run=None, verify=None):
         if verify:
             verify()
         require_current(until, run)
-        sp.run(["adb", "-s", key, "emu", "kill"], timeout=15, check=True)
+        sp.run(["adb", "-s", key, "emu", "kill"], timeout=command_limit(15), check=True)
     else:
         raise ValueError("emulator boot changed")
 
@@ -860,20 +929,20 @@ def check_releasing_copy():
             raise ValueError("the releasing checkout changed")
 
 
-def current_request(ticket):
+def current_request(ticket, cutoff=0):
     try:
         raw = ticket.read_bytes()
     except FileNotFoundError:
         return False
     data = json.loads(raw)
-    if not caller_alive(data):
+    if not caller_alive(data, cutoff):
         return False
     owner = data["root"]
     work = Path(owner).stat()
     here = Path.cwd().stat()
     if not os.path.samestat(work, here):
         return False
-    if data.get("checkout") != checkout_identity(owner) + [work.st_dev, work.st_ino]:
+    if data.get("checkout") != checkout_identity(owner, cutoff) + [work.st_dev, work.st_ino]:
         return False
     try:
         return ticket.read_bytes() == raw
@@ -881,16 +950,16 @@ def current_request(ticket):
         return False
 
 
-def checkout_identity(owner=root):
+def checkout_identity(owner=root, cutoff=0):
     directory = Path(sp.check_output(["git", "rev-parse", "--absolute-git-dir"],
-                                     cwd=owner, text=True, timeout=10).strip())
+                                     cwd=owner, text=True, timeout=admission_limit(cutoff, 10)).strip())
     info = directory.stat()
     return [str(directory), info.st_dev, info.st_ino]
 
 
-def original_checkout(owner, identity):
+def original_checkout(owner, identity, cutoff=0):
     try:
-        return bool(identity) and checkout_identity(owner) == identity
+        return bool(identity) and checkout_identity(owner, cutoff) == identity
     except (OSError, sp.CalledProcessError):
         return False
 
@@ -936,12 +1005,12 @@ def temporary(action, record, entries, args, run, verify_holder):
         model, runtime = args
         if not all(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]*", v) for v in args):
             raise ValueError("expected device type and runtime identifiers")
-        before = inventory(True)
+        before = device_inventory(model, True)
         name = "Review-" + uuid.uuid4().hex
         verify()
         key = sp.check_output(["xcrun", "simctl", "create", name, model, runtime],
-                              text=True, timeout=45).strip()
-        item = inventory().get(key)
+                              text=True, timeout=command_limit(45)).strip()
+        item = device_inventory(key).get(key)
         if (key in before or not item or str(uuid.UUID(key)) != key.lower()
                 or item[0] != runtime or item[1].get("deviceTypeIdentifier") != model
                 or item[1].get("name") != name):
@@ -953,7 +1022,8 @@ def temporary(action, record, entries, args, run, verify_holder):
         return
     if action == "created":
         key, = args
-        if creators.get(key) != creator or key not in owned or not verified_creation(key, owned[key], inventory(True).get(key)):
+        if (creators.get(key) != creator or key not in owned or
+                not verified_creation(key, owned[key], device_inventory(key, True).get(key))):
             raise ValueError("unknown simulator: not created by this copy")
         verify()
         print(f"── ios: {key} is recorded as created by this copy")
@@ -967,13 +1037,13 @@ def temporary(action, record, entries, args, run, verify_holder):
     for key in selected:
         name = owned[key]
         try:
-            item = inventory(True).get(key)
+            item = device_inventory(key, True).get(key)
             if (not verified_creation(key, name, item)
                     or item[1]["state"] != "Shutdown" or key in entries
                     or any(key in json.loads(p.read_text())["devices"] for p in home.glob("ios.booted.*"))):
                 raise ValueError(f"{key}: cannot verify idle ownership, left untouched")
             verify()
-            sp.run(["xcrun", "simctl", "delete", key], timeout=45, check=True)
+            sp.run(["xcrun", "simctl", "delete", key], timeout=command_limit(45), check=True)
         except (ValueError, KeyError, OSError, sp.SubprocessError) as error:
             print(f"{key}: {error}", file=sys.stderr)
             continue
@@ -998,9 +1068,10 @@ def record_path(filename):
 
 def stopped_launches(platform, devices):
     if platform == "ios":
-        current = inventory()
+        current = device_inventory(", ".join(devices))
         return all(k in current and current[k][1]["state"] == "Shutdown" for k in devices)
-    rows = sp.check_output(["adb", "devices"], text=True, timeout=10).splitlines()
+    with inspecting(", ".join(devices), "adb devices"):
+        rows = sp.check_output(["adb", "devices"], text=True, timeout=command_limit(10)).splitlines()
     return (rows and rows[0].startswith("List of devices attached")
             and not any(row.split() and row.split()[0] in devices for row in rows[1:]))
 
@@ -1224,6 +1295,7 @@ def manual_boot(platform, key, avd, until, run, record, data, caller, verify):
         current()
         data["proof"][key] = proof
         save(record, data)
+        require_current(until, run)
         if caller != os.getppid():
             raise LeaseEnded("launch interrupted")
     except (KeyError, OSError, ValueError, sp.SubprocessError):
@@ -1271,7 +1343,7 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
             token = holder.get("token")
             if not token or entry.get("gate_token") != token:
                 raise ValueError("the platform reservation changed")
-            item = inventory().get(key)
+            item = device_inventory(key).get(key)
             if (guard().get("kind") != "simulators" or not matches(key, entry, {key: item} if item else {})
                     or not entry.get("boot") or entry["boot"] != ios_identity(item)):
                 raise ValueError("simulator launch not verified")
@@ -1372,7 +1444,7 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
             if key and key not in data["devices"]:
                 raise ValueError(f"{platform}: {key} is not a device this copy recorded as booted")
             if action == "booted":
-                current = android_launch(key) if platform == "android" else ios_identity(inventory()[key])
+                current = android_launch(key) if platform == "android" else ios_identity(device_inventory(key)[key])
                 if not current or data["proof"].get(key) != current:
                     raise ValueError("device launch changed")
                 verify()
@@ -1671,7 +1743,7 @@ def main(action, *args):
             deadline = int(args[3])
             args = args[:3] + args[4:]
             # Even a busy checkout or scheduler can outlive the caller.
-            if len(args) == 4 and not current_request(Path(args[3])):
+            if len(args) == 4 and not current_request(Path(args[3]), deadline):
                 return 143
         else:
             deadline = 0
