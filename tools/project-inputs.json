@@ -110,6 +110,7 @@
     "tools/mdwrap.py": "cdb2713f587b85ab19a0a0023e13224abe8545d44a5d9bbb84e63cd13d20a3b0",
     "tools/observe_checks.py": "18720c54f1137d6852dcfc6d9aa9982ddc8b88a7c59b10bf462a6971ab9d8330",
     "tools/preflight.py": "143f6cad8cb96fbd8433aee5c60e781d935e19cf0cc3324143034530f40b4804",
+    "tools/public.py": "5cd4cc2dff7dd5f5bcd582560b2372eed625d5276e1d1a176901c70051ef4699",
     "tools/requirements-page.py": "548680c43048dc90775ba3a7c8494bca1e2ef534a5bf89a80e640306dc5315ad",
     "tools/selftest_context.py": "0a85911149ab0f6f809ae7bc28700fd82db1bf1290df5cf9c2e68c351de80e24",
     "tools/stack.py": "77816dcb6bb0e229ed6f43ed06297fe00d4f2fde95df9aec3885f4462145a55c",
@@ -138,7 +139,7 @@
   "shell_readers": {
     "tools/acts.sh": "4955baf79c0cf9b1aa0e00dbb916174809763afde1a907f9b21af8f61baa28bc",
     "tools/promised.sh": "d31ddda4a9e3e238f8b877474ccd2bb4ef32d3087a5d6753dae562b7e65c338e",
-    "tools/release.sh": "3b266e0c915fae0eac71a3d40f1be2e16d5758c1602c7b6cbbba18d248525b1a",
+    "tools/release.sh": "351636b7c47ca86be553beb8d2d07f0cc46383e0f966d6a52b1a9d8248489563",
     "tools/scripts-key.sh": "340981c83c153a3555686dc03f89719b4bf2a18b1840fcbdeede20d3f5a1d17e",
     "templates/review/lib/batch.sh": "216d3a530558e2a34178d6370cff64b4f3783fd4561dc17230f599145381773e",
     "templates/review/lib/e2e-gate.sh": "ad4c0d4e75b48df8a843341c6bf97fc0752696b1e9556fd571d9841f32741b0a",
@@ -161,13 +162,13 @@
   },
   "workflow_scenarios": {
     "templates/review/lib/batch.sh": {
-      "callers": "edfedfa615ef566c65378d4ba37c7d969924a87e0aee9853816cdecf89cb433e",
+      "callers": "4082fec8040ce309aae259dee33c42c67050f39c213ee257ca683b5c5dfc37cc",
       "ways": [
         "stops: joint failures"
       ]
     }
   },
   "launch_reviews": {
-    "templates/review/lib/batch.sh": "304f95913c41c769db8f5d1cabf797ef371fa0344142fd7ca6b877b25bd58ad7"
+    "templates/review/lib/batch.sh": "858d18eae2745b6cf395bd440da861cf6b616f555efede89cdfee0162bd0f60d"
   }
 }

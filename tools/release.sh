@@ -25,6 +25,7 @@ git fetch -q --tags "$remote" || stop "$remote gives no answer"
   && [ "$(git rev-parse HEAD)" = "$(git rev-parse "$remote/$branch")" ] \
   || stop "this is not the clean, updated base branch of $remote"
 repository="$(git remote get-url "$remote" | sed -E 's|.*[:/]([^/]+/[^/]+)$|\1|; s|\.git$||')"
+python3 tools/public.py HEAD "$notes" || stop "check the release notes before publishing"
 publish() {
   gh release create "$tag" -R "$repository" --verify-tag --title "$tag" --notes-file "$notes"
 }
@@ -54,4 +55,5 @@ acts="$(tools/acts.sh)" \
 printf '%s\n' "$acts"
 shown="$(mktemp)" && { cat "$notes"; printf '\n%s\n' "$(tail -n 1 <<<"$acts")"; } >"$shown" \
   && notes="$shown" || exit 1
+python3 tools/public.py HEAD "$notes" || stop "check the final release notes"
 git tag -a "$tag" -m "$tag" && git push -q "$remote" "$tag" && publish
