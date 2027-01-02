@@ -5,9 +5,10 @@ import ast
 import hashlib
 import json
 import os
-import sys
 import re
+import sys
 import subprocess
+import shutil
 import tempfile
 
 
@@ -364,7 +365,7 @@ def record_assertions(program):
     return source.split("\n")
 
 
-def assignment_command(record):
+def after_assignments(record):
     """Read past complete assignment words, not just the first token of a value."""
     text = record.decode()
     while prefix := re.match(r"[A-Za-z_][A-Za-z0-9_]*\+?=", text):
@@ -397,6 +398,14 @@ def assignment_command(record):
         if closing or i > len(text):
             raise ValueError("incomplete assignment")
         text = text[i:].lstrip()
+    return text
+
+
+def assignment_command(record):
+    return first_command_word(after_assignments(record))
+
+
+def first_command_word(text):
     if not text:
         return None
     words = command_words(text, traced=True)
@@ -417,7 +426,12 @@ def source_locations(target, program):
         if records[-1]:
             raise ValueError("incomplete assignment trace")
         for record in records[:-1]:
-            word = assignment_command(record)
+            # One quoted word containing a literal slash cannot expand to a
+            # shell loader. Check before shlex discards the quotation marks.
+            text = after_assignments(record)
+            if re.match(r'"\$[A-Za-z_][A-Za-z0-9_]*/\$[A-Za-z_][A-Za-z0-9_]*"(?=\s|$)', text):
+                continue
+            word = first_command_word(text)
             if word is None:
                 continue
             if re.fullmatch(r"\$[a-zA-Z_][a-zA-Z0-9_]*/[a-zA-Z0-9_./+-]+", word):
@@ -1142,6 +1156,13 @@ def mark_embedded(worker, plan, candidate):
     return marks, replacements
 
 
+def ambiguous_tail(line):
+    # These count bytes or matching lines. Keep nested operands and any
+    # subsequent shell commands visible to the command-string check.
+    remaining = line.replace("$(wc -c <", "$(wc <").replace("$(grep -c . ", "$(grep . ")
+    return "[[" in line or " -c " in remaining
+
+
 def check_full_replay(original, program, trace, target, output):
     """Check individual observation sites after replay, never by label alone."""
     from difflib import SequenceMatcher
@@ -1171,14 +1192,29 @@ def check_full_replay(original, program, trace, target, output):
                 raise ValueError("unobserved changed assertion")
         # A shell command event cannot prove which inner operands ran.
         # Reject ambiguous tail effects even if the group happened to pass.
-        if any("[[" in line or " -c " in line for line in original[end:]
+        if any(ambiguous_tail(line) for line in original[end:]
                if not line.startswith("echo passed ")):
             raise ValueError("unverified conditional after setup")
+
+
+def shared_setup(old, new, key):
+    """A new part inherits the existing suite's setup, never a sibling's test body."""
+    suite, separator, _ = key.partition("-")
+    if not separator or old["fixtures"] != new["fixtures"]:
+        return ""
+    marker = re.compile(r"^# part: \w+\n", re.M)
+    before = marker.split(old.get(suite, ""), maxsplit=1)
+    after = marker.split(new.get(suite, ""), maxsplit=1)
+    if len(before) == len(after) == 2 and before[0] == after[0]:
+        return before[0]
+    return ""
 
 
 def verified_revision(here, change, load, workers, *, requested=None, require_replay=False, paired=None):
     """Use the original group launcher on both checkouts. Never publish a suite pass."""
     runner = Path(here, "templates/review/lib/selftest_groups.py")
+    if runner.is_symlink() or not runner.is_file():
+        return False
     path = sys.path[:]
     try:
         groups = load(runner, "original_groups")
@@ -1209,6 +1245,7 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
     commands = {}
     setup = old["fixtures"] != new["fixtures"]
     fresh = current.keys() - previous.keys()
+    inherited = {key: shared_setup(old, new, key) for key in fresh}
     revised = {} if require_replay or setup or fresh else revised_groups(previous, current)
     replay = not revised
     if replay:
@@ -1219,7 +1256,7 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
             return False
         # A skipped assertion must not disappear just because neither run reached it.
         for key in revised:
-            additions = inserted_observations(old["fixtures"] + previous.get(key, ""),
+            additions = inserted_observations(old["fixtures"] + previous.get(key, inherited.get(key, "")),
                                               new["fixtures"] + current[key])
             if additions is not None and (additions or setup and previous.get(key) == current[key]):
                 insertions[key] = additions
@@ -1265,9 +1302,13 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
         trials.insert(1, (change, "original on candidate"))
     if contrasts:
         trials.append((here, "candidate on original"))
-    for root, version in trials:
+    candidates_run = set()
+    for root, trial in trials:
         groups.ROOT = Path(root).resolve()
         for group, names in revised.items():
+            version = trial
+            if version == "candidate" and group in candidates_run:
+                continue
             if group in embedded and version == "original on candidate":
                 continue
             if group in fresh and version != "candidate":
@@ -1309,14 +1350,18 @@ def verified_revision(here, change, load, workers, *, requested=None, require_re
                         if version == "original":
                             original_inputs[group] = key
                         elif key and not failures and group in observed and original_inputs.get(group) == key:
-                            continue
+                            # No command has run in this candidate copy. Restore its
+                            # own program and use this grant for its required run.
+                            groups.write_program(worker, new, current[group])
+                            version = "candidate"
+                            candidates_run.add(group)
                     program = record_assertions(worker / "run-group")
                     sites = target / "sites"
                     sites.touch(mode=0o600)
                     env["SITE_LOG"] = str(sites)
                     if group in fresh:
                         # Compare a new part against the unmodified shared fixture and finish.
-                        groups.write_program(worker, old, "")
+                        groups.write_program(worker, old, inherited[group])
                         originals[group] = record_assertions(worker / "run-group")
                         groups.write_program(worker, new, current[group])
                         program = record_assertions(worker / "run-group")
@@ -1446,6 +1491,475 @@ def same_worker_program(before, after):
     return program(source) == program(after.read_bytes())
 
 
+def imported_names(source, *, audited=False):
+    """Include aliases, relative imports and literal dynamic imports."""
+    names = set()
+    # A loader may be aliased, passed to a callback or given a name
+    # computed at run time. A literal inventory cannot bound its reads.
+    loaders = {"import_module", "__import__", "run_module"}
+    tree = ast.parse(source)
+    if not audited:
+        # A script can read test modules as files instead of importing
+        # them. Only a literal filename bounds an unaudited loader.
+        fixed = {call.func for call in ast.walk(tree) if isinstance(call, ast.Call)
+                 and call.args and isinstance(call.args[0], ast.Constant)
+                 and isinstance(call.args[0].value, str)}
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.alias) and node.name == "run_path" or
+                    node not in fixed and (isinstance(node, ast.Name) and node.id == "run_path" or
+                                           isinstance(node, ast.Attribute) and node.attr == "run_path")):
+                return None
+    for node in ast.walk(tree):
+        if ((isinstance(node, ast.Name) and node.id in loaders)
+                or (isinstance(node, ast.Attribute) and node.attr in loaders)
+                or (isinstance(node, ast.alias) and node.name in loaders)):
+            return None
+        if isinstance(node, ast.ImportFrom) and node.module:
+            names.update(node.module.split("."))
+        if isinstance(node, (ast.ImportFrom, ast.Import)):
+            for alias in node.names:
+                names.update(alias.name.split("."))
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            # A reviewed JSON filename is data, not a dotted module path.
+            # Full command filenames are still matched in the source.
+            if not (audited and node.value.endswith(".json")):
+                names.update(Path(node.value).name.split("."))
+    return names
+
+
+def executable_lines(source):
+    """Only for reviewed scripts. A diagnostic may mention another command."""
+    return "\n".join(line for line in source.split("\n")
+                     if not line.lstrip().startswith("#") and not re.fullmatch(
+                         r'\s*(?:\|\|\s*)?echo "(?!.*\$\()[^"\\`]*" >&2', line))
+
+
+def command_inputs(root, *, dependencies=None, reviewed=None):
+    """Trace commands from the integration driver and the installed project.
+
+    This is a conservative inventory for the reader audit, not permission to
+    skip a test. Indirect reads are guarded by the audited driver fingerprint.
+    """
+    import re
+    sources = {}
+    for folder in ("tools", "templates/review/lib"):
+        for path in (root / folder).iterdir():
+            if path.suffix in (".py", ".sh"):
+                sources[path.relative_to(root).as_posix()] = path
+    tests = {key for key, path in sources.items() if path.name.startswith(("test_", "test-"))}
+    names = {path.name: key for key, path in sources.items()}
+    if len(names) != len(sources) or any(p.is_symlink() for p in sources.values()):
+        return set()
+    active = {key for key, path in sources.items() if path.name in {
+        "whole-way.py", "integration_gate.py", "faults.py", "check_workers.py",
+        "observe_checks.py", "check_reach.py", "stack.py", "selftest_context.py",
+        "selftest_groups.py", "preflight.py", "merge.sh", "scripts-key.sh"}}
+    # Publication helpers are checked independently by merge.sh at each
+    # step. They are not dependencies of the common project scenarios.
+    # The driver parses the self-test inventory. Only the separate
+    # self-test runner executes the commands appearing inside its cases.
+    active.add("templates/review/lib/selftest.sh")
+    todo = [key for key in active if key not in {"templates/review/lib/selftest.sh", "tools/merge.sh"}]
+    for folder in ("templates/review/project", "templates/agents", ".githooks"):
+        todo.extend(p.relative_to(root).as_posix() for p in (root / folder).rglob("*")
+                    if p.is_file() and p.suffix != ".md")
+    todo.append("update.sh")
+    # Only the executing checker can classify a mention as non-executable.
+    # A changed reader cannot carry over the old classification.
+    try:
+        audit = json.loads(Path(__file__).with_name("project-inputs.json").read_text())
+    except (OSError, ValueError):
+        audit = {}
+    if reviewed is None:
+        reviewed = audit.get("fixed_paths", {})
+    while todo:
+        key = todo.pop()
+        data = (root / key).read_bytes()
+        source = data.decode()
+        audited = reviewed.get(key) == hashlib.sha256(data).hexdigest()
+        excluded = (audit.get("non_inputs", {}).get(key, {}) if audited and
+                    audit.get("fixed_paths", {}).get(key) == reviewed.get(key) else {})
+        # A command run only after landing is still an input to local
+        # tests and recovery. Exclude only this reviewed edge from the
+        # project graph. Every other caller is scanned independently.
+        # A routine inventory refresh cannot renew this separate review.
+        late = audit.get("after_merge", {}).get(key, {})
+        if audited and late.get("sha256") == reviewed.get(key):
+            excluded = set(excluded) | set(late.get("commands", {}))
+        # An appended note cannot change which modules the audited driver
+        # loads. Keep scanning the full source for explicit file references.
+        if key == "tools/whole-way.py" and not audited:
+            driver = Path(__file__).with_name("whole-way.py").read_bytes()
+            audited = (reviewed.get(key) == hashlib.sha256(driver).hexdigest()
+                       and data.startswith(driver + b"\n")
+                       and all(not line.strip(b" \t") or line.lstrip(b" \t").startswith(b"#")
+                               for line in data[len(driver):].replace(b"\r", b"\n").split(b"\n")))
+        imports = imported_names(source, audited=audited) if key.endswith(".py") else set()
+        # A permission entry describes a command the user may run. It does
+        # not execute it. A changed generator loses this reviewed distinction.
+        # A Python key like "batch" does not import a shell script. These
+        # exact readers use full filenames for shell commands.
+        literal_shell = audited and key in {
+            "templates/review/lib/permissions.py", "tools/integration_gate.py"}
+        if key == "templates/review/project/settings.example.json":
+            settings = json.loads(source)
+            # Hooks can execute commands. Only the permission patterns are inert.
+            if isinstance(settings, dict):
+                settings.pop("permissions", None)
+                source = json.dumps(settings)
+        # Settings comments and the reviewed shell library's explanatory
+        # lines are not command reads. Keep every line in the fingerprint.
+        if key == "templates/review/project/land.conf":
+            source = "\n".join(line for line in source.split("\n") if not line.lstrip().startswith("#"))
+        if audited and key in {"templates/review/lib/common.sh", "templates/review/lib/autotests.sh"}:
+            source = executable_lines(source)
+        for name, child in names.items():
+            if child in active or child in excluded:
+                continue
+            imported = imports is None or (Path(name).stem in imports and not (
+                literal_shell and name.endswith(".sh")))
+            if imported or name in source or (name.endswith(".py") and
+                                  re.search(r"\b(?:from|import)\s+" + re.escape(name[:-3]) + r"\b", source)):
+                active.add(child)
+                todo.append(child)
+    if dependencies is not None:
+        dependencies.update(active & tests)
+    return set(sources) - active - tests
+
+
+def project_test_inputs(root, *, reviewed=None):
+    root = Path(root)
+    if not (root / "update.sh").is_file() or not (root / "templates/review/lib").is_dir():
+        return set()
+    linked = set()
+    command_inputs(root, dependencies=linked, reviewed=reviewed)
+    return linked
+
+
+def local_test(path):
+    if path.is_symlink() or not path.is_file():
+        return False
+    if re.fullmatch(r"test-[a-zA-Z0-9_-]+[.]sh", path.name):
+        return True
+    return (re.fullmatch(r"test_[a-zA-Z0-9_]+[.]py", path.name)
+            and not path.stat().st_mode & 0o111)
+
+
+def shell_reads_inputs(data, changed=None, root=None):
+    """Literal file tests read one named path. Unknown shell commands may read any."""
+    for line in data.split(b"\n"):
+        line = line.strip(b" \t")
+        if not line or line.startswith(b"#"):
+            continue
+        probe = re.fullmatch(rb"test -[defsr] ([a-zA-Z0-9_./-]+)", line)
+        if probe and changed is not None and root is not None and b"/" not in probe[1]:
+            target = root / os.fsdecode(probe[1])
+            if target.name != changed.name and not target.is_symlink() and target.is_file():
+                continue
+        if not re.fullmatch(rb"(?:true|false|:|exit [0-9]+|set -[eux]+|set -[eux]*o pipefail|echo [a-zA-Z0-9_. -]+)", line):
+            return True
+    return False
+
+
+def literal_library(root, name):
+    """Only plain library scripts with no file reads can be omitted from the reader list."""
+    if not re.fullmatch(r"templates/review/lib/[a-zA-Z0-9_-]+[.]sh", name):
+        return False
+    script = root / name
+    if script.is_symlink() or not script.is_file():
+        return False
+    data = script.read_bytes()
+    if data.startswith(b"#!") and data.split(b"\n", 1)[0] not in (
+            b"#!/bin/bash", b"#!/bin/sh", b"#!/usr/bin/env bash"):
+        return False
+    return not shell_reads_inputs(data)
+
+
+def scenario_signature(root, commands, *, reviewed=None):
+    """Fingerprint the audited readers, including dynamic loaders and the project scripts."""
+    digest = hashlib.sha256()
+    linked = project_test_inputs(root, reviewed=reviewed)
+    # A top-level helper may be passed to an interpreter without an
+    # executable bit. Only passive release data can vary independently.
+    extra = sorted(path.name for path in root.iterdir()
+                   if not path.name.startswith(".") and path.is_file()
+                   and path.name not in {"VERSION", "update.sh"}
+                   and path.suffix not in {".md", ".txt", ".csv"})
+    for folder in ("tools", "templates", ".githooks", "update.sh", *extra):
+        top = root / folder
+        for path in sorted(top.rglob("*") if top.is_dir() else [top]):
+            key = path.relative_to(root)
+            if "__pycache__" in key.parts or key.as_posix() in commands:
+                continue
+            if key.as_posix() == "tools/project-inputs.json":
+                continue
+            if path.is_symlink():
+                return None
+            if not path.is_file() or path.suffix == ".md":
+                continue
+            # Only unreferenced test modules are local. Each
+            # revision is scanned for consumers and executed separately.
+            # A change in the driver that discovers them still invalidates
+            # the audit, as does a symlink or an executable replacement.
+            if path.parent == root / "tools" and local_test(path) and key.as_posix() not in linked:
+                continue
+            suite = key.as_posix() == "templates/review/lib/selftest.sh"
+            if not suite and literal_library(root, key.as_posix()):
+                continue
+            digest.update(os.fsencode(key) + b"\0")
+            data = path.read_bytes()
+            if suite:
+                # The project driver reads the case inventory but never runs
+                # the suite bodies. Keep the launcher in the reader audit.
+                # Suite selection, replay and snapshot_key use the full file.
+                prefix, marker, _ = data.partition(b"\nexit 0\n\n# suite: fixtures\n")
+                if marker:
+                    data = prefix + marker
+            # Match same_checker for subsequent steps. The edited checker
+            # itself still runs in isolation with both raw versions.
+            if key.as_posix() == "tools/whole-way.py":
+                try:
+                    data = ast.dump(ast.parse(data)).encode()
+                except SyntaxError:
+                    return None
+            digest.update(hashlib.sha256(data).digest())
+    return digest.hexdigest()
+
+
+def audited_commands(root, *, reviewed=None):
+    """An old audit cannot authorize a different workflow, even for an indirect read."""
+    try:
+        manifest = root / "tools/project-inputs.json"
+        if not manifest.is_file() or manifest.is_symlink():
+            return None
+        spec = json.loads(manifest.read_text())
+        commands = (set(spec["standalone"]) if "standalone" in spec else command_inputs(root, reviewed=reviewed))
+        signature = scenario_signature(root, commands, reviewed=reviewed)
+        if signature and signature == spec["readers"]:
+            return commands
+        print("Integration readers changed. Recheck command dependencies before sharing.", file=sys.stderr)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def standalone_commands(root):
+    return audited_commands(root) or set()
+
+
+def matching_snapshot(snapshot, base, candidate, ignored, added):
+    """Compare every entry except individually verified additions, using the base reader."""
+    expected = snapshot([base], ignore_content=ignored)
+    if not added:
+        return expected == snapshot([candidate], ignore_content=ignored)
+
+    def omit(parent, names):
+        return {name for name in names if name in {".git", "__pycache__"}
+                or (Path(parent, name).relative_to(candidate) in added
+                    and not Path(parent, name).is_symlink() and Path(parent, name).is_file())}
+
+    with tempfile.TemporaryDirectory() as tmp:
+        view = Path(tmp, "candidate")
+        shutil.copytree(candidate, view, symlinks=True, ignore=omit)
+        # A new directory may also contain an unrelated file. Never hide that subtree.
+        for path in sorted(added, key=lambda p: len(p.parts), reverse=True):
+            entry = view / path
+            if entry.is_symlink():
+                return False
+            if entry.is_dir():
+                if any(entry.iterdir()):
+                    return False
+                entry.rmdir()
+        return expected == snapshot([view], ignore_content=ignored)
+
+
+def same_project_readers(base, candidate, snapshot_key):
+    """Share only audited commands and independent additions. Shell and text probes
+    compare their own inputs independently of this decision."""
+    base, candidate = Path(base), Path(candidate)
+    commands = standalone_commands(base)
+    if not commands:
+        return False
+    # The audited project runner never discovers unit modules. A newly
+    # added test still runs locally. Require every other file (including
+    # the checker, scripts and audit itself) to match the base exactly.
+    added, existing = set(), set()
+    for path in (candidate / "tools").iterdir():
+        if not local_test(path):
+            continue
+        key = path.relative_to(candidate)
+        if os.path.lexists(base / key):
+            if local_test(base / key):
+                existing.add(key)
+        else:
+            added.add(key)
+    inventory = standalone_commands(candidate)
+    if inventory != commands:
+        from stack import standalone_addition
+        additions = inventory - commands
+        if not standalone_addition(additions, base, candidate, standalone_commands):
+            return False
+        added.update(map(Path, additions))
+    if added or existing:
+        # Top-level README is not installed. Keep its file type, mode,
+        # presence and all other data in the comparison.
+        notes = {Path("README.md")} if all((r / "README.md").is_file() and
+                not (r / "README.md").is_symlink() for r in (base, candidate)) else set()
+        notes.update(existing | {Path(name) for name in commands})
+        return matching_snapshot(snapshot_key, base, candidate, notes, added)
+    ignored = {Path(key) for key in commands}
+    return snapshot_key([base], ignore_content=ignored) == snapshot_key(
+        [candidate], ignore_content=ignored)
+
+
+def integration_batches(changes, checked_locally=()):
+    """Attach an already checked test-only prefix to the next project run.
+
+    The base runner compared the assembled programs, checked each report
+    and selected local tests on every checkout. Those tests can read both
+    steps without the project itself ever executing the suite body.
+    """
+    suite = "templates/review/lib/selftest.sh"
+    pending = None
+    programs, readers = set(), set()
+
+    def replayed(index):
+        files, effects = changes[index]
+        if (files == {suite} and checked_locally and suite in checked_locally[index]
+                and effects and not effects.intersection({"project", "integration data", "unaudited reader"})):
+            return {key for key in effects if key.startswith("worker:")}
+        return set()
+
+    def compatible(index, jobs):
+        files, effects = changes[index]
+        return (files and effects and not readers.intersection(files)
+                and not any(p.startswith("tools/") and not Path(p).name.startswith(
+                    ("test_", "test-")) for p in files)
+                and "templates/review/lib/selftest_groups.py" not in files
+                and "unaudited reader" not in effects
+                and (suite not in files or (jobs and programs.isdisjoint(jobs))))
+
+    for batch in project_batches(changes, checked_locally):
+        # Keep each project group intact. A later member can replace a
+        # reader or repeat a program even when the first member is safe.
+        workers = {i: replayed(i) for i in batch}
+        prefix = all(workers.values())
+        if pending is not None:
+            attach = all(compatible(i, jobs) for i, jobs in workers.items())
+            if attach:
+                batch = range(pending.start, batch.stop)
+            else:
+                yield pending
+            if not attach or not prefix:
+                programs.clear()
+                readers.clear()
+                pending = None
+        if prefix:
+            pending = batch
+            for i, jobs in workers.items():
+                programs.update(jobs)
+                readers.update(changes[i][1] - jobs)
+        else:
+            yield batch
+    if pending is not None:
+        yield pending
+
+
+def project_batches(changes, checked_locally):
+    """Use a shared tip only within a contiguous run of independent changes.
+
+    Each entry holds touched paths and affected behaviours determined by the
+    base. Unknown effects and checker changes must stand alone. Keep both
+    sides of a collision observable even when a later change restores a file.
+    """
+    paths, effects = set(), set()
+    has_workflow = has_document = has_module = has_workers = False
+    start = 0
+    for index, (files, behaviours) in enumerate(changes):
+        local = checked_locally[index] if checked_locally else ()
+        behaviours = behaviours or set()
+        uncertain = {"unaudited reader", "integration data"}.intersection(behaviours)
+        alone = (not files or not behaviours or uncertain or any(p.startswith("tools/") and p not in local
+                 and not Path(p).name.startswith(("test_", "test-")) for p in files))
+        # Repeated document edits get individual reference probes. Compiling a
+        # helper alone cannot rule out a behaviour change hidden by a later edit.
+        # A later edit to an installed prompt can hide broken behaviour
+        # even if both versions contain valid command references.
+        documents = {path for path in local if path.endswith(".md")
+                     and not path.startswith(("templates/", ".agents/skills/", ".claude/skills/"))}
+        # Local replay distinguishes disjoint programs in the same suite.
+        # Preserve their individual effects and all other file collisions.
+        suite = "templates/review/lib/selftest.sh"
+        workers = suite in local and any(key.startswith("worker:") for key in behaviours)
+        if workers:
+            files = files - {suite}
+        # A workflow can read an ordinary document at runtime. Reference
+        # checks alone cannot prove that the earlier checkout worked.
+        workflow = any(p not in local and p.startswith("templates/review/lib/") and not p.endswith(".md")
+                       for p in files)
+        document = any(p.endswith(".md") for p in files)
+        module = any(p.startswith(("tools/test_", "tools/test-")) for p in files)
+        if (alone or (workflow and has_workflow) or paths.intersection(files) or effects.intersection(behaviours)
+                or (workflow and (has_document or has_module or has_workers))
+                or ((document or module or workers) and has_workflow)):
+            if start < index:
+                yield range(start, index)
+            paths.clear()
+            effects.clear()
+            has_workflow = has_document = has_module = has_workers = False
+            start = index
+        if alone:
+            yield range(index, index + 1)
+            start += 1
+        else:
+            has_workflow |= workflow
+            has_workers |= workers
+            has_document |= document
+            has_module |= module
+            paths.update(files.difference(documents))
+            effects.update(behaviours.difference(documents))
+    if start < len(changes):
+        yield range(start, len(changes))
+
+
+def check_transition(here, change, result, diagnostics, USER_ASKS, asks_of_user, cases_of,
+                     lost_cases, says_why, load=None, check_workers=None, *, include_replay=False):
+    """Distinguish a missing replay from a failed attempt to read the inventory."""
+    inventory_unknown = False
+    missing_replay = False
+    try:
+        verify_runner(here, change)
+        before, after = cases_of(here), cases_of(change)
+        silent = sorted({case for case in lost_cases(before, after)
+                         if not (says_why(result, case) and label_change(before, after, case))})
+        if silent and load and check_workers:
+            def requested(group):
+                return says_why(result, "revise " + group)
+            multiline = "multiline shell source" in silent
+            if (not multiline or "revise " in result) and verified_revision(
+                    here, change, load, check_workers, requested=requested, require_replay=multiline):
+                # Replay proves this revision only. Independent integration
+                # probes still validate their own inputs before resuming.
+                silent = []
+        if "multiline shell source" in silent:
+            inventory_unknown = True
+            missing_replay = True
+        if silent:
+            diagnostics.append("restore missing self-test checks or explain a verified revision "
+                               "(<case> — <why> for a rename, revise <group> — <why> for replay): "
+                               + "; ".join(silent))
+    except Exception as error:
+        # Comparison only authorizes reuse. Its failure must not stop
+        # independent checks. Interrupts still propagate to the caller.
+        diagnostics.append(f"self-test coverage unverified: {type(error).__name__}: {error}")
+        inventory_unknown = True
+    asks = asks_of_user(change)
+    if asks > USER_ASKS:
+        diagnostics.append(f"the scripts turn to the user in {asks} places, and may in {USER_ASKS}: a "
+                       "new stop is the loop's own, and says what the loop does next")
+    return (inventory_unknown, missing_replay) if include_replay else inventory_unknown
+
+
 def isolated_runner(root):
     """A local import can change a scenario without changing its source."""
     # The worker is loaded explicitly and compared separately. For any
@@ -1509,37 +2023,15 @@ def run_gate(change, result, progress, fault_cache, full, history, failures, dia
         shell_inputs, snapshot_key, trusted_probe_tools, try_all, verified_faults,
 ):
     here = os.path.dirname(HERE)
-    inventory_unknown = False
-    try:
-        verify_runner(here, change)
-        before, after = cases_of(here), cases_of(change)
-        silent = sorted({case for case in lost_cases(before, after)
-                         if not (says_why(result, case) and label_change(before, after, case))})
-        if silent:
-            def requested(group):
-                return says_why(result, "revise " + group)
-            multiline = "multiline shell source" in silent
-            if (not multiline or "revise " in result) and verified_revision(
-                    here, change, load, check_workers, requested=requested, require_replay=multiline):
-                # Replay proves this revision only. Independent integration
-                # probes still validate their own inputs before resuming.
-                silent = []
-        if "multiline shell source" in silent:
-            inventory_unknown = True
-        if silent:
-            diagnostics.append("restore missing self-test checks or explain a verified revision "
-                               "(<case> — <why> for a rename, revise <group> — <why> for replay): "
-                               + "; ".join(silent))
-    except Exception as error:
-        # Comparison only authorizes reuse. Its failure must not stop
-        # independent checks. Interrupts still propagate to the caller.
-        diagnostics.append(f"self-test coverage unverified: {type(error).__name__}: {error}")
+    inventory_unknown, missing_replay = check_transition(
+        here, change, result, diagnostics, USER_ASKS, asks_of_user, cases_of,
+        lost_cases, says_why, load, check_workers, include_replay=True)
+    # A rejected test inventory cannot earn a receipt. Keep independent
+    # scenario diagnostics available through the explicit full run.
+    if missing_replay and diagnostics and not full:
+        return diagnostics + against
+    if inventory_unknown:
         progress = fault_cache = None
-        inventory_unknown = True
-    asks = asks_of_user(change)
-    if asks > USER_ASKS:
-        diagnostics.append(f"the scripts turn to the user in {asks} places, and may in {USER_ASKS}: a "
-                       "new stop is the loop's own, and says what the loop does next")
     # Only the explanation above depends on the report. The outer decision
     # still binds its exact bytes. Share work only for identical input trees
     # under the runtime-specific cache owned by the base.
@@ -1751,6 +2243,8 @@ def run_gate(change, result, progress, fault_cache, full, history, failures, dia
             if same_readers and not installed(False):
                 same_readers = False
                 same_scripted = not linked and installed(True)
+        if not same_readers and not full_batches:
+            same_readers = same_project_readers(here, change, snapshot_key)
         # A failed local callback still needs separate controls below.
         # It does not change inputs for callbacks outside the repeat set.
         local_edit = (repeat and share_probes and failed.issubset(repeat) and not absent_ways
@@ -1770,7 +2264,8 @@ def run_gate(change, result, progress, fault_cache, full, history, failures, dia
             same_project = local_edit or (
                 snapshot_key([here], ignore_content=omitted)
                 == snapshot_key([change], ignore_content=omitted))
-        if linked:
+        helpers = project_test_inputs(here) | project_test_inputs(change)
+        if linked or any(not unchanged(name) for name in helpers):
             same_readers = same_project = local_edit = False
             progress = fault_cache = None
         old_key = fault_key(here, its_check, faults) if fault_cache and same_tools else None

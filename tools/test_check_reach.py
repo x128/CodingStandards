@@ -273,6 +273,52 @@ def line_with(""").replace("def failed_qa(world):",
             self.assertIsNone(self.plan(old, self.revise(old, "no_review")))
 
 
+class StackIntegration(unittest.TestCase):
+    def setUp(self):
+        self.driver = runpy.run_path(str(CHECK.with_name("integration_gate.py")))
+        self.edits = [({f"file{i}"}, {f"effect{i}"}) for i in range(9)]
+
+    def tips(self):
+        return [r.stop for r in self.driver["integration_batches"](self.edits)]
+
+    def test_one_run_for_nine_independent_edits(self):
+        self.assertEqual(self.tips(), [9])
+
+    def test_keep_both_sides_of_a_collision(self):
+        for files, effects in [({"file2"}, {"other"}), ({"other"}, {"effect2"})]:
+            self.edits[5] = (files, effects)
+            self.assertEqual(self.tips(), [5, 9])
+
+    def test_unknowns_and_changed_checkers_preserve_neighbouring_batches(self):
+        for files, effects in [({"tools/faults.py"}, {"fresh"}), ({"other"}, None), (set(), set())]:
+            self.edits[4] = (files, effects)
+            self.assertEqual(self.tips(), [4, 5, 9])
+
+    def test_later_report_cannot_explain_earlier_loss(self):
+        with tempfile.TemporaryDirectory() as folder:
+            def fixture(name, text):
+                root = Path(folder, name)
+                lib = root / "templates/review/lib"
+                lib.mkdir(parents=True)
+                (lib / "selftest.sh").write_text(text)
+                return root
+            text = 'check "original" true\n'
+            before, middle, tip = fixture("before", text), fixture("middle", ""), fixture("tip", text)
+            def problems(base, target, report):
+                messages = []
+                unknown = self.driver["check_transition"](
+                    base, target, report, messages, ways["USER_ASKS"], ways["asks_of_user"],
+                    ways["cases_of"], ways["lost_cases"], ways["says_why"])
+                self.assertFalse(unknown)
+                return messages
+            self.assertFalse(problems(before, tip, ""))
+            self.assertTrue(problems(before, middle, ""))
+            self.assertFalse(problems(middle, tip, "original — superseded by another case"))
+            self.assertTrue(problems(before, middle, "original — superseded by another case"))
+            renamed = fixture("renamed", text.replace("original", "replacement"))
+            self.assertFalse(problems(before, renamed, "original — renamed for clarity"))
+
+
 class SiblingResults(unittest.TestCase):
     def test_only_standalone_unit_edits_can_share_project_probes(self):
         check = ways["only_unit_tests_changed"]
@@ -1944,6 +1990,23 @@ if __name__ == "__main__": main()
         self.assertEqual(seen, [(None, None, None), ("base faults", None, None),
                                 ("candidate faults", None, None)])
 
+    def test_unverified_coverage_stops_before_project_work(self):
+        from unittest.mock import Mock
+        gate = ways["gate"]
+        root = str(CHECK.parents[1])
+        run = Mock(side_effect=RuntimeError("project scenarios requested"))
+        with tempfile.TemporaryDirectory() as work, patch.dict(
+                gate.__globals__, try_all=run, lost_cases=lambda *_: ["multiline shell source"],
+                prove=lambda *_: self.fail("no probes for a rejected change")):
+            reasons = gate(root, progress=work, fault_cache=work)
+            self.assertTrue(any("multiline shell source" in reason for reason in reasons))
+            run.assert_not_called()
+            self.assertEqual(list(Path(work).iterdir()), [])
+            # An explicit full diagnostic must still collect independent failures.
+            with self.assertRaisesRegex(RuntimeError, "project scenarios requested"):
+                gate(root, full=True)
+            run.assert_called_once()
+
     def test_gate_reports_diagnostics_when_a_worker_raises(self):
         import io
         gate = ways["gate"]
@@ -2656,6 +2719,36 @@ if __name__ == "__main__": main()
                     self.assertEqual(batches[candidate], runpy.run_path(str(helper))["FAULTS"])
                     self.assertEqual(set(batches.get(base, {})) & projects, expected)
 
+    def test_new_commands_keep_one_project_fault_run_only_when_independent(self):
+        from shutil import copytree, ignore_patterns
+        gate = ways["gate"]
+        with tempfile.TemporaryDirectory() as tmp:
+            base, candidate = Path(tmp, "base"), Path(tmp, "candidate")
+            copytree(CHECK.parents[1], base, symlinks=True, ignore=ignore_patterns(".git", "__pycache__"))
+            copytree(base, candidate, symlinks=True)
+            helper = candidate / "tools/faults.py"
+            faults = runpy.run_path(str(helper))["FAULTS"]
+            projects = {k for k, f in faults.items() if f[0] not in ways["SOURCE_PROBES"]}
+            # The base includes this test. Use fresh module names so its
+            # source does not already reference the candidate commands.
+            left, right = ("export_" + side for side in ("first", "second"))
+            for name in (left, right):
+                (candidate / "tools" / (name + ".py")).write_text("value = 1\n")
+                (candidate / "tools" / ("test_" + name + ".py")).write_text(
+                    f"import unittest, {name}\nclass Check(unittest.TestCase):\n"
+                    f"    def test_value(self): self.assertEqual({name}.value, 1)\n")
+            for edit, expected in (("value = 1", set()), (f"import {right}", projects)):
+                batches = {}
+                def collect(root, batch, *_):
+                    batches[Path(root)] = dict(batch)
+                    return []
+                (candidate / "tools" / (left + ".py")).write_text(edit)
+                with self.subTest(edit=edit), patch.dict(gate.__globals__, HERE=str(base / "tools"),
+                        try_all=lambda *_: [], prove=collect):
+                    self.assertFalse(gate(str(candidate)))
+                    self.assertEqual(batches[candidate], runpy.run_path(str(helper))["FAULTS"])
+                    self.assertEqual(set(batches.get(base, {})) & projects, expected)
+
     def test_comment_and_readme_do_not_duplicate_project_probes(self):
         from shutil import copytree, ignore_patterns
         gate = ways["gate"]
@@ -3357,6 +3450,30 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
             with self.assertRaises(PermissionError):
                 ways["shell_inputs"](CHECK.parents[1], ways["STOP_WAY"])
 
+    def test_new_part_reuses_only_unchanged_shared_setup(self):
+        import integration_gate as gate
+        import shutil
+        with tempfile.TemporaryDirectory() as d:
+            base, tip = Path(d) / "base", Path(d) / "tip"
+            shutil.copytree(CHECK.parents[1], base, symlinks=True,
+                            ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            script = Path("templates/review/lib/selftest.sh")
+            source = (base / script).read_text()
+            split = "# part: remote\n"
+            shutil.copytree(base, tip, symlinks=True)
+
+            def verify(body, original=source):
+                (tip / script).write_text(original.replace(split, "# part: extra\n" + body + split))
+                return gate.verified_revision(base, tip, ways["load"], ways["check_workers"],
+                                              requested=lambda key: key == "publish-extra")
+
+            assertion = 'holds "new worker has a folder" test -d "$WORK"\n'
+            self.assertTrue(verify(assertion))
+            self.assertFalse(verify(assertion.replace("test -d", "test -f")))
+            self.assertFalse(verify("exit 0\n" + assertion))
+            self.assertFalse(verify(assertion, source.replace("# suite: publish\n",
+                                                               "# suite: publish\nfalse\n")))
+
     def test_replay_tracks_sourced_assertions_when_both_files_move(self):
         import integration_gate as gate
         import shutil
@@ -3385,6 +3502,62 @@ WAYS = {"stops: no review": replacement, "prior review": no_review}
             self.assertTrue(verify(probe))
             self.assertFalse(verify(probe.replace("$LIB_DIR", "$WORK")))
             self.assertFalse(verify("probe() { :; }\n"))
+
+    def test_worker_requests_match_replay_executions(self):
+        import contextlib
+        import integration_gate as gate
+        import shutil
+        import subprocess
+        with tempfile.TemporaryDirectory() as folder:
+            a, b = (Path(folder) / name for name in ('original', 'candidate'))
+            shutil.copytree(CHECK.parents[1], a, symlinks=True,
+                            ignore=shutil.ignore_patterns('.git', '__pycache__'))
+            shutil.copytree(a, b, symlinks=True)
+            script = Path('templates/review/lib/selftest.sh')
+            source = (a / script).read_text()
+            prefix = source.partition('# suite: tools\n')[0] + '# suite: tools\n'
+            finish = '# suite: finish\n' + source.partition('# suite: finish\n')[2]
+            before = 'echo yes >"$WORK/value"\nholds "initial" test -s "$WORK/value"\n'
+            after = 'holds "result" grep -q yes "$WORK/value"\n'
+            def suite(body, paired):
+                if paired:
+                    body = '# part: first\n' + body + '# part: second\n' + body
+                return prefix + body + finish
+            run = subprocess.run
+
+            def trial(value='yes', grant=True, paired=False):
+                events = []
+                extra = f'peer={value}\nholds "extra" test "$peer" = yes\n'
+                (a / script).write_text(suite(before + after, paired))
+                (b / script).write_text(suite(before + extra + after, paired))
+
+                @contextlib.contextmanager
+                def worker():
+                    events.append('request')
+                    try:
+                        yield grant
+                    finally:
+                        events.append('release')
+
+                def observe(args, **kwargs):
+                    if args[0] == 'bash' and Path(args[1]).name == 'run-group':
+                        events.append('run')
+                    return run(args, **kwargs)
+
+                with patch.object(subprocess, 'run', observe):
+                    result = gate.verified_revision(a, b, ways['load'], lambda: {'worker': worker},
+                                                    requested=lambda k: k.split('-')[0] == 'tools',
+                                                    require_replay=True)
+                return result, events
+
+            execution = ['request', 'run', 'release']
+            self.assertEqual(trial(), (True, execution * 2))
+            self.assertEqual(trial(paired=True), (True, execution * 4))
+            self.assertEqual(trial('wrong'), (False, execution * 2))
+            self.assertEqual(trial(grant=False), (False, ['request', 'release']))
+            with (b / 'templates/review/lib/common.sh').open('a') as out:
+                out.write('\n# changed input\n')
+            self.assertEqual(trial(), (True, execution * 3))
 
     def test_replay_keeps_the_original_check_on_the_candidate(self):
         import shutil
