@@ -90,7 +90,7 @@
   "readers": "d3fd4d2b203ab5e4ec0380c63846245e3d511beba18195869a05af8619243904",
   "fixed_paths": {
     "tools/test_issue_recovery.py": "8c5e0f899e324b2d5601011e3f6bcb374239150523e038c2bd6ef4d3e90ee3dc",
-    "tools/test_command_inputs.py": "0368a2f6dab932bdc73cabc42c9f221debaaf48c57ece57f2460670b7e8a5bd8",
+    "tools/test_command_inputs.py": "c4ea5ac3be5d20bb67710bcdd4d9cc4f6bcfa35b93160b0b9791cf9546a519bf",
     "templates/review/lib/task-run.sh": "f1834456860c790be4758bfda1b2da99c5282c86b37cd546ada93791054367fe",
     "templates/review/lib/as-asked.py": "e86d72e1992ae6d03af428d833c5ffbfad72e1fa63ef01c396a0bc53545e3495",
     "templates/review/lib/codex_eval.py": "9d0528f2496ae8ddaf4f8093c87ce2cfdb042c246b8d18bf60201833603ab896",

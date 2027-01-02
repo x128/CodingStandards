@@ -133,7 +133,14 @@ class ProjectCommands(IntegrationFixture):
         from unittest.mock import patch
         self.integration_heads(2)
         lib = self.repo / "templates/review/lib"
-        commands = [lib / name for name in ("setup-check.sh", "device.sh", "stop.sh", "times.sh")]
+        # device.sh is now run by the gate. Use four permission-only commands.
+        commands = [lib / name for name in ("setup-check.sh", "standstill.sh", "stop.sh", "times.sh")]
+        settings = lib.parent / "project/settings.example.json"
+        settings.parent.mkdir(exist_ok=True)
+        config = json.loads(settings.read_text()) if settings.exists() else {}
+        allow = config.setdefault("permissions", {}).setdefault("allow", [])
+        allow.extend(f"Bash(CodingStandards/templates/review/lib/{path.name}:*)" for path in commands)
+        settings.write_text(json.dumps(config))
         header = '#!/bin/bash\n. "$LIB_DIR/common.sh"\nnames_next_step\n'
         issue = lib / "standards-issue.sh"
         issue.write_text(header + issue.read_text())
