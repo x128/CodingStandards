@@ -2337,6 +2337,702 @@ device() {
   (cd "$copy" && DEVICE_LOG="$WORK/device.log" PATH="$WORK/device-bin:$PATH" \
     exec "$LIB_DIR/device.sh" "$@") >"$log" 2>&1
 }
+# A simulator can keep producing test results without launching the application.
+cat >"$WORK/device-bin/xcodebuild" <<'STUB'
+#!/usr/bin/env python3
+import os, sys, time
+
+if os.environ["STREAM"].startswith("events-"):
+    import json
+
+    assert sys.argv.count("-resultStreamPath") == 1
+    path = sys.argv[sys.argv.index("-resultStreamPath") + 1]
+    mode = os.environ["STREAM"][7:]
+
+    def value(text):
+        return {"_value": str(text)}
+
+    def event(name, **fields):
+        info = dict(actionIndex=value(0), resultIndex=value(1))
+        return json.dumps(dict(name=value(name), structuredPayload=dict(resultInfo=info, **fields)))
+
+    def end(key, status="Failure", count=1):
+        case = dict(identifier=value(key), testStatus=value(status), failureSummariesCount=value(count))
+        return event("testFinished", test=case)
+
+    def issue(key, launch=True):
+        message = "Failed to launch application" if launch else "XCTAssert failed"
+        if mode == "assertion":
+            message += ": XCTAssertNotNil failed"
+        details = dict(testCaseName=value(key), message=value(message))
+        return event("issueEmitted", severity=value("testFailure"), issue=details)
+
+    with open(path, "w") as stream:
+        if mode == "tail":
+            stream.write("{}\n" * 360000)
+        names = "AAA" if mode == "retry" else "ABC"
+        results = [end(key) for key in names]
+        issues = [issue(key) for key in reversed(names)]
+        if mode == "gap":
+            results.insert(2, end("D", "Success", 0))
+        if mode == "lost":
+            results.insert(0, end("Z"))
+        if mode == "mixed":
+            results[1] = end("B", count=2)
+            issues.append(issue("B", False))
+        if mode == "retry":
+            issues[1] = issue("A", False)
+        stream.write("\n".join(issues + results if mode == "early" else results + issues))
+    for key in names:
+        print(f"error: Demo.{key} : Failed to launch application")
+        print(f"Test Case 'Demo.{key}' failed (0.03 seconds).")
+    raise SystemExit(65)
+
+if os.environ["STREAM"] == "duplicate":
+    print("Test Case 'Demo.active' started.", flush=True)
+    copy = os.dup(1)
+    os.close(1)
+    time.sleep(2)
+    os.write(copy, b"Test Case 'Demo.active' failed (2 seconds).\n")
+    sys.exit(65)
+if os.environ["STREAM"] == "child":
+    print("Test Case 'Demo.active' started.", flush=True)
+    pid = os.fork()
+    if not pid:
+        time.sleep(2.5)
+        print("Test Case 'Demo.active' failed (2.5 seconds).", flush=True)
+        os._exit(0)
+    os.close(1)
+    os.waitpid(pid, 0)
+    sys.exit(65)
+if os.environ["STREAM"] == "split-duration":
+    for n in range(3):
+        print(f"Test Case 't{n}' started.")
+        print(f"error: t{n} : Failed to launch application")
+        print(f"Test Case 't{n}' failed (0.", end="", flush=True)
+        time.sleep(.1)
+        print("03 seconds).", end="\n" if n < 2 else "", flush=True)
+    time.sleep(4)
+    sys.exit(65)
+if os.environ["STREAM"] == "noisy":
+    print("Test Case 'Demo.active' started.")
+    print("Test Case 'Demo.active' passed (0.25 seconds).", end="", flush=True)
+    for _ in range(60):
+        os.write(2, b"still running")
+        time.sleep(.05)
+    sys.exit(65)
+if os.environ["STREAM"] == "decorated":
+    print("Test Case 'Demo.active' started.")
+    print("Test Case 'Demo.active' passed (0.25 seconds). [retry 1].", end="", flush=True)
+    time.sleep(3.5)
+    sys.exit(65)
+if os.environ["STREAM"] == "lost":
+    print("Test Case 'Demo.active' started.", flush=True)
+    os.close(1)
+    # A probe delayed by a second idle interval would accept this late exit.
+    time.sleep(1.7)
+    sys.exit(65)
+if os.environ["STREAM"] in ("stale", "burst-stale"):
+    for i in range(3):
+        print(f"error: -[Demo test{i}] : Failed to launch application", file=sys.stderr, flush=True)
+    if os.environ["STREAM"] == "stale":
+        time.sleep(.5)
+    for i in range(3):
+        print(f"Test Case '-[Demo test{i}]' started.")
+        print(f"Test Case '-[Demo test{i}]' failed (0.03 seconds).")
+    print("suite finished")
+    sys.exit(65)
+for i, kind in enumerate(os.environ["STREAM"]):
+    name = f"-[Demo test{i}]"
+    if kind == "O":
+        name = f"Demo.test user's settings {i}"
+    if kind in ("1", "2"):
+        device = "A" if kind == "1" else "B"
+        print(f"Test Case '{name}' started.")
+        print(f"error: {name} : Failed to launch application")
+        print(f"Test Case '{name}' failed on '{device}' (0.03 seconds).", flush=True)
+        continue
+    if kind == "G":
+        print(f"Test Case '{name}' started.")
+        print(f"[device B] error: {name} : Failed to launch application")
+        print(f"Test Case '{name}' failed on 'A' (0.03 seconds).", flush=True)
+        continue
+    if kind == "H":
+        print(f"Test Case '{name}' passed (0.03 seconds). [retry 1]", flush=True)
+        continue
+    if kind in ("P", "F"):
+        state = "passed" if kind == "P" else "failed"
+        print(f"Test Case '{name}' {state} (0.03 seconds).", flush=True)
+        continue
+    print(f"[1/2] 12:34:56 Test Case '{name}' started.", flush=True)
+    reason = "Application 'example.demo' does not have a process ID"
+    if kind in ("J", "K", "Z"):
+        if kind == "Z":
+            reason += ". XCTAssertEqual failed: expected mocked status"
+        source = ("Demo Tests/Test.swift", "Profile Checks/Account.m", "Source/Tests UI/Auth.swift")[i % 3]
+        print(f"{source}:18: error: {name} : {reason}")
+        outcome = "failed to match expected screenshot" if kind == "K" else "failed (0.03 seconds)."
+        print(f"[worker 3] Test Case '{name}' {outcome}", end="" if i == 2 else "\n", flush=True)
+        if i == 2:
+            sys.exit(65)
+        continue
+    if kind == "A":
+        reason = "XCTAssertTrue failed - " + reason
+    if kind == "T":
+        reason = "Exceeded execution time allowance"
+    if kind == "B":
+        reason = "Timed out waiting for application to launch a background task"
+    if kind == "X":
+        reason = "Failed to launch app extension"
+    if kind == "L":
+        reason = "Failed to launch application 'example.demo'"
+    if kind == "E":
+        print(f"Demo.swift:1: error: {name} : {reason}", file=sys.stderr, flush=True)
+        print(f"Test Case '{name}' failed (0.03 seconds).", flush=True)
+        continue
+    if kind == "C":
+        reason = "Could not launch application 'org.test.demo'"
+    if kind == "Y":
+        reason = "Timed out waiting for application 'org.test.demo' to launch"
+    if kind in ("D", "I"):
+        worker = i % 2 if kind == "I" else 0
+        print(f"[worker {worker}] error: {name} : {reason}")
+        result = worker if kind == "I" else 1
+        print(f"[worker {result}] Test Case '{name}' failed (0.03 seconds).", flush=True)
+        continue
+    if kind == "V":
+        print(f"[worker 3] 12:34:56 error: {name} : Failed to launch application org.test.demo")
+        print(f"[worker 3] [1/2] 12:34:56 Test Case '{name}' failed (0.03 seconds).", flush=True)
+        continue
+    if kind == "U":
+        reason = "Unable to launch application 'example.demo'"
+        print(f"[worker 3] /tmp/Test Suite/Demo.swift:20:4: error: {name} : {reason}")
+        print(f"[worker 3] Test Case '{name}' failed (0.03 seconds).", flush=True)
+        continue
+    if kind == "Q":
+        print(f"[previous run] Demo.swift:12: error: {name} : {reason}")
+        print(f"previous run Demo/Test.swift:18: error: {name} : {reason}")
+        print(f"copied from Demo/Test.swift:18: error: {name} : {reason}")
+        print(f"Demo archived Demo/Test.swift:18: error: {name} : {reason}")
+        print(f"historical failure from Demo/Test.swift:1: error: {name} : {reason}")
+        print(f"previous run Demo.swift:12: error: {name} : {reason}")
+        print(f"archived Demo.swift:12: error: {name} : {reason}")
+        print(f"failed on line:42: error: {name} : {reason}")
+        print(f"archived /tmp/Test.swift:10: error: {name} : {reason}")
+        print(f"[previous run] error: {name} : {reason}")
+        print(f"warning: previous run: error: {name} : {reason}")
+        print(f"Test Case '{name}' failed (0.03 seconds).", flush=True)
+        continue
+    for _ in range(2):
+        print(f"Demo.swift:1: error: {name} : {reason}", flush=True)
+    if kind == "R":
+        print("warning: previous run: Test Case 'old' passed (0.01 seconds).")
+    if kind == "W":
+        print(f"warning: previous run: Test Case '{name}' failed (0.01 seconds).")
+        print(f"Test Case '{name}' passed (0.03 seconds).", flush=True)
+        continue
+    if kind == "M":
+        print(f"Import From Files/Demo.swift:2: error: {name} : XCTAssert failed - Test Case '{name}' failed")
+    print(f"Test Case '{name}' failed (0.03 seconds).", flush=True)
+    time.sleep(.03)
+print("suite finished")
+raise SystemExit(65)
+STUB
+chmod +x "$WORK/device-bin/xcodebuild"
+test_stream() {
+  local sequence="$1"
+  shift
+  STREAM="$sequence" PATH="$WORK/device-bin:$PATH" E2E_LAUNCH_FAILURE="$WORK/launch-$sequence" \
+    python3 "$LIB_DIR/device_time.py" DEMO xcodebuild test-without-building "$@" >"$WORK/stream" 2>&1
+}
+DEVICE_IDLE_TIMEOUT=2 DEVICE_CASE_TIMEOUT=3 test_stream split-duration
+check "a decimal point cannot terminate a split result" 75 "DEMO: device unavailable" $? "$WORK/stream"
+DEVICE_IDLE_TIMEOUT=1 DEVICE_CASE_TIMEOUT=6 test_stream noisy
+check "stderr cannot hide the last complete result" 124 "between tests" $? "$WORK/stream"
+DEVICE_IDLE_TIMEOUT=2 DEVICE_CASE_TIMEOUT=6 test_stream decorated
+check "decorated final output starts the idle timeout" 124 "between tests" $? "$WORK/stream"
+DEVICE_IDLE_TIMEOUT=1 DEVICE_CASE_TIMEOUT=5 test_stream lost
+check "lost stdout retains its shorter timeout with stderr open" 124 "lost test output" $? "$WORK/stream"
+DEVICE_IDLE_TIMEOUT=1 DEVICE_CASE_TIMEOUT=5 test_stream duplicate
+check "a duplicate writer keeps the case timeout" 65 "Demo.active' failed" $? "$WORK/stream"
+DEVICE_IDLE_TIMEOUT=1 DEVICE_CASE_TIMEOUT=5 test_stream child
+check "a child still owns test output after its parent closes stdout" 65 "Demo.active' failed" $? "$WORK/stream"
+mkdir -p "$WORK/previous run Demo" || fail_setup "quoted source path"
+(cd "$WORK" && test_stream JJJ)
+check "a final worker result needs no newline" 75 "DEMO: device unavailable" $? "$WORK/stream"
+for stream in KKK ZZZ QQQ; do
+  (cd "$WORK" && test_stream "$stream")
+  check "ordinary text cannot confirm a launch failure ($stream)" 65 "Demo test2" $? "$WORK/stream"
+done
+test_stream EEE -destination id=ACTUAL
+check "the actual destination overrides the reservation" 75 "ACTUAL: device unavailable" $? "$WORK/stream"
+test_stream EEE -destination id=A -destination id=B
+check "multiple destinations do not identify a single device" 75 "iOS candidates: A, B:" $? "$WORK/stream"
+test_stream 121
+check "a reservation does not combine devices" 65 "suite finished" $? "$WORK/stream"
+test_stream 1222
+check "the failing device overrides the reservation" 75 "B: device unavailable" $? "$WORK/stream"
+says "the interruption identifies the same device" "B: device unavailable" "$WORK/launch-1222"
+test_stream NLNN
+check "three failed launches stop the runner" 75 "DEMO: device unavailable" $? "$WORK/stream"
+says "the caller receives the device and cause" "app launch failures" "$WORK/launch-NLNN"
+never_says "a fourth test is not counted" "test3" "$WORK/launch-NLNN"
+test_stream EEE
+check "rapid stderr errors follow their starts" 75 "DEMO: device unavailable" $? "$WORK/stream"
+# Arrange a complete write and exit between a quiet select and the subsequent poll.
+STREAM=EEE PATH="$WORK/device-bin:$PATH" python3 -B - "$LIB_DIR" >"$WORK/exit-gap" 2>&1 <<'GAP'
+import selectors, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import device_time
+
+class Runner(subprocess.Popen):
+    def __init__(self, *args, **kwargs):
+        global process
+        super().__init__(*args, **kwargs)
+        process = self
+
+class Quiet(selectors.DefaultSelector):
+    waited = False
+    def select(self, timeout=None):
+        if not self.waited:
+            self.waited = True
+            process.wait(timeout=10)
+            return []
+        return super().select(timeout)
+
+subprocess.Popen = Runner
+selectors.DefaultSelector = Quiet
+sys.exit(device_time.run("DEMO", ["xcodebuild", "test-without-building"]))
+GAP
+check "drain the last launch errors after a quiet select" 75 "DEMO: device unavailable" $? "$WORK/exit-gap"
+test_stream ROC
+check "quoted results cannot mask launch failures" 75 "DEMO: device unavailable" $? "$WORK/stream"
+test_stream UVY
+check "worker launch diagnostics count once per test" 75 "DEMO: device unavailable" $? "$WORK/stream"
+test_stream III
+check "changing workers on a held device does not restart the count" 75 "DEMO: device unavailable" $? "$WORK/stream"
+test_stream ANNN
+check "keep earlier test failures on device interruption" 75 "DEMO: device unavailable" $? "$WORK/stream"
+says "earlier assertion remains a failed check" '"outcome": "failed", "launch": false' "$WORK/launch-ANNN"
+for stream in stale burst-stale DDD AAA NNANN NNTNN NNMNN XXX BBB WWW NNPN NFNN NNHN GGG; do
+  test_stream "$stream"
+  check "ordinary failures interrupt the streak ($stream)" 65 "suite finished" $? "$WORK/stream"
+done
+serial=(-parallel-testing-enabled NO -resultBundlePath "$WORK/results.xcresult")
+for mode in early lost tail; do
+  test_stream "events-$mode" "${serial[@]}" -destination id=ACTUAL
+  check "serial launch failures use completed XCTest results ($mode)" 75 "ACTUAL: device unavailable" $? "$WORK/stream"
+done
+for mode in gap mixed retry assertion; do
+  : >"$WORK/events"
+  test_stream "events-$mode" "${serial[@]}" -resultStreamPath "$WORK/events"
+  check "printed errors cannot override XCTest outcomes ($mode)" 65 "Demo.A" $? "$WORK/stream"
+done
+# A failed assertion before an interruption survives without granting partial coverage.
+(
+  set -e
+  git clone -q "$repository" "$WORK/launch-gate"
+  cp .review/T-102.json "$WORK/launch-gate/.review/"
+  cd "$WORK/launch-gate"
+  printf 'E2E_LOCK=platform\nE2E_WAIT=0\n' >.review/land.conf
+  printf 'SDKROOT = iphoneos;\nproductType = "com.apple.product-type.application";\n' >Demo.pbxproj
+  printf '#!/bin/bash\nexec xcodebuild test -destination "id=$TEST_DEVICE"\n' >.review/e2e.sh
+  chmod +x .review/e2e.sh
+  export PATH="$WORK/device-bin:$PATH" STREAM=ANNN CODEX_SESSION_ID=launch-fixture
+  export DEVICE_LOCK_DIR="$WORK/launch/leases" DEVICE_LOG="$WORK/launch/device.log"
+  export TEST_DEVICE=00000000-0000-0000-0000-000000000042
+  mkdir -p "$DEVICE_LOCK_DIR"
+  jq -n --arg id "$TEST_DEVICE" '[{udid:$id,name:"Demo",deviceTypeIdentifier:"phone",
+    state:"Shutdown",lastBootedAt:"fixture",isAvailable:true}]' >"$DEVICE_LOCK_DIR/devices"
+  "$LIB_DIR/device.sh" take ios --minutes 5
+  "$LIB_DIR/device.sh" boot ios "$TEST_DEVICE"
+  run=.review/runs/launch
+  "$LIB_DIR/e2e-gate.sh" run "$run" T-102 || code=$?
+  [ "${code:-0}" = 75 ] || exit 1
+  jq -e --arg device "$TEST_DEVICE" '.status == "environment" and .results.ios.exit == 75
+         and .results.ios.passed == [] and (.results.ios.interrupted | length) == 4
+         and .results.ios.interrupted[0] == {test:"-[Demo test0]",outcome:"failed",launch:false}
+         and ([.results.ios.interrupted[] | select(.launch)] | length) == 3
+         and (.reasons[0] | contains($device))' "$run/e2e.json"
+  jq -e '.[0].state == "Shutdown"' "$DEVICE_LOCK_DIR/devices"
+  [ ! -e "$DEVICE_LOCK_DIR/ios.lock" ]
+) >"$WORK/launch-gate.log" 2>&1
+check "interruption preserves earlier failures in the gate report" 0 \
+  "Failed before interruption: -[Demo test0]" $? "$WORK/launch-gate.log"
+# A project can consume both output streams and omit the destination from its own log.
+(
+  set -e
+  mkdir "$WORK/legacy-bin"
+  cat >"$WORK/legacy-bin/xcodebuild" <<'STUB'
+#!/bin/bash
+echo "$1"
+echo "diagnostic" >&2
+exit 65
+STUB
+  chmod +x "$WORK/legacy-bin/xcodebuild"
+  export PATH="$LIB_DIR/ios-bin:$WORK/legacy-bin:$PATH"
+  export E2E_LAUNCH_FAILURE="$WORK/legacy.launch-failure"
+  : >"$WORK/legacy.log"
+  captured="$(xcodebuild test -destination id=SIM42 PRIVATE=value 2>&1)" || code=$?
+  [ "$code" = 65 ] && [ "$captured" = $'test\ndiagnostic' ] || exit 1
+  xcodebuild test-without-building -destination 'platform=iOS Simulator,name=Demo Phone' \
+    >/dev/null 2>&1 || [ $? = 65 ]
+  xcodebuild test -destination id=A -destination id=B >/dev/null 2>&1 || [ $? = 65 ]
+  [ "$(cat "$WORK/legacy.log")" = $'E2E iOS destination: SIM42\nE2E iOS destination: Demo Phone\nE2E iOS destination: iOS candidates: A, B' ] || exit 1
+  export E2E_LAUNCH_FAILURE="$WORK/absent/ios.launch-failure"
+  xcodebuild test -destination id=SIM42 >/dev/null 2>&1 || [ $? = 65 ]
+  ln -sf /usr/bin/yes "$WORK/legacy-bin/xcodebuild"
+  set +e
+  xcodebuild probe 2>"$WORK/pipe.log" | head -n 1 >/dev/null
+  [ "${PIPESTATUS[0]}" = 141 ] && [ ! -s "$WORK/pipe.log" ] || exit 1
+  echo preserved
+) >"$WORK/legacy-check.log" 2>&1
+check "hidden destinations preserve status and both output streams" 0 "preserved" $? "$WORK/legacy-check.log"
+# A worker number is not a device, and a single label cannot identify an entire streak.
+(
+  base="$WORK/multi"
+  for mode in observed all partial worker named mixed missing conflict disagree anonymous rotating sparse interleaved foreign reset combined swapped unrelated single banner repeated switching flipped last banners unbound unnamed_results; do
+    rm -f "$base.launch-failure"
+    {
+      if [ "$mode" = banner ] || [ "$mode" = repeated ]; then
+        echo "Testing started on 'First Phone'"
+      elif [ "$mode" = observed ]; then
+        echo "E2E iOS destination: iOS candidates: A, B"
+        echo "Testing started on 'B'"
+      elif [ "$mode" = single ]; then
+        echo "E2E iOS destination: B"
+      elif [ "$mode" = banners ] || [ "$mode" = unnamed_results ]; then
+        echo "Testing started on 'A'"
+        echo "Testing started on 'B'"
+      elif [ "$mode" != anonymous ] && [ "$mode" != unbound ]; then
+        echo "E2E iOS destination: iOS candidates: A, B"
+        echo "Testing started on 'B'"
+        echo "Testing started on 'A'"
+      fi
+      steps="1 2 3"
+      if [ "$mode" = interleaved ] || [ "$mode" = repeated ] || [ "$mode" = switching ]; then steps="1 2 3 4 5"; fi
+      for n in $steps; do
+        suffix=""
+        prefix="[device B] "
+        case "$mode" in
+          anonymous|unnamed_results|observed) prefix="" ;;
+          banners) prefix=""; suffix=" on 'A'" ;;
+          flipped)
+            suffix=" on 'A'"
+            if [ "$n" = 2 ]; then prefix="[device A] "; suffix=" on 'B'"; fi ;;
+          unbound|conflict|disagree|sparse)
+            if [ "$mode" = sparse ] && [ "$n" = 2 ]; then prefix=""; fi
+            suffix=" on 'A'"
+            if [ "$mode" = disagree ] && [ "$n" = 3 ]; then suffix=" on 'B'"; fi ;;
+          combined|swapped|unrelated|banner)
+            who=A
+            if [ "$n" = 2 ] && [ "$mode" != unrelated ]; then who=B; fi
+            prefix="[device $who] [worker 1] "
+            if [ "$mode" = swapped ]; then prefix="[worker 1] [device $who] "; fi ;;
+          foreign) prefix="[device C] " ;;
+          reset)
+            if [ "$n" = 2 ]; then
+              echo "[device b] Test Case 'other' failed (0.03 seconds)."
+            fi ;;
+          interleaved|repeated|switching)
+            prefix="[worker $n] "
+            suffix=" on 'A'"
+            if [ $((n%2)) = 0 ]; then suffix=" on 'B'"; fi ;;
+          rotating)
+            prefix="[worker $n] "
+            suffix=" on 'Demo Phone'" ;;
+          named|mixed|missing)
+            prefix=""
+            suffix=" on 'Demo Phone'"
+            if [ "$mode" = mixed ] && [ "$n" = 2 ]; then suffix=" on 'Other Phone'"; fi
+            if [ "$mode" = missing ] && [ "$n" = 2 ]; then suffix=""; fi ;;
+        esac
+        if [ "$mode" = worker ]; then prefix="[worker B] "; fi
+        if { [ "$mode" = partial ] || [ "$mode" = single ]; } && [ "$n" = 2 ]; then prefix=""; fi
+        echo "${prefix}Test Case '-[Example t$n]' started."
+        if [ "$mode" = switching ]; then echo "Testing started${suffix}"; fi
+        report="$prefix"
+        if [ "$mode" = unrelated ]; then report="[device B] [worker 1] "; fi
+        echo "${report}error: -[Example t$n] : Failed to launch application"
+        printf '%s' "${prefix}Test Case '-[Example t$n]' failed${suffix} (0.03 seconds)."
+        if [ "$mode" != last ] || [ "$n" != 3 ]; then echo; fi
+      done
+    } >"$base.log"
+    python3 -B "$LIB_DIR/watch_ios.py" 0 "$base" "" 0 || exit 1
+    case "$mode" in
+      unbound|conflict|flipped|mixed|missing|partial|sparse|disagree|reset|combined|swapped|unrelated|banner)
+        [ ! -f "$base.launch-failure" ] || exit 1
+        continue ;;
+    esac
+    expected="iOS candidates: A, B"
+    if [ "$mode" = banners ]; then expected=A; fi
+    if [ "$mode" = observed ]; then expected=B; fi
+    if [ "$mode" = interleaved ] || [ "$mode" = repeated ] || [ "$mode" = switching ]; then
+      expected=A
+      grep -q 'Example t5' "$base.launch-failure" || exit 1
+    fi
+    if [ "$mode" = last ] || [ "$mode" = all ] || [ "$mode" = single ]; then expected=B; fi
+    if [ "$mode" = foreign ]; then expected=C; fi
+    if [ "$mode" = named ] || [ "$mode" = rotating ]; then expected="Demo Phone"; fi
+    if [ "$mode" = anonymous ]; then expected="iOS (unknown device, configure E2E_IOS_TARGETED)"; fi
+    grep -q "^$expected: device unavailable" "$base.launch-failure" || exit 1
+  done
+  for sequence in 121 1222; do
+    rm -f "$base.launch-failure"
+    STREAM="$sequence" "$WORK/device-bin/xcodebuild" >"$base.log" 2>&1 || [ $? -eq 65 ] || exit 1
+    python3 -B "$LIB_DIR/watch_ios.py" 0 "$base" A 0 || exit 1
+    if [ "$sequence" = 121 ]; then
+      [ ! -f "$base.launch-failure" ] || exit 1
+    else
+      grep -q '^B: device unavailable' "$base.launch-failure" || exit 1
+    fi
+  done
+  for mode in launcher sdk duplicate reset_destination; do
+    rm -f "$base.launch-failure"
+    {
+      case "$mode" in
+        launcher) echo "xcrun xcodebuild test -destination id=SIM42" ;;
+        sdk) echo "/usr/bin/xcrun --sdk iphonesimulator xcodebuild test -destination id=SIM42" ;;
+        duplicate) echo "xcodebuild test -destination id=SIM42 -destination id=SIM42" ;;
+        reset_destination)
+          echo "xcodebuild test -destination id=SIM42"
+          echo "xcodebuild test" ;;
+      esac
+      STREAM=EEE "$WORK/device-bin/xcodebuild" || [ $? -eq 65 ] || exit 1
+    } >"$base.log" 2>&1
+    reserved=OTHER
+    if [ "$mode" = reset_destination ]; then reserved=""; fi
+    python3 -B "$LIB_DIR/watch_ios.py" 0 "$base" "$reserved" 0 || exit 1
+    if [ "$mode" = reset_destination ]; then
+      grep -q 'unknown device' "$base.launch-failure" || exit 1
+    else
+      grep -q '^SIM42: device unavailable' "$base.launch-failure" || exit 1
+    fi
+  done
+  for mode in unnamed explicit decorated; do
+    rm -f "$base.launch-failure"
+    {
+      echo "xcodebuild test -destination id=A"
+      for n in 1 2 3; do
+        if [ "$mode" = unnamed ] && [ "$n" = 3 ]; then
+          echo "xcodebuild test -destination 'platform=iOS Simulator'"
+        elif [ "$mode" = decorated ] && [ "$n" = 3 ]; then
+          echo "12:04:05.001 [worker 1] xcrun --sdk iphonesimulator xcodebuild test -destination id=C"
+        fi
+        echo "[device B] Test Case 't$n' started."
+        echo "[device B] error: t$n : Failed to launch application"
+        echo "[device B] Test Case 't$n' failed on 'Unknown' (0.03 seconds)."
+      done
+    } >"$base.log"
+    python3 -B "$LIB_DIR/watch_ios.py" 0 "$base" "" 0 || exit 1
+    if [ "$mode" != explicit ]; then
+      [ ! -f "$base.launch-failure" ] || exit 1
+    else
+      grep -q '^B: device unavailable' "$base.launch-failure" || exit 1
+    fi
+  done
+  for last in A B; do
+    rm -f "$base.launch-failure"
+    {
+      for n in 1 2 3; do
+        echo "Test Case 't$n' started on 'A'."
+        echo "error: t$n : Failed to launch application"
+        echo "Test Case 't$n' failed on '$last' (0.03 seconds)."
+      done
+    } >"$base.log"
+    python3 -B "$LIB_DIR/watch_ios.py" 0 "$base" SIM42 0 || exit 1
+    if [ "$last" = A ]; then
+      grep -q '^A: device unavailable' "$base.launch-failure" || exit 1
+    else
+      [ ! -f "$base.launch-failure" ] || exit 1
+    fi
+  done
+  # A reservation cannot narrow an unlabelled interruption to a different device.
+  for result in passed failed skipped; do
+    rm -f "$base.launch-failure"
+    {
+      for n in 1 2 3; do
+        if [ "$n" = 3 ]; then echo "Test Case 'other' $result (0.03 seconds)."; fi
+        echo "[device Phone] Test Case 't$n' started."
+        echo "[device Phone] error: t$n : Failed to launch application"
+        echo "[device Phone] Test Case 't$n' failed (0.03 seconds)."
+      done
+    } >"$base.log"
+    python3 -B "$LIB_DIR/watch_ios.py" 0 "$base" SIM42 0 || exit 1
+    [ ! -f "$base.launch-failure" ] || exit 1
+  done
+  # Even one requested destination can produce results from multiple workers.
+  for requested in "" Phone; do
+    rm -f "$base.launch-failure"
+    {
+      echo "xcodebuild test -destination name=Phone"
+      for worker in A B A; do
+        echo "12:04:05.001 [worker 1] Testing started on '$worker'"
+        STREAM=E "$WORK/device-bin/xcodebuild"
+      done
+    } >"$base.log" 2>&1
+    python3 -B "$LIB_DIR/watch_ios.py" 0 "$base" "$requested" 0 || exit 1
+    [ ! -f "$base.launch-failure" ] || exit 1
+    STREAM=EE "$WORK/device-bin/xcodebuild" >>"$base.log" 2>&1
+    python3 -B "$LIB_DIR/watch_ios.py" 0 "$base" "$requested" 0 || exit 1
+    grep -q 'A, B: device unavailable' "$base.launch-failure" || exit 1
+  done
+  # An anonymous result cannot carry a previous device's diagnosis across a start.
+  for prefix in "" "[worker 1] "; do
+    rm -f "$base.launch-failure"
+    {
+      echo "Testing started on 'First Phone'"
+      echo "${prefix}Test Case 'old' started."
+      echo "${prefix}error: old : Failed to launch application"
+      echo "Testing started on 'Second Phone'"
+      echo "${prefix}Test Case 'old' failed (0.03 seconds)."
+      STREAM=EE "$WORK/device-bin/xcodebuild"
+    } >"$base.log" 2>&1
+    python3 -B "$LIB_DIR/watch_ios.py" 0 "$base" "" 0 || exit 1
+    [ ! -f "$base.launch-failure" ] || exit 1
+  done
+  for sequence in ABA BBB mismatch inferred; do
+    rm -f "$base.launch-failure"
+    {
+      echo "[worker 1] Testing started on 'A'"
+      [ "$sequence" = inferred ] || echo "[worker 2] Testing started on 'B'"
+      for n in 0 1 2; do
+        worker=1
+        if [ "${sequence:$n:1}" = B ] || [ "$sequence" = inferred ]; then worker=2; fi
+        echo "[worker $worker] Test Case 't$n' started."
+        echo "[worker $worker] error: t$n : Failed to launch application"
+        echo "[worker 3] Testing started on 'other$n'"
+        suffix=""
+        if [ "$sequence" = mismatch ] || [ "$sequence" = inferred ]; then suffix=" on 'B'"; fi
+        echo "[worker $worker] Test Case 't$n' failed$suffix (0.03 seconds)."
+      done
+    } >"$base.log"
+    python3 -B "$LIB_DIR/watch_ios.py" 0 "$base" "" 0 || exit 1
+    if [ "$sequence" != BBB ] && [ "$sequence" != inferred ]; then
+      [ ! -f "$base.launch-failure" ] || exit 1
+    else
+      grep -q '^B: device unavailable' "$base.launch-failure" || exit 1
+    fi
+  done
+  # A different worker's changing destination must not mask or inherit these failures.
+  rm -f "$base.launch-failure"
+  {
+    echo 'E2E iOS destination: iOS candidates: A, B'
+    for n in 1 2 3; do
+      echo "[worker 1] Testing started on 'other$n'"
+      echo "[worker 2] Test Case 't$n' started."
+      echo "[worker 2] error: t$n : Failed to launch application"
+      echo "[worker 2] Test Case 't$n' failed (0.03 seconds)."
+    done
+  } >"$base.log"
+  python3 -B "$LIB_DIR/watch_ios.py" 0 "$base" "" 0 || exit 1
+  grep -q '^iOS candidates: A, B: device unavailable' "$base.launch-failure" || exit 1
+  python3 -B - "$LIB_DIR" <<'PYTHON' || exit 1
+import sys
+sys.path.insert(0,sys.argv[1])
+from device_time import LaunchFailures
+
+for folder, expected in (("Account Report UI", 3), ("Import From Files", 3), ("Archived Documents", 3),
+                         ("See previous failure in Demo", 0), ("snapshot of Demo", 0),
+                         ("Review this failure Demo", 0),
+                         ("Copied verbatim from Demo", 0), ("Showing last week's report Demo", 0),
+                         ("Sources/Folder with spaces", 3), ("copied from Demo", 0)):
+    run = LaunchFailures()
+    for i in range(3):
+        run.observe(b"Test Case 't' started.")
+        run.observe(f"{folder}/Test.swift:1: error: t : Failed to launch application".encode())
+        run.observe(b"Test Case 't' failed (0.03 seconds).")
+    if run.streak != expected:
+        raise SystemExit(f"{folder}: expected {expected}, got {run.streak}")
+
+launch = b"Demo/Test.swift:1: error: t : Failed to launch application"
+quote = b"archived " + launch
+spaced = launch.replace(b"Demo/Test.swift", b"Login Tests.swift")
+assertion = b"error: t : XCTAssertTrue failed"
+for diagnostics, expected in (((spaced,), 3), ((quote,), 0), ((quote, launch), 3), ((launch, quote), 3),
+                              ((launch, assertion), 0), ((assertion, launch), 0)):
+    run = LaunchFailures()
+    for _ in range(3):
+        run.observe(b"Test Case 't' started.")
+        for line in diagnostics:
+            run.observe(line)
+        run.observe(b"Test Case 't' failed (0.03 seconds).")
+    if run.streak != expected:
+        raise SystemExit(f"{diagnostics}: expected {expected}, got {run.streak}")
+
+for sequence in ("ABA", "ABABA", "AA!AA", "AB!ABA", "AAA", "ABC", "AABB", "AABBA", "AABB!AA"):
+    run = LaunchFailures()
+    previous = None
+    for banner in sequence:
+        if banner == "!":
+            run.observe(b"Test Case 'other' passed (0.03 seconds).")
+            previous = None
+            continue
+        if banner != previous:
+            run.observe(f"Testing started on '{banner}'".encode())
+        previous = banner
+        run.observe(b"Test Case 't' started.")
+        run.observe(launch)
+        run.observe(b"Test Case 't' failed (0.03 seconds).")
+    if (run.streak >= 3) != (sequence in ("AAA", "ABABA", "AABBA")):
+        raise SystemExit(f"unexpected streak for {sequence}: {run.streak}")
+    if run.streak >= 3:
+        expected = "iOS candidates: A, B" if sequence == "AABBA" else "A"
+        if run.affected_device() != expected:
+            raise SystemExit("reported the wrong destination")
+        if sequence == "AABBA" and "starts indicate A (results unlabelled)" not in run.reason():
+            raise SystemExit("lost the device indicated by the starts")
+PYTHON
+  # Leave a complete third result at a read boundary, with a suffix still to read.
+  rm -f "$base.launch-failure"
+  python3 - "$base.log" <<'PYTHON'
+import sys
+from pathlib import Path
+log = b"".join((f"Test Case 't{i}' started.\nerror: t{i} : Failed to launch application\n"
+                f"Test Case 't{i}' failed (0.03 seconds).\n").encode() for i in range(3))
+Path(sys.argv[1]).write_bytes(b"x" * (65536 - len(log)) + b"\n" + log[:-1] + b" [retry 1].\n")
+PYTHON
+  python3 -B "$LIB_DIR/watch_ios.py" 0 "$base" "" 0 || exit 1
+  [ ! -f "$base.launch-failure" ] || exit 1
+  echo "checked all, partial and worker labels"
+) >"$WORK/multi-check.log" 2>&1
+check "only consistent device labels resolve the failing destination" 0 "checked all, partial and worker labels" $? "$WORK/multi-check.log"
+# An installed harness can call xcodebuild directly, then block reading the result bundle.
+(
+  base="$WORK/direct"
+  : >"$base.go"
+  : >"$base.log"
+  set -m
+  (
+    set +m
+    (trap '' TERM; sleep 6; echo survived >"$base.stray") &
+    echo "E2E iOS destination: iOS candidates: A, B"
+    STREAM=EE "$WORK/device-bin/xcodebuild"
+    echo "E2E iOS destination: iOS candidates: A, B"
+    STREAM=E "$WORK/device-bin/xcodebuild"
+    echo "Testing started on 'First Phone'"
+    STREAM=EE "$WORK/device-bin/xcodebuild"
+    echo '/usr/bin/xcodebuild test -destination "platform=iOS Simulator,name=Demo Phone"'
+    echo 'note: xcodebuild diagnostics'
+    STREAM=E "$WORK/device-bin/xcodebuild"
+    sleep .4
+    echo continued
+    echo "Testing started on 'Resolved Phone'"
+    STREAM=EE "$WORK/device-bin/xcodebuild"
+    echo "Test Case 'tail' started."
+    echo "error: tail : Failed to launch application"
+    printf "%s" "Test Case 'tail' failed (0.03 seconds)."
+    sleep 12
+    echo expired
+  ) >"$base.log" 2>&1 &
+  pid=$!
+  set +m
+  python3 -B "$LIB_DIR/watch_ios.py" "$pid" "$base" "" 5 || exit 1
+  wait "$pid" 2>/dev/null || :
+  grep -q continued "$base.log" && ! kill -0 -- "-$pid" 2>/dev/null &&
+    ! grep -q expired "$base.log" && grep -q "requested Demo Phone, started on Resolved Phone: device unavailable" "$base.launch-failure"
+) >"$WORK/direct-check" 2>&1
+check "a legacy runner stops before result extraction stalls" 0 "" $? "$WORK/direct-check"
 # Timed calls cannot replace the ownership checks in device.sh.
 check_timed_refusal() {
   local expected="$1" id="$2"

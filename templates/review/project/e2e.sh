@@ -173,6 +173,7 @@ case "$PLATFORM" in
       ${chosen[@]+"${chosen[@]}"}
     status=$?
     [ "$status" -ne 124 ] || exit 124
+    if [ "$status" -eq 75 ] && [ -s "${E2E_LAUNCH_FAILURE:-}" ]; then exit 75; fi
     python3 "$timer" "$udid" xcrun simctl list devices booted | grep -qF "$udid" || exit 75   # it went away
     xcrun xcresulttool get test-results tests --path "$REPORTS/r.xcresult" | jq -r '
       def cases($suite): if .nodeType == "Test Case" then {suite: $suite, name, result}
