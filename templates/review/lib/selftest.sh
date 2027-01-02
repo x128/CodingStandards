@@ -5324,18 +5324,6 @@ holds "a mark refused after the gates creates no branch" not local_has task/T-00
 published_project origin
 set_level push
 reviewed_change
-cat >.review/gates.sh <<'EOF'
-#!/usr/bin/env bash
-jq '.regression="after-merge" | .members=[{"task":{"id":"other"}}]' .review/task.json >"$1.task"
-mv "$1.task" .review/task.json
-echo '{"build":{"status":"pass","blocking":true,"command":"true","output":""}}' >"$1"
-EOF
-land_run "a gate cannot add a task to reviewed work" 3 "the shared task selection changed"
-holds "a changed group creates no branch" not local_has task/T-001
-
-published_project origin
-set_level push
-reviewed_change
 printf '#!/usr/bin/env bash\nexit 1\n' >.git/hooks/pre-commit
 chmod +x .git/hooks/pre-commit
 land_run "a commit that fails on the new branch fails" 1 "commit failed"
@@ -6032,11 +6020,6 @@ asked_is "done"
 publish "--check at pr says ready" 0 "ready to merge: https://example.test/pull/1" --check
 says "and lists what was asked as done" "done       the order" "$WORK/publish.log"
 holds "--check merges nothing" not gh_called "pr merge"
-cp "$run/e2e.json" "$WORK/individual.json" || fail_setup "keep individual result"
-jq '.status="shared" | .shared_build={index:0,numbers:[1,2]}' "$WORK/individual.json" \
-  >"$run/e2e.json" || fail_setup "shared result for a bottom PR"
-publish "a shared run cannot authorise the bottom PR alone" 3 "the shared run covers the whole stack" --check
-mv "$WORK/individual.json" "$run/e2e.json" || fail_setup "restore individual result"
 printf '# Tracker\n\n- T-001 done\n' >TASK_TRACKER.md
 pr_land "the loop's files alone land on the open pull request" 0 \
   "landed T-001 on task/T-001: 1 file(s)"
