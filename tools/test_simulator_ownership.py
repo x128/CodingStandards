@@ -1,5 +1,6 @@
 """Only a private, simulated iOS registry is used here."""
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -59,6 +60,10 @@ if sys.argv[2] == 'list':
 elif Path('peer').is_symlink() and sys.argv[3] != data['udid']:
     sys.exit('wrong simulator')
 elif sys.argv[2] == 'getenv':
+    if Path('replace-checkout').exists():
+        Path('.git').rename('.git-old')
+        Path('.git').mkdir()
+        Path('replace-checkout').unlink()
     if data.get('tag') == 'peer':
         Path('peer-verified').touch()
     if Path('replace-entry').exists():
@@ -283,16 +288,6 @@ xcodebuild() { while [ "$1" != -destination ]; do shift || exit 1; done; echo "$
 
 
 class SimulatorOwnership(unittest.TestCase):
-    def test_created_but_running(self):
-        self.registry.write_text('{}')
-        proc = self.invoke('take', MODEL, RUNTIME, '1')
-        _, err = proc.communicate(timeout=10)
-        self.assertEqual(json.loads((self.root / 'state').read_text())['tag'], 'peer')
-        self.assertNotEqual(proc.returncode, 0, err)
-        self.assertNotIn(DEVICE, json.loads(self.registry.read_text()))
-        self.assertFalse((self.root / 'stopped').exists())
-
-
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -705,9 +700,14 @@ exit 1
             with self.subTest(saved=saved):
                 proof = [RUNTIME, "QA", MODEL, "same-tag", saved]
                 other = [*proof[:4], observed]
-                entry = dict(boot=proof, owner="ours", until=1, runtime=RUNTIME, model=MODEL, name="QA")
+                entry = dict(boot=proof, owner=str(self.root), until=time.time()+60, runtime=RUNTIME, model=MODEL, name="QA")
+                entry["checkout"] = api["checkout_identity"](str(self.root))
+                self.registry.write_text(json.dumps({DEVICE: entry}))
+                api["gate"].mkdir(exist_ok=True)
+                (api["gate"] / "holder").write_text(json.dumps(
+                    dict(kind="simulators", token="test", until=entry["until"])))
                 stop = Mock()
-                with patch.dict(release.__globals__, verify_target=Mock(), sim=stop,
+                with patch.dict(release.__globals__, verify_target=Mock(), sim=stop, token="test",
                                 ios_identity=Mock(side_effect=[other, proof])):
                     with self.assertRaises(OSError):
                         release(DEVICE, entry, devices)
@@ -733,7 +733,12 @@ exit 1
         self.assertEqual(pending["boot"], started["boot"])
         self.assertGreater(pending["retry"], 0)
         path.write_text(original)
-        self.reclaim()
+        # This lease remains live until its original deadline. A manual
+        # retry may finish it before the expiry watcher is allowed to act.
+        proc = self.invoke("release")
+        _, err = proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertNotIn("owner", json.loads(self.registry.read_text())[DEVICE])
         self.assertEqual((self.root / "stopped").read_text(), "ours")
 
     def test_unmarked_restart(self):
@@ -1202,8 +1207,10 @@ stop_gate 143
                 patch.object(api["sp"], "check_output", return_value="List of devices attached"), \
                 patch.object(api["sp"], "run", side_effect=timeout):
             with self.assertRaises((api["LeaseEnded"], sp.TimeoutExpired)):
-                api["manual_boot"]("android", key, "Lab", time.time()+60, None,
-                                   mine, data, os.getppid(), Mock())
+                def started(pid):
+                    api["save"](mine, dict(devices=[key]))
+                    return api["cleanup_guard"]("android", mine, key, Mock())
+                api["launch"]("android", key, "Lab", time.time()+60, None, lambda: "a"*32, started)
             child.terminate.assert_not_called()
             self.assertEqual(json.loads(other.read_text()), dict(devices=[key]))
             self.assertIn(key, json.loads(mine.read_text())["devices"])
@@ -1392,15 +1399,35 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
         else:
             replacement = 'replacement'
             (self.root / 'transfer').touch()
+        token = None
         if action == 'watch':
-            proc = self.invoke('exclusive', 'ios', str(record), 'watch')
+            token = 'a' * 64
+            launch = json.loads(record.read_text())
+            proof = launch["proof"][DEVICE]
+            lease = launch["lease"]
+            owner, checkout = launch, launch["checkout"]
+            holder.update(watched={DEVICE: proof}, watch_key=hashlib.sha256(token.encode()).hexdigest())
+            (lock / 'holder').write_text(json.dumps(holder))
+            identity = [owner['root'], checkout, session, lease]
+            def digest(value):
+                return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+            expected = digest(identity) + ':' + digest([identity, DEVICE, proof])
+            proc = sp.Popen([sys.executable, '-B', SCRIPT, self.home, 'exclusive', 'ios', record,
+                             'watch', expected], cwd=self.root, env=self.env, stdin=sp.PIPE,
+                            stdout=sp.DEVNULL, stderr=sp.PIPE, text=True)
         else:
             proc = self.invoke('manual', action, 'ios', str(record), DEVICE, '', 'platform')
-        _, err = proc.communicate(timeout=10)
+        _, err = proc.communicate(input=token, timeout=10)
         self.assertEqual(json.loads((lock / 'holder').read_text())['session'], replacement, err)
         self.assertNotEqual(proc.returncode, 0)
         self.assertFalse((self.root / 'stopped').exists())
         self.assertTrue(record.exists())
+
+    def authorize_watch(self, watch, lock, holder, lease, proof):
+        token = b"a"*64
+        holder["watch_key"] = watch.__globals__["hashlib"].sha256(token).hexdigest()
+        (lock / "holder").write_text(json.dumps(holder))
+        return watch.__globals__["watch_id"](holder, lease, proof), token
 
     def test_manual_bulk_off_preserves_disputed_launch_and_reaches_ours(self):
         import runpy
@@ -1490,7 +1517,7 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
         with patch.object(api["sp"], "check_output", side_effect=discover), \
                 patch.object(api["sp"], "run") as stop:
             with self.assertRaises(api["LeaseEnded"]):
-                api["stop_recorded"]("android", mine, data, None, None, key, Mock())
+                api["stop_recorded"]("android", mine, data, None, None, key, verify=Mock())
             stop.assert_not_called()
             self.assertEqual(mine.read_bytes(), before)
             self.assertEqual(json.loads(other.read_text()), dict(devices=[key]))
@@ -1514,7 +1541,7 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
                 with patch.object(api["sp"], "check_output", side_effect=[new, "", new]), \
                         patch.object(api["sp"], "run") as stop, patch("sys.stdout", io.StringIO()) as out:
                     def release():
-                        api["stop_recorded"]("android", mine, data, None, None, target, verify, {other})
+                        api["stop_recorded"]("android", mine, data, None, None, target, verify=verify, reserved={other})
                     if target:
                         release()
                     else:
@@ -1553,12 +1580,14 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
                 api["save"](mine, data)
                 stop = Mock()
                 command = api["watch_private_launch" if private else "exclusive"]
+                auth = () if private else (self.authorize_watch(
+                    command, lock, json.loads((lock / "holder").read_text()), lease, proof),)
                 payload = json.dumps([token, lease, "nonce", [123, "original"]])
                 with patch.dict(command.__globals__, root=str(self.root), original_checkout=lambda *_: True,
-                                runner_gone=lambda *_: True, shutdown=stop), patch.object(
+                                runner_gone=lambda *_: True, checkout_identity=lambda *_: "mine", shutdown=stop), patch.object(
                                 sys, "stdin", io.StringIO(payload)), patch.object(
                                 time, "sleep", side_effect=AssertionError("must not retry a conflict")):
-                    self.assertNotEqual(command("android", str(mine), disputed if private else "watch"), 0)
+                    self.assertNotEqual(command("android", str(mine), disputed if private else "watch", *auth), 0)
                 self.assertEqual([call.args[1] for call in stop.call_args_list], [] if private else [ours])
                 self.assertIn(disputed, json.loads(mine.read_text())["devices"])
                 self.assertEqual(other.read_bytes(), before)
@@ -1582,20 +1611,21 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
                 data = dict(root=str(self.root), checkout="copy", lease=lease, devices=[key],
                             proof={key: proof})
                 record.write_text(json.dumps(data))
+                auth = self.authorize_watch(watch, lock, holder, lease, data["proof"])
                 def output(command, **kwargs):
                     if "devices" in command:
                         return key + " device\n"
                     return current if "getprop" in command else boot
                 with patch.dict(watch.__globals__, root=str(self.root), original_checkout=lambda *_: True), \
-                        patch.object(time, "sleep"), patch.object(sp, "check_output", side_effect=output), \
+                        patch.object(time, "sleep", side_effect=[None]*5), patch.object(sp, "check_output", side_effect=output), \
                         patch.object(sp, "run") as run:
                     current = ""
-                    with self.assertRaises(OSError):
-                        watch("android", str(record), "watch", json.dumps(lease))
+                    with patch.object(time, "sleep", side_effect=RuntimeError("retry")), self.assertRaisesRegex(RuntimeError, "retry"):
+                        watch("android", str(record), "watch", auth)
                     run.assert_not_called()
                     self.assertEqual(json.loads(record.read_text()), data)
                     current = tag
-                    self.assertEqual(watch("android", str(record), "watch", json.dumps(lease)), 0)
+                    self.assertEqual(watch("android", str(record), "watch", auth), 0)
                     self.assertFalse(record.exists())
                     self.assertEqual(run.call_args.args[0], ["adb", "-s", key, "emu", "kill"])
 
@@ -1609,13 +1639,13 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
         record = self.home / "android.booted.test"
         lease = dict(pid=123, pid_started="original", since=1, session="original")
         holder = dict(**lease, root=str(self.root), checkout="copy", kind="agent", until=1)
-        (lock / "holder").write_text(json.dumps(holder))
         first, second = "emulator-5554", "emulator-5556"
-        proof = {first: dict(boot="lost", tag="a"*32), second: dict(boot="ours", tag="b"*32)}
+        proof = {first: dict(boot="lost", tag="a"*32, pgid=12345678), second: dict(boot="ours", tag="b"*32)}
         for present in (False, True):
             with self.subTest(present=present):
                 record.write_text(json.dumps(dict(root=str(self.root), checkout="copy", lease=lease,
                                                   devices=[first, second], proof=proof)))
+                auth = self.authorize_watch(watch, lock, holder, lease, proof)
                 def identity(device):
                     if device == first:
                         raise sp.CalledProcessError(1, ["adb"])
@@ -1623,15 +1653,16 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
                 devices = "List of devices attached\n" + second + " device\n"
                 if present:
                     devices += first + " offline\n"
-                with patch.dict(watch.__globals__, root=str(self.root), original_checkout=lambda *_: True,
-                                android_launch=identity), patch.object(time, "sleep"), \
+                with patch.dict(watch.__globals__, root=str(self.root), original_checkout=lambda *_: True, checkout_identity=lambda *_: "copy",
+                                android_launch=identity), patch.object(time, "sleep", side_effect=[None]*5), patch.object(os, "killpg", side_effect=ProcessLookupError), \
                         patch.object(sp, "check_output", return_value=devices), patch.object(sp, "run") as run:
                     if present:
-                        with self.assertRaises(sp.CalledProcessError):
-                            watch("android", str(record), "watch", json.dumps(lease))
+                        # Observe the outstanding offline row before retrying.
+                        with patch.object(time, "sleep", side_effect=RuntimeError("retry")), self.assertRaisesRegex(RuntimeError, "retry"):
+                            watch("android", str(record), "watch", auth)
                         self.assertEqual(json.loads(record.read_text())["devices"], [first])
                     else:
-                        self.assertEqual(watch("android", str(record), "watch", json.dumps(lease)), 0)
+                        self.assertEqual(watch("android", str(record), "watch", auth), 0)
                         self.assertFalse(record.exists())
                     self.assertEqual([call.args[0] for call in run.call_args_list],
                                      [["adb", "-s", second, "emu", "kill"]])
@@ -1649,15 +1680,21 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
         (lock / "holder").write_text(json.dumps(holder))
         record.write_text(json.dumps(dict(root=str(self.root), checkout="copy", lease=lease,
                                           devices=[DEVICE], proof={DEVICE: "ours"})))
+        expected = self.authorize_watch(watch, lock, holder, lease, {DEVICE: "ours"})
         shutdown = Mock()
         with patch.dict(watch.__globals__, root=str(self.root), original_checkout=lambda *_: False,
                         shutdown=shutdown):
-            self.assertEqual(watch("ios", str(record), "watch", json.dumps(dict(lease, pid=456))), 3)
+            self.assertEqual(watch("ios", str(record), "watch", (expected[0], b"wrong")), 3)
             shutdown.assert_not_called()
-            self.assertEqual(watch("ios", str(record), "watch", json.dumps(lease)), 0)
+            self.assertEqual(watch("ios", str(record), "watch", expected), 0)
             shutdown.assert_called_once()
 
     def test_original_watch_finishes_after_real_takeover(self):
+        for tracked in (False, True):
+            with self.subTest(tracked=tracked):
+                self.check_takeover(tracked)
+
+    def check_takeover(self, tracked):
         import runpy
         from unittest.mock import patch, Mock
         with patch.object(sys, "argv", [str(SCRIPT), str(self.home)]):
@@ -1668,16 +1705,20 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
         record = self.home / ("ios.booted." + suffix)
         lease = dict(pid=123, pid_started="original", since=1, session="original")
         holder = dict(**lease, root=str(self.root), checkout="copy", kind="agent", until=1)
+        if tracked:
+            holder["watched"] = {DEVICE: "ours"}
         api["save"](lock / "holder", holder)
         api["save"](record, dict(root=str(self.root), checkout="copy", lease=lease,
                                  devices=[DEVICE], proof={DEVICE: "ours"}))
-        stop = Mock(side_effect=[sp.CalledProcessError(1, ["driver"]), None])
+        stop = Mock(side_effect=[sp.CalledProcessError(1, ["driver"])] * 4 + [None])
         sleep, clock = time.sleep, time.monotonic
         def backoff(delay):
-            self.assertFalse((self.home / "ios.lock.taking").exists())
+            if (self.home / "ios.lock.taking").exists():
+                self.assertLess(stop.call_count, 4)
+                return
             self.assertTrue(record.is_file())
-            self.assertEqual(stop.call_count, 1)
-            if delay == 1:
+            self.assertEqual(stop.call_count, 4)
+            if not (self.home / ("ios.pending." + suffix)).exists():
                 command = ('source "$1" && HOLD_PLACE="$2" && '
                            'hold_take_over ios "$3" "$(hold_holder "$3")"')
                 with patch.object(time, "sleep", sleep), patch.object(time, "monotonic", clock):
@@ -1686,18 +1727,20 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
                 lock.mkdir()
                 api["save"](lock / "holder", dict(holder, session="other"))
             else:
-                self.assertEqual(delay, 2)
+                self.assertLessEqual(delay, 5)
                 self.assertEqual(json.loads((lock / "holder").read_text())["session"], "other")
                 (lock / "holder").unlink()
                 lock.rmdir()
-        watch = api["watch_exclusive"]
+        watch = api["exclusive"]
+        auth = self.authorize_watch(watch, lock, holder, lease, {DEVICE: "ours"})
         with patch.dict(watch.__globals__, root=str(self.root), shutdown=stop), patch.object(
-                time, "sleep", side_effect=backoff), patch.object(time, "monotonic", side_effect=[0, 15, 20]):
-            result = watch("ios", str(record), "watch", json.dumps(lease))
+                time, "sleep", side_effect=backoff):
+            result = watch("ios", str(record), "watch", auth)
         self.assertEqual(result, 0)
-        self.assertEqual(stop.call_count, 2)
+        self.assertEqual(stop.call_count, 5)
         self.assertFalse(record.exists())
         self.assertFalse(lock.exists())
+        self.assertFalse((self.home / ("ios.pending." + suffix)).exists())
 
     def test_watch_releases_takeover_lock_during_long_driver_outage(self):
         import runpy
@@ -1714,20 +1757,23 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
                 api["save"](lock / "holder", holder)
                 api["save"](record, dict(root=str(self.root), checkout="copy", lease=lease,
                                         devices=[DEVICE], proof={DEVICE: "ours"}))
-                stop = Mock(side_effect=[sp.CalledProcessError(1, ["driver"]), None])
+                stop = Mock(side_effect=[sp.CalledProcessError(1, ["driver"])] * 4 + [None])
                 def backoff(delay):
-                    self.assertFalse((self.home / "ios.lock.taking").exists())
+                    if (self.home / "ios.lock.taking").exists():
+                        self.assertLess(stop.call_count, 4)
+                        return
                     self.assertTrue(record.is_file())
                     self.assertLessEqual(delay, 60)
                     if replaced:
                         api["save"](lock / "holder", dict(holder, session="new"))
-                watch = api["watch_exclusive"]
+                watch = api["exclusive"]
+                auth = self.authorize_watch(watch, lock, holder, lease, {DEVICE: "ours"})
                 with patch.dict(watch.__globals__, root=str(self.root), original_checkout=lambda *_: True,
                                 shutdown=stop), patch.object(time, "sleep", side_effect=backoff), patch.object(
                                 time, "monotonic", side_effect=[0, 15, 20]):
-                    result = watch("ios", str(record), "watch", json.dumps(lease))
+                    result = watch("ios", str(record), "watch", auth)
                 self.assertEqual(result, 3 if replaced else 0)
-                self.assertEqual(stop.call_count, 1 if replaced else 2)
+                self.assertEqual(stop.call_count, 4 if replaced else 5)
                 self.assertEqual(record.exists(), replaced)
 
     def test_watch_rechecks_after_driver_failure(self):
@@ -1744,16 +1790,17 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
             (lock / "holder").write_text(json.dumps(holder))
             record.write_text(json.dumps(dict(root=str(self.root), checkout="copy", lease=lease,
                                               devices=[DEVICE], proof={DEVICE: "ours"})))
-            def fail_once(*args):
+            auth = self.authorize_watch(watch, lock, holder, lease, {DEVICE: "ours"})
+            def fail_once(*args, **kwargs):
                 if replaced:
                     (lock / "holder").write_text(json.dumps(dict(holder, session="peer")))
                 shutdown.side_effect = None
                 raise sp.CalledProcessError(1, ["driver"])
             shutdown = Mock(side_effect=fail_once)
-            with patch.dict(watch.__globals__, root=str(self.root), original_checkout=lambda *_: True,
-                            shutdown=shutdown), patch.object(time, "sleep"):
+            with patch.dict(watch.__globals__, root=str(self.root), original_checkout=lambda *_: True, checkout_identity=lambda *_: "copy",
+                            shutdown=shutdown), patch.object(time, "sleep", side_effect=[None]*5):
                 try:
-                    code = watch("ios", str(record), "watch", json.dumps(lease))
+                    code = watch("ios", str(record), "watch", auth)
                 except watch.__globals__["LeaseEnded"]:
                     code = 3
             self.assertEqual(code, 3 if replaced else 0)
@@ -1773,22 +1820,23 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
         (lock / "holder").write_text(json.dumps(holder))
         record.write_text(json.dumps(dict(root=str(self.root), checkout="copy", lease=lease,
                                           devices=[DEVICE], proof={DEVICE: "ours"})))
+        auth = self.authorize_watch(watch, lock, holder, lease, {DEVICE: "ours"})
         ticks = []
         def advance(_):
             ticks.append(True)
             self.assertLessEqual(len(ticks), 2)
             self.assertTrue(record.exists())
             if len(ticks) == 1:
-                holder.update(kind="run", pid=os.getpid(), pid_started="", inherited=lease, until=2)
+                holder.update(kind="run", pid=os.getpid(), pid_started="", inherited=lease, until=2, launches={DEVICE: "ours"})
                 (lock / "holder").write_text(json.dumps(holder))
         from unittest.mock import Mock
         shutdown = Mock()
         def gone(held):
             self.assertEqual(held["pid"], os.getpid())
             return len(ticks) == 2
-        with patch.dict(watch.__globals__, root=str(self.root), original_checkout=lambda *_: True,
+        with patch.dict(watch.__globals__, root=str(self.root), original_checkout=lambda *_: True, checkout_identity=lambda *_: "copy",
                         runner_gone=gone, shutdown=shutdown), patch.object(time, "sleep", advance):
-            self.assertEqual(watch("ios", str(record), "watch", json.dumps(lease)), 0)
+            self.assertEqual(watch("ios", str(record), "watch", auth), 0)
         self.assertEqual(len(ticks), 2)
         shutdown.assert_called_once()
         self.assertFalse(record.exists())
@@ -1810,8 +1858,16 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
         record = self.home / "ios.booted.test"
         proof = [RUNTIME, "QA", MODEL, "original", "ours"]
         record.write_text(json.dumps(dict(**owner, lease=lease, devices=[DEVICE], proof={DEVICE: proof})))
-        proc = self.invoke("exclusive", "ios", str(record), "watch")
-        _, err = proc.communicate(timeout=10)
+        import runpy
+        from unittest.mock import patch
+        with patch.object(sys, "argv", [str(SCRIPT), str(self.home)]):
+            watch = runpy.run_path(str(SCRIPT))["exclusive"]
+        held["launches"] = {DEVICE: proof}
+        expected, token = self.authorize_watch(watch, lock, held, lease, held["launches"])
+        proc = sp.Popen([sys.executable, "-B", SCRIPT, self.home, "exclusive", "ios",
+                         str(record), "watch", expected], cwd=self.root, env=self.env,
+                        stdin=sp.PIPE, stderr=sp.PIPE, text=True)
+        _, err = proc.communicate(token.decode(), timeout=10)
         self.assertEqual(proc.returncode, 0, err)
         self.assertEqual((self.root / "stopped").read_text(), "ours")
         self.assertFalse(record.exists())
@@ -1825,6 +1881,30 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
     def test_manual_confirmation_cannot_follow_session_transfer(self):
         self.check_transfer('booted')
 
+    def test_targeted_release_rechecks_checkout_after_boot_lookup(self):
+        self.take(None)
+        (self.root / 'replace-checkout').touch()
+        release = self.invoke('release')
+        _, err = release.communicate(timeout=10)
+        self.assertTrue((self.root / '.git-old').exists())
+        self.assertNotEqual(release.returncode, 0, err)
+        self.assertFalse((self.root / 'stopped').exists())
+
+    def test_failed_inspection_keeps_peer_record(self):
+        record = self.root / '.review/runs/peer/running.json'
+        record.parent.mkdir(parents=True)
+        data = dict(root=str(self.root), owner=dict(session='other'),
+                    pid=os.getpid(), pid_started='unknown')
+        record.write_text(json.dumps(data))
+        ps = self.root / 'ps'
+        ps.write_text('#!/bin/sh\nexit 1\n')
+        ps.chmod(0o700)
+        proc = sp.run([SCRIPT.with_name('stop.sh')], cwd=self.root, env=self.env,
+                      capture_output=True, timeout=10)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(record.exists())
+        self.assertEqual(json.loads(record.read_text()), data)
+
     def test_targeted_release_retains_unavailable_device_until_recovery(self):
         self.take(None)
         path = self.root / "state"
@@ -1836,7 +1916,10 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
         self.assertFalse((self.root / "stopped").exists())
         self.assertIn("owner", json.loads(self.registry.read_text())[DEVICE])
         path.write_text(json.dumps(before))
-        self.reclaim()
+        retry = self.invoke("release")
+        _, error = retry.communicate(timeout=10)
+        self.assertEqual(retry.returncode, 0, error)
+        self.assertNotIn("owner", json.loads(self.registry.read_text())[DEVICE])
         self.assertEqual((self.root / "stopped").read_text(), "ours")
 
     def test_targeted_manual_off_refuses_competing_record(self):
@@ -1867,6 +1950,36 @@ REVIEW_RUN_LEASE=ios.run.ended python3 -B "$1" "$2" take "$3" "$4" 1
         self.assertNotEqual(release.returncode, 0, err)
         self.assertFalse((self.root / 'stopped').exists())
         self.assertEqual(json.loads(self.registry.read_text())[DEVICE]['session'], 'another')
+
+    def test_renew_after_transfer(self):
+        self.take(None)
+        (self.root / 'replace-entry').touch()
+        proc = self.invoke('take', MODEL, RUNTIME, '1')
+        _, err = proc.communicate(timeout=10)
+        self.assertNotEqual(proc.returncode, 0, err)
+        self.assertEqual(json.loads(self.registry.read_text())[DEVICE]['session'], 'another')
+
+    def test_created_but_running(self):
+        self.registry.write_text('{}')
+        proc = self.invoke('take', MODEL, RUNTIME, '1')
+        _, err = proc.communicate(timeout=10)
+        self.assertEqual(json.loads((self.root / 'state').read_text())['tag'], 'peer')
+        self.assertNotEqual(proc.returncode, 0, err)
+        self.assertNotIn(DEVICE, json.loads(self.registry.read_text()))
+        self.assertFalse((self.root / 'stopped').exists())
+
+    def test_retire_manual_replacement(self):
+        self.use_shell_owner()
+        record = self.home / 'ios.booted.test'
+        (self.root / 'continue').touch()
+        for action in ('boot', 'off'):
+            proc = self.invoke('manual', action, 'ios', str(record), DEVICE, '', 'off')
+            _, err = proc.communicate(timeout=10)
+            self.assertEqual(proc.returncode, 0, err)
+            path = self.root / 'state'
+            path.write_text(json.dumps(dict(json.loads(path.read_text()), tag='peer')))
+        self.assertFalse(record.exists())
+        self.assertFalse((self.root / 'stopped').exists())
 
     def test_outside_launch_consumes_last_slot_before_boot(self):
         self.env['REVIEW_IOS_SLOTS'] = '1'
