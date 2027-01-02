@@ -502,7 +502,8 @@ trap 'CODE=$?; release_platform; say_next_step "$CODE"' EXIT
 # 1, the group could not be recorded, and no harness ran.
 call_harness() {
   local platform="$1" directory="$2" watcher="" go="$RUN_DIR/e2e/$platform.go"
-  rm -f "$RUN_DIR/e2e/$platform.timed-out" "$go"
+  local -x E2E_IOS_LOG_TOKEN="ios-timer-$$-$RANDOM-$RANDOM"
+  rm -f "$RUN_DIR/e2e/$platform.timed-out" "$RUN_DIR/e2e/$platform.launch-failure" "$go"
   set -m
   (
     set +m
@@ -514,12 +515,17 @@ call_harness() {
       E2E_TESTS="$(cat "$RUN_DIR/tests.$platform")" || exit 1
       export E2E_TESTS
     fi
-    if [ "$platform" = ios ] && [ -n "$IOS_UDID" ]; then
-      python3 -B "$LIB_DIR/simulators.py" "$HOLD_PLACE" verify-run "$IOS_UDID" "${IOS_RUN##*/}" || exit 75
-      export E2E_IOS_UDID="$IOS_UDID"
+    if [ "$platform" = ios ]; then
+      if [ -n "$IOS_UDID" ]; then
+        python3 -B "$LIB_DIR/simulators.py" "$HOLD_PLACE" verify-run "$IOS_UDID" "${IOS_RUN##*/}" || exit 75
+        export E2E_IOS_UDID="$IOS_UDID"
+      elif type -P xcodebuild >/dev/null; then
+        export PATH="$LIB_DIR/ios-bin:$PATH"
+      fi
     fi
+    export E2E_LAUNCH_FAILURE="$RUN_DIR/e2e/$platform.launch-failure"
     exec "$HARNESS" "$platform" "$directory"
-  ) </dev/null >"$RUN_DIR/e2e/$platform.log" 2>&1 &
+  ) </dev/null >>"$RUN_DIR/e2e/$platform.log" 2>&1 &
   HARNESS_PID=$!
   set +m
   if [ -n "$HELD" ] && ! hold_group "$HELD" "$HARNESS_PID"; then
@@ -529,8 +535,13 @@ call_harness() {
     exit_code=1
     return 1
   fi
+  : >"$RUN_DIR/e2e/$platform.log"
   : >"$go"
-  if [ "$E2E_TIMEOUT" -gt 0 ]; then
+  if [ "$platform" = ios ]; then
+    python3 -B "$LIB_DIR/watch_ios.py" "$HARNESS_PID" "$RUN_DIR/e2e/ios" \
+      "$IOS_UDID" "$E2E_TIMEOUT" &
+    watcher=$!
+  elif [ "$E2E_TIMEOUT" -gt 0 ]; then
     (
       elapsed=0
       while [ "$elapsed" -lt "$E2E_TIMEOUT" ]; do
@@ -546,12 +557,15 @@ call_harness() {
   wait "$HARNESS_PID" 2>/dev/null
   exit_code=$?
   rm -f "$go"
-  [ -z "$watcher" ] || { kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null; }
+  if [ -n "$watcher" ]; then
+    if [ "$platform" != ios ]; then kill "$watcher" 2>/dev/null; fi
+    wait "$watcher" 2>/dev/null || :
+  fi
   if [ -n "${IOS_RUN:-}" ] && kill -0 -- "-$HARNESS_PID" 2>/dev/null; then
     release_platform
     HARNESS_PID=""
     exit_code=75
-    return 1
+    return 75
   fi
   HARNESS_PID=""
   return 0
@@ -730,6 +744,7 @@ else
     rm -rf "$directory" && mkdir -p "$directory" || exit 1
     rm -f "$RUN_DIR/e2e/$platform.log"
     absent=""
+    interruption=/dev/null
     if [ "$E2E_LOCK" = platform ] && [ "$platform" = ios ] &&
        ios_targeted "$CONF"; then
       began=$SECONDS
@@ -774,17 +789,31 @@ else
         rm -rf "$directory" && mkdir -p "$directory" || exit 1
         echo "── e2e $platform" >&2
         call_harness "$platform" "$directory" || {
+          if [ "$?" = 75 ]; then
+            absent="ios: waiting for harness cleanup"
+            if [ -s "$RUN_DIR/e2e/$platform.launch-failure" ]; then
+              interruption="$RUN_DIR/e2e/$platform.launch-failure"
+              absent="$(head -1 "$interruption"). $absent"
+            fi
+            break
+          fi
           absent="$platform: the hold cannot be made at $HOLD_PLACE/$platform.lock"
           UNMADE="$(add_platform "$UNMADE")" || exit 1
           break
         }
+        if [ "$platform" = ios ] && [ -s "$RUN_DIR/e2e/$platform.launch-failure" ]; then
+          exit_code=75
+          interruption="$RUN_DIR/e2e/$platform.launch-failure"
+          absent="$(head -1 "$interruption")"
+          break
+        fi
         [ "$exit_code" -eq 75 ] && [ "$try" = first ] || break
         echo "   .review/e2e.sh says the device or a tool was not there (exit 75): "\
 "$platform runs once more in $REPEAT_PAUSE s" >&2
         sleep "$REPEAT_PAUSE"
       done
       release_platform || absent="ios: simulator release pending"
-      [ "$exit_code" -ne 75 ] || \
+      [ -n "$absent" ] || [ "$exit_code" -ne 75 ] || \
         absent="$platform: .review/e2e.sh says the device or a tool was not there (exit 75), twice"
       if [ -f "$RUN_DIR/e2e/$platform.timed-out" ]; then
         TIMED_OUT="$(jq -c --arg platform "$platform" --arg reason "$platform: .review/e2e.sh "\
@@ -806,10 +835,14 @@ else
     digests="$(for report in ${reports[@]+"${reports[@]}"}; do sha256_stdin <"$report"; done \
       | as_json_array)"
     RESULTS="$(jq -Rn --argjson results "$RESULTS" --arg platform "$platform" \
-        --argjson exit "$exit_code" --argjson reports "$digests" '
+        --rawfile interrupted "$interruption" --argjson exit "$exit_code" --argjson reports "$digests" '
       [inputs | split("\t") | {id: .[0], status: .[1]}] as $rows
       | $results + {($platform): ({exit: $exit, reports: $reports,
           timestamps: [$rows[] | select(.id == "#timestamp") | .status]}
+          # Keep observations separate from complete reports and never grant coverage for them.
+          + (if $interrupted == "" then {} else
+               {interrupted: [$interrupted | split("\n")[1:][] | fromjson?
+                 | select(type == "object" and (.test | type == "string"))]} end)
           + ([ "passed", "failed", "skipped" ]
              | map({key: .,
                     value: (. as $status | [$rows[] | select(.status == $status) | .id] | unique)})
@@ -962,6 +995,8 @@ STATUS="$(jq -r '.status' "$RUN_DIR/e2e.json")"
 show_failures() {
   local platform
   jq -r '.reasons[] | "  \(.)"' "$RUN_DIR/e2e.json"
+  jq -r '.results[]?.interrupted[]? | select(.outcome == "failed" and .launch == false)
+         | "  Failed before interruption: \(.test)"' "$RUN_DIR/e2e.json"
   for platform in $(jq -r '.results | to_entries[]
       | select(.value.exit != 0 or (.value.failed | length) > 0 or (.value.passed | length) == 0)
       | .key' "$RUN_DIR/e2e.json"); do
