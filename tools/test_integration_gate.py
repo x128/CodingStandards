@@ -592,8 +592,8 @@ esac
                     shutil.copy2(path, target)
         (self.repo / "AGENTS.md").write_text(
             "`permissions.py --install`\n`publish.sh --check`\n`number.sh task`\n")
-        for name in ("update.sh", "VERSION"):
-            shutil.copy2(source / name, self.repo / name)
+        # Keep the version of the disposable repository's published release.
+        shutil.copy2(source / "update.sh", self.repo / "update.sh")
         # Keep the real scheduler. Only replace the execution of the jobs
         # it selects, so extra scenarios and mutation batches remain visible.
         (tools / "whole-way.py").write_text("""
